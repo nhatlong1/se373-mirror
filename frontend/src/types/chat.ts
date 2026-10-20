@@ -21,6 +21,7 @@ export interface ChatMessage {
   id: string;
   sender: MessageSender;
   text: string;
+  /** Thời điểm dạng ISO 8601; component tự đổi sang kiểu "14:05" khi hiển thị */
   timestamp: string;
 }
 
@@ -28,7 +29,8 @@ export interface ChatSessionState {
   workspaceId: string;
   sessionId: string;
   messages: ChatMessage[];
+  isOpen: boolean;
+  isReady: boolean;
   isLoading: boolean;
-  isEscalated: boolean;
   error: string | null;
 }

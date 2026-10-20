@@ -1,0 +1,11 @@
+# Biến môi trường: TUYỆT ĐỐI không commit .env, .env.local... (lộ secret bị trừ điểm).
+# Áp dụng cho mọi thư mục con (frontend/, backend/ sau này...). Chỉ file mẫu .env.example được lên repo.
+.env*
+!.env.example
+
+# Thư viện cài về
+node_modules/
+
+# File rác của hệ điều hành
+.DS_Store
+Thumbs.db

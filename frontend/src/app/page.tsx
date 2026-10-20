@@ -10,19 +10,15 @@ interface PageProps {
 
 /**
  * Root entry point for BizCare Core Chat Widget (Next.js 16+ App Router).
- * Designed specifically for tenants to embed via <iframe>:
- * <iframe src="https://<widget-domain>?workspace_id=<TENANT_ID>" />
+ * Website doanh nghiệp không tự viết iframe mà dán thẻ <script src="https://<widget-domain>/embed.js">;
+ * embed.js tạo <iframe src="https://<widget-domain>/widget?workspace_id=<TENANT_ID>">.
  */
 export default async function WidgetRootPage({ searchParams }: PageProps) {
   const { workspace_id, session_id } = await searchParams;
 
   return (
-    <main className="w-full h-screen flex flex-col justify-end p-2 sm:p-4 bg-transparent overflow-hidden">
-      <ChatWidget
-        workspaceId={workspace_id}
-        initialSessionId={session_id}
-        isEmbeddedInIframe={true}
-      />
+    <main className="w-full h-screen bg-transparent overflow-hidden">
+      <ChatWidget workspaceId={workspace_id} initialSessionId={session_id} />
     </main>
   );
 }
