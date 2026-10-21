@@ -1,0 +1,41 @@
+"use client";
+
+import { useMutation, UseMutationOptions } from "@tanstack/react-query";
+import { chatService } from "@/services/chatService";
+import { ChatRequestPayload, ChatResponsePayload } from "@/types";
+
+export const chatMutationKeys = {
+  all: ["chat"] as const,
+  sendMessage: () => [...chatMutationKeys.all, "sendMessage"] as const,
+};
+
+export type UseSendMessageOptions = Omit<
+  UseMutationOptions<ChatResponsePayload, Error, ChatRequestPayload>,
+  "mutationFn"
+>;
+
+/**
+ * Custom TanStack Query mutation hook for calling `chatService.sendMessage`.
+ * 
+ * Manages all asynchronous states for the API call:
+ * - `isLoading` / `isPending`: true while the request is in-flight (đang chờ phản hồi)
+ * - `isSuccess`: true when the API call resolved successfully (gửi thành công)
+ * - `isError`: true when the API call failed (xảy ra lỗi)
+ * - `error`: details of the error thrown by the service
+ * - `data`: the response payload from the service
+ * - `status`: 'idle' | 'pending' | 'error' | 'success'
+ * - `mutate` / `mutateAsync`: trigger the API call
+ * - `reset`: reset mutation state back to idle
+ */
+export function useSendMessage(options?: UseSendMessageOptions) {
+  const mutation = useMutation({
+    mutationKey: chatMutationKeys.sendMessage(),
+    mutationFn: (payload: ChatRequestPayload) => chatService.sendMessage(payload),
+    ...options,
+  });
+
+  return {
+    ...mutation,
+    isLoading: mutation.isPending,
+  };
+}

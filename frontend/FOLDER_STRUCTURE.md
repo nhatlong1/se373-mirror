@@ -79,11 +79,15 @@ nhom-02/
         │   ├── env.ts                            # NEXT_PUBLIC_* variables
         │   └── workspaces.ts                     # Public info per workspace; unknown id → generic profile
         ├── hooks/
+        │   ├── index.ts                          # Barrel export for all custom hooks
         │   ├── useAutoScroll.ts                  # Scrolls the message container itself (not scrollIntoView)
-        │   └── useChat.ts                        # Widget state and actions
+        │   ├── useChat.ts                        # Widget state and actions
+        │   └── useSendMessage.ts                 # TanStack Query mutation hook for chat messaging
         ├── lib/
         │   ├── chatStorage.ts                    # sessionStorage persistence per workspace (try/catch, validated)
         │   └── utils.ts                          # cn(), createId() (UUID), formatMessageTime()
+        ├── providers/
+        │   └── QueryProvider.tsx                 # TanStack Query client provider for React 19 / Next.js
         ├── services/                             # Decoupled service layer
         │   ├── apiChatClient.ts                  # Real backend client (15 s timeout, validates `reply`)
         │   ├── chatService.ts                    # Switches mock / real by NEXT_PUBLIC_USE_MOCK

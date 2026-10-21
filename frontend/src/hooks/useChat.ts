@@ -2,7 +2,6 @@
 
 import { useState, useCallback, useEffect, useMemo } from "react";
 import { ChatMessage, ChatRequestPayload, MessageSender } from "@/types";
-import { chatService } from "@/services/chatService";
 import { ENV } from "@/config/env";
 import {
   CHAT_CONSTANTS,
@@ -13,6 +12,7 @@ import {
 import { getWorkspaceProfile } from "@/config/workspaces";
 import { loadChatSession, saveChatSession } from "@/lib/chatStorage";
 import { createId } from "@/lib/utils";
+import { useSendMessage } from "./useSendMessage";
 
 interface UseChatOptions {
   workspaceId?: string;
@@ -30,7 +30,9 @@ function createMessage(sender: MessageSender, text: string, timestamp?: string):
 }
 
 /**
- * Toàn bộ trạng thái của widget: phiên chat, tin nhắn, đóng/mở, đang gửi.
+ * Toàn bộ trạng thái của widget: phiên chat, tin nhắn, đóng/mở.
+ * Trạng thái gửi tin nhắn (loading, success, error) được quản lý hoàn toàn
+ * bởi TanStack Query mutation hook (`useSendMessage`).
  * Phiên được lưu vào sessionStorage theo workspace nên tải lại trang vẫn còn.
  */
 export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) {
@@ -46,8 +48,19 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
   const [isOpen, setIsOpen] = useState<boolean>(false);
   // false cho tới khi đã khôi phục (hoặc tạo mới) phiên trên trình duyệt
   const [isReady, setIsReady] = useState<boolean>(false);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+
+  // TanStack Query handles loading, success, and error lifecycle when calling the service API
+  const sendMessageMutation = useSendMessage({
+    onSuccess: (response) => {
+      setMessages((prev) => [
+        ...prev,
+        createMessage("agent", response.reply, response.timestamp),
+      ]);
+    },
+    onError: () => {
+      setMessages((prev) => [...prev, createMessage("system", CHAT_TEXT.SEND_ERROR)]);
+    },
+  });
 
   // Khôi phục phiên cũ, hoặc tạo phiên mới kèm lời chào đầu.
   // Phải làm trong useEffect (chạy sau khi trình duyệt "tiếp quản" trang): server không có
@@ -73,34 +86,23 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
   }, [isReady, resolvedWorkspaceId, sessionId, messages, isOpen]);
 
   const sendMessage = useCallback(
-    async (text: string) => {
+    (text: string) => {
       const trimmed = text.trim().slice(0, CHAT_CONSTANTS.MAX_MESSAGE_LENGTH);
-      if (!trimmed || isLoading || !isReady) return;
+      if (!trimmed || sendMessageMutation.isPending || !isReady) return;
 
+      // Optimistically display the user's message immediately
       setMessages((prev) => [...prev, createMessage("user", trimmed)]);
-      setIsLoading(true);
-      setError(null);
 
-      try {
-        const payload: ChatRequestPayload = {
-          workspace_id: resolvedWorkspaceId,
-          session_id: sessionId,
-          message: trimmed,
-        };
+      const payload: ChatRequestPayload = {
+        workspace_id: resolvedWorkspaceId,
+        session_id: sessionId,
+        message: trimmed,
+      };
 
-        const response = await chatService.sendMessage(payload);
-        setMessages((prev) => [
-          ...prev,
-          createMessage("agent", response.reply, response.timestamp),
-        ]);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        setMessages((prev) => [...prev, createMessage("system", CHAT_TEXT.SEND_ERROR)]);
-      } finally {
-        setIsLoading(false);
-      }
+      // TanStack Query executes the service call and transitions states (loading -> success / error)
+      sendMessageMutation.mutate(payload);
     },
-    [resolvedWorkspaceId, sessionId, isLoading, isReady]
+    [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation]
   );
 
   // Chưa có chuyển giao thật (nhóm không làm UC-05): hiện cách liên hệ nhân viên của đúng workspace.
@@ -115,6 +117,12 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
   const openChat = useCallback(() => setIsOpen(true), []);
   const closeChat = useCallback(() => setIsOpen(false), []);
 
+  const errorMessage = sendMessageMutation.error
+    ? sendMessageMutation.error instanceof Error
+      ? sendMessageMutation.error.message
+      : String(sendMessageMutation.error)
+    : null;
+
   return {
     workspace,
     workspaceId: resolvedWorkspaceId,
@@ -122,11 +130,20 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     messages,
     isOpen,
     isReady,
-    isLoading,
-    error,
+    // States managed by TanStack Query:
+    isLoading: sendMessageMutation.isPending, // loading state (đang gửi/chờ phản hồi)
+    isPending: sendMessageMutation.isPending,
+    isSuccess: sendMessageMutation.isSuccess, // success state (gọi API thành công)
+    isError: sendMessageMutation.isError,     // error state (gọi API thất bại)
+    error: errorMessage,
+    mutationError: sendMessageMutation.error,
+    status: sendMessageMutation.status,       // 'idle' | 'pending' | 'error' | 'success'
+    data: sendMessageMutation.data,           // latest API response payload
+    resetError: sendMessageMutation.reset,    // helper to reset mutation state
     sendMessage,
     requestHumanEscalation,
     openChat,
     closeChat,
+    sendMessageMutation,
   };
 }
