@@ -1,4 +1,4 @@
-# <Tên dự án thật của nhóm>
+
 
 ## Cài đặt (làm 1 lần sau khi clone)
 
