@@ -29,3 +29,13 @@ pythonpath = ["src"]
 
 [tool.ruff.lint]
 extend-ignore = ["UP006", "UP035", "UP045"]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools]
+py-modules = ["main"]
