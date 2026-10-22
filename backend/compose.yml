@@ -18,6 +18,7 @@
 # - QDRANT_QUOTAS_RELEASE_MARGIN_PERCENT=5
 # - QDRANT_MEMORY_LIMIT=4g
 # Fixed:
+# - QDRANT__SERVICE__JWT_RBAC=true
 # - QDRANT_ALLOW_RECOVERY_MODE=true
 # - QDRANT__TELEMETRY_DISABLED=true
 # - QDRANT__STORAGE__LOW_MEMORY_MODE=no_populate
@@ -43,6 +44,7 @@ services:
       - 6335
 
     environment:
+      QDRANT__SERVICE__JWT_RBAC: true
       QDRANT_ALLOW_RECOVERY_MODE: true
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY (.env locally, stack env vars on Portainer)}
       QDRANT__TELEMETRY_DISABLED: true
