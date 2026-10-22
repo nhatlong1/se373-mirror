@@ -1,6 +1,6 @@
 # BizCare
 #
-# Local:  cp .env.example .env && docker compose up -d
+# Local:  cp deployment.env.example .env && docker compose up -d
 # Preconfigured variables.
 # - Required = must supply
 # - Optional = can supply

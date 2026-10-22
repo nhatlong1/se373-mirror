@@ -1,5 +1,6 @@
 .env
 .env.*
+!deployment.env.example
 !operation.env.example
 
 # Python
