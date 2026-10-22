@@ -1,7 +1,7 @@
 import { ChatRequestPayload, ChatResponsePayload } from "@/types";
 import { CHAT_CONSTANTS, MOCK_REPLIES, MockReplyType } from "@/config/constants";
 import { getWorkspaceProfile } from "@/config/workspaces";
-import { createId } from "@/lib/utils";
+import { createId } from "@/utils";
 
 /**
  * Luật nhận diện rất đơn giản cho mock: tin nhắn chứa cụm từ nào thì trả câu mẫu tương ứng.

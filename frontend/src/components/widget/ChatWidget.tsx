@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useChat } from "@/hooks/useChat";
 import { CHAT_CONSTANTS, HOST_EVENTS } from "@/config/constants";
-import { cn } from "@/lib/utils";
+import { cn } from "@/utils";
 import { WidgetLauncher } from "./WidgetLauncher";
 import { WidgetWindow } from "./WidgetWindow";
 

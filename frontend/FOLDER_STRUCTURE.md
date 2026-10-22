@@ -83,18 +83,20 @@ nhom-02/
         │   ├── useAutoScroll.ts                  # Scrolls the message container itself (not scrollIntoView)
         │   ├── useChat.ts                        # Widget state and actions
         │   └── useSendMessage.ts                 # TanStack Query mutation hook for chat messaging
-        ├── lib/
-        │   ├── chatStorage.ts                    # sessionStorage persistence per workspace (try/catch, validated)
-        │   └── utils.ts                          # cn(), createId() (UUID), formatMessageTime()
         ├── providers/
         │   └── QueryProvider.tsx                 # TanStack Query client provider for React 19 / Next.js
         ├── services/                             # Decoupled service layer
+        │   ├── index.ts                          # Barrel export for services
         │   ├── apiChatClient.ts                  # Real backend client (15 s timeout, validates `reply`)
         │   ├── chatService.ts                    # Switches mock / real by NEXT_PUBLIC_USE_MOCK
+        │   ├── chatStorage.ts                    # sessionStorage persistence per workspace (try/catch, validated)
         │   └── mockChatClient.ts                 # Keyword-based Vietnamese sample replies, 500–1000 ms latency
-        └── types/
-            ├── chat.ts                           # API data contract + UI models
-            └── index.ts                          # Barrel export
+        ├── types/
+        │   ├── chat.ts                           # API data contract + UI models
+        │   └── index.ts                          # Barrel export
+        └── utils/                                # Shared utilities
+            ├── index.ts                          # Barrel export
+            └── utils.ts                          # cn(), createId() (UUID), formatMessageTime()
 ```
 
 ### 2.2 Planned additions (not built yet)
@@ -139,8 +141,9 @@ UI components **never** call `fetch` directly.
 - `chatService.ts`: switches on `ENV.USE_MOCK` (`NEXT_PUBLIC_USE_MOCK`).
 - `mockChatClient.ts`: 500–1000 ms latency; accent-insensitive keyword rules return Vietnamese sample replies for the right workspace — order lookup (asks for order code + buyer's phone), booking (asks for booking code + phone), price (no numbers, points to the hotline), opening hours (hotline hours only), "gặp nhân viên" (contact info), default reply.
 - `apiChatClient.ts`: `POST {NEXT_PUBLIC_API_BASE_URL}/api/chat/message` (empty base URL = local stub route), 15 s timeout, rejects responses without a string `reply`.
+- `chatStorage.ts`: `sessionStorage` persistence per workspace with payload schema validation.
 
-### `src/hooks/useChat.ts` + `src/lib/chatStorage.ts` (State)
+### `src/hooks/useChat.ts` + `src/services/chatStorage.ts` (State)
 - State: `workspaceId` (URL, fallback `NEXT_PUBLIC_DEFAULT_WORKSPACE_ID`), `workspace` profile, `sessionId` (UUID), `messages`, `isOpen`, `isReady`, `isLoading`, `error`.
 - The session is restored/saved in `sessionStorage` under `bizcare:chat:<workspace_id>` **after mount** (the server has no `sessionStorage`; reading it during render would break hydration). Storage errors are ignored: the widget still works, it just does not persist.
 - A new session starts minimized with a welcome message stating it is an AI assistant and how to reach staff; the open/closed state is remembered.

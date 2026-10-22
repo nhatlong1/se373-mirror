@@ -10,8 +10,8 @@ import {
   buildWelcomeMessage,
 } from "@/config/constants";
 import { getWorkspaceProfile } from "@/config/workspaces";
-import { loadChatSession, saveChatSession } from "@/lib/chatStorage";
-import { createId } from "@/lib/utils";
+import { loadChatSession, saveChatSession } from "@/services/chatStorage";
+import { createId } from "@/utils";
 import { useSendMessage } from "./useSendMessage";
 
 interface UseChatOptions {

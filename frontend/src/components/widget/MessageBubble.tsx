@@ -1,6 +1,6 @@
 import React from "react";
 import { ChatMessage } from "@/types";
-import { formatMessageTime } from "@/lib/utils";
+import { formatMessageTime } from "@/utils";
 
 interface MessageBubbleProps {
   message: ChatMessage;

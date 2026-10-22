@@ -2,7 +2,7 @@
 
 import React from "react";
 import { UI_TEXT } from "@/config/constants";
-import { cn } from "@/lib/utils";
+import { cn } from "@/utils";
 import { WidgetHeader } from "./WidgetHeader";
 import { AiNoticeBanner } from "./AiNoticeBanner";
 import { MessageList } from "./MessageList";

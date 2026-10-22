@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { CHAT_CONSTANTS, UI_TEXT } from "@/config/constants";
-import { cn } from "@/lib/utils";
+import { cn } from "@/utils";
 
 interface ChatInputProps {
   onSend: (message: string) => void;
