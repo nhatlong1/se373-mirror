@@ -187,7 +187,7 @@ def load_settings() -> Settings:
     )
 
 
-# Immutable module-level singleton instance
+# Module-level singleton instance
 SETTINGS: Settings = load_settings()
 
 
