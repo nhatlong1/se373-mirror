@@ -4,8 +4,8 @@ export const CHAT_CONSTANTS = {
   /** Độ trễ giả lập của mockChatClient (ms) */
   MIN_LATENCY_MS: 500,
   MAX_LATENCY_MS: 1000,
-  /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class `duration-200` trong các component widget */
-  WIDGET_ANIMATION_MS: 200,
+  /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
+  WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
   API_TIMEOUT_MS: 15000,
   /** Số ký tự tối đa của một tin khách gửi */

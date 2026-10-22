@@ -16,9 +16,8 @@ interface WidgetWindowProps {
 
 /**
  * Chat window container encapsulating header, AI notice banner,
- * message list (kèm typing indicator), and input area.
- * Luôn có trong trang; đóng/mở bằng hiệu ứng mờ dần + thu nhỏ. Khi đóng thì `invisible`
- * nên không bấm hay Tab vào được.
+ * message list (with typing indicator), and input area.
+ * Features a springy open/collapse transition with multi-layer shadow and rounded borders.
  */
 export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWindowProps) {
   const { workspace, messages, isOpen, isReady, isLoading, sendMessage, requestHumanEscalation } =
@@ -29,11 +28,13 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
       aria-label={UI_TEXT.CHAT_WINDOW_LABEL}
       className={cn(
         "pointer-events-auto w-full h-full bg-white dark:bg-zinc-900 flex flex-col overflow-hidden",
-        "origin-bottom-right transition-all duration-200 ease-out motion-reduce:transition-none",
+        "origin-bottom-right transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
         isFullscreen
-          ? "rounded-none"
-          : "max-w-[400px] max-h-[640px] border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-xl",
-        isOpen ? "visible opacity-100 translate-y-0 scale-100" : "invisible opacity-0 translate-y-3 scale-95"
+          ? "rounded-none shadow-none"
+          : "max-w-[400px] max-h-[640px] rounded-2xl border border-zinc-200/90 dark:border-zinc-800 shadow-[0_20px_60px_-15px_rgba(0,0,0,0.22),0_0_0_1px_rgba(0,0,0,0.06)] dark:shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.1)]",
+        isOpen
+          ? "visible opacity-100 translate-y-0 scale-100 pointer-events-auto"
+          : "invisible opacity-0 translate-y-6 scale-90 pointer-events-none"
       )}
     >
       <WidgetHeader
