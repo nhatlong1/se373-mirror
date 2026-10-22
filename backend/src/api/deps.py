@@ -12,6 +12,35 @@ HEADER_WORKSPACE_ID = "X-Workspace-ID"
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 
 
+def _validate_workspace_id(raw_id: str) -> str:
+    """Validate and clean tenant workspace ID format.
+
+    Args:
+        raw_id: Non-empty string containing workspace ID.
+
+    Returns:
+        Stripped valid workspace identifier.
+
+    Raises:
+        BadRequestError: If the format fails WORKSPACE_ID_REGEX validation.
+    """
+    cleaned_id = raw_id.strip()
+    if not WORKSPACE_ID_REGEX.match(cleaned_id):
+        raise BadRequestError(
+            detail=(
+                f"Invalid '{HEADER_WORKSPACE_ID}' format. "
+                "Must be 1-64 alphanumeric, dash, or underscore characters."
+            ),
+            invalid_params=[
+                {
+                    "name": f"header.{HEADER_WORKSPACE_ID}",
+                    "reason": "Must match regex ^[a-zA-Z0-9_-]{1,64}$",
+                }
+            ],
+        )
+    return cleaned_id
+
+
 def get_tenant_context(
     x_workspace_id: Optional[str] = Header(
         default=None,
@@ -44,22 +73,7 @@ def get_tenant_context(
             ],
         )
 
-    cleaned_id = x_workspace_id.strip()
-    if not WORKSPACE_ID_REGEX.match(cleaned_id):
-        raise BadRequestError(
-            detail=(
-                f"Invalid '{HEADER_WORKSPACE_ID}' format. "
-                "Must be 1-64 alphanumeric, dash, or underscore characters."
-            ),
-            invalid_params=[
-                {
-                    "name": f"header.{HEADER_WORKSPACE_ID}",
-                    "reason": "Must match regex ^[a-zA-Z0-9_-]{1,64}$",
-                }
-            ],
-        )
-
-    return TenantContext(workspace_id=cleaned_id)
+    return TenantContext(workspace_id=_validate_workspace_id(x_workspace_id))
 
 
 def get_optional_tenant_context(
@@ -72,18 +86,4 @@ def get_optional_tenant_context(
     """Extract optional tenant workspace context when not strictly required."""
     if not x_workspace_id or not x_workspace_id.strip():
         return None
-    cleaned_id = x_workspace_id.strip()
-    if not WORKSPACE_ID_REGEX.match(cleaned_id):
-        raise BadRequestError(
-            detail=(
-                f"Invalid '{HEADER_WORKSPACE_ID}' format. "
-                "Must be 1-64 alphanumeric, dash, or underscore characters."
-            ),
-            invalid_params=[
-                {
-                    "name": f"header.{HEADER_WORKSPACE_ID}",
-                    "reason": "Must match regex ^[a-zA-Z0-9_-]{1,64}$",
-                }
-            ],
-        )
-    return TenantContext(workspace_id=cleaned_id)
+    return TenantContext(workspace_id=_validate_workspace_id(x_workspace_id))
