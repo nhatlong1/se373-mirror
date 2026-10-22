@@ -7,6 +7,9 @@
 # - Fixed = edit compose file and make a PR
 # Required:
 # - QDRANT_API_KEY
+# - FS_ADMIN_PASSWORD
+# - FS_S3_BOOTSTRAP_ACCESS_KEY
+# - FS_S3_BOOTSTRAP_SECRET_KEY
 # Optional:
 # - QDRANT_BIND_ADDRESS=127.0.0.1
 # - QDRANT_HTTP_PORT=6333
@@ -17,17 +20,27 @@
 # - QDRANT_QUOTAS_MAX_DISK_PERCENT=90
 # - QDRANT_QUOTAS_RELEASE_MARGIN_PERCENT=5
 # - QDRANT_MEMORY_LIMIT=4g
+# - FS_BIND_ADDRESS=127.0.0.1
+# - FS_S3_PORT=8333
+# - FS_ADMIN_USER=admin
+# - FS_ADMIN_PORT=23646
 # Fixed:
 # - QDRANT__SERVICE__JWT_RBAC=true
 # - QDRANT_ALLOW_RECOVERY_MODE=true
 # - QDRANT__TELEMETRY_DISABLED=true
 # - QDRANT__STORAGE__LOW_MEMORY_MODE=no_populate
 # - All values not assigned to Qdrant environment variable except bind address, HTTP port and gRPC port
+#
+# SeaweedFS S3 identities and buckets are managed dynamically.
+# FS_S3_BOOTSTRAP_* is a fail-closed fallback: it is used only
+# while the filer holds no identities, so the S3 gateway never runs in Allow-All mode.
+# fs-master and fs-filer publish no ports. Use s3 endpoint.
 
 name: bizcare
 
 services:
   qdrant:
+    container_name: bizcare-qdrant
     image: qdrant/qdrant:v1.19.2
     restart: unless-stopped
     stop_grace_period: 60s
@@ -93,6 +106,163 @@ services:
   #   qdrant:
   #     condition: service_healthy
 
+  fs-master:
+    image: chrislusf/seaweedfs:4.35
+    container_name: bizcare-fs-master
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+    # -ip is the advertised hostname other components register against.
+    # It MUST match the Docker Compose service name (fs-master), not the
+    # container_name, so volume/filer/s3 can resolve it.
+    command: "master -ip=fs-master -ip.bind=0.0.0.0 -mdir=/data"
+
+    # No published ports: anyone who can reach the master can obtain volume write tokens.
+
+    volumes:
+      - fs-master-data:/data
+
+    healthcheck:
+      # The image is Alpine-based and is not expected to ship bash; busybox wget is used instead.
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:9333/cluster/status
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
+  fs-admin:
+    image: chrislusf/seaweedfs:4.35
+    container_name: bizcare-fs-admin
+    restart: unless-stopped
+
+    command: >
+      admin
+      -masters=fs-master:9333
+      -adminUser=${FS_ADMIN_USER:-admin}
+      -adminPassword=${FS_ADMIN_PASSWORD:?set FS_ADMIN_PASSWORD}
+      -dataDir=/data
+
+    ports:
+      # Console login; keep on Tailscale/loopback.
+      - "${FS_BIND_ADDRESS:-127.0.0.1}:${FS_ADMIN_PORT:-23646}:23646"
+
+    volumes:
+      - fs-admin-data:/data
+
+    depends_on:
+      fs-master:
+        condition: service_healthy
+
+  fs-volume:
+    image: chrislusf/seaweedfs:4.35
+    container_name: bizcare-fs-volume
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+    # -ip=fs-volume: what this volume server tells the master to advertise.
+    # -master=fs-master:9333: Docker DNS resolves the service name.
+    command: "volume -ip=fs-volume -master=fs-master:9333 -ip.bind=0.0.0.0 -dir=/data"
+
+    volumes:
+      - fs-volume-data:/data
+
+    depends_on:
+      fs-master:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:8080/status
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
+  fs-filer:
+    image: chrislusf/seaweedfs:4.35
+    container_name: bizcare-fs-filer
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+    command: "filer -ip=fs-filer -master=fs-master:9333 -ip.bind=0.0.0.0 -defaultStoreDir=/data"
+
+    # No published ports: the filer stores S3 identities and serves files without authentication.
+
+    volumes:
+      - fs-filer-data:/data
+
+    depends_on:
+      fs-master:
+        condition: service_healthy
+      fs-volume:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:8888/
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
+  fs-s3:
+    image: chrislusf/seaweedfs:4.35
+    container_name: bizcare-fs-s3
+    restart: unless-stopped
+    command: "s3 -filer=fs-filer:8888 -ip.bind=0.0.0.0"
+
+    environment:
+      # Fail-closed fallback, global admin. Used only while the filer holds no identities.
+      # Manage real users and buckets via the Admin UI or weed shell.
+      AWS_ACCESS_KEY_ID: ${FS_S3_BOOTSTRAP_ACCESS_KEY:?set FS_S3_BOOTSTRAP_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${FS_S3_BOOTSTRAP_SECRET_KEY:?set FS_S3_BOOTSTRAP_SECRET_KEY}
+
+    ports:
+      # Bind to Tailscale/loopback, never 0.0.0.0 on a public interface.
+      - "${FS_BIND_ADDRESS:-127.0.0.1}:${FS_S3_PORT:-8333}:8333"
+
+    depends_on:
+      fs-filer:
+        condition: service_healthy
+
 volumes:
+  fs-master-data:
+  fs-volume-data:
+  fs-filer-data:
+  fs-admin-data:
   qdrant_storage:
   qdrant_snapshots:
