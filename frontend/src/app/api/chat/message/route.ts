@@ -3,7 +3,7 @@ import { ChatRequestPayload, ChatResponsePayload } from "@/types";
 
 /**
  * Backend API Stub for POST /api/chat/message
- * Used when NEXT_PUBLIC_USE_MOCK=false
+ * Used when NEXT_PUBLIC_USE_MOCK=false and NEXT_PUBLIC_API_BASE_URL is empty
  */
 export async function POST(req: Request) {
   try {
@@ -11,13 +11,13 @@ export async function POST(req: Request) {
 
     if (!body.workspace_id || !body.session_id || !body.message) {
       return NextResponse.json(
-        { error: "Missing required fields: workspace_id, session_id, message" },
+        { error: "Thiếu trường bắt buộc: workspace_id, session_id, message" },
         { status: 400 }
       );
     }
 
     const responsePayload: ChatResponsePayload = {
-      reply: `[BizCare Server API] Response for workspace "${body.workspace_id}": Thank you for your question "${body.message}". An agent is standing by.`,
+      reply: `Dạ, đây là câu trả lời mẫu từ API giả /api/chat/message (workspace "${body.workspace_id}"). Khi có backend thật, câu này sẽ được thay bằng câu trả lời của trợ lý AI ạ.`,
       timestamp: new Date().toISOString(),
       run_id: `run-${Date.now()}`,
     };
@@ -26,7 +26,7 @@ export async function POST(req: Request) {
   } catch (error) {
     console.error("API /chat/message error:", error);
     return NextResponse.json(
-      { error: "Internal Server Error" },
+      { error: "Lỗi máy chủ" },
       { status: 500 }
     );
   }

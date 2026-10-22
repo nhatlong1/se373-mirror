@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Iron Việt Fitness – website mẫu</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --brand: #f97316;
+      --bg: #0f1115;
+      --surface: #171a21;
+      --ink: #f3f4f6;
+      --muted: #9ca3af;
+      --line: #262a33;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.6;
+    }
+    .container { width: min(1080px, 100% - 32px); margin-inline: auto; }
+    .notice { padding: 8px 16px; background: var(--brand); color: #111; font-size: 13px; text-align: center; }
+    .site-header { border-bottom: 1px solid var(--line); }
+    .nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; }
+    .logo { color: var(--ink); font-size: 20px; font-weight: 800; letter-spacing: 0.04em; text-decoration: none; }
+    .logo span { color: var(--brand); }
+    .nav nav { display: flex; gap: 20px; }
+    .nav nav a { color: var(--muted); text-decoration: none; }
+    .nav nav a:hover { color: var(--brand); }
+    .hero {
+      padding: 80px 0;
+      background: radial-gradient(circle at top right, rgba(249, 115, 22, 0.25), transparent 55%), var(--bg);
+    }
+    .eyebrow { margin: 0; color: var(--brand); font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+    h1 { margin: 8px 0 16px; font-size: clamp(34px, 7vw, 60px); line-height: 1.1; text-transform: uppercase; }
+    .lead { max-width: 560px; margin: 0 0 24px; color: var(--muted); font-size: 18px; }
+    .button { display: inline-block; padding: 12px 22px; border-radius: 8px; background: var(--brand); color: #111; font-weight: 700; text-decoration: none; }
+    .section { padding: 56px 0; }
+    h2 { margin: 0 0 12px; font-size: 26px; }
+    .intro { max-width: 640px; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 24px; }
+    .card { min-height: 160px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+    .bar { height: 10px; margin: 12px 0; border-radius: 6px; background: var(--line); }
+    .bar.short { width: 60%; }
+    .contact { background: var(--surface); border-block: 1px solid var(--line); }
+    .contact dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 16px 0 0; }
+    .contact dt { font-weight: 600; }
+    .contact dd { margin: 0; }
+    footer { padding: 32px 0 120px; color: var(--muted); font-size: 14px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="notice">Website mẫu của doanh nghiệp hư cấu – dùng để demo nhúng chat widget (SE373 – Nhóm 2)</div>
+
+  <header class="site-header">
+    <div class="container nav">
+      <a class="logo" href="#">IRON VIỆT <span>FITNESS</span></a>
+      <nav aria-label="Điều hướng chính">
+        <a href="#noi-dung">Nội dung</a>
+        <a href="#lien-he">Liên hệ</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <p class="eyebrow">Phòng gym</p>
+        <h1>Iron Việt Fitness</h1>
+        <p class="lead">
+          Thắc mắc về phòng tập? IronBot – trợ lý AI của phòng tập – ở góc phải dưới màn hình sẽ hỗ trợ
+          anh/chị, và hướng dẫn cách gặp nhân viên khi cần.
+        </p>
+        <a class="button" href="#lien-he">Xem thông tin liên hệ</a>
+      </div>
+    </section>
+
+    <section id="noi-dung" class="section">
+      <div class="container">
+        <h2>Nội dung mẫu</h2>
+        <p class="intro">
+          Các khối dưới đây chỉ giữ chỗ cho bố cục trang. Nhóm chưa đưa gói tập, giá hay chính sách
+          lên đây để tránh thông tin chưa được xác nhận.
+        </p>
+        <div class="grid">
+          <div class="card"><strong>Khối nội dung 1</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 2</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 3</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 4</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 5</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 6</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="lien-he" class="section contact">
+      <div class="container">
+        <h2>Liên hệ</h2>
+        <dl>
+          <dt>Hotline</dt>
+          <dd>1900 8686 88 (06:00–22:00)</dd>
+        </dl>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      Iron Việt Fitness là doanh nghiệp hư cấu; mọi dữ liệu trên trang là dữ liệu tổng hợp phục vụ đồ án.
+    </div>
+  </footer>
+
+  <!-- Mã nhúng chat widget BizCare: chỉ cần đúng 1 dòng này -->
+  <script src="http://localhost:3000/embed.js" data-workspace-id="iron-viet-fitness" async></script>
+</body>
+</html>

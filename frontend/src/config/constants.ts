@@ -1,8 +1,103 @@
+import type { WorkspaceProfile } from "./workspaces";
+
 export const CHAT_CONSTANTS = {
+  /** Độ trễ giả lập của mockChatClient (ms) */
   MIN_LATENCY_MS: 500,
   MAX_LATENCY_MS: 1000,
-  AI_NOTICE_TEXT: "You are chatting with an AI assistant",
-  TALK_TO_HUMAN_TEXT: "Talk to human",
-  TALK_TO_HUMAN_TEXT_VI: "Gặp nhân viên",
-  DEFAULT_WELCOME_MESSAGE: "Hello! How can I assist you with BizCare today?",
+  /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
+  WIDGET_ANIMATION_MS: 300,
+  /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
+  API_TIMEOUT_MS: 15000,
+  /** Số ký tự tối đa của một tin khách gửi */
+  MAX_MESSAGE_LENGTH: 1000,
+  /** Số tin nhắn tối đa giữ lại trong sessionStorage */
+  MAX_STORED_MESSAGES: 100,
+};
+
+/** Tên các tin postMessage giữa widget (trong iframe) và trang nhúng (public/embed.js) */
+export const HOST_EVENTS = {
+  /** widget → trang cha: khung chat đang mở */
+  EXPAND: "BIZCARE_WIDGET_EXPAND",
+  /** widget → trang cha: khung chat đã thu nhỏ */
+  MINIMIZE: "BIZCARE_WIDGET_MINIMIZE",
+  /** trang cha → widget: { fullscreen: boolean } */
+  LAYOUT: "BIZCARE_HOST_LAYOUT",
+} as const;
+
+/** Chữ cố định trên giao diện widget */
+export const UI_TEXT = {
+  AI_NOTICE: "Bạn đang trò chuyện với trợ lý AI",
+  TALK_TO_HUMAN: "Gặp nhân viên",
+  TALK_TO_HUMAN_HINT: "Xem cách liên hệ nhân viên hỗ trợ",
+  ONLINE_STATUS: "Đang trực tuyến • Trợ lý AI",
+  OFFLINE_STATUS: "Ngoại tuyến",
+  MINIMIZE: "Thu nhỏ khung chat",
+  OPEN_CHAT: "Mở khung chat hỗ trợ",
+  CHAT_WINDOW_LABEL: "Khung chat hỗ trợ khách hàng",
+  CHAT_LOG_LABEL: "Nội dung cuộc trò chuyện",
+  LOADING_CHAT: "Đang tải cuộc trò chuyện...",
+  TYPING: "Trợ lý AI đang trả lời...",
+  INPUT_PLACEHOLDER: "Nhập tin nhắn...",
+  INPUT_LABEL: "Nội dung tin nhắn",
+  SEND: "Gửi tin nhắn",
+  GENERIC_TITLE: "Hỗ trợ khách hàng",
+};
+
+/** Nội dung các tin nhắn cố định mà widget tự hiển thị */
+export const CHAT_TEXT = {
+  GENERIC_GREETING: "Dạ, xin chào anh/chị ạ! Em là trợ lý AI chăm sóc khách hàng.",
+  NO_CONTACT_INFO:
+    "Dạ, hiện em chưa có thông tin liên hệ của cửa hàng. Anh/chị vui lòng liên hệ trực tiếp cửa hàng để gặp nhân viên ạ.",
+  SEND_ERROR: "Chưa gửi được tin nhắn. Vui lòng thử lại sau ít phút.",
+};
+
+/** Vd "0292 3 868 186 (07:00–21:00)" */
+function formatHotline(ws: WorkspaceProfile): string {
+  return ws.hotlineHours ? `${ws.hotline} (${ws.hotlineHours})` : `${ws.hotline}`;
+}
+
+/** Tin nhắn đầu tiên của mỗi hội thoại: nói rõ là trợ lý AI và cách gặp nhân viên (yêu cầu của đề tài) */
+export function buildWelcomeMessage(ws: WorkspaceProfile): string {
+  const hotlinePart = ws.hotline ? ` hoặc gọi hotline ${formatHotline(ws)}` : "";
+  return `${ws.greeting} Khi cần gặp nhân viên, anh/chị bấm nút "${UI_TEXT.TALK_TO_HUMAN}" ở đầu khung chat${hotlinePart} ạ.`;
+}
+
+/** Câu hướng dẫn khi khách bấm "Gặp nhân viên" (chỉ dùng kênh liên hệ của đúng workspace) */
+export function buildEscalationMessage(ws: WorkspaceProfile): string {
+  const channels: string[] = [];
+  if (ws.hotline) channels.push(`gọi hotline ${formatHotline(ws)}`);
+  if (ws.zalo) channels.push(`nhắn Zalo ${ws.zalo}`);
+  if (channels.length === 0) return CHAT_TEXT.NO_CONTACT_INFO;
+  return `Dạ, để gặp nhân viên của ${ws.shortName ?? ws.displayName}, anh/chị vui lòng ${channels.join(" hoặc ")} ạ.`;
+}
+
+export type MockReplyType =
+  | "HUMAN"
+  | "ORDER"
+  | "BOOKING"
+  | "PRICE"
+  | "HOURS"
+  | "GREETING"
+  | "THANKS"
+  | "DEFAULT";
+
+/** Câu trả lời mẫu của mockChatClient — KHÔNG đưa giá, chính sách hay con số chưa được xác nhận */
+export const MOCK_REPLIES: Record<MockReplyType, (ws: WorkspaceProfile) => string> = {
+  HUMAN: buildEscalationMessage,
+  ORDER: () =>
+    "Dạ, anh/chị vui lòng gửi giúp em mã đơn hàng và số điện thoại người đặt để em kiểm tra ạ.",
+  BOOKING: () =>
+    "Dạ, anh/chị vui lòng gửi giúp em mã lịch hẹn và số điện thoại đã dùng khi đặt lịch để em kiểm tra ạ.",
+  PRICE: (ws) =>
+    ws.hotline
+      ? `Dạ, hiện em chưa có bảng giá để báo chính xác cho anh/chị ạ. Anh/chị vui lòng gọi hotline ${formatHotline(ws)} để nhân viên báo giá ạ.`
+      : "Dạ, hiện em chưa có bảng giá để báo chính xác cho anh/chị ạ. Anh/chị vui lòng liên hệ trực tiếp cửa hàng để được báo giá ạ.",
+  HOURS: (ws) =>
+    ws.hotline
+      ? `Dạ, em chưa có thông tin giờ mở cửa chính xác ạ. Anh/chị có thể gọi hotline ${formatHotline(ws)} để nhân viên báo giúp ạ.`
+      : "Dạ, em chưa có thông tin giờ mở cửa chính xác ạ. Anh/chị vui lòng liên hệ trực tiếp cửa hàng ạ.",
+  GREETING: () => "Dạ, em chào anh/chị ạ! Anh/chị cần em hỗ trợ gì ạ?",
+  THANKS: () => "Dạ, em cảm ơn anh/chị ạ! Anh/chị cần hỗ trợ thêm gì cứ nhắn em nhé.",
+  DEFAULT: () =>
+    `Dạ, em đã nhận được tin nhắn của anh/chị ạ. Hiện em đang chạy bản thử nghiệm nên chỉ trả lời được vài câu mẫu (tra đơn, lịch hẹn, giá, giờ mở cửa). Anh/chị cần hỗ trợ ngay vui lòng bấm nút "${UI_TEXT.TALK_TO_HUMAN}" ạ.`,
 };
