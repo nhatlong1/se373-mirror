@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from core.exceptions import (
     BadRequestError,
     NotFoundError,
+    UnauthorizedError,
     register_exception_handlers,
 )
 
@@ -39,6 +40,13 @@ def create_app_with_handlers() -> FastAPI:
         raise HTTPException(
             status_code=401,
             detail="Unauthorized",
+            headers={"WWW-Authenticate": "Bearer realm='BizCare'"},
+        )
+
+    @app.get("/custom-auth-error")
+    def trigger_custom_auth_error():
+        raise UnauthorizedError(
+            detail="Authentication token required.",
             headers={"WWW-Authenticate": "Bearer realm='BizCare'"},
         )
 
@@ -104,6 +112,20 @@ def test_http_exception_preserves_headers():
     assert "error" in data
     assert data["error"]["status"] == 401
     assert data["error"]["title"] == "Unauthorized"
+
+
+def test_custom_unauthorized_exception_preserves_headers():
+    """Verify custom UnauthorizedError response preserves custom headers like WWW-Authenticate."""
+    client = TestClient(create_app_with_handlers())
+    response = client.get("/custom-auth-error")
+    assert response.status_code == 401
+    assert "www-authenticate" in response.headers
+    assert response.headers["www-authenticate"] == "Bearer realm='BizCare'"
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 401
+    assert data["error"]["title"] == "Unauthorized"
+    assert data["error"]["detail"] == "Authentication token required."
 
 
 def test_validation_error_rfc9457():

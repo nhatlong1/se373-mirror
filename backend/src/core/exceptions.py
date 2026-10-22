@@ -24,6 +24,7 @@ class AppException(Exception):
         detail: Optional[str] = None,
         type_uri: str = "about:blank",
         invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> None:
         """Initialize application exception with RFC 9457 attributes."""
         self.status_code = status_code
@@ -31,6 +32,7 @@ class AppException(Exception):
         self.detail = detail
         self.type_uri = type_uri
         self.invalid_params = invalid_params
+        self.headers = headers
         super().__init__(self.detail or self.title)
 
     @staticmethod
@@ -49,6 +51,7 @@ class NotFoundError(AppException):
         self,
         detail: Optional[str] = "Resource not found",
         invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> None:
         """Initialize 404 Not Found exception."""
         super().__init__(
@@ -56,6 +59,7 @@ class NotFoundError(AppException):
             title="Not Found",
             detail=detail,
             invalid_params=invalid_params,
+            headers=headers,
         )
 
 
@@ -66,6 +70,7 @@ class BadRequestError(AppException):
         self,
         detail: Optional[str] = "Bad Request",
         invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> None:
         """Initialize 400 Bad Request exception."""
         super().__init__(
@@ -73,6 +78,7 @@ class BadRequestError(AppException):
             title="Bad Request",
             detail=detail,
             invalid_params=invalid_params,
+            headers=headers,
         )
 
 
@@ -83,6 +89,7 @@ class UnauthorizedError(AppException):
         self,
         detail: Optional[str] = "Unauthorized",
         invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> None:
         """Initialize 401 Unauthorized exception."""
         super().__init__(
@@ -90,6 +97,7 @@ class UnauthorizedError(AppException):
             title="Unauthorized",
             detail=detail,
             invalid_params=invalid_params,
+            headers=headers,
         )
 
 
@@ -100,6 +108,7 @@ class ForbiddenError(AppException):
         self,
         detail: Optional[str] = "Forbidden",
         invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> None:
         """Initialize 403 Forbidden exception."""
         super().__init__(
@@ -107,6 +116,7 @@ class ForbiddenError(AppException):
             title="Forbidden",
             detail=detail,
             invalid_params=invalid_params,
+            headers=headers,
         )
 
 
@@ -149,6 +159,7 @@ async def app_exception_handler(
         instance=request.url.path,
         type_uri=app_exc.type_uri,
         invalid_params=app_exc.invalid_params,
+        headers=app_exc.headers,
     )
 
 
