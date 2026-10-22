@@ -35,8 +35,8 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       <div
         className={`max-w-[82%] whitespace-pre-line break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
           isUser
-            ? "bg-gradient-to-tr from-blue-600 to-indigo-600 text-white rounded-br-xs shadow-sm shadow-blue-500/10"
-            : "bg-zinc-100 dark:bg-zinc-850 text-zinc-900 dark:text-zinc-100 rounded-bl-xs border border-zinc-200/70 dark:border-zinc-800 shadow-xs"
+            ? "bg-gradient-to-tr from-blue-600 to-indigo-600 text-white rounded-br-sm shadow-sm shadow-blue-500/10"
+            : "bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 rounded-bl-sm border border-zinc-200/70 dark:border-zinc-700/60 shadow-sm"
         }`}
       >
         {message.text}
