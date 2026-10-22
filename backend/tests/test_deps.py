@@ -1,12 +1,13 @@
 """Unit tests for centralized FastAPI dependencies and tenant extraction."""
 
-from typing import Annotated
+from typing import Annotated, Optional
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from api.deps import (
     HEADER_WORKSPACE_ID,
+    get_optional_tenant_context,
     get_tenant_context,
 )
 from core.config import Settings, get_settings
@@ -24,6 +25,12 @@ def create_deps_app() -> FastAPI:
         tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     ):
         return {"workspace_id": tenant.workspace_id}
+
+    @app.get("/tenant-optional")
+    def optional_route(
+        tenant: Annotated[Optional[TenantContext], Depends(get_optional_tenant_context)],
+    ):
+        return {"workspace_id": tenant.workspace_id if tenant else None}
 
     @app.get("/settings-route")
     def settings_route(
@@ -75,3 +82,36 @@ def test_get_settings_dependency():
     response = client.get("/settings-route")
     assert response.status_code == 200
     assert response.json() == {"app_name": "BizCare API"}
+
+
+def test_tenant_context_invalid_characters():
+    """Verify 400 Bad Request when X-Workspace-ID contains invalid characters."""
+    client = TestClient(create_deps_app())
+    response = client.get(
+        "/tenant-protected",
+        headers={HEADER_WORKSPACE_ID: "../../invalid/tenant!"},
+    )
+    assert response.status_code == 400
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 400
+    assert "Invalid 'X-Workspace-ID' format" in data["error"]["detail"]
+
+
+def test_optional_tenant_context_provided():
+    """Verify optional tenant dependency returns context when header is provided."""
+    client = TestClient(create_deps_app())
+    response = client.get(
+        "/tenant-optional",
+        headers={HEADER_WORKSPACE_ID: "tenant_opt_999"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"workspace_id": "tenant_opt_999"}
+
+
+def test_optional_tenant_context_omitted():
+    """Verify optional tenant dependency returns None when header is missing."""
+    client = TestClient(create_deps_app())
+    response = client.get("/tenant-optional")
+    assert response.status_code == 200
+    assert response.json() == {"workspace_id": None}

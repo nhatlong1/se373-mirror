@@ -35,3 +35,18 @@ def test_app_cors_headers():
     )
     assert response.status_code == 200
     assert "access-control-allow-origin" in response.headers
+
+    get_response = client.get("/health", headers={"Origin": "http://localhost:3000"})
+    assert "access-control-expose-headers" in get_response.headers
+    assert HEADER_REQUEST_ID.lower() in get_response.headers["access-control-expose-headers"].lower()
+
+
+def test_health_only_on_global_route():
+    """Verify /health is available only at global root, not /api/v1/health."""
+    client = TestClient(app, raise_server_exceptions=False)
+    global_res = client.get("/health")
+    assert global_res.status_code == 200
+    assert global_res.json()["status"] == "ok"
+
+    v1_res = client.get("/api/v1/health")
+    assert v1_res.status_code == 404

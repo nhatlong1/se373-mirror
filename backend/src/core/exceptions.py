@@ -4,9 +4,10 @@ import logging
 from http import HTTPStatus
 from typing import Any, Callable, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from schemas.common import ErrorEnvelope, RFC9457Error
 
@@ -116,6 +117,7 @@ def _build_error_response(
     instance: Optional[str],
     type_uri: str = "about:blank",
     invalid_params: Optional[List[Dict[str, Any]]] = None,
+    headers: Optional[Dict[str, str]] = None,
 ) -> JSONResponse:
     """Helper to build RFC 9457 ErrorEnvelope JSONResponse."""
     error_obj = RFC9457Error(
@@ -130,6 +132,7 @@ def _build_error_response(
     return JSONResponse(
         status_code=status_code,
         content=envelope.model_dump(exclude_none=True),
+        headers=headers,
     )
 
 
@@ -154,13 +157,14 @@ async def http_exception_handler(
     exc: Any,
 ) -> JSONResponse:
     """Handle standard Starlette/FastAPI HTTPExceptions."""
-    http_exc: HTTPException = exc
+    http_exc: StarletteHTTPException = exc
     title = AppException._get_default_title(http_exc.status_code)
     return _build_error_response(
         status_code=http_exc.status_code,
         title=title,
         detail=str(http_exc.detail) if http_exc.detail else None,
         instance=request.url.path,
+        headers=http_exc.headers,
     )
 
 
@@ -196,8 +200,12 @@ async def unhandled_exception_handler(
     exc: Any,
 ) -> JSONResponse:
     """Catch-all handler for unexpected internal exceptions."""
+    req_id = getattr(request.state, "request_id", "unknown")
     logger.exception(
-        "Unhandled server error processing %s: %s", request.url.path, exc
+        "Unhandled server error [%s] processing %s: %s",
+        req_id,
+        request.url.path,
+        exc,
     )
     return _build_error_response(
         status_code=500,
@@ -211,7 +219,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     """Register all centralized RFC 9457 exception handlers on the app."""
     handler_map: Dict[Any, Callable[..., Any]] = {
         AppException: app_exception_handler,
-        HTTPException: http_exception_handler,
+        StarletteHTTPException: http_exception_handler,
         RequestValidationError: validation_exception_handler,
         Exception: unhandled_exception_handler,
     }

@@ -1,5 +1,6 @@
 """Centralized FastAPI dependency injection providers."""
 
+import re
 from typing import Optional
 
 from fastapi import Header
@@ -8,6 +9,7 @@ from core.exceptions import BadRequestError
 from schemas.common import TenantContext
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
+WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 
 
 def get_tenant_context(
@@ -26,7 +28,7 @@ def get_tenant_context(
         Validated TenantContext instance.
 
     Raises:
-        BadRequestError: If the header is missing or empty.
+        BadRequestError: If the header is missing, empty, or format is invalid.
     """
     if not x_workspace_id or not x_workspace_id.strip():
         raise BadRequestError(
@@ -42,7 +44,22 @@ def get_tenant_context(
             ],
         )
 
-    return TenantContext(workspace_id=x_workspace_id.strip())
+    cleaned_id = x_workspace_id.strip()
+    if not WORKSPACE_ID_REGEX.match(cleaned_id):
+        raise BadRequestError(
+            detail=(
+                f"Invalid '{HEADER_WORKSPACE_ID}' format. "
+                "Must be 1-64 alphanumeric, dash, or underscore characters."
+            ),
+            invalid_params=[
+                {
+                    "name": f"header.{HEADER_WORKSPACE_ID}",
+                    "reason": "Must match regex ^[a-zA-Z0-9_-]{1,64}$",
+                }
+            ],
+        )
+
+    return TenantContext(workspace_id=cleaned_id)
 
 
 def get_optional_tenant_context(
@@ -55,4 +72,18 @@ def get_optional_tenant_context(
     """Extract optional tenant workspace context when not strictly required."""
     if not x_workspace_id or not x_workspace_id.strip():
         return None
-    return TenantContext(workspace_id=x_workspace_id.strip())
+    cleaned_id = x_workspace_id.strip()
+    if not WORKSPACE_ID_REGEX.match(cleaned_id):
+        raise BadRequestError(
+            detail=(
+                f"Invalid '{HEADER_WORKSPACE_ID}' format. "
+                "Must be 1-64 alphanumeric, dash, or underscore characters."
+            ),
+            invalid_params=[
+                {
+                    "name": f"header.{HEADER_WORKSPACE_ID}",
+                    "reason": "Must match regex ^[a-zA-Z0-9_-]{1,64}$",
+                }
+            ],
+        )
+    return TenantContext(workspace_id=cleaned_id)

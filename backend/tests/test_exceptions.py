@@ -34,6 +34,14 @@ def create_app_with_handlers() -> FastAPI:
     def trigger_http_error():
         raise HTTPException(status_code=403, detail="Access denied.")
 
+    @app.get("/auth-error")
+    def trigger_auth_error():
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized",
+            headers={"WWW-Authenticate": "Bearer realm='BizCare'"},
+        )
+
     @app.post("/validate")
     def trigger_validation(payload: SamplePayload):
         return {"count": payload.count}
@@ -85,6 +93,19 @@ def test_standard_http_exception():
     assert error["detail"] == "Access denied."
 
 
+def test_http_exception_preserves_headers():
+    """Verify HTTPException response preserves custom headers like WWW-Authenticate."""
+    client = TestClient(create_app_with_handlers())
+    response = client.get("/auth-error")
+    assert response.status_code == 401
+    assert "www-authenticate" in response.headers
+    assert response.headers["www-authenticate"] == "Bearer realm='BizCare'"
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 401
+    assert data["error"]["title"] == "Unauthorized"
+
+
 def test_validation_error_rfc9457():
     """Verify RequestValidationError yields 422 with invalid_params list."""
     client = TestClient(create_app_with_handlers())
@@ -109,3 +130,15 @@ def test_unhandled_exception_rfc9457():
     error = data["error"]
     assert error["status"] == 500
     assert error["title"] == "Internal Server Error"
+
+
+def test_routing_404_catches_http_exception():
+    """Verify unrouted path triggers 404 instead of falling back to 500 unhandled."""
+    client = TestClient(create_app_with_handlers(), raise_server_exceptions=False)
+    response = client.get("/non-existent-route")
+    assert response.status_code == 404
+    data = response.json()
+    assert "error" in data
+    error = data["error"]
+    assert error["status"] == 404
+    assert error["title"] == "Not Found"

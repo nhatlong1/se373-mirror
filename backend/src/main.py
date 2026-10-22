@@ -13,7 +13,11 @@ from api.v1.router import api_v1_router
 from core.config import SETTINGS
 from core.exceptions import register_exception_handlers
 from core.logging import setup_logging
-from core.middleware import AccessLogMiddleware, RequestIDMiddleware
+from core.middleware import (
+    HEADER_REQUEST_ID,
+    AccessLogMiddleware,
+    RequestIDMiddleware,
+)
 
 logger = logging.getLogger("bizcare.main")
 
@@ -51,6 +55,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[HEADER_REQUEST_ID],
     )
 
     # Logging and correlation middleware

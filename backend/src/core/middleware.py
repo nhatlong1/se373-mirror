@@ -1,6 +1,7 @@
 """Middleware components for request correlation and access logging."""
 
 import logging
+import re
 import time
 import uuid
 from typing import Awaitable, Callable
@@ -10,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 HEADER_REQUEST_ID = "X-Request-ID"
+SAFE_REQUEST_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 logger = logging.getLogger("bizcare.access")
 
 
@@ -22,11 +24,12 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         """Process incoming request and inject X-Request-ID header."""
-        req_id = request.headers.get(HEADER_REQUEST_ID)
-        if not req_id or not req_id.strip():
-            req_id = str(uuid.uuid4())
+        raw_id = request.headers.get(HEADER_REQUEST_ID)
+        cleaned_id = raw_id.strip() if raw_id else ""
+        if cleaned_id and SAFE_REQUEST_ID_REGEX.match(cleaned_id):
+            req_id = cleaned_id
         else:
-            req_id = req_id.strip()
+            req_id = str(uuid.uuid4())
 
         # Attach to request state for downstream handlers and logging
         request.state.request_id = req_id
