@@ -1,6 +1,6 @@
 """Unit tests for centralized FastAPI dependencies and tenant extraction."""
 
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -28,7 +28,7 @@ def create_deps_app() -> FastAPI:
 
     @app.get("/tenant-optional")
     def optional_route(
-        tenant: Annotated[Optional[TenantContext], Depends(get_optional_tenant_context)],
+        tenant: Annotated[TenantContext | None, Depends(get_optional_tenant_context)],
     ):
         return {"workspace_id": tenant.workspace_id if tenant else None}
 

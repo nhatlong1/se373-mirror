@@ -15,6 +15,7 @@ BASE_VALID_OPENAI_ENV = {
     "QDRANT_URL": "http://127.0.0.1:6333",
     "QDRANT_API_KEY": "test-qdrant-key",
     "FS_S3_ENDPOINT": "http://127.0.0.1:8333",
+    "FS_S3_REGION": "us-east-1",
     "SEAWEEDFS_ACCESS_KEY": "test-seaweedfs-access",
     "SEAWEEDFS_SECRET_KEY": "test-seaweedfs-secret",
     "EMBEDDING_ENDPOINT": "http://127.0.0.1:9379/v1",
@@ -35,6 +36,7 @@ def test_settings_valid_openai():
         assert settings.qdrant_url == "http://127.0.0.1:6333"
         assert settings.qdrant_api_key == "test-qdrant-key"
         assert settings.fs_s3_endpoint == "http://127.0.0.1:8333"
+        assert settings.fs_s3_region == "us-east-1"
         assert settings.seaweedfs_access_key == "test-seaweedfs-access"
         assert settings.seaweedfs_secret_key == "test-seaweedfs-secret"
         assert settings.embedding_endpoint == "http://127.0.0.1:9379/v1"
@@ -147,3 +149,12 @@ def test_get_settings_cached():
     s1 = get_settings()
     s2 = get_settings()
     assert s1 is s2
+
+
+def test_settings_fs_s3_region_default():
+    """Verify that FS_S3_REGION defaults to us-east-1 when omitted."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env.pop("FS_S3_REGION", None)
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.fs_s3_region == "us-east-1"

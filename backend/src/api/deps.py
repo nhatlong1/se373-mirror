@@ -1,7 +1,6 @@
 """Centralized FastAPI dependency injection providers."""
 
 import re
-from typing import Optional
 
 from fastapi import Header
 
@@ -42,7 +41,7 @@ def _validate_workspace_id(raw_id: str) -> str:
 
 
 def get_tenant_context(
-    x_workspace_id: Optional[str] = Header(
+    x_workspace_id: str | None = Header(
         default=None,
         alias=HEADER_WORKSPACE_ID,
         description="Tenant workspace identifier header.",
@@ -77,12 +76,12 @@ def get_tenant_context(
 
 
 def get_optional_tenant_context(
-    x_workspace_id: Optional[str] = Header(
+    x_workspace_id: str | None = Header(
         default=None,
         alias=HEADER_WORKSPACE_ID,
         description="Optional tenant workspace identifier header.",
     ),
-) -> Optional[TenantContext]:
+) -> TenantContext | None:
     """Extract optional tenant workspace context when not strictly required."""
     if not x_workspace_id or not x_workspace_id.strip():
         return None
