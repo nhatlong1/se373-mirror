@@ -51,7 +51,7 @@ class KnowledgeEmbedder:
         if not texts:
             return []
 
-        all_embeddings: List[List[float]] = []
+        all_embeddings: list[list[float]] = []
         for i in range(0, len(texts), self.batch_size):
             batch = texts[i : i + self.batch_size]
             batch_vectors = self._client.embed_documents(batch)
@@ -66,6 +66,6 @@ class KnowledgeEmbedder:
 
         return all_embeddings
 
-    def embed_query(self, query: str) -> List[float]:
+    def embed_query(self, query: str) -> list[float]:
         """Generate embedding for a single user query."""
         return self._client.embed_query(query)
