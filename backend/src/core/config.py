@@ -1,14 +1,32 @@
 """Application configuration and immutable module-level settings."""
 
 import os
+from enum import StrEnum
 from typing import List, Optional
 
 import dotenv
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from schemas.base import BaseSchema
 
 dotenv.load_dotenv()
+
+
+class ModelProvider(StrEnum):
+    """Supported model provider enum values.
+
+    Attributes:
+        OPENAI: OpenAI or OpenAI-compatible model endpoint (e.g. LiteRT, vLLM, Ollama).
+            Requires OPENAI_API_KEY and OPENAI_BASE_URL.
+        GEMINI: Google Gemini API via langchain-google-genai.
+            Requires GOOGLE_API_KEY.
+        VERTEXAI: Google Cloud Vertex AI via Google Cloud project SDK.
+            Requires GOOGLE_PROJECT_ID.
+    """
+
+    OPENAI = "openai"
+    GEMINI = "gemini"
+    VERTEXAI = "vertexai"
 
 
 class Settings(BaseSchema):
@@ -64,47 +82,42 @@ class Settings(BaseSchema):
         description="Path for OpenAPI JSON schema or None to disable.",
     )
 
-    # External services
+    # External services (Required: fail-fast on startup if missing or empty)
     qdrant_url: str = Field(
-        default="http://127.0.0.1:6333",
         description="Qdrant vector store REST endpoint.",
     )
-    qdrant_grpc_url: str = Field(
-        default="http://127.0.0.1:6334",
+    qdrant_grpc_url: Optional[str] = Field(
+        default=None,
         description="Qdrant vector store gRPC endpoint.",
     )
-    qdrant_api_key: Optional[str] = Field(
-        default=None,
-        description="Optional API key for Qdrant authentication.",
+    qdrant_api_key: str = Field(
+        description="API key for Qdrant authentication.",
     )
     fs_s3_endpoint: str = Field(
-        default="http://127.0.0.1:8333",
         description="SeaweedFS S3 document store endpoint.",
     )
-    seaweedfs_access_key: Optional[str] = Field(
-        default=None,
-        description=(
-            "Master/admin access key for SeaweedFS S3. Tenants are isolated by"
-            " bucket, requiring elevated permissions to manage per-tenant"
-            " storage."
-        ),
+    seaweedfs_access_key: str = Field(
+        description="Master/admin access key for SeaweedFS S3.",
     )
-    seaweedfs_secret_key: Optional[str] = Field(
-        default=None,
-        description=(
-            "Master/admin secret key for SeaweedFS S3. Tenants are isolated by"
-            " bucket, requiring elevated permissions to manage per-tenant"
-            " storage."
-        ),
+    seaweedfs_secret_key: str = Field(
+        description="Master/admin secret key for SeaweedFS S3.",
+    )
+
+    # LiteRT-LM / Dedicated Embedding Service
+    embedding_endpoint: str = Field(
+        description="Base URL for OpenAI-compatible embedding service.",
+    )
+    embedding_model: str = Field(
+        description="Designated text-only embedding model identifier.",
     )
 
     # Model providers (Dual-provider architecture: Google/Vertex AI & OpenAI-compatible)
-    model_provider: str = Field(
-        default="gemini",
-        description=(
-            "Primary model provider identifier (e.g., 'gemini', 'vertexai', "
-            "'openai', or OpenAI-compatible endpoint)."
-        ),
+    model_provider: ModelProvider = Field(
+        default=ModelProvider.OPENAI,
+        description="Primary model provider identifier ('openai', 'gemini', 'vertexai').",
+    )
+    model_id: str = Field(
+        description="Primary model identifier for the active provider.",
     )
     openai_api_key: Optional[str] = Field(
         default=None,
@@ -123,9 +136,46 @@ class Settings(BaseSchema):
         description="Google Cloud project ID when using Vertex AI.",
     )
     google_location: Optional[str] = Field(
-        default="us-central1",
+        default="global",
         description="Google Cloud region/location when using Vertex AI.",
     )
+
+    @model_validator(mode="after")
+    def validate_infrastructure_and_provider_keys(self) -> "Settings":
+        """Strict fail-fast validation for infrastructure endpoints, credentials, and model provider settings."""
+        if not self.qdrant_url or not self.qdrant_url.strip():
+            raise ValueError("QDRANT_URL is required and cannot be empty.")
+        if not self.qdrant_api_key or not self.qdrant_api_key.strip():
+            raise ValueError("QDRANT_API_KEY is required and cannot be empty.")
+
+        if not self.fs_s3_endpoint or not self.fs_s3_endpoint.strip():
+            raise ValueError("FS_S3_ENDPOINT is required and cannot be empty.")
+        if not self.seaweedfs_access_key or not self.seaweedfs_access_key.strip():
+            raise ValueError("SEAWEEDFS_ACCESS_KEY is required and cannot be empty.")
+        if not self.seaweedfs_secret_key or not self.seaweedfs_secret_key.strip():
+            raise ValueError("SEAWEEDFS_SECRET_KEY is required and cannot be empty.")
+
+        if not self.embedding_endpoint or not self.embedding_endpoint.strip():
+            raise ValueError("EMBEDDING_ENDPOINT is required and cannot be empty.")
+        if not self.embedding_model or not self.embedding_model.strip():
+            raise ValueError("EMBEDDING_MODEL is required and cannot be empty.")
+
+        if not self.model_id or not self.model_id.strip():
+            raise ValueError("MODEL_ID is required and cannot be empty.")
+
+        if self.model_provider == ModelProvider.OPENAI:
+            if not self.openai_api_key or not self.openai_api_key.strip():
+                raise ValueError("OPENAI_API_KEY is required when MODEL_PROVIDER is 'openai'.")
+            if not self.openai_base_url or not self.openai_base_url.strip():
+                raise ValueError("OPENAI_BASE_URL is required when MODEL_PROVIDER is 'openai'.")
+        elif self.model_provider == ModelProvider.GEMINI:
+            if not self.google_api_key or not self.google_api_key.strip():
+                raise ValueError("GOOGLE_API_KEY is required when MODEL_PROVIDER is 'gemini'.")
+        elif self.model_provider == ModelProvider.VERTEXAI:
+            if not self.google_project_id or not self.google_project_id.strip():
+                raise ValueError("GOOGLE_PROJECT_ID is required when MODEL_PROVIDER is 'vertexai'.")
+
+        return self
 
 
 def _parse_bool(val: Optional[str], default: bool = False) -> bool:
@@ -162,19 +212,22 @@ def load_settings() -> Settings:
         docs_url=os.getenv("DOCS_URL", "/docs"),
         redoc_url=os.getenv("REDOC_URL", "/redoc"),
         openapi_url=os.getenv("OPENAPI_URL", "/openapi.json"),
-        qdrant_url=os.getenv("QDRANT_URL", "http://127.0.0.1:6333"),
-        qdrant_grpc_url=os.getenv("QDRANT_GRPC_URL", "http://127.0.0.1:6334"),
-        qdrant_api_key=os.getenv("QDRANT_API_KEY"),
-        fs_s3_endpoint=os.getenv("FS_S3_ENDPOINT", "http://127.0.0.1:8333"),
+        qdrant_url=os.getenv("QDRANT_URL", ""),
+        qdrant_grpc_url=os.getenv("QDRANT_GRPC_URL"),
+        qdrant_api_key=os.getenv("QDRANT_API_KEY", ""),
+        fs_s3_endpoint=os.getenv("FS_S3_ENDPOINT", ""),
         seaweedfs_access_key=(
-            os.getenv("SEAWEEDFS_ACCESS_KEY") or os.getenv("FS_S3_BOOTSTRAP_ACCESS_KEY")
+            os.getenv("SEAWEEDFS_ACCESS_KEY") or os.getenv("FS_S3_BOOTSTRAP_ACCESS_KEY") or ""
         ),
         seaweedfs_secret_key=(
-            os.getenv("SEAWEEDFS_SECRET_KEY") or os.getenv("FS_S3_BOOTSTRAP_SECRET_KEY")
+            os.getenv("SEAWEEDFS_SECRET_KEY") or os.getenv("FS_S3_BOOTSTRAP_SECRET_KEY") or ""
         ),
-        model_provider=os.getenv("MODEL_PROVIDER", "gemini"),
+        embedding_endpoint=os.getenv("EMBEDDING_ENDPOINT", ""),
+        embedding_model=os.getenv("EMBEDDING_MODEL", ""),
+        model_provider=os.getenv("MODEL_PROVIDER", "openai"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),
         openai_base_url=(os.getenv("OPENAI_BASE_URL") or os.getenv("OPENAI_API_BASE")),
+        model_id=os.getenv("MODEL_ID", ""),
         google_api_key=os.getenv("GOOGLE_API_KEY"),
         google_project_id=(
             os.getenv("GOOGLE_PROJECT_ID") or os.getenv("GOOGLE_CLOUD_PROJECT")
@@ -182,7 +235,7 @@ def load_settings() -> Settings:
         google_location=(
             os.getenv("GOOGLE_LOCATION")
             or os.getenv("GOOGLE_CLOUD_LOCATION")
-            or "us-central1"
+            or "global"
         ),
     )
 
