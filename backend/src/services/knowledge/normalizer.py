@@ -20,7 +20,7 @@ class DocumentNormalizer:
 
     def normalize_markdown(self, file_path: Path) -> str:
         """Read Markdown file contents as string."""
-        return file_path.read_text(encoding="utf-8")
+        return file_path.read_text(encoding="utf-8-sig")
 
     def normalize_html(self, file_path: Path) -> str:
         """Convert HTML file to Markdown."""
@@ -32,18 +32,21 @@ class DocumentNormalizer:
 
     def normalize_xlsx(self, file_path: Path) -> list[tuple[str, str]]:
         """Extract multi-sheet XLSX file into CSV text per sheet."""
-        wb = openpyxl.load_workbook(file_path, data_only=True)
         sheets_data: list[tuple[str, str]] = []
-        for sheet_name in wb.sheetnames:
-            sheet = wb[sheet_name]
-            buffer = io.StringIO()
-            writer = csv.writer(buffer)
-            has_data = False
-            for row in sheet.iter_rows(values_only=True):
-                if any(cell is not None for cell in row):
-                    writer.writerow(["" if cell is None else str(cell) for cell in row])
-                    has_data = True
-            if has_data:
-                sheets_data.append((sheet_name, buffer.getvalue().strip()))
+        wb = openpyxl.load_workbook(file_path, data_only=True)
+        try:
+            for sheet_name in wb.sheetnames:
+                sheet = wb[sheet_name]
+                buffer = io.StringIO()
+                writer = csv.writer(buffer, lineterminator="\n")
+                has_data = False
+                for row in sheet.iter_rows(values_only=True):
+                    if any(cell is not None for cell in row):
+                        writer.writerow(["" if cell is None else str(cell) for cell in row])
+                        has_data = True
+                if has_data:
+                    sheets_data.append((sheet_name, buffer.getvalue().strip()))
+        finally:
+            wb.close()
 
         return sheets_data

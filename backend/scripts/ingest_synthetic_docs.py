@@ -122,6 +122,9 @@ def main() -> None:
         f"Final Report: {total_docs} docs processed, {total_chunks} chunks, {total_failed} failures."
     )
 
+    if total_failed > 0:
+        sys.exit(1)
+
 
 if __name__ == "__main__":
     main()

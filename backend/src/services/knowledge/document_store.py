@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import boto3
 from botocore.exceptions import ClientError
@@ -48,23 +49,38 @@ class DocumentStore:
             aws_secret_access_key=self.secret_key,
             region_name=self.region_name,
         )
+        self._known_buckets: set[str] = set()
 
     @staticmethod
     def get_workspace_bucket(workspace_id: str) -> str:
         """Derive standard workspace bucket name from workspace identifier."""
-        # S3 bucket names must be lowercase and cannot contain underscores
+        # S3 bucket names must be lowercase, alphanumeric/hyphens, and <= 63 characters
         cleaned_id = workspace_id.lower().replace("_", "-")
-        return f"ws-{cleaned_id}"
+        prefix = "ws-"
+        max_id_len = 63 - len(prefix)
+        truncated = cleaned_id[:max_id_len].rstrip("-")
+        return f"{prefix}{truncated}"
 
     def ensure_bucket_exists(self, workspace_id: str) -> str:
         """Ensure the tenant-isolated bucket exists in S3-compatible storage."""
         bucket = self.get_workspace_bucket(workspace_id)
+        if bucket in self._known_buckets:
+            return bucket
+
         try:
             self._s3.head_bucket(Bucket=bucket)
+            self._known_buckets.add(bucket)
         except ClientError as exc:
-            error_code = exc.response.get("Error", {}).get("Code", "")
-            if error_code in ("404", "NoSuchBucket", "NotFound"):
-                self._s3.create_bucket(Bucket=bucket)
+            error_code = str(exc.response.get("Error", {}).get("Code", ""))
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if error_code in ("404", "NoSuchBucket", "NotFound") or status_code == 404:
+                kwargs: dict[str, Any] = {"Bucket": bucket}
+                if self.region_name != "us-east-1":
+                    kwargs["CreateBucketConfiguration"] = {
+                        "LocationConstraint": self.region_name
+                    }
+                self._s3.create_bucket(**kwargs)
+                self._known_buckets.add(bucket)
                 logger.info("Created S3 bucket: %s", bucket)
             else:
                 raise
@@ -98,16 +114,16 @@ class DocumentStore:
         file_sha256 = hashlib.sha256(content_bytes).hexdigest()
         storage_key = f"documents/{doc_id}/v{version}/{filename}"
 
-        # 1. Upload original document
+        # 1. Upload original document (URL-encode metadata to ensure ASCII-safe HTTP headers)
         self._s3.put_object(
             Bucket=bucket,
             Key=storage_key,
             Body=content_bytes,
             Metadata={
-                "doc_id": doc_id,
-                "version": version,
+                "doc_id": quote(doc_id, safe=""),
+                "version": quote(version, safe=""),
                 "sha256": file_sha256,
-                "workspace_id": workspace_id,
+                "workspace_id": quote(workspace_id, safe=""),
             },
         )
 

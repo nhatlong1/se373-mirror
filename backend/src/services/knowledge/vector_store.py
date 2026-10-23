@@ -39,9 +39,7 @@ class VectorStore:
     def ensure_collection_exists(self, workspace_id: str) -> str:
         """Ensure the collection exists with 768 dimensions and keyword payload indexes."""
         collection_name = self.get_workspace_collection_name(workspace_id)
-        collections = [c.name for c in self._client.get_collections().collections]
-
-        if collection_name not in collections:
+        if not self._client.collection_exists(collection_name):
             self._client.create_collection(
                 collection_name=collection_name,
                 vectors_config=models.VectorParams(
@@ -127,6 +125,32 @@ class VectorStore:
             collection_name,
         )
         return total_upserted
+
+    def delete_document_chunks(self, workspace_id: str, doc_id: str) -> None:
+        """Delete all points associated with a specific doc_id in the workspace collection."""
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        if not self._client.collection_exists(collection_name):
+            return
+
+        self._client.delete(
+            collection_name=collection_name,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="doc_id",
+                            match=models.MatchValue(value=doc_id),
+                        )
+                    ]
+                )
+            ),
+            wait=True,
+        )
+        logger.info(
+            "Purged existing vector points for doc_id '%s' in collection '%s'",
+            doc_id,
+            collection_name,
+        )
 
     def get_collection_point_count(self, workspace_id: str) -> int:
         """Return total point count in the workspace collection."""

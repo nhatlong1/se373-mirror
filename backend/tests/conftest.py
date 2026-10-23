@@ -1,7 +1,6 @@
 """Shared pytest fixtures for API testing."""
 
 import os
-from typing import Dict
 
 import dotenv
 import pytest
@@ -40,12 +39,12 @@ def setup_test_env(monkeypatch):
 
 
 @pytest.fixture
-def tenant_headers() -> Dict[str, str]:
+def tenant_headers() -> dict[str, str]:
     """Provide standard tenant workspace headers."""
     return {HEADER_WORKSPACE_ID: "ws_default_test"}
 
 
 @pytest.fixture
-def request_id_headers() -> Dict[str, str]:
+def request_id_headers() -> dict[str, str]:
     """Provide client request correlation headers."""
     return {HEADER_REQUEST_ID: "req_test_fixed_12345"}

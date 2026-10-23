@@ -74,5 +74,144 @@ def test_pipeline_with_mocked_stores(tmp_path: Path):
 
     # Verify mock interactions
     mock_embedder.embed_texts.assert_called_once()
+    mock_vector_store.delete_document_chunks.assert_called_once_with(
+        "moc-mien-florist", "data.csv"
+    )
     mock_vector_store.upsert_chunks.assert_called_once()
     mock_doc_store.store_document.assert_called_once()
+
+
+def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
+    """Verify that multi-sheet XLSX documents keep uniform doc_id across chunks."""
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Sheet1"
+    ws1.append(["Col1", "Col2"])
+    ws1.append(["Val1", "Val2"])
+
+    ws2 = wb.create_sheet("Sheet2")
+    ws2.append(["ColA", "ColB"])
+    ws2.append(["ValA", "ValB"])
+
+    test_file = tmp_path / "catalog.xlsx"
+    wb.save(test_file)
+
+    mock_embedder = MagicMock()
+    mock_embedder.embed_texts.return_value = [[0.1] * 768, [0.2] * 768]
+
+    mock_doc_store = MagicMock()
+    mock_vector_store = MagicMock()
+
+    pipeline = IngestionPipeline(
+        embedder=mock_embedder,
+        document_store=mock_doc_store,
+        vector_store=mock_vector_store,
+        dry_run=False,
+    )
+
+    status = pipeline.ingest_file(
+        test_file, workspace_id="test-ws", actor="test-runner"
+    )
+    assert status.status == "indexed"
+    assert status.doc_id == "catalog.xlsx"
+
+    # Verify that all upserted chunks have the same doc_id ("catalog.xlsx") and different indices
+    upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
+    assert len(upserted_chunks) == 2
+    assert upserted_chunks[0].metadata.doc_id == "catalog.xlsx"
+    assert upserted_chunks[1].metadata.doc_id == "catalog.xlsx"
+    assert upserted_chunks[0].metadata.chunk_index == 0
+    assert upserted_chunks[1].metadata.chunk_index == 1
+    assert upserted_chunks[0].metadata.section == "Sheet1"
+    assert upserted_chunks[1].metadata.section == "Sheet2"
+
+
+def test_ingest_file_custom_version(tmp_path: Path):
+    """Verify custom version string is passed to chunk metadata and document store."""
+    test_file = tmp_path / "policy_v2.md"
+    test_file.write_text("# Updated Policy\nNew policy terms.", encoding="utf-8")
+
+    mock_embedder = MagicMock()
+    mock_embedder.embed_texts.return_value = [[0.1] * 768]
+    mock_doc_store = MagicMock()
+    mock_vector_store = MagicMock()
+
+    pipeline = IngestionPipeline(
+        embedder=mock_embedder,
+        document_store=mock_doc_store,
+        vector_store=mock_vector_store,
+        dry_run=False,
+    )
+
+    status = pipeline.ingest_file(
+        test_file,
+        workspace_id="test-ws",
+        actor="reviewer",
+        version="2.0.0",
+    )
+    assert status.status == "indexed"
+
+    # Verify store_document received version "2.0.0"
+    mock_doc_store.store_document.assert_called_once()
+    assert mock_doc_store.store_document.call_args[1]["version"] == "2.0.0"
+
+    # Verify vector store received chunks with version "2.0.0"
+    upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
+    assert upserted_chunks[0].metadata.version == "2.0.0"
+
+
+def test_ingest_directory_recursive_subfolders(tmp_path: Path):
+    """Verify that ingest_directory discovers files nested inside subdirectories."""
+    sub_dir = tmp_path / "policies" / "shipping"
+    sub_dir.mkdir(parents=True)
+    doc1 = sub_dir / "ship.md"
+    doc1.write_text("# Shipping Policy\nStandard shipping takes 2 days.", encoding="utf-8")
+    doc2 = tmp_path / "root.md"
+    doc2.write_text("# Root Doc\nRoot details.", encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    report = pipeline.ingest_directory(tmp_path, workspace_id="test-ws", actor="test")
+
+    assert report.total_documents == 2
+    assert report.succeeded_documents == 2
+    uris = [d.uri for d in report.documents]
+    assert any("ship.md" in u for u in uris)
+    assert any("root.md" in u for u in uris)
+
+
+def test_document_store_workspace_bucket_and_unicode_metadata():
+    """Verify bucket name <= 63 characters and metadata URL-encoding for non-ASCII doc_id."""
+    from services.knowledge.document_store import DocumentStore
+
+    # Verify bucket name length limit <= 63 chars for 64-character workspace_id
+    long_ws_id = "a" * 64
+    bucket_name = DocumentStore.get_workspace_bucket(long_ws_id)
+    assert len(bucket_name) <= 63
+    assert bucket_name.startswith("ws-")
+    assert not bucket_name.endswith("-")
+
+    # Mock S3 client to verify URL-encoding of non-ASCII metadata
+    mock_s3 = MagicMock()
+    doc_store = DocumentStore.__new__(DocumentStore)
+    doc_store._s3 = mock_s3
+    doc_store.region_name = "us-east-1"
+    doc_store.ensure_bucket_exists = MagicMock(return_value="ws-test")
+
+    doc_store.store_document(
+        workspace_id="test-ws",
+        doc_id="Chính sách bảo hành.md",
+        version="1.0.0",
+        filename="Chính sách bảo hành.md",
+        content_bytes=b"sample content",
+        actor="test",
+    )
+
+    mock_s3.put_object.assert_called()
+    first_call_kwargs = mock_s3.put_object.call_args_list[0][1]
+    assert "Metadata" in first_call_kwargs
+    meta = first_call_kwargs["Metadata"]
+    # doc_id must be ASCII / URL-encoded, containing no raw non-ASCII unicode
+    assert meta["doc_id"].isascii()
+    assert "%" in meta["doc_id"]

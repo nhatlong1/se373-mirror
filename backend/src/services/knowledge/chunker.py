@@ -61,6 +61,16 @@ class StructureAwareChunker:
             if not current_section_lines:
                 return
 
+            # Exclude standalone heading lines without body content from creating empty chunks
+            has_body = any(
+                not re.match(r"^(#{1,6})\s+(.+)$", line.strip())
+                for line in current_section_lines
+                if line.strip()
+            )
+            if not has_body:
+                current_section_lines = []
+                return
+
             text_content = "\n".join(current_section_lines).strip()
             current_section_lines = []
 
@@ -182,6 +192,7 @@ class StructureAwareChunker:
         doc_meta: DocumentMetadata,
         csv_text: str,
         section_name: str | None = None,
+        start_chunk_index: int = 0,
     ) -> list[ProcessedChunk]:
         """Split CSV into batches, ensuring every chunk embeds the complete header row.
 
@@ -189,6 +200,7 @@ class StructureAwareChunker:
             doc_meta: Document level metadata.
             csv_text: Valid CSV string with header row.
             section_name: Optional section identifier (e.g. sheet name).
+            start_chunk_index: Starting chunk sequence index for pagination/multi-sheet sets.
 
         Returns:
             List of ProcessedChunk objects, each embedding the header row.
@@ -201,14 +213,14 @@ class StructureAwareChunker:
         header = reader[0]
         data_rows = reader[1:]
         chunks: list[ProcessedChunk] = []
-        chunk_index = 0
+        chunk_index = start_chunk_index
         section = section_name or doc_meta.title or "Dữ liệu bảng"
 
         # Chunk in batches of rows
         for i in range(0, len(data_rows), self.table_batch_rows):
             batch = data_rows[i : i + self.table_batch_rows]
             output_buffer = io.StringIO()
-            writer = csv.writer(output_buffer)
+            writer = csv.writer(output_buffer, lineterminator="\n")
             # Embed header row into every chunk
             writer.writerow(header)
             writer.writerows(batch)

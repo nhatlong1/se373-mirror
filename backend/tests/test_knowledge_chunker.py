@@ -70,3 +70,20 @@ BH04,Bo Cam Tu Cau,480000
         assert lines[0] == "sku,ten_san_pham,gia_vnd"
         assert len(lines) == 3  # Header + 2 data rows
         assert chunk.metadata.section == "Bảng Giá Sản Phẩm"
+
+
+def test_markdown_chunking_skips_empty_adjacent_headings(sample_doc_meta):
+    """Verify that adjacent headings without body content do not produce empty chunks."""
+    chunker = StructureAwareChunker(max_chunk_chars=500)
+    markdown_text = """# Main Document Title
+## Section 1 Subheading
+Actual content of section 1.
+## Section 2 Subheading
+Actual content of section 2.
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    assert len(chunks) == 2
+    # Ensure no chunk contains solely "# Main Document Title"
+    for chunk in chunks:
+        assert chunk.text.strip() != "# Main Document Title"
+        assert "Actual content" in chunk.text

@@ -73,6 +73,7 @@ class IngestionPipeline:
         actor: str,
         custom_doc_id: str | None = None,
         custom_title: str | None = None,
+        version: str = "1.0.0",
     ) -> DocumentIngestionStatus:
         """Process a single document through steps 1 to 6.
 
@@ -82,18 +83,21 @@ class IngestionPipeline:
             actor: Identity of actor performing ingestion.
             custom_doc_id: Optional preset doc_id.
             custom_title: Optional preset customer-facing title.
+            version: Document revision string (defaults to '1.0.0').
 
         Returns:
             DocumentIngestionStatus recording the outcome.
         """
         file_path = Path(file_path)
-        uri = file_path.name
+        filename = file_path.name
+        doc_id = custom_doc_id or filename
+        title = custom_title or filename
         rel_uri = str(file_path).replace("\\", "/")
 
         # Step 1: Input Check
         if not file_path.exists():
             return DocumentIngestionStatus(
-                doc_id=custom_doc_id or file_path.stem,
+                doc_id=doc_id,
                 uri=rel_uri,
                 status="failed",
                 error=f"File does not exist: {file_path}",
@@ -102,7 +106,7 @@ class IngestionPipeline:
         ext = file_path.suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
             return DocumentIngestionStatus(
-                doc_id=custom_doc_id or file_path.stem,
+                doc_id=doc_id,
                 uri=rel_uri,
                 status="failed",
                 error=f"Unsupported file format '{ext}'",
@@ -110,24 +114,20 @@ class IngestionPipeline:
 
         if file_path.stat().st_size == 0:
             return DocumentIngestionStatus(
-                doc_id=custom_doc_id or file_path.name,
+                doc_id=doc_id,
                 uri=rel_uri,
                 status="failed",
                 error="File is empty (0 bytes)",
             )
 
         doc_type = SUPPORTED_EXTENSIONS[ext]
-        filename = file_path.name
 
         try:
             # Normalisation & Chunking
             normalized_chunks: list[ProcessedChunk] = []
-            doc_id = custom_doc_id or file_path.name
-            title = custom_title or file_path.name
-            version = "1.0.0"
 
             if doc_type == DocType.TXT:
-                raw_text = file_path.read_text(encoding="utf-8")
+                raw_text = file_path.read_text(encoding="utf-8-sig")
                 doc_meta = DocumentMetadata(
                     doc_id=doc_id,
                     workspace_id=workspace_id,
@@ -190,7 +190,7 @@ class IngestionPipeline:
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
 
             elif doc_type == DocType.CSV:
-                raw_text = file_path.read_text(encoding="utf-8")
+                raw_text = file_path.read_text(encoding="utf-8-sig")
                 doc_meta = DocumentMetadata(
                     doc_id=doc_id,
                     workspace_id=workspace_id,
@@ -204,11 +204,11 @@ class IngestionPipeline:
 
             elif doc_type == DocType.XLSX:
                 sheets = self.normalizer.normalize_xlsx(file_path)
+                chunk_offset = 0
                 for sheet_name, sheet_csv in sheets:
-                    sub_doc_id = f"{doc_id}_{sheet_name}"
                     sub_title = f"{title} - {sheet_name}"
                     doc_meta = DocumentMetadata(
-                        doc_id=sub_doc_id,
+                        doc_id=doc_id,
                         workspace_id=workspace_id,
                         title=sub_title,
                         uri=rel_uri,
@@ -217,8 +217,12 @@ class IngestionPipeline:
                         status=DocStatus.ACTIVE,
                     )
                     sheet_chunks = self.chunker.chunk_tabular_csv(
-                        doc_meta, sheet_csv, section_name=sheet_name
+                        doc_meta,
+                        sheet_csv,
+                        section_name=sheet_name,
+                        start_chunk_index=chunk_offset,
                     )
+                    chunk_offset += len(sheet_chunks)
                     normalized_chunks.extend(sheet_chunks)
 
             # Embed, store in S3, and index
@@ -232,24 +236,25 @@ class IngestionPipeline:
                 for chunk, emb in zip(normalized_chunks, embeddings):
                     chunk.embedding = emb
 
-                # 4b. Upsert into vector store
-                self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
-
                 # 5. Store original file & audit entry in S3
                 raw_bytes = file_path.read_bytes()
                 self.document_store.store_document(
                     workspace_id=workspace_id,
                     doc_id=doc_id,
-                    version=version if "version" in locals() else "1.0.0",
+                    version=version,
                     filename=filename,
                     content_bytes=raw_bytes,
                     actor=actor,
                     extra_metadata={"chunks_count": len(normalized_chunks)},
                 )
 
+                # 4b. Purge any stale vectors synchronously, then upsert new chunks
+                self.vector_store.delete_document_chunks(workspace_id, doc_id)
+                self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
+
             # Step 6: Report status
             return DocumentIngestionStatus(
-                doc_id=doc_id if "doc_id" in locals() else file_path.stem,
+                doc_id=doc_id,
                 uri=rel_uri,
                 chunks_count=len(normalized_chunks),
                 status="indexed",
@@ -258,7 +263,7 @@ class IngestionPipeline:
         except Exception as exc:
             logger.exception("Failed to ingest document '%s': %s", file_path, exc)
             return DocumentIngestionStatus(
-                doc_id=custom_doc_id or file_path.stem,
+                doc_id=doc_id,
                 uri=rel_uri,
                 chunks_count=0,
                 status="failed",
@@ -270,6 +275,7 @@ class IngestionPipeline:
         directory_path: Path,
         workspace_id: str,
         actor: str,
+        version: str = "1.0.0",
     ) -> IngestionReport:
         """Ingest all supported documents inside a directory for a workspace."""
         dir_path = Path(directory_path)
@@ -279,18 +285,20 @@ class IngestionPipeline:
             logger.error("Directory not found: %s", directory_path)
             return report
 
-        # Collect and sort files
+        # Collect and sort files (including nested subdirectories)
         candidate_files = sorted(
             [
                 f
-                for f in dir_path.iterdir()
+                for f in dir_path.rglob("*")
                 if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
             ]
         )
 
         report.total_documents = len(candidate_files)
         for f in candidate_files:
-            doc_status = self.ingest_file(f, workspace_id, actor=actor)
+            doc_status = self.ingest_file(
+                f, workspace_id, actor=actor, version=version
+            )
             report.documents.append(doc_status)
             if doc_status.status == "indexed":
                 report.succeeded_documents += 1
