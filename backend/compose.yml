@@ -24,6 +24,7 @@
 # - FS_S3_PORT=8333
 # - FS_ADMIN_USER=admin
 # - FS_ADMIN_PORT=23646
+# - FS_MASTER_PORT=9333
 # Fixed:
 # - QDRANT__SERVICE__JWT_RBAC=true
 # - QDRANT_ALLOW_RECOVERY_MODE=true
@@ -117,7 +118,8 @@ services:
     # container_name, so volume/filer/s3 can resolve it.
     command: "master -ip=fs-master -ip.bind=0.0.0.0 -mdir=/data"
 
-    # No published ports: anyone who can reach the master can obtain volume write tokens.
+    ports:
+      - ${FS_BIND_ADDRESS:-127.0.0.1}:${FS_MASTER_PORT:-9333}:9333
 
     volumes:
       - fs-master-data:/data
