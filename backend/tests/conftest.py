@@ -13,6 +13,7 @@ TEST_MOCK_ENV = {
     "QDRANT_URL": "http://127.0.0.1:6333",
     "QDRANT_API_KEY": "test-mock-qdrant-key",
     "FS_S3_ENDPOINT": "http://127.0.0.1:8333",
+    "FS_S3_REGION": "us-east-1",
     "SEAWEEDFS_ACCESS_KEY": "test-mock-access-key",
     "SEAWEEDFS_SECRET_KEY": "test-mock-secret-key",
     "EMBEDDING_ENDPOINT": "http://127.0.0.1:9379/v1",

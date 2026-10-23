@@ -2,7 +2,6 @@
 
 import os
 from enum import StrEnum
-from typing import List, Optional
 
 import dotenv
 from pydantic import Field, model_validator
@@ -63,21 +62,21 @@ class Settings(BaseSchema):
     )
 
     # Cross-Origin Resource Sharing
-    cors_origins: List[str] = Field(
+    cors_origins: list[str] = Field(
         default=["*"],
         description="Allowed CORS origin domains.",
     )
 
     # OpenAPI and Swagger documentation endpoints
-    docs_url: Optional[str] = Field(
+    docs_url: str | None = Field(
         default="/docs",
         description="Path for Swagger UI or None to disable.",
     )
-    redoc_url: Optional[str] = Field(
+    redoc_url: str | None = Field(
         default="/redoc",
         description="Path for ReDoc UI or None to disable.",
     )
-    openapi_url: Optional[str] = Field(
+    openapi_url: str | None = Field(
         default="/openapi.json",
         description="Path for OpenAPI JSON schema or None to disable.",
     )
@@ -86,7 +85,7 @@ class Settings(BaseSchema):
     qdrant_url: str = Field(
         description="Qdrant vector store REST endpoint.",
     )
-    qdrant_grpc_url: Optional[str] = Field(
+    qdrant_grpc_url: str | None = Field(
         default=None,
         description="Qdrant vector store gRPC endpoint.",
     )
@@ -94,16 +93,20 @@ class Settings(BaseSchema):
         description="API key for Qdrant authentication.",
     )
     fs_s3_endpoint: str = Field(
-        description="SeaweedFS S3 document store endpoint.",
+        description="S3-compatible document store endpoint.",
+    )
+    fs_s3_region: str = Field(
+        default="us-east-1",
+        description="Region name for S3-compatible document store.",
     )
     seaweedfs_access_key: str = Field(
-        description="Master/admin access key for SeaweedFS S3.",
+        description="Access key for S3-compatible document store.",
     )
     seaweedfs_secret_key: str = Field(
-        description="Master/admin secret key for SeaweedFS S3.",
+        description="Secret key for S3-compatible document store.",
     )
 
-    # LiteRT-LM / Dedicated Embedding Service
+    # Embedding Service (OpenAI-compatible)
     embedding_endpoint: str = Field(
         description="Base URL for OpenAI-compatible embedding service.",
     )
@@ -119,23 +122,23 @@ class Settings(BaseSchema):
     model_id: str = Field(
         description="Primary model identifier for the active provider.",
     )
-    openai_api_key: Optional[str] = Field(
+    openai_api_key: str | None = Field(
         default=None,
         description="API key for OpenAI or OpenAI-compatible provider.",
     )
-    openai_base_url: Optional[str] = Field(
+    openai_base_url: str | None = Field(
         default=None,
         description="Base URL for OpenAI-compatible endpoint.",
     )
-    google_api_key: Optional[str] = Field(
+    google_api_key: str | None = Field(
         default=None,
         description="API key for Google Gemini / Vertex AI API.",
     )
-    google_project_id: Optional[str] = Field(
+    google_project_id: str | None = Field(
         default=None,
         description="Google Cloud project ID when using Vertex AI.",
     )
-    google_location: Optional[str] = Field(
+    google_location: str | None = Field(
         default="global",
         description="Google Cloud region/location when using Vertex AI.",
     )
@@ -165,27 +168,35 @@ class Settings(BaseSchema):
 
         if self.model_provider == ModelProvider.OPENAI:
             if not self.openai_api_key or not self.openai_api_key.strip():
-                raise ValueError("OPENAI_API_KEY is required when MODEL_PROVIDER is 'openai'.")
+                raise ValueError(
+                    "OPENAI_API_KEY is required when MODEL_PROVIDER is 'openai'."
+                )
             if not self.openai_base_url or not self.openai_base_url.strip():
-                raise ValueError("OPENAI_BASE_URL is required when MODEL_PROVIDER is 'openai'.")
+                raise ValueError(
+                    "OPENAI_BASE_URL is required when MODEL_PROVIDER is 'openai'."
+                )
         elif self.model_provider == ModelProvider.GEMINI:
             if not self.google_api_key or not self.google_api_key.strip():
-                raise ValueError("GOOGLE_API_KEY is required when MODEL_PROVIDER is 'gemini'.")
+                raise ValueError(
+                    "GOOGLE_API_KEY is required when MODEL_PROVIDER is 'gemini'."
+                )
         elif self.model_provider == ModelProvider.VERTEXAI:
             if not self.google_project_id or not self.google_project_id.strip():
-                raise ValueError("GOOGLE_PROJECT_ID is required when MODEL_PROVIDER is 'vertexai'.")
+                raise ValueError(
+                    "GOOGLE_PROJECT_ID is required when MODEL_PROVIDER is 'vertexai'."
+                )
 
         return self
 
 
-def _parse_bool(val: Optional[str], default: bool = False) -> bool:
+def _parse_bool(val: str | None, default: bool = False) -> bool:
     """Helper to parse a boolean string from environment variables."""
     if val is None:
         return default
     return val.strip().lower() in ("true", "1", "yes", "t", "y")
 
 
-def _parse_list(val: Optional[str], default: List[str]) -> List[str]:
+def _parse_list(val: str | None, default: list[str]) -> list[str]:
     """Helper to parse a comma-separated string into a list of strings."""
     if not val:
         return default
@@ -216,12 +227,9 @@ def load_settings() -> Settings:
         qdrant_grpc_url=os.getenv("QDRANT_GRPC_URL"),
         qdrant_api_key=os.getenv("QDRANT_API_KEY", ""),
         fs_s3_endpoint=os.getenv("FS_S3_ENDPOINT", ""),
-        seaweedfs_access_key=(
-            os.getenv("SEAWEEDFS_ACCESS_KEY") or os.getenv("FS_S3_BOOTSTRAP_ACCESS_KEY") or ""
-        ),
-        seaweedfs_secret_key=(
-            os.getenv("SEAWEEDFS_SECRET_KEY") or os.getenv("FS_S3_BOOTSTRAP_SECRET_KEY") or ""
-        ),
+        fs_s3_region=os.getenv("FS_S3_REGION", "us-east-1"),
+        seaweedfs_access_key=os.getenv("SEAWEEDFS_ACCESS_KEY", ""),
+        seaweedfs_secret_key=os.getenv("SEAWEEDFS_SECRET_KEY", ""),
         embedding_endpoint=os.getenv("EMBEDDING_ENDPOINT", ""),
         embedding_model=os.getenv("EMBEDDING_MODEL", ""),
         model_provider=os.getenv("MODEL_PROVIDER", "openai"),

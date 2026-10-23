@@ -3,6 +3,7 @@ name = "BizCare"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "boto3>=1.43.118",
     "dotenv==0.9.9",
     "fastapi==0.157.0",
     "langchain==1.4.6",
@@ -11,6 +12,8 @@ dependencies = [
     "langchain-qdrant==1.1.0",
     "langgraph==1.2.16",
     "langgraph-checkpoint-sqlite>=3.1.2",
+    "markitdown[pdf]>=0.1.9",
+    "openpyxl>=3.1.5",
     "pydantic==2.14.1",
     "starlette==1.9.0",
     "uvicorn==0.54.0",
