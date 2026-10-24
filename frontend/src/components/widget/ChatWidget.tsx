@@ -1,0 +1,75 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { useChat } from "@/hooks/useChat";
+import { CHAT_CONSTANTS, HOST_EVENTS } from "@/config/constants";
+import { cn } from "@/utils";
+import { WidgetLauncher } from "./WidgetLauncher";
+import { WidgetWindow } from "./WidgetWindow";
+
+interface ChatWidgetProps {
+  workspaceId?: string;
+  initialSessionId?: string;
+}
+
+/** Báo trạng thái cho trang web đang nhúng widget (chỉ khi widget nằm trong iframe) */
+function notifyHost(type: string) {
+  if (window.parent === window) return;
+  // "*" vì widget không biết trước domain của trang nhúng; tin chỉ có trạng thái đóng/mở, không có dữ liệu nhạy cảm
+  window.parent.postMessage({ type }, "*");
+}
+
+/**
+ * Core Chat Widget for tenant website iframe integration.
+ * Widget lấp đầy iframe; kích thước iframe do public/embed.js điều khiển dựa trên các tin postMessage.
+ */
+export function ChatWidget({ workspaceId, initialSessionId }: ChatWidgetProps) {
+  const chatState = useChat({ workspaceId, initialSessionId });
+  const { isOpen, isReady, openChat, closeChat } = chatState;
+  // Trang cha báo đang mở toàn màn hình (màn hình hẹp) → bỏ lề và bo góc
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (window.parent === window || event.source !== window.parent) return;
+      const data = event.data as { type?: unknown; fullscreen?: unknown } | null;
+      if (data?.type === HOST_EVENTS.LAYOUT) {
+        setIsFullscreen(data.fullscreen === true);
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, []);
+
+  // Báo trang cha ngay khi tải xong và mỗi lần đóng/mở:
+  // - mở: báo ngay để iframe to ra trước, rồi khung chat mới hiện dần;
+  // - đóng: đợi hiệu ứng thu nhỏ chạy xong mới báo, để iframe không bị co lại giữa chừng.
+  useEffect(() => {
+    if (!isReady) return;
+    if (isOpen) {
+      notifyHost(HOST_EVENTS.EXPAND);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => notifyHost(HOST_EVENTS.MINIMIZE),
+      CHAT_CONSTANTS.WIDGET_ANIMATION_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [isOpen, isReady]);
+
+  return (
+    <div className="relative w-full h-full">
+      <div
+        className={cn(
+          "pointer-events-none absolute inset-0 flex items-end justify-end",
+          !isFullscreen && "p-4"
+        )}
+      >
+        <WidgetWindow chatState={chatState} isFullscreen={isFullscreen} onMinimize={closeChat} />
+      </div>
+      <div className="absolute bottom-4 right-4">
+        <WidgetLauncher onClick={openChat} isHidden={isOpen} />
+      </div>
+    </div>
+  );
+}
