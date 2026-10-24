@@ -10,7 +10,7 @@
 
 import hashlib
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from services.knowledge.chunker import StructureAwareChunker
@@ -19,11 +19,11 @@ from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.normalizer import DocumentNormalizer
 from services.knowledge.schemas import (
     ChunkMetadata,
-    DocStatus,
     DocType,
     DocumentIngestionStatus,
     DocumentMetadata,
     IngestionReport,
+    IngestionStatus,
     ProcessedChunk,
 )
 from services.knowledge.vector_store import VectorStore
@@ -73,7 +73,7 @@ class IngestionPipeline:
         actor: str,
         custom_doc_id: str | None = None,
         custom_title: str | None = None,
-        version: str = "1.0.0",
+        version: int = 1,
     ) -> DocumentIngestionStatus:
         """Process a single document through steps 1 to 6.
 
@@ -83,11 +83,14 @@ class IngestionPipeline:
             actor: Identity of actor performing ingestion.
             custom_doc_id: Optional preset doc_id.
             custom_title: Optional preset customer-facing title.
-            version: Document revision string (defaults to '1.0.0').
+            version: Contiguous positive integer document revision.
 
         Returns:
             DocumentIngestionStatus recording the outcome.
         """
+        if not isinstance(version, int) or version < 1:
+            raise ValueError(f"version must be a positive integer >= 1, got {version!r}")
+
         file_path = Path(file_path)
         filename = file_path.name
         doc_id = custom_doc_id or filename
@@ -99,7 +102,8 @@ class IngestionPipeline:
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=rel_uri,
-                status="failed",
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
                 error=f"File does not exist: {file_path}",
             )
 
@@ -108,7 +112,8 @@ class IngestionPipeline:
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=rel_uri,
-                status="failed",
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
                 error=f"Unsupported file format '{ext}'",
             )
 
@@ -116,35 +121,58 @@ class IngestionPipeline:
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=rel_uri,
-                status="failed",
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
                 error="File is empty (0 bytes)",
             )
 
         doc_type = SUPPORTED_EXTENSIONS[ext]
 
         try:
+            doc_key = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
+            raw_bytes = file_path.read_bytes()
+            content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            size_bytes = len(raw_bytes)
+            content_key = f"documents/{doc_key}/versions/{version:06d}/content"
+            now_iso = datetime.now(UTC).isoformat()
+
+            doc_meta = DocumentMetadata(
+                schema_version=1,
+                doc_id=doc_id,
+                doc_key=doc_key,
+                version=version,
+                filename=filename,
+                doc_type=doc_type,
+                title=title,
+                size_bytes=size_bytes,
+                sha256=content_sha256,
+                content_key=content_key,
+                created_at=now_iso,
+                created_by=actor,
+            )
+
             # Normalisation & Chunking
             normalized_chunks: list[ProcessedChunk] = []
 
             if doc_type == DocType.TXT:
                 raw_text = file_path.read_text(encoding="utf-8-sig")
-                doc_meta = DocumentMetadata(
-                    doc_id=doc_id,
-                    workspace_id=workspace_id,
-                    title=title,
-                    uri=rel_uri,
-                    doc_type=DocType.TXT,
-                    version=version,
-                    status=DocStatus.ACTIVE,
-                )
                 chunk_meta = ChunkMetadata(
-                    **doc_meta.model_dump(),
-                    section=title,
+                    doc_id=doc_id,
+                    content_sha256=content_sha256,
+                    version=version,
+                    title=title,
+                    doc_type=DocType.TXT,
+                    location=title,
+                    heading_path=[title],
                     chunk_index=0,
+                    chunk_count=1,
+                    embedding_model="",
+                    indexed_at="",
+                    page_content=raw_text,
                 )
                 normalized_chunks = [
                     ProcessedChunk(
-                        chunk_id=f"{workspace_id}_{doc_id}_0",
+                        chunk_id=f"{doc_key}_0",
                         text=raw_text,
                         metadata=chunk_meta,
                     )
@@ -152,54 +180,18 @@ class IngestionPipeline:
 
             elif doc_type == DocType.MARKDOWN:
                 raw_text = self.normalizer.normalize_markdown(file_path)
-                doc_meta = DocumentMetadata(
-                    doc_id=doc_id,
-                    workspace_id=workspace_id,
-                    title=title,
-                    uri=rel_uri,
-                    doc_type=DocType.MARKDOWN,
-                    version=version,
-                    status=DocStatus.ACTIVE,
-                )
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, raw_text)
 
             elif doc_type == DocType.HTML:
                 md_text = self.normalizer.normalize_html(file_path)
-                doc_meta = DocumentMetadata(
-                    doc_id=doc_id,
-                    workspace_id=workspace_id,
-                    title=title,
-                    uri=rel_uri,
-                    doc_type=DocType.HTML,
-                    version=version,
-                    status=DocStatus.ACTIVE,
-                )
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
 
             elif doc_type == DocType.PDF:
                 md_text = self.normalizer.normalize_pdf(file_path)
-                doc_meta = DocumentMetadata(
-                    doc_id=doc_id,
-                    workspace_id=workspace_id,
-                    title=title,
-                    uri=rel_uri,
-                    doc_type=DocType.PDF,
-                    version=version,
-                    status=DocStatus.ACTIVE,
-                )
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
 
             elif doc_type == DocType.CSV:
                 raw_text = file_path.read_text(encoding="utf-8-sig")
-                doc_meta = DocumentMetadata(
-                    doc_id=doc_id,
-                    workspace_id=workspace_id,
-                    title=title,
-                    uri=rel_uri,
-                    doc_type=DocType.CSV,
-                    version=version,
-                    status=DocStatus.ACTIVE,
-                )
                 normalized_chunks = self.chunker.chunk_tabular_csv(doc_meta, raw_text)
 
             elif doc_type == DocType.XLSX:
@@ -207,17 +199,9 @@ class IngestionPipeline:
                 chunk_offset = 0
                 for sheet_name, sheet_csv in sheets:
                     sub_title = f"{title} - {sheet_name}"
-                    doc_meta = DocumentMetadata(
-                        doc_id=doc_id,
-                        workspace_id=workspace_id,
-                        title=sub_title,
-                        uri=rel_uri,
-                        doc_type=DocType.XLSX,
-                        version=version,
-                        status=DocStatus.ACTIVE,
-                    )
+                    sheet_doc_meta = doc_meta.model_copy(update={"title": sub_title})
                     sheet_chunks = self.chunker.chunk_tabular_csv(
-                        doc_meta,
+                        sheet_doc_meta,
                         sheet_csv,
                         section_name=sheet_name,
                         start_chunk_index=chunk_offset,
@@ -225,19 +209,32 @@ class IngestionPipeline:
                     chunk_offset += len(sheet_chunks)
                     normalized_chunks.extend(sheet_chunks)
 
+            total_chunks = len(normalized_chunks)
+            for i, chunk in enumerate(normalized_chunks):
+                chunk.metadata.chunk_index = i
+                chunk.metadata.chunk_count = total_chunks
+                chunk.chunk_id = f"{doc_key}_{i}"
+
+            if normalized_chunks:
+                doc_id = normalized_chunks[0].metadata.doc_id
+                version = normalized_chunks[0].metadata.version
+                title = normalized_chunks[0].metadata.title
+
             # Embed, store in S3, and index
             if not self.dry_run:
-                assert self.embedder
-                assert self.vector_store
-                assert self.document_store
+                assert self.embedder is not None, "embedder cannot be empty"
+                assert self.vector_store is not None, "vector_store cannot be empty"
+                assert self.document_store is not None, "document_store cannot be empty"
                 # 4a. Embed chunk texts
                 texts_to_embed = [c.text for c in normalized_chunks]
                 embeddings = self.embedder.embed_texts(texts_to_embed)
+                now_utc = datetime.now(UTC).isoformat()
                 for chunk, emb in zip(normalized_chunks, embeddings):
                     chunk.embedding = emb
+                    chunk.metadata.embedding_model = getattr(self.embedder, "model_name", "dense")
+                    chunk.metadata.indexed_at = now_utc
 
                 # 5. Store original file & audit entry in S3
-                raw_bytes = file_path.read_bytes()
                 self.document_store.store_document(
                     workspace_id=workspace_id,
                     doc_id=doc_id,
@@ -257,7 +254,7 @@ class IngestionPipeline:
                 doc_id=doc_id,
                 uri=rel_uri,
                 chunks_count=len(normalized_chunks),
-                status="indexed",
+                status=IngestionStatus.ACTIVE,
             )
 
         except Exception as exc:
@@ -266,7 +263,7 @@ class IngestionPipeline:
                 doc_id=doc_id,
                 uri=rel_uri,
                 chunks_count=0,
-                status="failed",
+                status=IngestionStatus.FAILED,
                 error=str(exc),
             )
 
@@ -275,7 +272,7 @@ class IngestionPipeline:
         directory_path: Path,
         workspace_id: str,
         actor: str,
-        version: str = "1.0.0",
+        version: int = 1,
     ) -> IngestionReport:
         """Ingest all supported documents inside a directory for a workspace."""
         dir_path = Path(directory_path)
@@ -296,11 +293,9 @@ class IngestionPipeline:
 
         report.total_documents = len(candidate_files)
         for f in candidate_files:
-            doc_status = self.ingest_file(
-                f, workspace_id, actor=actor, version=version
-            )
+            doc_status = self.ingest_file(f, workspace_id, actor=actor, version=version)
             report.documents.append(doc_status)
-            if doc_status.status == "indexed":
+            if doc_status.status == IngestionStatus.ACTIVE:
                 report.succeeded_documents += 1
                 report.total_chunks += doc_status.chunks_count
             else:

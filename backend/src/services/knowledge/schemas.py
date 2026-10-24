@@ -1,7 +1,7 @@
 """Pydantic schemas and metadata contracts for knowledge base ingestion."""
 
-from datetime import datetime, timezone
 from enum import StrEnum
+from typing import Any
 
 from pydantic import Field
 
@@ -19,41 +19,206 @@ class DocType(StrEnum):
     TXT = "txt"
 
 
-class DocStatus(StrEnum):
-    """Lifecycle status of a document chunk."""
+class DocumentState(StrEnum):
+    """S3 Document Store lifecycle states."""
 
-    ACTIVE = "active"
-    SUPERSEDED = "superseded"
+    NONE = "NONE"
+    STORED = "STORED"
+    ACTIVE = "ACTIVE"
+    RETRACTED = "RETRACTED"
+    DELETED = "DELETED"
+
+
+class IngestionStatus(StrEnum):
+    """Per-document ingestion outcome and lifecycle state."""
+
+    STORED = "STORED"
+    ACTIVE = "ACTIVE"
+    RETRACTED = "RETRACTED"
+    DELETED = "DELETED"
+    FAILED = "FAILED"
+    UNCHANGED = "UNCHANGED"
 
 
 class DocumentMetadata(BaseSchema):
-    """Metadata representing an ingested source document."""
+    """Metadata for a document version, stored as versions/{n:06d}/meta.json in S3."""
 
+    schema_version: int = Field(default=1, description="Schema revision number.")
     doc_id: str = Field(
-        description="Unique document identifier, shared with document store."
+        description="Normalized relative POSIX path from ingestion root."
     )
-    workspace_id: str = Field(description="Owning tenant workspace identifier.")
-    title: str = Field(description="Customer-facing document title for citations.")
-    uri: str = Field(description="Original file path or location URI.")
+    doc_key: str = Field(description="SHA-256 hexadecimal digest of doc_id.")
+    version: int = Field(ge=1, description="Contiguous positive integer version.")
+    filename: str = Field(description="Original filename.")
     doc_type: DocType = Field(description="Document source type.")
-    version: str = Field(
-        default="1.0.0", description="Document revision version string."
+    title: str = Field(description="Customer-facing document title for citations.")
+    size_bytes: int = Field(ge=0, description="Raw document file size in bytes.")
+    sha256: str = Field(description="SHA-256 hex digest of the raw content bytes.")
+    content_key: str = Field(description="S3 object key for raw content bytes.")
+    created_at: str = Field(description="ISO-8601 UTC creation timestamp.")
+    created_by: str = Field(description="Actor identifier who ingested this version.")
+    indexed_at: str | None = Field(
+        default=None, description="ISO-8601 UTC indexing timestamp."
     )
-    status: DocStatus = Field(default=DocStatus.ACTIVE, description="Lifecycle status.")
-    updated_at: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc),
-        description="Timestamp of last update in UTC.",
+    chunk_count: int | None = Field(
+        default=None, description="Number of vector chunks indexed."
+    )
+    content_deleted_at: str | None = Field(
+        default=None, description="ISO-8601 UTC deletion timestamp."
     )
 
 
-class ChunkMetadata(DocumentMetadata):
+class DocumentError(BaseSchema):
+    """Error record tracking the last failure in document processing."""
+
+    stage: str = Field(description="Stage where the error occurred (e.g., 'index').")
+    message: str = Field(description="Descriptive error message.")
+    at: str = Field(description="ISO-8601 UTC timestamp of the error.")
+
+
+class DocumentManifest(BaseSchema):
+    """Document manifest stored as documents/{doc_key}/manifest.json."""
+
+    schema_version: int = Field(default=1, description="Schema revision number.")
+    workspace_id: str = Field(description="Owning workspace identifier.")
+    doc_id: str = Field(description="Normalized relative POSIX path.")
+    doc_key: str = Field(description="SHA-256 hex digest of doc_id.")
+    doc_type: DocType = Field(description="Document source type.")
+    state: DocumentState = Field(description="Current document lifecycle state.")
+    latest_version: int = Field(
+        ge=0, description="Highest contiguous version allocated."
+    )
+    latest_sha256: str = Field(description="Content SHA-256 hex of latest_version.")
+    active_version: int = Field(
+        ge=0, description="Currently active version for search."
+    )
+    active_sha256: str = Field(description="Content SHA-256 hex of active_version.")
+    indexed_version: int | None = Field(
+        default=None, description="Version currently indexed in Qdrant."
+    )
+    created_at: str = Field(description="ISO-8601 UTC creation timestamp.")
+    updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
+    retracted_at: str | None = Field(
+        default=None, description="ISO-8601 UTC retraction timestamp."
+    )
+    retracted_by: str | None = Field(
+        default=None, description="Actor who retracted the document."
+    )
+    deleted_at: str | None = Field(
+        default=None, description="ISO-8601 UTC deletion timestamp."
+    )
+    deleted_by: str | None = Field(
+        default=None, description="Actor who deleted the document."
+    )
+    last_error: DocumentError | None = Field(
+        default=None, description="Last recorded processing error."
+    )
+
+
+class IndexDocumentEntry(BaseSchema):
+    """Entry for a single document inside index.json."""
+
+    doc_id: str = Field(description="Normalized relative POSIX path.")
+    doc_key: str = Field(description="SHA-256 hex digest of doc_id.")
+    state: DocumentState = Field(description="Current document state.")
+    active_version: int = Field(ge=0, description="Active version number.")
+    latest_version: int = Field(ge=0, description="Latest version number.")
+    updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
+
+
+class DirectoryIndex(BaseSchema):
+    """Directory cache stored as index.json in the workspace bucket."""
+
+    schema_version: int = Field(default=1, description="Schema revision number.")
+    workspace_id: str = Field(description="Owning workspace identifier.")
+    updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
+    documents: list[IndexDocumentEntry] = Field(
+        default_factory=list, description="List of document entries."
+    )
+
+
+class AuditEventType(StrEnum):
+    """Lifecycle event names for document audit trail."""
+
+    INGEST = "ingest"
+    INDEX = "index"
+    INDEX_FAILED = "index_failed"
+    ROLLBACK = "rollback"
+    RETRACT = "retract"
+    DELETE = "delete"
+
+
+class AuditEvent(BaseSchema):
+    """Append-only audit event record stored under audit/{doc_key}/{utc_ts}-{event_id}.json in S3.
+
+    Captures document lifecycle transitions (ingest, index, index_failed, rollback, retract, delete).
+    Resurrections are recorded as an ingest event with from_state=DELETED.
+    """
+
+    event_id: str = Field(description="Unique UUID string for the event.")
+    at: str = Field(description="ISO-8601 UTC timestamp of the event.")
+    actor: str = Field(description="Actor or process initiating the transition.")
+    doc_id: str = Field(description="Normalized relative POSIX path.")
+    event: AuditEventType = Field(description="Lifecycle event name.")
+    from_state: DocumentState = Field(description="Pre-transition lifecycle state.")
+    to_state: DocumentState = Field(description="Post-transition lifecycle state.")
+    version: int = Field(ge=1, description="Version associated with this event.")
+    sha256: str = Field(description="Content SHA-256 hex digest.")
+    detail: dict[str, Any] = Field(
+        default_factory=dict, description="Transition metadata or reason."
+    )
+
+    def format_key(self, doc_key: str) -> str:
+        """Derive the standard S3 key for this audit event entry.
+
+        Args:
+            doc_key: SHA-256 hex digest of doc_id.
+
+        Returns:
+            Formatted S3 key matching 'audit/{doc_key}/{utc_ts}-{event_id}.json'.
+        """
+        utc_ts = self.at.replace("-", "").replace(":", "")
+        return f"audit/{doc_key}/{utc_ts}-{self.event_id}.json"
+
+
+class ChunkMetadata(BaseSchema):
     """Metadata accompanying an embedded vector chunk in Qdrant."""
 
-    section: str = Field(
-        description="Hierarchical section path in normalized text (e.g., 'Chính sách > Thời hạn')."
+    doc_id: str = Field(
+        description="Unique document identifier POSIX path (Keyword index)."
+    )
+    content_sha256: str = Field(
+        description="SHA-256 hex digest of the document content (Keyword index)."
+    )
+    version: int = Field(
+        ge=1,
+        description="The document version this chunk belongs to (plain metadata).",
+    )
+    title: str = Field(description="Customer-facing document title for citations.")
+    doc_type: DocType = Field(description="Document source format.")
+    location: str = Field(
+        description="Hierarchical section breadcrumb display string (e.g., 'Chính sách > Đổi trả')."
+    )
+    heading_path: list[str] = Field(
+        default_factory=list,
+        description="Breadcrumb hierarchy as a list of heading strings.",
     )
     chunk_index: int = Field(
-        ge=0, description="Zero-based sequence index within document."
+        ge=0,
+        description="Zero-based sequence index within document.",
+    )
+    chunk_count: int = Field(
+        ge=1,
+        description="Total number of chunks produced for this document version.",
+    )
+    embedding_model: str = Field(
+        description="Model identifier used to produce dense vector coordinates.",
+    )
+    indexed_at: str = Field(
+        description="Timestamp when the chunk was indexed in UTC ISO-8601.",
+    )
+    page_content: str = Field(
+        description="Clean raw chunk text content without prepended breadcrumb.",
     )
 
 
@@ -75,12 +240,12 @@ class DocumentIngestionStatus(BaseSchema):
     doc_id: str
     uri: str
     chunks_count: int = 0
-    status: str = "indexed"  # 'indexed' | 'failed' | 'pending'
+    status: IngestionStatus = IngestionStatus.STORED
     error: str | None = None
 
 
 class IngestionReport(BaseSchema):
-    """Comprehensive summary of an ingestion run across workspaces."""
+    """Comprehensive summary of an ingestion run"""
 
     workspace_id: str
     total_documents: int = 0

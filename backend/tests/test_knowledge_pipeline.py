@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from services.knowledge.pipeline import IngestionPipeline
+from services.knowledge.schemas import IngestionStatus
 
 
 def test_dry_run_ingestion_single_file(tmp_path: Path):
@@ -19,7 +20,7 @@ def test_dry_run_ingestion_single_file(tmp_path: Path):
         test_file, workspace_id="moc-mien-florist", actor="test-runner"
     )
 
-    assert status.status == "indexed"
+    assert status.status == IngestionStatus.ACTIVE
     assert status.chunks_count > 0
     assert status.doc_id == "01-policy.md"
 
@@ -35,7 +36,7 @@ def test_txt_ingested_whole_neither_normalised_nor_chunked(tmp_path: Path):
         test_file, workspace_id="test-workspace", actor="test-runner"
     )
 
-    assert status.status == "indexed"
+    assert status.status == IngestionStatus.ACTIVE
     assert status.chunks_count == 1  # Exactly one chunk
     assert status.doc_id == "terms.txt"
 
@@ -50,9 +51,10 @@ def test_pipeline_with_mocked_stores(tmp_path: Path):
 
     mock_embedder = MagicMock()
     mock_embedder.embed_texts.return_value = [[0.1] * 768]
+    mock_embedder.model_name = "dense"
 
     mock_doc_store = MagicMock()
-    mock_doc_store.store_document.return_value = "documents/data.csv/v1.0.0/data.csv"
+    mock_doc_store.store_document.return_value = "documents/data.csv/versions/000001/content"
 
     mock_vector_store = MagicMock()
     mock_vector_store.upsert_chunks.return_value = 1
@@ -67,7 +69,7 @@ def test_pipeline_with_mocked_stores(tmp_path: Path):
     status = pipeline.ingest_file(
         test_file, workspace_id="moc-mien-florist", actor="test-runner"
     )
-    assert status.status == "indexed"
+    assert status.status == IngestionStatus.ACTIVE
     assert status.chunks_count == 1
 
     # Verify mock interactions
@@ -98,6 +100,7 @@ def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
 
     mock_embedder = MagicMock()
     mock_embedder.embed_texts.return_value = [[0.1] * 768, [0.2] * 768]
+    mock_embedder.model_name = "dense"
 
     mock_doc_store = MagicMock()
     mock_vector_store = MagicMock()
@@ -112,7 +115,7 @@ def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
     status = pipeline.ingest_file(
         test_file, workspace_id="test-ws", actor="test-runner"
     )
-    assert status.status == "indexed"
+    assert status.status == IngestionStatus.ACTIVE
     assert status.doc_id == "catalog.xlsx"
 
     # Verify that all upserted chunks have the same doc_id ("catalog.xlsx") and different indices
@@ -122,17 +125,18 @@ def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
     assert upserted_chunks[1].metadata.doc_id == "catalog.xlsx"
     assert upserted_chunks[0].metadata.chunk_index == 0
     assert upserted_chunks[1].metadata.chunk_index == 1
-    assert upserted_chunks[0].metadata.section == "Sheet1"
-    assert upserted_chunks[1].metadata.section == "Sheet2"
+    assert upserted_chunks[0].metadata.location == "Sheet1"
+    assert upserted_chunks[1].metadata.location == "Sheet2"
 
 
 def test_ingest_file_custom_version(tmp_path: Path):
-    """Verify custom version string is passed to chunk metadata and document store."""
+    """Verify custom version integer is passed to chunk metadata and document store."""
     test_file = tmp_path / "policy_v2.md"
     test_file.write_text("# Updated Policy\nNew policy terms.", encoding="utf-8")
 
     mock_embedder = MagicMock()
     mock_embedder.embed_texts.return_value = [[0.1] * 768]
+    mock_embedder.model_name = "dense"
     mock_doc_store = MagicMock()
     mock_vector_store = MagicMock()
 
@@ -147,17 +151,17 @@ def test_ingest_file_custom_version(tmp_path: Path):
         test_file,
         workspace_id="test-ws",
         actor="reviewer",
-        version="2.0.0",
+        version=2,
     )
-    assert status.status == "indexed"
+    assert status.status == IngestionStatus.ACTIVE
 
-    # Verify store_document received version "2.0.0"
+    # Verify store_document received version 2
     mock_doc_store.store_document.assert_called_once()
-    assert mock_doc_store.store_document.call_args[1]["version"] == "2.0.0"
+    assert mock_doc_store.store_document.call_args[1]["version"] == 2
 
-    # Verify vector store received chunks with version "2.0.0"
+    # Verify vector store received chunks with version 2
     upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
-    assert upserted_chunks[0].metadata.version == "2.0.0"
+    assert upserted_chunks[0].metadata.version == 2
 
 
 def test_ingest_directory_recursive_subfolders(tmp_path: Path):
@@ -180,39 +184,58 @@ def test_ingest_directory_recursive_subfolders(tmp_path: Path):
 
 
 def test_document_store_workspace_bucket_and_unicode_metadata():
-    """Verify bucket name <= 63 characters and metadata URL-encoding for non-ASCII doc_id."""
+    """Verify bucket name <= 63 characters and S3 versioning storage layout."""
+    import json
+    from botocore.exceptions import ClientError
     from services.knowledge.document_store import DocumentStore
 
-    # Verify bucket name length limit <= 63 chars for 64-character workspace_id
-    long_ws_id = "a" * 64
+    # Verify bucket name length limit <= 63 chars for 60-character workspace_id
+    long_ws_id = "a" * 60
     bucket_name = DocumentStore.get_workspace_bucket(long_ws_id)
     assert len(bucket_name) <= 63
-    assert bucket_name.startswith("ws-")
-    assert not bucket_name.endswith("-")
+    assert bucket_name == f"ws-{long_ws_id}"
 
-    # Mock S3 client to verify URL-encoding of non-ASCII metadata
+    # Mock S3 client to verify S3 versioning layout
     mock_s3 = MagicMock()
+    mock_s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
     doc_store = DocumentStore.__new__(DocumentStore)
     doc_store._s3 = mock_s3
     doc_store.region_name = "us-east-1"
-    doc_store.ensure_bucket_exists = MagicMock(return_value="ws-test")
+    doc_store._known_buckets = set()
+    doc_store._doc_locks = {}
+    doc_store._doc_locks_guard = MagicMock()
+    doc_store._doc_locks_guard.__enter__ = MagicMock(return_value=None)
+    doc_store._doc_locks_guard.__exit__ = MagicMock(return_value=None)
+    doc_store._ws_locks = {}
+    doc_store._ws_locks_guard = MagicMock()
+    doc_store._ws_locks_guard.__enter__ = MagicMock(return_value=None)
+    doc_store._ws_locks_guard.__exit__ = MagicMock(return_value=None)
+    doc_store.ensure_bucket_exists = MagicMock(return_value="ws-test-ws")
 
-    doc_store.store_document(
+    doc_key = DocumentStore.get_doc_key("Chính sách bảo hành.md")
+    content_key = doc_store.store_document(
         workspace_id="test-ws",
         doc_id="Chính sách bảo hành.md",
-        version="1.0.0",
+        version=1,
         filename="Chính sách bảo hành.md",
         content_bytes=b"sample content",
         actor="test",
     )
 
-    mock_s3.put_object.assert_called()
-    first_call_kwargs = mock_s3.put_object.call_args_list[0][1]
-    assert "Metadata" in first_call_kwargs
-    meta = first_call_kwargs["Metadata"]
-    # doc_id must be ASCII / URL-encoded, containing no raw non-ASCII unicode
-    assert meta["doc_id"].isascii()
-    assert "%" in meta["doc_id"]
+    assert content_key == f"documents/{doc_key}/versions/000001/content"
+    put_keys = [call[1]["Key"] for call in mock_s3.put_object.call_args_list]
+    assert f"documents/{doc_key}/versions/000001/content" in put_keys
+    assert f"documents/{doc_key}/versions/000001/meta.json" in put_keys
+    assert f"documents/{doc_key}/manifest.json" in put_keys
+    assert "index.json" in put_keys
+    assert any(k.startswith(f"audit/{doc_key}/") for k in put_keys)
+
+    # Verify version in meta.json is strictly integer 1
+    meta_call = next(call for call in mock_s3.put_object.call_args_list if call[1]["Key"].endswith("meta.json"))
+    meta_body = json.loads(meta_call[1]["Body"])
+    assert meta_body["version"] == 1
+    assert isinstance(meta_body["version"], int)
+    assert meta_body["doc_id"] == "Chính sách bảo hành.md"
 
 
 def test_ingest_synthetic_resources_end_to_end():
@@ -224,24 +247,46 @@ def test_ingest_synthetic_resources_end_to_end():
 
     pipeline = IngestionPipeline(dry_run=True)
 
-    if pdf_file.exists():
-        pdf_status = pipeline.ingest_file(
-            pdf_file, workspace_id="gym_center", actor="test"
-        )
-        assert pdf_status.status == "indexed"
-        assert pdf_status.chunks_count > 0
+    assert pdf_file.exists(), f"Missing synthetic test resource: {pdf_file}"
+    pdf_status = pipeline.ingest_file(
+        pdf_file, workspace_id="gym-center", actor="test"
+    )
+    assert pdf_status.status == IngestionStatus.ACTIVE
+    assert pdf_status.chunks_count > 0
 
-    if html_file.exists():
-        html_status = pipeline.ingest_file(
-            html_file, workspace_id="moc-mien", actor="test"
-        )
-        assert html_status.status == "indexed"
-        assert html_status.chunks_count > 0
+    assert html_file.exists(), f"Missing synthetic test resource: {html_file}"
+    html_status = pipeline.ingest_file(
+        html_file, workspace_id="moc-mien", actor="test"
+    )
+    assert html_status.status == IngestionStatus.ACTIVE
+    assert html_status.chunks_count > 0
 
-    if md_file.exists():
-        md_status = pipeline.ingest_file(
-            md_file, workspace_id="gym_center", actor="test"
-        )
-        assert md_status.status == "indexed"
-        assert md_status.chunks_count > 0
+    assert md_file.exists(), f"Missing synthetic test resource: {md_file}"
+    md_status = pipeline.ingest_file(
+        md_file, workspace_id="gym-center", actor="test"
+    )
+    assert md_status.status == IngestionStatus.ACTIVE
+    assert md_status.chunks_count > 0
 
+
+def test_ingest_file_synchronizes_metadata_from_frontmatter(tmp_path: Path):
+    """Verify that IngestionPipeline strips frontmatter and does not let it override doc_id/version (F6)."""
+    md_path = tmp_path / "original_filename.md"
+    md_path.write_text(
+        "---\n"
+        "doc_id: FM-DOC-99\n"
+        "title: Frontmatter Custom Title\n"
+        "version: 3.5.0\n"
+        "---\n\n"
+        "# Tiêu Đề\n\n"
+        "Nội dung văn bản.",
+        encoding="utf-8",
+    )
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(
+        md_path, workspace_id="ws-test", actor="tester", version=1
+    )
+    assert status.status == IngestionStatus.ACTIVE
+    # doc_id is preserved from path/filename, frontmatter override is forbidden (F6)
+    assert status.doc_id == "original_filename.md"
+    assert status.chunks_count == 1

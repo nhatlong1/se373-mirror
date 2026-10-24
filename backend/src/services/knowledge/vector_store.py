@@ -6,6 +6,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
 from core.config import get_settings
+from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.schemas import ProcessedChunk
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,8 @@ class VectorStore:
     @staticmethod
     def get_workspace_collection_name(workspace_id: str) -> str:
         """Derive standard Qdrant collection name for a tenant workspace."""
-        sanitized = workspace_id.lower().replace("-", "_")
+        valid_id = validate_workspace_id(workspace_id)
+        sanitized = valid_id.replace("-", "_")
         return f"workspace_{sanitized}"
 
     def ensure_collection_exists(self, workspace_id: str) -> str:
@@ -155,8 +157,11 @@ class VectorStore:
     def get_collection_point_count(self, workspace_id: str) -> int:
         """Return total point count in the workspace collection."""
         collection_name = self.get_workspace_collection_name(workspace_id)
-        try:
-            info = self._client.get_collection(collection_name)
-            return info.points_count or 0
-        except Exception:
-            return 0
+        info = self._client.get_collection(collection_name)
+        count = info.points_count or 0
+        logger.info(
+            "Retrieved point count %d for collection '%s'",
+            count,
+            collection_name,
+        )
+        return count

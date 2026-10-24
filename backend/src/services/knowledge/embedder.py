@@ -57,10 +57,13 @@ class KnowledgeEmbedder:
             batch_vectors = self._client.embed_documents(batch)
             for vec in batch_vectors:
                 if len(vec) != TARGET_VECTOR_DIMENSION:
-                    logger.warning(
+                    logger.error(
                         "Embedding dimension mismatch: expected %d, got %d",
                         TARGET_VECTOR_DIMENSION,
                         len(vec),
+                    )
+                    raise ValueError(
+                        f"Embedding dimension mismatch: expected {TARGET_VECTOR_DIMENSION}, got {len(vec)}"
                     )
             all_embeddings.extend(batch_vectors)
 

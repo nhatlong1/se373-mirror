@@ -51,24 +51,15 @@ class StructureAwareChunker:
             List of ProcessedChunk objects with hierarchical section paths and intact blocks.
         """
         cleaned_md, frontmatter = extract_and_strip_frontmatter(markdown_text)
-        if frontmatter:
-            updates: dict[str, str] = {}
-            if "doc_id" in frontmatter:
-                updates["doc_id"] = frontmatter["doc_id"]
-            if "title" in frontmatter:
-                updates["title"] = frontmatter["title"]
-            if "version" in frontmatter:
-                updates["version"] = frontmatter["version"]
-            if updates:
-                doc_meta = doc_meta.model_copy(update=updates)
+        if frontmatter and "title" in frontmatter and frontmatter["title"]:
+            doc_meta = doc_meta.model_copy(update={"title": str(frontmatter["title"])})
 
         if not cleaned_md.strip():
             return []
 
         doc = mistletoe.Document(cleaned_md)
         lines = cleaned_md.splitlines()
-        chunks: list[ProcessedChunk] = []
-        chunk_index = 0
+        raw_chunks: list[tuple[str, str, list[str]]] = []
 
         # Stack of (heading_level, heading_title)
         breadcrumb_stack: list[tuple[int, str]] = []
@@ -79,24 +70,15 @@ class StructureAwareChunker:
             return " > ".join(title for _, title in breadcrumb_stack)
 
         def emit_chunk(text_content: str, sec_path: str) -> None:
-            nonlocal chunk_index
             text_content = text_content.strip()
             if not text_content:
                 return
-            chunk_id = f"{doc_meta.workspace_id}_{doc_meta.doc_id}_{chunk_index}"
-            chunk_meta = ChunkMetadata(
-                **doc_meta.model_dump(),
-                section=sec_path,
-                chunk_index=chunk_index,
+            heading_hierarchy = (
+                [title for _, title in breadcrumb_stack]
+                if breadcrumb_stack
+                else ([sec_path] if sec_path else [])
             )
-            chunks.append(
-                ProcessedChunk(
-                    chunk_id=chunk_id,
-                    text=text_content,
-                    metadata=chunk_meta,
-                )
-            )
-            chunk_index += 1
+            raw_chunks.append((text_content, sec_path, heading_hierarchy))
 
         def flush_blocks(blocks: list[str], sec_path: str) -> None:
             if not blocks:
@@ -149,7 +131,7 @@ class StructureAwareChunker:
                 if i + 1 < len(children)
                 else len(lines)
             )
-            block_raw = "\n".join(lines[start_line:end_line]).strip()
+            block_raw = "\n".join(lines[start_line:end_line]).strip("\n")
 
             if isinstance(child, (Heading, SetextHeading)):
                 # Flush previous section blocks
@@ -174,8 +156,34 @@ class StructureAwareChunker:
         flush_blocks(current_blocks, current_sec_path)
 
         # If document had no headings and no chunks were emitted yet
-        if not chunks and cleaned_md.strip():
+        if not raw_chunks and cleaned_md.strip():
             emit_chunk(cleaned_md.strip(), doc_meta.title or "Nội dung")
+
+        total_chunks = len(raw_chunks)
+        chunks: list[ProcessedChunk] = []
+        for idx, (text_content, sec_path, heading_hierarchy) in enumerate(raw_chunks):
+            chunk_id = f"{doc_meta.doc_key}_{idx}"
+            chunk_meta = ChunkMetadata(
+                doc_id=doc_meta.doc_id,
+                content_sha256=doc_meta.sha256,
+                version=doc_meta.version,
+                title=doc_meta.title,
+                doc_type=doc_meta.doc_type,
+                location=sec_path,
+                heading_path=heading_hierarchy,
+                chunk_index=idx,
+                chunk_count=total_chunks,
+                embedding_model="",
+                indexed_at="",
+                page_content=text_content,
+            )
+            chunks.append(
+                ProcessedChunk(
+                    chunk_id=chunk_id,
+                    text=text_content,
+                    metadata=chunk_meta,
+                )
+            )
 
         return chunks
 
@@ -203,10 +211,9 @@ class StructureAwareChunker:
 
         header = reader[0]
         data_rows = reader[1:]
-        chunks: list[ProcessedChunk] = []
-        chunk_index = start_chunk_index
         section = section_name or doc_meta.title or "Dữ liệu bảng"
 
+        raw_batches: list[str] = []
         for i in range(0, len(data_rows), self.table_batch_rows):
             batch = data_rows[i : i + self.table_batch_rows]
             output_buffer = io.StringIO()
@@ -214,12 +221,27 @@ class StructureAwareChunker:
             writer.writerow(header)
             writer.writerows(batch)
             chunk_text = output_buffer.getvalue().strip()
+            if chunk_text:
+                raw_batches.append(chunk_text)
 
-            chunk_id = f"{doc_meta.workspace_id}_{doc_meta.doc_id}_{chunk_index}"
+        total_chunks = len(raw_batches)
+        chunks: list[ProcessedChunk] = []
+        for offset, chunk_text in enumerate(raw_batches):
+            idx = start_chunk_index + offset
+            chunk_id = f"{doc_meta.doc_key}_{idx}"
             chunk_meta = ChunkMetadata(
-                **doc_meta.model_dump(),
-                section=section,
-                chunk_index=chunk_index,
+                doc_id=doc_meta.doc_id,
+                content_sha256=doc_meta.sha256,
+                version=doc_meta.version,
+                title=doc_meta.title,
+                doc_type=doc_meta.doc_type,
+                location=section,
+                heading_path=[section] if section else [],
+                chunk_index=idx,
+                chunk_count=total_chunks,
+                embedding_model="",
+                indexed_at="",
+                page_content=chunk_text,
             )
             chunks.append(
                 ProcessedChunk(
@@ -228,6 +250,5 @@ class StructureAwareChunker:
                     metadata=chunk_meta,
                 )
             )
-            chunk_index += 1
 
         return chunks
