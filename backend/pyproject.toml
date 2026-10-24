@@ -13,8 +13,11 @@ dependencies = [
     "langgraph==1.2.16",
     "langgraph-checkpoint-sqlite>=3.1.2",
     "markitdown[pdf]>=0.1.9",
+    "mistletoe>=1.6.0",
     "openpyxl>=3.1.5",
     "pydantic==2.14.1",
+    "pymupdf>=2.0",
+    "pymupdf4llm>=2.0",
     "starlette==1.9.0",
     "uvicorn==0.54.0",
 ]

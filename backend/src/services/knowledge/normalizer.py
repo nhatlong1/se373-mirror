@@ -9,6 +9,7 @@ import io
 from pathlib import Path
 
 import openpyxl
+import pymupdf4llm
 from markitdown import MarkItDown
 
 
@@ -27,8 +28,10 @@ class DocumentNormalizer:
         return self._converter.convert(str(file_path)).text_content
 
     def normalize_pdf(self, file_path: Path) -> str:
-        """Convert PDF file to Markdown."""
-        return self._converter.convert(str(file_path)).text_content
+        """Convert PDF file to Markdown preserving headings and tables using PyMuPDF4LLM."""
+        if not file_path.exists():
+            raise FileNotFoundError(f"PDF file not found: {file_path}")
+        return pymupdf4llm.to_markdown(str(file_path))
 
     def normalize_xlsx(self, file_path: Path) -> list[tuple[str, str]]:
         """Extract multi-sheet XLSX file into CSV text per sheet."""
