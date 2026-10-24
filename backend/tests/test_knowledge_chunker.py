@@ -87,3 +87,82 @@ Actual content of section 2.
     for chunk in chunks:
         assert chunk.text.strip() != "# Main Document Title"
         assert "Actual content" in chunk.text
+
+
+def test_markdown_chunking_with_yaml_frontmatter(sample_doc_meta):
+    """Verify that YAML frontmatter is stripped and does not contaminate chunk text or headers."""
+    chunker = StructureAwareChunker(max_chunk_chars=500)
+    markdown_text = """---
+doc_id: MM-01
+title: Chính Sách Hoa Tươi
+category: policy
+---
+
+# Chính Sách Hoa Tươi
+Nội dung chính của chính sách.
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    assert len(chunks) == 1
+    chunk = chunks[0]
+    assert "---" not in chunk.text
+    assert "doc_id: MM-01" not in chunk.text
+    assert "Nội dung chính" in chunk.text
+    # Document metadata should be enriched from frontmatter if available
+    assert chunk.metadata.doc_id == "MM-01"
+
+
+def test_markdown_chunking_preserves_atomic_tables(sample_doc_meta):
+    """Verify that Markdown tables are preserved intact as atomic blocks without mid-table bisection."""
+    chunker = StructureAwareChunker(max_chunk_chars=150)
+    markdown_text = """# Bảng Vi Phạm
+
+Đoạn văn mở đầu giới thiệu về quy định vi phạm trong phòng tập.
+
+| Mức độ | Hành vi vi phạm | Hình thức xử lý |
+|---|---|---|
+| Mức 1 | Không mang khăn | Nhắc nhở |
+| Mức 2 | Quát tháo gây rối | Cảnh cáo bằng văn bản |
+| Mức 3 | Phá hoại máy móc | Khóa thẻ vĩnh viễn |
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    # The table must be contained wholly within a chunk, with all rows together
+    table_chunks = [c for c in chunks if "| Mức độ |" in c.text]
+    assert len(table_chunks) == 1
+    table_text = table_chunks[0].text
+    assert "| Mức 1 |" in table_text
+    assert "| Mức 2 |" in table_text
+    assert "| Mức 3 |" in table_text
+
+
+def test_markdown_chunking_preserves_atomic_code_block(sample_doc_meta):
+    """Verify that fenced code blocks are preserved intact as atomic units."""
+    chunker = StructureAwareChunker(max_chunk_chars=120)
+    markdown_text = """# Cấu Hình API
+
+```python
+import os
+def get_env():
+    return os.getenv("API_KEY")
+```
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    assert len(chunks) == 1
+    assert "```python" in chunks[0].text
+    assert 'return os.getenv("API_KEY")' in chunks[0].text
+
+
+def test_markdown_chunking_oversized_table_emitted_intact(sample_doc_meta):
+    """Verify that a single table exceeding max_chunk_chars is emitted intact rather than sliced."""
+    chunker = StructureAwareChunker(max_chunk_chars=80)
+    markdown_text = """# Bảng Dài
+
+| Cột 1 | Cột 2 | Cột 3 | Cột 4 |
+|---|---|---|---|
+| Dữ liệu cực kỳ dài dòng vượt quá giới hạn 80 ký tự | Giá trị A | Giá trị B | Giá trị C |
+| Hàng thứ hai cũng rất dài và chứa nhiều thông tin chi tiết | Giá trị D | Giá trị E | Giá trị F |
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    assert len(chunks) == 1
+    assert "Dữ liệu cực kỳ dài dòng" in chunks[0].text
+    assert "Hàng thứ hai cũng rất dài" in chunks[0].text
+
