@@ -32,12 +32,16 @@ WORKSPACES: dict[str, WorkspaceConfig] = {
 }
 
 
+def business_api(workspace_id: str) -> BusinessApiClient:
+    """Client gọi API giả lập của tiệm; địa chỉ đọc từ biến môi trường (xem .env.example)."""
+    config = WORKSPACES[workspace_id]
+    return BusinessApiClient(os.getenv(config.base_url_env, config.default_base_url))
+
+
 def build_booking_service(
     workspace_id: str, gate: ConfirmationGate, *, api: BusinessApiClient | None = None
 ) -> BookingService:
     config = WORKSPACES.get(workspace_id)
     if config is None:
         raise KeyError(f"Workspace {workspace_id!r} chưa hỗ trợ tool đặt lịch.")
-    if api is None:
-        api = BusinessApiClient(os.getenv(config.base_url_env, config.default_base_url))
-    return BookingService(config.adapter_cls(), api, gate)
+    return BookingService(config.adapter_cls(), api or business_api(workspace_id), gate)

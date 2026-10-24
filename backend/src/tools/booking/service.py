@@ -11,7 +11,6 @@ Khung giờ đã kín (lúc xem trước hay lúc chạy thật) -> tự gọi l
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -24,63 +23,9 @@ from tools.booking.confirmation import (
     canonical_args,
     mask_args,
 )
+from tools.result import ToolResult, tool_result
 
 MAX_ALTERNATIVES = 5
-
-ToolStatus = Literal[
-    "ok",  # tool đọc chạy xong
-    "confirmation_required",  # đã xem trước, đang chờ khách xác nhận
-    "done",  # tool ghi đã chạy thật
-    "pending_approval",  # tiệm đã ghi nhận nhưng cần nhân viên duyệt (vd huỷ mất cọc)
-    "declined",  # khách từ chối đề xuất
-    "slot_unavailable",  # khung giờ đã kín, kèm alternatives
-    "not_found",  # sai mã hoặc sai SĐT: không tiết lộ gì thêm
-    "not_allowed",  # chính sách không cho phép / dữ liệu không hợp lệ
-    "api_unavailable",  # API lỗi hoặc timeout sau khi đã retry
-]
-
-NEXT_STEP = {
-    "confirmation_required": (
-        "CHƯA thực hiện gì. Đọc phần message cho khách và hỏi khách có đồng ý không. Nếu ở tin "
-        "nhắn kế tiếp khách đồng ý rõ ràng, gọi lại đúng tool này với đúng các tham số cũ."
-    ),
-    "done": "Báo khách kết quả theo message, không thêm thông tin ngoài kết quả tool.",
-    "pending_approval": (
-        "Báo khách yêu cầu đã được ghi nhận và đang chờ nhân viên duyệt. Không hứa kết quả, "
-        "không nói là đã huỷ/đổi xong."
-    ),
-    "declined": "Khách không đồng ý nên không thực hiện. Hỏi khách cần hỗ trợ gì thêm.",
-    "slot_unavailable": (
-        "Báo khách khung giờ này đã kín và gợi ý các khung trong alternatives. Khi khách chọn "
-        "khung mới thì gọi lại tool với giờ mới."
-    ),
-    "not_found": (
-        "Thông tin chưa khớp. Không tiết lộ lịch có tồn tại hay không; nhờ khách kiểm tra lại "
-        "mã và số điện thoại người đặt."
-    ),
-    "not_allowed": "Giải thích cho khách lý do trong message và gợi ý cách khác nếu có.",
-    "api_unavailable": (
-        "Xin lỗi khách vì hệ thống đang lỗi. Không bịa trạng thái lịch; đề nghị tạo ticket hoặc "
-        "chuyển nhân viên hỗ trợ."
-    ),
-}
-
-
-class ToolResult(BaseModel):
-    status: ToolStatus
-    message: str
-    data: Any = None
-    alternatives: list[dict] | None = None
-    confirmation: dict | None = None
-    error_code: str | None = None
-    next_step: str | None = None
-
-    def dump(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True)
-
-
-def _result(status: ToolStatus, message: str, **extra: Any) -> ToolResult:
-    return ToolResult(status=status, message=message, next_step=NEXT_STEP.get(status), **extra)
 
 
 class BookingService:
@@ -97,8 +42,8 @@ class BookingService:
         if not resp.ok:
             return self._from_error("list_available_slots", query, resp)
         if not free:
-            return _result("ok", "Ngày này không còn khung giờ trống.", data={"available": []})
-        return _result("ok", f"Còn {len(free)} khung giờ trống.", data={"available": free})
+            return tool_result("ok", "Ngày này không còn khung giờ trống.", data={"available": []})
+        return tool_result("ok", f"Còn {len(free)} khung giờ trống.", data={"available": free})
 
     # ------------------------------------------------------------------ 3 tool ghi
     def create_booking(self, ctx: TurnContext, args: BaseModel) -> ToolResult:
@@ -129,7 +74,7 @@ class BookingService:
         if decision.kind == "already_done":  # LLM gọi lặp trong cùng lượt: trả lại kết quả cũ
             return ToolResult.model_validate({**action.result, "confirmation": action.trace_info()})
         if decision.kind == "declined":
-            return _result(
+            return tool_result(
                 "declined",
                 "Khách đã không đồng ý nên không thực hiện.",
                 confirmation=action.trace_info(),
@@ -139,9 +84,11 @@ class BookingService:
         confirmed_args = type(args).model_validate(action.args)
         resp = call(self.api, confirmed_args, dry_run=False)
         if resp.ok and self.adapter.is_pending_approval(resp):
-            result = _result("pending_approval", resp.data.get("message", ""), data=resp.data)
+            result = tool_result("pending_approval", resp.data.get("message", ""), data=resp.data)
         elif resp.ok:
-            result = _result("done", resp.data.get("message", "Đã thực hiện xong."), data=resp.data)
+            result = tool_result(
+                "done", resp.data.get("message", "Đã thực hiện xong."), data=resp.data
+            )
         else:
             result = self._from_error(tool_name, confirmed_args, resp)
         self.gate.record_result(action, executed=resp.ok, result=result.dump())
@@ -150,7 +97,7 @@ class BookingService:
 
     # ------------------------------------------------------------------ hỗ trợ
     def _ask(self, action: PendingAction) -> ToolResult:
-        return _result(
+        return tool_result(
             "confirmation_required",
             action.summary,
             data={"tool": action.tool_name, "args": mask_args(action.args)},
@@ -160,21 +107,21 @@ class BookingService:
     def _from_error(self, tool_name: str, args: BaseModel, resp: ApiResponse) -> ToolResult:
         common = {"error_code": resp.error_code}
         if resp.unavailable:
-            return _result(
+            return tool_result(
                 "api_unavailable",
                 f"Hệ thống của tiệm đang tạm lỗi (đã thử {resp.attempts} lần): {resp.message}",
                 **common,
             )
         if resp.error_code in self.adapter.slot_unavailable_codes:
-            return _result(
+            return tool_result(
                 "slot_unavailable",
                 resp.message or "Khung giờ này đã kín.",
                 alternatives=self.suggest_alternatives(tool_name, args),
                 **common,
             )
         if resp.status_code == 404:
-            return _result("not_found", resp.message or "Thông tin chưa khớp.", **common)
-        return _result(
+            return tool_result("not_found", resp.message or "Thông tin chưa khớp.", **common)
+        return tool_result(
             "not_allowed",
             resp.message or "Yêu cầu không thực hiện được.",
             data=resp.details,
