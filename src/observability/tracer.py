@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.callbacks.base import BaseCallbackHandler
+from langchain_core.documents import Document
 from langchain_core.outputs import LLMResult
 
 from src.observability.cost_calculator import calculate_cost
@@ -36,11 +37,13 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.user_input: Any | None = None
         self.node_timers: dict[str, dict[str, Any]] = {}
         self.tool_timers: dict[str, dict[str, Any]] = {}
+        self.retriever_timers: dict[str, dict[str, Any]] = {}
 
         # Trace data payloads
         self.intent_classification: dict[str, Any] | None = None
         self.nodes_executed: list[dict[str, Any]] = []
         self.tool_calls: list[dict[str, Any]] = []
+        self.rag_retrieval: dict[str, Any] | None = None
         self.token_usage: dict[str, Any] = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -50,6 +53,50 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.model_name: str = "gpt-4o-mini"
         self.has_finished: bool = False
         self.final_trace: dict[str, Any] | None = None
+
+    def record_retrieval(
+        self,
+        query: str,
+        documents: list[dict[str, Any] | Document],
+        latency_ms: float | None = None,
+    ) -> None:
+        """
+        Explicit helper for recording knowledge retrieval / RAG citations (UC-02 / K3).
+        Enables seamless integration whether using LangChain retriever or custom vector DB query.
+        """
+        extracted_docs = []
+        for doc in documents:
+            if isinstance(doc, Document):
+                meta = doc.metadata or {}
+                extracted_docs.append(
+                    {
+                        "doc_id": meta.get("doc_id", "DOC-UNKNOWN"),
+                        "title": meta.get("title", "Untitled Document"),
+                        "source_url": meta.get("source_url", ""),
+                        "section": meta.get("section", ""),
+                        "chunk_text": mask_sensitive_data(doc.page_content),
+                        "score": meta.get("score"),
+                    }
+                )
+            elif isinstance(doc, dict):
+                extracted_docs.append(
+                    {
+                        "doc_id": doc.get("doc_id", "DOC-UNKNOWN"),
+                        "title": doc.get("title", "Untitled Document"),
+                        "source_url": doc.get("source_url", ""),
+                        "section": doc.get("section", ""),
+                        "chunk_text": mask_sensitive_data(doc.get("chunk_text", "")),
+                        "score": doc.get("score"),
+                    }
+                )
+
+        self.rag_retrieval = {
+            "query": mask_sensitive_data(query),
+            "documents_count": len(extracted_docs),
+            "documents": extracted_docs,
+        }
+        if latency_ms is not None:
+            self.rag_retrieval["latency_ms"] = round(latency_ms, 2)
 
     def on_chain_start(
         self,
@@ -101,7 +148,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
     def on_chain_end(
         self,
-        outputs: dict[str, Any],
+        outputs: dict[str, Any] | Any,
         *,
         run_id: uuid.UUID,
         parent_run_id: uuid.UUID | None = None,
@@ -109,7 +156,6 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         run_id_str = str(run_id)
         node_info = self.node_timers.pop(run_id_str, None)
-
         if node_info:
             latency_ms = round((time.perf_counter() - node_info["start"]) * 1000, 2)
             node_name = node_info["node"]
@@ -128,23 +174,19 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     }
                 )
 
-        # Check for intent classification output (UC-01)
-        if isinstance(outputs, dict):
-            if "intent_classification" in outputs:
-                self.intent_classification = mask_sensitive_data(outputs["intent_classification"])
-            elif "primary_intent" in outputs:
-                self.intent_classification = mask_sensitive_data(
-                    {
+            # Extract intent classification if emitted by classifier node
+            if isinstance(outputs, dict):
+                if "primary_intent" in outputs:
+                    self.intent_classification = {
                         "primary_intent": outputs.get("primary_intent"),
-                        "confidence": outputs.get("confidence", 1.0),
-                        "route": outputs.get("route", "answer"),
-                        "entities": outputs.get("entities", {}),
+                        "confidence": outputs.get("confidence", 0.95),
+                        "route": outputs.get("route", "lookup"),
+                        "entities": mask_sensitive_data(outputs.get("entities", {})),
                     }
-                )
-            elif "intent" in outputs and isinstance(outputs["intent"], dict):
-                self.intent_classification = mask_sensitive_data(outputs["intent"])
+                elif "intent_result" in outputs and isinstance(outputs["intent_result"], dict):
+                    self.intent_classification = mask_sensitive_data(outputs["intent_result"])
 
-        # If root chain completes, finalize trace record
+        # Finalize trace when root graph concludes
         if parent_run_id is None or run_id_str == self.root_run_id:
             self._finalize_and_save(status="success")
 
@@ -238,6 +280,67 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 }
             )
 
+    def on_retriever_start(
+        self,
+        serialized: dict[str, Any] | None,
+        query: str,
+        *,
+        run_id: uuid.UUID,
+        parent_run_id: uuid.UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Capture start time and query for vector store retriever (UC-02 / K3)."""
+        self.retriever_timers[str(run_id)] = {
+            "query": query,
+            "start": time.perf_counter(),
+        }
+
+    def on_retriever_end(
+        self,
+        documents: list[Document],
+        *,
+        run_id: uuid.UUID,
+        parent_run_id: uuid.UUID | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Capture retrieved citations with exact metadata schema (UC-02 / K3)."""
+        run_id_str = str(run_id)
+        ret_info = self.retriever_timers.pop(run_id_str, None)
+        latency_ms = None
+        query = ""
+        if ret_info:
+            query = ret_info.get("query", "")
+            latency_ms = round((time.perf_counter() - ret_info["start"]) * 1000, 2)
+
+        self.record_retrieval(query=query, documents=documents, latency_ms=latency_ms)
+
+    def on_retriever_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: uuid.UUID,
+        parent_run_id: uuid.UUID | None = None,
+        **kwargs: Any,
+    ) -> None:
+        run_id_str = str(run_id)
+        ret_info = self.retriever_timers.pop(run_id_str, None)
+        latency_ms = 0.0
+        query = ""
+        if ret_info:
+            query = ret_info.get("query", "")
+            latency_ms = round((time.perf_counter() - ret_info["start"]) * 1000, 2)
+
+        self.rag_retrieval = {
+            "query": mask_sensitive_data(query),
+            "documents_count": 0,
+            "documents": [],
+            "latency_ms": latency_ms,
+            "status": "error",
+            "error": str(error),
+        }
+
     def on_llm_start(
         self,
         serialized: dict[str, Any] | None,
@@ -316,7 +419,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 len(str(t.get("arguments", ""))) + len(str(t.get("output", "")))
                 for t in self.tool_calls
             )
-            prompt_est = max(120, (input_len + tool_len + 400) // 4)
+            rag_len = len(str(self.rag_retrieval or ""))
+            prompt_est = max(120, (input_len + tool_len + rag_len + 400) // 4)
             comp_est = max(45, len(str(intent_data)) // 3)
             self.token_usage["prompt_tokens"] = prompt_est
             self.token_usage["completion_tokens"] = comp_est
@@ -340,6 +444,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "tool_calls": self.tool_calls,
             "token_usage": self.token_usage,
         }
+
+        if self.rag_retrieval is not None:
+            trace_record["retrieval"] = self.rag_retrieval
 
         if self.user_input is not None:
             trace_record["input_message"] = mask_sensitive_data(self.user_input)
