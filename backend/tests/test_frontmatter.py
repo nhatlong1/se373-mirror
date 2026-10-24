@@ -47,13 +47,13 @@ class TestFrontmatterExtraction:
 
         # Raw markdown parsed by mistletoe creates ThematicBreak and SetextHeading
         raw_doc = mistletoe.Document(raw_md)
-        assert any(isinstance(child, (ThematicBreak, SetextHeading)) for child in raw_doc.children)
+        assert any(isinstance(child, (ThematicBreak, SetextHeading)) for child in (raw_doc.children or []))
 
         # Cleaned markdown parsed by mistletoe contains only Heading (level 1) and Paragraph
         cleaned_md, _ = extract_and_strip_frontmatter(raw_md)
         clean_doc = mistletoe.Document(cleaned_md)
-        assert not any(isinstance(child, (ThematicBreak, SetextHeading)) for child in clean_doc.children)
-        headings = [child for child in clean_doc.children if isinstance(child, Heading)]
+        assert not any(isinstance(child, (ThematicBreak, SetextHeading)) for child in (clean_doc.children or []))
+        headings = [child for child in (clean_doc.children or []) if isinstance(child, Heading)]
         assert len(headings) == 1
         assert headings[0].level == 1
 
@@ -82,4 +82,4 @@ class TestFrontmatterExtraction:
 
         doc = mistletoe.Document(cleaned_md)
         from mistletoe.block_token import Quote
-        assert any(isinstance(child, Quote) for child in doc.children)
+        assert any(isinstance(child, Quote) for child in (doc.children or []))

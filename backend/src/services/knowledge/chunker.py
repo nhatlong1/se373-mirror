@@ -10,6 +10,7 @@ import io
 
 import mistletoe
 from mistletoe.block_token import Heading
+from mistletoe.token import Token
 
 from services.knowledge.frontmatter import extract_and_strip_frontmatter
 from services.knowledge.schemas import (
@@ -135,12 +136,12 @@ class StructureAwareChunker:
 
         current_blocks: list[str] = []
         current_sec_path = current_section_path()
-        children = doc.children or []
+        children: list[Token] = list(doc.children or [])
 
         for i, child in enumerate(children):
-            start_line = child.line_number - 1
+            start_line = int(getattr(child, "line_number", 1)) - 1
             end_line = (
-                children[i + 1].line_number - 1
+                int(getattr(children[i + 1], "line_number", len(lines) + 1)) - 1
                 if i + 1 < len(children)
                 else len(lines)
             )

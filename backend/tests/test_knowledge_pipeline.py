@@ -3,8 +3,6 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from services.knowledge.pipeline import IngestionPipeline
 
 
@@ -215,3 +213,35 @@ def test_document_store_workspace_bucket_and_unicode_metadata():
     # doc_id must be ASCII / URL-encoded, containing no raw non-ASCII unicode
     assert meta["doc_id"].isascii()
     assert "%" in meta["doc_id"]
+
+
+def test_ingest_synthetic_resources_end_to_end():
+    """Verify dry-run ingestion of PDF, HTML, and Markdown test resources through the full pipeline."""
+    res_dir = Path("tests/resources")
+    pdf_file = res_dir / "facility_rules.pdf"
+    html_file = res_dir / "19-huong-dan-cham-soc-hoa.html"
+    md_file = res_dir / "faq_membership.md"
+
+    pipeline = IngestionPipeline(dry_run=True)
+
+    if pdf_file.exists():
+        pdf_status = pipeline.ingest_file(
+            pdf_file, workspace_id="gym_center", actor="test"
+        )
+        assert pdf_status.status == "indexed"
+        assert pdf_status.chunks_count > 0
+
+    if html_file.exists():
+        html_status = pipeline.ingest_file(
+            html_file, workspace_id="moc-mien", actor="test"
+        )
+        assert html_status.status == "indexed"
+        assert html_status.chunks_count > 0
+
+    if md_file.exists():
+        md_status = pipeline.ingest_file(
+            md_file, workspace_id="gym_center", actor="test"
+        )
+        assert md_status.status == "indexed"
+        assert md_status.chunks_count > 0
+
