@@ -1,4 +1,4 @@
-from src.observability.cost_calculator import calculate_cost, MODEL_PRICING
+from src.observability.cost_calculator import calculate_cost
 
 
 def test_calculate_cost_gpt4o_mini():

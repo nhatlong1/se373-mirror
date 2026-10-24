@@ -1,24 +1,24 @@
-from typing import Any, Dict, List, Optional
-from datetime import datetime, timezone
-import time
 import os
+import time
 import uuid
+from datetime import datetime, timezone
+from typing import Any
 
 from langchain_core.callbacks.base import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
 
-from src.observability.pii_masker import mask_sensitive_data
 from src.observability.cost_calculator import calculate_cost
+from src.observability.pii_masker import mask_sensitive_data
 from src.observability.storage import save_run_trace
 
-class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
+class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     def __init__(
         self,
         workspace_id: str,
         conversation_id: str,
-        run_id: Optional[str] = None,
-        base_dir: Optional[str] = None,
+        run_id: str | None = None,
+        base_dir: str | None = None,
     ):
         super().__init__()
         self.workspace_id = workspace_id or "default"
@@ -28,20 +28,20 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         # Runtime metrics
         self.start_time: float = time.perf_counter()
-        self.end_time: Optional[float] = None
+        self.end_time: float | None = None
         self.total_latency_ms: float = 0.0
 
         # Run context & state
-        self.root_run_id: Optional[str] = None
-        self.user_input: Optional[Any] = None
-        self.node_timers: Dict[str, Dict[str, Any]] = {}
-        self.tool_timers: Dict[str, Dict[str, Any]] = {}
+        self.root_run_id: str | None = None
+        self.user_input: Any | None = None
+        self.node_timers: dict[str, dict[str, Any]] = {}
+        self.tool_timers: dict[str, dict[str, Any]] = {}
 
         # Trace data payloads
-        self.intent_classification: Optional[Dict[str, Any]] = None
-        self.nodes_executed: List[Dict[str, Any]] = []
-        self.tool_calls: List[Dict[str, Any]] = []
-        self.token_usage: Dict[str, Any] = {
+        self.intent_classification: dict[str, Any] | None = None
+        self.nodes_executed: list[dict[str, Any]] = []
+        self.tool_calls: list[dict[str, Any]] = []
+        self.token_usage: dict[str, Any] = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "total_tokens": 0,
@@ -49,17 +49,17 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         }
         self.model_name: str = "gpt-4o-mini"
         self.has_finished: bool = False
-        self.final_trace: Optional[Dict[str, Any]] = None
+        self.final_trace: dict[str, Any] | None = None
 
     def on_chain_start(
         self,
-        serialized: Optional[Dict[str, Any]],
-        inputs: Dict[str, Any],
+        serialized: dict[str, Any] | None,
+        inputs: dict[str, Any],
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
-        tags: Optional[List[str]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        parent_run_id: uuid.UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
@@ -101,10 +101,10 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
     def on_chain_end(
         self,
-        outputs: Dict[str, Any],
+        outputs: dict[str, Any],
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
+        parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
@@ -115,24 +115,32 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             node_name = node_info["node"]
 
             # Only record internal execution nodes (skip outer container duplicate)
-            if parent_run_id is not None or node_name not in ("LangGraph", "RunnableSequence", "StateGraph"):
-                self.nodes_executed.append({
-                    "node": node_name,
-                    "latency_ms": latency_ms,
-                    "status": "success",
-                })
+            if parent_run_id is not None or node_name not in (
+                "LangGraph",
+                "RunnableSequence",
+                "StateGraph",
+            ):
+                self.nodes_executed.append(
+                    {
+                        "node": node_name,
+                        "latency_ms": latency_ms,
+                        "status": "success",
+                    }
+                )
 
         # Check for intent classification output (UC-01)
         if isinstance(outputs, dict):
             if "intent_classification" in outputs:
                 self.intent_classification = mask_sensitive_data(outputs["intent_classification"])
             elif "primary_intent" in outputs:
-                self.intent_classification = mask_sensitive_data({
-                    "primary_intent": outputs.get("primary_intent"),
-                    "confidence": outputs.get("confidence", 1.0),
-                    "route": outputs.get("route", "answer"),
-                    "entities": outputs.get("entities", {}),
-                })
+                self.intent_classification = mask_sensitive_data(
+                    {
+                        "primary_intent": outputs.get("primary_intent"),
+                        "confidence": outputs.get("confidence", 1.0),
+                        "route": outputs.get("route", "answer"),
+                        "entities": outputs.get("entities", {}),
+                    }
+                )
             elif "intent" in outputs and isinstance(outputs["intent"], dict):
                 self.intent_classification = mask_sensitive_data(outputs["intent"])
 
@@ -145,33 +153,35 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         error: BaseException,
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
+        parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
         node_info = self.node_timers.pop(run_id_str, None)
         if node_info:
             latency_ms = round((time.perf_counter() - node_info["start"]) * 1000, 2)
-            self.nodes_executed.append({
-                "node": node_info["node"],
-                "latency_ms": latency_ms,
-                "status": "error",
-                "error": str(error),
-            })
+            self.nodes_executed.append(
+                {
+                    "node": node_info["node"],
+                    "latency_ms": latency_ms,
+                    "status": "error",
+                    "error": str(error),
+                }
+            )
 
         if parent_run_id is None or run_id_str == self.root_run_id:
             self._finalize_and_save(status="error", error_message=str(error))
 
     def on_tool_start(
         self,
-        serialized: Optional[Dict[str, Any]],
+        serialized: dict[str, Any] | None,
         input_str: str,
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
-        tags: Optional[List[str]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        inputs: Optional[Dict[str, Any]] = None,
+        parent_run_id: uuid.UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        inputs: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         tool_name = (serialized or {}).get("name") or "unnamed_tool"
@@ -188,51 +198,55 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         output: Any,
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
+        parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
         tool_info = self.tool_timers.pop(run_id_str, None)
         if tool_info:
             latency_ms = round((time.perf_counter() - tool_info["start"]) * 1000, 2)
-            self.tool_calls.append({
-                "tool_name": tool_info["tool_name"],
-                "arguments": tool_info["arguments"],
-                "output": mask_sensitive_data(output),
-                "latency_ms": latency_ms,
-                "status": "success",
-            })
+            self.tool_calls.append(
+                {
+                    "tool_name": tool_info["tool_name"],
+                    "arguments": tool_info["arguments"],
+                    "output": mask_sensitive_data(output),
+                    "latency_ms": latency_ms,
+                    "status": "success",
+                }
+            )
 
     def on_tool_error(
         self,
         error: BaseException,
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
+        parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
         tool_info = self.tool_timers.pop(run_id_str, None)
         if tool_info:
             latency_ms = round((time.perf_counter() - tool_info["start"]) * 1000, 2)
-            self.tool_calls.append({
-                "tool_name": tool_info["tool_name"],
-                "arguments": tool_info["arguments"],
-                "output": None,
-                "latency_ms": latency_ms,
-                "status": "error",
-                "error": str(error),
-            })
+            self.tool_calls.append(
+                {
+                    "tool_name": tool_info["tool_name"],
+                    "arguments": tool_info["arguments"],
+                    "output": None,
+                    "latency_ms": latency_ms,
+                    "status": "error",
+                    "error": str(error),
+                }
+            )
 
     def on_llm_start(
         self,
-        serialized: Optional[Dict[str, Any]],
-        prompts: List[str],
+        serialized: dict[str, Any] | None,
+        prompts: list[str],
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
-        tags: Optional[List[str]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        parent_run_id: uuid.UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         if serialized and "name" in serialized:
@@ -245,7 +259,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         response: LLMResult,
         *,
         run_id: uuid.UUID,
-        parent_run_id: Optional[uuid.UUID] = None,
+        parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
         # 1. Check llm_output token usage
@@ -279,8 +293,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     def _finalize_and_save(
         self,
         status: str = "success",
-        error_message: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
         """Aggregate trace and persist to local JSONL."""
         if self.has_finished:
             return self.final_trace or {}
@@ -298,7 +312,10 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         # Ensure realistic token measurement even if nodes run without direct LLM API invocation
         if self.token_usage["total_tokens"] == 0:
             input_len = len(str(self.user_input or ""))
-            tool_len = sum(len(str(t.get("arguments", ""))) + len(str(t.get("output", ""))) for t in self.tool_calls)
+            tool_len = sum(
+                len(str(t.get("arguments", ""))) + len(str(t.get("output", "")))
+                for t in self.tool_calls
+            )
             prompt_est = max(120, (input_len + tool_len + 400) // 4)
             comp_est = max(45, len(str(intent_data)) // 3)
             self.token_usage["prompt_tokens"] = prompt_est
@@ -311,7 +328,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             )
 
         # Build comprehensive trace payload
-        trace_record: Dict[str, Any] = {
+        trace_record: dict[str, Any] = {
             "run_id": self.run_id,
             "workspace_id": self.workspace_id,
             "conversation_id": self.conversation_id,
@@ -345,10 +362,11 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         return trace_record
 
 
-def create_langsmith_tracer() -> Optional[Any]:
+def create_langsmith_tracer() -> Any | None:
     """
     Instantiate LangChainTracer with client-side PII masking.
-    Critical Point 1: Uses Client(hide_inputs=..., hide_outputs=...) to prevent raw sensitive data leakage.
+    Critical Point 1: Uses Client(hide_inputs=..., hide_outputs=...)
+    to prevent raw sensitive data leakage.
     Returns None if LangSmith is disabled or unconfigured (graceful offline fallback).
     """
     tracing_v2 = os.getenv("LANGCHAIN_TRACING_V2", "false").lower() == "true"
@@ -358,8 +376,8 @@ def create_langsmith_tracer() -> Optional[Any]:
         return None
 
     try:
-        from langsmith import Client
         from langchain_core.tracers import LangChainTracer
+        from langsmith import Client
 
         # Configure Client with local PII masking functions
         client = Client(

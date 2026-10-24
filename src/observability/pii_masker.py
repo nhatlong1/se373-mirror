@@ -1,5 +1,5 @@
-from typing import Any, Dict, List, Union
 import re
+from typing import Any
 
 # Sensitive dictionary keys to redact directly
 SENSITIVE_KEYS = {
@@ -24,22 +24,20 @@ PATTERNS = [
     (re.compile(r"\b(ghp_[a-zA-Z0-9]{15,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(EAAG[a-zA-Z0-9]{10,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(lsv2_pt_[a-zA-Z0-9_\-]{15,})\b"), "[REDACTED_SECRET]"),
-
     # 2. OTP Codes (4 to 6 digits accompanied by OTP keywords)
     (
-        re.compile(r"(?i)\b(otp|mã xác thực|ma xac thuc|verification code|mã otp)[:\s=]+([0-9]{4,6})\b"),
+        re.compile(
+            r"(?i)\b(otp|mã xác thực|ma xac thuc|verification code|mã otp)[:\s=]+([0-9]{4,6})\b"
+        ),
         r"\1: [REDACTED_OTP]",
     ),
-
     # 3. Passwords (with password keywords)
     (
         re.compile(r"(?i)\b(password|mật khẩu|mat khau|pass)[:\s=]+([^\s,;]+)"),
         r"\1: [REDACTED_PASSWORD]",
     ),
-
     # 4. Vietnamese Citizen ID (CCCD - exactly 12 digits)
     (re.compile(r"(?<!\d)\d{12}(?!\d)"), "[REDACTED_CCCD]"),
-
     # 5. Bank Account / Credit Cards (13 to 19 digits or formatted with spaces/dashes)
     (
         re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"),
@@ -68,11 +66,13 @@ def mask_sensitive_data(data: Any) -> Any:
         return mask_string(data)
 
     if isinstance(data, dict):
-        cleaned: Dict[str, Any] = {}
+        cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
             # If the key itself is in SENSITIVE_KEYS or contains sensitive keywords
-            if key_lower in SENSITIVE_KEYS or any(s in key_lower for s in ("access_token", "api_key", "client_secret", "app_secret")):
+            if key_lower in SENSITIVE_KEYS or any(
+                s in key_lower for s in ("access_token", "api_key", "client_secret", "app_secret")
+            ):
                 cleaned[k] = "[REDACTED_SECRET]"
             elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
                 cleaned[k] = "[REDACTED_PASSWORD]"

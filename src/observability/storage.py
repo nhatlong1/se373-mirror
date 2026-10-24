@@ -1,8 +1,8 @@
-from typing import Any, Dict, List, Optional
-from pathlib import Path
 import json
 import os
 import threading
+from pathlib import Path
+from typing import Any
 
 from src.observability.pii_masker import mask_sensitive_data
 
@@ -10,7 +10,7 @@ DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
 _file_write_lock = threading.Lock()
 
 
-def get_workspace_dir(workspace_id: str, base_dir: Optional[str] = None) -> Path:
+def get_workspace_dir(workspace_id: str, base_dir: str | None = None) -> Path:
     """Get the partitioned directory path for a workspace."""
     clean_ws = (workspace_id or "default").strip()
     root = Path(base_dir) if base_dir else Path(DEFAULT_TRACE_DIR)
@@ -21,8 +21,8 @@ def get_workspace_dir(workspace_id: str, base_dir: Optional[str] = None) -> Path
 
 def save_run_trace(
     workspace_id: str,
-    trace_data: Dict[str, Any],
-    base_dir: Optional[str] = None,
+    trace_data: dict[str, Any],
+    base_dir: str | None = None,
 ) -> str:
     """
     Save a completed run trace to the workspace-isolated JSONL file.
@@ -50,8 +50,8 @@ def get_workspace_traces(
     requester_workspace_id: str,
     target_workspace_id: str,
     limit: int = 50,
-    base_dir: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    base_dir: str | None = None,
+) -> list[dict[str, Any]]:
     """
     Retrieve trace records for a workspace with strict tenant isolation.
 
@@ -74,8 +74,8 @@ def get_workspace_traces(
     if not trace_file.exists():
         return []
 
-    records: List[Dict[str, Any]] = []
-    with open(trace_file, "r", encoding="utf-8") as f:
+    records: list[dict[str, Any]] = []
+    with open(trace_file, encoding="utf-8") as f:
         for line in f:
             line_str = line.strip()
             if line_str:

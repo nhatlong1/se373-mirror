@@ -1,60 +1,75 @@
-from typing import Any, Dict, List, TypedDict
 import os
 import shutil
-import pytest
+from typing import Any, TypedDict
 
-from langgraph.graph import StateGraph, START, END
+import pytest
 from langchain_core.tools import tool
+from langgraph.graph import END, START, StateGraph
 
 from src.observability.middleware import create_traced_config
-from src.observability.storage import get_workspace_traces
 from src.observability.pii_masker import mask_sensitive_data
-
+from src.observability.storage import get_workspace_traces
 
 # ==============================================================================
 # MOCK IMPLEMENTATION OF THE 7 TOOLS (UC-03)
 # ==============================================================================
 
+
 @tool
-def get_order(order_id: str, phone: str = "") -> Dict[str, Any]:
+def get_order(order_id: str, phone: str = "") -> dict[str, Any]:
     """Tra cứu đơn hàng hoa hoặc dụng cụ thể hình."""
     if "MM" in order_id:
-        return {"order_id": order_id, "status": "delivering", "item": "Bó hoa hồng ecuador pastel", "total": "550.000đ"}
-    return {"order_id": order_id, "status": "completed", "item": "Thảm tập yoga cao cấp", "total": "320.000đ"}
+        return {
+            "order_id": order_id,
+            "status": "delivering",
+            "item": "Bó hoa hồng ecuador pastel",
+            "total": "550.000đ",
+        }
+    return {
+        "order_id": order_id,
+        "status": "completed",
+        "item": "Thảm tập yoga cao cấp",
+        "total": "320.000đ",
+    }
 
 
 @tool
-def get_booking(booking_id: str, phone: str = "") -> Dict[str, Any]:
+def get_booking(booking_id: str, phone: str = "") -> dict[str, Any]:
     """Tra cứu lịch hẹn cắm hoa hoặc lịch tập gym."""
-    return {"booking_id": booking_id, "status": "confirmed", "time": "09:00 24/10/2026", "trainer": "HLV Tuấn"}
+    return {
+        "booking_id": booking_id,
+        "status": "confirmed",
+        "time": "09:00 24/10/2026",
+        "trainer": "HLV Tuấn",
+    }
 
 
 @tool
-def list_available_slots(date: str, service_type: str = "pt_session") -> List[str]:
+def list_available_slots(date: str, service_type: str = "pt_session") -> list[str]:
     """Tra cứu các khung giờ còn trống."""
     return ["08:00 - 09:00", "09:30 - 10:30", "14:00 - 15:00", "16:00 - 17:00"]
 
 
 @tool
-def create_booking(customer_name: str, phone: str, slot: str, service_type: str) -> Dict[str, Any]:
+def create_booking(customer_name: str, phone: str, slot: str, service_type: str) -> dict[str, Any]:
     """Đặt lịch hẹn dịch vụ mới."""
     return {"booking_id": "BK-NEW-99", "status": "created", "slot": slot, "customer": customer_name}
 
 
 @tool
-def reschedule_booking(booking_id: str, new_slot: str) -> Dict[str, Any]:
+def reschedule_booking(booking_id: str, new_slot: str) -> dict[str, Any]:
     """Đổi giờ hẹn sang khung giờ khác."""
     return {"booking_id": booking_id, "status": "rescheduled", "new_slot": new_slot}
 
 
 @tool
-def cancel_booking(booking_id: str, reason: str = "") -> Dict[str, Any]:
+def cancel_booking(booking_id: str, reason: str = "") -> dict[str, Any]:
     """Hủy lịch hẹn đã đặt."""
     return {"booking_id": booking_id, "status": "cancelled", "reason": reason}
 
 
 @tool
-def check_stock(item_id: str) -> Dict[str, Any]:
+def check_stock(item_id: str) -> dict[str, Any]:
     """Kiểm tra tồn kho loại hoa hoặc phụ kiện thể thao."""
     return {"item_id": item_id, "in_stock": True, "quantity": 45}
 
@@ -74,6 +89,7 @@ ALL_TOOLS = {
 # MOCK LANGGRAPH AGENT WORKFLOW
 # ==============================================================================
 
+
 class AgentState(TypedDict):
     message: str
     workspace_id: str
@@ -81,32 +97,47 @@ class AgentState(TypedDict):
     primary_intent: str
     route: str
     tool_name: str
-    tool_args: Dict[str, Any]
+    tool_args: dict[str, Any]
     tool_output: Any
     final_reply: str
 
 
-def load_memory_node(state: AgentState) -> Dict[str, Any]:
+def load_memory_node(state: AgentState) -> dict[str, Any]:
     return {"conversation_id": state.get("conversation_id", "conv-default")}
 
 
-def pii_mask_node(state: AgentState) -> Dict[str, Any]:
+def pii_mask_node(state: AgentState) -> dict[str, Any]:
     masked_msg = mask_sensitive_data(state.get("message", ""))
     return {"message": masked_msg}
 
 
-def classify_node(state: AgentState) -> Dict[str, Any]:
+def classify_node(state: AgentState) -> dict[str, Any]:
     msg = state.get("message", "").lower()
     if "đơn" in msg or "order" in msg:
-        return {"primary_intent": "order_status", "route": "lookup", "tool_name": "get_order", "tool_args": {"order_id": "MM-8921", "phone": "0901234567"}}
+        return {
+            "primary_intent": "order_status",
+            "route": "lookup",
+            "tool_name": "get_order",
+            "tool_args": {"order_id": "MM-8921", "phone": "0901234567"},
+        }
     elif "lịch" in msg or "booking" in msg:
-        return {"primary_intent": "booking_inquiry", "route": "lookup", "tool_name": "get_booking", "tool_args": {"booking_id": "GYM-BK04", "phone": "0909888999"}}
+        return {
+            "primary_intent": "booking_inquiry",
+            "route": "lookup",
+            "tool_name": "get_booking",
+            "tool_args": {"booking_id": "GYM-BK04", "phone": "0909888999"},
+        }
     elif "còn hàng" in msg or "tồn kho" in msg:
-        return {"primary_intent": "stock_inquiry", "route": "lookup", "tool_name": "check_stock", "tool_args": {"item_id": "HOA-HONG-ECUADOR"}}
+        return {
+            "primary_intent": "stock_inquiry",
+            "route": "lookup",
+            "tool_name": "check_stock",
+            "tool_args": {"item_id": "HOA-HONG-ECUADOR"},
+        }
     return {"primary_intent": "general_faq", "route": "answer", "tool_name": "", "tool_args": {}}
 
 
-def lookup_node(state: AgentState, config=None) -> Dict[str, Any]:
+def lookup_node(state: AgentState, config=None) -> dict[str, Any]:
     tool_name = state.get("tool_name")
     tool_args = state.get("tool_args", {})
 
@@ -118,7 +149,7 @@ def lookup_node(state: AgentState, config=None) -> Dict[str, Any]:
     return {"tool_output": None}
 
 
-def send_node(state: AgentState) -> Dict[str, Any]:
+def send_node(state: AgentState) -> dict[str, Any]:
     return {"final_reply": "Dạ, Mộc Miên / Gym Center đã xử lý thông tin cho quý khách ạ."}
 
 
@@ -144,6 +175,7 @@ def build_mock_graph():
 # PYTEST FIXTURE
 # ==============================================================================
 
+
 @pytest.fixture
 def test_env(tmp_path):
     trace_dir = tmp_path / "traces"
@@ -156,6 +188,7 @@ def test_env(tmp_path):
 # ==============================================================================
 # TEST 1: GRAPH & 7 TOOLS TRACING
 # ==============================================================================
+
 
 def test_dod_graph_and_tool_tracing(test_env):
     """
@@ -210,6 +243,7 @@ def test_dod_graph_and_tool_tracing(test_env):
 # TEST 2: TOKEN USAGE & LATENCY REPORTING
 # ==============================================================================
 
+
 def test_dod_token_and_latency_reporting(test_env):
     """
     Test 2 (DoD): Báo cáo đầy đủ và chính xác số token tiêu thụ,
@@ -243,7 +277,10 @@ def test_dod_token_and_latency_reporting(test_env):
     token_usage = trace["token_usage"]
     assert token_usage["prompt_tokens"] > 0
     assert token_usage["completion_tokens"] > 0
-    assert token_usage["total_tokens"] == token_usage["prompt_tokens"] + token_usage["completion_tokens"]
+    assert (
+        token_usage["total_tokens"]
+        == token_usage["prompt_tokens"] + token_usage["completion_tokens"]
+    )
     assert token_usage["estimated_cost_usd"] > 0.0
 
 
@@ -251,10 +288,12 @@ def test_dod_token_and_latency_reporting(test_env):
 # TEST 3: PII & SECRET MASKING 100%
 # ==============================================================================
 
+
 def test_dod_pii_and_secret_masking(test_env):
     """
     Test 3 (DoD): Truyền tin nhắn chứa số CCCD, thẻ ngân hàng, OTP, password, API key.
-    Quét toàn bộ file .jsonl sinh ra để khẳng định 100% chuỗi nhạy cảm đã bị che bằng [REDACTED_...].
+    Quét toàn bộ file .jsonl sinh ra để khẳng định 100% chuỗi nhạy cảm
+    đã bị che bằng [REDACTED_...].
     """
     app = build_mock_graph()
     config = create_traced_config(
@@ -277,7 +316,7 @@ def test_dod_pii_and_secret_masking(test_env):
     trace_file = os.path.join(test_env, "moc-mien-florist", "trace.jsonl")
     assert os.path.exists(trace_file)
 
-    with open(trace_file, "r", encoding="utf-8") as f:
+    with open(trace_file, encoding="utf-8") as f:
         content = f.read()
 
     # Raw sensitive tokens MUST NOT exist
@@ -299,6 +338,7 @@ def test_dod_pii_and_secret_masking(test_env):
 # ==============================================================================
 # TEST 4: MULTI-TENANT WORKSPACE ISOLATION
 # ==============================================================================
+
 
 def test_dod_multi_tenant_workspace_isolation(test_env):
     """
@@ -352,6 +392,7 @@ def test_dod_multi_tenant_workspace_isolation(test_env):
 # TEST 5: ALL 7 TOOLS COVERAGE (UC-03)
 # ==============================================================================
 
+
 def test_dod_seven_tools_invocation(test_env):
     """
     Test 5 (DoD): Kiểm tra toàn bộ 7 tools của UC-03 được gọi và ghi nhận
@@ -361,7 +402,15 @@ def test_dod_seven_tools_invocation(test_env):
         ("get_order", {"order_id": "MM-1234", "phone": "0911222333"}),
         ("get_booking", {"booking_id": "BK-555", "phone": "0988777666"}),
         ("list_available_slots", {"date": "2026-10-25", "service_type": "gym_pt"}),
-        ("create_booking", {"customer_name": "Trần Thị B", "phone": "0909000111", "slot": "09:00", "service_type": "flower_workshop"}),
+        (
+            "create_booking",
+            {
+                "customer_name": "Trần Thị B",
+                "phone": "0909000111",
+                "slot": "09:00",
+                "service_type": "flower_workshop",
+            },
+        ),
         ("reschedule_booking", {"booking_id": "BK-555", "new_slot": "14:00"}),
         ("cancel_booking", {"booking_id": "BK-555", "reason": "Bận việc đột xuất"}),
         ("check_stock", {"item_id": "HOA-LAN-HODIEP"}),

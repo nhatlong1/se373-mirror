@@ -1,5 +1,5 @@
-from typing import Any, Dict, List, Optional
 import uuid
+from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
@@ -12,11 +12,11 @@ from src.observability.tracer import (
 def create_traced_config(
     workspace_id: str,
     conversation_id: str,
-    run_id: Optional[str] = None,
-    user_id: Optional[str] = None,
-    base_dir: Optional[str] = None,
-    extra_callbacks: Optional[List[Any]] = None,
-    extra_metadata: Optional[Dict[str, Any]] = None,
+    run_id: str | None = None,
+    user_id: str | None = None,
+    base_dir: str | None = None,
+    extra_callbacks: list[Any] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> RunnableConfig:
     """
     Construct a standardized RunnableConfig for LangGraph .invoke() or .stream().
@@ -38,7 +38,7 @@ def create_traced_config(
         base_dir=base_dir,
     )
 
-    callbacks: List[Any] = [local_handler]
+    callbacks: list[Any] = [local_handler]
 
     # Optional LangSmith Tracer (Dual-Tracing)
     langsmith_tracer = create_langsmith_tracer()
@@ -49,7 +49,7 @@ def create_traced_config(
         callbacks.extend(extra_callbacks)
 
     # Standard LangGraph metadata & configuration
-    metadata: Dict[str, Any] = {
+    metadata: dict[str, Any] = {
         "workspace_id": resolved_ws,
         "conversation_id": resolved_conv,
         "run_id": resolved_run_id,
