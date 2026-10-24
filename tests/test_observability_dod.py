@@ -3,6 +3,7 @@ import shutil
 from typing import Any, TypedDict
 
 import pytest
+from langchain_core.documents import Document
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 
@@ -425,3 +426,133 @@ def test_dod_seven_tools_invocation(test_env):
         tool_fn = ALL_TOOLS[tool_name]
         result = tool_fn.invoke(tool_args, config=config)
         assert result is not None
+
+
+def test_dod_rag_retrieval_tracing(test_env):
+    """
+    Test DoD: Kiem tra kha nang ghi nhan trich dan RAG (UC-02 / K3).
+    Dap ung yeu cau: doc_id, source_url, chunk_text, title, score xuat hien trong trace.
+    """
+    config = create_traced_config(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-rag-001",
+        base_dir=test_env,
+    )
+    tracer = config["callbacks"][0]
+
+    mock_docs = [
+        Document(
+            page_content="Khach hang duoc doi tra hoa tuoi trong 24h neu hoa bi dap.",
+            metadata={
+                "doc_id": "DOC-MM-POLICY-01",
+                "title": "Chinh sach doi tra hoa tuoi Moc Mien",
+                "source_url": "https://mocmienflorist.vn/chinh-sach-doi-tra",
+                "section": "Dieu 2: Thoi han doi tra",
+                "score": 0.94,
+            },
+        )
+    ]
+
+    tracer.record_retrieval(
+        query="Chinh sach doi tra hoa trong bao lau?",
+        documents=mock_docs,
+        latency_ms=125.4,
+    )
+
+    tracer._finalize_and_save(status="success")
+
+    traces = get_workspace_traces(
+        requester_workspace_id="moc-mien-florist",
+        target_workspace_id="moc-mien-florist",
+        base_dir=test_env,
+    )
+    assert len(traces) == 1
+    trace = traces[0]
+
+    assert "retrieval" in trace
+    ret = trace["retrieval"]
+    assert ret["query"] == "Chinh sach doi tra hoa trong bao lau?"
+    assert ret["documents_count"] == 1
+    assert ret["latency_ms"] == 125.4
+
+    doc = ret["documents"][0]
+    assert doc["doc_id"] == "DOC-MM-POLICY-01"
+    assert doc["title"] == "Chinh sach doi tra hoa tuoi Moc Mien"
+    assert doc["source_url"] == "https://mocmienflorist.vn/chinh-sach-doi-tra"
+    assert doc["score"] == 0.94
+    assert "24h" in doc["chunk_text"]
+
+
+def test_dod_multi_agent_coordination_tracing(test_env):
+    """
+    Test DoD: Kiem tra kha nang ghi nhan trao doi chieu thuc giua 2 agent (UC-08 / K6).
+    Dap ung yeu cau: Ghi nhan draft, findings, verdict, cac vong review va latency overhead.
+    """
+    config = create_traced_config(
+        workspace_id="iron-viet-fitness",
+        conversation_id="conv-review-001",
+        base_dir=test_env,
+    )
+    tracer = config["callbacks"][0]
+
+    # Vong 1: Reviewer phat hien loi thieu chao hoi va yeu cau revise
+    tracer.record_agent_coordination(
+        round_num=1,
+        sender="PrimaryAgent",
+        receiver="ReviewerAgent",
+        action="submit_draft",
+        draft_message="Gia tap gym PT la 500k 1 buoi nhe ban.",
+    )
+    tracer.record_agent_coordination(
+        round_num=1,
+        sender="ReviewerAgent",
+        receiver="PrimaryAgent",
+        action="review_result",
+        verdict="revise",
+        findings=[
+            {
+                "rule": "brand_voice",
+                "severity": "medium",
+                "message": "Thieu tu chao da/thua o dau cau theo brand_voice.md",
+            }
+        ],
+        latency_ms=132.5,
+    )
+
+    # Vong 2: Primary agent sua lai va Reviewer approve
+    tracer.record_agent_coordination(
+        round_num=2,
+        sender="PrimaryAgent",
+        receiver="ReviewerAgent",
+        action="submit_revision",
+        draft_message="Da, Iron Viet xin chao quy khach. Gia goi tap PT la 500.000d/buoi a.",
+    )
+    tracer.record_agent_coordination(
+        round_num=2,
+        sender="ReviewerAgent",
+        receiver="PrimaryAgent",
+        action="review_result",
+        verdict="approve",
+        findings=[],
+        latency_ms=98.0,
+    )
+
+    tracer._finalize_and_save(status="success")
+
+    traces = get_workspace_traces(
+        requester_workspace_id="iron-viet-fitness",
+        target_workspace_id="iron-viet-fitness",
+        base_dir=test_env,
+    )
+    assert len(traces) == 1
+    trace = traces[0]
+
+    assert "multi_agent_coordination" in trace
+    coord = trace["multi_agent_coordination"]
+    assert coord["rounds_count"] == 2
+    assert coord["reviewer_overhead_ms"] == round(132.5 + 98.0, 2)
+    assert len(coord["events"]) == 4
+
+    # Phat hien ro rang verdict o 2 vong
+    assert coord["events"][1]["verdict"] == "revise"
+    assert coord["events"][3]["verdict"] == "approve"
