@@ -12,9 +12,78 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "src"))
 
-from services.knowledge.pipeline import IngestionPipeline
+import httpx
+from langchain_openai import OpenAIEmbeddings
+from services.knowledge.embedder import KnowledgeEmbedder
+from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
+
+from services.knowledge.schemas import IngestionReport
 
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
+
+
+def create_patched_embedder(batch_size: int) -> KnowledgeEmbedder:
+    """Create KnowledgeEmbedder with custom httpx transport (disabled keepalive & extended timeout)."""
+    http_client = httpx.Client(
+        transport=httpx.HTTPTransport(retries=3),
+        timeout=httpx.Timeout(180.0, connect=15.0),
+        limits=httpx.Limits(max_keepalive_connections=0, max_connections=10),
+    )
+    embedder = KnowledgeEmbedder(batch_size=batch_size)
+    embedder._client = OpenAIEmbeddings(
+        base_url=embedder.endpoint_url,
+        api_key=embedder.api_key,
+        model=embedder.model_name,
+        http_client=http_client,
+        check_embedding_ctx_length=False,
+    )
+    return embedder
+
+
+def ingest_workspace(
+    pipeline: IngestionPipeline,
+    ws_name: str,
+    ws_dir: Path,
+    actor: str,
+    exclude: list[str] | None = None,
+    extensions: list[str] | None = None,
+) -> IngestionReport:
+    """Ingest documents from directory for a workspace, respecting exclude filters and extension filters."""
+    exclude_set = set(exclude or [])
+    allowed_exts = (
+        {
+            ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+            for ext in extensions
+        }
+        if extensions
+        else set(SUPPORTED_EXTENSIONS.keys())
+    )
+
+    candidate_files = sorted(
+        [
+            f
+            for f in ws_dir.rglob("*")
+            if f.is_file()
+            and f.name not in exclude_set
+            and f.suffix.lower() in allowed_exts
+            and f.stat().st_size > 0
+        ]
+    )
+
+    report = IngestionReport(workspace_id=ws_name)
+    report.total_documents = len(candidate_files)
+
+    for f in candidate_files:
+        doc_status = pipeline.ingest_file(f, workspace_id=ws_name, actor=actor)
+        print(f"Processed {f}. {doc_status.status}")
+        report.documents.append(doc_status)
+        if doc_status.status == "indexed":
+            report.succeeded_documents += 1
+            report.total_chunks += doc_status.chunks_count
+        else:
+            report.failed_documents += 1
+
+    return report
 
 
 def main() -> None:
@@ -45,6 +114,26 @@ def main() -> None:
         "--dry-run",
         action="store_true",
         help="Execute normalisation and chunking offline without calling external services.",
+    )
+
+    parser.add_argument(
+        "--exclude",
+        nargs="+",
+        default=[],
+        help="List of filenames or patterns to exclude from ingestion.",
+    )
+    parser.add_argument(
+        "--extensions",
+        nargs="+",
+        default=None,
+        help="List of file extensions to include (e.g. .md .pdf). Defaults to all supported formats.",
+    )
+
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=4,
+        help="Batch size for vector embedding generation (default: 4).",
     )
 
     args = parser.parse_args()
@@ -91,7 +180,10 @@ def main() -> None:
 
     print(f"=== Knowledge Base Ingestion (Dry-run: {args.dry_run}) ===")
 
-    pipeline = IngestionPipeline(dry_run=args.dry_run)
+    embedder = (
+        create_patched_embedder(args.batch_size) if not args.dry_run else None
+    )
+    pipeline = IngestionPipeline(dry_run=args.dry_run, embedder=embedder)
     total_docs = 0
     total_chunks = 0
     total_failed = 0
@@ -100,7 +192,9 @@ def main() -> None:
         print(f"\n--- Ingesting workspace: {ws_name} ---")
         print(f"Source Directory: {ws_dir.resolve()}")
 
-        report = pipeline.ingest_directory(ws_dir, workspace_id=ws_name, actor=args.actor)
+        report = ingest_workspace(
+            pipeline, ws_name, ws_dir, args.actor, args.exclude, args.extensions
+        )
 
         for doc in report.documents:
             mark = "[OK]" if doc.status == "indexed" else "[FAIL]"
