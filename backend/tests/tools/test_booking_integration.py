@@ -7,94 +7,16 @@ Kiểm tra DoD của P1-T5 trên dữ liệu thật:
 - huỷ sát giờ / mất cọc đối chiếu policy.yaml và chuyển sang chờ duyệt;
 - lượt xác nhận của khách được lưu và tra cứu được.
 
-Cần thư mục tiemhoa/ (mặc định nằm cạnh repo, đổi bằng biến TIEMHOA_DIR). Không có thì bỏ qua.
+Fixture moc_mien / gym (khởi động API giả lập) nằm trong conftest.py.
 """
 
-import os
-import socket
 import sqlite3
-import subprocess
-import sys
-import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
 from tools.api_client import BusinessApiClient
 from tools.booking import ConfirmationGate, PendingActionStore, TurnContext, build_booking_service
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-TIEMHOA = Path(os.getenv("TIEMHOA_DIR", REPO_ROOT.parent / "tiemhoa"))
-MOC_MIEN_API = TIEMHOA / "moc-mien-florist" / "api"
-GYM_API = TIEMHOA / "gym_center" / "api"
-
-pytestmark = pytest.mark.skipif(
-    not (MOC_MIEN_API.exists() and GYM_API.exists()),
-    reason=f"Không tìm thấy API giả lập trong {TIEMHOA} (đặt biến TIEMHOA_DIR)",
-)
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _start_api(api_dir: Path, env: dict, db: Path):
-    port = _free_port()
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--port",
-            str(port),
-            "--log-level",
-            "warning",
-        ],
-        cwd=api_dir,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8", **env},
-    )
-    url = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        try:
-            if httpx.get(f"{url}/health", timeout=1).status_code == 200:
-                return proc, SimpleNamespace(url=url, db=db)
-        except httpx.HTTPError:
-            time.sleep(0.2)
-    proc.terminate()
-    raise RuntimeError(f"API ở {api_dir} không khởi động được")
-
-
-@pytest.fixture(scope="module")
-def moc_mien(tmp_path_factory):
-    db = tmp_path_factory.mktemp("mocmien") / "moc_mien.db"
-    env = {"DB_PATH": str(db), "MOCK_NOW": "2026-10-16T08:00:00+07:00", "API_KEY": ""}
-    subprocess.run(
-        [sys.executable, "scripts/init_db.py", "--db", str(db)],
-        cwd=MOC_MIEN_API,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8", **env},
-        check=True,
-        capture_output=True,
-    )
-    proc, api = _start_api(MOC_MIEN_API, env, db)
-    yield api
-    proc.terminate()
-    proc.wait()
-
-
-@pytest.fixture(scope="module")
-def gym(tmp_path_factory):
-    db = tmp_path_factory.mktemp("gym") / "gym.db"
-    proc, api = _start_api(
-        GYM_API, {"GYM_DB_PATH": str(db), "GYM_MOCK_NOW": "2026-10-20T08:00:00"}, db
-    )
-    yield api
-    proc.terminate()
-    proc.wait()
 
 
 @pytest.fixture()
@@ -333,8 +255,8 @@ def test_gym_free_cancel_and_refusal(gym, gate):
 # ============================================================================ API lỗi
 
 
-def test_unreachable_api_is_reported_without_inventing_state(gate):
-    api = BusinessApiClient(f"http://127.0.0.1:{_free_port()}", backoff_seconds=0)
+def test_unreachable_api_is_reported_without_inventing_state(gate, unused_url):
+    api = BusinessApiClient(unused_url, backoff_seconds=0)
     service = build_booking_service("iron-viet-fitness", gate, api=api)
     result = service.list_available_slots(service.adapter.SlotQuery(date="2026-10-26"))
     assert result.status == "api_unavailable"

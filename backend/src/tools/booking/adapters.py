@@ -24,7 +24,8 @@ ALTERNATIVE_DAYS = 3  # gợi ý giờ trống trong ngày khách chọn và 2 n
 Day = date  # tên khác của kiểu date, vì trường tên "date" không được trùng tên với kiểu của nó
 
 
-def _phone(raw: str) -> str:
+def normalize_phone(raw: str) -> str:
+    """'0912 345 678', '+84912345678' -> '0912345678'; sai định dạng thì báo lỗi cho LLM."""
     digits = re.sub(r"\D", "", raw)
     if digits.startswith("84") and len(digits) == 11:
         digits = "0" + digits[2:]
@@ -37,7 +38,7 @@ def _code(raw: str) -> str:
     return raw.strip().upper()
 
 
-Phone = Annotated[str, AfterValidator(_phone), Field(description="SĐT người đặt (10 số)")]
+Phone = Annotated[str, AfterValidator(normalize_phone), Field(description="SĐT người đặt (10 số)")]
 BookingCode = Annotated[str, AfterValidator(_code)]
 
 
