@@ -16,6 +16,7 @@ from pathlib import Path
 from services.knowledge.chunker import StructureAwareChunker
 from services.knowledge.document_store import DocumentStore
 from services.knowledge.embedder import KnowledgeEmbedder
+from services.knowledge.frontmatter import extract_and_strip_frontmatter
 from services.knowledge.normalizer import DocumentNormalizer
 from services.knowledge.schemas import (
     ChunkMetadata,
@@ -180,7 +181,11 @@ class IngestionPipeline:
 
             elif doc_type == DocType.MARKDOWN:
                 raw_text = self.normalizer.normalize_markdown(file_path)
-                normalized_chunks = self.chunker.chunk_markdown(doc_meta, raw_text)
+                clean_text, frontmatter = extract_and_strip_frontmatter(raw_text)
+                if frontmatter and "title" in frontmatter and frontmatter["title"]:
+                    title = str(frontmatter["title"])
+                    doc_meta = doc_meta.model_copy(update={"title": title})
+                normalized_chunks = self.chunker.chunk_markdown(doc_meta, clean_text)
 
             elif doc_type == DocType.HTML:
                 md_text = self.normalizer.normalize_html(file_path)
@@ -191,23 +196,12 @@ class IngestionPipeline:
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
 
             elif doc_type == DocType.CSV:
-                raw_text = file_path.read_text(encoding="utf-8-sig")
+                raw_text = self.normalizer.normalize_csv(file_path)
                 normalized_chunks = self.chunker.chunk_tabular_csv(doc_meta, raw_text)
 
             elif doc_type == DocType.XLSX:
                 sheets = self.normalizer.normalize_xlsx(file_path)
-                chunk_offset = 0
-                for sheet_name, sheet_csv in sheets:
-                    sub_title = f"{title} - {sheet_name}"
-                    sheet_doc_meta = doc_meta.model_copy(update={"title": sub_title})
-                    sheet_chunks = self.chunker.chunk_tabular_csv(
-                        sheet_doc_meta,
-                        sheet_csv,
-                        section_name=sheet_name,
-                        start_chunk_index=chunk_offset,
-                    )
-                    chunk_offset += len(sheet_chunks)
-                    normalized_chunks.extend(sheet_chunks)
+                normalized_chunks = self.chunker.chunk_tabular_xlsx(doc_meta, sheets)
 
             total_chunks = len(normalized_chunks)
             for i, chunk in enumerate(normalized_chunks):
@@ -258,7 +252,7 @@ class IngestionPipeline:
             )
 
         except Exception as exc:
-            logger.exception("Failed to ingest document '%s': %s", file_path, exc)
+            logger.exception("Failed to ingest document '%s'", file_path)
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=rel_uri,

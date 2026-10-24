@@ -1,6 +1,6 @@
 """Document format normalisation service.
 
-Converts supported document formats (Markdown, HTML, PDF, XLSX) into
+Converts supported document formats (Markdown, HTML, PDF, CSV, XLSX) into
 uniform text representations for downstream chunking.
 """
 
@@ -11,6 +11,35 @@ from pathlib import Path
 import openpyxl
 import pymupdf4llm
 from markitdown import MarkItDown
+
+
+def _normalize_csv_text(raw_content: str) -> str:
+    """Clean leading blank rows and normalize delimiters ([, ; \\t |]) to standard comma CSV."""
+    lines = raw_content.splitlines()
+    start_idx = 0
+    while start_idx < len(lines) and not lines[start_idx].strip():
+        start_idx += 1
+
+    if start_idx >= len(lines):
+        return ""
+
+    clean_content = "\n".join(lines[start_idx:])
+    sample = "\n".join(lines[start_idx : start_idx + 10])
+
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+        delimiter = dialect.delimiter
+    except Exception:  # noqa: BLE001
+        delimiter = ","
+
+    reader = csv.reader(io.StringIO(clean_content), delimiter=delimiter)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    for row in reader:
+        if any(cell.strip() for cell in row):
+            writer.writerow(["" if cell is None else str(cell).strip() for cell in row])
+
+    return buffer.getvalue().strip()
 
 
 class DocumentNormalizer:
@@ -32,6 +61,11 @@ class DocumentNormalizer:
         if not file_path.exists():
             raise FileNotFoundError(f"PDF file not found: {file_path}")
         return pymupdf4llm.to_markdown(str(file_path))
+
+    def normalize_csv(self, file_path: Path) -> str:
+        """Read CSV file, sniff delimiter, skip leading blank lines, and return normalized comma-separated CSV."""
+        raw_content = file_path.read_text(encoding="utf-8-sig")
+        return _normalize_csv_text(raw_content)
 
     def normalize_xlsx(self, file_path: Path) -> list[tuple[str, str]]:
         """Extract multi-sheet XLSX file into CSV text per sheet."""

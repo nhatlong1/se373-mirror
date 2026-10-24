@@ -186,7 +186,9 @@ def test_ingest_directory_recursive_subfolders(tmp_path: Path):
 def test_document_store_workspace_bucket_and_unicode_metadata():
     """Verify bucket name <= 63 characters and S3 versioning storage layout."""
     import json
+
     from botocore.exceptions import ClientError
+
     from services.knowledge.document_store import DocumentStore
 
     # Verify bucket name length limit <= 63 chars for 60-character workspace_id
@@ -290,3 +292,19 @@ def test_ingest_file_synchronizes_metadata_from_frontmatter(tmp_path: Path):
     # doc_id is preserved from path/filename, frontmatter override is forbidden (F6)
     assert status.doc_id == "original_filename.md"
     assert status.chunks_count == 1
+
+
+def test_html_ingestion_preserves_horizontal_rules(tmp_path: Path):
+    """Verify HTML documents with horizontal rules are not stripped by frontmatter parser (F5/F8)."""
+    html_file = tmp_path / "page.html"
+    html_file.write_text(
+        "<html><body><hr/><p>Nội dung quan trọng</p><hr/><p>Phần tiếp theo</p></body></html>",
+        encoding="utf-8",
+    )
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(
+        html_file, workspace_id="ws-test", actor="tester", version=1
+    )
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.chunks_count >= 1
+

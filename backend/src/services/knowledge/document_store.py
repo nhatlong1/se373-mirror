@@ -9,7 +9,6 @@ audit/{doc_key}/{utc_ts}-{event_id}.json
 """
 
 import hashlib
-import json
 import logging
 import re
 import threading

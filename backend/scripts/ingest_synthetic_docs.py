@@ -14,9 +14,9 @@ sys.path.insert(0, str(ROOT_DIR / "src"))
 
 import httpx
 from langchain_openai import OpenAIEmbeddings
+
 from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
-
 from services.knowledge.schemas import IngestionReport
 
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")

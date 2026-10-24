@@ -90,6 +90,43 @@ BH04,Bo Cam Tu Cau,480000
         assert chunk.metadata.location == "Bảng Giá Sản Phẩm"
 
 
+def test_tabular_csv_char_limit_and_row_cap_guards():
+    """Verify CSV chunking respects row-cap quality guard and char budget context guard without cutting mid-row."""
+    doc_meta = DocumentMetadata(
+        schema_version=1,
+        doc_id="feedback.csv",
+        doc_key="8cbfb40a5509748b067a9999052d3a95d4d3d75dd16ebecff8e09f58356d22d4",
+        version=1,
+        filename="feedback.csv",
+        doc_type=DocType.CSV,
+        title="Khách Hàng Phản Hồi",
+        size_bytes=1000,
+        sha256="747a8bc602b9e6e814040d3a5a730fb8cfeb24b94bf71ef994bc02860d5b4e80",
+        content_key="documents/8cbfb40a5509748b067a9999052d3a95d4d3d75dd16ebecff8e09f58356d22d4/versions/000001/content",
+        created_at="2026-10-24T12:00:00Z",
+        created_by="tester",
+    )
+    # 1. Test big cell exceeding char budget:
+    # Header ~20 chars. max_chunk_chars=100.
+    # Row 1 is ~150 chars (big cell). It exceeds 100, but ends chunk *after* row 1 without cutting mid-row.
+    # Row 2 is small ~20 chars. It goes into chunk 2 with header.
+    big_comment = "A" * 150
+    csv_text = f"id,customer,comment\n1,UserA,{big_comment}\n2,UserB,Short comment\n"
+    chunker = StructureAwareChunker(max_chunk_chars=100, table_batch_rows=5)
+    chunks = chunker.chunk_tabular_csv(doc_meta, csv_text)
+
+    assert len(chunks) == 2
+    # Chunk 0 has full big_comment intact (never truncated)
+    assert big_comment in chunks[0].text
+    assert "1,UserA" in chunks[0].text
+    assert chunks[0].text.startswith("id,customer,comment\n")
+
+    # Chunk 1 starts with header and contains UserB
+    assert chunks[1].text.startswith("id,customer,comment\n")
+    assert "2,UserB,Short comment" in chunks[1].text
+
+
+
 def test_markdown_chunking_skips_empty_adjacent_headings(sample_doc_meta):
     """Verify that adjacent headings without body content do not produce empty chunks."""
     chunker = StructureAwareChunker(max_chunk_chars=500)
@@ -105,29 +142,6 @@ Actual content of section 2.
     for chunk in chunks:
         assert chunk.text.strip() != "# Main Document Title"
         assert "Actual content" in chunk.text
-
-
-def test_markdown_chunking_with_yaml_frontmatter(sample_doc_meta):
-    """Verify that YAML frontmatter is stripped and does not contaminate chunk text or headers."""
-    chunker = StructureAwareChunker(max_chunk_chars=500)
-    markdown_text = """---
-doc_id: MM-01
-title: Chính Sách Hoa Tươi
-category: policy
----
-
-# Chính Sách Hoa Tươi
-Nội dung chính của chính sách.
-"""
-    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
-    assert len(chunks) == 1
-    chunk = chunks[0]
-    assert "---" not in chunk.text
-    assert "doc_id: MM-01" not in chunk.text
-    assert "Nội dung chính" in chunk.text
-    # Title is enriched from frontmatter, but doc_id/version overrides are removed (F6)
-    assert chunk.metadata.title == "Chính Sách Hoa Tươi"
-    assert chunk.metadata.doc_id == sample_doc_meta.doc_id
 
 
 def test_markdown_chunking_preserves_atomic_tables(sample_doc_meta):
@@ -229,3 +243,86 @@ Content under subheading section.
     assert any("Document Title > Subheading Section" in s for s in sections)
 
 
+def test_chunk_markdown_validates_mistletoe_line_numbers(sample_doc_meta):
+    """Verify chunker raises ValueError if mistletoe AST tokens have corrupted/missing line numbers."""
+    from unittest.mock import patch
+
+    import mistletoe
+
+    chunker = StructureAwareChunker(max_chunk_chars=500)
+    raw_text = "# Heading\n\nParagraph"
+
+    doc1 = mistletoe.Document("# Heading\n\nParagraph")
+    assert doc1.children is not None
+    children = list(doc1.children)
+    token1 = children[0]
+    token2 = children[1]
+    token1.line_number = 5  # ty: ignore[unresolved-attribute]
+    token2.line_number = 2  # ty: ignore[unresolved-attribute]
+
+    # Mock mistletoe Document with children having missing or decreasing line_number
+    with patch("mistletoe.Document") as mock_doc_cls:
+        mock_doc = mock_doc_cls.return_value
+        mock_doc.children = [token1, token2]
+
+        with pytest.raises(ValueError, match="AST line_number"):
+            chunker.chunk_markdown(sample_doc_meta, raw_text)
+
+
+def test_chunk_breadcrumb_prepended_to_text_clean_page_content(sample_doc_meta):
+    """Verify section breadcrumb is prepended to chunk.text while page_content remains clean."""
+    chunker = StructureAwareChunker(max_chunk_chars=500)
+    markdown_text = """# Chính Sách
+## Đổi Trả
+Nội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ.
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    assert len(chunks) >= 1
+    chunk = chunks[0]
+    expected_breadcrumb = "Chính Sách > Đổi Trả"
+    assert chunk.metadata.location == expected_breadcrumb
+    assert chunk.metadata.heading_path == ["Chính Sách", "Đổi Trả"]
+    # page_content must be clean text without the synthetic breadcrumb
+    assert chunk.metadata.page_content == "## Đổi Trả\n\nNội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ."
+    assert expected_breadcrumb not in chunk.metadata.page_content
+    # chunk.text (text to embed) must prepend breadcrumb
+    assert expected_breadcrumb in chunk.text
+    assert chunk.text.startswith(expected_breadcrumb)
+
+
+
+
+
+def test_tabular_xlsx_multi_sheet_contiguous_indexing():
+    """Verify multi-sheet XLSX chunking preserves contiguous chunk_index and uniform chunk_count."""
+    doc_meta = DocumentMetadata(
+        schema_version=1,
+        doc_id="report.xlsx",
+        doc_key="8cbfb40a5509748b067a9999052d3a95d4d3d75dd16ebecff8e09f58356d22d4",
+        version=1,
+        filename="report.xlsx",
+        doc_type=DocType.XLSX,
+        title="Báo Cáo",
+        size_bytes=500,
+        sha256="747a8bc602b9e6e814040d3a5a730fb8cfeb24b94bf71ef994bc02860d5b4e80",
+        content_key="documents/8cbfb40a5509748b067a9999052d3a95d4d3d75dd16ebecff8e09f58356d22d4/versions/000001/content",
+        created_at="2026-10-24T12:00:00Z",
+        created_by="tester",
+    )
+    sheet1_csv = "id,name\n1,Alpha\n2,Beta\n"
+    sheet2_csv = "code,score\nA1,90\nA2,95\n"
+    chunker = StructureAwareChunker(table_batch_rows=1)
+    chunks = chunker.chunk_tabular_xlsx(
+        doc_meta, [("Sheet1", sheet1_csv), ("Sheet2", sheet2_csv)]
+    )
+    assert len(chunks) == 4
+    assert [c.metadata.chunk_index for c in chunks] == [0, 1, 2, 3]
+    assert all(c.metadata.chunk_count == 4 for c in chunks)
+    assert [c.metadata.location for c in chunks] == [
+        "Sheet1",
+        "Sheet1",
+        "Sheet2",
+        "Sheet2",
+    ]
+    assert chunks[0].text.startswith("id,name\n1,Alpha")
+    assert chunks[2].text.startswith("code,score\nA1,90")

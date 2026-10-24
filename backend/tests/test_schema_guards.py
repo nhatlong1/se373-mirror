@@ -97,21 +97,21 @@ def test_document_metadata_schema_section_6():
 
     # Verify extra field extrapolation is prohibited
     with pytest.raises(ValidationError):
-        DocumentMetadata(
-            schema_version=1,
-            doc_id="policies/hr/leave.md",
-            doc_key="hex",
-            version=1,
-            filename="leave.md",
-            doc_type=DocType.MARKDOWN,
-            title="Leave Policy",
-            size_bytes=100,
-            sha256="hex",
-            content_key="key",
-            created_at="2026-10-24T12:00:00Z",
-            created_by="actor",
-            extra_field="prohibited",
-        )
+        DocumentMetadata.model_validate({
+            "schema_version": 1,
+            "doc_id": "policies/hr/leave.md",
+            "doc_key": "hex",
+            "version": 1,
+            "filename": "leave.md",
+            "doc_type": DocType.MARKDOWN,
+            "title": "Leave Policy",
+            "size_bytes": 100,
+            "sha256": "hex",
+            "content_key": "key",
+            "created_at": "2026-10-24T12:00:00Z",
+            "created_by": "actor",
+            "extra_field": "prohibited",
+        })
 
 
 def test_document_manifest_schema_section_5():
@@ -177,21 +177,21 @@ def test_chunk_metadata_payload_contract():
 
     # Verify extra fields are forbidden (prohibited extrapolation)
     with pytest.raises(ValidationError):
-        ChunkMetadata(
-            doc_id="policies/leave.md",
-            content_sha256="hex",
-            version=1,
-            title="Title",
-            doc_type=DocType.MARKDOWN,
-            location="Location",
-            heading_path=[],
-            chunk_index=0,
-            chunk_count=1,
-            embedding_model="model",
-            indexed_at="2026-10-24T12:00:00Z",
-            page_content="Text",
-            extra_field="prohibited",
-        )
+        ChunkMetadata.model_validate({
+            "doc_id": "policies/leave.md",
+            "content_sha256": "hex",
+            "version": 1,
+            "title": "Title",
+            "doc_type": DocType.MARKDOWN,
+            "location": "Location",
+            "heading_path": [],
+            "chunk_index": 0,
+            "chunk_count": 1,
+            "embedding_model": "model",
+            "indexed_at": "2026-10-24T12:00:00Z",
+            "page_content": "Text",
+            "extra_field": "prohibited",
+        })
 
     # Verify version must be an int (not a string)
     with pytest.raises(ValidationError):

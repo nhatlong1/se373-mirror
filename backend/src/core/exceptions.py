@@ -1,6 +1,7 @@
 """Custom application exceptions and centralized RFC 9457 error handlers."""
 
 import logging
+from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any, Callable, Dict, List, Optional
 
@@ -127,7 +128,7 @@ def _build_error_response(
     instance: Optional[str],
     type_uri: str = "about:blank",
     invalid_params: Optional[List[Dict[str, Any]]] = None,
-    headers: Optional[Dict[str, str]] = None,
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     """Helper to build RFC 9457 ErrorEnvelope JSONResponse."""
     error_obj = RFC9457Error(
