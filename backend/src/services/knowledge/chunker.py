@@ -9,7 +9,7 @@ import csv
 import io
 
 import mistletoe
-from mistletoe.block_token import Heading
+from mistletoe.block_token import Heading, SetextHeading
 from mistletoe.token import Token
 
 from services.knowledge.frontmatter import extract_and_strip_frontmatter
@@ -102,7 +102,7 @@ class StructureAwareChunker:
             if not blocks:
                 return
             # If all blocks are headings (no body content), do not emit chunk
-            if all(b.startswith("#") for b in blocks):
+            if all(Heading.pattern.match(b.split("\n", 1)[0] + "\n") for b in blocks):
                 return
 
             total_len = sum(len(b) for b in blocks)
@@ -117,7 +117,8 @@ class StructureAwareChunker:
             for b in blocks:
                 b_len = len(b)
                 is_only_heading = curr_chunk and all(
-                    item.startswith("#") for item in curr_chunk
+                    Heading.pattern.match(item.split("\n", 1)[0] + "\n")
+                    for item in curr_chunk
                 )
                 if (
                     curr_chunk
@@ -131,7 +132,10 @@ class StructureAwareChunker:
                 curr_chunk.append(b)
                 curr_len += b_len
 
-            if curr_chunk and not all(item.startswith("#") for item in curr_chunk):
+            if curr_chunk and not all(
+                Heading.pattern.match(item.split("\n", 1)[0] + "\n")
+                for item in curr_chunk
+            ):
                 emit_chunk("\n\n".join(curr_chunk), sec_path)
 
         current_blocks: list[str] = []
@@ -147,7 +151,7 @@ class StructureAwareChunker:
             )
             block_raw = "\n".join(lines[start_line:end_line]).strip()
 
-            if isinstance(child, Heading):
+            if isinstance(child, (Heading, SetextHeading)):
                 # Flush previous section blocks
                 flush_blocks(current_blocks, current_sec_path)
                 current_blocks = []

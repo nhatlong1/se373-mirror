@@ -166,3 +166,46 @@ def test_markdown_chunking_oversized_table_emitted_intact(sample_doc_meta):
     assert "Dữ liệu cực kỳ dài dòng" in chunks[0].text
     assert "Hàng thứ hai cũng rất dài" in chunks[0].text
 
+
+def test_markdown_chunking_preserves_paragraph_starting_with_hash_digit(sample_doc_meta):
+    """Verify that paragraphs starting with # but without space (e.g. #1) are not treated as headings."""
+    chunker = StructureAwareChunker(max_chunk_chars=500)
+    markdown_text = """# Section 1
+
+Normal text in section 1.
+
+# Section 2
+
+#1 priority is customer satisfaction.
+
+# Section 3
+
+Support hotline is 1900-1234.
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    assert len(chunks) == 3
+    section_names = [c.metadata.section for c in chunks]
+    assert any("Section 2" in s for s in section_names)
+    sec2_chunk = next(c for c in chunks if "Section 2" in c.metadata.section)
+    assert "#1 priority is customer satisfaction." in sec2_chunk.text
+
+
+def test_markdown_chunking_supports_setext_heading(sample_doc_meta):
+    """Verify that Setext headings (= and -) are recognized as structural section delimiters."""
+    chunker = StructureAwareChunker(max_chunk_chars=500)
+    markdown_text = """Document Title
+==============
+
+Introductory text under title.
+
+Subheading Section
+------------------
+
+Content under subheading section.
+"""
+    chunks = chunker.chunk_markdown(sample_doc_meta, markdown_text)
+    assert len(chunks) == 2
+    sections = [c.metadata.section for c in chunks]
+    assert any("Document Title" in s for s in sections)
+    assert any("Document Title > Subheading Section" in s for s in sections)
+
