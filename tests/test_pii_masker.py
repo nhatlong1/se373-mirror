@@ -44,7 +44,7 @@ def test_mask_recursive_dict():
     payload = {
         "workspace_id": "moc-mien-florist",
         "access_token": "EAAGsecretToken123456",
-        "api_key": "sk-12345678901234567890",
+        "api_key": "sk-12345678901234567890",  # pragma: allowlist secret
         "customer": {
             "name": "Nguyễn Văn A",
             "cccd": "079206001234",
@@ -79,7 +79,11 @@ def test_mask_recursive_dict():
 
 
 def test_mask_list_and_tuple():
-    raw_list = ["079206001234", "pass: 123456", {"secret": "superSecret"}]
+    raw_list = [
+        "079206001234",
+        "pass: 123456",
+        {"secret": "superSecret"},  # pragma: allowlist secret
+    ]
     cleaned = mask_sensitive_data(raw_list)
     assert cleaned[0] == "[REDACTED_CCCD]"
     assert "[REDACTED_PASSWORD]" in cleaned[1]
