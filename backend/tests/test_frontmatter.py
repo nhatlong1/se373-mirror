@@ -83,3 +83,21 @@ class TestFrontmatterExtraction:
         doc = mistletoe.Document(cleaned_md)
         from mistletoe.block_token import Quote
         assert any(isinstance(child, Quote) for child in (doc.children or []))
+
+    def test_extract_yaml_frontmatter_nested_quotes_and_comments(self) -> None:
+        """Verify YAML frontmatter preserves nested quotes, handles comments, and numeric fields."""
+        raw_md = (
+            "---\n"
+            "doc_id: 101\n"
+            "title: \"Chính sách 'Đặc biệt'\"\n"
+            "version: '2.0.0'\n"
+            "category: policy # important category\n"
+            "---\n\n"
+            "# Nội dung"
+        )
+        cleaned_md, meta = extract_and_strip_frontmatter(raw_md)
+        assert meta["doc_id"] == "101"
+        assert meta["title"] == "Chính sách 'Đặc biệt'"
+        assert meta["version"] == "2.0.0"
+        assert meta["category"] == "policy"
+        assert cleaned_md.startswith("# Nội dung")

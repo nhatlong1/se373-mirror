@@ -2,6 +2,8 @@
 
 import re
 
+import yaml
+
 FRONTMATTER_PATTERN = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", re.DOTALL)
 
 
@@ -22,13 +24,12 @@ def extract_and_strip_frontmatter(text: str) -> tuple[str, dict[str, str]]:
     yaml_block = match.group(1)
     metadata: dict[str, str] = {}
 
-    for line in yaml_block.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if ":" in line:
-            key, val = line.split(":", 1)
-            metadata[key.strip()] = val.strip().strip("'\"")
+    try:
+        parsed = yaml.safe_load(yaml_block)
+        if isinstance(parsed, dict):
+            metadata = {str(k): str(v) for k, v in parsed.items()}
+    except yaml.YAMLError:
+        metadata = {}
 
     cleaned_text = text[match.end():]
     return cleaned_text, metadata
