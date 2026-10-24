@@ -44,6 +44,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.nodes_executed: list[dict[str, Any]] = []
         self.tool_calls: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
+        self.coordination_trace: list[dict[str, Any]] = []
         self.token_usage: dict[str, Any] = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -97,6 +98,42 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         }
         if latency_ms is not None:
             self.rag_retrieval["latency_ms"] = round(latency_ms, 2)
+
+    def record_agent_coordination(
+        self,
+        round_num: int,
+        sender: str,
+        receiver: str,
+        action: str,
+        draft_message: str | None = None,
+        verdict: str | None = None,
+        findings: list[dict[str, Any]] | None = None,
+        revised_message: str | None = None,
+        latency_ms: float = 0.0,
+    ) -> None:
+        """
+        Record multi-agent review exchanges (UC-08 / K6).
+        Captures communication between Primary Agent and Reviewer Agent,
+        findings, and reviewer overhead latency.
+        """
+        sanitized_findings = mask_sensitive_data(findings or [])
+        event: dict[str, Any] = {
+            "round": round_num,
+            "sender": sender,
+            "receiver": receiver,
+            "action": action,
+            "latency_ms": round(latency_ms, 2),
+        }
+        if draft_message is not None:
+            event["draft_message"] = mask_sensitive_data(draft_message)
+        if verdict is not None:
+            event["verdict"] = verdict
+        if sanitized_findings:
+            event["findings"] = sanitized_findings
+        if revised_message is not None:
+            event["revised_message"] = mask_sensitive_data(revised_message)
+
+        self.coordination_trace.append(event)
 
     def on_chain_start(
         self,
@@ -420,7 +457,13 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 for t in self.tool_calls
             )
             rag_len = len(str(self.rag_retrieval or ""))
-            prompt_est = max(120, (input_len + tool_len + rag_len + 400) // 4)
+            coord_len = sum(
+                len(str(c.get("draft_message", "")))
+                + len(str(c.get("findings", "")))
+                + len(str(c.get("revised_message", "")))
+                for c in self.coordination_trace
+            )
+            prompt_est = max(120, (input_len + tool_len + rag_len + coord_len + 400) // 4)
             comp_est = max(45, len(str(intent_data)) // 3)
             self.token_usage["prompt_tokens"] = prompt_est
             self.token_usage["completion_tokens"] = comp_est
@@ -447,6 +490,20 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         if self.rag_retrieval is not None:
             trace_record["retrieval"] = self.rag_retrieval
+
+        if self.coordination_trace:
+            reviewer_overhead = sum(
+                c.get("latency_ms", 0.0)
+                for c in self.coordination_trace
+                if c.get("sender") == "ReviewerAgent"
+            )
+            trace_record["multi_agent_coordination"] = {
+                "rounds_count": len(
+                    {c.get("round") for c in self.coordination_trace if c.get("round")}
+                ),
+                "reviewer_overhead_ms": round(reviewer_overhead, 2),
+                "events": self.coordination_trace,
+            }
 
         if self.user_input is not None:
             trace_record["input_message"] = mask_sensitive_data(self.user_input)
