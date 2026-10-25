@@ -30,3 +30,18 @@ Nếu commit bị chặn:
 ## Cấu trúc
 
 `agents/` `skills/` `evals/` `data/` `docs/` `backend/` `frontend/` `demo/`
+
+## UC-01 — Phân loại ý định hội viên
+
+UC-01 đã được tích hợp vào cấu trúc repository hiện tại:
+- `agents/uc01_intent_extraction/`: schema, classifier, validator và LangGraph workflow.
+- `skills/order-lookup/SKILL.md`: hợp đồng tra cứu thông tin hội viên/đăng ký chỉ đọc.
+- `evals/test_uc01.py`: kiểm thử offline.
+- `docs/UC01.md`: hướng dẫn và giới hạn của UC-01.
+- `run_uc01.py`: chạy thử UC-01 từ terminal.
+
+Cài dependency UC-01:
+```powershell
+py -m pip install -r requirements-uc01.txt
+py -m pytest -q
+```
