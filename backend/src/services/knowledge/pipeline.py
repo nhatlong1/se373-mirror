@@ -4,7 +4,7 @@
 2. Normalisation
 3. Structure-aware chunking
 4. Embed and index
-5. Supersede / Document store upload
+5. S3 document store upload and versioning
 6. Report status
 """
 
@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from services.knowledge.chunker import StructureAwareChunker
-from services.knowledge.document_store import DocumentStore
+from services.knowledge.document_store import DocumentStore, normalize_doc_id
 from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.frontmatter import extract_and_strip_frontmatter
 from services.knowledge.normalizer import DocumentNormalizer
@@ -23,6 +23,7 @@ from services.knowledge.schemas import (
     DocType,
     DocumentIngestionStatus,
     DocumentMetadata,
+    DocumentState,
     IngestionReport,
     IngestionStatus,
     ProcessedChunk,
@@ -74,7 +75,7 @@ class IngestionPipeline:
         actor: str,
         custom_doc_id: str | None = None,
         custom_title: str | None = None,
-        version: int = 1,
+        version: int | None = None,
     ) -> DocumentIngestionStatus:
         """Process a single document through steps 1 to 6.
 
@@ -84,25 +85,41 @@ class IngestionPipeline:
             actor: Identity of actor performing ingestion.
             custom_doc_id: Optional preset doc_id.
             custom_title: Optional preset customer-facing title.
-            version: Contiguous positive integer document revision.
+            version: Optional positive integer document revision override.
 
         Returns:
             DocumentIngestionStatus recording the outcome.
         """
-        if not isinstance(version, int) or version < 1:
-            raise ValueError(f"version must be a positive integer >= 1, got {version!r}")
-
         file_path = Path(file_path)
         filename = file_path.name
-        doc_id = custom_doc_id or filename
+        raw_doc_id = custom_doc_id or filename
         title = custom_title or filename
-        rel_uri = str(file_path).replace("\\", "/")
+
+        try:
+            doc_id = normalize_doc_id(raw_doc_id)
+        except (ValueError, TypeError) as exc:
+            return DocumentIngestionStatus(
+                doc_id=raw_doc_id,
+                uri=raw_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"Invalid doc_id: {exc}",
+            )
+
+        if version is not None and (not isinstance(version, int) or version < 1):
+            return DocumentIngestionStatus(
+                doc_id=doc_id,
+                uri=doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"version must be a positive integer >= 1, got {version!r}",
+            )
 
         # Step 1: Input Check
         if not file_path.exists():
             return DocumentIngestionStatus(
                 doc_id=doc_id,
-                uri=rel_uri,
+                uri=doc_id,
                 chunks_count=0,
                 status=IngestionStatus.FAILED,
                 error=f"File does not exist: {file_path}",
@@ -112,16 +129,16 @@ class IngestionPipeline:
         if ext not in SUPPORTED_EXTENSIONS:
             return DocumentIngestionStatus(
                 doc_id=doc_id,
-                uri=rel_uri,
+                uri=doc_id,
                 chunks_count=0,
-                status=IngestionStatus.FAILED,
+                status=IngestionStatus.SKIPPED,
                 error=f"Unsupported file format '{ext}'",
             )
 
         if file_path.stat().st_size == 0:
             return DocumentIngestionStatus(
                 doc_id=doc_id,
-                uri=rel_uri,
+                uri=doc_id,
                 chunks_count=0,
                 status=IngestionStatus.FAILED,
                 error="File is empty (0 bytes)",
@@ -130,18 +147,47 @@ class IngestionPipeline:
         doc_type = SUPPORTED_EXTENSIONS[ext]
 
         try:
-            doc_key = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
+            doc_key = DocumentStore.get_doc_key(doc_id)
             raw_bytes = file_path.read_bytes()
             content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
             size_bytes = len(raw_bytes)
-            content_key = f"documents/{doc_key}/versions/{version:06d}/content"
+
+            already_stored = False
+            if not self.dry_run and self.document_store is not None:
+                if hasattr(self.document_store, "check_ingest_candidate"):
+                    cand = self.document_store.check_ingest_candidate(
+                        workspace_id, doc_id, raw_bytes
+                    )
+                    if isinstance(cand, tuple) and len(cand) == 3:
+                        alloc_ver, is_unchanged, cur_state = cand
+                        if is_unchanged:
+                            if cur_state == DocumentState.ACTIVE:
+                                return DocumentIngestionStatus(
+                                    doc_id=doc_id,
+                                    uri=doc_id,
+                                    chunks_count=0,
+                                    status=IngestionStatus.UNCHANGED,
+                                )
+                            # STORED recovery path: content already in S3
+                            target_version = alloc_ver
+                            already_stored = cur_state == DocumentState.STORED
+                        else:
+                            target_version = alloc_ver
+                    else:
+                        target_version = version or 1
+                else:
+                    target_version = version or 1
+            else:
+                target_version = version or 1
+
+            content_key = DocumentStore.get_content_key(doc_key, target_version)
             now_iso = datetime.now(UTC).isoformat()
 
             doc_meta = DocumentMetadata(
                 schema_version=1,
                 doc_id=doc_id,
                 doc_key=doc_key,
-                version=version,
+                version=target_version,
                 filename=filename,
                 doc_type=doc_type,
                 title=title,
@@ -156,28 +202,35 @@ class IngestionPipeline:
             normalized_chunks: list[ProcessedChunk] = []
 
             if doc_type == DocType.TXT:
+                # TXT carries no document structure to split on, so it is
+                # neither normalised nor chunked.
+                # If an oversized TXT document exceeds the embedding model
+                # context length, the embedder call fails and will be caught.
                 raw_text = file_path.read_text(encoding="utf-8-sig")
-                chunk_meta = ChunkMetadata(
-                    doc_id=doc_id,
-                    content_sha256=content_sha256,
-                    version=version,
-                    title=title,
-                    doc_type=DocType.TXT,
-                    location=title,
-                    heading_path=[title],
-                    chunk_index=0,
-                    chunk_count=1,
-                    embedding_model="",
-                    indexed_at="",
-                    page_content=raw_text,
-                )
-                normalized_chunks = [
-                    ProcessedChunk(
-                        chunk_id=f"{doc_key}_0",
-                        text=raw_text,
-                        metadata=chunk_meta,
+                if not raw_text.strip():
+                    normalized_chunks = []
+                else:
+                    chunk_meta = ChunkMetadata(
+                        doc_id=doc_id,
+                        content_sha256=content_sha256,
+                        version=target_version,
+                        title=title,
+                        doc_type=DocType.TXT,
+                        location=title,
+                        heading_path=[title],
+                        chunk_index=0,
+                        chunk_count=1,
+                        embedding_model="",
+                        indexed_at="",
+                        page_content=raw_text,
                     )
-                ]
+                    normalized_chunks = [
+                        ProcessedChunk(
+                            chunk_id=f"{doc_key}_0",
+                            text=raw_text,
+                            metadata=chunk_meta,
+                        )
+                    ]
 
             elif doc_type == DocType.MARKDOWN:
                 raw_text = self.normalizer.normalize_markdown(file_path)
@@ -204,58 +257,129 @@ class IngestionPipeline:
                 normalized_chunks = self.chunker.chunk_tabular_xlsx(doc_meta, sheets)
 
             total_chunks = len(normalized_chunks)
+            if total_chunks == 0:
+                return DocumentIngestionStatus(
+                    doc_id=doc_id,
+                    uri=doc_id,
+                    chunks_count=0,
+                    status=IngestionStatus.FAILED,
+                    error="Document yielded 0 chunks (empty or only whitespace/headers)",
+                )
+
             for i, chunk in enumerate(normalized_chunks):
                 chunk.metadata.chunk_index = i
                 chunk.metadata.chunk_count = total_chunks
                 chunk.chunk_id = f"{doc_key}_{i}"
+                breadcrumb = chunk.metadata.location
+                if breadcrumb:
+                    chunk.text = f"{breadcrumb}\n\n{chunk.metadata.page_content}"
+                else:
+                    chunk.text = chunk.metadata.page_content
 
-            if normalized_chunks:
-                doc_id = normalized_chunks[0].metadata.doc_id
-                version = normalized_chunks[0].metadata.version
-                title = normalized_chunks[0].metadata.title
+            # Dry run returns simulated success ACTIVE
+            if self.dry_run:
+                return DocumentIngestionStatus(
+                    doc_id=doc_id,
+                    uri=doc_id,
+                    chunks_count=len(normalized_chunks),
+                    status=IngestionStatus.ACTIVE,
+                )
 
             # Embed, store in S3, and index
-            if not self.dry_run:
-                assert self.embedder is not None, "embedder cannot be empty"
-                assert self.vector_store is not None, "vector_store cannot be empty"
-                assert self.document_store is not None, "document_store cannot be empty"
-                # 4a. Embed chunk texts
-                texts_to_embed = [c.text for c in normalized_chunks]
-                embeddings = self.embedder.embed_texts(texts_to_embed)
-                now_utc = datetime.now(UTC).isoformat()
-                for chunk, emb in zip(normalized_chunks, embeddings):
-                    chunk.embedding = emb
-                    chunk.metadata.embedding_model = getattr(self.embedder, "model_name", "dense")
-                    chunk.metadata.indexed_at = now_utc
+            assert self.embedder is not None, "embedder cannot be empty"
+            assert self.vector_store is not None, "vector_store cannot be empty"
+            assert self.document_store is not None, "document_store cannot be empty"
 
-                # 5. Store original file & audit entry in S3
+            # 4a. Embed chunk texts first
+            texts_to_embed = [c.text for c in normalized_chunks]
+            embeddings = self.embedder.embed_texts(texts_to_embed)
+            if len(embeddings) != len(normalized_chunks):
+                raise ValueError(
+                    f"Embedder returned {len(embeddings)} vectors for {len(normalized_chunks)} chunks"
+                )
+            for emb in embeddings:
+                if len(emb) != 768:
+                    raise ValueError(
+                        f"Embedding dimension {len(emb)} != 768 required by schema"
+                    )
+            now_utc = datetime.now(UTC).isoformat()
+            for chunk, emb in zip(normalized_chunks, embeddings, strict=True):
+                chunk.embedding = emb
+                chunk.metadata.embedding_model = getattr(
+                    self.embedder, "model_name", "dense"
+                )
+                chunk.metadata.indexed_at = now_utc
+
+            # 5. Store original file & audit entry in S3 (if not already stored during recovery)
+            stored_in_s3 = already_stored
+            if not already_stored:
                 self.document_store.store_document(
                     workspace_id=workspace_id,
                     doc_id=doc_id,
-                    version=version,
+                    version=target_version,
                     filename=filename,
                     content_bytes=raw_bytes,
                     actor=actor,
-                    extra_metadata={"chunks_count": len(normalized_chunks)},
+                    extra_metadata=None,
+                    doc_type=doc_type,
+                    title=title,
                 )
+                stored_in_s3 = True
 
-                # 4b. Purge any stale vectors synchronously, then upsert new chunks
-                self.vector_store.delete_document_chunks(workspace_id, doc_id)
+            try:
+                # 4b. Upsert chunks to Qdrant
                 self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
+
+                # 4c. Delete stale points after successful upsert
+                if hasattr(self.vector_store, "delete_stale_chunks"):
+                    self.vector_store.delete_stale_chunks(
+                        workspace_id, doc_id, content_sha256
+                    )
+                elif hasattr(self.vector_store, "delete_document_chunks"):
+                    self.vector_store.delete_document_chunks(workspace_id, doc_id)
+
+                # 4d. Transition to ACTIVE in DocumentStore
+                if hasattr(self.document_store, "record_indexed"):
+                    self.document_store.record_indexed(
+                        workspace_id=workspace_id,
+                        doc_id=doc_id,
+                        version=target_version,
+                        chunk_count=len(normalized_chunks),
+                        actor=actor,
+                    )
+            except Exception as index_exc:
+                if stored_in_s3 and hasattr(self.document_store, "record_index_failed"):
+                    try:
+                        self.document_store.record_index_failed(
+                            workspace_id=workspace_id,
+                            doc_id=doc_id,
+                            version=target_version,
+                            error_message=str(index_exc),
+                            actor=actor,
+                        )
+                    except Exception as rec_exc:  # noqa: BLE001
+                        logger.warning(
+                            "Failed to record index failure for '%s': %s",
+                            doc_id,
+                            rec_exc,
+                        )
+                raise
 
             # Step 6: Report status
             return DocumentIngestionStatus(
                 doc_id=doc_id,
-                uri=rel_uri,
+                uri=doc_id,
                 chunks_count=len(normalized_chunks),
                 status=IngestionStatus.ACTIVE,
             )
 
         except Exception as exc:
+            # any failure including embedding length exceeded generates
+            # a failure event
             logger.exception("Failed to ingest document '%s'", file_path)
             return DocumentIngestionStatus(
                 doc_id=doc_id,
-                uri=rel_uri,
+                uri=doc_id,
                 chunks_count=0,
                 status=IngestionStatus.FAILED,
                 error=str(exc),
@@ -266,7 +390,7 @@ class IngestionPipeline:
         directory_path: Path,
         workspace_id: str,
         actor: str,
-        version: int = 1,
+        version: int | None = None,
     ) -> IngestionReport:
         """Ingest all supported documents inside a directory for a workspace."""
         dir_path = Path(directory_path)
@@ -274,24 +398,52 @@ class IngestionPipeline:
 
         if not dir_path.is_dir():
             logger.error("Directory not found: %s", directory_path)
+            report.total_documents = 1
+            report.failed_documents = 1
+            report.documents.append(
+                DocumentIngestionStatus(
+                    doc_id=dir_path.as_posix(),
+                    uri=dir_path.as_posix(),
+                    chunks_count=0,
+                    status=IngestionStatus.FAILED,
+                    error=f"Directory not found: {directory_path}",
+                )
+            )
             return report
 
-        # Collect and sort files (including nested subdirectories)
-        candidate_files = sorted(
-            [
-                f
-                for f in dir_path.rglob("*")
-                if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
-            ]
-        )
+        # Collect and sort all files (including nested subdirectories)
+        candidate_files = sorted([f for f in dir_path.rglob("*") if f.is_file()])
 
         report.total_documents = len(candidate_files)
         for f in candidate_files:
-            doc_status = self.ingest_file(f, workspace_id, actor=actor, version=version)
+            rel_posix = f.relative_to(dir_path).as_posix()
+            try:
+                doc_status = self.ingest_file(
+                    f,
+                    workspace_id,
+                    actor=actor,
+                    custom_doc_id=rel_posix,
+                    version=version,
+                )
+            except Exception as exc:  # noqa: BLE001
+                doc_status = DocumentIngestionStatus(
+                    doc_id=rel_posix,
+                    uri=rel_posix,
+                    chunks_count=0,
+                    status=IngestionStatus.FAILED,
+                    error=str(exc),
+                )
             report.documents.append(doc_status)
-            if doc_status.status == IngestionStatus.ACTIVE:
-                report.succeeded_documents += 1
-                report.total_chunks += doc_status.chunks_count
+            if doc_status.status in (IngestionStatus.ACTIVE, IngestionStatus.STORED):
+                if doc_status.chunks_count > 0:
+                    report.succeeded_documents += 1
+                    report.total_chunks += doc_status.chunks_count
+                else:
+                    report.failed_documents += 1
+            elif doc_status.status == IngestionStatus.UNCHANGED:
+                report.unchanged_documents += 1
+            elif doc_status.status == IngestionStatus.SKIPPED:
+                report.skipped_documents += 1
             else:
                 report.failed_documents += 1
 

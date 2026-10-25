@@ -12,6 +12,7 @@ import hashlib
 import logging
 import re
 import threading
+import unicodedata
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -25,6 +26,7 @@ from services.knowledge.schemas import (
     AuditEventType,
     DirectoryIndex,
     DocType,
+    DocumentError,
     DocumentManifest,
     DocumentMetadata,
     DocumentState,
@@ -48,12 +50,53 @@ def validate_workspace_id(workspace_id: str) -> str:
     Raises:
         ValueError: If workspace_id does not conform to ^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$.
     """
-    if not isinstance(workspace_id, str) or not WORKSPACE_ID_PATTERN.match(workspace_id):
+    if not isinstance(workspace_id, str) or not WORKSPACE_ID_PATTERN.match(
+        workspace_id
+    ):
         raise ValueError(
             f"Invalid workspace_id '{workspace_id}'. Must be 3-60 characters, "
             "lowercase alphanumeric and hyphens only, starting and ending with alphanumeric."
         )
     return workspace_id
+
+
+def normalize_doc_id(doc_id: str) -> str:
+    """Normalize and validate doc_id as a relative NFC POSIX path.
+
+    Args:
+        doc_id: Raw relative document path or identifier.
+
+    Returns:
+        Normalized NFC POSIX path without leading or trailing slashes.
+
+    Raises:
+        ValueError: If doc_id is empty, contains traversal segments ('..', '.'),
+            empty internal segments, or segment length > 255 UTF-8 bytes.
+    """
+    normalized = (
+        unicodedata.normalize("NFC", doc_id).replace("\\", "/").strip().strip("/")
+    )
+    if not normalized or "\x00" in normalized:
+        raise ValueError(f"Invalid doc_id '{doc_id}': must be a non-empty path.")
+
+    # Reject Windows drive letters like C:/foo
+    if re.match(r"^[A-Za-z]:", normalized):
+        raise ValueError(
+            f"Invalid doc_id '{doc_id}': absolute drive paths are not allowed."
+        )
+
+    segments = normalized.split("/")
+    for seg in segments:
+        if not seg or seg in (".", ".."):
+            raise ValueError(
+                f"Invalid doc_id '{doc_id}': path traversal or empty segments are forbidden."
+            )
+        if len(seg.encode("utf-8")) > 255:
+            raise ValueError(
+                f"Invalid doc_id '{doc_id}': path segment exceeds 255 UTF-8 bytes."
+            )
+
+    return normalized
 
 
 class DocumentStore:
@@ -89,7 +132,6 @@ class DocumentStore:
             aws_secret_access_key=self.secret_key,
             region_name=self.region_name,
         )
-        self._known_buckets: set[str] = set()
         self._doc_locks: dict[str, threading.Lock] = {}
         self._doc_locks_guard = threading.Lock()
         self._ws_locks: dict[str, threading.Lock] = {}
@@ -119,7 +161,8 @@ class DocumentStore:
     @staticmethod
     def get_doc_key(doc_id: str) -> str:
         """Derive standard SHA-256 hex digest for normalized doc_id."""
-        return hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
+        normalized = normalize_doc_id(doc_id)
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
     @staticmethod
     def get_content_key(doc_key: str, version: int) -> str:
@@ -141,15 +184,25 @@ class DocumentStore:
         """Derive S3 storage key for directory index.json."""
         return "index.json"
 
+    def is_bucket_exists(self, workspace_id: str) -> bool:
+        """Check if workspace bucket exists without creating it."""
+        bucket = self.get_workspace_bucket(workspace_id)
+        try:
+            self._s3.head_bucket(Bucket=bucket)
+            return True
+        except ClientError as exc:
+            error_code = str(exc.response.get("Error", {}).get("Code", ""))
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if error_code in ("404", "NoSuchBucket", "NotFound") or status_code == 404:
+                return False
+            raise
+
     def ensure_bucket_exists(self, workspace_id: str) -> str:
         """Ensure the tenant-isolated bucket exists in S3-compatible storage."""
         bucket = self.get_workspace_bucket(workspace_id)
-        if bucket in self._known_buckets:
-            return bucket
-
         try:
             self._s3.head_bucket(Bucket=bucket)
-            self._known_buckets.add(bucket)
+            return bucket
         except ClientError as exc:
             error_code = str(exc.response.get("Error", {}).get("Code", ""))
             status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
@@ -159,16 +212,26 @@ class DocumentStore:
                     kwargs["CreateBucketConfiguration"] = {
                         "LocationConstraint": self.region_name
                     }
-                self._s3.create_bucket(**kwargs)
-                self._known_buckets.add(bucket)
+                try:
+                    self._s3.create_bucket(**kwargs)
+                except ClientError as create_exc:
+                    create_code = str(
+                        create_exc.response.get("Error", {}).get("Code", "")
+                    )
+                    if create_code not in (
+                        "BucketAlreadyOwnedByYou",
+                        "BucketAlreadyExists",
+                    ):
+                        raise
                 logger.info("Created S3 bucket: %s", bucket)
-            else:
-                raise
-        return bucket
+                return bucket
+            raise
 
     def get_manifest(self, workspace_id: str, doc_key: str) -> DocumentManifest | None:
         """Fetch and parse document manifest.json if it exists."""
-        bucket = self.ensure_bucket_exists(workspace_id)
+        if not self.is_bucket_exists(workspace_id):
+            return None
+        bucket = self.get_workspace_bucket(workspace_id)
         key = self.get_manifest_key(doc_key)
         try:
             resp = self._s3.get_object(Bucket=bucket, Key=key)
@@ -180,9 +243,32 @@ class DocumentStore:
                 return None
             raise
 
+    def get_version_metadata(
+        self, workspace_id: str, doc_key: str, version: int
+    ) -> DocumentMetadata | None:
+        """Fetch and parse versions/{version:06d}/meta.json if it exists."""
+        if not self.is_bucket_exists(workspace_id):
+            return None
+        bucket = self.get_workspace_bucket(workspace_id)
+        key = self.get_meta_key(doc_key, version)
+        try:
+            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            raw = resp["Body"].read().decode("utf-8")
+            return DocumentMetadata.model_validate_json(raw)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+
     def get_index(self, workspace_id: str) -> DirectoryIndex:
         """Fetch and parse workspace index.json, returning an empty index if missing."""
-        bucket = self.ensure_bucket_exists(workspace_id)
+        now_iso = datetime.now(UTC).isoformat()
+        if not self.is_bucket_exists(workspace_id):
+            return DirectoryIndex(
+                workspace_id=workspace_id, updated_at=now_iso, documents=[]
+            )
+        bucket = self.get_workspace_bucket(workspace_id)
         key = self.get_index_key()
         try:
             resp = self._s3.get_object(Bucket=bucket, Key=key)
@@ -191,11 +277,103 @@ class DocumentStore:
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
             if code in ("404", "NoSuchKey", "NotFound"):
-                now_iso = datetime.now(UTC).isoformat()
                 return DirectoryIndex(
                     workspace_id=workspace_id, updated_at=now_iso, documents=[]
                 )
             raise
+
+    def _upsert_index_entry(
+        self, bucket: str, workspace_id: str, entry: IndexDocumentEntry, now_iso: str
+    ) -> None:
+        """Update or insert a document entry in index.json under workspace lock."""
+        with self.get_ws_lock(workspace_id):
+            directory_index = self.get_index(workspace_id)
+            updated_docs = [
+                d for d in directory_index.documents if d.doc_key != entry.doc_key
+            ]
+            updated_docs.append(entry)
+            directory_index.documents = updated_docs
+            directory_index.updated_at = now_iso
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_index_key(),
+                Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+    def _remove_index_entry(
+        self, bucket: str, workspace_id: str, doc_key: str, now_iso: str
+    ) -> None:
+        """Remove a document entry from index.json under workspace lock."""
+        with self.get_ws_lock(workspace_id):
+            directory_index = self.get_index(workspace_id)
+            directory_index.documents = [
+                d for d in directory_index.documents if d.doc_key != doc_key
+            ]
+            directory_index.updated_at = now_iso
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_index_key(),
+                Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+    def _write_audit_event(self, bucket: str, doc_key: str, event: AuditEvent) -> str:
+        """Write an append-only audit event to audit/{doc_key}/{utc_ts}-{event_id}.json."""
+        audit_key = event.format_key(doc_key)
+        self._s3.put_object(
+            Bucket=bucket,
+            Key=audit_key,
+            Body=event.model_dump_json(indent=2).encode("utf-8"),
+            ContentType="application/json",
+        )
+        return audit_key
+
+    def check_ingest_candidate(
+        self, workspace_id: str, doc_id: str, content_bytes: bytes
+    ) -> tuple[int, bool, DocumentState]:
+        """Evaluate candidate content against existing manifest for version allocation and no-op check.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            content_bytes: Raw candidate bytes.
+
+        Returns:
+            Tuple of (allocated_or_active_version, is_unchanged, current_state).
+        """
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        file_sha256 = hashlib.sha256(content_bytes).hexdigest()
+
+        manifest = self.get_manifest(workspace_id, doc_key)
+        if manifest is None:
+            return 1, False, DocumentState.NONE
+
+        if manifest.state == DocumentState.DELETED:
+            return manifest.latest_version + 1, False, DocumentState.DELETED
+
+        if file_sha256 in (manifest.latest_sha256, manifest.active_sha256):
+            if manifest.state != DocumentState.DELETED:
+                index = self.get_index(workspace_id)
+                if not any(e.doc_key == doc_key for e in index.documents):
+                    bucket = self.ensure_bucket_exists(workspace_id)
+                    entry = IndexDocumentEntry(
+                        doc_id=manifest.doc_id,
+                        doc_key=manifest.doc_key,
+                        state=manifest.state,
+                        active_version=manifest.active_version,
+                        latest_version=manifest.latest_version,
+                        updated_at=manifest.updated_at,
+                    )
+                    self._upsert_index_entry(
+                        bucket, workspace_id, entry, manifest.updated_at
+                    )
+            return manifest.active_version, True, manifest.state
+
+        return manifest.latest_version + 1, False, manifest.state
 
     def store_document(
         self,
@@ -232,12 +410,46 @@ class DocumentStore:
             The content storage key path.
         """
         if not isinstance(version, int) or version < 1:
-            raise ValueError(f"version must be a positive integer >= 1, got {version!r}")
+            raise ValueError(
+                f"version must be a positive integer >= 1, got {version!r}"
+            )
 
+        norm_doc_id = normalize_doc_id(doc_id)
         bucket = self.ensure_bucket_exists(workspace_id)
-        doc_key = self.get_doc_key(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
 
         with self.get_doc_lock(workspace_id, doc_key):
+            existing_manifest = self.get_manifest(workspace_id, doc_key)
+            file_sha256 = hashlib.sha256(content_bytes).hexdigest()
+
+            # Crash recovery between manifest write and index write on previous run:
+            if (
+                existing_manifest is not None
+                and version == existing_manifest.latest_version
+                and existing_manifest.latest_sha256 == file_sha256
+            ):
+                entry = IndexDocumentEntry(
+                    doc_id=norm_doc_id,
+                    doc_key=doc_key,
+                    state=existing_manifest.state,
+                    active_version=existing_manifest.active_version,
+                    latest_version=existing_manifest.latest_version,
+                    updated_at=existing_manifest.updated_at,
+                )
+                self._upsert_index_entry(
+                    bucket, workspace_id, entry, existing_manifest.updated_at
+                )
+                return self.get_content_key(doc_key, version)
+
+            expected_version = (
+                1 if existing_manifest is None else existing_manifest.latest_version + 1
+            )
+            if version != expected_version:
+                raise ValueError(
+                    f"Version {version} violates contiguity: expected version {expected_version} "
+                    f"(latest_version={existing_manifest.latest_version if existing_manifest else 0})."
+                )
+
             file_sha256 = hashlib.sha256(content_bytes).hexdigest()
             size_bytes = len(content_bytes)
             content_key = self.get_content_key(doc_key, version)
@@ -253,13 +465,11 @@ class DocumentStore:
                 ContentType="application/octet-stream",
             )
 
-            # 2. Write write-once meta.json
-            chunk_count = (
-                extra_metadata.get("chunks_count") if extra_metadata else None
-            )
+            # 2. Write meta.json with conditional write (If-None-Match: *) as cross-process guard
+            # chunk_count remains None at ingest time; only record_indexed may populate it
             meta = DocumentMetadata(
                 schema_version=1,
-                doc_id=doc_id,
+                doc_id=norm_doc_id,
                 doc_key=doc_key,
                 version=version,
                 filename=filename,
@@ -271,7 +481,7 @@ class DocumentStore:
                 created_at=now_iso,
                 created_by=actor,
                 indexed_at=None,
-                chunk_count=chunk_count,
+                chunk_count=None,
                 content_deleted_at=None,
             )
             self._s3.put_object(
@@ -283,7 +493,6 @@ class DocumentStore:
             )
 
             # 3. Write mutable manifest.json
-            existing_manifest = self.get_manifest(workspace_id, doc_key)
             from_state = (
                 existing_manifest.state if existing_manifest else DocumentState.NONE
             )
@@ -292,7 +501,7 @@ class DocumentStore:
             manifest = DocumentManifest(
                 schema_version=1,
                 workspace_id=workspace_id,
-                doc_id=doc_id,
+                doc_id=norm_doc_id,
                 doc_key=doc_key,
                 doc_type=doc_type,
                 state=to_state,
@@ -316,36 +525,22 @@ class DocumentStore:
             )
 
             # 4. Write index.json under workspace lock
-            with self.get_ws_lock(workspace_id):
-                directory_index = self.get_index(workspace_id)
-                entry = IndexDocumentEntry(
-                    doc_id=doc_id,
-                    doc_key=doc_key,
-                    state=to_state,
-                    active_version=version,
-                    latest_version=version,
-                    updated_at=now_iso,
-                )
-                updated_docs = [
-                    d for d in directory_index.documents if d.doc_key != doc_key
-                ]
-                updated_docs.append(entry)
-                directory_index.documents = updated_docs
-                directory_index.updated_at = now_iso
-
-                self._s3.put_object(
-                    Bucket=bucket,
-                    Key=self.get_index_key(),
-                    Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
-                    ContentType="application/json",
-                )
+            entry = IndexDocumentEntry(
+                doc_id=norm_doc_id,
+                doc_key=doc_key,
+                state=to_state,
+                active_version=version,
+                latest_version=version,
+                updated_at=now_iso,
+            )
+            self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
             # 5. Write append-only audit event
             audit_event = AuditEvent(
                 event_id=str(uuid4()),
                 at=now_iso,
                 actor=actor,
-                doc_id=doc_id,
+                doc_id=norm_doc_id,
                 event=AuditEventType.INGEST,
                 from_state=from_state,
                 to_state=to_state,
@@ -353,13 +548,7 @@ class DocumentStore:
                 sha256=file_sha256,
                 detail=extra_metadata or {},
             )
-            audit_key = audit_event.format_key(doc_key)
-            self._s3.put_object(
-                Bucket=bucket,
-                Key=audit_key,
-                Body=audit_event.model_dump_json(indent=2).encode("utf-8"),
-                ContentType="application/json",
-            )
+            audit_key = self._write_audit_event(bucket, doc_key, audit_event)
 
             logger.info(
                 "Stored document version %d at %s/%s (manifest: %s, audit: %s)",
@@ -370,3 +559,484 @@ class DocumentStore:
                 audit_key,
             )
             return content_key
+
+    def record_indexed(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        version: int,
+        chunk_count: int,
+        actor: str = "system",
+    ) -> DocumentManifest:
+        """Record successful Qdrant indexing, transitioning document state to ACTIVE."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        bucket = self.ensure_bucket_exists(workspace_id)
+
+        with self.get_doc_lock(workspace_id, doc_key):
+            manifest = self.get_manifest(workspace_id, doc_key)
+            if manifest is None:
+                raise ValueError(f"Document '{norm_doc_id}' does not exist.")
+            if manifest.state != DocumentState.STORED:
+                if (
+                    manifest.state == DocumentState.ACTIVE
+                    and manifest.indexed_version == version
+                ):
+                    return manifest  # Idempotent re-run
+                raise ValueError(
+                    f"Cannot index document '{norm_doc_id}' in state {manifest.state}: only STORED is permitted."
+                )
+
+            if version != manifest.active_version:
+                raise ValueError(
+                    f"Cannot record indexed version {version} for '{norm_doc_id}': active_version is {manifest.active_version}."
+                )
+
+            meta = self.get_version_metadata(workspace_id, doc_key, version)
+            if meta is None:
+                raise ValueError(
+                    f"Version {version} metadata not found for '{norm_doc_id}'."
+                )
+
+            now_iso = datetime.now(UTC).isoformat()
+            from_state = manifest.state
+
+            # Update meta.json with indexed_at and chunk_count
+            meta.indexed_at = now_iso
+            meta.chunk_count = chunk_count
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_meta_key(doc_key, version),
+                Body=meta.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+            # Update manifest.json
+            manifest.state = DocumentState.ACTIVE
+            manifest.indexed_version = version
+            manifest.last_error = None
+            manifest.updated_at = now_iso
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_manifest_key(doc_key),
+                Body=manifest.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+            # Update index.json
+            entry = IndexDocumentEntry(
+                doc_id=norm_doc_id,
+                doc_key=doc_key,
+                state=DocumentState.ACTIVE,
+                active_version=manifest.active_version,
+                latest_version=manifest.latest_version,
+                updated_at=now_iso,
+            )
+            self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+
+            # Emit audit event
+            audit_event = AuditEvent(
+                event_id=str(uuid4()),
+                at=now_iso,
+                actor=actor,
+                doc_id=norm_doc_id,
+                event=AuditEventType.INDEX,
+                from_state=from_state,
+                to_state=DocumentState.ACTIVE,
+                version=version,
+                sha256=meta.sha256,
+                detail={"chunk_count": chunk_count},
+            )
+            self._write_audit_event(bucket, doc_key, audit_event)
+            return manifest
+
+    def record_index_failed(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        version: int,
+        error_message: str,
+        actor: str = "system",
+    ) -> DocumentManifest:
+        """Record Qdrant indexing failure, keeping state STORED and setting last_error."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        bucket = self.ensure_bucket_exists(workspace_id)
+
+        with self.get_doc_lock(workspace_id, doc_key):
+            manifest = self.get_manifest(workspace_id, doc_key)
+            if manifest is None:
+                raise ValueError(f"Document '{norm_doc_id}' does not exist.")
+            if manifest.state in (DocumentState.DELETED, DocumentState.RETRACTED):
+                raise ValueError(
+                    f"Cannot record index failure for document '{norm_doc_id}' in state {manifest.state}."
+                )
+
+            now_iso = datetime.now(UTC).isoformat()
+            from_state = manifest.state
+
+            manifest.state = DocumentState.STORED
+            manifest.last_error = DocumentError(
+                stage="index",
+                message=error_message,
+                at=now_iso,
+            )
+            manifest.updated_at = now_iso
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_manifest_key(doc_key),
+                Body=manifest.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+            entry = IndexDocumentEntry(
+                doc_id=norm_doc_id,
+                doc_key=doc_key,
+                state=DocumentState.STORED,
+                active_version=manifest.active_version,
+                latest_version=manifest.latest_version,
+                updated_at=now_iso,
+            )
+            self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+
+            audit_event = AuditEvent(
+                event_id=str(uuid4()),
+                at=now_iso,
+                actor=actor,
+                doc_id=norm_doc_id,
+                event=AuditEventType.INDEX_FAILED,
+                from_state=from_state,
+                to_state=DocumentState.STORED,
+                version=version,
+                sha256=manifest.active_sha256,
+                detail={"error": error_message},
+            )
+            self._write_audit_event(bucket, doc_key, audit_event)
+            return manifest
+
+    def rollback(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        target_version: int,
+        actor: str,
+        reason: str = "",
+    ) -> DocumentManifest:
+        """Rollback active_version to target_version without allocating a new version.
+
+        Transitions from ACTIVE, STORED, or RETRACTED to STORED.
+        """
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        bucket = self.ensure_bucket_exists(workspace_id)
+
+        with self.get_doc_lock(workspace_id, doc_key):
+            manifest = self.get_manifest(workspace_id, doc_key)
+            if manifest is None:
+                raise ValueError(f"Document '{norm_doc_id}' does not exist.")
+            if manifest.state == DocumentState.DELETED:
+                raise ValueError(f"Cannot rollback DELETED document '{norm_doc_id}'.")
+
+            if target_version < 1 or target_version > manifest.latest_version:
+                raise ValueError(
+                    f"target_version {target_version} is out of range (1..{manifest.latest_version})."
+                )
+
+            if (
+                target_version == manifest.active_version
+                and manifest.state == DocumentState.ACTIVE
+            ):
+                raise ValueError(
+                    f"Version {target_version} is already active for '{norm_doc_id}'."
+                )
+
+            meta = self.get_version_metadata(workspace_id, doc_key, target_version)
+            if meta is None or meta.content_deleted_at is not None:
+                raise ValueError(
+                    f"Version {target_version} content has been deleted or is missing."
+                )
+
+            now_iso = datetime.now(UTC).isoformat()
+            from_state = manifest.state
+            prev_active = manifest.active_version
+
+            manifest.state = DocumentState.STORED
+            manifest.active_version = target_version
+            manifest.active_sha256 = meta.sha256
+            manifest.indexed_version = None  # Enforce STORED invariant: indexed_version is null or differs from active_version
+            manifest.retracted_at = None
+            manifest.retracted_by = None
+            manifest.last_error = None
+            manifest.updated_at = now_iso
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_manifest_key(doc_key),
+                Body=manifest.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+            entry = IndexDocumentEntry(
+                doc_id=norm_doc_id,
+                doc_key=doc_key,
+                state=DocumentState.STORED,
+                active_version=target_version,
+                latest_version=manifest.latest_version,
+                updated_at=now_iso,
+            )
+            self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+
+            audit_event = AuditEvent(
+                event_id=str(uuid4()),
+                at=now_iso,
+                actor=actor,
+                doc_id=norm_doc_id,
+                event=AuditEventType.ROLLBACK,
+                from_state=from_state,
+                to_state=DocumentState.STORED,
+                version=target_version,
+                sha256=meta.sha256,
+                detail={
+                    "reason": reason,
+                    "previous_active_version": prev_active,
+                },
+            )
+            self._write_audit_event(bucket, doc_key, audit_event)
+            return manifest
+
+    def retract(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+    ) -> DocumentManifest:
+        """Transition document from ACTIVE or STORED (or idempotently RETRACTED) to RETRACTED."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        bucket = self.ensure_bucket_exists(workspace_id)
+
+        with self.get_doc_lock(workspace_id, doc_key):
+            manifest = self.get_manifest(workspace_id, doc_key)
+            if manifest is None:
+                raise ValueError(f"Document '{norm_doc_id}' does not exist.")
+            if manifest.state == DocumentState.DELETED:
+                raise ValueError(f"Cannot retract DELETED document '{norm_doc_id}'.")
+            if manifest.state == DocumentState.RETRACTED:
+                return (
+                    manifest  # Idempotent re-run: preserve timestamps and audit event
+                )
+
+            now_iso = datetime.now(UTC).isoformat()
+            from_state = manifest.state
+
+            manifest.state = DocumentState.RETRACTED
+            manifest.indexed_version = None
+            manifest.retracted_at = now_iso
+            manifest.retracted_by = actor
+            manifest.last_error = None
+            manifest.updated_at = now_iso
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_manifest_key(doc_key),
+                Body=manifest.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+            entry = IndexDocumentEntry(
+                doc_id=norm_doc_id,
+                doc_key=doc_key,
+                state=DocumentState.RETRACTED,
+                active_version=manifest.active_version,
+                latest_version=manifest.latest_version,
+                updated_at=now_iso,
+            )
+            self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+
+            audit_event = AuditEvent(
+                event_id=str(uuid4()),
+                at=now_iso,
+                actor=actor,
+                doc_id=norm_doc_id,
+                event=AuditEventType.RETRACT,
+                from_state=from_state,
+                to_state=DocumentState.RETRACTED,
+                version=manifest.active_version,
+                sha256=manifest.active_sha256,
+                detail={"reason": reason},
+            )
+            self._write_audit_event(bucket, doc_key, audit_event)
+            return manifest
+
+    def delete_document(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+    ) -> DocumentManifest:
+        """Delete all version content bytes for a RETRACTED document and transition to DELETED."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        if not self.is_bucket_exists(workspace_id):
+            raise ValueError(f"Document '{norm_doc_id}' does not exist.")
+        bucket = self.get_workspace_bucket(workspace_id)
+
+        with self.get_doc_lock(workspace_id, doc_key):
+            manifest = self.get_manifest(workspace_id, doc_key)
+            if manifest is None:
+                raise ValueError(f"Document '{norm_doc_id}' does not exist.")
+            if manifest.state == DocumentState.DELETED:
+                return (
+                    manifest  # Idempotent re-run: preserve timestamps and audit event
+                )
+            if manifest.state != DocumentState.RETRACTED:
+                raise ValueError(
+                    f"Document '{norm_doc_id}' must be in RETRACTED state before delete (current: {manifest.state})."
+                )
+
+            now_iso = datetime.now(UTC).isoformat()
+            from_state = manifest.state
+
+            for v in range(1, manifest.latest_version + 1):
+                self._s3.delete_object(
+                    Bucket=bucket, Key=self.get_content_key(doc_key, v)
+                )
+                meta = self.get_version_metadata(workspace_id, doc_key, v)
+                if meta is not None and meta.content_deleted_at is None:
+                    meta.content_deleted_at = now_iso
+                    self._s3.put_object(
+                        Bucket=bucket,
+                        Key=self.get_meta_key(doc_key, v),
+                        Body=meta.model_dump_json(indent=2).encode("utf-8"),
+                        ContentType="application/json",
+                    )
+
+            manifest.state = DocumentState.DELETED
+            manifest.indexed_version = None
+            manifest.deleted_at = now_iso
+            manifest.deleted_by = actor
+            manifest.updated_at = now_iso
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_manifest_key(doc_key),
+                Body=manifest.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+            self._remove_index_entry(bucket, workspace_id, doc_key, now_iso)
+
+            audit_event = AuditEvent(
+                event_id=str(uuid4()),
+                at=now_iso,
+                actor=actor,
+                doc_id=norm_doc_id,
+                event=AuditEventType.DELETE,
+                from_state=from_state,
+                to_state=DocumentState.DELETED,
+                version=manifest.active_version,
+                sha256=manifest.active_sha256,
+                detail={"reason": reason},
+            )
+            self._write_audit_event(bucket, doc_key, audit_event)
+            return manifest
+
+    def read_version_content(
+        self, workspace_id: str, doc_id: str, version: int
+    ) -> bytes:
+        """Read raw bytes of a specific document version from S3."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        if not self.is_bucket_exists(workspace_id):
+            raise FileNotFoundError(
+                f"Content for document '{norm_doc_id}' version {version} has been deleted or does not exist."
+            )
+        bucket = self.get_workspace_bucket(workspace_id)
+        key = self.get_content_key(doc_key, version)
+        try:
+            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            return resp["Body"].read()
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in ("404", "NoSuchKey", "NotFound"):
+                raise FileNotFoundError(
+                    f"Content for document '{norm_doc_id}' version {version} has been deleted or does not exist."
+                ) from exc
+            raise
+
+    def read_active_content(self, workspace_id: str, doc_id: str) -> bytes:
+        """Read raw bytes of the currently active version in two GETs (manifest -> content)."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        manifest = self.get_manifest(workspace_id, doc_key)
+        if manifest is None:
+            raise FileNotFoundError(f"Document '{norm_doc_id}' not found.")
+        if manifest.state == DocumentState.DELETED:
+            raise FileNotFoundError(f"Document '{norm_doc_id}' has been deleted.")
+        return self.read_version_content(
+            workspace_id, norm_doc_id, manifest.active_version
+        )
+
+    def rebuild_index(self, workspace_id: str) -> DirectoryIndex:
+        """Rebuild workspace index.json by scanning documents/*/manifest.json via Delimiter='/'."""
+        bucket = self.ensure_bucket_exists(workspace_id)
+        with self.get_ws_lock(workspace_id):
+            entries: list[IndexDocumentEntry] = []
+            continuation_token: str | None = None
+
+            while True:
+                kwargs: dict[str, Any] = {
+                    "Bucket": bucket,
+                    "Prefix": "documents/",
+                    "Delimiter": "/",
+                }
+                if continuation_token:
+                    kwargs["ContinuationToken"] = continuation_token
+
+                resp = self._s3.list_objects_v2(**kwargs)
+                for prefix_obj in resp.get("CommonPrefixes", []):
+                    prefix = prefix_obj.get("Prefix", "")
+                    parts = prefix.strip("/").split("/")
+                    if len(parts) == 2 and parts[0] == "documents":
+                        doc_key = parts[1]
+                        manifest = self.get_manifest(workspace_id, doc_key)
+                        if (
+                            manifest is not None
+                            and manifest.state != DocumentState.DELETED
+                        ):
+                            entries.append(
+                                IndexDocumentEntry(
+                                    doc_id=manifest.doc_id,
+                                    doc_key=manifest.doc_key,
+                                    state=manifest.state,
+                                    active_version=manifest.active_version,
+                                    latest_version=manifest.latest_version,
+                                    updated_at=manifest.updated_at,
+                                )
+                            )
+
+                if resp.get("IsTruncated"):
+                    continuation_token = resp.get("NextContinuationToken")
+                    if not continuation_token:
+                        break
+                else:
+                    break
+
+            entries.sort(key=lambda e: e.doc_id)
+            now_iso = datetime.now(UTC).isoformat()
+            directory_index = DirectoryIndex(
+                workspace_id=workspace_id,
+                updated_at=now_iso,
+                documents=entries,
+            )
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_index_key(),
+                Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+            return directory_index

@@ -38,6 +38,7 @@ class IngestionStatus(StrEnum):
     DELETED = "DELETED"
     FAILED = "FAILED"
     UNCHANGED = "UNCHANGED"
+    SKIPPED = "SKIPPED"
 
 
 class DocumentMetadata(BaseSchema):
@@ -251,5 +252,7 @@ class IngestionReport(BaseSchema):
     total_documents: int = 0
     succeeded_documents: int = 0
     failed_documents: int = 0
+    unchanged_documents: int = 0
+    skipped_documents: int = 0
     total_chunks: int = 0
     documents: list[DocumentIngestionStatus] = Field(default_factory=list)

@@ -154,6 +154,41 @@ class VectorStore:
             collection_name,
         )
 
+    def delete_stale_chunks(
+        self, workspace_id: str, doc_id: str, current_sha256: str
+    ) -> None:
+        """Delete points for doc_id where content_sha256 differs from current_sha256."""
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        if not self._client.collection_exists(collection_name):
+            return
+
+        self._client.delete(
+            collection_name=collection_name,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="doc_id",
+                            match=models.MatchValue(value=doc_id),
+                        )
+                    ],
+                    must_not=[
+                        models.FieldCondition(
+                            key="content_sha256",
+                            match=models.MatchValue(value=current_sha256),
+                        )
+                    ],
+                )
+            ),
+            wait=True,
+        )
+        logger.info(
+            "Purged stale vector points for doc_id '%s' (content_sha256 != %s) in '%s'",
+            doc_id,
+            current_sha256,
+            collection_name,
+        )
+
     def get_collection_point_count(self, workspace_id: str) -> int:
         """Return total point count in the workspace collection."""
         collection_name = self.get_workspace_collection_name(workspace_id)

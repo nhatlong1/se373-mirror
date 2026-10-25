@@ -29,6 +29,7 @@ def test_ingestion_status_enum_values():
         "DELETED": "DELETED",
         "FAILED": "FAILED",
         "UNCHANGED": "UNCHANGED",
+        "SKIPPED": "SKIPPED",
     }
     for name, value in expected_members.items():
         assert hasattr(IngestionStatus, name)
