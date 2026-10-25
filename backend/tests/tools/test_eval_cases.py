@@ -59,10 +59,15 @@ DELIVERING = "mm-order-delivering"  # đáp án: get_order(MM10131, 0393826437)
             False,
         ),
         ("mm-order-wife", None, {}, True),
-        ("mm-stock-rose", "check_stock", {"keyword": "hoa hồng đỏ"}, True),
-        ("mm-stock-rose", "check_stock", {"keyword": "hong"}, True),
-        ("mm-stock-rose", "check_stock", {"keyword": "hồng", "branch_id": "CN01"}, False),
-        ("mm-slots-studio", "list_available_slots", {"date": "2026-10-21", "mode": "studio"}, True),
+        ("mm-stock-rose", "check_stock", {"query": "hoa hồng đỏ"}, True),
+        ("mm-stock-rose", "check_stock", {"query": "hong"}, True),
+        ("mm-stock-rose", "check_stock", {"query": "hồng", "location_id": "CN01"}, False),
+        (
+            "mm-slots-studio",
+            "list_available_slots",
+            {"date": "2026-10-21", "service_id": "studio"},
+            True,
+        ),
         ("mm-slots-studio", "list_available_slots", {"date": "2026-10-22"}, False),
     ],
 )
@@ -71,10 +76,10 @@ def test_grader(case_id, tool, args, passed):
 
 
 def test_grader_accepts_any_listed_answer():
-    case = CASES["gym-stock-zumba"]
-    by_name = answer("check_stock", date="2026-10-26", keyword="Zumba")
-    by_id = answer("check_stock", date="2026-10-26", activity_id="ZUMBA01")
-    wrong_day = answer("check_stock", date="2026-10-27", keyword="zumba")
-    assert ev.grade(case, GYM_TOOLS, by_name)["passed"]
-    assert ev.grade(case, GYM_TOOLS, by_id)["passed"]
+    case = CASES["gym-stock-zumba"]  # gym không có check_stock: xem số chỗ qua list_available_slots
+    with_service = answer("list_available_slots", date="2026-10-26", service_id="class")
+    without_service = answer("list_available_slots", date="2026-10-26")
+    wrong_day = answer("list_available_slots", date="2026-10-27", service_id="class")
+    assert ev.grade(case, GYM_TOOLS, with_service)["passed"]
+    assert ev.grade(case, GYM_TOOLS, without_service)["passed"]
     assert not ev.grade(case, GYM_TOOLS, wrong_day)["passed"]

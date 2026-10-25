@@ -30,22 +30,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
+from business_api.contract import BusinessMeta  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
-from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.booking import (  # noqa: E402
+from tools import (  # noqa: E402
     ConfirmationGate,
+    IdentityGuard,
     PendingActionStore,
+    ToolService,
     TurnContext,
-    build_booking_service,
-    build_booking_tools,
 )
-from tools.booking.adapters import day_label  # noqa: E402
-from tools.lookup import IdentityGuard, build_lookup_service, build_lookup_tools  # noqa: E402
-from tools.lookup.adapters import fold  # noqa: E402
+from tools import build_tools as build_uc03_tools  # noqa: E402
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.text import fold  # noqa: E402
+from tools.workspace import Workspace  # noqa: E402
 
 CALIB = Path(__file__).with_name("lookup_calib.jsonl")
+META_DIR = ROOT / "mock_apis" / "data"  # /meta của 2 doanh nghiệp mẫu
+WEEKDAYS_VI = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
 RESULTS_DIR = ROOT / "evals" / "results"
 TARGET = 0.9
 # "Hôm nay" của từng tiệm = đồng hồ giả lập của mock API (MOCK_NOW / GYM_MOCK_NOW).
@@ -65,14 +68,18 @@ def load_cases(path: Path = CALIB) -> list[dict]:
 
 
 def build_tools(workspace_id: str) -> dict[str, BaseTool]:
-    offline = BusinessApiClient("http://127.0.0.1:9", max_retries=0)  # eval không chạy tool thật
-    ctx = TurnContext(workspace_id, "eval", 1, "")
-    lookup = build_lookup_service(workspace_id, IdentityGuard(), api=offline)
-    booking = build_booking_service(
-        workspace_id, ConfirmationGate(PendingActionStore()), api=offline
-    )
-    tools = build_lookup_tools(ctx, lookup) + build_booking_tools(ctx, booking)
+    """Đúng bộ tool agent thật có (dựng từ /meta), nhưng không gọi API: eval chỉ chấm lựa chọn."""
+    meta_json = (META_DIR / workspace_id / "meta.json").read_text(encoding="utf-8")
+    meta = BusinessMeta.model_validate_json(meta_json)
+    offline = BusinessApiClient("http://127.0.0.1:9", max_retries=0)
+    workspace = Workspace(workspace_id, offline, meta)
+    service = ToolService(workspace, ConfirmationGate(PendingActionStore()), IdentityGuard())
+    tools = build_uc03_tools(TurnContext(workspace_id, "eval", 1, ""), service)
     return {tool.name: tool for tool in tools}
+
+
+def day_label(d: date) -> str:
+    return f"{WEEKDAYS_VI[d.weekday()]} {d:%d/%m/%Y}"
 
 
 def normalized(tool: BaseTool, args: dict) -> dict | None:
@@ -89,7 +96,7 @@ def args_match(tool: BaseTool, expected: dict, actual: dict) -> bool:
         return False
     for field, value in want.items():  # trường đáp án không nói tới thì phải giữ giá trị mặc định
         other = got.get(field)
-        if field == "keyword" and value and other:  # "hồng" khớp "hoa hồng đỏ", có dấu hay không
+        if field == "query" and value and other:  # "hồng" khớp "hoa hồng đỏ", có dấu hay không
             if fold(value) not in fold(other) and fold(other) not in fold(value):
                 return False
         elif value != other:

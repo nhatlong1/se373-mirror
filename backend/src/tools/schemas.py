@@ -1,0 +1,157 @@
+"""Schema tham số của tool cho LLM, dựng từ chuẩn API + /meta của từng doanh nghiệp.
+
+Không có schema viết riêng cho tiệm nào. Phần khác nhau giữa các tiệm đến từ /meta:
+    - nhãn và mã mẫu        -> mô tả của trường order_code / booking_code
+    - services, locations   -> enum cho service_id, location_id (LLM chỉ chọn được giá trị có thật)
+    - customer_fields       -> create_booking hỏi thêm họ tên / mã hội viên / email
+    - extra_fields          -> trường riêng của tiệm trong create_booking.extra (enum, ngày, số...)
+Tham số LLM điền trùng body của endpoint cùng tên; platform chỉ thêm dry_run.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Annotated, Any, Literal
+
+from business_api.contract import (
+    BusinessMeta,
+    CustomerField,
+    Endpoint,
+    ExtraField,
+    FieldType,
+    Location,
+)
+from pydantic import AfterValidator, BaseModel, Field, create_model, model_validator
+
+from tools.text import normalize_code, normalize_phone
+
+PhoneArg = Annotated[str, AfterValidator(normalize_phone)]
+CodeArg = Annotated[str, AfterValidator(normalize_code)]
+FIELD_TYPES = {FieldType.STRING: str, FieldType.INTEGER: int, FieldType.DATE: date}
+CUSTOMER_FIELD_LABELS = {
+    CustomerField.FULL_NAME: "Họ tên người đặt",
+    CustomerField.MEMBER_CODE: "Mã hội viên (khách đọc trên thẻ / ứng dụng)",
+    CustomerField.EMAIL: "Email người đặt",
+}
+
+
+def choice(values: list[str]) -> Any:
+    """Enum tạo từ dữ liệu: Literal['studio', 'online', 'onsite']."""
+    return Literal[tuple(values)]
+
+
+def _phone(whose: str) -> tuple:
+    return (PhoneArg, Field(description=f"SĐT {whose} đúng như khách cung cấp"))
+
+
+def _location_field(locations: list[Location]) -> tuple:
+    if not locations:
+        return (str | None, Field(None, description="Mã chi nhánh"))
+    names = "; ".join(f"{loc.id}: {loc.name}" for loc in locations)
+    return (
+        choice([loc.id for loc in locations]) | None,
+        Field(None, description=f"Chi nhánh ({names}); bỏ trống = tất cả"),
+    )
+
+
+def _extra_field(field: ExtraField) -> tuple:
+    kind = choice(field.choices) if field.type == FieldType.CHOICE else FIELD_TYPES[field.type]
+    note = f"{field.label}. {field.description}" if field.description else field.label
+    if field.required:
+        return (kind, Field(description=note))
+    return (kind | None, Field(None, description=note))
+
+
+class _NeedQueryOrSku(BaseModel):
+    @model_validator(mode="after")
+    def _need_one(self):
+        if not (self.query or self.sku):
+            raise ValueError("Cần query (tên sản phẩm) hoặc sku. Hỏi khách muốn tìm gì.")
+        return self
+
+
+def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
+    """Schema tham số cho mọi tool mà tiệm hỗ trợ; nhóm không khai báo trong /meta thì không có."""
+    models: dict[Endpoint, type[BaseModel]] = {}
+
+    if meta.order:
+        order_code = (
+            CodeArg,
+            Field(
+                description=f"Mã {meta.order.label} khách cung cấp, dạng {meta.order.code_example}"
+            ),
+        )
+        models[Endpoint.GET_ORDER] = create_model(
+            "GetOrderArgs",
+            order_code=order_code,
+            phone=_phone("người ĐẶT (không phải SĐT người nhận)"),
+        )
+
+    if meta.booking:
+        b = meta.booking
+        booking_code = (
+            CodeArg,
+            Field(description=f"Mã {b.label} khách cung cấp, dạng {b.code_example}"),
+        )
+        reason = (str | None, Field(None, description="Lý do (nếu khách nói)"))
+        services = "; ".join(
+            f"{s.id}: {s.label}" + (f" ({s.note})" if s.note else "") for s in b.services
+        )
+        models[Endpoint.GET_BOOKING] = create_model(
+            "GetBookingArgs", booking_code=booking_code, phone=_phone("người đặt")
+        )
+        models[Endpoint.LIST_AVAILABLE_SLOTS] = create_model(
+            "ListAvailableSlotsArgs",
+            date=(
+                date,
+                Field(description="Ngày cần xem (YYYY-MM-DD); khách chưa nói ngày thì hỏi lại"),
+            ),
+            service_id=(
+                choice([s.id for s in b.services]) | None,
+                Field(None, description=f"Loại dịch vụ ({services}); bỏ trống = tất cả"),
+            ),
+            location_id=_location_field(meta.locations),
+            resource_id=(
+                str | None,
+                Field(None, description="Mã HLV / tư vấn viên nếu khách nói, vd PT002"),
+            ),
+        )
+        customer_fields = {
+            str(f): (str, Field(description=CUSTOMER_FIELD_LABELS[f])) for f in b.customer_fields
+        }
+        customer = create_model("CustomerArgs", phone=_phone("người đặt"), **customer_fields)
+        create_fields: dict[str, Any] = {
+            "slot_id": (str, Field(description="slot_id lấy từ kết quả list_available_slots")),
+            "customer": (customer, Field(description="Thông tin người đặt")),
+        }
+        if b.extra_fields:
+            extra = create_model("ExtraArgs", **{f.name: _extra_field(f) for f in b.extra_fields})
+            create_fields["extra"] = (
+                extra,
+                Field(description=f"Thông tin riêng khi đặt {b.label}"),
+            )
+        create_fields["note"] = (str | None, Field(None, description="Ghi chú thêm của khách"))
+        models[Endpoint.CREATE_BOOKING] = create_model("CreateBookingArgs", **create_fields)
+        models[Endpoint.RESCHEDULE_BOOKING] = create_model(
+            "RescheduleBookingArgs",
+            booking_code=booking_code,
+            phone=_phone("người đặt"),
+            new_slot_id=(str, Field(description="slot_id mới lấy từ list_available_slots")),
+            reason=reason,
+        )
+        models[Endpoint.CANCEL_BOOKING] = create_model(
+            "CancelBookingArgs", booking_code=booking_code, phone=_phone("người đặt"), reason=reason
+        )
+
+    if meta.stock:
+        models[Endpoint.CHECK_STOCK] = create_model(
+            "CheckStockArgs",
+            __base__=_NeedQueryOrSku,
+            query=(
+                str | None,
+                Field(None, description="Tên sản phẩm / loại hàng khách hỏi, vd 'tulip', 'hồng'"),
+            ),
+            sku=(str | None, Field(None, description="Mã sản phẩm nếu khách nói")),
+            location_id=_location_field(meta.locations),
+        )
+    return models

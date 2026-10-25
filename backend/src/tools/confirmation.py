@@ -17,10 +17,8 @@ Mọi đề xuất và quyết định (kèm tin nhắn xác nhận của khách
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import threading
-import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +27,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
+
+from tools.text import fold, mask_phones, words
 
 Verdict = Literal["confirm", "reject", "unclear"]
 ActionStatus = Literal[
@@ -79,17 +79,6 @@ FILLER = frozenset(
 )
 
 
-def _normalize(text: str) -> str:
-    text = unicodedata.normalize("NFC", text).lower().replace("👍", " ok ")
-    return " ".join(re.findall(r"\w+", text))
-
-
-def _fold(text: str) -> str:
-    """Bỏ dấu tiếng Việt: 'huỷ' -> 'huy', 'đồng ý' -> 'dong y'."""
-    decomposed = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-
-
 def _hits(text: str, phrases: tuple[str, ...]) -> list[str]:
     padded = f" {text} "
     return [p for p in phrases if f" {p} " in padded]
@@ -103,10 +92,10 @@ def classify_confirmation(message: str, action: str) -> Verdict:
     - "unclear": mọi trường hợp còn lại (lẫn lộn, có câu hỏi, có thêm ý khác) -> phải hỏi lại.
     Thà hỏi lại một lần còn hơn chạy nhầm một thao tác ghi.
     """
-    text = _normalize(message or "")
+    text = " ".join(words((message or "").replace("👍", " ok ")))
     if not text:
         return "unclear"
-    typed_without_accents = _fold(text) == text
+    typed_without_accents = fold(text) == text
     confirm_phrases = CONFIRM_VI + (CONFIRM_ASCII if typed_without_accents else ())
     reject_phrases = REJECT_VI + (REJECT_ASCII if typed_without_accents else ())
     verbs = ACTION_VERBS.get(action, ())
@@ -122,18 +111,6 @@ def classify_confirmation(message: str, action: str) -> Verdict:
     if len(tokens) > MAX_CONFIRM_WORDS or any(t not in allowed for t in tokens):
         return "unclear"
     return "confirm"
-
-
-_PHONE = re.compile(r"(?<!\d)(0\d{3})\s?(\d{3})\s?(\d{3})(?!\d)")
-
-
-def mask_phones(text: str) -> str:
-    """0905678123 -> 0905 xxx 123 (giống quy ước che SĐT trong policy Mộc Miên)."""
-    return _PHONE.sub(lambda m: f"{m.group(1)} xxx {m.group(3)}", text or "")
-
-
-def mask_args(args: dict[str, Any]) -> dict[str, Any]:
-    return {k: mask_phones(v) if isinstance(v, str) else v for k, v in args.items()}
 
 
 # ----------------------------------------------------------------------------------------------

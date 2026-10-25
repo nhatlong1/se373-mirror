@@ -29,4 +29,9 @@ Nếu commit bị chặn:
 
 ## Cấu trúc
 
-`agents/` `skills/` `evals/` `data/` `docs/` `backend/` `frontend/` `demo/`
+`agents/` `skills/` `evals/` `data/` `docs/` `backend/` `frontend/` `demo/` `mock_apis/`
+
+- Chuẩn API nghiệp vụ mà mọi doanh nghiệp cài (tool của agent gọi theo chuẩn này): [docs/business-api/](docs/business-api/README.md)
+- API giả lập của 2 doanh nghiệp mẫu, cách chạy và dữ liệu kịch bản: [mock_apis/](mock_apis/README.md)
+- Tool UC-03 của agent: [backend/src/tools/](backend/src/tools/__init__.py)
+

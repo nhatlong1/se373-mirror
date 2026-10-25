@@ -32,3 +32,6 @@ node_modules/
 .vscode/
 
 .next/
+
+# File SQLite lúc chạy của mock API
+mock_apis/.state/
