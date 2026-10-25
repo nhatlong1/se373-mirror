@@ -3,9 +3,9 @@
 Theo UC-03, mỗi lời gọi có timeout (mặc định 5 giây), retry có giới hạn (tối đa 2 lần) khi lỗi
 tạm thời, và trả về kết quả đã chuẩn hoá để tool báo lỗi thân thiện thay vì văn bản lỗi thô.
 
-Quy tắc retry: lời gọi chỉ đọc (GET, hoặc POST có dry_run) thì retry khi timeout / mất kết nối /
-lỗi 5xx. Lời gọi ghi thật chỉ retry khi chắc chắn request chưa tới server (không kết nối được),
-vì nếu server đã nhận mà mình gửi lại thì có thể tạo lịch hai lần.
+Quy tắc retry: lời gọi chỉ đọc (GET, hoặc POST preview có dry_run=true) được thử lại khi timeout /
+mất kết nối / lỗi 5xx. Lời gọi ghi thật (không có dry_run) chỉ thử lại khi chắc chắn request chưa
+tới server (không kết nối được), vì nếu server đã nhận mà mình gửi lại thì có thể tạo lịch hai lần.
 """
 
 from __future__ import annotations

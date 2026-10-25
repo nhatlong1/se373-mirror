@@ -1,6 +1,7 @@
 """Confirmation Gate: tool ghi KHÔNG BAO GIỜ chạy thật nếu khách chưa xác nhận rõ ràng.
 
-Chạy với API giả lập Mộc Miên trong cùng tiến trình; đếm chính xác số lần ghi thật (dry_run=false).
+Chạy với API giả lập Mộc Miên trong cùng tiến trình; đếm chính xác số lần ghi thật (body không có
+dry_run — lời xem trước thì có dry_run=true).
 """
 
 import json
@@ -39,10 +40,13 @@ def env(tmp_path, mock_api):
     api, store = mock_api(WS)
     writes = []
 
+    WRITE_PATHS = {"/create_booking", "/reschedule_booking", "/cancel_booking", "/create_request"}
+
     def record(request):
-        body = json.loads(request.content or b"{}")
-        if body.get("dry_run") is False:
-            writes.append((request.url.path, body))
+        if request.url.path in WRITE_PATHS:
+            body = json.loads(request.content or b"{}")
+            if "dry_run" not in body:  # lời ghi thật: không có dry_run (preview thì dry_run=true)
+                writes.append((request.url.path, body))
 
     api._http.event_hooks["request"].append(record)
     clock = Clock()
@@ -261,4 +265,5 @@ def test_write_tools_keep_confirmation_fields_out_of_schema(env):
     tools = {t.name: t for t in build_tools(ctx(1, "xin chào"), env.service)}
     schema = tools["cancel_booking"].args_schema.model_json_schema()
     assert set(schema["required"]) == {"booking_code", "phone"}
-    assert "confirmed" not in schema["properties"] and "dry_run" not in schema["properties"]
+    for field in ("confirmed", "customer_confirmed", "dry_run"):
+        assert field not in schema["properties"]

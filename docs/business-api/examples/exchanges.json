@@ -81,7 +81,7 @@
     }
   },
   {
-    "title": "Đặt lịch tư vấn: dry_run trả preview để hỏi khách xác nhận",
+    "title": "Đặt lịch tư vấn: dry_run=true trả preview để hỏi khách xác nhận (không ghi)",
     "workspace": "moc-mien-florist",
     "endpoint": "create_booking",
     "request": {
@@ -99,7 +99,7 @@
     }
   },
   {
-    "title": "Huỷ hợp đồng sát ngày: preview báo mất cọc và cần duyệt",
+    "title": "Huỷ hợp đồng sát ngày: dry_run=true preview báo mất cọc và cần duyệt (không ghi)",
     "workspace": "moc-mien-florist",
     "endpoint": "cancel_booking",
     "request": {"booking_code": "TV2002", "phone": "0905678123", "dry_run": true},

@@ -5,7 +5,8 @@ Không có schema viết riêng cho tiệm nào. Phần khác nhau giữa các t
     - services, locations   -> enum cho service_id, location_id (LLM chỉ chọn được giá trị có thật)
     - customer_fields       -> create_booking hỏi thêm họ tên / mã hội viên / email
     - extra_fields          -> trường riêng của tiệm trong create_booking.extra (enum, ngày, số...)
-Tham số LLM điền trùng body của endpoint cùng tên; platform chỉ thêm dry_run.
+Tham số LLM điền trùng body của endpoint cùng tên; lời ghi thật không có dry_run (platform tự
+dùng dry_run=true nội bộ khi xem trước cho khách).
 """
 
 from __future__ import annotations

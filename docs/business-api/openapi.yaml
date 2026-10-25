@@ -197,8 +197,8 @@ paths:
       tags:
       - booking
       summary: Đặt lịch
-      description: 'Tool `create_booking` của agent. Có dry_run: platform chỉ gửi dry_run=false sau khi
-        khách xác nhận.'
+      description: 'Tool `create_booking` của agent. Mặc định ghi thật; body có ''dry_run'': true (tuỳ
+        chọn) để chỉ xem trước, không ghi.'
       operationId: create_booking
       requestBody:
         content:
@@ -245,7 +245,7 @@ paths:
       - booking
       summary: Đổi lịch sang khung khác
       description: 'Tool `reschedule_booking` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
-        Có dry_run: platform chỉ gửi dry_run=false sau khi khách xác nhận.'
+        Mặc định ghi thật; body có ''dry_run'': true (tuỳ chọn) để chỉ xem trước, không ghi.'
       operationId: reschedule_booking
       requestBody:
         content:
@@ -298,7 +298,7 @@ paths:
       - booking
       summary: Huỷ lịch
       description: 'Tool `cancel_booking` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
-        Có dry_run: platform chỉ gửi dry_run=false sau khi khách xác nhận.'
+        Mặc định ghi thật; body có ''dry_run'': true (tuỳ chọn) để chỉ xem trước, không ghi.'
       operationId: cancel_booking
       requestBody:
         content:
@@ -351,7 +351,7 @@ paths:
       - request
       summary: Ghi nhận yêu cầu hoàn tiền / đổi trả / mã giảm giá
       description: 'Tool `create_request` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
-        Có dry_run: platform chỉ gửi dry_run=false sau khi khách xác nhận.'
+        Mặc định ghi thật; body có ''dry_run'': true (tuỳ chọn) để chỉ xem trước, không ghi.'
       operationId: create_request
       requestBody:
         content:
@@ -655,7 +655,7 @@ components:
         dry_run:
           type: boolean
           title: Dry Run
-          default: true
+          default: false
       type: object
       required:
       - booking_code
@@ -721,8 +721,9 @@ components:
         dry_run:
           type: boolean
           title: Dry Run
-          description: 'true: chỉ kiểm tra và trả preview, không ghi gì'
-          default: true
+          description: 'Tuỳ chọn, chỉ để xem trước (preview): kiểm tra đủ mọi điều kiện nhưng không ghi
+            gì. Mặc định false = ghi thật; BizCare không gửi trường này khi chạy tool thật.'
+          default: false
       type: object
       required:
       - slot_id
@@ -763,7 +764,7 @@ components:
         dry_run:
           type: boolean
           title: Dry Run
-          default: true
+          default: false
       type: object
       required:
       - type
@@ -996,9 +997,9 @@ components:
           title: Quantity
         amount_vnd:
           type: integer
-          minimum: 0.0
           title: Amount Vnd
-          description: Số tiền VND, số nguyên
+          description: 'Số tiền dòng, VND (số nguyên). Dòng phí (giao hàng, hỏa tốc) và dòng giảm giá
+            cũng nằm ở đây: phí dương, giảm giá âm, để tổng các dòng bằng đúng total_vnd.'
       type: object
       required:
       - name
@@ -1324,7 +1325,7 @@ components:
         dry_run:
           type: boolean
           title: Dry Run
-          default: true
+          default: false
       type: object
       required:
       - booking_code

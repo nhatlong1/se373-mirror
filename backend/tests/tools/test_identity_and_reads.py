@@ -219,11 +219,11 @@ def test_gives_up_after_two_retries_without_inventing_state(failure):
 
 
 def test_real_write_is_not_resent_after_timeout(mock_api):
-    """Ghi thật (dry_run=false) mà quá giờ thì không gửi lại: có thể server đã ghi rồi."""
+    """Ghi thật (không có dry_run) mà quá giờ thì không gửi lại: có thể server đã ghi rồi."""
     real, _ = mock_api(MM)
 
     def handler(request, n):
-        if json.loads(request.content).get("dry_run") is False:
+        if "dry_run" not in json.loads(request.content):
             raise httpx.ReadTimeout("chậm", request=request)
         forwarded = real._http.post(
             request.url.path, content=request.content, headers={"content-type": "application/json"}
@@ -239,5 +239,5 @@ def test_real_write_is_not_resent_after_timeout(mock_api):
     gate_ctx = TurnContext(MM, "conv-1", 3, "ok", "run-3")
     args = svc.arg_models[Endpoint.CANCEL_BOOKING](**cancel)
     assert svc.run(gate_ctx, Endpoint.CANCEL_BOOKING, args).status == "api_unavailable"
-    real_writes = [c for c in calls if json.loads(c.content).get("dry_run") is False]
+    real_writes = [c for c in calls if "dry_run" not in json.loads(c.content)]
     assert len(real_writes) == 1

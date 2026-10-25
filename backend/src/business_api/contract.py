@@ -1,22 +1,26 @@
 """Chuẩn API nghiệp vụ (Business API Contract) v1: MỌI doanh nghiệp cài cùng một bộ endpoint này.
 
 Platform chỉ lưu `workspace_url` của từng doanh nghiệp. Tool của agent viết MỘT lần và gọi
-`{workspace_url}/<tên endpoint>`: tên endpoint trùng tên tool, body JSON trùng tham số tool
-(platform tự điền thêm `dry_run`). Việc dịch dữ liệu nội bộ sang chuẩn này nằm phía doanh nghiệp.
+`{workspace_url}/<tên endpoint>`: tên endpoint trùng tên tool, body JSON trùng tham số tool.
+Việc dịch dữ liệu nội bộ sang chuẩn này nằm phía doanh nghiệp.
 
     GET  /meta                  doanh nghiệp tự mô tả: nhãn, mã mẫu, dịch vụ, trường riêng
     POST /get_order             tra đơn theo mã + SĐT
     POST /get_booking           tra lịch theo mã + SĐT
     POST /list_available_slots  khung giờ trong một ngày
     POST /check_stock           tồn kho
-    POST /create_booking        đặt lịch                                         (dry_run)
-    POST /reschedule_booking    đổi lịch                                         (dry_run)
-    POST /cancel_booking        huỷ lịch                                         (dry_run)
-    POST /create_request        ghi nhận yêu cầu hoàn tiền / đổi trả / giảm giá  (dry_run)
+    POST /create_booking        đặt lịch
+    POST /reschedule_booking    đổi lịch
+    POST /cancel_booking        huỷ lịch
+    POST /create_request        ghi nhận yêu cầu hoàn tiền / đổi trả / giảm giá
 
 `/meta` là phần giúp platform "hiểu" từng tiệm mà không cần code riêng: nhãn và mã mẫu đi vào mô
 tả tool, `extra_fields` thành tham số riêng của create_booking, tiệm không khai báo `stock` thì
 platform không bật check_stock. Tài liệu cho doanh nghiệp: docs/business-api/README.md.
+
+Ghi giữ hai lớp: mỗi schema ghi có `dry_run` TUỲ CHỌN (mặc định `false`) chỉ để KIỂM TRA / xem
+trước (preview, không ghi gì). BizCare dùng nó nội bộ khi lập phiếu hỏi khách; tool của agent
+khi chạy thật KHÔNG gửi `dry_run` — endpoint mặc định ghi thật.
 """
 
 from __future__ import annotations
@@ -259,7 +263,10 @@ class RequestSummary(BaseModel):
 class LineItem(BaseModel):
     name: str
     quantity: int = Field(ge=1)
-    amount_vnd: Money
+    amount_vnd: int = Field(
+        description="Số tiền dòng, VND (số nguyên). Dòng phí (giao hàng, hỏa tốc) và dòng "
+        "giảm giá cũng nằm ở đây: phí dương, giảm giá âm, để tổng các dòng bằng đúng total_vnd."
+    )
 
 
 class Fulfillment(BaseModel):
@@ -371,7 +378,7 @@ class StockItem(BaseModel):
 
 
 # ==============================================================================================
-# Request / response của từng endpoint (request = tham số tool; dry_run do platform điền)
+# Request / response của từng endpoint (request = tham số tool; dry_run tuỳ chọn chỉ để preview)
 # ==============================================================================================
 class GetOrderIn(BaseModel):
     order_code: str
@@ -430,7 +437,11 @@ class CreateBookingIn(BaseModel):
         default_factory=dict, description="Các trường trong meta.booking.extra_fields"
     )
     note: str | None = None
-    dry_run: bool = Field(True, description="true: chỉ kiểm tra và trả preview, không ghi gì")
+    dry_run: bool = Field(
+        False,
+        description="Tuỳ chọn, chỉ để xem trước (preview): kiểm tra đủ mọi điều kiện nhưng không "
+        "ghi gì. Mặc định false = ghi thật; BizCare không gửi trường này khi chạy tool thật.",
+    )
 
 
 class RescheduleBookingIn(BaseModel):
@@ -438,14 +449,14 @@ class RescheduleBookingIn(BaseModel):
     phone: Phone
     new_slot_id: str = Field(description="Lấy từ list_available_slots")
     reason: str | None = None
-    dry_run: bool = True
+    dry_run: bool = False
 
 
 class CancelBookingIn(BaseModel):
     booking_code: str
     phone: Phone
     reason: str | None = None
-    dry_run: bool = True
+    dry_run: bool = False
 
 
 class CreateRequestIn(BaseModel):
@@ -455,7 +466,7 @@ class CreateRequestIn(BaseModel):
     reason: str
     amount_vnd: Money | None = Field(None, description="Số tiền khách yêu cầu (hoàn tiền)")
     evidence_urls: list[str] = Field(default_factory=list, description="Ảnh / video bằng chứng")
-    dry_run: bool = True
+    dry_run: bool = False
 
 
 class WriteResult(BaseModel):
@@ -496,7 +507,7 @@ class EndpointSpec:
     response: type[BaseModel]
     capability: Capability
     summary: str
-    write: bool = False  # có dry_run; platform chỉ gửi dry_run=false sau khi khách xác nhận
+    write: bool = False  # endpoint ghi: mặc định ghi thật; dry_run=true chỉ để xem trước
     identity: bool = False  # cần mã + SĐT khớp; sai thì 404 NOT_FOUND_OR_MISMATCH
 
 

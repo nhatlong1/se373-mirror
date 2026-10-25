@@ -62,7 +62,7 @@ def schema(tools: dict, name: str) -> dict:
 def test_tools_follow_capabilities_in_meta():
     all_tools = set(Endpoint) - {Endpoint.META, Endpoint.CREATE_REQUEST}
     assert set(tools_for(meta("moc-mien-florist"))) == all_tools
-    assert set(tools_for(meta("iron-viet-fitness"))) == all_tools - {Endpoint.CHECK_STOCK}
+    assert set(tools_for(meta("iron-viet-fitness"))) == all_tools
     assert set(tools_for(SPA)) == all_tools - {Endpoint.GET_ORDER}  # spa không có tra đơn
 
 

@@ -29,13 +29,13 @@ Khách nhắn  ->  Agent chọn tool get_order(order_code, phone)
 | SĐT | 10 số bắt đầu bằng 0; BizCare đã chuẩn hoá `+84...` trước khi gửi |
 | Mã đơn / lịch | Không phân biệt hoa thường; BizCare gửi dạng chữ hoa, bỏ khoảng trắng (`tv 2003` → `TV2003`) |
 | Trạng thái | Dùng các enum ở mục 7, kèm `status_label` tiếng Việt để hiển thị cho khách |
-| Thời gian chờ | BizCare chờ tối đa **5 giây**. Lệnh đọc và lệnh `dry_run` được thử lại tối đa 2 lần khi lỗi 5xx / quá giờ. Lệnh ghi thật (`dry_run=false`) **không** được gửi lại nếu có thể đã tới server, để không ghi trùng |
+| Thời gian chờ | BizCare chờ tối đa **5 giây**. Lệnh đọc và lệnh preview (`dry_run: true`) được thử lại tối đa 2 lần khi lỗi 5xx / quá giờ. Lệnh ghi thật (không có `dry_run`) **không** được gửi lại nếu có thể đã tới server, để không ghi trùng |
 
 ## 2. Danh sách endpoint
 
-Tên endpoint trùng tên tool của agent; body là tham số của tool (BizCare tự điền `dry_run`).
+Tên endpoint trùng tên tool của agent; body là tham số của tool. Mọi lệnh ghi chạy thật ngay khi được gọi; `dry_run: true` là tuỳ chọn, chỉ để BizCare xem trước (preview) khi lập phiếu hỏi khách.
 
-| Endpoint | Nhóm | Việc | Cần mã + SĐT | `dry_run` |
+| Endpoint | Nhóm | Việc | Cần mã + SĐT | Ghi, có `dry_run` |
 |---|---|---|:---:|:---:|
 | `GET /meta` | | Doanh nghiệp tự mô tả (mục 3) | | |
 | `POST /get_order` | order | Tra đơn | ✓ | |
@@ -47,7 +47,7 @@ Tên endpoint trùng tên tool của agent; body là tham số của tool (BizCa
 | `POST /check_stock` | stock | Tồn kho | | |
 | `POST /create_request` | request | Ghi nhận yêu cầu hoàn tiền / đổi trả / mã giảm giá | ✓ | ✓ |
 
-Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo trong `/meta`. Ví dụ phòng gym không bán hàng thì để `"stock": null` và không cần `/check_stock`; agent của phòng gym sẽ không có tool đó.
+Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo trong `/meta`; nhóm nào không khai báo thì agent không có tool của nhóm đó. Nên khai báo đủ nhóm nghiệp vụ thật của mình — ví dụ phòng gym bán phụ kiện và đồ drink tại quầy thì khai báo `stock` và cài `/check_stock`.
 
 ## 3. `GET /meta`: doanh nghiệp tự mô tả
 
@@ -74,9 +74,9 @@ Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo tr
 
 ## 5. Lệnh ghi và `dry_run`
 
-- `dry_run` **mặc định là `true`**. Khi `true`, doanh nghiệp kiểm tra đủ mọi điều kiện (khung giờ, phí, mức hoàn tiền, việc cần duyệt) nhưng **không ghi gì**, rồi trả `outcome: "preview"`.
+- Lệnh ghi **mặc định ghi thật**: BizCare chỉ gọi `create_booking` / `reschedule_booking` / `cancel_booking` / `create_request` sau khi khách đồng ý rõ ràng ở tin nhắn kế tiếp, với đúng tham số khách đã đồng ý.
+- `dry_run` là trường **tuỳ chọn, mặc định `false`**. Khi BizCare cần số liệu để hỏi khách (phí, mức hoàn, việc cần duyệt), nó gửi `dry_run: true`: doanh nghiệp kiểm tra đủ mọi điều kiện (khung giờ, phí, mức hoàn tiền, việc cần duyệt) nhưng **không ghi gì**, rồi trả `outcome: "preview"`.
 - `summary` do doanh nghiệp viết: agent đọc nguyên câu này để hỏi khách xác nhận, nên phải nêu đủ giờ, phí, mức hoàn tiền, việc cần duyệt.
-- BizCare chỉ gửi `dry_run: false` sau khi khách đồng ý rõ ràng ở tin nhắn kế tiếp, với đúng tham số khách đã đồng ý.
 - Kết quả ghi thật: `outcome: "done"`, hoặc `outcome: "pending_approval"` (HTTP 202) nếu cần nhân viên duyệt (vd huỷ mất cọc, hoàn tiền vượt ngưỡng). Khi chờ duyệt thì **chưa** được huỷ / đổi thật.
 
 ## 6. Khung giờ và `slot_id`
@@ -134,7 +134,7 @@ Cùng mã đó nhưng SĐT sai, hoặc mã không tồn tại:
      "message": "Không tìm thấy thông tin khớp với mã và số điện thoại đã cung cấp."}}
 ```
 
-Thêm ví dụ khung giờ, đặt lịch `dry_run`, huỷ cần duyệt, đổi sang lớp đã kín: [examples/exchanges.json](examples/exchanges.json).
+Thêm ví dụ khung giờ, đặt lịch preview (`dry_run: true`), huỷ cần duyệt, đổi sang lớp đã kín: [examples/exchanges.json](examples/exchanges.json).
 
 ## 10. Checklist cho doanh nghiệp mới
 

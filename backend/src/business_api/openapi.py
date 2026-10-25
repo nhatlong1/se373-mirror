@@ -66,7 +66,7 @@ def build_app() -> FastAPI:
     )
     for endpoint, spec in ENDPOINTS.items():
         write_note = (
-            " Có dry_run: platform chỉ gửi dry_run=false sau khi khách xác nhận."
+            " Mặc định ghi thật; body có 'dry_run': true (tuỳ chọn) để chỉ xem trước, không ghi."
             if spec.write
             else ""
         )

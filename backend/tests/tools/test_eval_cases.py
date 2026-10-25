@@ -30,7 +30,7 @@ def test_cases_are_valid_and_cover_both_workspaces():
 
 
 def test_all_seven_uc03_tools_are_offered_to_the_llm():
-    assert set(MM_TOOLS) == {
+    expected = {
         "get_order",
         "get_booking",
         "check_stock",
@@ -39,6 +39,8 @@ def test_all_seven_uc03_tools_are_offered_to_the_llm():
         "reschedule_booking",
         "cancel_booking",
     }
+    assert set(MM_TOOLS) == expected
+    assert set(GYM_TOOLS) == expected  # gym có bán phụ kiện: cũng có check_stock
 
 
 DELIVERING = "mm-order-delivering"  # đáp án: get_order(MM10131, 0393826437)
@@ -76,7 +78,8 @@ def test_grader(case_id, tool, args, passed):
 
 
 def test_grader_accepts_any_listed_answer():
-    case = CASES["gym-stock-zumba"]  # gym không có check_stock: xem số chỗ qua list_available_slots
+    # số chỗ của lớp xem qua list_available_slots, không phải check_stock
+    case = CASES["gym-stock-zumba"]
     with_service = answer("list_available_slots", date="2026-10-26", service_id="class")
     without_service = answer("list_available_slots", date="2026-10-26")
     wrong_day = answer("list_available_slots", date="2026-10-27", service_id="class")

@@ -6,9 +6,9 @@ có ghi dữ liệu không (write) và có cần mã + SĐT khớp không (ident
     run()
      ├─ identity và hội thoại đã sai quá số lần cho phép -> verification_locked, không gọi API
      ├─ tool đọc  -> _read():   gọi API, kiểm tra dữ liệu đúng chuẩn, đối chiếu SĐT đã che
-     └─ tool ghi  -> _gated_write(): xem trước bằng dry_run, hỏi khách; lượt sau khách đồng ý rõ
-                     ràng thì mới gọi lại với dry_run=false (confirmation.py quyết định,
-                     không phải LLM)
+     └─ tool ghi  -> _gated_write(): xem trước bằng dry_run=true (CHỈ để kiểm tra & hỏi khách),
+                     lượt sau khách đồng ý rõ ràng thì gọi lại THẬT với đúng tham số cũ,
+                     KHÔNG gửi dry_run (confirmation.py quyết định, không phải LLM)
 
 Mọi lời gọi có timeout 5 giây và retry tối đa 2 lần khi lỗi 5xx / timeout (api_client.py).
 """
@@ -63,13 +63,17 @@ class ToolService:
         return self._read(ctx, endpoint, args)
 
     # ------------------------------------------------------------------ gọi API
-    def _call(self, endpoint: Endpoint, args: BaseModel, *, dry_run: bool | None = None):
-        body = args.model_dump(mode="json", exclude_none=True)
-        if dry_run is not None:
-            body["dry_run"] = dry_run
+    def _call(self, endpoint: Endpoint, args: BaseModel, *, preview: bool = False):
+        # Lời ghi thật KHÔNG có dry_run trong body; preview gửi dry_run=true.
+        body = args.model_dump(mode="json", exclude_none=True, exclude={"dry_run"})
+        if preview:  # lời xem trước: doanh nghiệp kiểm tra đủ điều kiện nhưng KHÔNG ghi
+            body["dry_run"] = True
         ENDPOINTS[endpoint].request.model_validate(body)  # tham số tool phải khớp chuẩn
-        # Ghi thật (dry_run=false) không được gửi lại khi có thể đã tới server: tránh ghi trùng.
-        return self.workspace.api.post(f"/{endpoint}", body, idempotent=dry_run is not False)
+        # Lời ghi thật (endpoint ghi, không preview) không bao giờ gửi lại khi có thể đã tới
+        # server: tránh ghi trùng. Lời đọc và preview (dry_run=true) thì gửi lại được.
+        return self.workspace.api.post(
+            f"/{endpoint}", body, idempotent=preview or not ENDPOINTS[endpoint].write
+        )
 
     def _parse(self, endpoint: Endpoint, resp: ApiResponse):
         """Dữ liệu tiệm trả về phải đúng chuẩn; sai thì coi như API lỗi, không đưa cho LLM."""
@@ -111,8 +115,8 @@ class ToolService:
         tool = str(endpoint)
         decision = self.gate.check(ctx, tool, canonical_args(args))
 
-        if decision is None:  # chưa có xác nhận hợp lệ -> xem trước rồi hỏi khách
-            preview = self._call(endpoint, args, dry_run=True)
+        if decision is None:  # chưa có xác nhận hợp lệ -> xem trước (dry_run=true) rồi hỏi khách
+            preview = self._call(endpoint, args, preview=True)
             if not preview.ok:
                 return self._from_error(ctx, endpoint, args, preview)
             result, error = self._parse(endpoint, preview)
@@ -137,9 +141,9 @@ class ToolService:
                 confirmation=action.trace_info(),
             )
 
-        # decision.kind == "execute": chạy thật với đúng tham số khách đã đồng ý.
+        # decision.kind == "execute": chạy THẬT với đúng tham số khách đã đồng ý (không dry_run).
         confirmed = type(args).model_validate(action.args)
-        resp = self._call(endpoint, confirmed, dry_run=False)
+        resp = self._call(endpoint, confirmed)
         if resp.ok:
             written, error = self._parse(endpoint, resp)
             result = error or self._written(written)

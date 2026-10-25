@@ -234,7 +234,8 @@ class ConfirmationGate:
     def check(self, ctx: TurnContext, tool_name: str, args: dict[str, Any]) -> GateDecision | None:
         """Gọi mỗi khi LLM gọi một tool ghi.
 
-        Trả về None khi cần một đề xuất mới (service sẽ xem trước bằng dry_run rồi gọi propose).
+        Trả về None khi cần một đề xuất mới (service sẽ xem trước bằng dry_run=true rồi gọi
+        propose; lời ghi thật không bao giờ có dry_run).
         """
         last = self.store.latest(ctx.workspace_id, ctx.conversation_id)
         if last is None or last.tool_name != tool_name or _material(last.args) != _material(args):

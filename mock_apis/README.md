@@ -29,6 +29,8 @@ Giờ "hiện tại" là giờ giả lập trong `data.json` (tiệm hoa: Thứ 
 
 Mã nguồn: `store.py` (đọc / ghi SQLite), `rules.py` (luật: khung giờ, đổi, huỷ, hoàn cọc), `app.py` (endpoint).
 
+Lệnh ghi (`create_booking`, `reschedule_booking`, `cancel_booking`, `create_request`) mặc định **ghi thật**. Gửi `dry_run: true` trong body (tuỳ chọn) để chỉ xem trước — kiểm tra đủ điều kiện, trả `outcome: "preview"`, không ghi gì. BizCare dùng preview nội bộ khi hỏi khách xác nhận; lời gọi tool thật của agent không có `dry_run`.
+
 ## Endpoint admin (cho test, eval, nhân viên)
 
 Không thuộc chuẩn API, agent không gọi các endpoint này.
@@ -60,4 +62,4 @@ Không thuộc chuẩn API, agent không gọi các endpoint này.
 | BKS003 | 0900000003 | Yoga Nâng Cao 22/10 07:15 | Huỷ miễn phí |
 | BOX01 26/10 19:00 | | Lớp đã đủ 12/12 | `list_available_slots` báo `remaining: 0` |
 
-Dữ liệu chuyển từ 2 API giả lập cũ (repo `tiemhoa`) sang JSON: tiệm hoa 60 khách, 140 đơn, 32 lịch tư vấn, 50 sản phẩm; gym 120 hội viên, 120 đăng ký gói, 195 lịch tập.
+Dữ liệu chuyển từ 2 API giả lập cũ (repo `tiemhoa`) sang JSON: tiệm hoa 60 khách, 140 đơn, 32 lịch tư vấn, 50 sản phẩm; gym 120 hội viên, 120 đăng ký gói, 195 lịch tập, 20 sản phẩm bán tại quầy (găng tay, phụ kiện, nước tăng lực — `/check_stock`).

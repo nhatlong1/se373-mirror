@@ -12,7 +12,6 @@ CREATE = {
     "slot_id": "studio@2026-10-21T09:00",
     "customer": {"phone": "0909888777", "full_name": "Đỗ Thị Kiều Oanh"},
     "extra": {"event_type": "wedding", "event_date": "2026-12-20"},
-    "dry_run": False,
 }
 
 
@@ -66,11 +65,14 @@ def test_simulated_fault_then_back_to_normal():
 # ---------------------------------------------------------------- luật nghiệp vụ
 
 
-def test_dry_run_writes_nothing():
+def test_dry_run_true_writes_nothing_but_real_write_defaults_to_done():
+    """dry_run=true chỉ xem trước (không ghi); bỏ dry_run = ghi thật luôn."""
     api, store = client(MM)
     before = len(store.all("bookings"))
     preview = api.post("/create_booking", json={**CREATE, "dry_run": True}).json()
     assert preview["outcome"] == "preview" and len(store.all("bookings")) == before
+    done = api.post("/create_booking", json=CREATE).json()
+    assert done["outcome"] == "done" and len(store.all("bookings")) == before + 1
 
 
 def test_consultants_are_shared_across_services():
@@ -103,7 +105,7 @@ def test_late_reschedule_needs_approval_then_staff_moves_it():
         "phone": "0918222333",
         "new_slot_id": "online@2026-10-20T14:00",
     }
-    sent = api.post("/reschedule_booking", json={**body, "dry_run": False})
+    sent = api.post("/reschedule_booking", json=body)
     assert sent.status_code == 202
     assert store.booking("TV2004").start_at.day == 16  # chưa đổi khi chưa duyệt
     code = sent.json()["request"]["code"]
@@ -117,7 +119,7 @@ def test_gym_rules_from_policy():
     assert api.post("/cancel_booking", json=late).json()["fee_vnd"] == 200000  # 50% buổi PT
     moved = api.post("/reschedule_booking", json={**late, "new_slot_id": "PT002@2026-10-22T09:00"})
     assert moved.status_code == 409  # PT phải đổi trước 12 giờ
-    free = {"booking_code": "BKS003", "phone": "0900000003", "dry_run": False}
+    free = {"booking_code": "BKS003", "phone": "0900000003"}
     assert api.post("/cancel_booking", json=free).json()["outcome"] == "done"
     assert store.booking("BKS003").status == BookingStatus.CANCELLED
 
@@ -128,9 +130,19 @@ def test_gym_booking_needs_matching_member_code():
     wrong = {"slot_id": slot, "customer": {"phone": "0900000005", "member_code": "MB0006"}}
     assert api.post("/create_booking", json=wrong).status_code == 422
     right = {"slot_id": slot, "customer": {"phone": "0900000005", "member_code": "MB0005"}}
-    assert api.post("/create_booking", json=right).json()["outcome"] == "preview"
+    assert api.post("/create_booking", json=right).json()["outcome"] == "done"
 
 
-def test_gym_has_no_stock_endpoint():
+def test_gym_has_stock_endpoint_with_three_statuses():
     api, _ = client(GYM)
-    assert api.post("/check_stock", json={"query": "x"}).status_code == 404
+    resp = api.post("/check_stock", json={"query": "foam roller"})
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    statuses = {s["status"] for i in items for s in i["stock"]}
+    assert statuses == {"low_stock"}  # FOAM01: 2 và 1, đều dưới ngưỡng 3
+    assert (
+        api.post("/check_stock", json={"query": "đai lưng"}).json()["items"][0]["stock"][1][
+            "status"
+        ]
+        == "out_of_stock"
+    )

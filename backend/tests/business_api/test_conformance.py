@@ -86,7 +86,6 @@ def test_identity_mismatch_is_one_generic_error(api, meta):
             code = f"ZZ{uuid.uuid4().hex[:6].upper()}"
             body = {
                 "phone": RANDOM_PHONE,
-                "dry_run": True,
                 "new_slot_id": "x",
                 "reason": "kiểm tra",
             }
@@ -129,20 +128,32 @@ def test_slots_follow_contract(api, meta):
     assert all(s.available or s.reason for s in slots), "khung không đặt được phải có reason"
 
 
-def test_dry_run_writes_nothing(api, meta):
+def test_write_defaults_to_real_and_dry_run_true_writes_nothing(api, meta):
+    """Mặc định ghi thật (done/pending_approval); dry_run=true chỉ preview, không giữ chỗ."""
     slots = [s for s in _week_of_slots(api, meta) if s.available and (s.capacity or 0) > 1]
     if not slots:
         pytest.skip("Không có khung nhiều chỗ để so số chỗ còn lại")
     slot = slots[0]
     customer = {"phone": RANDOM_PHONE, "full_name": "Khách Kiểm Tra", "member_code": "MB0000"}
-    resp = post(api, Endpoint.CREATE_BOOKING, {"slot_id": slot.slot_id, "customer": customer})
-    if resp.status_code == 200:
-        assert WriteResult.model_validate(resp.json()).outcome == WriteOutcome.PREVIEW
+
+    def remaining():
+        again = post(api, Endpoint.LIST_AVAILABLE_SLOTS, {"date": str(slot.start_at.date())})
+        return next(s for s in again.json()["slots"] if s["slot_id"] == slot.slot_id)["remaining"]
+
+    before = remaining()
+    preview_body = {"slot_id": slot.slot_id, "customer": customer, "dry_run": True}
+    preview = post(api, Endpoint.CREATE_BOOKING, preview_body)
+    if preview.status_code == 200:
+        assert WriteResult.model_validate(preview.json()).outcome == WriteOutcome.PREVIEW
     else:  # thiếu trường riêng / hội viên không có thật: lỗi phải đúng chuẩn
-        assert error_code(resp) in {ErrorCode.INVALID_INPUT, ErrorCode.NOT_ALLOWED}
-    again = post(api, Endpoint.LIST_AVAILABLE_SLOTS, {"date": str(slot.start_at.date())})
-    same = next(s for s in again.json()["slots"] if s["slot_id"] == slot.slot_id)
-    assert same["remaining"] == slot.remaining, "dry_run (mặc định) không được giữ chỗ"
+        assert error_code(preview) in {ErrorCode.INVALID_INPUT, ErrorCode.NOT_ALLOWED}
+    assert remaining() == before, "dry_run=true không được giữ chỗ"
+
+    real = post(api, Endpoint.CREATE_BOOKING, {"slot_id": slot.slot_id, "customer": customer})
+    if real.status_code == 200:
+        outcome = WriteResult.model_validate(real.json()).outcome
+        assert outcome in {WriteOutcome.DONE, WriteOutcome.PENDING_APPROVAL}
+        assert remaining() == before - 1, "lệnh không có dry_run phải ghi thật"
 
 
 def test_stock_follows_contract(api, meta):

@@ -261,6 +261,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -42000
     }
    ],
    "total_vnd": 418000,
@@ -302,6 +312,11 @@
      "name": "Lan Hồ Điệp 3 Cành Trắng",
      "quantity": 1,
      "amount_vnd": 1350000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -108000
     }
    ],
    "total_vnd": 1242000,
@@ -348,6 +363,11 @@
      "name": "Socola hộp 8 viên",
      "quantity": 1,
      "amount_vnd": 160000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -35000
     }
    ],
    "total_vnd": 675000,
@@ -393,6 +413,11 @@
      "name": "Bó Cẩm Tú Cầu Xanh",
      "quantity": 1,
      "amount_vnd": 480000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 515000,
@@ -448,6 +473,11 @@
      "name": "Bó Hồng Phấn",
      "quantity": 1,
      "amount_vnd": 550000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -27000
     }
    ],
    "total_vnd": 523000,
@@ -508,6 +538,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -80000
     }
    ],
    "total_vnd": 985000,
@@ -624,6 +664,11 @@
      "name": "Kệ Khai Trương Hồng Phát (2 tầng)",
      "quantity": 1,
      "amount_vnd": 1500000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -205000
     }
    ],
    "total_vnd": 3895000,
@@ -762,6 +807,11 @@
      "name": "Bó Cát Tường",
      "quantity": 1,
      "amount_vnd": 380000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 405000,
@@ -853,6 +903,16 @@
      "name": "Giỏ Hoa Tri Ân",
      "quantity": 1,
      "amount_vnd": 650000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (mã QUOCKHANH)",
+     "quantity": 1,
+     "amount_vnd": -50000
     }
    ],
    "total_vnd": 635000,
@@ -923,6 +983,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -19000
     }
    ],
    "total_vnd": 401000,
@@ -993,6 +1063,11 @@
      "name": "Socola hộp 8 viên",
      "quantity": 1,
      "amount_vnd": 160000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 745000,
@@ -1053,6 +1128,11 @@
      "name": "Gấu bông Mộc (25cm)",
      "quantity": 1,
      "amount_vnd": 150000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 120000
     }
    ],
    "total_vnd": 750000,
@@ -1113,6 +1193,11 @@
      "name": "Đồng tiền",
      "quantity": 20,
      "amount_vnd": 200000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -23000
     }
    ],
    "total_vnd": 267000,
@@ -1158,6 +1243,11 @@
      "name": "Bó Baby Trắng",
      "quantity": 1,
      "amount_vnd": 320000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 355000,
@@ -1218,6 +1308,11 @@
      "name": "Bình thủy tinh trụ",
      "quantity": 1,
      "amount_vnd": 120000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 575000,
@@ -1273,6 +1368,11 @@
      "name": "Lily (hoa ly)",
      "quantity": 10,
      "amount_vnd": 450000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -84000
     }
    ],
    "total_vnd": 966000,
@@ -1318,6 +1418,11 @@
      "name": "Kệ Khai Trương Hồng Phát (2 tầng)",
      "quantity": 1,
      "amount_vnd": 1500000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -75000
     }
    ],
    "total_vnd": 1425000,
@@ -1373,6 +1478,16 @@
      "name": "Bình Hoa Cúng",
      "quantity": 2,
      "amount_vnd": 440000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -22000
     }
    ],
    "total_vnd": 443000,
@@ -1428,6 +1543,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -113000
     }
    ],
    "total_vnd": 2152000,
@@ -1543,6 +1663,16 @@
      "name": "Giỏ Hoa Tri Ân",
      "quantity": 1,
      "amount_vnd": 650000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (mã CHAOBAN30)",
+     "quantity": 1,
+     "amount_vnd": -30000
     }
    ],
    "total_vnd": 655000,
@@ -1612,6 +1742,11 @@
      "name": "Bó Thương Thương",
      "quantity": 1,
      "amount_vnd": 420000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 445000,
@@ -1662,6 +1797,11 @@
      "name": "Bó Cẩm Tú Cầu Xanh",
      "quantity": 1,
      "amount_vnd": 480000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 505000,
@@ -1772,6 +1912,16 @@
      "name": "Bó Nắng Sớm",
      "quantity": 1,
      "amount_vnd": 350000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -17000
     }
    ],
    "total_vnd": 358000,
@@ -1848,6 +1998,11 @@
      "name": "Bóng bay chữ chúc mừng",
      "quantity": 1,
      "amount_vnd": 90000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
     }
    ],
    "total_vnd": 540000,
@@ -1977,6 +2132,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -68000
     }
    ],
    "total_vnd": 1297000,
@@ -2037,6 +2197,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -20000
     }
    ],
    "total_vnd": 410000,
@@ -2087,6 +2257,11 @@
      "name": "Bó Cát Tường",
      "quantity": 1,
      "amount_vnd": 380000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 415000,
@@ -2142,6 +2317,11 @@
      "name": "Bó Tulip Hà Lan",
      "quantity": 1,
      "amount_vnd": 890000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -44000
     }
    ],
    "total_vnd": 846000,
@@ -2261,6 +2441,11 @@
      "name": "Kệ Khai Trương Hồng Phát (2 tầng)",
      "quantity": 1,
      "amount_vnd": 1500000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -75000
     }
    ],
    "total_vnd": 1425000,
@@ -2421,6 +2606,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 420000,
@@ -2476,6 +2666,11 @@
      "name": "Hộp Hoa Khô Bất Tử",
      "quantity": 1,
      "amount_vnd": 420000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 445000,
@@ -2531,6 +2726,11 @@
      "name": "Bóng bay chữ chúc mừng",
      "quantity": 1,
      "amount_vnd": 90000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 815000,
@@ -2586,6 +2786,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -31000
     }
    ],
    "total_vnd": 364000,
@@ -2646,6 +2851,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -33000
     }
    ],
    "total_vnd": 667000,
@@ -2782,6 +2997,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hỏa tốc",
+     "quantity": 1,
+     "amount_vnd": 40000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -45000
     }
    ],
    "total_vnd": 560000,
@@ -2886,6 +3111,11 @@
      "name": "Bó Hồng Phấn",
      "quantity": 1,
      "amount_vnd": 550000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
     }
    ],
    "total_vnd": 610000,
@@ -3010,6 +3240,11 @@
      "name": "Đồng tiền",
      "quantity": 10,
      "amount_vnd": 100000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -5000
     }
    ],
    "total_vnd": 95000,
@@ -3115,6 +3350,16 @@
      "name": "Bó Cát Tường",
      "quantity": 1,
      "amount_vnd": 380000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -19000
     }
    ],
    "total_vnd": 396000,
@@ -3175,6 +3420,16 @@
      "name": "Gấu bông Mộc (25cm)",
      "quantity": 1,
      "amount_vnd": 150000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -31000
     }
    ],
    "total_vnd": 634000,
@@ -3230,6 +3485,11 @@
      "name": "Lan Hồ Điệp Mini 1 Cành",
      "quantity": 1,
      "amount_vnd": 390000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -19000
     }
    ],
    "total_vnd": 371000,
@@ -3275,6 +3535,16 @@
      "name": "Hộp Hoa Ngọt Ngào",
      "quantity": 1,
      "amount_vnd": 520000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 120000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -41000
     }
    ],
    "total_vnd": 599000,
@@ -3344,6 +3614,11 @@
      "name": "Bó Cát Tường",
      "quantity": 1,
      "amount_vnd": 380000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -30000
     }
    ],
    "total_vnd": 350000,
@@ -3389,6 +3664,16 @@
      "name": "Kệ Chia Buồn Tiễn Biệt",
      "quantity": 1,
      "amount_vnd": 1200000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -96000
     }
    ],
    "total_vnd": 1164000,
@@ -3444,6 +3729,11 @@
      "name": "Kệ Khai Trương Phát Lộc (1 tầng)",
      "quantity": 1,
      "amount_vnd": 800000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -40000
     }
    ],
    "total_vnd": 760000,
@@ -3504,6 +3794,11 @@
      "name": "Bình thủy tinh trụ",
      "quantity": 1,
      "amount_vnd": 120000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 455000,
@@ -3580,6 +3875,11 @@
      "name": "Socola hộp 8 viên",
      "quantity": 1,
      "amount_vnd": 160000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -56000
     }
    ],
    "total_vnd": 654000,
@@ -3690,6 +3990,16 @@
      "name": "Gấu bông Mộc (25cm)",
      "quantity": 1,
      "amount_vnd": 150000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -56000
     }
    ],
    "total_vnd": 704000,
@@ -3764,6 +4074,11 @@
      "name": "Nến thơm hoa nhài",
      "quantity": 1,
      "amount_vnd": 180000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -69000
     }
    ],
    "total_vnd": 1311000,
@@ -3824,6 +4139,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -60000
     }
    ],
    "total_vnd": 1155000,
@@ -3879,6 +4199,11 @@
      "name": "Lan Hồ Điệp 3 Cành Trắng",
      "quantity": 1,
      "amount_vnd": 1350000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -67000
     }
    ],
    "total_vnd": 1283000,
@@ -3943,6 +4268,16 @@
      "name": "Gấu bông Mộc (25cm)",
      "quantity": 1,
      "amount_vnd": 150000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -25000
     }
    ],
    "total_vnd": 510000,
@@ -4069,6 +4404,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -181000
     }
    ],
    "total_vnd": 2084000,
@@ -4129,6 +4469,16 @@
      "name": "Bóng bay chữ chúc mừng",
      "quantity": 1,
      "amount_vnd": 90000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -20000
     }
    ],
    "total_vnd": 425000,
@@ -4203,6 +4553,16 @@
      "name": "Gấu bông Mộc (25cm)",
      "quantity": 1,
      "amount_vnd": 150000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -22000
     }
    ],
    "total_vnd": 453000,
@@ -4258,6 +4618,11 @@
      "name": "Kệ Chia Buồn Tiễn Biệt",
      "quantity": 1,
      "amount_vnd": 1200000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -60000
     }
    ],
    "total_vnd": 1140000,
@@ -4313,6 +4678,11 @@
      "name": "Đồng tiền",
      "quantity": 20,
      "amount_vnd": 200000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -10000
     }
    ],
    "total_vnd": 190000,
@@ -4423,6 +4793,11 @@
      "name": "Nến thơm hoa nhài",
      "quantity": 1,
      "amount_vnd": 180000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -71000
     }
    ],
    "total_vnd": 1359000,
@@ -4483,6 +4858,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 600000,
@@ -4543,6 +4923,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -113000
     }
    ],
    "total_vnd": 2152000,
@@ -4598,6 +4983,11 @@
      "name": "Bó Nắng Sớm",
      "quantity": 1,
      "amount_vnd": 350000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -17000
     }
    ],
    "total_vnd": 333000,
@@ -4643,6 +5033,16 @@
      "name": "Kệ Chia Buồn Tiễn Biệt",
      "quantity": 1,
      "amount_vnd": 1200000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -60000
     }
    ],
    "total_vnd": 1200000,
@@ -4703,6 +5103,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -39000
     }
    ],
    "total_vnd": 456000,
@@ -4758,6 +5163,11 @@
      "name": "Hộp Hoa Socola",
      "quantity": 1,
      "amount_vnd": 690000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
     }
    ],
    "total_vnd": 750000,
@@ -4818,6 +5228,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (mã TRUNGTHU26)",
+     "quantity": 1,
+     "amount_vnd": -120000
     }
    ],
    "total_vnd": 885000,
@@ -4873,6 +5288,16 @@
      "name": "Bó Hồng Phấn",
      "quantity": 1,
      "amount_vnd": 550000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -27000
     }
    ],
    "total_vnd": 558000,
@@ -4928,6 +5353,11 @@
      "name": "Giỏ Hoa Tri Ân",
      "quantity": 1,
      "amount_vnd": 650000
+    },
+    {
+     "name": "Giảm giá (mã TRUNGTHU26)",
+     "quantity": 1,
+     "amount_vnd": -97000
     }
    ],
    "total_vnd": 553000,
@@ -4978,6 +5408,11 @@
      "name": "Giỏ Trái Cây Miệt Vườn & Hoa",
      "quantity": 1,
      "amount_vnd": 990000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -49000
     }
    ],
    "total_vnd": 941000,
@@ -5047,6 +5482,11 @@
      "name": "Vòng Hoa Vĩnh Hằng",
      "quantity": 1,
      "amount_vnd": 1800000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -90000
     }
    ],
    "total_vnd": 1710000,
@@ -5107,6 +5547,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (mã TRUNGTHU26)",
+     "quantity": 1,
+     "amount_vnd": -120000
     }
    ],
    "total_vnd": 885000,
@@ -5162,6 +5607,11 @@
      "name": "Kệ Chia Buồn Tiễn Biệt",
      "quantity": 1,
      "amount_vnd": 1200000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -60000
     }
    ],
    "total_vnd": 1140000,
@@ -5217,6 +5667,11 @@
      "name": "Bình Hoa Bàn Làm Việc",
      "quantity": 1,
      "amount_vnd": 300000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 325000,
@@ -5281,6 +5736,11 @@
      "name": "Bó Tốt Nghiệp Rạng Rỡ",
      "quantity": 1,
      "amount_vnd": 290000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 315000,
@@ -5345,6 +5805,11 @@
      "name": "Bóng bay chữ chúc mừng",
      "quantity": 1,
      "amount_vnd": 90000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 435000,
@@ -5499,6 +5964,16 @@
      "name": "Lan Hồ Điệp 3 Cành Trắng",
      "quantity": 1,
      "amount_vnd": 1350000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 120000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -108000
     }
    ],
    "total_vnd": 1362000,
@@ -5623,6 +6098,11 @@
      "name": "Bóng bay chữ chúc mừng",
      "quantity": 1,
      "amount_vnd": 90000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 445000,
@@ -5673,6 +6153,16 @@
      "name": "Bó Tốt Nghiệp Rạng Rỡ",
      "quantity": 1,
      "amount_vnd": 290000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -14000
     }
    ],
    "total_vnd": 301000,
@@ -5728,6 +6218,11 @@
      "name": "Bó Cát Tường",
      "quantity": 1,
      "amount_vnd": 380000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 415000,
@@ -5861,6 +6356,11 @@
      "name": "Bó Nắng Sớm",
      "quantity": 1,
      "amount_vnd": 350000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 385000,
@@ -5916,6 +6416,16 @@
      "name": "Lan Hồ Điệp Mini 1 Cành",
      "quantity": 1,
      "amount_vnd": 390000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 120000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -19000
     }
    ],
    "total_vnd": 491000,
@@ -5971,6 +6481,11 @@
      "name": "Lan Hồ Điệp 3 Cành Trắng",
      "quantity": 1,
      "amount_vnd": 1350000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -67000
     }
    ],
    "total_vnd": 1283000,
@@ -6026,6 +6541,11 @@
      "name": "Bình Hoa Cúng",
      "quantity": 2,
      "amount_vnd": 440000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -35000
     }
    ],
    "total_vnd": 405000,
@@ -6100,6 +6620,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -72000
     }
    ],
    "total_vnd": 833000,
@@ -6169,6 +6694,11 @@
      "name": "Vòng Hoa Vĩnh Hằng",
      "quantity": 1,
      "amount_vnd": 1800000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -90000
     }
    ],
    "total_vnd": 1710000,
@@ -6233,6 +6763,11 @@
      "name": "Bó Thương Thương",
      "quantity": 1,
      "amount_vnd": 420000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
     }
    ],
    "total_vnd": 445000,
@@ -6288,6 +6823,11 @@
      "name": "Lan Hồ Điệp 5 Cành Vàng",
      "quantity": 1,
      "amount_vnd": 2250000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -112000
     }
    ],
    "total_vnd": 2138000,
@@ -6352,6 +6892,16 @@
      "name": "Hộp Hoa Socola",
      "quantity": 1,
      "amount_vnd": 690000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -69000
     }
    ],
    "total_vnd": 681000,
@@ -6412,6 +6962,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Giảm giá (mã SINHNHAT10)",
+     "quantity": 1,
+     "amount_vnd": -66000
     }
    ],
    "total_vnd": 599000,
@@ -6472,6 +7027,16 @@
      "name": "Socola hộp 8 viên",
      "quantity": 1,
      "amount_vnd": 160000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -32000
     }
    ],
    "total_vnd": 473000,
@@ -6563,6 +7128,16 @@
      "name": "Bóng bay chữ chúc mừng",
      "quantity": 1,
      "amount_vnd": 90000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -19000
     }
    ],
    "total_vnd": 386000,
@@ -6618,6 +7193,11 @@
      "name": "Bó Cẩm Tú Cầu Xanh",
      "quantity": 1,
      "amount_vnd": 480000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
     }
    ],
    "total_vnd": 540000,
@@ -6659,6 +7239,16 @@
      "name": "Bó Cẩm Tú Cầu Xanh",
      "quantity": 1,
      "amount_vnd": 480000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 120000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -48000
     }
    ],
    "total_vnd": 552000,
@@ -6700,6 +7290,11 @@
      "name": "Bó Thương Thương",
      "quantity": 1,
      "amount_vnd": 420000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
     }
    ],
    "total_vnd": 480000,
@@ -6741,6 +7336,11 @@
      "name": "Kệ Khai Trương Phát Lộc (1 tầng)",
      "quantity": 1,
      "amount_vnd": 800000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
     }
    ],
    "total_vnd": 860000,
@@ -6787,6 +7387,11 @@
      "name": "Socola hộp 8 viên",
      "quantity": 1,
      "amount_vnd": 160000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -55000
     }
    ],
    "total_vnd": 655000,
@@ -6828,6 +7433,11 @@
      "name": "Socola hộp 8 viên",
      "quantity": 1,
      "amount_vnd": 160000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -48000
     }
    ],
    "total_vnd": 592000,
@@ -6920,6 +7530,11 @@
      "name": "Socola hộp 8 viên",
      "quantity": 1,
      "amount_vnd": 160000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 615000,
@@ -6961,6 +7576,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -65000
     }
    ],
    "total_vnd": 660000,
@@ -7002,6 +7627,16 @@
      "name": "Bó Cát Tường",
      "quantity": 1,
      "amount_vnd": 380000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -19000
     }
    ],
    "total_vnd": 386000,
@@ -7048,6 +7683,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -42000
     }
    ],
    "total_vnd": 418000,
@@ -7108,6 +7753,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 740000,
@@ -7190,6 +7840,11 @@
      "name": "Giỏ Hoa Tri Ân",
      "quantity": 1,
      "amount_vnd": 650000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -32000
     }
    ],
    "total_vnd": 618000,
@@ -7226,6 +7881,11 @@
      "name": "Hộp Hoa Socola",
      "quantity": 1,
      "amount_vnd": 690000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -69000
     }
    ],
    "total_vnd": 621000,
@@ -7267,6 +7927,16 @@
      "name": "Lan Hồ Điệp Mini 1 Cành",
      "quantity": 1,
      "amount_vnd": 390000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -19000
     }
    ],
    "total_vnd": 396000,
@@ -7308,6 +7978,11 @@
      "name": "Bình Hoa Cúng",
      "quantity": 2,
      "amount_vnd": 440000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 475000,
@@ -7403,6 +8078,16 @@
      "name": "Bình Hoa Bàn Làm Việc",
      "quantity": 1,
      "amount_vnd": 300000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 25000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -15000
     }
    ],
    "total_vnd": 310000,
@@ -7439,6 +8124,11 @@
      "name": "Kệ Chia Buồn Thanh Thản (2 tầng)",
      "quantity": 1,
      "amount_vnd": 2500000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -125000
     }
    ],
    "total_vnd": 2375000,
@@ -7488,6 +8178,11 @@
      "name": "Hộp Hoa Ngọt Ngào",
      "quantity": 1,
      "amount_vnd": 520000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -52000
     }
    ],
    "total_vnd": 468000,
@@ -7570,6 +8265,11 @@
      "name": "Kệ Chia Buồn Tiễn Biệt",
      "quantity": 1,
      "amount_vnd": 1200000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -60000
     }
    ],
    "total_vnd": 1140000,
@@ -7647,6 +8347,11 @@
      "name": "Hộp Hoa Socola",
      "quantity": 1,
      "amount_vnd": 690000
+    },
+    {
+     "name": "Giảm giá (ưu đãi hạng thành viên)",
+     "quantity": 1,
+     "amount_vnd": -34000
     }
    ],
    "total_vnd": 656000,
@@ -7688,6 +8393,16 @@
      "name": "Bó Thương Thương",
      "quantity": 1,
      "amount_vnd": 420000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 60000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -42000
     }
    ],
    "total_vnd": 438000,
@@ -7734,6 +8449,11 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
     }
    ],
    "total_vnd": 740000,
@@ -7780,6 +8500,16 @@
      "name": "Thiệp viết tay",
      "quantity": 1,
      "amount_vnd": 15000
+    },
+    {
+     "name": "Phí giao hàng",
+     "quantity": 1,
+     "amount_vnd": 35000
+    },
+    {
+     "name": "Giảm giá (mã PNVN2010)",
+     "quantity": 1,
+     "amount_vnd": -42000
     }
    ],
    "total_vnd": 428000,
@@ -9659,7 +10389,7 @@
    "name": "Hồng đỏ Đà Lạt",
    "unit": "cành",
    "price_vnd": 18000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Hồng đỏ",
    "stock": {
     "CN01": 300,
@@ -9671,7 +10401,7 @@
    "name": "Hồng Ecuador",
    "unit": "cành",
    "price_vnd": 55000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Hồng Ecuador nhập",
    "stock": {
     "CN01": 60,
@@ -9683,7 +10413,7 @@
    "name": "Hướng dương",
    "unit": "cành",
    "price_vnd": 30000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Hướng dương",
    "stock": {
     "CN01": 80,
@@ -9695,7 +10425,7 @@
    "name": "Tulip Hà Lan",
    "unit": "cành",
    "price_vnd": 65000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "note": "Có từ tháng 10 đến tháng 4.",
    "search_terms": "Tulip nhập",
    "stock": {
@@ -9708,7 +10438,7 @@
    "name": "Cẩm tú cầu",
    "unit": "cành",
    "price_vnd": 70000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Cẩm tú cầu",
    "stock": {
     "CN01": 45,
@@ -9720,7 +10450,7 @@
    "name": "Cát tường",
    "unit": "cành",
    "price_vnd": 15000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Cát tường",
    "stock": {
     "CN01": 150,
@@ -9732,7 +10462,7 @@
    "name": "Baby trắng (bó nhỏ)",
    "unit": "bó",
    "price_vnd": 120000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Baby trắng",
    "stock": {
     "CN01": 30,
@@ -9744,7 +10474,7 @@
    "name": "Cúc mẫu đơn",
    "unit": "cành",
    "price_vnd": 20000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Cúc mẫu đơn",
    "stock": {
     "CN01": 120,
@@ -9756,7 +10486,7 @@
    "name": "Lay ơn",
    "unit": "cành",
    "price_vnd": 12000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Lay ơn",
    "stock": {
     "CN01": 200,
@@ -9768,7 +10498,7 @@
    "name": "Đồng tiền",
    "unit": "cành",
    "price_vnd": 10000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Đồng tiền",
    "stock": {
     "CN01": 150,
@@ -9780,7 +10510,7 @@
    "name": "Lily (hoa ly)",
    "unit": "cành",
    "price_vnd": 45000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Lily",
    "stock": {
     "CN01": 70,
@@ -9792,7 +10522,7 @@
    "name": "Bó Hồng Sáp 9 Bông",
    "unit": "bó",
    "price_vnd": 250000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "search_terms": "Hồng sáp thơm",
    "stock": {
     "CN01": 25,
@@ -9888,7 +10618,7 @@
    "name": "Thiệp viết tay",
    "unit": "cái",
    "price_vnd": 15000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "stock": {
     "CN01": 500,
     "CN02": 300
@@ -9899,7 +10629,7 @@
    "name": "Gấu bông Mộc (25cm)",
    "unit": "con",
    "price_vnd": 150000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "stock": {
     "CN01": 20,
     "CN02": 10
@@ -9910,7 +10640,7 @@
    "name": "Socola hộp 8 viên",
    "unit": "hộp",
    "price_vnd": 160000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "stock": {
     "CN01": 30,
     "CN02": 15
@@ -9921,7 +10651,7 @@
    "name": "Bình thủy tinh trụ",
    "unit": "cái",
    "price_vnd": 120000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "stock": {
     "CN01": 25,
     "CN02": 12
@@ -9932,7 +10662,7 @@
    "name": "Nến thơm hoa nhài",
    "unit": "hũ",
    "price_vnd": 180000,
-   "lead_time_hours": 0,
+   "lead_time_hours": 3,
    "stock": {
     "CN01": 15,
     "CN02": 8
@@ -9943,7 +10673,7 @@
    "name": "Bóng bay chữ chúc mừng",
    "unit": "bộ",
    "price_vnd": 90000,
-   "lead_time_hours": 2,
+   "lead_time_hours": 3,
    "stock": {
     "CN01": 20,
     "CN02": 10

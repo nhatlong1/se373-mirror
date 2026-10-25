@@ -51,8 +51,9 @@ def read_timeout(req):
 
 @pytest.mark.parametrize("failure", [server_error, read_timeout])
 def test_real_write_is_not_resent_when_server_may_have_received_it(failure):
+    """Lời ghi thật (không có dry_run) không gửi lại khi có thể đã tới server."""
     api, calls = client_with(lambda req, n: failure(req))
-    resp = api.post("/consultations", {"dry_run": False}, idempotent=False)
+    resp = api.post("/consultations", {}, idempotent=False)
     assert not resp.ok and resp.unavailable
     assert len(calls) == 1
 
@@ -64,7 +65,7 @@ def test_write_is_retried_when_connection_never_opened():
         return httpx.Response(201, json={"booking_code": "BK1"})
 
     api, calls = client_with(handler)
-    resp = api.post("/consultations", {"dry_run": False}, idempotent=False)
+    resp = api.post("/consultations", {}, idempotent=False)
     assert resp.ok and len(calls) == 3
 
 

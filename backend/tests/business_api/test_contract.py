@@ -39,11 +39,11 @@ def test_example_meta_is_valid(workspace):
         assert (field.type == "choice") == bool(field.choices), field.name
 
 
-def test_gym_declares_no_stock_so_check_stock_is_off():
+def test_gym_declares_stock_so_check_stock_is_on():
     meta = BusinessMeta.model_validate_json(
         (MOCK_DATA / "iron-viet-fitness" / "meta.json").read_text(encoding="utf-8")
     )
-    assert meta.stock is None
+    assert meta.stock is not None
 
 
 @pytest.mark.parametrize("example", EXCHANGES, ids=[e["title"] for e in EXCHANGES])
@@ -62,8 +62,8 @@ def test_examples_match_contract(example):
 def test_endpoint_rules():
     for endpoint, spec in ENDPOINTS.items():
         fields = spec.request.model_fields
-        if spec.write:  # lệnh ghi: mặc định chỉ xem trước, phải gửi dry_run=false mới ghi
-            assert fields["dry_run"].default is True, endpoint
+        if spec.write:  # lệnh ghi: mặc định ghi thật; dry_run tuỳ chọn chỉ để xem trước
+            assert fields["dry_run"].default is False, endpoint
         if spec.identity:  # cần mã + SĐT
             assert "phone" in fields, endpoint
     assert {spec.capability for spec in ENDPOINTS.values()} == set(Capability)
