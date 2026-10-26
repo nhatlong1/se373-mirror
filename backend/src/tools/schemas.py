@@ -23,8 +23,7 @@ from business_api.contract import (
     Location,
 )
 from pydantic import AfterValidator, BaseModel, Field, create_model, model_validator
-
-from tools.text import normalize_code, normalize_phone
+from utils.text import normalize_code, normalize_phone
 
 PhoneArg = Annotated[str, AfterValidator(normalize_phone)]
 CodeArg = Annotated[str, AfterValidator(normalize_code)]

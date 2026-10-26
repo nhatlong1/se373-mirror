@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
-
-from tools.text import fold, mask_phones, words
+from utils.pii_mask import mask_args, mask_text
+from utils.text import fold, words
 
 Verdict = Literal["confirm", "reject", "unclear"]
 ActionStatus = Literal[
@@ -165,10 +165,17 @@ class PendingAction(BaseModel):
 
 
 class PendingActionStore:
-    """Lưu đề xuất bằng SQLite: còn nguyên sau khi restart server (UC-06) và tra cứu được."""
+    """Lưu đề xuất bằng SQLite: còn nguyên sau khi restart server (UC-06) và tra cứu được.
+
+    SQLite chỉ chứa bản ĐÃ CHE (mask_args): SĐT, CCCD, mật khẩu... không nằm trên đĩa. Bản
+    THÔ của đề xuất giữ trong bộ nhớ đệm `_raw` (chỉ đủ tới khi server tắt; lời ghi thật chạy
+    trong cùng phiên, và sau restart thì đề xuất quá TTL/đã hết hạn nên không chạy lại được —
+    an toàn đúng thiết kế hai lượt của gate).
+    """
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self._lock = threading.Lock()
+        self._raw: dict[str, dict[str, Any]] = {}  # action_id -> tham số NGUYÊN của đề xuất
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS pending_actions ("
@@ -181,7 +188,9 @@ class PendingActionStore:
             " ON pending_actions (workspace_id, conversation_id, proposed_at)"
         )
 
-    def save(self, action: PendingAction) -> None:
+    def save(self, action: PendingAction, *, raw_args: dict[str, Any] | None = None) -> None:
+        if raw_args is not None:
+            self._raw[action.action_id] = raw_args
         with self._lock, self._db:
             self._db.execute(
                 "INSERT OR REPLACE INTO pending_actions VALUES (?, ?, ?, ?, ?, ?)",
@@ -194,6 +203,10 @@ class PendingActionStore:
                     action.model_dump_json(),
                 ),
             )
+
+    def raw_args(self, action: PendingAction) -> dict[str, Any]:
+        """Tham số NGUYÊN của đề xuất (lời ghi thật chạy với đúng thứ khách đã đồng ý)."""
+        return self._raw.get(action.action_id, action.args)
 
     def history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
         with self._lock:
@@ -236,9 +249,15 @@ class ConfirmationGate:
 
         Trả về None khi cần một đề xuất mới (service sẽ xem trước bằng dry_run=true rồi gọi
         propose; lời ghi thật không bao giờ có dry_run).
+        Đề xuất lưu trong store là bản ĐÃ CHE (mask_args), nên so khớp tham số cũng ở bản đã che:
+        hai lời gọi cùng một hành động thì SĐT/Mã che ra giống hệt nhau, so khớp vẫn chính xác.
         """
         last = self.store.latest(ctx.workspace_id, ctx.conversation_id)
-        if last is None or last.tool_name != tool_name or _material(last.args) != _material(args):
+        if (
+            last is None
+            or last.tool_name != tool_name
+            or _material(last.args) != _material(mask_args(args))
+        ):
             return None
         if last.status == "executed" and last.decided_turn == ctx.turn_id:
             return GateDecision("already_done", last)  # LLM gọi lặp trong cùng lượt: không chạy lại
@@ -272,20 +291,26 @@ class ConfirmationGate:
             workspace_id=ctx.workspace_id,
             conversation_id=ctx.conversation_id,
             tool_name=tool_name,
-            args=args,
+            # Store chỉ giữ bản ĐÃ CHE (trace / audit). Bản THÔ nằm trong bộ nhớ đệm của store
+            # để lời ghi thật chạy với ĐÚNG tham số khách đã đồng ý ở lượt đề xuất.
+            args=mask_args(args),
             summary=summary,
             preview=preview,
             proposed_turn=ctx.turn_id,
             proposed_run_id=ctx.run_id,
             proposed_at=self._clock(),
         )
-        self.store.save(action)
+        self.store.save(action, raw_args=args)
         return action
 
     def record_result(self, action: PendingAction, *, executed: bool, result: dict) -> None:
         action.status = "executed" if executed else "failed"
         action.result = result
         self.store.save(action)
+
+    def expire(self, action: PendingAction, ctx: TurnContext) -> None:
+        """Đóng đề xuất không chạy được nữa (vd mất bản tham số thô sau restart server)."""
+        self._close(action, "expired", ctx)
 
     def history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
         return self.store.history(workspace_id, conversation_id)
@@ -295,7 +320,9 @@ class ConfirmationGate:
         action.decided_turn = ctx.turn_id
         action.decided_run_id = ctx.run_id
         action.decided_at = self._clock()
-        action.customer_message = mask_phones(ctx.customer_message)
+        # pii_mask TRƯỚC khi lưu (đề tài mục 4.4): che CCCD/thẻ/OTP/mật khẩu + tên + SĐT.
+        # Server PII-Tracer không tới được thì pii_mask tự hạ cấp về che SĐT bằng regex.
+        action.customer_message = mask_text(ctx.customer_message)
         self.store.save(action)
 
 

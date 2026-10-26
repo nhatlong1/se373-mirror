@@ -1,4 +1,4 @@
-"""Hàm xử lý chữ dùng chung cho tool: bỏ dấu, tách từ, chuẩn hoá và che số điện thoại."""
+"""Hàm xử lý chữ dùng chung: bỏ dấu, tách từ, chuẩn hoá SĐT/mã, che SĐT trong câu."""
 
 from __future__ import annotations
 

@@ -2,6 +2,7 @@
 
 Mỗi tool gọi endpoint cùng tên của chuẩn API nghiệp vụ (business_api/, docs/business-api/).
 Phần khác nhau giữa các tiệm (nhãn, mã mẫu, dịch vụ, trường riêng, tool nào được bật) đọc từ /meta.
+Hàm xử lý chữ dùng chung nằm ở utils/text.py; che PII (pii_mask) nằm ở utils/pii_mask.py.
 
     get_order, get_booking            tra cứu, bắt buộc mã + SĐT khớp (identity.py)
     list_available_slots, check_stock dữ liệu công khai

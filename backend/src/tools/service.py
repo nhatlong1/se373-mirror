@@ -23,13 +23,14 @@ from business_api.contract import (
     WriteResult,
 )
 from pydantic import BaseModel, ValidationError
+from utils.pii_mask import mask_args
+from utils.text import mask_phone
 
 from tools.api_client import ApiResponse
 from tools.confirmation import ConfirmationGate, PendingAction, TurnContext, canonical_args
 from tools.identity import IdentityGuard
 from tools.result import ToolResult, tool_result
 from tools.schemas import build_arg_models
-from tools.text import mask_args, mask_phone
 from tools.workspace import Workspace
 
 MAX_ALTERNATIVES = 5
@@ -141,8 +142,19 @@ class ToolService:
                 confirmation=action.trace_info(),
             )
 
-        # decision.kind == "execute": chạy THẬT với đúng tham số khách đã đồng ý (không dry_run).
-        confirmed = type(args).model_validate(action.args)
+        # decision.kind == "execute": chạy THẬT với ĐÚNG tham số khách đã đồng ý ở lượt đề xuất
+        # (lấy bản THÔ từ bộ nhớ đệm của store; bản trong store đã che để trace sạch PII).
+        # Sau restart server, bộ nhớ đệm mất -> chỉ còn bản đã che, không thể tái tạo tham số
+        # thật (không chạy ghi với '[SĐT]'!). Đúng luật của gate: đề xuất phải hỏi lại khách.
+        raw = self.gate.store.raw_args(action)
+        if raw is action.args:  # không còn bản thô (restart): coi như đề xuất hết hạn
+            self.gate.expire(action, ctx)
+            return self._ask(action)
+        try:
+            confirmed = type(args).model_validate(raw)
+        except ValidationError:
+            self.gate.expire(action, ctx)
+            return self._ask(action)
         resp = self._call(endpoint, confirmed)
         if resp.ok:
             written, error = self._parse(endpoint, resp)
