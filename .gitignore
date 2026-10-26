@@ -9,26 +9,41 @@ node_modules/
 # File rác của hệ điều hành
 .DS_Store
 Thumbs.db
+
 # Secrets - KHÔNG BAO GIỜ commit
 .env
 .env.*
 !.env.example
+*.local
 
 # Python
 __pycache__/
 *.py[cod]
+*$py.class
 .venv/
+env/
 venv/
+ENV/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+.coverage
+htmlcov/
 
-# Node
+# Node & Frontend
 node_modules/
+.next/
 
-# OS / IDE
+# OS / IDE & Editor files
 .DS_Store
 .idea/
 .vscode/
+*.swp
+*.swo
 
-.next/
+# Agent & CLI caches
+.agents/
+.gemini/
+
+# Internal task documentation & local guidelines
+Documents/
