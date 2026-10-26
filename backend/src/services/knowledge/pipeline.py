@@ -154,29 +154,24 @@ class IngestionPipeline:
 
             already_stored = False
             if not self.dry_run and self.document_store is not None:
-                if hasattr(self.document_store, "check_ingest_candidate"):
-                    cand = self.document_store.check_ingest_candidate(
+                alloc_ver, is_unchanged, cur_state = (
+                    self.document_store.check_ingest_candidate(
                         workspace_id, doc_id, raw_bytes
                     )
-                    if isinstance(cand, tuple) and len(cand) == 3:
-                        alloc_ver, is_unchanged, cur_state = cand
-                        if is_unchanged:
-                            if cur_state == DocumentState.ACTIVE:
-                                return DocumentIngestionStatus(
-                                    doc_id=doc_id,
-                                    uri=doc_id,
-                                    chunks_count=0,
-                                    status=IngestionStatus.UNCHANGED,
-                                )
-                            # STORED recovery path: content already in S3
-                            target_version = alloc_ver
-                            already_stored = cur_state == DocumentState.STORED
-                        else:
-                            target_version = alloc_ver
-                    else:
-                        target_version = version or 1
+                )
+                if is_unchanged:
+                    if cur_state == DocumentState.ACTIVE:
+                        return DocumentIngestionStatus(
+                            doc_id=doc_id,
+                            uri=doc_id,
+                            chunks_count=0,
+                            status=IngestionStatus.UNCHANGED,
+                        )
+                    # STORED recovery path: content already in S3
+                    target_version = alloc_ver
+                    already_stored = cur_state == DocumentState.STORED
                 else:
-                    target_version = version or 1
+                    target_version = alloc_ver
             else:
                 target_version = version or 1
 
@@ -231,7 +226,6 @@ class IngestionPipeline:
                             metadata=chunk_meta,
                         )
                     ]
-
             elif doc_type == DocType.MARKDOWN:
                 raw_text = self.normalizer.normalize_markdown(file_path)
                 clean_text, frontmatter = extract_and_strip_frontmatter(raw_text)
@@ -239,19 +233,15 @@ class IngestionPipeline:
                     title = str(frontmatter["title"])
                     doc_meta = doc_meta.model_copy(update={"title": title})
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, clean_text)
-
             elif doc_type == DocType.HTML:
                 md_text = self.normalizer.normalize_html(file_path)
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
-
             elif doc_type == DocType.PDF:
                 md_text = self.normalizer.normalize_pdf(file_path)
                 normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
-
             elif doc_type == DocType.CSV:
                 raw_text = self.normalizer.normalize_csv(file_path)
                 normalized_chunks = self.chunker.chunk_tabular_csv(doc_meta, raw_text)
-
             elif doc_type == DocType.XLSX:
                 sheets = self.normalizer.normalize_xlsx(file_path)
                 normalized_chunks = self.chunker.chunk_tabular_xlsx(doc_meta, sheets)
@@ -286,11 +276,14 @@ class IngestionPipeline:
                 )
 
             # Embed, store in S3, and index
+            # Past self.dry_run, embedder, vector_store, and document_store must not be None
+            # (read __init__). Assertion is done for the LSP and typechecker
+            # In production run, start with `python -O` to strip assertions
             assert self.embedder is not None, "embedder cannot be empty"
             assert self.vector_store is not None, "vector_store cannot be empty"
             assert self.document_store is not None, "document_store cannot be empty"
 
-            # 4a. Embed chunk texts first
+            # 4a. Embed chunk texts first (both dense and sparse before any S3/Qdrant write)
             texts_to_embed = [c.text for c in normalized_chunks]
             embeddings = self.embedder.embed_texts(texts_to_embed)
             if len(embeddings) != len(normalized_chunks):
@@ -302,12 +295,20 @@ class IngestionPipeline:
                     raise ValueError(
                         f"Embedding dimension {len(emb)} != 768 required by schema"
                     )
-            now_utc = datetime.now(UTC).isoformat()
-            for chunk, emb in zip(normalized_chunks, embeddings, strict=True):
-                chunk.embedding = emb
-                chunk.metadata.embedding_model = getattr(
-                    self.embedder, "model_name", "dense"
+
+            sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
+            if len(sparse_embeddings) != len(normalized_chunks):
+                raise ValueError(
+                    f"Sparse embedder returned {len(sparse_embeddings)} vectors for {len(normalized_chunks)} chunks"
                 )
+
+            now_utc = datetime.now(UTC).isoformat()
+            for chunk, emb, sparse_emb in zip(
+                normalized_chunks, embeddings, sparse_embeddings, strict=True
+            ):
+                chunk.embedding = emb
+                chunk.sparse_embedding = sparse_emb
+                chunk.metadata.embedding_model = self.embedder.model_name
                 chunk.metadata.indexed_at = now_utc
 
             # 5. Store original file & audit entry in S3 (if not already stored during recovery)
@@ -331,24 +332,20 @@ class IngestionPipeline:
                 self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
 
                 # 4c. Delete stale points after successful upsert
-                if hasattr(self.vector_store, "delete_stale_chunks"):
-                    self.vector_store.delete_stale_chunks(
-                        workspace_id, doc_id, content_sha256
-                    )
-                elif hasattr(self.vector_store, "delete_document_chunks"):
-                    self.vector_store.delete_document_chunks(workspace_id, doc_id)
+                self.vector_store.delete_stale_chunks(
+                    workspace_id, doc_id, content_sha256
+                )
 
                 # 4d. Transition to ACTIVE in DocumentStore
-                if hasattr(self.document_store, "record_indexed"):
-                    self.document_store.record_indexed(
-                        workspace_id=workspace_id,
-                        doc_id=doc_id,
-                        version=target_version,
-                        chunk_count=len(normalized_chunks),
-                        actor=actor,
-                    )
+                self.document_store.record_indexed(
+                    workspace_id=workspace_id,
+                    doc_id=doc_id,
+                    version=target_version,
+                    chunk_count=len(normalized_chunks),
+                    actor=actor,
+                )
             except Exception as index_exc:
-                if stored_in_s3 and hasattr(self.document_store, "record_index_failed"):
+                if stored_in_s3:
                     try:
                         self.document_store.record_index_failed(
                             workspace_id=workspace_id,
@@ -358,7 +355,7 @@ class IngestionPipeline:
                             actor=actor,
                         )
                     except Exception as rec_exc:  # noqa: BLE001
-                        logger.warning(
+                        logger.error(
                             "Failed to record index failure for '%s': %s",
                             doc_id,
                             rec_exc,
@@ -372,11 +369,10 @@ class IngestionPipeline:
                 chunks_count=len(normalized_chunks),
                 status=IngestionStatus.ACTIVE,
             )
-
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # any failure including embedding length exceeded generates
             # a failure event
-            logger.exception("Failed to ingest document '%s'", file_path)
+            logger.error("Failed to ingest document '%s': %s", file_path, exc)
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=doc_id,

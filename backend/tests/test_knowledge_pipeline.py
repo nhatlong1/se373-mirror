@@ -43,48 +43,38 @@ def test_txt_ingested_whole_neither_normalised_nor_chunked(tmp_path: Path):
 
 def test_pipeline_with_mocked_stores(tmp_path: Path):
     """Verify full pipeline invocation calling mocked embedder, vector store, and document store."""
+    from test_document_store import FakeS3Client
+
     test_file = tmp_path / "data.csv"
     test_file.write_text(
         """sku,price\nSKU1,100000\nSKU2,200000\n""",
         encoding="utf-8",
     )
 
-    mock_embedder = MagicMock()
-    mock_embedder.embed_texts.return_value = [[0.1] * 768]
-    mock_embedder.model_name = "dense"
-
-    mock_doc_store = MagicMock()
-    mock_doc_store.store_document.return_value = (
-        "documents/data.csv/versions/000001/content"
-    )
-
-    mock_vector_store = MagicMock()
-    mock_vector_store.upsert_chunks.return_value = 1
-
-    pipeline = IngestionPipeline(
-        embedder=mock_embedder,
-        document_store=mock_doc_store,
-        vector_store=mock_vector_store,
-        dry_run=False,
-    )
+    fake_s3 = FakeS3Client()
+    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     status = pipeline.ingest_file(
         test_file, workspace_id="moc-mien-florist", actor="test-runner"
     )
-    assert status.status == IngestionStatus.ACTIVE
+    assert status.status == IngestionStatus.ACTIVE, status.error
     assert status.chunks_count == 1
 
     # Verify mock interactions (upsert then delete_stale_chunks, then record_indexed)
     mock_embedder.embed_texts.assert_called_once()
-    mock_doc_store.store_document.assert_called_once()
     mock_vector_store.upsert_chunks.assert_called_once()
     mock_vector_store.delete_stale_chunks.assert_called_once()
-    mock_doc_store.record_indexed.assert_called_once()
+    doc_key = mock_doc_store.get_doc_key("data.csv")
+    manifest = mock_doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest is not None
+    assert manifest.state == DocumentState.ACTIVE
+    assert manifest.indexed_version == 1
 
 
 def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
     """Verify that multi-sheet XLSX documents keep uniform doc_id across chunks."""
     import openpyxl
+    from test_document_store import FakeS3Client
 
     wb = openpyxl.Workbook()
     ws1 = wb.active
@@ -99,24 +89,13 @@ def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
     test_file = tmp_path / "catalog.xlsx"
     wb.save(test_file)
 
-    mock_embedder = MagicMock()
-    mock_embedder.embed_texts.return_value = [[0.1] * 768, [0.2] * 768]
-    mock_embedder.model_name = "dense"
-
-    mock_doc_store = MagicMock()
-    mock_vector_store = MagicMock()
-
-    pipeline = IngestionPipeline(
-        embedder=mock_embedder,
-        document_store=mock_doc_store,
-        vector_store=mock_vector_store,
-        dry_run=False,
-    )
+    fake_s3 = FakeS3Client()
+    pipeline, _, _, mock_vector_store = _create_test_pipeline(fake_s3)
 
     status = pipeline.ingest_file(
         test_file, workspace_id="test-ws", actor="test-runner"
     )
-    assert status.status == IngestionStatus.ACTIVE
+    assert status.status == IngestionStatus.ACTIVE, status.error
     assert status.doc_id == "catalog.xlsx"
 
     # Verify that all upserted chunks have the same doc_id ("catalog.xlsx") and different indices
@@ -131,34 +110,32 @@ def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
 
 
 def test_ingest_file_custom_version(tmp_path: Path):
-    """Verify custom version integer is passed to chunk metadata and document store."""
+    """Verify incremental version allocation updates chunk metadata and document store."""
+    from test_document_store import FakeS3Client
+
     test_file = tmp_path / "policy_v2.md"
-    test_file.write_text("# Updated Policy\nNew policy terms.", encoding="utf-8")
+    test_file.write_text("# Original Policy\nOriginal terms.", encoding="utf-8")
 
-    mock_embedder = MagicMock()
-    mock_embedder.embed_texts.return_value = [[0.1] * 768]
-    mock_embedder.model_name = "dense"
-    mock_doc_store = MagicMock()
-    mock_vector_store = MagicMock()
+    fake_s3 = FakeS3Client()
+    pipeline, mock_doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
 
-    pipeline = IngestionPipeline(
-        embedder=mock_embedder,
-        document_store=mock_doc_store,
-        vector_store=mock_vector_store,
-        dry_run=False,
-    )
+    # Ingest version 1
+    pipeline.ingest_file(test_file, workspace_id="test-ws", actor="author")
 
+    # Update content and ingest version 2
+    test_file.write_text("# Updated Policy\nNew policy terms v2.", encoding="utf-8")
     status = pipeline.ingest_file(
         test_file,
         workspace_id="test-ws",
         actor="reviewer",
-        version=2,
     )
-    assert status.status == IngestionStatus.ACTIVE
+    assert status.status == IngestionStatus.ACTIVE, status.error
 
-    # Verify store_document received version 2
-    mock_doc_store.store_document.assert_called_once()
-    assert mock_doc_store.store_document.call_args[1]["version"] == 2
+    # Verify store_document stored version 2
+    doc_key = mock_doc_store.get_doc_key("policy_v2.md")
+    manifest = mock_doc_store.get_manifest("test-ws", doc_key)
+    assert manifest is not None
+    assert manifest.active_version == 2
 
     # Verify vector store received chunks with version 2
     upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
@@ -313,6 +290,7 @@ def test_html_ingestion_preserves_horizontal_rules(tmp_path: Path):
 
 def _create_test_pipeline(fake_s3):
     from services.knowledge.document_store import DocumentStore
+    from services.knowledge.schemas import SparseVector
 
     doc_store = DocumentStore(
         endpoint_url="http://fake-s3:8333",
@@ -324,6 +302,9 @@ def _create_test_pipeline(fake_s3):
 
     mock_embedder = MagicMock()
     mock_embedder.embed_texts.side_effect = lambda texts: [[0.1] * 768 for _ in texts]
+    mock_embedder.embed_sparse_texts.side_effect = lambda texts: [
+        SparseVector(indices=[1], values=[1.0]) for _ in texts
+    ]
     mock_embedder.model_name = "dense"
 
     mock_vector_store = MagicMock()
@@ -556,8 +537,9 @@ def test_pipeline_vector_upsert_failure_calls_record_index_failed_and_records_au
     """Issues 2, 3: Qdrant upsert failure must call record_index_failed, keeping STORED and recording audit."""
     import json
 
-    from services.knowledge.schemas import AuditEventType, DocumentState
     from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import AuditEventType, DocumentState
 
     fake_s3 = FakeS3Client()
     pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
@@ -659,7 +641,7 @@ def test_pipeline_ingest_directory_handles_unsupported_extensions_and_report_cou
     assert len(skipped_docs) == 2
     assert any("unsupported.docx" in d.doc_id for d in skipped_docs)
     assert any("legacy.xls" in d.doc_id for d in skipped_docs)
-    assert getattr(report, "skipped_documents", 0) == 2
+    assert report.skipped_documents == 2
 
 
 def test_pipeline_uri_hygiene_matches_doc_id_not_absolute_path(tmp_path: Path):

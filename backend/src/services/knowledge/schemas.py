@@ -223,6 +223,13 @@ class ChunkMetadata(BaseSchema):
     )
 
 
+class SparseVector(BaseSchema):
+    """Sparse vector coordinates for keyword/BM25 retrieval."""
+
+    indices: list[int] = Field(description="Sparse dimension indices.")
+    values: list[float] = Field(description="Sparse dimension values.")
+
+
 class ProcessedChunk(BaseSchema):
     """Represents a chunk prepared for vector indexing."""
 
@@ -232,6 +239,10 @@ class ProcessedChunk(BaseSchema):
     embedding: list[float] | None = Field(
         default=None,
         description="Vector embedding coordinates (length 768).",
+    )
+    sparse_embedding: SparseVector | None = Field(
+        default=None,
+        description="Sparse vector coordinates for BM25.",
     )
 
 

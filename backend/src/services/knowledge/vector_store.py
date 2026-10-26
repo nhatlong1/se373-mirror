@@ -1,17 +1,17 @@
 """Qdrant vector store adapter for tenant collection management and chunk indexing."""
 
 import logging
+import uuid
+from typing import Any
 
-from qdrant_client import QdrantClient
-from qdrant_client.http import models
+from qdrant_client import QdrantClient, models
 
 from core.config import get_settings
 from services.knowledge.document_store import validate_workspace_id
+from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
 from services.knowledge.schemas import ProcessedChunk
 
 logger = logging.getLogger(__name__)
-
-TARGET_VECTOR_DIMENSION = 768
 
 
 class VectorStore:
@@ -21,49 +21,60 @@ class VectorStore:
         self,
         url: str | None = None,
         api_key: str | None = None,
+        client: QdrantClient | None = None,
     ) -> None:
         settings = get_settings()
         self.url = url or settings.qdrant_url
         self.api_key = api_key or settings.qdrant_api_key
 
-        if not self.url or not self.api_key:
-            raise ValueError("Qdrant URL and API key must be provided.")
-
-        self._client = QdrantClient(url=self.url, api_key=self.api_key)
+        if client is not None:
+            self._client = client
+        else:
+            if not self.url or not self.api_key:
+                raise ValueError("Qdrant URL and API key must be provided.")
+            self._client = QdrantClient(url=self.url, api_key=self.api_key)
 
     @staticmethod
     def get_workspace_collection_name(workspace_id: str) -> str:
-        """Derive standard Qdrant collection name for a tenant workspace."""
+        """Derive standard Qdrant collection name for a tenant workspace matching ws- prefix."""
         valid_id = validate_workspace_id(workspace_id)
-        sanitized = valid_id.replace("-", "_")
-        return f"workspace_{sanitized}"
+        return f"ws-{valid_id}"
 
     def ensure_collection_exists(self, workspace_id: str) -> str:
-        """Ensure the collection exists with 768 dimensions and keyword payload indexes."""
+        """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs."""
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             self._client.create_collection(
                 collection_name=collection_name,
-                vectors_config=models.VectorParams(
-                    size=TARGET_VECTOR_DIMENSION,
-                    distance=models.Distance.COSINE,
-                ),
+                vectors_config={
+                    "dense": models.VectorParams(
+                        size=TARGET_VECTOR_DIMENSION,
+                        distance=models.Distance.COSINE,
+                    ),
+                },
+                sparse_vectors_config={
+                    "sparse": models.SparseVectorParams(modifier=models.Modifier.IDF),
+                },
             )
             logger.info(
-                "Created Qdrant collection '%s' (dim=%d, distance=COSINE)",
+                "Created Qdrant collection '%s' (dense dim=%d Cosine, sparse BM25)",
                 collection_name,
                 TARGET_VECTOR_DIMENSION,
             )
 
-            # Create payload indexes on metadata fields for fast retrieval filtering
-            indexed_fields = ["doc_id", "workspace_id", "status", "version", "section"]
-            for field in indexed_fields:
-                self._client.create_payload_index(
-                    collection_name=collection_name,
-                    field_name=field,
-                    field_schema=models.PayloadSchemaType.KEYWORD,
-                )
-                logger.debug("Created payload index on field '%s'", field)
+        # Ensure payload keyword indexes on doc_id and content_sha256 exist (self-healing after crash)
+        indexed_fields = ["doc_id", "content_sha256"]
+        for field in indexed_fields:
+            self._client.create_payload_index(
+                collection_name=collection_name,
+                field_name=field,
+                field_schema=models.PayloadSchemaType.KEYWORD,
+            )
+            logger.debug(
+                "Ensured payload index on field '%s' in '%s'",
+                field,
+                collection_name,
+            )
 
         return collection_name
 
@@ -89,23 +100,32 @@ class VectorStore:
         collection_name = self.ensure_collection_exists(workspace_id)
         points: list[models.PointStruct] = []
 
-        import uuid
-
         for chunk in chunks:
             if not chunk.embedding:
                 raise ValueError(
                     f"Chunk '{chunk.chunk_id}' is missing embedding vector."
                 )
+            if len(chunk.embedding) != TARGET_VECTOR_DIMENSION:
+                raise ValueError(
+                    f"Chunk '{chunk.chunk_id}' embedding dimension {len(chunk.embedding)} != {TARGET_VECTOR_DIMENSION}"
+                )
 
-            # Generate deterministic UUID from chunk_id string for Qdrant point ID
             point_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, chunk.chunk_id))
+            # Note: chunk's own metadata is not modified. Location breadcrumb is injected to
+            # *ProcessedChunk*'s text field.
             payload = chunk.metadata.model_dump(mode="json")
-            payload["page_content"] = chunk.text
+
+            vector: dict[str, Any] = {"dense": chunk.embedding}
+            if chunk.sparse_embedding is not None:
+                vector["sparse"] = models.SparseVector(
+                    indices=chunk.sparse_embedding.indices,
+                    values=chunk.sparse_embedding.values,
+                )
 
             points.append(
                 models.PointStruct(
                     id=point_uuid,
-                    vector=chunk.embedding,
+                    vector=vector,
                     payload=payload,
                 )
             )
@@ -193,7 +213,7 @@ class VectorStore:
         """Return total point count in the workspace collection."""
         collection_name = self.get_workspace_collection_name(workspace_id)
         info = self._client.get_collection(collection_name)
-        count = info.points_count or 0
+        count = info.points_count if info.points_count is not None else 0
         logger.info(
             "Retrieved point count %d for collection '%s'",
             count,

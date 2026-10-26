@@ -15,6 +15,7 @@ from services.knowledge.schemas import (
     IngestionReport,
     IngestionStatus,
     ProcessedChunk,
+    SparseVector,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "IngestionReport",
     "IngestionStatus",
     "ProcessedChunk",
+    "SparseVector",
 ]

@@ -1,10 +1,12 @@
-"""Embedding client for OpenAI-compatible embedding services."""
+"""Embedding client for OpenAI-compatible embedding services and FastEmbed BM25."""
 
 import logging
+from typing import Any
 
 from langchain_openai import OpenAIEmbeddings
 
 from core.config import get_settings
+from services.knowledge.schemas import SparseVector
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +14,7 @@ TARGET_VECTOR_DIMENSION = 768
 
 
 class KnowledgeEmbedder:
-    """Generates dense vector embeddings using the configured embedding model."""
+    """Generates dense vector embeddings and BM25 sparse vectors."""
 
     def __init__(
         self,
@@ -20,6 +22,7 @@ class KnowledgeEmbedder:
         model_name: str | None = None,
         api_key: str | None = None,
         batch_size: int = 32,
+        sparse_model: Any | None = None,
     ) -> None:
         settings = get_settings()
         self.endpoint_url = (endpoint_url or settings.embedding_endpoint).strip()
@@ -38,6 +41,13 @@ class KnowledgeEmbedder:
             model=self.model_name,
             check_embedding_ctx_length=False,
         )
+
+        if sparse_model is not None:
+            self._sparse_client = sparse_model
+        else:
+            from fastembed import SparseTextEmbedding
+
+            self._sparse_client = SparseTextEmbedding("Qdrant/bm25")
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Generate embeddings for a list of document chunk texts in batches.
@@ -68,6 +78,34 @@ class KnowledgeEmbedder:
             all_embeddings.extend(batch_vectors)
 
         return all_embeddings
+
+    def embed_sparse_texts(self, texts: list[str]) -> list[SparseVector]:
+        """Generate sparse BM25 vectors for chunk texts in batches.
+
+        Args:
+            texts: List of chunk text strings.
+
+        Returns:
+            List of SparseVector objects with indices and values.
+        """
+        if not texts:
+            return []
+
+        results = list(self._sparse_client.embed(texts))
+        sparse_vectors: list[SparseVector] = []
+        for item in results:
+            indices = (
+                item.indices.tolist()
+                if hasattr(item.indices, "tolist")
+                else list(item.indices)
+            )
+            values = (
+                item.values.tolist()
+                if hasattr(item.values, "tolist")
+                else list(item.values)
+            )
+            sparse_vectors.append(SparseVector(indices=indices, values=values))
+        return sparse_vectors
 
     def embed_query(self, query: str) -> list[float]:
         """Generate embedding for a single user query."""

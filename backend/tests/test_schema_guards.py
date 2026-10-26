@@ -69,14 +69,20 @@ def test_document_metadata_schema_section_6():
     )
     assert meta.schema_version == 1
     assert meta.doc_id == "policies/hr/leave.md"
-    assert meta.doc_key == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert (
+        meta.doc_key
+        == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    )
     assert meta.version == 3
     assert isinstance(meta.version, int)
     assert meta.filename == "leave.md"
     assert meta.doc_type == DocType.MARKDOWN
     assert meta.title == "Leave Policy"
     assert meta.size_bytes == 1234
-    assert meta.sha256 == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
+    assert (
+        meta.sha256
+        == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
+    )
     assert meta.created_by == "actor"
 
     # Verify version must be integer >= 1
@@ -98,21 +104,23 @@ def test_document_metadata_schema_section_6():
 
     # Verify extra field extrapolation is prohibited
     with pytest.raises(ValidationError):
-        DocumentMetadata.model_validate({
-            "schema_version": 1,
-            "doc_id": "policies/hr/leave.md",
-            "doc_key": "hex",
-            "version": 1,
-            "filename": "leave.md",
-            "doc_type": DocType.MARKDOWN,
-            "title": "Leave Policy",
-            "size_bytes": 100,
-            "sha256": "hex",
-            "content_key": "key",
-            "created_at": "2026-10-24T12:00:00Z",
-            "created_by": "actor",
-            "extra_field": "prohibited",
-        })
+        DocumentMetadata.model_validate(
+            {
+                "schema_version": 1,
+                "doc_id": "policies/hr/leave.md",
+                "doc_key": "hex",
+                "version": 1,
+                "filename": "leave.md",
+                "doc_type": DocType.MARKDOWN,
+                "title": "Leave Policy",
+                "size_bytes": 100,
+                "sha256": "hex",
+                "content_key": "key",
+                "created_at": "2026-10-24T12:00:00Z",
+                "created_by": "actor",
+                "extra_field": "prohibited",
+            }
+        )
 
 
 def test_document_manifest_schema_section_5():
@@ -155,7 +163,10 @@ def test_chunk_metadata_payload_contract():
         page_content="Nhân viên có 12 ngày nghỉ phép hàng năm.",
     )
     assert metadata.doc_id == "policies/leave.md"
-    assert metadata.content_sha256 == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
+    assert (
+        metadata.content_sha256
+        == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
+    )
     assert metadata.version == 1
     assert isinstance(metadata.version, int)
     assert metadata.title == "Chính sách nghỉ phép"
@@ -178,21 +189,23 @@ def test_chunk_metadata_payload_contract():
 
     # Verify extra fields are forbidden (prohibited extrapolation)
     with pytest.raises(ValidationError):
-        ChunkMetadata.model_validate({
-            "doc_id": "policies/leave.md",
-            "content_sha256": "hex",
-            "version": 1,
-            "title": "Title",
-            "doc_type": DocType.MARKDOWN,
-            "location": "Location",
-            "heading_path": [],
-            "chunk_index": 0,
-            "chunk_count": 1,
-            "embedding_model": "model",
-            "indexed_at": "2026-10-24T12:00:00Z",
-            "page_content": "Text",
-            "extra_field": "prohibited",
-        })
+        ChunkMetadata.model_validate(
+            {
+                "doc_id": "policies/leave.md",
+                "content_sha256": "hex",
+                "version": 1,
+                "title": "Title",
+                "doc_type": DocType.MARKDOWN,
+                "location": "Location",
+                "heading_path": [],
+                "chunk_index": 0,
+                "chunk_count": 1,
+                "embedding_model": "model",
+                "indexed_at": "2026-10-24T12:00:00Z",
+                "page_content": "Text",
+                "extra_field": "prohibited",
+            }
+        )
 
     # Verify version must be an int (not a string)
     with pytest.raises(ValidationError):
@@ -230,7 +243,9 @@ def test_audit_event_schema_section_7():
     assert event.from_state == DocumentState.NONE
     assert event.to_state == DocumentState.STORED
     assert event.version == 1
-    key = event.format_key("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    key = event.format_key(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    )
     assert (
         key
         == "audit/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/20261024T120000Z-e0000000-0000-0000-0000-000000000001.json"

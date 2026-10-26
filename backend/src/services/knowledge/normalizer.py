@@ -4,6 +4,8 @@ Converts supported document formats (Markdown, HTML, PDF, CSV, XLSX) into
 uniform text representations for downstream chunking.
 """
 
+from typing import TYPE_CHECKING
+
 import csv
 import io
 from pathlib import Path
@@ -11,6 +13,16 @@ from pathlib import Path
 import openpyxl
 import pymupdf4llm
 from markitdown import MarkItDown
+
+if TYPE_CHECKING:
+    from openpyxl.workbook import Workbook
+    from openpyxl.worksheet.worksheet import Worksheet as StandardWorksheet
+    from openpyxl.worksheet._read_only import ReadOnlyWorksheet
+    from openpyxl.worksheet._write_only import WriteOnlyWorksheet
+
+    Worksheet = StandardWorksheet | ReadOnlyWorksheet | WriteOnlyWorksheet
+    MutableWorksheet = StandardWorksheet | WriteOnlyWorksheet
+    ReadableWorksheet = StandardWorksheet | ReadOnlyWorksheet
 
 
 def _normalize_csv_text(raw_content: str) -> str:
@@ -70,16 +82,18 @@ class DocumentNormalizer:
     def normalize_xlsx(self, file_path: Path) -> list[tuple[str, str]]:
         """Extract multi-sheet XLSX file into CSV text per sheet."""
         sheets_data: list[tuple[str, str]] = []
-        wb = openpyxl.load_workbook(file_path, data_only=True)
+        wb: Workbook = openpyxl.load_workbook(file_path, data_only=True)
         try:
             for sheet_name in wb.sheetnames:
-                sheet = wb[sheet_name]
+                sheet: ReadableWorksheet = wb[sheet_name]
                 buffer = io.StringIO()
                 writer = csv.writer(buffer, lineterminator="\n")
                 has_data = False
                 for row in sheet.iter_rows(values_only=True):
                     if any(cell is not None for cell in row):
-                        writer.writerow(["" if cell is None else str(cell) for cell in row])
+                        writer.writerow(
+                            ["" if cell is None else str(cell) for cell in row]
+                        )
                         has_data = True
                 if has_data:
                     sheets_data.append((sheet_name, buffer.getvalue().strip()))
