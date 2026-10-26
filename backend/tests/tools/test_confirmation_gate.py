@@ -204,7 +204,12 @@ def test_free_text_reason_may_change_between_turns(env):
     assert env.writes[0][1]["reason"] == "bận"  # chạy đúng nội dung đã hỏi khách
 
 
-def test_pending_action_survives_restart(tmp_path, mock_api):
+def test_pending_action_after_restart_asks_again_never_writes_masked_args(tmp_path, mock_api):
+    """Restart server: bản tham số THÔ mất (chỉ nằm trong bộ nhớ đệm), store còn bản ĐÃ CHE.
+
+    Đúng luật an toàn: KHÔNG chạy ghi với tham số đã che (SĐT -> '[SĐT]'), mà đóng đề xuất cũ
+    và yêu cầu khách xác nhận lại. Trạng thái đề xuất trong store vẫn còn để tra cứu (UC-06).
+    """
     api, store = mock_api(WS)
     path = tmp_path / "pending.db"
     workspace = load_workspace(WS, api=api)
@@ -220,7 +225,21 @@ def test_pending_action_survives_restart(tmp_path, mock_api):
         Endpoint.CANCEL_BOOKING,
         restarted.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
     )
-    assert result.status == "done"
+    assert result.status == "confirmation_required"  # hỏi lại, không ghi với tham số che
+    assert store.booking("TV2003").status == "confirmed"  # chưa ghi gì
+
+    # Xác nhận lại từ đầu: đề xuất mới (lượt 2) -> đồng ý ở lượt 3 -> chạy được.
+    restarted.run(
+        ctx(3, "ừ huỷ đi em"),
+        Endpoint.CANCEL_BOOKING,
+        restarted.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
+    )
+    done = restarted.run(
+        ctx(4, "ok"),
+        Endpoint.CANCEL_BOOKING,
+        restarted.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
+    )
+    assert done.status == "done"
     assert store.booking("TV2003").status == "cancelled"
 
 

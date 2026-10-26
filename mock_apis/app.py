@@ -1,3 +1,4 @@
+# ruff: noqa: E402  (import đặt sau sys.path bootstrap phía dưới)
 """FastAPI app của một doanh nghiệp giả lập: 9 endpoint theo chuẩn + /_admin/* cho test và eval.
 
 Endpoint chuẩn dùng thẳng model request / response trong business_api.contract, nên mock luôn
@@ -7,9 +8,15 @@ trả đúng định dạng mà tool của platform chờ.
 from __future__ import annotations
 
 import asyncio
-import unicodedata
+import sys
 from datetime import date
+from pathlib import Path
 from typing import Annotated
+
+# Cho phép import utils (backend/src) khi chạy `python -m mock_apis` từ gốc repo.
+_SRC = Path(__file__).resolve().parents[1] / "backend" / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
 
 from business_api.contract import (
     CONTRACT_VERSION,
@@ -47,6 +54,7 @@ from fastapi import Body, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from utils.text import fold  # noqa: E402  (đặt sau sys.path trên)
 
 from mock_apis import rules
 from mock_apis.rules import ContractError, mask, vnd, when
@@ -75,12 +83,6 @@ def _error(status: int, code: ErrorCode, message: str, details: dict | None = No
 
 def _mismatch():
     raise ContractError(ErrorCode.NOT_FOUND_OR_MISMATCH, MISMATCH_MESSAGE)
-
-
-def fold(text: str) -> str:
-    """Chữ thường, bỏ dấu tiếng Việt: 'Hồng Đỏ' -> 'hong do'."""
-    text = text.lower().replace("đ", "d")
-    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
 
 
 def create_app(workspace: str, store: Store | None = None) -> FastAPI:

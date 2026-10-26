@@ -1,0 +1,59 @@
+"""utils/text.py: fold, tách từ, chuẩn hoá SĐT/mã, che SĐT trong câu và trong tham số tool."""
+
+import pytest
+from utils.text import (
+    contains_phrase,
+    fold,
+    mask_args,
+    mask_phone,
+    mask_phones,
+    normalize_code,
+    normalize_phone,
+    words,
+)
+
+
+def test_fold_removes_vietnamese_accents_and_case():
+    assert fold("Hồng Đỏ Đà Lạt") == "hong do da lat"
+    assert fold("Đồng Tiền") == "dong tien"
+    assert fold("whey Protein") == "whey protein"
+
+
+def test_words_keeps_accents_and_drops_punctuation():
+    assert words("Ok, huỷ đi!") == ["ok", "huỷ", "đi"]
+
+
+def test_contains_phrase_matches_in_order():
+    tokens = words("đổi size 41 sang 42 và hỏi phí ship ra Huế")
+    assert contains_phrase(tokens, "phí ship")
+    assert not contains_phrase(tokens, "ship phí")
+
+
+def test_normalize_phone_handles_spaces_and_84():
+    assert normalize_phone("0912 345 678") == "0912345678"
+    assert normalize_phone("+84912345678") == "0912345678"
+    with pytest.raises(ValueError):
+        normalize_phone("0912")
+
+
+def test_normalize_code():
+    assert normalize_code(" tv 2003 ") == "TV2003"
+    assert normalize_code("ms0001") == "MS0001"
+
+
+def test_mask_phone_matches_contract_format():
+    assert mask_phone("0905678123") == "0905 xxx 123"
+
+
+def test_mask_phones_masks_embedded_numbers():
+    text = "SĐT của tôi là 0905 678 123, nhắn giúp nhé"
+    assert "0905 xxx 123" in mask_phones(text)
+    assert "678" not in mask_phones(text).split("xxx")[1]
+
+
+def test_mask_args_masks_nested_customer_phone():
+    args = {"customer": {"phone": "0912345678", "full_name": "An"}, "note": "gọi 0912 345 678"}
+    out = mask_args(args)
+    assert out["customer"]["phone"] == "0912 xxx 678"
+    assert out["customer"]["full_name"] == "An"
+    assert "0912 xxx 678" in out["note"]

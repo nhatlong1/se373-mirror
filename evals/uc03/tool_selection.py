@@ -43,8 +43,8 @@ from tools import (  # noqa: E402
 )
 from tools import build_tools as build_uc03_tools  # noqa: E402
 from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.text import fold  # noqa: E402
 from tools.workspace import Workspace  # noqa: E402
+from utils.text import fold  # noqa: E402
 
 CALIB = Path(__file__).with_name("lookup_calib.jsonl")
 META_DIR = ROOT / "mock_apis" / "data"  # /meta của 2 doanh nghiệp mẫu
