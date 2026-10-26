@@ -28,18 +28,16 @@ DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")
 
 # Client PII-Tracer vendored trong repo (vendor/pii_tracer_client): model head + tokenizer nhúng
 # sẵn trong assets/, chỉ cần numpy + tokenizers + safetensors, không cần PyTorch.
+# Đưa thư mục vendor vào sys.path NGAY LÚC IMPORT MODULE (không đợi đến lúc gọi hàm) để mọi
+# lệnh `import pii_tracer_client` từ đâu cũng chạy được, không phụ thuộc thứ tự import.
 _VENDOR_DIR = Path(__file__).resolve().parents[3] / "vendor"  # backend/src/utils -> <repo>/vendor
+if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
+    sys.path.insert(0, str(_VENDOR_DIR))
 
 
 def _import_client():
-    try:
-        from pii_tracer_client import PiiTracerClient
-    except ModuleNotFoundError:
-        if _VENDOR_DIR.is_dir():
-            sys.path.insert(0, str(_VENDOR_DIR))
-            from pii_tracer_client import PiiTracerClient
-        else:
-            raise
+    from pii_tracer_client import PiiTracerClient
+
     return PiiTracerClient
 
 
