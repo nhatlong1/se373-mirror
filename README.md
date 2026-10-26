@@ -29,9 +29,19 @@ Nếu commit bị chặn:
 
 ## Cấu trúc
 
-`agents/` `skills/` `evals/` `data/` `docs/` `backend/` `frontend/` `demo/` `mock_apis/`
+`agents/` `skills/` `evals/` `data/` `docs/` `backend/` `frontend/` `demo/`
 
-- Chuẩn API nghiệp vụ mà mọi doanh nghiệp cài (tool của agent gọi theo chuẩn này): [docs/business-api/](docs/business-api/README.md)
-- API giả lập của 2 doanh nghiệp mẫu, cách chạy và dữ liệu kịch bản: [mock_apis/](mock_apis/README.md)
-- Tool UC-03 của agent: [backend/src/tools/](backend/src/tools/__init__.py)
+## UC-01 — Phân loại ý định hội viên
 
+UC-01 đã được tích hợp vào cấu trúc repository hiện tại:
+- `agents/uc01_intent_extraction/`: schema, classifier, validator và LangGraph workflow.
+- `skills/order-lookup/SKILL.md`: hợp đồng tra cứu thông tin hội viên/đăng ký chỉ đọc.
+- `evals/test_uc01.py`: kiểm thử offline.
+- `docs/UC01.md`: hướng dẫn và giới hạn của UC-01.
+- `run_uc01.py`: chạy thử UC-01 từ terminal.
+
+Cài dependency UC-01:
+```powershell
+py -m pip install -r requirements-uc01.txt
+py -m pytest -q
+```
