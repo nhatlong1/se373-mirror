@@ -1,6 +1,25 @@
 
 
-## Cài đặt (làm 1 lần sau khi clone)
+# BizCare — AI Helpdesk Agent Platform (Nhóm 02)
+
+**Đề tài 03:** Helpdesk Agent (Nền tảng CSKH đa doanh nghiệp Multi-tenant)  
+**Khóa học:** SE373 — Kỹ thuật xây dựng hệ thống Agentic AI (HK1 2026–2027)
+
+---
+
+## 1. Đăng ký nhóm & Bảng phân công Use Case (Phase 1)
+
+| STT | Thành viên | MSSV / Vai trò | Use Case sở hữu | Mảng K phụ trách | Trạng thái Phase 1 |
+| :---: | :--- | :--- | :--- | :--- | :--- |
+| 1 | **Nguyễn Huy Hoàng** | Thành viên | **UC-01:** Phân loại ý định & trích xuất thực thể | K1, K5 | Đạt (17/17 eval cases, 100%) |
+| 2 | **Đặng Kim Long** | Thành viên | **UC-02:** Trả lời FAQ & chính sách có trích dẫn | K3, K7 | Đang thực hiện (Phase 2) |
+| 3 | **Trần Đức Thọ** | Thành viên | **UC-03:** Tra cứu đơn hàng & lịch hẹn qua tool<br/>**UC-04:** Tạo ticket & theo dõi tiến độ | K1, K2<br/>K2, K5 | **UC-03 Sẵn sàng ship Phase 1** (20/20 evals, 26 integration tests) |
+| 4 | **Nguyễn Đức Thuận** | Thành viên | **UC-06:** Bộ nhớ hội thoại & hồ sơ khách quay lại | K4, K8 | Đang thực hiện (Phase 2) |
+| 5 | **Nguyễn Văn Hưng** | Trưởng nhóm | **UC-08:** Reviewer agent kiểm tra câu trả lời | K6, K7 | Đang thực hiện (Phase 2) |
+
+---
+
+## 2. Cài đặt (làm 1 lần sau khi clone)
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
