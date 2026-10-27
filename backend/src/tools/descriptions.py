@@ -7,7 +7,6 @@ KHÔNG dùng khi nào (thì dùng tool nào), cần hỏi khách thông tin gì,
 from __future__ import annotations
 
 from business_api.contract import BusinessMeta, Endpoint
-
 from tools.schemas import CUSTOMER_FIELD_LABELS
 
 GATE_NOTE = (
@@ -30,7 +29,10 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
         )
         if b:
             text += f" Không dùng cho {b.label} (mã dạng {b.code_example}): dùng get_booking."
-        return text + " Kết quả not_found nghĩa là chưa xác minh được: không nói gì về đơn."
+        return (
+            text
+            + " Kết quả not_found nghĩa là chưa xác minh được: không nói gì về đơn."
+        )
     if endpoint == Endpoint.GET_BOOKING:
         text = (
             f"Tra cứu MỘT {b.label} đã đặt (mã dạng {b.code_example}): trạng thái, giờ hẹn, chi "
@@ -39,7 +41,9 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             "huỷ thì dùng reschedule_booking / cancel_booking."
         )
         if o:
-            text += f" Không dùng cho {o.label} (mã dạng {o.code_example}): dùng get_order."
+            text += (
+                f" Không dùng cho {o.label} (mã dạng {o.code_example}): dùng get_order."
+            )
         return text
     if endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
         return (

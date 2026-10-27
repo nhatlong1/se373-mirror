@@ -7,6 +7,7 @@ mask_text tự hạ cấp về che SĐT bằng regex — pii_mask không bao gi�
 import os
 
 import pytest
+
 from utils.pii_mask import mask_args, mask_text, redact_text
 from utils.text import mask_phones
 
@@ -52,7 +53,9 @@ def test_bank_card_is_masked(pii_tracer):
 
 
 def test_email_and_address_are_masked(pii_tracer):
-    masked = mask_text("Email tôi là binh.nguyen@gmail.com, địa chỉ 45 Trần Văn Hoài, Cần Thơ.")
+    masked = mask_text(
+        "Email tôi là binh.nguyen@gmail.com, địa chỉ 45 Trần Văn Hoài, Cần Thơ."
+    )
     assert "binh.nguyen@gmail.com" not in masked and "[EMAIL]" in masked
     assert "Trần Văn Hoài" not in masked and "[ĐỊA CHỈ]" in masked
 
@@ -69,7 +72,9 @@ def test_normal_text_untouched(pii_tracer):
 
 def test_masked_text_has_no_digit_leak_in_pii_span(pii_tracer):
     masked = mask_text("CCCD của tôi: 0791 9500 1234")
-    assert not any(ch.isdigit() for ch in masked.split("CCCD của tôi:")[1].replace("[CCCD]", ""))
+    assert not any(
+        ch.isdigit() for ch in masked.split("CCCD của tôi:")[1].replace("[CCCD]", "")
+    )
 
 
 def test_redact_keeps_partial_chars(pii_tracer):
@@ -79,7 +84,9 @@ def test_redact_keeps_partial_chars(pii_tracer):
 
 
 def test_mask_args_recursive(pii_tracer):
-    out = mask_args({"msg": PII_MSG, "nested": {"note": NAME_MSG}, "num": 5, "flag": True})
+    out = mask_args(
+        {"msg": PII_MSG, "nested": {"note": NAME_MSG}, "num": 5, "flag": True}
+    )
     assert "079195001234" not in out["msg"]
     assert "Nguyễn Văn Bình" not in out["nested"]["note"]
     assert out["num"] == 5 and out["flag"] is True
@@ -89,7 +96,9 @@ def test_degraded_fallback_masks_phone_without_server(monkeypatch):
     """Server chết: mask_text không raise, vẫn che được SĐT bằng regex (hạ cấp)."""
     import utils.pii_mask as pm
 
-    monkeypatch.setattr(pm, "_get_client", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+    monkeypatch.setattr(
+        pm, "_get_client", lambda: (_ for _ in ()).throw(ConnectionError("down"))
+    )
     masked = pm.mask_text(NAME_MSG)
     assert "0912345678" not in masked
     assert "0912 xxx 678" in masked  # cùng format với utils.text.mask_phones

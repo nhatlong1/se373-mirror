@@ -3,21 +3,21 @@
 Ingests knowledge documents into the BizCare knowledge base
 """
 
-import argparse
-import re
-import sys
-from pathlib import Path
+import argparse  # noqa: E402
+import re  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 # Add src/ to python path to resolve modules
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "src"))
 
-import httpx
-from langchain_openai import OpenAIEmbeddings
+import httpx  # noqa: E402
+from langchain_openai import OpenAIEmbeddings  # noqa: E402
 
-from services.knowledge.embedder import KnowledgeEmbedder
-from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
-from services.knowledge.schemas import IngestionReport
+from services.knowledge.embedder import KnowledgeEmbedder  # noqa: E402
+from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline  # noqa: E402
+from services.knowledge.schemas import IngestionReport  # noqa: E402
 
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 
@@ -180,9 +180,7 @@ def main() -> None:
 
     print(f"=== Knowledge Base Ingestion (Dry-run: {args.dry_run}) ===")
 
-    embedder = (
-        create_patched_embedder(args.batch_size) if not args.dry_run else None
-    )
+    embedder = create_patched_embedder(args.batch_size) if not args.dry_run else None
     pipeline = IngestionPipeline(dry_run=args.dry_run, embedder=embedder)
     total_docs = 0
     total_chunks = 0

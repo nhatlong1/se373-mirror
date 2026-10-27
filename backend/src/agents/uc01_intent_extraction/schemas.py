@@ -71,12 +71,16 @@ class IntentResult(BaseModel):
 
 
 def validate_result(data: Any) -> IntentResult:
-    result = data if isinstance(data, IntentResult) else IntentResult.model_validate(data)
+    result = (
+        data if isinstance(data, IntentResult) else IntentResult.model_validate(data)
+    )
     if result.primary_intent not in [item.intent for item in result.intents]:
         raise ValueError("primary_intent must appear in intents")
     if result.missing_fields and result.route != Route.CLARIFY:
         raise ValueError("route must be clarify when missing_fields is non-empty")
     for item in result.intents:
         if item.missing_fields and result.route != Route.CLARIFY:
-            raise ValueError("route must be clarify when any intent is missing required fields")
+            raise ValueError(
+                "route must be clarify when any intent is missing required fields"
+            )
     return result

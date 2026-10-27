@@ -19,7 +19,10 @@ SENSITIVE_KEYS = {
 # Regex patterns for string sanitization
 PATTERNS = [
     # 1. API Keys & Secret Tokens
-    (re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE), "Bearer [REDACTED_SECRET]"),
+    (
+        re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
+        "Bearer [REDACTED_SECRET]",
+    ),
     (re.compile(r"\b(sk-[a-zA-Z0-9_\-]{15,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(ghp_[a-zA-Z0-9]{15,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(EAAG[a-zA-Z0-9]{10,})\b"), "[REDACTED_SECRET]"),
@@ -71,7 +74,8 @@ def mask_sensitive_data(data: Any) -> Any:
             key_lower = str(k).lower().strip()
             # If the key itself is in SENSITIVE_KEYS or contains sensitive keywords
             if key_lower in SENSITIVE_KEYS or any(
-                s in key_lower for s in ("access_token", "api_key", "client_secret", "app_secret")
+                s in key_lower
+                for s in ("access_token", "api_key", "client_secret", "app_secret")
             ):
                 cleaned[k] = "[REDACTED_SECRET]"
             elif "password" in key_lower or key_lower in ("pass", "mat_khau"):

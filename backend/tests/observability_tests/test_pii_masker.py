@@ -1,4 +1,4 @@
-from src.observability.pii_masker import mask_sensitive_data, mask_string
+from observability.pii_masker import mask_sensitive_data, mask_string
 
 
 def test_mask_cccd():

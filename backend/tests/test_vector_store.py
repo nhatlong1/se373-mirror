@@ -102,7 +102,11 @@ def test_ensure_collection_exists_repairs_missing_indexes_on_preexisting_collect
     # Pre-create collection directly on client without payload indexes
     in_memory_qdrant.create_collection(
         collection_name=col_name,
-        vectors_config={"dense": models.VectorParams(size=TARGET_VECTOR_DIMENSION, distance=models.Distance.COSINE)},
+        vectors_config={
+            "dense": models.VectorParams(
+                size=TARGET_VECTOR_DIMENSION, distance=models.Distance.COSINE
+            )
+        },
     )
     assert in_memory_qdrant.collection_exists(col_name)
 
@@ -118,14 +122,19 @@ def test_ensure_collection_exists_repairs_missing_indexes_on_preexisting_collect
     # create_collection should NOT have been called again
     mock_client.create_collection.assert_not_called()
     # create_payload_index MUST have been called for doc_id and content_sha256
-    index_calls = [c[1]["field_name"] for c in mock_client.create_payload_index.call_args_list]
+    index_calls = [
+        c[1]["field_name"] for c in mock_client.create_payload_index.call_args_list
+    ]
     assert "doc_id" in index_calls
     assert "content_sha256" in index_calls
 
 
 def test_get_workspace_collection_name_uses_ws_prefix_and_preserves_dashes():
     """Verify collection name matches ws-{workspace_id} prefix and preserves dashes."""
-    assert VectorStore.get_workspace_collection_name("moc-mien-florist") == "ws-moc-mien-florist"
+    assert (
+        VectorStore.get_workspace_collection_name("moc-mien-florist")
+        == "ws-moc-mien-florist"
+    )
     assert VectorStore.get_workspace_collection_name("tenant123") == "ws-tenant123"
 
 
@@ -190,7 +199,9 @@ def test_knowledge_embedder_embed_sparse_texts_fastembed():
         model_name="fake-model",
         api_key="fake-key",
     )
-    sparse_vecs = embedder.embed_sparse_texts(["Standard delivery takes 3 to 5 business days."])
+    sparse_vecs = embedder.embed_sparse_texts(
+        ["Standard delivery takes 3 to 5 business days."]
+    )
     assert len(sparse_vecs) == 1
     assert isinstance(sparse_vecs[0], SparseVector)
     assert len(sparse_vecs[0].indices) > 0
@@ -238,7 +249,9 @@ def test_delete_stale_chunks_purges_only_outdated_hash_for_same_doc_id(
         collection_name=col_name,
         with_payload=True,
     )
-    remaining_keys = [(r.payload["doc_id"], r.payload["content_sha256"]) for r in records]
+    remaining_keys = [
+        (r.payload["doc_id"], r.payload["content_sha256"]) for r in records
+    ]
     assert ("policies/return.md", "sha256_new") in remaining_keys
     assert ("policies/shipping.md", "sha256_old") in remaining_keys
     assert ("policies/return.md", "sha256_old") not in remaining_keys

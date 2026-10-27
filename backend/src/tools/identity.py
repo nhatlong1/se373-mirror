@@ -15,7 +15,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -39,7 +39,7 @@ class IdentityGuard:
         self,
         path: str | Path = ":memory:",
         *,
-        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._clock = clock
         self._lock = threading.Lock()
@@ -80,11 +80,18 @@ class IdentityGuard:
         with self._lock, self._db:
             self._db.execute(
                 "INSERT INTO identity_attempts VALUES (?, ?, ?, ?)",
-                (ctx.workspace_id, ctx.conversation_id, int(verified), attempt.model_dump_json()),
+                (
+                    ctx.workspace_id,
+                    ctx.conversation_id,
+                    int(verified),
+                    attempt.model_dump_json(),
+                ),
             )
         return self.attempts_left(ctx, limit)
 
-    def history(self, workspace_id: str, conversation_id: str) -> list[VerificationAttempt]:
+    def history(
+        self, workspace_id: str, conversation_id: str
+    ) -> list[VerificationAttempt]:
         with self._lock:
             rows = self._db.execute(
                 "SELECT body FROM identity_attempts WHERE workspace_id = ? AND conversation_id = ?"

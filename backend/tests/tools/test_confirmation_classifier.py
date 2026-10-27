@@ -1,6 +1,7 @@
 """Nhận diện lời xác nhận của khách: chỉ "confirm" khi đồng ý rõ ràng, còn lại phải hỏi lại."""
 
 import pytest
+
 from tools.confirmation import classify_confirmation
 
 CREATE, RESCHEDULE, CANCEL = "create_booking", "reschedule_booking", "cancel_booking"

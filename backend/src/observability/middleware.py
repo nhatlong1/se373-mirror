@@ -3,7 +3,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
-from src.observability.tracer import (
+from observability.tracer import (
     HelpdeskTraceCallbackHandler,
     create_langsmith_tracer,
 )

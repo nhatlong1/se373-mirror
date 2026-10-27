@@ -15,6 +15,8 @@ Mọi lời gọi có timeout 5 giây và retry tối đa 2 lần khi lỗi 5xx 
 
 from __future__ import annotations
 
+from pydantic import BaseModel, ValidationError
+
 from business_api.contract import (
     ENDPOINTS,
     Endpoint,
@@ -22,23 +24,26 @@ from business_api.contract import (
     WriteOutcome,
     WriteResult,
 )
-from pydantic import BaseModel, ValidationError
-from utils.pii_mask import mask_args
-from utils.text import mask_phone
-
 from tools.api_client import ApiResponse
-from tools.confirmation import ConfirmationGate, PendingAction, TurnContext, canonical_args
+from tools.confirmation import (
+    ConfirmationGate,
+    PendingAction,
+    TurnContext,
+    canonical_args,
+)
 from tools.identity import IdentityGuard
 from tools.result import ToolResult, tool_result
 from tools.schemas import build_arg_models
 from tools.workspace import Workspace
+from utils.pii_mask import mask_args
+from utils.text import mask_phone
 
 MAX_ALTERNATIVES = 5
 # Câu trả về khi không khớp luôn cố định, không lấy chữ từ API, để không lộ mã có tồn tại hay không.
-NOT_VERIFIED = "Mã tra cứu và số điện thoại chưa khớp với dữ liệu của tiệm (còn {left} lần thử)."
-LOCKED = (
-    "Đã nhập sai mã hoặc số điện thoại {max} lần trong cuộc trò chuyện này nên tạm khoá tra cứu."
+NOT_VERIFIED = (
+    "Mã tra cứu và số điện thoại chưa khớp với dữ liệu của tiệm (còn {left} lần thử)."
 )
+LOCKED = "Đã nhập sai mã hoặc số điện thoại {max} lần trong cuộc trò chuyện này nên tạm khoá tra cứu."
 
 
 def lookup_code(args: BaseModel) -> str:
@@ -46,7 +51,9 @@ def lookup_code(args: BaseModel) -> str:
 
 
 class ToolService:
-    def __init__(self, workspace: Workspace, gate: ConfirmationGate, guard: IdentityGuard) -> None:
+    def __init__(
+        self, workspace: Workspace, gate: ConfirmationGate, guard: IdentityGuard
+    ) -> None:
         self.workspace = workspace
         self.meta = workspace.meta
         self.gate = gate
@@ -55,7 +62,9 @@ class ToolService:
 
     def run(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
         if ctx.workspace_id != self.workspace.workspace_id:
-            raise ValueError("TurnContext và ToolService thuộc hai workspace khác nhau.")
+            raise ValueError(
+                "TurnContext và ToolService thuộc hai workspace khác nhau."
+            )
         spec = ENDPOINTS[endpoint]
         if spec.identity and self._attempts_left(ctx) == 0:
             return self._locked()
@@ -88,7 +97,9 @@ class ToolService:
             )
 
     # ------------------------------------------------------------------ tool đọc
-    def _read(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def _read(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
+    ) -> ToolResult:
         resp = self._call(endpoint, args)
         if not resp.ok:
             return self._from_error(ctx, endpoint, args, resp)
@@ -108,15 +119,23 @@ class ToolService:
             free = sum(slot.available for slot in out.slots)
             message = f"{len(out.slots)} khung giờ, {free} khung còn đặt được."
         else:
-            message = f"Tìm thấy {len(out.items)} sản phẩm." if out.items else "Không tìm thấy."
+            message = (
+                f"Tìm thấy {len(out.items)} sản phẩm."
+                if out.items
+                else "Không tìm thấy."
+            )
         return tool_result("ok", message, data=data)
 
     # ------------------------------------------------------------------ tool ghi
-    def _gated_write(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def _gated_write(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
+    ) -> ToolResult:
         tool = str(endpoint)
         decision = self.gate.check(ctx, tool, canonical_args(args))
 
-        if decision is None:  # chưa có xác nhận hợp lệ -> xem trước (dry_run=true) rồi hỏi khách
+        if (
+            decision is None
+        ):  # chưa có xác nhận hợp lệ -> xem trước (dry_run=true) rồi hỏi khách
             preview = self._call(endpoint, args, preview=True)
             if not preview.ok:
                 return self._from_error(ctx, endpoint, args, preview)
@@ -125,16 +144,24 @@ class ToolService:
                 return error
             if ENDPOINTS[endpoint].identity:
                 self._record(ctx, endpoint, args, verified=True)
-            summary = " ".join([result.summary, *(f"Lưu ý: {w}" for w in result.warnings)])
+            summary = " ".join(
+                [result.summary, *(f"Lưu ý: {w}" for w in result.warnings)]
+            )
             preview_data = result.model_dump(mode="json", exclude_none=True)
-            action = self.gate.propose(ctx, tool, canonical_args(args), summary, preview_data)
+            action = self.gate.propose(
+                ctx, tool, canonical_args(args), summary, preview_data
+            )
             return self._ask(action)
 
         action = decision.action
         if decision.kind == "ask_again":
             return self._ask(action)
-        if decision.kind == "already_done":  # LLM gọi lặp trong cùng lượt: trả lại kết quả cũ
-            return ToolResult.model_validate({**action.result, "confirmation": action.trace_info()})
+        if (
+            decision.kind == "already_done"
+        ):  # LLM gọi lặp trong cùng lượt: trả lại kết quả cũ
+            return ToolResult.model_validate(
+                {**action.result, "confirmation": action.trace_info()}
+            )
         if decision.kind == "declined":
             return tool_result(
                 "declined",
@@ -193,22 +220,31 @@ class ToolService:
         if code == ErrorCode.NOT_FOUND_OR_MISMATCH and ENDPOINTS[endpoint].identity:
             return self._not_verified(ctx, endpoint, args)
         if code == ErrorCode.SLOT_UNAVAILABLE:
-            alternatives = (resp.details or {}).get("alternatives", [])[:MAX_ALTERNATIVES]
+            alternatives = (resp.details or {}).get("alternatives", [])[
+                :MAX_ALTERNATIVES
+            ]
             return tool_result(
-                "slot_unavailable", resp.message, alternatives=alternatives, error_code=code
+                "slot_unavailable",
+                resp.message,
+                alternatives=alternatives,
+                error_code=code,
             )
         if code == ErrorCode.INVALID_INPUT:
             return tool_result("invalid_args", resp.message, error_code=code)
         if code == ErrorCode.NOT_ALLOWED:
             return tool_result("not_allowed", resp.message, error_code=code)
         return tool_result(  # UNAUTHORIZED hoặc lỗi lạ: cấu hình kết nối có vấn đề
-            "api_unavailable", "Kết nối tới hệ thống của tiệm đang có vấn đề.", error_code=code
+            "api_unavailable",
+            "Kết nối tới hệ thống của tiệm đang có vấn đề.",
+            error_code=code,
         )
 
     def _attempts_left(self, ctx: TurnContext) -> int:
         return self.guard.attempts_left(ctx, self.meta.max_failed_verifications)
 
-    def _record(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, *, verified: bool):
+    def _record(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, *, verified: bool
+    ):
         return self.guard.record(
             ctx,
             str(endpoint),
@@ -217,12 +253,16 @@ class ToolService:
             limit=self.meta.max_failed_verifications,
         )
 
-    def _not_verified(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def _not_verified(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
+    ) -> ToolResult:
         left = self._record(ctx, endpoint, args, verified=False)
         if left == 0:
             return self._locked()
         return tool_result(
-            "not_found", NOT_VERIFIED.format(left=left), error_code="IDENTITY_NOT_VERIFIED"
+            "not_found",
+            NOT_VERIFIED.format(left=left),
+            error_code="IDENTITY_NOT_VERIFIED",
         )
 
     def _locked(self) -> ToolResult:

@@ -29,19 +29,30 @@ Nếu commit bị chặn:
 
 ## Cấu trúc
 
-`agents/` `skills/` `evals/` `data/` `docs/` `backend/` `frontend/` `demo/`
+- `backend/` — dự án Python duy nhất (FastAPI + agent + tools + knowledge base). Cấu hình: `backend/pyproject.toml`.
+  - `backend/src/agents/` — agent code (UC-01: `uc01_intent_extraction/`).
+  - `backend/src/tools/` — UC-03 tools (read/write, identity, confirmation gate).
+  - `backend/src/observability/` — tracing harness (JSONL trace, PII masking, cost).
+  - `backend/src/services/knowledge/` — ingestion pipeline (S3 + Qdrant).
+  - `backend/scripts/` — CLI (chạy UC-01: `python scripts/run_uc01.py`).
+  - `backend/tests/` — unit + integration tests.
+- `frontend/` — widget chat (Next.js).
+- `evals/` — eval cases (chạy từ gốc repo: `pytest evals`).
+- `skills/` — hợp đồng skill (SKILL.md).
+- `mock_apis/`, `demo/`, `docs/`, `data/`, `traces/`.
 
 ## UC-01 — Phân loại ý định hội viên
 
-UC-01 đã được tích hợp vào cấu trúc repository hiện tại:
-- `agents/uc01_intent_extraction/`: schema, classifier, validator và LangGraph workflow.
+UC-01 nằm trong backend:
+- `backend/src/agents/uc01_intent_extraction/`: schema, classifier, validator và LangGraph workflow.
 - `skills/order-lookup/SKILL.md`: hợp đồng tra cứu thông tin hội viên/đăng ký chỉ đọc.
 - `evals/test_uc01.py`: kiểm thử offline.
 - `docs/UC01.md`: hướng dẫn và giới hạn của UC-01.
-- `run_uc01.py`: chạy thử UC-01 từ terminal.
+- `backend/scripts/run_uc01.py`: chạy thử UC-01 từ terminal (`cd backend && python scripts/run_uc01.py`).
 
-Cài dependency UC-01:
+Cài dependency:
 ```powershell
-py -m pip install -r requirements-uc01.txt
-py -m pytest -q
+cd backend
+uv sync
+& .venv\Scripts\python.exe -m pytest -q
 ```

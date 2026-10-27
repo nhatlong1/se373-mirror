@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from src.observability.pii_masker import mask_sensitive_data
+from observability.pii_masker import mask_sensitive_data
 
 DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
 _file_write_lock = threading.Lock()
@@ -39,9 +39,8 @@ def save_run_trace(
 
     json_line = json.dumps(sanitized_trace, ensure_ascii=False)
 
-    with _file_write_lock:
-        with open(trace_file, "a", encoding="utf-8") as f:
-            f.write(json_line + "\n")
+    with _file_write_lock, open(trace_file, "a", encoding="utf-8") as f:
+        f.write(json_line + "\n")
 
     return str(trace_file)
 
@@ -59,7 +58,9 @@ def get_workspace_traces(
         PermissionError: If requester_workspace_id != target_workspace_id.
     """
     if not requester_workspace_id or not target_workspace_id:
-        raise ValueError("Both requester_workspace_id and target_workspace_id are required.")
+        raise ValueError(
+            "Both requester_workspace_id and target_workspace_id are required."
+        )
 
     # Strict multi-tenant authorization check
     if requester_workspace_id != target_workspace_id:

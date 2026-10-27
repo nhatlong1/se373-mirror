@@ -24,7 +24,7 @@ def validate_datetime(value: str) -> bool:
     if not value:
         return True
     try:
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        datetime.fromisoformat(value)
         return True
     except ValueError:
         # Permit date-only ISO strings.

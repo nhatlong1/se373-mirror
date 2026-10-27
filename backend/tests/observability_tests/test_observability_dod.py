@@ -7,9 +7,9 @@ from langchain_core.documents import Document
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 
-from src.observability.middleware import create_traced_config
-from src.observability.pii_masker import mask_sensitive_data
-from src.observability.storage import get_workspace_traces
+from observability.middleware import create_traced_config
+from observability.pii_masker import mask_sensitive_data
+from observability.storage import get_workspace_traces
 
 # ==============================================================================
 # MOCK IMPLEMENTATION OF THE 7 TOOLS (UC-03)
@@ -52,9 +52,16 @@ def list_available_slots(date: str, service_type: str = "pt_session") -> list[st
 
 
 @tool
-def create_booking(customer_name: str, phone: str, slot: str, service_type: str) -> dict[str, Any]:
+def create_booking(
+    customer_name: str, phone: str, slot: str, service_type: str
+) -> dict[str, Any]:
     """Đặt lịch hẹn dịch vụ mới."""
-    return {"booking_id": "BK-NEW-99", "status": "created", "slot": slot, "customer": customer_name}
+    return {
+        "booking_id": "BK-NEW-99",
+        "status": "created",
+        "slot": slot,
+        "customer": customer_name,
+    }
 
 
 @tool
@@ -135,7 +142,12 @@ def classify_node(state: AgentState) -> dict[str, Any]:
             "tool_name": "check_stock",
             "tool_args": {"item_id": "HOA-HONG-ECUADOR"},
         }
-    return {"primary_intent": "general_faq", "route": "answer", "tool_name": "", "tool_args": {}}
+    return {
+        "primary_intent": "general_faq",
+        "route": "answer",
+        "tool_name": "",
+        "tool_args": {},
+    }
 
 
 def lookup_node(state: AgentState, config=None) -> dict[str, Any]:
@@ -151,7 +163,9 @@ def lookup_node(state: AgentState, config=None) -> dict[str, Any]:
 
 
 def send_node(state: AgentState) -> dict[str, Any]:
-    return {"final_reply": "Dạ, Mộc Miên / Gym Center đã xử lý thông tin cho quý khách ạ."}
+    return {
+        "final_reply": "Dạ, Mộc Miên / Gym Center đã xử lý thông tin cho quý khách ạ."
+    }
 
 
 def build_mock_graph():
@@ -371,11 +385,15 @@ def test_dod_multi_tenant_workspace_isolation(test_env):
     assert os.path.exists(gym_file)
 
     # Owner can read own traces
-    florist_traces = get_workspace_traces("moc-mien-florist", "moc-mien-florist", base_dir=test_env)
+    florist_traces = get_workspace_traces(
+        "moc-mien-florist", "moc-mien-florist", base_dir=test_env
+    )
     assert len(florist_traces) == 1
     assert florist_traces[0]["workspace_id"] == "moc-mien-florist"
 
-    gym_traces = get_workspace_traces("iron-viet-fitness", "iron-viet-fitness", base_dir=test_env)
+    gym_traces = get_workspace_traces(
+        "iron-viet-fitness", "iron-viet-fitness", base_dir=test_env
+    )
     assert len(gym_traces) == 1
     assert gym_traces[0]["workspace_id"] == "iron-viet-fitness"
 

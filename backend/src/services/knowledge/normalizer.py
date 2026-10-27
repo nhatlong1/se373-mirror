@@ -4,11 +4,10 @@ Converts supported document formats (Markdown, HTML, PDF, CSV, XLSX) into
 uniform text representations for downstream chunking.
 """
 
-from typing import TYPE_CHECKING
-
 import csv
 import io
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import openpyxl
 import pymupdf4llm
@@ -16,9 +15,9 @@ from markitdown import MarkItDown
 
 if TYPE_CHECKING:
     from openpyxl.workbook import Workbook
-    from openpyxl.worksheet.worksheet import Worksheet as StandardWorksheet
     from openpyxl.worksheet._read_only import ReadOnlyWorksheet
     from openpyxl.worksheet._write_only import WriteOnlyWorksheet
+    from openpyxl.worksheet.worksheet import Worksheet as StandardWorksheet
 
     Worksheet = StandardWorksheet | ReadOnlyWorksheet | WriteOnlyWorksheet
     MutableWorksheet = StandardWorksheet | WriteOnlyWorksheet
@@ -41,7 +40,7 @@ def _normalize_csv_text(raw_content: str) -> str:
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
         delimiter = dialect.delimiter
-    except Exception:  # noqa: BLE001
+    except Exception:
         delimiter = ","
 
     reader = csv.reader(io.StringIO(clean_content), delimiter=delimiter)

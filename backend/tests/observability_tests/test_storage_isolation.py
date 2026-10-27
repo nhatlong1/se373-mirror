@@ -3,7 +3,7 @@ import shutil
 
 import pytest
 
-from src.observability.storage import (
+from observability.storage import (
     get_workspace_traces,
     save_run_trace,
 )

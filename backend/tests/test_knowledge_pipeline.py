@@ -52,7 +52,9 @@ def test_pipeline_with_mocked_stores(tmp_path: Path):
     )
 
     fake_s3 = FakeS3Client()
-    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
+        fake_s3
+    )
 
     status = pipeline.ingest_file(
         test_file, workspace_id="moc-mien-florist", actor="test-runner"

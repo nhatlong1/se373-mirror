@@ -37,7 +37,9 @@ class UC01Workflow:
         self.classifier = classifier or IntentClassifier()
         self.api = api or GymAPI()
         self.max_repairs = max_repairs
-        self.max_tool_calls = max_tool_calls or int(os.getenv("UC01_MAX_TOOL_CALLS", "6"))
+        self.max_tool_calls = max_tool_calls or int(
+            os.getenv("UC01_MAX_TOOL_CALLS", "6")
+        )
 
         graph = StateGraph(UC01State)
         graph.add_node("classify", self._classify)
@@ -126,7 +128,9 @@ class UC01Workflow:
             return "handoff"
 
         result = IntentResult.model_validate(state["parsed"])
-        if result.route == Route.HANDOFF or any(item.intent == Intent.HUMAN_SUPPORT for item in result.intents):
+        if result.route == Route.HANDOFF or any(
+            item.intent == Intent.HUMAN_SUPPORT for item in result.intents
+        ):
             return "handoff"
         if (
             result.missing_fields
@@ -141,7 +145,10 @@ class UC01Workflow:
     def _clarify(self, state: UC01State):
         result = IntentResult.model_validate(state["parsed"])
         fields = list(
-            dict.fromkeys(result.missing_fields + [field for item in result.intents for field in item.missing_fields])
+            dict.fromkeys(
+                result.missing_fields
+                + [field for item in result.intents for field in item.missing_fields]
+            )
         )
         labels = {
             "order_code": "mã đăng ký gói (ví dụ MSXXXXXXXX)",
@@ -197,7 +204,9 @@ class UC01Workflow:
                     calls += 1
                 else:
                     data = {
-                        "message": ("Ý định này cần tra cứu bổ sung hoặc xử lý " "bởi nhân viên."),
+                        "message": (
+                            "Ý định này cần tra cứu bổ sung hoặc xử lý bởi nhân viên."
+                        ),
                         "lookup_performed": False,
                     }
 
@@ -210,7 +219,9 @@ class UC01Workflow:
                     ok=True,
                 )
             except Exception as exc:
-                results.append({"intent": item.intent.value, "error": "API lookup failed"})
+                results.append(
+                    {"intent": item.intent.value, "error": "API lookup failed"}
+                )
                 trace_event(
                     trace,
                     "tool_error",
@@ -232,7 +243,7 @@ class UC01Workflow:
         trace_event(
             trace,
             "faq_route",
-            note=("classification_complete; connect KB retriever " "for grounded answer"),
+            note=("classification_complete; connect KB retriever for grounded answer"),
         )
         return {
             "tool_results": [
@@ -251,10 +262,14 @@ class UC01Workflow:
         trace_event(
             trace,
             "handoff",
-            reason=state.get("last_error") or "human support requested or sensitive case",
+            reason=state.get("last_error")
+            or "human support requested or sensitive case",
         )
         return {
-            "response": ("Mình sẽ chuyển yêu cầu này cho nhân viên hỗ trợ để kiểm tra " "và xử lý chính xác."),
+            "response": (
+                "Mình sẽ chuyển yêu cầu này cho nhân viên hỗ trợ để kiểm tra "
+                "và xử lý chính xác."
+            ),
             "trace": trace,
         }
 
@@ -274,7 +289,10 @@ class UC01Workflow:
                 "tra cứu knowledge base hoặc nhân viên kiểm tra thêm."
             )
         else:
-            response = "Mình chưa thể xử lý tự động yêu cầu này; vui lòng liên hệ " "nhân viên hỗ trợ."
+            response = (
+                "Mình chưa thể xử lý tự động yêu cầu này; vui lòng liên hệ "
+                "nhân viên hỗ trợ."
+            )
 
         trace = list(state.get("trace", []))
         trace_event(

@@ -14,6 +14,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated, Any, Literal
 
+from pydantic import AfterValidator, BaseModel, Field, create_model, model_validator
+
 from business_api.contract import (
     BusinessMeta,
     CustomerField,
@@ -22,7 +24,6 @@ from business_api.contract import (
     FieldType,
     Location,
 )
-from pydantic import AfterValidator, BaseModel, Field, create_model, model_validator
 from utils.text import normalize_code, normalize_phone
 
 PhoneArg = Annotated[str, AfterValidator(normalize_phone)]
@@ -55,7 +56,11 @@ def _location_field(locations: list[Location]) -> tuple:
 
 
 def _extra_field(field: ExtraField) -> tuple:
-    kind = choice(field.choices) if field.type == FieldType.CHOICE else FIELD_TYPES[field.type]
+    kind = (
+        choice(field.choices)
+        if field.type == FieldType.CHOICE
+        else FIELD_TYPES[field.type]
+    )
     note = f"{field.label}. {field.description}" if field.description else field.label
     if field.required:
         return (kind, Field(description=note))
@@ -66,7 +71,9 @@ class _NeedQueryOrSku(BaseModel):
     @model_validator(mode="after")
     def _need_one(self):
         if not (self.query or self.sku):
-            raise ValueError("Cần query (tên sản phẩm) hoặc sku. Hỏi khách muốn tìm gì.")
+            raise ValueError(
+                "Cần query (tên sản phẩm) hoặc sku. Hỏi khách muốn tìm gì."
+            )
         return self
 
 
@@ -95,7 +102,8 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
         )
         reason = (str | None, Field(None, description="Lý do (nếu khách nói)"))
         services = "; ".join(
-            f"{s.id}: {s.label}" + (f" ({s.note})" if s.note else "") for s in b.services
+            f"{s.id}: {s.label}" + (f" ({s.note})" if s.note else "")
+            for s in b.services
         )
         models[Endpoint.GET_BOOKING] = create_model(
             "GetBookingArgs", booking_code=booking_code, phone=_phone("người đặt")
@@ -104,11 +112,15 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             "ListAvailableSlotsArgs",
             date=(
                 date,
-                Field(description="Ngày cần xem (YYYY-MM-DD); khách chưa nói ngày thì hỏi lại"),
+                Field(
+                    description="Ngày cần xem (YYYY-MM-DD); khách chưa nói ngày thì hỏi lại"
+                ),
             ),
             service_id=(
                 choice([s.id for s in b.services]) | None,
-                Field(None, description=f"Loại dịch vụ ({services}); bỏ trống = tất cả"),
+                Field(
+                    None, description=f"Loại dịch vụ ({services}); bỏ trống = tất cả"
+                ),
             ),
             location_id=_location_field(meta.locations),
             resource_id=(
@@ -117,30 +129,49 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             ),
         )
         customer_fields = {
-            str(f): (str, Field(description=CUSTOMER_FIELD_LABELS[f])) for f in b.customer_fields
+            str(f): (str, Field(description=CUSTOMER_FIELD_LABELS[f]))
+            for f in b.customer_fields
         }
-        customer = create_model("CustomerArgs", phone=_phone("người đặt"), **customer_fields)
+        customer = create_model(
+            "CustomerArgs", phone=_phone("người đặt"), **customer_fields
+        )
         create_fields: dict[str, Any] = {
-            "slot_id": (str, Field(description="slot_id lấy từ kết quả list_available_slots")),
+            "slot_id": (
+                str,
+                Field(description="slot_id lấy từ kết quả list_available_slots"),
+            ),
             "customer": (customer, Field(description="Thông tin người đặt")),
         }
         if b.extra_fields:
-            extra = create_model("ExtraArgs", **{f.name: _extra_field(f) for f in b.extra_fields})
+            extra = create_model(
+                "ExtraArgs", **{f.name: _extra_field(f) for f in b.extra_fields}
+            )
             create_fields["extra"] = (
                 extra,
                 Field(description=f"Thông tin riêng khi đặt {b.label}"),
             )
-        create_fields["note"] = (str | None, Field(None, description="Ghi chú thêm của khách"))
-        models[Endpoint.CREATE_BOOKING] = create_model("CreateBookingArgs", **create_fields)
+        create_fields["note"] = (
+            str | None,
+            Field(None, description="Ghi chú thêm của khách"),
+        )
+        models[Endpoint.CREATE_BOOKING] = create_model(
+            "CreateBookingArgs", **create_fields
+        )
         models[Endpoint.RESCHEDULE_BOOKING] = create_model(
             "RescheduleBookingArgs",
             booking_code=booking_code,
             phone=_phone("người đặt"),
-            new_slot_id=(str, Field(description="slot_id mới lấy từ list_available_slots")),
+            new_slot_id=(
+                str,
+                Field(description="slot_id mới lấy từ list_available_slots"),
+            ),
             reason=reason,
         )
         models[Endpoint.CANCEL_BOOKING] = create_model(
-            "CancelBookingArgs", booking_code=booking_code, phone=_phone("người đặt"), reason=reason
+            "CancelBookingArgs",
+            booking_code=booking_code,
+            phone=_phone("người đặt"),
+            reason=reason,
         )
 
     if meta.stock:
@@ -149,7 +180,10 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             __base__=_NeedQueryOrSku,
             query=(
                 str | None,
-                Field(None, description="Tên sản phẩm / loại hàng khách hỏi, vd 'tulip', 'hồng'"),
+                Field(
+                    None,
+                    description="Tên sản phẩm / loại hàng khách hỏi, vd 'tulip', 'hồng'",
+                ),
             ),
             sku=(str | None, Field(None, description="Mã sản phẩm nếu khách nói")),
             location_id=_location_field(meta.locations),

@@ -32,8 +32,7 @@ from src.observability import create_traced_config
 
 # Khởi tạo config chứa callback tự động cho cuộc hội thoại
 config = create_traced_config(
-    workspace_id="moc-mien-florist",
-    conversation_id="conv-khach-hang-001"
+    workspace_id="moc-mien-florist", conversation_id="conv-khach-hang-001"
 )
 
 # Chạy đồ thị LangGraph
@@ -60,11 +59,11 @@ tracer.record_retrieval(
                 "doc_id": "DOC-MM-POLICY-01",
                 "title": "Chính sách đổi trả",
                 "source_url": "https://mocmienflorist.vn/chinh-sach-doi-tra",
-                "score": 0.94
-            }
+                "score": 0.94,
+            },
         )
     ],
-    latency_ms=120.5
+    latency_ms=120.5,
 )
 ```
 
@@ -82,7 +81,7 @@ tracer.record_agent_coordination(
     sender="PrimaryAgent",
     receiver="ReviewerAgent",
     action="submit_draft",
-    draft_message="Gói tập gym PT bên mình là 4.500.000đ/tháng."
+    draft_message="Gói tập gym PT bên mình là 4.500.000đ/tháng.",
 )
 
 # 2. Reviewer Agent phản hồi kết quả duyệt
@@ -92,8 +91,14 @@ tracer.record_agent_coordination(
     receiver="PrimaryAgent",
     action="review_result",
     verdict="revise",
-    findings=[{"rule": "brand_voice", "severity": "medium", "message": "Cần thêm lời chào dạ/thưa"}],
-    latency_ms=130.5
+    findings=[
+        {
+            "rule": "brand_voice",
+            "severity": "medium",
+            "message": "Cần thêm lời chào dạ/thưa",
+        }
+    ],
+    latency_ms=130.5,
 )
 ```
 

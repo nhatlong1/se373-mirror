@@ -60,7 +60,10 @@ class FakeS3Client:
     def get_object(self, Bucket: str, Key: str, **kwargs: Any) -> dict[str, Any]:
         if Bucket not in self.buckets or Key not in self.buckets[Bucket]:
             err_response = {
-                "Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."}
+                "Error": {
+                    "Code": "NoSuchKey",
+                    "Message": "The specified key does not exist.",
+                }
             }
             raise ClientError(err_response, "GetObject")
         return {"Body": io.BytesIO(self.buckets[Bucket][Key])}
@@ -84,13 +87,17 @@ class FakeS3Client:
         keys = [k for k in self.buckets[Bucket] if k.startswith(Prefix)]
         if not Delimiter:
             contents = [{"Key": k} for k in sorted(keys)]
-            return {"KeyCount": len(contents), "Contents": contents, "IsTruncated": False}
+            return {
+                "KeyCount": len(contents),
+                "Contents": contents,
+                "IsTruncated": False,
+            }
 
         # Handle Delimiter grouping (e.g. Delimiter="/")
         prefixes: set[str] = set()
         matched_keys: list[dict[str, str]] = []
         for k in sorted(keys):
-            sub = k[len(Prefix):]
+            sub = k[len(Prefix) :]
             if Delimiter in sub:
                 first_part = sub.split(Delimiter)[0] + Delimiter
                 prefixes.add(Prefix + first_part)
@@ -129,20 +136,22 @@ def test_validate_workspace_id_rules():
     assert validate_workspace_id("tenant123") == "tenant123"
 
     invalid_ids = [
-        "MocMien",         # Uppercase rejected
-        "tenant_1",        # Underscore rejected
-        "-badstart",       # Leading hyphen rejected
-        "badend-",         # Trailing hyphen rejected
-        "ab",              # Shorter than 3 chars
-        "a" * 61,          # Longer than 60 chars
-        "ws!special",      # Special characters rejected
+        "MocMien",  # Uppercase rejected
+        "tenant_1",  # Underscore rejected
+        "-badstart",  # Leading hyphen rejected
+        "badend-",  # Trailing hyphen rejected
+        "ab",  # Shorter than 3 chars
+        "a" * 61,  # Longer than 60 chars
+        "ws!special",  # Special characters rejected
     ]
     for bad in invalid_ids:
         with pytest.raises(ValueError, match="Invalid workspace_id"):
             validate_workspace_id(bad)
 
 
-def test_store_document_write_order_and_artifacts(doc_store: DocumentStore, fake_s3: FakeS3Client):
+def test_store_document_write_order_and_artifacts(
+    doc_store: DocumentStore, fake_s3: FakeS3Client
+):
     """Verify store_document writes content, meta, manifest, index entry, and audit event in order."""
     ws = "test-ws"
     doc_id = "policies/leave.md"
@@ -192,7 +201,9 @@ def test_store_document_write_order_and_artifacts(doc_store: DocumentStore, fake
     assert entry.active_version == 1
 
     # 5. Audit event exists
-    audit_keys = [k for k in fake_s3.buckets[bucket] if k.startswith(f"audit/{doc_key}/")]
+    audit_keys = [
+        k for k in fake_s3.buckets[bucket] if k.startswith(f"audit/{doc_key}/")
+    ]
     assert len(audit_keys) == 1
     audit_raw = fake_s3.buckets[bucket][audit_keys[0]].decode("utf-8")
     assert '"event": "ingest"' in audit_raw
@@ -237,14 +248,18 @@ def test_version_allocation_and_unchanged_fast_track(doc_store: DocumentStore):
     )
 
     # 2. Ingesting identical content reports UNCHANGED fast-track
-    ver_same, is_unchanged_same, state_same = doc_store.check_ingest_candidate(ws, doc_id, content_v1)
+    ver_same, is_unchanged_same, state_same = doc_store.check_ingest_candidate(
+        ws, doc_id, content_v1
+    )
     assert ver_same == 1
     assert is_unchanged_same
     assert state_same == DocumentState.STORED
 
     # 3. Ingesting modified content allocates contiguous v2
     content_v2 = b"# Leave Policy v2 Updated"
-    ver_v2, is_unchanged_v2, state_v2 = doc_store.check_ingest_candidate(ws, doc_id, content_v2)
+    ver_v2, is_unchanged_v2, state_v2 = doc_store.check_ingest_candidate(
+        ws, doc_id, content_v2
+    )
     assert ver_v2 == 2
     assert not is_unchanged_v2
     assert state_v2 == DocumentState.STORED
@@ -267,7 +282,9 @@ def test_record_indexed_and_index_failed(doc_store: DocumentStore):
     )
 
     # Index failed records error and keeps STORED
-    doc_store.record_index_failed(ws, doc_id, version=1, error_message="Qdrant timeout", actor="indexer")
+    doc_store.record_index_failed(
+        ws, doc_id, version=1, error_message="Qdrant timeout", actor="indexer"
+    )
     doc_key = doc_store.get_doc_key(doc_id)
     manifest = doc_store.get_manifest(ws, doc_key)
     assert manifest is not None
@@ -312,7 +329,9 @@ def test_rollback_lifecycle(doc_store: DocumentStore):
     assert manifest.latest_version == 2
 
     # Rollback to v1
-    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="manager", reason="Mistake in v2")
+    manifest = doc_store.rollback(
+        ws, doc_id, target_version=1, actor="manager", reason="Mistake in v2"
+    )
     assert manifest.active_version == 1
     assert manifest.latest_version == 2  # Contiguous version counter never decreases
     assert manifest.state == DocumentState.STORED
@@ -326,7 +345,9 @@ def test_retract_and_delete_lifecycle_and_resurrection(doc_store: DocumentStore)
     """Verify retract, delete (content wiped, trackers kept), and resurrection."""
     ws = "test-ws"
     doc_id = "obsolete.md"
-    doc_store.store_document(ws, doc_id, 1, "obsolete.md", b"obsolete content", "author-1")
+    doc_store.store_document(
+        ws, doc_id, 1, "obsolete.md", b"obsolete content", "author-1"
+    )
     doc_store.record_indexed(ws, doc_id, 1, 1, "system")
 
     # Cannot delete while ACTIVE
@@ -363,12 +384,16 @@ def test_retract_and_delete_lifecycle_and_resurrection(doc_store: DocumentStore)
     assert meta.content_deleted_at is not None
 
     # Resurrection: ingesting DELETED document allocates latest_version + 1 (v2) and restores index entry
-    ver, is_unchanged, state = doc_store.check_ingest_candidate(ws, doc_id, b"resurrected content")
+    ver, is_unchanged, state = doc_store.check_ingest_candidate(
+        ws, doc_id, b"resurrected content"
+    )
     assert ver == 2
     assert not is_unchanged
     assert state == DocumentState.DELETED
 
-    doc_store.store_document(ws, doc_id, ver, "obsolete.md", b"resurrected content", "author-2")
+    doc_store.store_document(
+        ws, doc_id, ver, "obsolete.md", b"resurrected content", "author-2"
+    )
     manifest = doc_store.get_manifest(ws, doc_key)
     assert manifest.state == DocumentState.STORED
     assert manifest.latest_version == 2
@@ -390,7 +415,9 @@ def test_rollback_unretract_and_retry_guards(doc_store: DocumentStore):
     doc_store.store_document(ws, doc_id, 1, "faq.md", b"faq v1", "author-1")
 
     # From STORED, rollback to active_version (1) is allowed (retry path)
-    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="ops", reason="retry index")
+    manifest = doc_store.rollback(
+        ws, doc_id, target_version=1, actor="ops", reason="retry index"
+    )
     assert manifest.state == DocumentState.STORED
     assert manifest.active_version == 1
 
@@ -403,7 +430,9 @@ def test_rollback_unretract_and_retry_guards(doc_store: DocumentStore):
 
     # Retract, then rollback to 1 (un-retract path)
     doc_store.retract(ws, doc_id, actor="ops", reason="hide")
-    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="ops", reason="un-retract")
+    manifest = doc_store.rollback(
+        ws, doc_id, target_version=1, actor="ops", reason="un-retract"
+    )
     assert manifest.state == DocumentState.STORED
     assert manifest.active_version == 1
     assert manifest.retracted_at is None
@@ -427,12 +456,16 @@ def test_crash_before_manifest_reuses_version_on_retry(
     )
 
     # Retry should allocate v1 and succeed
-    ver, is_unchanged, state = doc_store.check_ingest_candidate(ws, doc_id, b"clean v1 content")
+    ver, is_unchanged, state = doc_store.check_ingest_candidate(
+        ws, doc_id, b"clean v1 content"
+    )
     assert ver == 1
     assert not is_unchanged
     assert state == DocumentState.NONE
 
-    doc_store.store_document(ws, doc_id, ver, "policy.md", b"clean v1 content", "author-1")
+    doc_store.store_document(
+        ws, doc_id, ver, "policy.md", b"clean v1 content", "author-1"
+    )
     manifest = doc_store.get_manifest(ws, doc_key)
     assert manifest is not None
     assert manifest.latest_version == 1
@@ -460,24 +493,49 @@ def test_rebuild_index_from_manifests(doc_store: DocumentStore, fake_s3: FakeS3C
     assert rebuilt.documents[0].state == DocumentState.ACTIVE
 
 
-def test_store_document_enforces_contiguous_version_allocation(doc_store: DocumentStore):
+def test_store_document_enforces_contiguous_version_allocation(
+    doc_store: DocumentStore,
+):
     """Issue 6: store_document must reject version != latest_version + 1 (or != 1 when new)."""
     ws = "test-ws"
     doc_id = "rules.md"
 
     # New document: must be version 1
     with pytest.raises(ValueError, match="expected version 1"):
-        doc_store.store_document(ws, doc_id, version=2, filename="rules.md", content_bytes=b"content", actor="user")
+        doc_store.store_document(
+            ws,
+            doc_id,
+            version=2,
+            filename="rules.md",
+            content_bytes=b"content",
+            actor="user",
+        )
 
     # Ingest version 1 succeeds
-    doc_store.store_document(ws, doc_id, version=1, filename="rules.md", content_bytes=b"content v1", actor="user")
+    doc_store.store_document(
+        ws,
+        doc_id,
+        version=1,
+        filename="rules.md",
+        content_bytes=b"content v1",
+        actor="user",
+    )
 
     # Next version must be 2; version 3 must be rejected
     with pytest.raises(ValueError, match="expected version 2"):
-        doc_store.store_document(ws, doc_id, version=3, filename="rules.md", content_bytes=b"content v3", actor="user")
+        doc_store.store_document(
+            ws,
+            doc_id,
+            version=3,
+            filename="rules.md",
+            content_bytes=b"content v3",
+            actor="user",
+        )
 
 
-def test_record_indexed_guards_active_version_and_disallows_retracted(doc_store: DocumentStore):
+def test_record_indexed_guards_active_version_and_disallows_retracted(
+    doc_store: DocumentStore,
+):
     """Issues 7 & 8: record_indexed must reject version != active_version and reject RETRACTED state."""
     ws = "test-ws"
     doc_id = "rules.md"
@@ -491,7 +549,9 @@ def test_record_indexed_guards_active_version_and_disallows_retracted(doc_store:
 
     # In-flight indexing job for old version 1 completes while active is 2 -> must be rejected
     with pytest.raises(ValueError, match="active_version"):
-        doc_store.record_indexed(ws, doc_id, version=1, chunk_count=1, actor="old-worker")
+        doc_store.record_indexed(
+            ws, doc_id, version=1, chunk_count=1, actor="old-worker"
+        )
 
     # Retract document
     doc_store.record_indexed(ws, doc_id, version=2, chunk_count=1, actor="worker")
@@ -512,14 +572,18 @@ def test_record_index_failed_guards_deleted_and_retracted(doc_store: DocumentSto
 
     # RETRACTED -> record_index_failed must be rejected
     with pytest.raises(ValueError, match="RETRACTED"):
-        doc_store.record_index_failed(ws, doc_id, version=1, error_message="Qdrant down")
+        doc_store.record_index_failed(
+            ws, doc_id, version=1, error_message="Qdrant down"
+        )
 
     # Delete document
     doc_store.delete_document(ws, doc_id, actor="admin")
 
     # DELETED -> record_index_failed must be rejected
     with pytest.raises(ValueError, match="DELETED"):
-        doc_store.record_index_failed(ws, doc_id, version=1, error_message="Qdrant down")
+        doc_store.record_index_failed(
+            ws, doc_id, version=1, error_message="Qdrant down"
+        )
 
 
 def test_retract_and_delete_rerun_idempotency_preserves_audit_and_timestamps(
@@ -568,7 +632,9 @@ def test_retract_and_delete_rerun_idempotency_preserves_audit_and_timestamps(
     assert len(del_events_1) == 1
 
     # Second delete (re-run)
-    m_del2 = doc_store.delete_document(ws, doc_id, actor="admin", reason="second delete")
+    m_del2 = doc_store.delete_document(
+        ws, doc_id, actor="admin", reason="second delete"
+    )
     assert m_del2.deleted_at == deleted_at_1
     audits_del_2 = [
         json.loads(fake_s3.buckets[bucket][k].decode("utf-8"))
@@ -579,7 +645,9 @@ def test_retract_and_delete_rerun_idempotency_preserves_audit_and_timestamps(
     assert len(del_events_2) == 1  # No duplicate audit event
 
 
-def test_rollback_preserves_stored_invariant_when_target_equals_indexed_version(doc_store: DocumentStore):
+def test_rollback_preserves_stored_invariant_when_target_equals_indexed_version(
+    doc_store: DocumentStore,
+):
     """Issue 11: Rollback must preserve the STORED invariant: indexed_version must be null or differ from active_version."""
     ws = "test-ws"
     doc_id = "doc.md"
@@ -592,14 +660,21 @@ def test_rollback_preserves_stored_invariant_when_target_equals_indexed_version(
     doc_store.store_document(ws, doc_id, 2, "doc.md", b"v2", "user")
 
     # Rollback to v1: active becomes 1. If indexed_version stayed 1, active_version == indexed_version while STORED!
-    manifest = doc_store.rollback(ws, doc_id, target_version=1, actor="user", reason="revert")
+    manifest = doc_store.rollback(
+        ws, doc_id, target_version=1, actor="user", reason="revert"
+    )
     assert manifest.state == DocumentState.STORED
     assert manifest.active_version == 1
     # Invariant: indexed_version must be None or differ from active_version
-    assert manifest.indexed_version is None or manifest.indexed_version != manifest.active_version
+    assert (
+        manifest.indexed_version is None
+        or manifest.indexed_version != manifest.active_version
+    )
 
 
-def test_store_document_uses_conditional_write_on_meta(doc_store: DocumentStore, fake_s3: FakeS3Client):
+def test_store_document_uses_conditional_write_on_meta(
+    doc_store: DocumentStore, fake_s3: FakeS3Client
+):
     """Issue 12: store_document must use If-None-Match: * on meta.json as cross-process guard."""
     ws = "test-ws"
     doc_id = "doc.md"
@@ -616,7 +691,9 @@ def test_store_document_uses_conditional_write_on_meta(doc_store: DocumentStore,
     assert exc_info.value.response["Error"]["Code"] == "PreconditionFailed"
 
 
-def test_retry_after_manifest_crash_heals_missing_index_entry(doc_store: DocumentStore, fake_s3: FakeS3Client):
+def test_retry_after_manifest_crash_heals_missing_index_entry(
+    doc_store: DocumentStore, fake_s3: FakeS3Client
+):
     """Issue 1: Retry after crash between manifest and index write must restore missing index.json entry."""
     ws = "test-ws"
     doc_id = "policies/leave.md"
@@ -677,7 +754,9 @@ def test_ensure_bucket_exists_handles_bucket_already_owned_and_external_deletion
 
     # 2. Test create_bucket raising BucketAlreadyOwnedByYou is tolerated
     fake_s3_error = MagicMock()
-    fake_s3_error.head_bucket.side_effect = ClientError({"Error": {"Code": "404"}}, "HeadBucket")
+    fake_s3_error.head_bucket.side_effect = ClientError(
+        {"Error": {"Code": "404"}}, "HeadBucket"
+    )
     fake_s3_error.create_bucket.side_effect = ClientError(
         {"Error": {"Code": "BucketAlreadyOwnedByYou"}}, "CreateBucket"
     )
@@ -745,6 +824,3 @@ def test_store_document_leaves_chunk_count_null_until_record_indexed(
     assert meta_after is not None
     assert meta_after.indexed_at is not None
     assert meta_after.chunk_count == 3
-
-
-

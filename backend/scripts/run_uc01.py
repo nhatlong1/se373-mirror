@@ -1,10 +1,15 @@
-"""Interactive local runner for UC-01. Run: python run_uc01.py"""
+"""Interactive local runner for UC-01. Run from backend/: python scripts/run_uc01.py"""
 
-import json
+import json  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
 
-from dotenv import load_dotenv
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND_DIR / "src"))
 
-from agents.uc01_intent_extraction.workflow import UC01Workflow
+from dotenv import load_dotenv  # noqa: E402
+
+from agents.uc01_intent_extraction.workflow import UC01Workflow  # noqa: E402
 
 if __name__ == "__main__":
     load_dotenv()

@@ -1,16 +1,16 @@
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.callbacks.base import BaseCallbackHandler
 from langchain_core.documents import Document
 from langchain_core.outputs import LLMResult
 
-from src.observability.cost_calculator import calculate_cost
-from src.observability.pii_masker import mask_sensitive_data
-from src.observability.storage import save_run_trace
+from observability.cost_calculator import calculate_cost
+from observability.pii_masker import mask_sensitive_data
+from observability.storage import save_run_trace
 
 
 class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
@@ -153,7 +153,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             if isinstance(inputs, dict):
                 if "message" in inputs:
                     self.user_input = inputs["message"]
-                elif "messages" in inputs and inputs["messages"]:
+                elif inputs.get("messages"):
                     last_msg = inputs["messages"][-1]
                     if isinstance(last_msg, tuple):
                         self.user_input = last_msg[1]
@@ -220,8 +220,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                         "route": outputs.get("route", "lookup"),
                         "entities": mask_sensitive_data(outputs.get("entities", {})),
                     }
-                elif "intent_result" in outputs and isinstance(outputs["intent_result"], dict):
-                    self.intent_classification = mask_sensitive_data(outputs["intent_result"])
+                elif "intent_result" in outputs and isinstance(
+                    outputs["intent_result"], dict
+                ):
+                    self.intent_classification = mask_sensitive_data(
+                        outputs["intent_result"]
+                    )
 
         # Finalize trace when root graph concludes
         if parent_run_id is None or run_id_str == self.root_run_id:
@@ -413,7 +417,11 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             for gen_list in response.generations:
                 for gen in gen_list:
                     gen_meta = getattr(gen, "message", None)
-                    if gen_meta and hasattr(gen_meta, "usage_metadata") and gen_meta.usage_metadata:
+                    if (
+                        gen_meta
+                        and hasattr(gen_meta, "usage_metadata")
+                        and gen_meta.usage_metadata
+                    ):
                         u = gen_meta.usage_metadata
                         prompt_tokens += u.get("input_tokens", 0)
                         completion_tokens += u.get("output_tokens", 0)
@@ -463,7 +471,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 + len(str(c.get("revised_message", "")))
                 for c in self.coordination_trace
             )
-            prompt_est = max(120, (input_len + tool_len + rag_len + coord_len + 400) // 4)
+            prompt_est = max(
+                120, (input_len + tool_len + rag_len + coord_len + 400) // 4
+            )
             comp_est = max(45, len(str(intent_data)) // 3)
             self.token_usage["prompt_tokens"] = prompt_est
             self.token_usage["completion_tokens"] = comp_est
@@ -479,7 +489,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "run_id": self.run_id,
             "workspace_id": self.workspace_id,
             "conversation_id": self.conversation_id,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "status": status,
             "total_latency_ms": self.total_latency_ms,
             "intent_classification": intent_data,

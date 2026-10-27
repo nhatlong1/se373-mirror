@@ -19,10 +19,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend" / "src"))
 sys.path.insert(0, str(REPO_ROOT))
 
-from api.deps import HEADER_WORKSPACE_ID  # noqa: E402
-from core.middleware import HEADER_REQUEST_ID  # noqa: E402
 from mock_apis.app import create_app  # noqa: E402
 from mock_apis.store import Store  # noqa: E402
+
+from api.deps import HEADER_WORKSPACE_ID  # noqa: E402
+from core.middleware import HEADER_REQUEST_ID  # noqa: E402
 from tools.api_client import BusinessApiClient  # noqa: E402
 
 TEST_MOCK_ENV = {

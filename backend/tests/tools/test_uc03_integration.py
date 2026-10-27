@@ -11,6 +11,7 @@ import re
 
 import httpx
 import pytest
+
 from business_api.contract import Endpoint
 from tools import (
     ConfirmationGate,
@@ -45,7 +46,9 @@ class Chat:
     def __init__(self, api, conversation="chat", **client_options):
         client = BusinessApiClient(api.url, backoff_seconds=0, **client_options)
         gate = ConfirmationGate(PendingActionStore())
-        self.service = ToolService(load_workspace(api.workspace, api=client), gate, IdentityGuard())
+        self.service = ToolService(
+            load_workspace(api.workspace, api=client), gate, IdentityGuard()
+        )
         self.workspace, self.conversation, self.turn = api.workspace, conversation, 0
         self.message = ""
 
@@ -82,7 +85,12 @@ def test_order_being_delivered(moc_mien):
 MISMATCHES = [
     (MM, "get_order", "MM10001", "0901234567"),  # mã đúng, SĐT sai
     (MM, "get_order", "MM10002", "0912345678"),  # "đơn của vợ tôi": SĐT của chồng
-    (MM, "get_order", "MM10001", "0976543210"),  # SĐT người nhận hoa không dùng để xác minh
+    (
+        MM,
+        "get_order",
+        "MM10001",
+        "0976543210",
+    ),  # SĐT người nhận hoa không dùng để xác minh
     (MM, "get_order", "MM19999", "0912345678"),  # mã không tồn tại
     (MM, "get_booking", "TV2002", "0912345678"),
     (MM, "get_booking", "TV2999", "0905678123"),
@@ -94,7 +102,9 @@ MISMATCHES = [
 
 
 @pytest.mark.parametrize(("workspace", "tool", "code", "phone"), MISMATCHES)
-def test_every_mismatch_is_blocked_and_reveals_nothing(moc_mien, gym, workspace, tool, code, phone):
+def test_every_mismatch_is_blocked_and_reveals_nothing(
+    moc_mien, gym, workspace, tool, code, phone
+):
     chat = Chat(moc_mien if workspace == MM else gym).say(f"tra {code}")
     key = "order_code" if tool == "get_order" else "booking_code"
     dumped = chat.call(tool, **{key: code, "phone": phone}).dump()
@@ -109,9 +119,13 @@ def test_three_wrong_attempts_lock_lookups(moc_mien):
     chat = Chat(moc_mien)
     for _ in range(2):
         chat.say("tra đơn").call("get_order", order_code="MM10001", phone="0901234567")
-    locked = chat.say("tra đơn").call("get_order", order_code="MM10001", phone="0901234567")
+    locked = chat.say("tra đơn").call(
+        "get_order", order_code="MM10001", phone="0901234567"
+    )
     assert locked.status == "verification_locked"
-    again = chat.say("số đúng nè").call("get_order", order_code="MM10001", phone="0912345678")
+    again = chat.say("số đúng nè").call(
+        "get_order", order_code="MM10001", phone="0912345678"
+    )
     assert again.status == "verification_locked"
 
 
@@ -128,18 +142,26 @@ def test_booking_lookup_shows_policy_now(moc_mien):
 def test_stock_by_branch(moc_mien):
     result = Chat(moc_mien).say("còn tulip không").call("check_stock", query="tulip")
     stock = {
-        i["sku"]: {s["location_id"]: s["status"] for s in i["stock"]} for i in result.data["items"]
+        i["sku"]: {s["location_id"]: s["status"] for s in i["stock"]}
+        for i in result.data["items"]
     }
     assert stock["BH06"] == {"CN01": "in_stock", "CN02": "out_of_stock"}
 
 
 def test_gym_lookups(gym):
     chat = Chat(gym).say("tra cứu")
-    membership = chat.call("get_order", order_code="ms0001", phone="0900000001").data["order"]
+    membership = chat.call("get_order", order_code="ms0001", phone="0900000001").data[
+        "order"
+    ]
     assert membership["status_label"] == "Đang hoạt động" and membership["period"]
-    slots = chat.call("list_available_slots", date="2026-10-26", service_id="class").data["slots"]
+    slots = chat.call(
+        "list_available_slots", date="2026-10-26", service_id="class"
+    ).data["slots"]
     boxing = next(s for s in slots if s["slot_id"] == "BOX01@2026-10-26T19:00")
-    assert (boxing["remaining"], boxing["available"]) == (0, False)  # "lớp còn chỗ không"
+    assert (boxing["remaining"], boxing["available"]) == (
+        0,
+        False,
+    )  # "lớp còn chỗ không"
 
 
 # ============================================================================ lỗi API
@@ -148,16 +170,25 @@ def test_gym_lookups(gym):
 def test_server_error_is_retried(moc_mien):
     fault = {"endpoint": "get_order", "status": 500, "times": 2}
     httpx.post(f"{moc_mien.url}/_admin/faults", json=fault).raise_for_status()
-    result = Chat(moc_mien).say("tra").call("get_order", order_code="MM10131", phone="0393826437")
+    result = (
+        Chat(moc_mien)
+        .say("tra")
+        .call("get_order", order_code="MM10131", phone="0393826437")
+    )
     assert result.status == "ok"  # lần 3 mới được
 
 
-@pytest.mark.parametrize("fault", [{"status": 500}, {"status": None, "delay_seconds": 1.5}])
+@pytest.mark.parametrize(
+    "fault", [{"status": 500}, {"status": None, "delay_seconds": 1.5}]
+)
 def test_gives_up_after_retries_without_inventing_state(moc_mien, fault):
     httpx.post(
-        f"{moc_mien.url}/_admin/faults", json={"endpoint": "get_order", "times": 3, **fault}
+        f"{moc_mien.url}/_admin/faults",
+        json={"endpoint": "get_order", "times": 3, **fault},
     ).raise_for_status()
-    chat = Chat(moc_mien, timeout=0.5)  # chờ 0,5 giây thay cho 5 giây để test chạy nhanh
+    chat = Chat(
+        moc_mien, timeout=0.5
+    )  # chờ 0,5 giây thay cho 5 giây để test chạy nhanh
     result = chat.say("tra").call("get_order", order_code="MM10131", phone="0393826437")
     assert result.status == "api_unavailable"
     assert "đã thử 3 lần" in result.message and result.data is None
@@ -201,7 +232,9 @@ def test_reschedule_into_full_slot_then_pick_suggestion(moc_mien):
         "phone": "0939111222",
         "new_slot_id": "studio@2026-10-22T14:00",
     }
-    refused = chat.say("đổi TV2003 sang 14h ngày 22/10").call("reschedule_booking", **full)
+    refused = chat.say("đổi TV2003 sang 14h ngày 22/10").call(
+        "reschedule_booking", **full
+    )
     assert refused.status == "slot_unavailable"
     assert refused.alternatives
     assert booking(moc_mien, "TV2003")["start_at"].startswith("2026-10-18T09:00")
@@ -211,7 +244,9 @@ def test_reschedule_into_full_slot_then_pick_suggestion(moc_mien):
         "confirmation_required"
     )
     assert chat.say("đồng ý").call("reschedule_booking", **pick).status == "done"
-    assert booking(moc_mien, "TV2003")["start_at"] == refused.alternatives[0]["start_at"]
+    assert (
+        booking(moc_mien, "TV2003")["start_at"] == refused.alternatives[0]["start_at"]
+    )
 
 
 def test_cancel_contract_loses_deposit_and_waits_for_manager(moc_mien):
@@ -219,11 +254,15 @@ def test_cancel_contract_loses_deposit_and_waits_for_manager(moc_mien):
     args = {"booking_code": "TV2002", "phone": "0905678123", "reason": "Hoãn cưới"}
     asked = chat.say("chị muốn huỷ hợp đồng TV2002").call("cancel_booking", **args)
     assert asked.status == "confirmation_required"
-    assert "0%" in asked.message and "duyệt" in asked.message  # còn 12 ngày -> mất toàn bộ cọc
+    assert (
+        "0%" in asked.message and "duyệt" in asked.message
+    )  # còn 12 ngày -> mất toàn bộ cọc
 
     result = chat.say("ừ huỷ đi em").call("cancel_booking", **args)
     assert result.status == "pending_approval"
-    assert booking(moc_mien, "TV2002")["status"] == "confirmed"  # chưa huỷ khi chưa duyệt
+    assert (
+        booking(moc_mien, "TV2002")["status"] == "confirmed"
+    )  # chưa huỷ khi chưa duyệt
 
     code = result.data["request"]["code"]
     decision = httpx.post(
@@ -240,7 +279,9 @@ def test_gym_reschedule_into_full_class_then_pick_zumba(gym):
         "phone": "0900000001",
         "new_slot_id": "BOX01@2026-10-26T19:00",
     }
-    refused = chat.say("đổi sang lớp boxing tối thứ 2").call("reschedule_booking", **full)
+    refused = chat.say("đổi sang lớp boxing tối thứ 2").call(
+        "reschedule_booking", **full
+    )
     assert refused.status == "slot_unavailable"
     zumba = next(a for a in refused.alternatives if a["slot_id"].startswith("ZUMBA01@"))
 
@@ -261,7 +302,8 @@ def test_gym_create_pt_booking(gym):
         "customer": {"phone": "0900000005", "member_code": "MB0005"},
     }
     assert (
-        chat.say("đặt PT giờ đó").call("create_booking", **args).status == "confirmation_required"
+        chat.say("đặt PT giờ đó").call("create_booking", **args).status
+        == "confirmation_required"
     )
     done = chat.say("chốt").call("create_booking", **args)
     assert done.status == "done"
@@ -273,7 +315,9 @@ def test_gym_late_pt_cancel_has_fee_and_waits_for_approval(gym):
     args = {"booking_code": "BKS002", "phone": "0900000002"}
     asked = chat.say("huỷ buổi PT tối nay").call("cancel_booking", **args)
     assert "200.000đ" in asked.message and "duyệt" in asked.message  # 50% của 400.000đ
-    assert chat.say("đồng ý").call("cancel_booking", **args).status == "pending_approval"
+    assert (
+        chat.say("đồng ý").call("cancel_booking", **args).status == "pending_approval"
+    )
     assert booking(gym, "BKS002")["status"] == "confirmed"
 
 
@@ -281,7 +325,10 @@ def test_gym_free_cancel_after_a_refusal(gym):
     chat = Chat(gym, conversation="gym-free-cancel")
     args = {"booking_code": "BKS003", "phone": "0900000003"}
     chat.say("huỷ lịch yoga BKS003").call("cancel_booking", **args)
-    assert chat.say("để mình nghĩ thêm").call("cancel_booking", **args).status == "declined"
+    assert (
+        chat.say("để mình nghĩ thêm").call("cancel_booking", **args).status
+        == "declined"
+    )
     assert booking(gym, "BKS003")["status"] == "confirmed"
 
     chat.say("thôi huỷ giúp mình lịch BKS003 nhé").call("cancel_booking", **args)

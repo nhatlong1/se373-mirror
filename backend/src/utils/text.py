@@ -13,7 +13,9 @@ _PHONE_IN_TEXT = re.compile(r"(?<!\d)0\d{3} ?\d{3} ?\d{3}(?!\d)")
 def fold(text: str) -> str:
     """Chữ thường, bỏ dấu tiếng Việt: 'Hồng Đỏ' -> 'hong do'."""
     text = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+    return "".join(
+        c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn"
+    )
 
 
 def words(text: str) -> list[str]:
@@ -51,7 +53,9 @@ def mask_phone(phone: str) -> str:
 
 def mask_phones(text: str) -> str:
     """Che mọi SĐT nằm trong một câu."""
-    return _PHONE_IN_TEXT.sub(lambda m: mask_phone(m.group().replace(" ", "")), text or "")
+    return _PHONE_IN_TEXT.sub(
+        lambda m: mask_phone(m.group().replace(" ", "")), text or ""
+    )
 
 
 def mask_args(value: Any) -> Any:

@@ -7,8 +7,15 @@ agent có đủ tool, mô tả đúng cách tiệm gọi tên, tham số riêng 
 from pathlib import Path
 
 import pytest
+
 from business_api.contract import BusinessMeta, Endpoint
-from tools import ConfirmationGate, IdentityGuard, PendingActionStore, ToolService, TurnContext
+from tools import (
+    ConfirmationGate,
+    IdentityGuard,
+    PendingActionStore,
+    ToolService,
+    TurnContext,
+)
 from tools.api_client import BusinessApiClient
 from tools.langchain_tools import build_tools
 from tools.workspace import Workspace
@@ -35,7 +42,7 @@ SPA = BusinessMeta.model_validate(
                     "type": "choice",
                     "required": True,
                     "choices": ["dau", "kho", "hon_hop", "nhay_cam"],
-                },  # fmt: skip
+                },
             ],
         },
         "stock": {"label": "mỹ phẩm bán lẻ"},
@@ -44,15 +51,21 @@ SPA = BusinessMeta.model_validate(
 
 
 def meta(workspace: str) -> BusinessMeta:
-    return BusinessMeta.model_validate_json((DATA / workspace / "meta.json").read_text("utf-8"))
+    return BusinessMeta.model_validate_json(
+        (DATA / workspace / "meta.json").read_text("utf-8")
+    )
 
 
 def tools_for(m: BusinessMeta) -> dict:
     api = BusinessApiClient("http://127.0.0.1:9")  # không gọi API trong các test này
     service = ToolService(
-        Workspace(m.workspace_id, api, m), ConfirmationGate(PendingActionStore()), IdentityGuard()
+        Workspace(m.workspace_id, api, m),
+        ConfirmationGate(PendingActionStore()),
+        IdentityGuard(),
     )
-    return {t.name: t for t in build_tools(TurnContext(m.workspace_id, "c", 1, ""), service)}
+    return {
+        t.name: t for t in build_tools(TurnContext(m.workspace_id, "c", 1, ""), service)
+    }
 
 
 def schema(tools: dict, name: str) -> dict:
@@ -63,7 +76,9 @@ def test_tools_follow_capabilities_in_meta():
     all_tools = set(Endpoint) - {Endpoint.META, Endpoint.CREATE_REQUEST}
     assert set(tools_for(meta("moc-mien-florist"))) == all_tools
     assert set(tools_for(meta("iron-viet-fitness"))) == all_tools
-    assert set(tools_for(SPA)) == all_tools - {Endpoint.GET_ORDER}  # spa không có tra đơn
+    assert set(tools_for(SPA)) == all_tools - {
+        Endpoint.GET_ORDER
+    }  # spa không có tra đơn
 
 
 def test_new_business_needs_only_meta():
@@ -99,10 +114,15 @@ def test_values_from_meta_become_enums():
 
 @pytest.mark.parametrize(
     ("workspace", "required"),
-    [("moc-mien-florist", {"phone", "full_name"}), ("iron-viet-fitness", {"phone", "member_code"})],
+    [
+        ("moc-mien-florist", {"phone", "full_name"}),
+        ("iron-viet-fitness", {"phone", "member_code"}),
+    ],
 )
 def test_customer_fields_follow_meta(workspace, required):
-    customer = schema(tools_for(meta(workspace)), "create_booking")["$defs"]["CustomerArgs"]
+    customer = schema(tools_for(meta(workspace)), "create_booking")["$defs"][
+        "CustomerArgs"
+    ]
     assert set(customer["required"]) == required
 
 
@@ -110,7 +130,9 @@ def test_descriptions_use_each_business_wording_and_point_to_the_right_tool():
     gym = tools_for(meta("iron-viet-fitness"))
     order = gym["get_order"].description
     assert "đăng ký gói tập" in order and "MS0001" in order
-    assert "BKS001" in order and "dùng get_booking" in order  # nhầm mã lịch thì biết đổi tool
+    assert (
+        "BKS001" in order and "dùng get_booking" in order
+    )  # nhầm mã lịch thì biết đổi tool
     assert "mã hội viên" in gym["create_booking"].description
     florist = tools_for(meta("moc-mien-florist"))
     assert "đơn hoa" in florist["get_order"].description
@@ -119,4 +141,7 @@ def test_descriptions_use_each_business_wording_and_point_to_the_right_tool():
 
 def test_write_tools_explain_the_confirmation_gate():
     for name in ("create_booking", "reschedule_booking", "cancel_booking"):
-        assert "confirmation_required" in tools_for(meta("moc-mien-florist"))[name].description
+        assert (
+            "confirmation_required"
+            in tools_for(meta("moc-mien-florist"))[name].description
+        )

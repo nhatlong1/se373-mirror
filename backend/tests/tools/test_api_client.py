@@ -2,6 +2,7 @@
 
 import httpx
 import pytest
+
 from tools.api_client import BusinessApiClient
 
 
@@ -12,13 +13,19 @@ def client_with(handler):
         calls.append(request)
         return handler(request, len(calls))
 
-    http = httpx.Client(base_url="http://mock", transport=httpx.MockTransport(recording))
-    return BusinessApiClient("http://mock", http_client=http, sleep=lambda _: None), calls
+    http = httpx.Client(
+        base_url="http://mock", transport=httpx.MockTransport(recording)
+    )
+    return BusinessApiClient(
+        "http://mock", http_client=http, sleep=lambda _: None
+    ), calls
 
 
 def test_read_retries_server_error_then_succeeds():
     api, calls = client_with(
-        lambda req, n: httpx.Response(500) if n < 3 else httpx.Response(200, json={"ok": 1})
+        lambda req, n: (
+            httpx.Response(500) if n < 3 else httpx.Response(200, json={"ok": 1})
+        )
     )
     resp = api.get("/x")
     assert resp.ok and resp.attempts == 3 and len(calls) == 3
@@ -70,17 +77,30 @@ def test_write_is_retried_when_connection_never_opened():
 
 
 def test_business_error_format_is_normalized():
-    body = {"error": {"code": "SLOT_FULL", "message": "Lớp đã kín", "details": {"a": 1}}}
+    body = {
+        "error": {"code": "SLOT_FULL", "message": "Lớp đã kín", "details": {"a": 1}}
+    }
     api, calls = client_with(lambda req, n: httpx.Response(409, json=body))
     resp = api.post("/consultations", {"dry_run": True}, idempotent=True)
-    assert (resp.error_code, resp.message, resp.details) == ("SLOT_FULL", "Lớp đã kín", {"a": 1})
+    assert (resp.error_code, resp.message, resp.details) == (
+        "SLOT_FULL",
+        "Lớp đã kín",
+        {"a": 1},
+    )
     assert not resp.unavailable and len(calls) == 1  # lỗi 4xx không retry
 
 
 def test_fastapi_default_error_formats_are_normalized():
-    api, _ = client_with(lambda req, n: httpx.Response(404, json={"detail": "Không tìm thấy"}))
-    assert (api.get("/x").error_code, api.get("/x").message) == ("HTTP_404", "Không tìm thấy")
-    api, _ = client_with(lambda req, n: httpx.Response(422, json={"detail": [{"loc": ["phone"]}]}))
+    api, _ = client_with(
+        lambda req, n: httpx.Response(404, json={"detail": "Không tìm thấy"})
+    )
+    assert (api.get("/x").error_code, api.get("/x").message) == (
+        "HTTP_404",
+        "Không tìm thấy",
+    )
+    api, _ = client_with(
+        lambda req, n: httpx.Response(422, json={"detail": [{"loc": ["phone"]}]})
+    )
     assert api.get("/x").error_code == "VALIDATION_ERROR"
 
 

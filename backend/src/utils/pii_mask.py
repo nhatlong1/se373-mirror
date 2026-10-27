@@ -30,7 +30,9 @@ DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")
 # sẵn trong assets/, chỉ cần numpy + tokenizers + safetensors, không cần PyTorch.
 # Đưa thư mục vendor vào sys.path NGAY LÚC IMPORT MODULE (không đợi đến lúc gọi hàm) để mọi
 # lệnh `import pii_tracer_client` từ đâu cũng chạy được, không phụ thuộc thứ tự import.
-_VENDOR_DIR = Path(__file__).resolve().parents[3] / "vendor"  # backend/src/utils -> <repo>/vendor
+_VENDOR_DIR = (
+    Path(__file__).resolve().parents[3] / "vendor"
+)  # backend/src/utils -> <repo>/vendor
 if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
     sys.path.insert(0, str(_VENDOR_DIR))
 
@@ -97,7 +99,9 @@ def _drop_business_code_spans(text: str, spans):
     out = []
     for s in spans:
         span_text = text[s.start : s.end].strip()
-        if s.label in {"account_number", "other_pii"} and _BUSINESS_CODE_RE.fullmatch(span_text):
+        if s.label in {"account_number", "other_pii"} and _BUSINESS_CODE_RE.fullmatch(
+            span_text
+        ):
             continue
         out.append(s)
     return out
@@ -116,7 +120,13 @@ def _complete_digit_boundary(text: str, spans):
     sep = " .-()+"
     out = []
     for s in spans:
-        if s.label not in {"private_phone", "account_number", "cccd", "other_pii", "secret"}:
+        if s.label not in {
+            "private_phone",
+            "account_number",
+            "cccd",
+            "other_pii",
+            "secret",
+        }:
             out.append(s)
             continue
         start, end = s.start, s.end

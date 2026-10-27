@@ -7,11 +7,15 @@ import httpx
 
 class GymAPI:
     def __init__(self, base_url: str | None = None, timeout: float = 8.0):
-        self.base_url = (base_url or os.getenv("GYM_API_BASE_URL", "http://127.0.0.1:8001")).rstrip("/")
+        self.base_url = (
+            base_url or os.getenv("GYM_API_BASE_URL", "http://127.0.0.1:8001")
+        ).rstrip("/")
         self.timeout = timeout
 
     def _get(self, path: str, params: dict | None = None):
-        response = httpx.get(f"{self.base_url}{path}", params=params, timeout=self.timeout)
+        response = httpx.get(
+            f"{self.base_url}{path}", params=params, timeout=self.timeout
+        )
         if response.status_code == 404:
             return {"found": False, "message": "Không tìm thấy dữ liệu phù hợp."}
         response.raise_for_status()
