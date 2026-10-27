@@ -13,18 +13,13 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from api.deps import HEADER_WORKSPACE_ID
+from core.middleware import HEADER_REQUEST_ID
+from mock_apis.app import create_app
+from mock_apis.store import Store
+from tools.api_client import BusinessApiClient
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# Cho phép `import tools`, `import business_api` (backend/src) và `import mock_apis` (gốc repo)
-# khi chạy pytest từ gốc repo hoặc từ backend/.
-sys.path.insert(0, str(REPO_ROOT / "backend" / "src"))
-sys.path.insert(0, str(REPO_ROOT))
-
-from mock_apis.app import create_app  # noqa: E402
-from mock_apis.store import Store  # noqa: E402
-
-from api.deps import HEADER_WORKSPACE_ID  # noqa: E402
-from core.middleware import HEADER_REQUEST_ID  # noqa: E402
-from tools.api_client import BusinessApiClient  # noqa: E402
 
 TEST_MOCK_ENV = {
     "QDRANT_URL": "http://127.0.0.1:6333",

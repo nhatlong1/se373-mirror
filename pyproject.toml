@@ -1,6 +1,5 @@
 # Root pyproject: chỉ chứa cấu hình công cụ dùng chung (ruff, pytest, pre-commit).
 # Dự án Python duy nhất là backend/ (xem backend/pyproject.toml).
-# evals/ và mock_apis/ chạy được nhờ conftest.py thêm backend/src vào sys.path.
 
 [tool.ruff]
 target-version = "py312"
@@ -11,4 +10,5 @@ extend-exclude = ["vendor", "frontend", ".venv"]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
+pythonpath = ["backend/src", "."]
 testpaths = ["evals"]

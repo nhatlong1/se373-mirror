@@ -38,10 +38,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", ".."]
 testpaths = ["tests"]
-# Root evals (../evals) import backend/src packages; they are run from the repo root
-# where conftest.py bootstraps sys.path.
 
 [tool.ruff.lint]
 extend-ignore = ["UP006", "UP035", "BLE001"]
