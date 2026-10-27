@@ -1,28 +1,27 @@
-# Kịch Bản Quay Video Demo Báo Cáo Phase 1: Bootstrap Dự Án
+# Kịch Bản Quay Video Demo Báo Cáo Phase 1: Trọng Tâm UC-03
 
 - **Học phần:** Phát triển Ứng dụng AI / Hệ thống Multi-Agent (SE373)
 - **Đề tài:** **BizCare** – Nền tảng Trợ lý Helpdesk AI Đa Doanh nghiệp (Multi-tenant AI Agent Platform)
-- **Nhóm thực hiện:** Nhóm 2 (5 thành viên)
-- **Thời lượng dự kiến:** 3 phút 30 giây – 4 phút 30 giây
-- **Mục tiêu:** Đáp ứng trọn vẹn 4 tiêu chí nghiệm thu của Phase 1 (Tuần 7).
+- **Use Case Trọng Tâm Nghiệm Thu Phase 1:** **UC-03: Dynamic Business Agent Loop (Tra cứu nghiệp vụ động)**
+- **Thời lượng video:** 3 phút – 3 phút 45 giây
+- **Mục tiêu:** Chứng minh trọn vẹn 4 tiêu chuẩn nghiệm thu của Phase 1 với trọng tâm duy nhất là **UC-03**.
 
 ---
 
-## 📋 Checklist 4 Tiêu Chí Phase 1 Đối Chiếu Trong Video
+## 📋 Đối Chiếu 4 Tiêu Chí Phase 1 Tập Trung Vào UC-03
 
-| # | Yêu Cầu Của Giảng Viên (Phase 1) | Vị Trí Trong Video | Bằng Chứng Thể Hiện |
-|---|----------------------------------|-------------------|----------------------|
-| **1** | Đăng ký nhóm 5 SV, đề tài, use case & người sở hữu | **Scene 1 (0:00 - 0:40)** | Slide phân công 5 thành viên + 5 use case tương ứng |
-| **2** | Khởi tạo repo, CI, codebase ứng dụng & codebase agent | **Scene 2 (0:40 - 1:20)** | Cấu trúc monorepo (`frontend`, `backend`, `mock_apis`) & GitHub Actions CI (`.github/workflows/ci.yml`) |
-| **3** | Agent loop với $\ge$ 2 tool, 1 skill, có log từng bước | **Scene 4 (2:30 - 3:20)** | `UC03Agent` loop, 2 tools (`get_order`, `check_stock`), skill schema động, log trace từng bước & PII masking |
-| **4** | 1 use case chạy từ app tới agent, $\ge$ 10 eval cases | **Scene 3 & 5 (1:20 - 2:30 & 3:20 - 4:00)** | E2E chat tra cứu đơn hàng MM10131 từ web demo; chạy kiểm thử bộ eval với 20 kịch bản |
+| # | Tiêu Chí Giảng Viên Yêu Cầu | Minh Chứng Trọng Tâm UC-03 Trong Video |
+|---|-----------------------------|----------------------------------------|
+| **1** | Đăng ký nhóm 5 SV, đề tài, use case & người sở hữu | Giới thiệu Nhóm 2, đề tài BizCare, công bố **UC-03** là use case nòng cốt bàn giao trong Phase 1. |
+| **2** | Khởi tạo repo, CI, codebase ứng dụng & codebase agent | Monorepo hoàn chỉnh: `frontend/` (widget chat), `backend/` (FastAPI + `UC03Agent`), `mock_apis/`, CI GitHub Actions với kiểm tra linting & security. |
+| **3** | Agent loop với $\ge$ 2 tool, 1 skill, có log từng bước | `UC03Agent` loop (ReAct max 6 turns), 2 tools (`get_order` & `check_stock`), 1 skill (`WorkspaceService` tải schema động không hardcode), log từng bước với PII masking. |
+| **4** | 1 use case chạy được từ app tới agent, $\ge$ 10 eval cases | Demo E2E trực tiếp từ Web Widget &rarr; Backend &rarr; `UC03Agent` &rarr; Mock API Mộc Miên (Port 8010); chạy bộ eval UC-03 với 20 kịch bản chuẩn hoá. |
 
 ---
 
-## 🛠 Chuẩn Bị Trước Khi Bấm Quay (Pre-recording Setup)
+## 🛠 Chuẩn Bị Trước Khi Quay (Pre-recording Setup)
 
-Mở 4 tiến trình dịch vụ ở 4 cửa sổ terminal riêng biệt (hoặc đã chạy sẵn dưới nền):
-
+Khởi động sẵn 4 dịch vụ ở 4 cửa sổ terminal:
 1. **Mock API Mộc Miên Florist (Cổng 8010):**
    ```powershell
    backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010
@@ -37,15 +36,14 @@ Mở 4 tiến trình dịch vụ ở 4 cửa sổ terminal riêng biệt (hoặc
    cd frontend
    pnpm dev
    ```
-4. **Demo Website Server (Cổng 5500):**
+4. **Website Demo Mộc Miên (Cổng 5500):**
    ```powershell
    node demo/serve.mjs
    ```
 
-**Các tab trình duyệt / cửa sổ cần mở sẵn:**
-- Tab 1: Trang chủ Mộc Miên Florist: `http://localhost:5500/moc-mien/`
-- Tab 2: Terminal VS Code đã gõ sẵn lệnh: `backend\.venv\Scripts\python tools/view_trace.py -f`
-- Tab 3: File GitHub Actions CI: `.github/workflows/ci.yml` trên VS Code hoặc GitHub
+**Chuẩn bị sẵn trên màn hình:**
+- Tab trình duyệt 1: `http://localhost:5500/moc-mien/` (Mộc Miên Florist)
+- Cửa sổ VS Code / Terminal: Đang chạy sẵn `backend\.venv\Scripts\python tools/view_trace.py -f`
 
 ---
 
@@ -53,118 +51,93 @@ Mở 4 tiến trình dịch vụ ở 4 cửa sổ terminal riêng biệt (hoặc
 
 ---
 
-### SCENE 1: Giới Thiệu Nhóm, Đề Tài & Phân Công Use Case
-- **Thời lượng:** `0:00 - 0:40` (40 giây)
-- **Màn hình hiển thị:** Slide mở đầu (hoặc README.md) hiển thị tên Nhóm 2, tên đề tài BizCare và bảng phân công thành viên.
-- **Lời thuyết minh (Voiceover):**
-  > *"Kính chào thầy cô và các bạn! Hôm nay, Nhóm 2 xin phép trình bày video báo cáo kết quả thực hiện Phase 1 – Bootstrap dự án môn học SE373.*
+### SCENE 1: Giới Thiệu Nhóm & Trọng Tâm Bàn Giao Phase 1 (UC-03)
+- **Thời lượng:** `0:00 - 0:35` (35 giây)
+- **Màn hình hiển thị:** Slide mở đầu hiển thị Nhóm 2, đề tài BizCare, và nhấn mạnh trọng tâm bàn giao Phase 1: **UC-03: Dynamic Business Tools & Agent Loop**.
+- **Lời thoại (Voiceover):**
+  > *"Kính chào thầy cô và các bạn! Hôm nay, Nhóm 2 xin trình bày video báo cáo nghiệm thu Phase 1 – Bootstrap dự án môn học SE373.*
   >
-  > *Đề tài của nhóm chúng em là **BizCare – Nền tảng Trợ lý Helpdesk AI Đa Doanh Nghiệp (Multi-tenant)**. Dự án được phát triển bởi nhóm 5 thành viên với sự phân công phụ trách các Use Case nòng cốt:*
-  > 1. *Bạn [Tên TV1]: Phụ trách **UC-01** – Phân loại ý định & Định tuyến hội thoại (Intent Classification).*
-  > 2. *Bạn [Tên TV2]: Phụ trách **UC-02** – RAG tri thức chính sách & Câu hỏi thường gặp doanh nghiệp.*
-  > 3. *Bạn [Tên TV3]: Phụ trách **UC-03** – Vòng lặp Agent tra cứu nghiệp vụ động (Dynamic Business Lookup).*
-  > 4. *Bạn [Tên TV4]: Phụ trách **UC-04** – Đặt lịch hẹn dịch vụ và xác nhận giao dịch.*
-  > 5. *Bạn [Tên TV5]: Phụ trách **UC-06 & Observability** – Giám sát thực thi chu trình Agent và Bảo vệ thông tin nhạy cảm PII Masking.*
+  > *Đề tài của nhóm chúng em là **BizCare – Nền tảng Trợ lý Helpdesk AI Đa Doanh Nghiệp**.*
   >
-  > *Sau đây, nhóm xin đi vào kiến trúc hệ thống và quy trình CI/CD."*
+  > *Theo đúng yêu cầu của Phase 1: cần chọn ra 1 Use Case hoàn chỉnh để triển khai từ giao diện tới agent, nhóm chúng em tập trung bàn giao trọn vẹn **UC-03: Vòng lặp Agent tra cứu nghiệp vụ động (Dynamic Business Lookup)**.*
+  >
+  > *Sau đây, nhóm xin bắt đầu với kiến trúc codebase và quy trình tích hợp liên tục CI/CD."*
 
 ---
 
-### SCENE 2: Khởi Tạo Repo, Codebase & CI Pipeline
-- **Thời lượng:** `0:40 - 1:20` (40 giây)
-- **Màn hình hiển thị:**
-  - Cây thư mục trên VS Code: chỉ vào `backend/`, `frontend/`, `demo/`, `mock_apis/`, `evals/`.
-  - Mở file `.github/workflows/ci.yml` và terminal chạy kiểm thử nhanh.
-- **Lời thuyết minh (Voiceover):**
-  > *"Để đáp ứng tiêu chuẩn phần mềm chuyên nghiệp, nhóm đã thiết lập cấu trúc monorepo phân tách rõ ràng:*
-  > - *Thư mục `frontend/`: Ứng dụng widget chat xây dựng bằng Next.js 16 và React, cung cấp mã nhúng `embed.js` chỉ đúng 1 dòng script cho các doanh nghiệp.*
-  > - *Thư mục `backend/`: Xây dựng bằng FastAPI, Pydantic v2 và kiến trúc Agent loop LangChain/LangGraph.*
-  > - *Thư mục `mock_apis/`: Hệ thống dịch vụ giả lập API nghiệp vụ cho 2 tenant mẫu là tiệm hoa Mộc Miên Florist và phòng gym Iron Việt Fitness.*
-  > - *Về quy trình Tích hợp liên tục (CI), nhóm cấu hình GitHub Actions tự động kiểm tra cú pháp với Ruff, quét rò rỉ bí mật với detect-secrets, và chạy toàn bộ bộ test tự động trước mỗi lần gộp code."*
-- **Thao tác terminal minh hoạ:**
+### SCENE 2: Kiến Trúc Codebase & Pipeline CI/CD Của UC-03
+- **Thời lượng:** `0:35 - 1:10` (35 giây)
+- **Màn hình hiển thị:** VS Code cấu trúc monorepo và file `.github/workflows/ci.yml`.
+- **Lời thoại (Voiceover):**
+  > *"Để phục vụ cho UC-03, nhóm đã thiết lập cấu trúc monorepo phân tách rõ ràng:*
+  > - *Tại `frontend/`: Ứng dụng chat widget xây dựng bằng Next.js 16, có thể nhúng vào bất kỳ website doanh nghiệp nào qua thẻ `embed.js`.*
+  > - *Tại `backend/`: Xây dựng bằng FastAPI, chứa tầng điều phối `UC03Agent` kết nối trực tiếp với LLM và hệ thống công cụ nghiệp vụ.*
+  > - *Tại `mock_apis/`: Hệ thống giả lập API nghiệp vụ độc lập của từng doanh nghiệp như tiệm hoa Mộc Miên Florist tại cổng 8010.*
+  > - *Mọi thay đổi đều được kiểm soát chất lượng tự động qua GitHub Actions CI với Ruff linter, quét rò rỉ mã bí mật detect-secrets và bộ test tự động."*
+- **Thao tác terminal:**
   ```powershell
-  backend\.venv\Scripts\python -m pytest backend/tests/observability_tests/ -q
+  backend\.venv\Scripts\python -m pytest backend/tests/test_uc03_agent.py backend/tests/test_chat_endpoint.py -q
   ```
-  *(Chỉ vào kết quả 21 passed hiển thị trong chưa đầy 1 giây).*
+  *(Hiển thị kết quả test đơn vị của agent và endpoint chat pass 100%).*
 
 ---
 
-### SCENE 3: Demo Hoàn Chỉnh Use Case Chạy Từ Ứng Dụng Tới Agent (E2E)
-- **Thời lượng:** `1:20 - 2:30` (70 giây)
-- **Màn hình hiển thị:** Trình duyệt tại trang `http://localhost:5500/moc-mien/`.
-- **Thao tác & Lời thuyết minh (Voiceover):**
-  > *"Bây giờ nhóm xin minh hoạ tiêu chí cốt lõi: 1 use case hoàn chỉnh chạy từ giao diện người dùng tới Agent nghiệp vụ.*
+### SCENE 3: Live Demo E2E – Use Case UC-03 Chạy Từ Ứng Dụng Tới Agent
+- **Thời lượng:** `1:10 - 2:20` (70 giây)
+- **Màn hình hiển thị:** Mở trình duyệt tại trang `http://localhost:5500/moc-mien/`.
+- **Thao tác & Lời thoại (Voiceover):**
+  > *"Bây giờ, nhóm xin minh họa luồng thực tế của UC-03 chạy từ giao diện web tới agent.*
   >
-  > *Đây là website bán hàng mẫu của tiệm hoa Mộc Miên Florist. Doanh nghiệp chỉ cần nhúng 1 dòng script `embed.js` là widget chat BizCare đã xuất hiện ở góc dưới bên phải.*
+  > *Đây là website tiệm hoa Mộc Miên Florist được nhúng widget chat BizCare ở góc phải.*
   >
-  > *Bây giờ, chúng ta đóng vai khách hàng hỏi thăm tình trạng đơn hàng:*
-  > *(Gõ vào khung chat):* **'Kiểm tra giúp em đơn hoa MM10131'**
+  > *Tình huống 1: Khách hàng hỏi đơn nhưng chưa xác thực số điện thoại:*
+  > *(Gõ vào chat):* **'Dạ cho em kiểm tra đơn hoa MM10131'**
   >
-  > *Quý thầy cô có thể thấy: Agent KHÔNG vội vàng gọi API tra cứu bừa bãi. Để tuân thủ chính sách bảo vệ dữ liệu khách hàng, Agent thông báo yêu cầu cung cấp Số điện thoại đặt hàng để xác minh danh tính.*
+  > *Thầy cô có thể thấy: Agent loop tuân thủ nghiêm ngặt chính sách bảo vệ dữ liệu khách hàng. Agent không tự ý gọi API tra cứu đơn khi chưa có số điện thoại chính chủ, mà lịch sự yêu cầu khách hàng cung cấp số điện thoại đã đặt hàng để xác minh.*
   >
-  > *Bây giờ, khách hàng cung cấp số điện thoại:*
-  > *(Gõ vào khung chat):* **'Dạ số điện thoại đặt hàng của em là 0393826437'**
+  > *Tình huống 2: Khách hàng cung cấp đầy đủ thông tin để kích hoạt Tool 1 (`get_order`):*
+  > *(Gõ vào chat):* **'Số điện thoại người đặt là 0393826437 nha shop'**
   >
-  > *Ngay lập tức, Agent nhận diện đầy đủ thông tin, kích hoạt tool `get_order`, gọi tới API nghiệp vụ cổng 8010 của tiệm hoa, xác minh khớp danh tính chị Quách Yến Thảo và phản hồi chính xác trạng thái đơn hàng 'Đang giao' trong khung giờ 08:00 - 10:00!*
+  > *Ngay lập tức, `UC03Agent` phân tích cú pháp, gọi tool `get_order`, kết nối API cổng 8010 của Mộc Miên Florist. Agent xác minh đúng chị Quách Yến Thảo, kiểm tra trạng thái đơn hàng và phản hồi rõ ràng: Đơn đang trong trạng thái 'Đang giao' trong khung giờ 08:00 đến 10:00!*
   >
-  > *Tiếp tục, chúng ta thử nghiệm tool thứ 2 - tra cứu tồn kho sản phẩm:*
-  > *(Gõ vào khung chat):* **'Tiệm mình còn hoa lan hồ điệp trắng không shop?'**
+  > *Tình huống 3: Kích hoạt Tool 2 (`check_stock`) tra cứu tồn kho:*
+  > *(Gõ vào chat):* **'Tiệm mình còn hoa lan hồ điệp trắng không shop?'**
   >
-  > *Agent tự động phân tích và gọi tool `check_stock`, tra cứu kho và phản hồi ngay tiệm còn sẵn hàng!"*
+  > *Agent tự động nhận diện ý định tra cứu sản phẩm, gọi tool `check_stock` và trả về ngay số lượng tồn kho còn sẵn tại tiệm!"*
 
 ---
 
-### SCENE 4: Minh Hoạ Agent Loop, Kỹ Năng Động (Skill) & Log Từng Bước
-- **Thời lượng:** `2:30 - 3:20` (50 giây)
-- **Màn hình hiển thị:** Chuyển sang màn hình terminal VS Code đang chạy `tools/view_trace.py`.
-- **Thao tác & Lời thuyết minh (Voiceover):**
-  > *"Để kiểm chứng tiêu chí: Agent loop $\ge$ 2 tool, 1 skill và ghi log từng bước, nhóm xin mở màn hình giám sát Observability.*
+### SCENE 4: Cận Cảnh Agent Loop, Kỹ Năng Động (Skill) & Ghi Log Từng Bước
+- **Thời lượng:** `2:20 - 3:05` (45 giây)
+- **Màn hình hiển thị:** Chuyển sang terminal đang chạy `backend\.venv\Scripts\python tools/view_trace.py`.
+- **Lời thoại (Voiceover):**
+  > *"Để kiểm chứng cơ chế bên dưới của UC-03, chúng em mở công cụ giám sát trace log:*
   >
-  > *Về **Agent Loop**: Nhóm cài đặt chu trình ReAct loop tại `UC03Agent`, cho phép LLM chủ động quyết định chuỗi gọi tool tối đa 6 bước, có cơ chế Grounding Check đối chiếu dữ kiện thực tế.*
-  >
-  > *Về **Skill**: Agent trang bị skill tải động OpenAPI schema thông qua `WorkspaceService`. Nghĩa là Agent hoàn toàn không bị hardcode cấu trúc của Mộc Miên hay Iron Việt, mà tự động thích ứng theo siêu dữ liệu của từng doanh nghiệp đăng ký.*
-  >
-  > *Về **Log từng bước & Observability**: Mỗi lượt gọi đều được hệ thống `HelpdeskTraceCallbackHandler` ghi vết tỉ mỉ:*
-  > - *Đo lường chính xác độ trễ từng bước tính bằng mili-giây.*
-  > - *Ghi nhận số token tiêu thụ và ước tính chi phí USD.*
-  > - *Ghi rõ tên tool được gọi kèm tham số đầu vào và kết quả trả về.*
-  > - *Đặc biệt, hệ thống PII Masker tự động che giấu 100% số điện thoại và thông tin nhạy cảm của khách thành `[REDACTED_PHONE]` trước khi lưu vết vào file JSONL, bảo đảm an toàn dữ liệu tuyệt đối."*
+  > 1. *Về **Agent Loop**: `UC03Agent` chạy trên chu trình ReAct, giới hạn an toàn tối đa 6 bước gọi tool, có cơ chế Grounding Check đối chiếu dữ kiện thực tế để chống ảo giác (hallucination).*
+  > 2. *Về **Kỹ năng động (Skill)**: Agent sở hữu skill tải động schema qua `WorkspaceService`. Agent không bị hardcode cấu trúc của tiệm hoa, mà đọc siêu dữ liệu và hợp đồng API trực tiếp từ hệ thống của doanh nghiệp.*
+  > 3. *Về **Log từng bước (Step Logging)**: Mỗi lượt trao đổi đều được ghi lại đầy đủ: độ trễ từng bước (latency), số lượng token tiêu thụ, chi phí USD ước tính, tham số tool và kết quả API.*
+  > 4. *Đặc biệt, module PII Masker tự động che giấu số điện thoại khách hàng thành `[REDACTED_PHONE]` trước khi lưu vết, bảo đảm tuyệt đối quyền riêng tư."*
 
 ---
 
-### SCENE 5: Bộ Đánh Giá Chất Lượng (Evaluation $\ge$ 10 Cases)
-- **Thời lượng:** `3:20 - 4:00` (40 giây)
-- **Màn hình hiển thị:** Terminal VS Code chạy script đánh giá `evals/uc03/tool_selection.py`.
+### SCENE 5: Bộ Đánh Giá Chất Lượng Cho UC-03 ($\ge$ 10 Eval Cases)
+- **Thời lượng:** `3:05 - 3:35` (30 giây)
+- **Màn hình hiển thị:** Terminal VS Code chạy kiểm thử bộ kịch bản đánh giá `evals/uc03/`.
 - **Thao tác terminal:**
   ```powershell
   backend\.venv\Scripts\python -m evals.uc03.tool_selection --cases evals/uc03/cases.jsonl --check
   ```
-- **Lời thuyết minh (Voiceover):**
-  > *"Tiêu chí cuối cùng của Phase 1 là xây dựng bộ đánh giá với ít nhất 10 eval cases.*
+- **Lời thoại (Voiceover):**
+  > *"Để bảo đảm chất lượng theo tiêu chí của Phase 1, nhóm đã xây dựng bộ đánh giá tự động cho UC-03 tại `evals/uc03/`.*
   >
-  > *Tại thư mục `evals/uc03/`, nhóm đã xây dựng bộ dữ liệu đánh giá chuẩn hoá gồm **20 kịch bản** kiểm thử khả năng tự chọn tool của Agent (vượt gấp đôi chỉ tiêu 10 cases của đề bài).*
-  >
-  > *Bộ eval bao gồm các trường hợp: khách hỏi bình thường, khách cung cấp thiếu số điện thoại, khách cung cấp thông tin sai lệch, và trường hợp không cần gọi tool.*
-  >
-  > *Ngoài ra, tại thư mục `evals/uc01/`, nhóm cũng đã chuẩn bị sẵn 18 kịch bản cho module Phân loại ý định, sẵn sàng cho các vòng nghiệm thu tiếp theo."*
+  > *Bộ dữ liệu bao gồm **20 kịch bản kiểm thử chuẩn hóa** (gấp đôi yêu cầu tối thiểu 10 cases). Bộ eval đo lường chính xác khả năng tự chọn tool của LLM, xử lý trường hợp thiếu tham số, trường hợp từ chối tra cứu khi chưa đủ thông tin, và kiểm tra tính hợp lệ của tham số trước khi gọi API."*
 
 ---
 
-### SCENE 6: Tổng Kết & Kế Hoạch Phase 2
-- **Thời lượng:** `4:00 - 4:20` (20 giây)
-- **Màn hình hiển thị:** Slide kết thúc hiển thị dòng chữ: *BizCare - Nhóm 2: Hoàn thành 100% mục tiêu Phase 1*.
-- **Lời thuyết minh (Voiceover):**
-  > *"Như vậy, Nhóm 2 đã hoàn thành xuất sắc toàn bộ 4 mục tiêu của Phase 1: từ khởi tạo hạ tầng monorepo, CI/CD, Agent loop đa công cụ, đến việc kết nối thành công ứng dụng thực tế và bộ đánh giá tự động.*
+### SCENE 6: Tổng Kết
+- **Thời lượng:** `3:35 - 3:45` (10 giây)
+- **Màn hình hiển thị:** Slide kết thúc hiển thị: *UC-03 Phase 1 Delivery Complete*.
+- **Lời thoại (Voiceover):**
+  > *"Như vậy, use case trọng tâm UC-03 đã được nhóm hoàn thiện trọn vẹn từ giao diện web, agent loop 2 tools, skill tải động, ghi vết chi tiết đến bộ đánh giá 20 cases.*
   >
-  > *Trong Phase 2 sắp tới, nhóm sẽ tiếp tục hoàn thiện module RAG tri thức chính sách UC-02 và luồng phản biện Reviewer Multi-Agent UC-08.*
-  >
-  > *Xin chân thành cảm ơn thầy cô và các bạn đã chú ý lắng nghe!"*
-
----
-
-## 💡 Mẹo Để Video Đạt Điểm Tối Đa (A+ Tips)
-
-1. **Âm thanh rõ ràng:** Sử dụng tai nghe có mic chống ồn, nói to, dõng dạc, tốc độ vừa phải.
-2. **Độ phân giải video:** Quay màn hình ở độ phân giải Full HD (1920x1080) với tỷ lệ 16:9 (dùng OBS Studio hoặc phím tắt `Windows + Alt + R`).
-3. **Phóng to chữ code/terminal:** Trong VS Code, bấm `Ctrl + =` để tăng cỡ chữ lên 14–16px giúp người chấm dễ nhìn trên video.
-4. **Không để lộ Secret:** Tuyệt đối không mở file `.env` chứa API Key lên màn hình khi quay video.
+  > *Xin chân thành cảm ơn quý thầy cô và các bạn đã theo dõi!"*
