@@ -27,3 +27,24 @@ jobs:
       - name: Detect secrets
         run: |
           git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline --exclude-files '.*\.lock$' --exclude-files '.*-lock\.yaml$' --exclude-files 'package-lock\.json'
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install uv
+          uv pip install --system -e ./backend
+          pip install pytest httpx
+
+      - name: Run unit and integration tests
+        env:
+          OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
+        run: |
+          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc03_agent.py

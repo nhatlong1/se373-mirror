@@ -147,11 +147,7 @@ def require_available(store: Store, slot: Slot, exclude: str | None = None) -> N
     raise ContractError(
         ErrorCode.SLOT_UNAVAILABLE,
         f"{slot.label.split(' (')[0]}: {slot.reason.rstrip('.').lower()}.",
-        {
-            "alternatives": [
-                s.model_dump(mode="json", exclude_none=True) for s in nearby[:MAX_ALTERNATIVES]
-            ]
-        },
+        {"alternatives": [s.model_dump(mode="json", exclude_none=True) for s in nearby[:MAX_ALTERNATIVES]]},
     )
 
 
@@ -164,9 +160,7 @@ def reschedule_check(store: Store, booking: BookingRecord) -> PolicyCheck:
     if hours <= 0:
         return PolicyCheck(allowed=False, reason="Lịch này đã diễn ra, không đổi được.")
     if rule.max_reschedules is not None and booking.reschedule_count >= rule.max_reschedules:
-        return PolicyCheck(
-            allowed=False, reason=f"Lịch này đã đổi tối đa {rule.max_reschedules} lần."
-        )
+        return PolicyCheck(allowed=False, reason=f"Lịch này đã đổi tối đa {rule.max_reschedules} lần.")
     if hours >= rule.reschedule_min_hours:
         return PolicyCheck(allowed=True, reason=f"Còn {hours:.0f} giờ nên đổi được, miễn phí.")
     if rule.late_reschedule == LateChange.APPROVAL:
@@ -178,8 +172,7 @@ def reschedule_check(store: Store, booking: BookingRecord) -> PolicyCheck:
         )
     return PolicyCheck(
         allowed=False,
-        reason=f"Cần đổi lịch trước ít nhất {rule.reschedule_min_hours:g} giờ "
-        f"(hiện còn {hours:.0f} giờ).",
+        reason=f"Cần đổi lịch trước ít nhất {rule.reschedule_min_hours:g} giờ " f"(hiện còn {hours:.0f} giờ).",
     )
 
 

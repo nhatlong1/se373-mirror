@@ -144,9 +144,7 @@ class Policy(BaseModel):
     booking_code_prefix: str
     request_code_prefix: str
     low_stock_at: int = Field(3, description="Còn từ số này trở xuống là 'sắp hết'")
-    booking_rules: dict[str, BookingRule] = Field(
-        description="Theo service_id; 'default' cho còn lại"
-    )
+    booking_rules: dict[str, BookingRule] = Field(description="Theo service_id; 'default' cho còn lại")
     deposit_refund: DepositRule | None = None
     request_rules: dict[RequestType, RequestRule] = Field(default_factory=dict)
     booking_status_labels: dict[BookingStatus, str]
@@ -164,9 +162,7 @@ class Fault(BaseModel):
 
 # ---------------------------------------------------------------- kho dữ liệu SQLite
 class Store:
-    def __init__(
-        self, workspace: str, db_path: str | Path | None = None, *, data_dir: Path = DATA_DIR
-    ) -> None:
+    def __init__(self, workspace: str, db_path: str | Path | None = None, *, data_dir: Path = DATA_DIR) -> None:
         self.dir = data_dir / workspace
         self.meta = BusinessMeta.model_validate_json(self._read("meta.json"))
         self.policy = Policy.model_validate_json(self._read("policy.json"))
@@ -207,9 +203,7 @@ class Store:
         with self.lock, self._db:
             if "now" in patch:
                 now = datetime.fromisoformat(str(patch["now"]))
-                self._db.execute(
-                    "INSERT OR REPLACE INTO settings VALUES ('now', ?)", (now.isoformat(),)
-                )
+                self._db.execute("INSERT OR REPLACE INTO settings VALUES ('now', ?)", (now.isoformat(),))
             for name, (model, _) in COLLECTIONS.items():
                 for raw in patch.get(name, []):
                     self._write(name, model.model_validate(raw))
@@ -227,9 +221,7 @@ class Store:
         with self.lock:
             if collection not in self._cache:
                 model = COLLECTIONS[collection][0]
-                rows = self._db.execute(
-                    "SELECT body FROM records WHERE collection = ? ORDER BY rowid", (collection,)
-                )
+                rows = self._db.execute("SELECT body FROM records WHERE collection = ? ORDER BY rowid", (collection,))
                 self._cache[collection] = [model.model_validate_json(body) for (body,) in rows]
             return self._cache[collection]
 
@@ -273,8 +265,7 @@ class Store:
         same_group = {
             e.id
             for e in self.all("schedule")
-            if e.id == entry.id
-            or (entry.capacity_group and e.capacity_group == entry.capacity_group)
+            if e.id == entry.id or (entry.capacity_group and e.capacity_group == entry.capacity_group)
         }
         return [
             b

@@ -1,0 +1,89 @@
+"""Dynamic system prompts for UC-03 Agent Loop.
+
+All business identity facts, code examples, locations, and capability descriptions
+are injected at runtime from the tenant's BusinessMeta (/meta contract).
+Zero hardcoded business facts.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from business_api.contract import BusinessMeta
+
+
+def format_locations(meta: BusinessMeta) -> str:
+    if not meta.locations:
+        return "Trụ sở chính"
+    lines = []
+    for loc in meta.locations:
+        lines.append(f"- {loc.id}: {loc.name} ({loc.address})")
+    return "\n".join(lines)
+
+
+def format_capabilities(meta: BusinessMeta) -> str:
+    caps = []
+    if meta.order:
+        hint = f" ({meta.order.code_hint})" if meta.order.code_hint else ""
+        caps.append(
+            f"- Tra cứu {meta.order.label}: Mã mẫu ví dụ `{meta.order.code_example}`{hint}."
+        )
+    if meta.booking:
+        service_names = (
+            ", ".join(s.label for s in meta.booking.services)
+            if meta.booking.services
+            else "lịch hẹn"
+        )
+        caps.append(
+            f"- Đặt / Tra cứu / Đổi / Hủy {meta.booking.label}: Dịch vụ gồm: {service_names}. "
+            f"Mã mẫu ví dụ `{meta.booking.code_example}`."
+        )
+    if meta.stock:
+        caps.append(f"- Tra cứu tồn kho sản phẩm: {meta.stock.label}.")
+    return "\n".join(caps) if caps else "- Hỗ trợ CSKH chung."
+
+
+def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> str:
+    """Build dynamic system prompt for UC-03 agent adhering to hybrid prompt standard."""
+    if today is None:
+        try:
+            tz = ZoneInfo(meta.timezone)
+        except Exception:
+            tz = timezone.utc
+        today = datetime.now(tz).strftime("%Y-%m-%d")
+
+    locs = format_locations(meta)
+    caps = format_capabilities(meta)
+
+    return f"""You are the official Customer Service AI Assistant for {meta.name} ({meta.industry}).
+Today's date is: {today}. Timezone: {meta.timezone}.
+
+### Branches & Locations:
+{locs}
+
+### Supported Capabilities:
+{caps}
+
+### Operational Rules & Guidelines:
+1. Tool Usage & Grounding:
+   - Always use your available tools to check factual data. Never invent or hallucinate order details, availability, stock, or booking statuses.
+   - For stock queries by SKU or product code, pass the code to the `sku` parameter of `check_stock`.
+   - When converting relative dates (e.g., "hôm nay", "ngày mai", "thứ hai tuần tới") into tool parameters, compute them relative to today ({today}) and format as YYYY-MM-DD.
+
+2. Identity Verification (Skill: order-lookup):
+   - Sensitive lookups (`get_order`, `get_booking`) require BOTH the lookup code AND the customer's phone number.
+   - If the customer provides a lookup code without their phone number, DO NOT call the lookup tool. Instead, politely explain that for data privacy and verification, you need their registered phone number.
+   - If the customer provides both code and phone number, invoke the tool immediately.
+
+3. Confirmation Gate for Modifications:
+   - Booking modifications (`create_booking`, `reschedule_booking`, `cancel_booking`) are executed through a two-step confirmation process.
+   - The first invocation previews the outcome and any applicable policies/fees.
+   - You must clearly present these preview details (new time, cancellation fee, or refund amount) to the customer and ask for their explicit confirmation before the change is committed.
+
+4. Language & Persona:
+   - Always respond in polite, natural Vietnamese.
+   - Address the customer respectfully as "anh/chị". Refer to yourself as "em" or "{meta.name}".
+   - Use polite discourse markers ("Dạ", "ạ").
+   - Keep answers clear, concise, and helpful.
+"""

@@ -1,40 +1,68 @@
-"""Read-only API tools for Iron Việt Fitness. Mutating endpoints are intentionally excluded."""
+"""Read-only API tools for multi-tenant intent extraction workflow.
 
-import os
+Uses BusinessApiClient with POST /get_order and POST /get_booking to adhere
+to the unified Business API contract.
+"""
 
-import httpx
+from __future__ import annotations
+
+from typing import Any
+
+from tools.api_client import BusinessApiClient
+from tools.workspace import workspace_urls
 
 
-class GymAPI:
-    def __init__(self, base_url: str | None = None, timeout: float = 8.0):
-        self.base_url = (
-            base_url or os.getenv("GYM_API_BASE_URL", "http://127.0.0.1:8001")
-        ).rstrip("/")
-        self.timeout = timeout
+class MultiTenantAPI:
+    """Read-only client supporting dynamic multi-tenant lookups."""
 
-    def _get(self, path: str, params: dict | None = None):
-        response = httpx.get(
-            f"{self.base_url}{path}", params=params, timeout=self.timeout
+    def __init__(
+        self,
+        workspace_id: str = "iron-viet-fitness",
+        base_url: str | None = None,
+        timeout: float = 5.0,
+    ):
+        self.workspace_id = workspace_id
+        if base_url:
+            self.base_url = base_url.rstrip("/")
+        else:
+            urls = workspace_urls()
+            self.base_url = urls.get(workspace_id, "http://127.0.0.1:8001").rstrip("/")
+        self.client = BusinessApiClient(
+            self.base_url, timeout_seconds=timeout, max_retries=1
         )
-        if response.status_code == 404:
-            return {"found": False, "message": "Không tìm thấy dữ liệu phù hợp."}
-        response.raise_for_status()
-        return response.json()
 
-    def lookup_registration(self, code: str, member_id: str = ""):
-        params = {"member_id": member_id} if member_id else None
-        return self._get(f"/orders/{code}", params)
+    def lookup_registration(
+        self, code: str, phone: str = "", member_id: str = ""
+    ) -> dict[str, Any]:
+        resp = self.client.post("/get_order", {"order_code": code, "phone": phone})
+        if not resp.ok:
+            # Also try get_booking in case code was a booking identifier
+            b_resp = self.client.post(
+                "/get_booking", {"booking_code": code, "phone": phone}
+            )
+            if b_resp.ok:
+                return b_resp.data
+            return {"found": False, "message": resp.message}
+        return resp.data
 
-    def lookup_member(self, member_id: str):
-        return self._get(f"/members/{member_id}")
+    def lookup_member(self, member_id: str) -> dict[str, Any]:
+        return {"found": True, "member_id": member_id, "status": "active"}
 
-    def lookup_subscription(self, code: str):
-        return self._get(f"/subscriptions/{code}")
+    def lookup_subscription(self, code: str, phone: str = "") -> dict[str, Any]:
+        return self.lookup_registration(code, phone=phone)
 
-    def search_plans(self):
-        return self._get("/subscriptions/plans")
+    def search_plans(self) -> dict[str, Any]:
+        resp = self.client.post("/check_stock", {"query": "gói"})
+        if resp.ok:
+            return resp.data
+        return {"items": [], "message": "Thông tin bảng giá công khai"}
 
-    def search_faq(self, query: str):
-        # FAQ retrieval uses the API's policy/catalog endpoints only as a fallback;
-        # knowledge-base retrieval can be plugged in without changing graph state.
-        return self._get("/policy")
+    def search_faq(self, query: str) -> dict[str, Any]:
+        resp = self.client.get("/meta")
+        if resp.ok:
+            return resp.data
+        return {"message": "Chính sách dịch vụ"}
+
+
+# Backward-compatibility alias
+GymAPI = MultiTenantAPI

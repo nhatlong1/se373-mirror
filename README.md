@@ -11,11 +11,11 @@
 
 | STT | Thành viên | MSSV / Vai trò | Use Case sở hữu | Mảng K phụ trách | Trạng thái Phase 1 |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| 1 | **Nguyễn Huy Hoàng** | Thành viên | **UC-01:** Phân loại ý định & trích xuất thực thể | K1, K5 | Đạt (17/17 eval cases, 100%) |
-| 2 | **Đặng Kim Long** | Thành viên | **UC-02:** Trả lời FAQ & chính sách có trích dẫn | K3, K7 | Đang thực hiện (Phase 2) |
-| 3 | **Trần Đức Thọ** | Thành viên | **UC-03:** Tra cứu đơn hàng & lịch hẹn qua tool<br/>**UC-04:** Tạo ticket & theo dõi tiến độ | K1, K2<br/>K2, K5 | **UC-03 Sẵn sàng ship Phase 1** (20/20 evals, 26 integration tests) |
-| 4 | **Nguyễn Đức Thuận** | Thành viên | **UC-06:** Bộ nhớ hội thoại & hồ sơ khách quay lại | K4, K8 | Đang thực hiện (Phase 2) |
-| 5 | **Nguyễn Văn Hưng** | Trưởng nhóm | **UC-08:** Reviewer agent kiểm tra câu trả lời | K6, K7 | Đang thực hiện (Phase 2) |
+| 1 | **Hoàng [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-01:** Phân loại ý định & trích xuất thực thể | K1, K5 | Đạt (17/17 eval cases, 100%) |
+| 2 | **Long [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-02:** Trả lời FAQ & chính sách có trích dẫn | K3, K7 | Đang thực hiện (Phase 2) |
+| 3 | **Thọ [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-03:** Tra cứu đơn hàng & lịch hẹn qua tool<br/>**UC-04:** Tạo ticket & theo dõi tiến độ | K1, K2<br/>K2, K5 | **UC-03 Sẵn sàng ship Phase 1** (Agent loop, 20 evals, 26 integration tests) |
+| 4 | **Thuận [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-06:** Bộ nhớ hội thoại & hồ sơ khách quay lại | K4, K8 | Đang thực hiện (Phase 2) |
+| 5 | **Hưng [Điền họ tên]** | MSSV: [Điền MSSV] (Trưởng nhóm) | **UC-08:** Reviewer agent kiểm tra câu trả lời | K6, K7 | Đang thực hiện (Phase 2) |
 
 ---
 

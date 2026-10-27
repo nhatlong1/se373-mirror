@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
+from agents.uc03_agent.prompt import build_uc03_system_prompt  # noqa: E402
 from business_api.contract import BusinessMeta  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
@@ -59,21 +60,7 @@ WORKSPACES = {
     "moc-mien-florist": ("tiệm hoa Mộc Miên ở Cần Thơ", date(2026, 10, 16)),
     "iron-viet-fitness": ("phòng gym Iron Việt Fitness ở TP.HCM", date(2026, 10, 20)),
 }
-# System prompt follows the hybrid architecture:
-# System instructions & tool-calling rules in English; user response directive in Vietnamese.
-SYSTEM = (
-    "You are a customer service assistant for {business}. Today is {today}.\n"
-    "Respond to the customer in concise, polite, natural Vietnamese.\n"
-    "When store data or actions are required, call the appropriate tool.\n"
-    "For write/mutating actions (such as cancel_booking or reschedule), do not call the tool "
-    "on initial request; ask the customer for explicit confirmation first.\n"
-    "Convert any customer-mentioned dates into YYYY-MM-DD for tool arguments.\n"
-    "When checking stock by product code or SKU (e.g., SDR01, BH02), use the sku parameter instead "
-    "of query. Only provide location_id when explicitly requested by the customer.\n"
-    "Identifier hints: Codes starting with MS (gym) or MM (florist) are order_code for get_order; "
-    "codes starting with BK/BKS (gym) or TV (florist) are booking_code for get_booking. "
-    "When the customer provides a phone number with their code, treat it as the order phone and invoke the tool."
-)
+# Dynamic system prompt is built via build_uc03_system_prompt from backend/src/agents/uc03_agent/prompt.py
 
 
 def load_cases(path: Path = CALIB) -> list[dict]:
@@ -139,8 +126,10 @@ def grade(case: dict, tools: dict[str, BaseTool], reply: AIMessage) -> dict:
 
 
 def to_messages(case: dict) -> list:
-    business, today = WORKSPACES[case["workspace"]]
-    messages = [SystemMessage(SYSTEM.format(business=business, today=day_label(today)))]
+    meta_json = (META_DIR / case["workspace"] / "meta.json").read_text(encoding="utf-8")
+    meta = BusinessMeta.model_validate_json(meta_json)
+    _, today = WORKSPACES[case["workspace"]]
+    messages = [SystemMessage(build_uc03_system_prompt(meta, today=str(today)))]
     for m in case["messages"]:
         messages.append(HumanMessage(m["text"]) if m["role"] == "customer" else AIMessage(m["text"]))
     return messages
