@@ -71,7 +71,8 @@ SYSTEM = (
     "When checking stock by product code or SKU (e.g., SDR01, BH02), use the sku parameter instead "
     "of query. Only provide location_id when explicitly requested by the customer.\n"
     "Identifier hints: Codes starting with MS (gym) or MM (florist) are order_code for get_order; "
-    "codes starting with BK/BKS (gym) or TV (florist) are booking_code for get_booking."
+    "codes starting with BK/BKS (gym) or TV (florist) are booking_code for get_booking. "
+    "When the customer provides a phone number with their code, treat it as the order phone and invoke the tool."
 )
 
 
