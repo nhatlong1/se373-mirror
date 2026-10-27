@@ -1,0 +1,549 @@
+"""Chuẩn API nghiệp vụ (Business API Contract) v1: MỌI doanh nghiệp cài cùng một bộ endpoint này.
+
+Platform chỉ lưu `workspace_url` của từng doanh nghiệp. Tool của agent viết MỘT lần và gọi
+`{workspace_url}/<tên endpoint>`: tên endpoint trùng tên tool, body JSON trùng tham số tool.
+Việc dịch dữ liệu nội bộ sang chuẩn này nằm phía doanh nghiệp.
+
+    GET  /meta                  doanh nghiệp tự mô tả: nhãn, mã mẫu, dịch vụ, trường riêng
+    POST /get_order             tra đơn theo mã + SĐT
+    POST /get_booking           tra lịch theo mã + SĐT
+    POST /list_available_slots  khung giờ trong một ngày
+    POST /check_stock           tồn kho
+    POST /create_booking        đặt lịch
+    POST /reschedule_booking    đổi lịch
+    POST /cancel_booking        huỷ lịch
+    POST /create_request        ghi nhận yêu cầu hoàn tiền / đổi trả / giảm giá
+
+`/meta` là phần giúp platform "hiểu" từng tiệm mà không cần code riêng: nhãn và mã mẫu đi vào mô
+tả tool, `extra_fields` thành tham số riêng của create_booking, tiệm không khai báo `stock` thì
+platform không bật check_stock. Tài liệu cho doanh nghiệp: docs/business-api/README.md.
+
+Ghi giữ hai lớp: mỗi schema ghi có `dry_run` TUỲ CHỌN (mặc định `false`) chỉ để KIỂM TRA / xem
+trước (preview, không ghi gì). BizCare dùng nó nội bộ khi lập phiếu hỏi khách; tool của agent
+khi chạy thật KHÔNG gửi `dry_run` — endpoint mặc định ghi thật.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Annotated
+
+from pydantic import BaseModel, Field
+
+CONTRACT_VERSION = "1.0"
+Day = date  # trường tên "date" không được trùng tên với kiểu của nó
+
+
+# ==============================================================================================
+# Enum dùng chung: doanh nghiệp quy trạng thái nội bộ về các giá trị này, kèm *_label để hiển thị
+# ==============================================================================================
+class Endpoint(StrEnum):
+    """Tên endpoint = tên tool của agent."""
+
+    META = "meta"
+    GET_ORDER = "get_order"
+    GET_BOOKING = "get_booking"
+    LIST_AVAILABLE_SLOTS = "list_available_slots"
+    CHECK_STOCK = "check_stock"
+    CREATE_BOOKING = "create_booking"
+    RESCHEDULE_BOOKING = "reschedule_booking"
+    CANCEL_BOOKING = "cancel_booking"
+    CREATE_REQUEST = "create_request"
+
+
+class Capability(StrEnum):
+    """Nhóm nghiệp vụ; tiệm khai báo nhóm nào trong /meta thì platform bật các tool của nhóm đó."""
+
+    ORDER = "order"
+    BOOKING = "booking"
+    STOCK = "stock"
+    REQUEST = "request"
+
+
+class OrderStatus(StrEnum):
+    PENDING = "pending"  # chờ xác nhận / chờ thanh toán
+    CONFIRMED = "confirmed"  # đã xác nhận, chưa xử lý
+    PROCESSING = "processing"  # đang chuẩn bị (cắm hoa, đóng gói...)
+    DELIVERING = "delivering"  # đang giao
+    COMPLETED = "completed"  # đã giao / đã nhận / đã dùng xong
+    FAILED = "failed"  # giao không thành công
+    ACTIVE = "active"  # gói / thẻ đang hiệu lực
+    EXPIRED = "expired"  # gói / thẻ đã hết hạn
+    CANCELLED = "cancelled"
+    REFUNDED = "refunded"
+
+
+class PaymentStatus(StrEnum):
+    UNPAID = "unpaid"
+    PARTIALLY_PAID = "partially_paid"
+    PAID = "paid"
+    REFUND_PENDING = "refund_pending"
+    PARTIALLY_REFUNDED = "partially_refunded"
+    REFUNDED = "refunded"
+
+
+class FulfillmentType(StrEnum):
+    DELIVERY = "delivery"  # giao tận nơi
+    PICKUP = "pickup"  # khách tới lấy
+    ON_SITE = "on_site"  # dùng dịch vụ tại cơ sở (gói tập, liệu trình...)
+
+
+class BookingStatus(StrEnum):
+    CONFIRMED = "confirmed"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    NO_SHOW = "no_show"
+
+
+class StockStatus(StrEnum):
+    IN_STOCK = "in_stock"
+    LOW_STOCK = "low_stock"
+    OUT_OF_STOCK = "out_of_stock"
+
+
+class RequestType(StrEnum):
+    REFUND = "refund"
+    EXCHANGE = "exchange"
+    DISCOUNT = "discount"
+    # Hai loại dưới do tiệm tự tạo khi huỷ / đổi lịch cần duyệt; create_request không nhận.
+    CANCELLATION = "cancellation"
+    RESCHEDULE = "reschedule"
+
+
+class RequestStatus(StrEnum):
+    PENDING_APPROVAL = "pending_approval"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    COMPLETED = "completed"
+
+
+class WriteOutcome(StrEnum):
+    PREVIEW = "preview"  # dry_run=true: đã kiểm tra, CHƯA ghi gì
+    DONE = "done"  # đã ghi
+    PENDING_APPROVAL = "pending_approval"  # đã ghi nhận, chờ nhân viên duyệt (vd huỷ mất cọc)
+
+
+class CustomerField(StrEnum):
+    """Thông tin khách cần thêm (ngoài SĐT) khi đặt lịch."""
+
+    FULL_NAME = "full_name"
+    MEMBER_CODE = "member_code"
+    EMAIL = "email"
+
+
+class FieldType(StrEnum):
+    STRING = "string"
+    INTEGER = "integer"
+    DATE = "date"
+    CHOICE = "choice"
+
+
+class ErrorCode(StrEnum):
+    INVALID_INPUT = "INVALID_INPUT"
+    UNAUTHORIZED = "UNAUTHORIZED"
+    NOT_FOUND_OR_MISMATCH = "NOT_FOUND_OR_MISMATCH"  # sai mã HOẶC sai SĐT: cùng một lỗi
+    SLOT_UNAVAILABLE = "SLOT_UNAVAILABLE"  # khung đã kín: details.alternatives là khung gợi ý
+    NOT_ALLOWED = "NOT_ALLOWED"  # chính sách không cho phép (quá hạn đổi, quá số lần...)
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
+    ErrorCode.INVALID_INPUT: 422,
+    ErrorCode.UNAUTHORIZED: 401,
+    ErrorCode.NOT_FOUND_OR_MISMATCH: 404,
+    ErrorCode.SLOT_UNAVAILABLE: 409,
+    ErrorCode.NOT_ALLOWED: 409,
+    ErrorCode.INTERNAL_ERROR: 500,
+}
+
+Phone = Annotated[
+    str,
+    Field(
+        pattern=r"^0\d{9}$",
+        description="SĐT 10 số bắt đầu bằng 0 (platform đã chuẩn hoá trước khi gửi)",
+        examples=["0912345678"],
+    ),
+]
+Money = Annotated[int, Field(ge=0, description="Số tiền VND, số nguyên")]
+MaskedPhone = Annotated[
+    str,
+    Field(
+        description="SĐT người đặt đã che: 4 số đầu + ' xxx ' + 3 số cuối. Platform đối chiếu lại "
+        "với SĐT khách đưa trước khi cho agent xem dữ liệu.",
+        examples=["0912 xxx 678"],
+    ),
+]
+
+
+# ==============================================================================================
+# GET /meta: doanh nghiệp tự mô tả
+# ==============================================================================================
+class Location(BaseModel):
+    id: str = Field(examples=["CN01"])
+    name: str = Field(examples=["Chi nhánh Ninh Kiều"])
+    address: str | None = None
+
+
+class OrderCapability(BaseModel):
+    label: str = Field(description="Tiệm gọi 'đơn' là gì với khách", examples=["đơn hoa"])
+    code_example: str = Field(description="Một mã đơn mẫu đúng định dạng", examples=["MM10001"])
+    code_hint: str | None = Field(
+        None, description="Khách tìm mã ở đâu", examples=["trong tin nhắn xác nhận đơn"]
+    )
+
+
+class BookingService(BaseModel):
+    id: str = Field(description="Mã dịch vụ đặt lịch", examples=["studio"])
+    label: str = Field(examples=["Tư vấn tại studio"])
+    note: str | None = Field(None, description="Lưu ý: phí, giờ nhận, điều kiện...")
+
+
+class ExtraField(BaseModel):
+    """Trường riêng của tiệm khi đặt lịch; platform thêm vào tham số của tool create_booking."""
+
+    name: str = Field(description="Khoá trong create_booking.extra", examples=["event_date"])
+    label: str = Field(examples=["Ngày diễn ra sự kiện"])
+    type: FieldType
+    required: bool = False
+    choices: list[str] | None = Field(None, description="Giá trị hợp lệ khi type=choice")
+    description: str | None = Field(None, description="Giải thích cho agent cách hỏi / điền")
+
+
+class BookingCapability(BaseModel):
+    label: str = Field(description="Tiệm gọi 'lịch hẹn' là gì", examples=["lịch tư vấn hoa cưới"])
+    code_example: str = Field(examples=["TV2001"])
+    services: list[BookingService] = Field(min_length=1)
+    customer_fields: list[CustomerField] = Field(
+        default_factory=list, description="Ngoài SĐT, khi đặt lịch cần thêm thông tin khách nào"
+    )
+    extra_fields: list[ExtraField] = Field(default_factory=list)
+
+
+class StockCapability(BaseModel):
+    label: str = Field(description="Tiệm bán gì", examples=["hoa và quà tặng"])
+    note: str | None = Field(None, description="Ý nghĩa của quantity, thời gian đặt trước...")
+
+
+class BusinessMeta(BaseModel):
+    contract_version: str = CONTRACT_VERSION
+    workspace_id: str = Field(examples=["moc-mien-florist"])
+    name: str = Field(examples=["Mộc Miên Florist"])
+    industry: str = Field(examples=["Tiệm hoa"])
+    timezone: str = "Asia/Ho_Chi_Minh"
+    locations: list[Location] = Field(default_factory=list)
+    max_failed_verifications: int = Field(
+        3, ge=1, description="policy.yaml: sai mã / SĐT bao nhiêu lần trong một hội thoại thì khoá"
+    )
+    order: OrderCapability | None = Field(None, description="null = tiệm không có tra đơn")
+    booking: BookingCapability | None = Field(None, description="null = tiệm không nhận đặt lịch")
+    stock: StockCapability | None = Field(None, description="null = không có tra tồn kho")
+    request_types: list[RequestType] = Field(
+        default_factory=list, description="Loại yêu cầu tiệm nhận qua create_request"
+    )
+
+
+# ==============================================================================================
+# Dữ liệu trả về
+# ==============================================================================================
+class CustomerOut(BaseModel):
+    full_name: str | None = None
+    phone_masked: MaskedPhone
+
+
+class RequestSummary(BaseModel):
+    code: str = Field(examples=["YC10001"])
+    type: RequestType
+    status: RequestStatus
+    status_label: str | None = None
+    amount_vnd: Money | None = None
+
+
+class LineItem(BaseModel):
+    name: str
+    quantity: int = Field(ge=1)
+    amount_vnd: int = Field(
+        description="Số tiền dòng, VND (số nguyên). Dòng phí (giao hàng, hỏa tốc) và dòng "
+        "giảm giá cũng nằm ở đây: phí dương, giảm giá âm, để tổng các dòng bằng đúng total_vnd."
+    )
+
+
+class Fulfillment(BaseModel):
+    type: FulfillmentType
+    scheduled_date: date | None = None
+    window_label: str | None = Field(None, examples=["10:00–12:00"])
+    address: str | None = None
+    location_id: str | None = None
+    completed_at: datetime | None = None
+
+
+class Period(BaseModel):
+    """Thời hạn của gói / thẻ (đơn dạng đăng ký dịch vụ)."""
+
+    start_date: date
+    end_date: date
+
+
+class TimelineEvent(BaseModel):
+    at: datetime
+    status: OrderStatus | None = None
+    note: str | None = None
+
+
+class Order(BaseModel):
+    code: str = Field(examples=["MM10001"])
+    status: OrderStatus
+    status_label: str = Field(examples=["Đang giao"])
+    customer: CustomerOut
+    items: list[LineItem] = Field(default_factory=list)
+    total_vnd: Money
+    paid_vnd: Money = 0
+    refunded_vnd: Money = 0
+    amount_due_vnd: Money = 0
+    payment_status: PaymentStatus | None = None
+    payment_method_label: str | None = None
+    fulfillment: Fulfillment | None = None
+    period: Period | None = None
+    timeline: list[TimelineEvent] = Field(default_factory=list)
+    requests: list[RequestSummary] = Field(default_factory=list)
+    note: str | None = None
+
+
+class PolicyCheck(BaseModel):
+    """Điều kiện đổi / huỷ tính theo policy.yaml TẠI THỜI ĐIỂM tra cứu."""
+
+    allowed: bool
+    requires_approval: bool = False
+    fee_vnd: Money = 0
+    refund_vnd: Money | None = None
+    reason: str = Field(description="Giải thích ngắn cho khách, kèm mã luật nếu có")
+
+
+class Booking(BaseModel):
+    code: str = Field(examples=["TV2001"])
+    status: BookingStatus
+    status_label: str
+    customer: CustomerOut
+    service_id: str
+    service_label: str
+    start_at: datetime
+    end_at: datetime | None = None
+    location_id: str | None = None
+    resource_name: str | None = Field(None, description="HLV / tư vấn viên / kỹ thuật viên")
+    fee_vnd: Money = 0
+    deposit_vnd: Money = 0
+    details: dict[str, str] = Field(
+        default_factory=dict,
+        description="Thông tin riêng của tiệm để hiển thị, nhãn -> giá trị",
+        examples=[{"Ngày sự kiện": "28/10/2026", "Gói": "Gói Mộc"}],
+    )
+    reschedule: PolicyCheck | None = None
+    cancel: PolicyCheck | None = None
+    pending_request: RequestSummary | None = None
+
+
+class Slot(BaseModel):
+    slot_id: str = Field(
+        description="Mã khung do tiệm đặt; platform truyền lại NGUYÊN VĂN khi đặt / đổi lịch",
+        examples=["studio@2026-10-21T09:00"],
+    )
+    service_id: str
+    service_label: str
+    start_at: datetime
+    end_at: datetime | None = None
+    location_id: str | None = None
+    resource_name: str | None = None
+    capacity: int | None = None
+    remaining: int | None = None
+    available: bool
+    reason: str | None = Field(None, description="Lý do không đặt được, khi available=false")
+    label: str = Field(description="Mô tả ngắn để đọc cho khách")
+
+
+class StockLevel(BaseModel):
+    location_id: str
+    status: StockStatus
+    quantity: int | None = Field(None, ge=0)
+
+
+class StockItem(BaseModel):
+    sku: str
+    name: str
+    unit: str | None = None
+    price_vnd: Money
+    lead_time_hours: int = Field(0, ge=0, description="Cần đặt trước bao nhiêu giờ")
+    note: str | None = None
+    stock: list[StockLevel]
+
+
+# ==============================================================================================
+# Request / response của từng endpoint (request = tham số tool; dry_run tuỳ chọn chỉ để preview)
+# ==============================================================================================
+class GetOrderIn(BaseModel):
+    order_code: str
+    phone: Phone
+
+
+class GetOrderOut(BaseModel):
+    order: Order
+
+
+class GetBookingIn(BaseModel):
+    booking_code: str
+    phone: Phone
+
+
+class GetBookingOut(BaseModel):
+    booking: Booking
+
+
+class ListAvailableSlotsIn(BaseModel):
+    date: Day
+    service_id: str | None = Field(None, description="Lọc theo dịch vụ trong /meta")
+    location_id: str | None = None
+    resource_id: str | None = Field(None, description="Lọc theo HLV / tư vấn viên")
+
+
+class ListAvailableSlotsOut(BaseModel):
+    date: Day
+    slots: list[Slot] = Field(description="Gồm cả khung đã kín (available=false, kèm reason)")
+
+
+class CheckStockIn(BaseModel):
+    query: str | None = Field(
+        None, description="Từ khoá tên sản phẩm; tiệm so khớp không phân biệt dấu và hoa thường"
+    )
+    sku: str | None = None
+    location_id: str | None = None
+
+
+class CheckStockOut(BaseModel):
+    items: list[StockItem]
+    note: str | None = None
+
+
+class CustomerIn(BaseModel):
+    phone: Phone
+    full_name: str | None = None
+    member_code: str | None = None
+    email: str | None = None
+
+
+class CreateBookingIn(BaseModel):
+    slot_id: str = Field(description="Lấy từ list_available_slots")
+    customer: CustomerIn
+    extra: dict[str, str | int] = Field(
+        default_factory=dict, description="Các trường trong meta.booking.extra_fields"
+    )
+    note: str | None = None
+    dry_run: bool = Field(
+        False,
+        description="Tuỳ chọn, chỉ để xem trước (preview): kiểm tra đủ mọi điều kiện nhưng không "
+        "ghi gì. Mặc định false = ghi thật; BizCare không gửi trường này khi chạy tool thật.",
+    )
+
+
+class RescheduleBookingIn(BaseModel):
+    booking_code: str
+    phone: Phone
+    new_slot_id: str = Field(description="Lấy từ list_available_slots")
+    reason: str | None = None
+    dry_run: bool = False
+
+
+class CancelBookingIn(BaseModel):
+    booking_code: str
+    phone: Phone
+    reason: str | None = None
+    dry_run: bool = False
+
+
+class CreateRequestIn(BaseModel):
+    type: RequestType
+    ref_code: str = Field(description="Mã đơn hoặc mã lịch liên quan")
+    phone: Phone
+    reason: str
+    amount_vnd: Money | None = Field(None, description="Số tiền khách yêu cầu (hoàn tiền)")
+    evidence_urls: list[str] = Field(default_factory=list, description="Ảnh / video bằng chứng")
+    dry_run: bool = False
+
+
+class WriteResult(BaseModel):
+    """Kết quả chung của mọi endpoint ghi."""
+
+    outcome: WriteOutcome
+    summary: str = Field(
+        description="Câu tóm tắt do tiệm viết. Với preview, agent đọc nguyên câu này để hỏi khách "
+        "xác nhận, nên phải nêu đủ giờ, phí, mức hoàn, việc cần duyệt."
+    )
+    booking: Booking | None = None
+    request: RequestSummary | None = None
+    fee_vnd: Money = 0
+    refund_vnd: Money | None = None
+    requires_approval: bool = False
+    approval_reason: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ApiErrorBody(BaseModel):
+    code: ErrorCode
+    message: str = Field(description="Câu giải thích bằng tiếng Việt")
+    details: dict | None = Field(
+        None, description="SLOT_UNAVAILABLE: {'alternatives': [Slot, ...]} tối đa 5 khung gợi ý"
+    )
+
+
+class ErrorResponse(BaseModel):
+    error: ApiErrorBody
+
+
+# ==============================================================================================
+# Bảng endpoint: platform, file OpenAPI và bộ test tuân chuẩn đều đọc từ đây
+# ==============================================================================================
+@dataclass(frozen=True)
+class EndpointSpec:
+    request: type[BaseModel]
+    response: type[BaseModel]
+    capability: Capability
+    summary: str
+    write: bool = False  # endpoint ghi: mặc định ghi thật; dry_run=true chỉ để xem trước
+    identity: bool = False  # cần mã + SĐT khớp; sai thì 404 NOT_FOUND_OR_MISMATCH
+
+
+ENDPOINTS: dict[Endpoint, EndpointSpec] = {
+    Endpoint.GET_ORDER: EndpointSpec(
+        GetOrderIn, GetOrderOut, Capability.ORDER, "Tra đơn theo mã đơn + SĐT", identity=True
+    ),
+    Endpoint.GET_BOOKING: EndpointSpec(
+        GetBookingIn, GetBookingOut, Capability.BOOKING, "Tra lịch theo mã + SĐT", identity=True
+    ),
+    Endpoint.LIST_AVAILABLE_SLOTS: EndpointSpec(
+        ListAvailableSlotsIn, ListAvailableSlotsOut, Capability.BOOKING, "Khung giờ trong một ngày"
+    ),
+    Endpoint.CHECK_STOCK: EndpointSpec(
+        CheckStockIn, CheckStockOut, Capability.STOCK, "Tồn kho theo từ khoá / mã sản phẩm"
+    ),
+    Endpoint.CREATE_BOOKING: EndpointSpec(
+        CreateBookingIn, WriteResult, Capability.BOOKING, "Đặt lịch", write=True
+    ),
+    Endpoint.RESCHEDULE_BOOKING: EndpointSpec(
+        RescheduleBookingIn,
+        WriteResult,
+        Capability.BOOKING,
+        "Đổi lịch sang khung khác",
+        write=True,
+        identity=True,
+    ),
+    Endpoint.CANCEL_BOOKING: EndpointSpec(
+        CancelBookingIn, WriteResult, Capability.BOOKING, "Huỷ lịch", write=True, identity=True
+    ),
+    Endpoint.CREATE_REQUEST: EndpointSpec(
+        CreateRequestIn,
+        WriteResult,
+        Capability.REQUEST,
+        "Ghi nhận yêu cầu hoàn tiền / đổi trả / mã giảm giá",
+        write=True,
+        identity=True,
+    ),
+}

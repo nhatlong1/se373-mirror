@@ -47,3 +47,6 @@ node_modules/
 
 # Internal task documentation & local guidelines
 Documents/
+
+# File SQLite lúc chạy của mock API
+mock_apis/.state/

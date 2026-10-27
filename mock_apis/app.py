@@ -1,0 +1,499 @@
+# ruff: noqa: E402  (import đặt sau sys.path bootstrap phía dưới)
+"""FastAPI app của một doanh nghiệp giả lập: 9 endpoint theo chuẩn + /_admin/* cho test và eval.
+
+Endpoint chuẩn dùng thẳng model request / response trong business_api.contract, nên mock luôn
+trả đúng định dạng mà tool của platform chờ.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from datetime import date
+from pathlib import Path
+from typing import Annotated
+
+# Cho phép import utils (backend/src) khi chạy `python -m mock_apis` từ gốc repo.
+_SRC = Path(__file__).resolve().parents[1] / "backend" / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from business_api.contract import (
+    CONTRACT_VERSION,
+    Booking,
+    BookingStatus,
+    BusinessMeta,
+    CancelBookingIn,
+    CheckStockIn,
+    CheckStockOut,
+    CreateBookingIn,
+    CreateRequestIn,
+    CustomerField,
+    CustomerIn,
+    ErrorCode,
+    ErrorResponse,
+    FieldType,
+    GetBookingIn,
+    GetBookingOut,
+    GetOrderIn,
+    GetOrderOut,
+    ListAvailableSlotsIn,
+    ListAvailableSlotsOut,
+    Order,
+    RequestStatus,
+    RequestSummary,
+    RequestType,
+    RescheduleBookingIn,
+    StockItem,
+    StockLevel,
+    StockStatus,
+    WriteOutcome,
+    WriteResult,
+)
+from fastapi import Body, FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from utils.text import fold  # noqa: E402  (đặt sau sys.path trên)
+
+from mock_apis import rules
+from mock_apis.rules import ContractError, mask, vnd, when
+from mock_apis.store import BookingRecord, Customer, Fault, RequestRecord, Store
+
+MISMATCH_MESSAGE = "Không tìm thấy thông tin khớp với mã và số điện thoại đã cung cấp."
+REQUEST_TYPE_VI = {
+    RequestType.REFUND: "hoàn tiền",
+    RequestType.EXCHANGE: "đổi trả",
+    RequestType.DISCOUNT: "mã giảm giá",
+    RequestType.CANCELLATION: "huỷ lịch",
+    RequestType.RESCHEDULE: "đổi lịch",
+}
+MAX_STOCK_ITEMS = 10
+
+
+class Decision(BaseModel):
+    decision: RequestStatus  # approved | rejected
+    note: str | None = None
+
+
+def _error(status: int, code: ErrorCode, message: str, details: dict | None = None):
+    body = ErrorResponse(error={"code": code, "message": message, "details": details})
+    return JSONResponse(status_code=status, content=body.model_dump(mode="json", exclude_none=True))
+
+
+def _mismatch():
+    raise ContractError(ErrorCode.NOT_FOUND_OR_MISMATCH, MISMATCH_MESSAGE)
+
+
+def create_app(workspace: str, store: Store | None = None) -> FastAPI:
+    store = store or Store(workspace)
+    app = FastAPI(title=f"Mock API: {store.meta.name}", version=CONTRACT_VERSION)
+    app.state.store = store
+    label = store.meta.booking.label if store.meta.booking else "lịch hẹn"
+
+    # ------------------------------------------------------------ lỗi và sự cố giả lập
+    @app.exception_handler(ContractError)
+    async def contract_error(request: Request, exc: ContractError):
+        return _error(exc.status, exc.code, exc.message, exc.details)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request: Request, exc: RequestValidationError):
+        reasons = "; ".join(
+            f"{'.'.join(str(p) for p in err['loc'][1:])}: {err['msg']}" for err in exc.errors()
+        )
+        return _error(422, ErrorCode.INVALID_INPUT, f"Dữ liệu gửi lên không hợp lệ: {reasons}")
+
+    @app.middleware("http")
+    async def simulated_faults(request: Request, call_next):
+        endpoint = request.url.path.strip("/")
+        fault = store.faults.get(endpoint)
+        if fault:
+            fault.times -= 1
+            if fault.times <= 0:
+                store.faults.pop(endpoint)
+            await asyncio.sleep(fault.delay_seconds)
+            if fault.status:
+                return _error(fault.status, ErrorCode.INTERNAL_ERROR, "Lỗi giả lập phía tiệm.")
+        return await call_next(request)
+
+    # ------------------------------------------------------------ chuyển bản ghi nội bộ ra chuẩn
+    def public_customer(c: Customer) -> dict:
+        return {"full_name": c.full_name, "phone_masked": mask(c.phone)}
+
+    def public_booking(b: BookingRecord) -> Booking:
+        pending = next(
+            (
+                r
+                for r in store.all("requests")
+                if r.ref_code == b.code and r.status == RequestStatus.PENDING_APPROVAL
+            ),
+            None,
+        )
+        return Booking.model_validate(
+            {
+                **b.model_dump(exclude={"schedule_id", "extra", "reschedule_count"}),
+                "customer": public_customer(b.customer),
+                "reschedule": rules.reschedule_check(store, b),
+                "cancel": rules.cancel_check(store, b),
+                "pending_request": pending and RequestSummary.model_validate(pending.model_dump()),
+            }
+        )
+
+    def new_request(
+        kind: RequestType, ref_code: str, phone: str, *, needs_approval: bool, **extra
+    ) -> RequestRecord:
+        """Tạo yêu cầu; có yêu cầu cùng loại đang chờ duyệt thì trả lại cái cũ, không tạo trùng."""
+        for r in store.all("requests"):
+            same = r.ref_code == ref_code and r.type == kind
+            if same and r.status == RequestStatus.PENDING_APPROVAL:
+                return r
+        status = RequestStatus.PENDING_APPROVAL if needs_approval else RequestStatus.APPROVED
+        record = RequestRecord(
+            code=store.next_code(store.policy.request_code_prefix, "requests"),
+            type=kind,
+            status=status,
+            status_label=store.policy.request_status_labels[status],
+            ref_code=ref_code,
+            phone=phone,
+            created_at=store.now,
+            **extra,
+        )
+        store.save("requests", record)
+        return record
+
+    def summary_of(r: RequestRecord) -> RequestSummary:
+        return RequestSummary.model_validate(r.model_dump())
+
+    def move(b: BookingRecord, slot_id: str) -> None:
+        entry, slot = rules.find_slot(store, slot_id, exclude=b.code)
+        rules.require_available(store, slot, exclude=b.code)
+        b.schedule_id, b.start_at, b.end_at = entry.id, slot.start_at, slot.end_at
+        b.location_id, b.resource_name = entry.location_id, entry.resource_name
+        b.reschedule_count += 1
+        store.save("bookings", b)
+
+    def cancel(b: BookingRecord, fee: int) -> None:
+        b.status = BookingStatus.CANCELLED
+        b.status_label = store.policy.booking_status_labels[BookingStatus.CANCELLED]
+        b.fee_vnd = fee
+        store.save("bookings", b)
+
+    def check_customer(customer: CustomerIn) -> Customer:
+        required = store.meta.booking.customer_fields
+        for field in required:
+            if not getattr(customer, field):
+                raise ContractError(ErrorCode.INVALID_INPUT, f"Thiếu thông tin khách: {field}.")
+        known = store.customer(customer.phone)
+        if CustomerField.MEMBER_CODE in required:
+            if not known or known.member_code != customer.member_code.strip().upper():
+                raise ContractError(
+                    ErrorCode.INVALID_INPUT,
+                    "Không xác minh được hội viên với mã hội viên và SĐT đã cung cấp.",
+                )
+        name = customer.full_name or (known.full_name if known else None)
+        return Customer(phone=customer.phone, full_name=name, member_code=customer.member_code)
+
+    def check_extra(extra: dict) -> dict[str, str]:
+        """Kiểm tra extra theo meta.booking.extra_fields; trả về bảng hiển thị nhãn -> giá trị."""
+        fields = {f.name: f for f in store.meta.booking.extra_fields}
+        unknown = set(extra) - set(fields)
+        if unknown:
+            raise ContractError(ErrorCode.INVALID_INPUT, f"Trường không có trong /meta: {unknown}.")
+        details = {}
+        for f in fields.values():
+            value = extra.get(f.name)
+            if value in (None, ""):
+                if f.required:
+                    raise ContractError(ErrorCode.INVALID_INPUT, f"Thiếu {f.label} ({f.name}).")
+                continue
+            try:
+                if f.type == FieldType.CHOICE and value not in f.choices:
+                    raise ValueError(f"chỉ nhận {f.choices}")
+                if f.type == FieldType.DATE:
+                    value = f"{date.fromisoformat(str(value)):%d/%m/%Y}"
+                if f.type == FieldType.INTEGER:
+                    value = int(value)
+            except ValueError as exc:
+                raise ContractError(ErrorCode.INVALID_INPUT, f"{f.label} sai: {exc}.") from exc
+            details[f.label] = str(value)
+        return details
+
+    # ------------------------------------------------------------ endpoint chuẩn
+    @app.get("/meta", response_model=BusinessMeta, response_model_exclude_none=True)
+    def meta():
+        return store.meta
+
+    @app.post("/get_order", response_model=GetOrderOut, response_model_exclude_none=True)
+    def get_order(body: GetOrderIn):
+        order = store.order(body.order_code, body.phone) or _mismatch()
+        public = {**order.model_dump(), "customer": public_customer(order.customer)}
+        return GetOrderOut(order=Order.model_validate(public))
+
+    @app.post("/get_booking", response_model=GetBookingOut, response_model_exclude_none=True)
+    def get_booking(body: GetBookingIn):
+        booking = store.booking(body.booking_code, body.phone) or _mismatch()
+        return GetBookingOut(booking=public_booking(booking))
+
+    @app.post(
+        "/list_available_slots",
+        response_model=ListAvailableSlotsOut,
+        response_model_exclude_none=True,
+    )
+    def list_available_slots(body: ListAvailableSlotsIn):
+        slots = rules.slots_for_day(
+            store, body.date, body.service_id, body.location_id, body.resource_id
+        )
+        return ListAvailableSlotsOut(date=body.date, slots=slots)
+
+    def check_stock(body: CheckStockIn):
+        if not (body.query or body.sku):
+            raise ContractError(ErrorCode.INVALID_INPUT, "Cần query hoặc sku.")
+        words = fold(body.query or "").split()
+        found = []
+        for p in store.all("products"):
+            if body.sku and p.sku != body.sku.strip().upper():
+                continue
+            if words and not set(words) <= set(fold(f"{p.name} {p.search_terms}").split()):
+                continue
+            levels = [
+                StockLevel(location_id=loc, status=_stock_status(store, qty), quantity=qty)
+                for loc, qty in p.stock.items()
+                if body.location_id in (None, loc)
+            ]
+            found.append(StockItem(**p.model_dump(exclude={"stock", "search_terms"}), stock=levels))
+        return CheckStockOut(items=found[:MAX_STOCK_ITEMS], note=store.meta.stock.note)
+
+    if store.meta.stock:  # tiệm không khai báo nhóm "stock" trong /meta thì không có endpoint này
+        app.post("/check_stock", response_model=CheckStockOut, response_model_exclude_none=True)(
+            check_stock
+        )
+
+    @app.post("/create_booking", response_model=WriteResult, response_model_exclude_none=True)
+    def create_booking(body: CreateBookingIn):
+        with store.lock:
+            entry, slot = rules.find_slot(store, body.slot_id)
+            customer = check_customer(body.customer)
+            details = check_extra(body.extra)
+            if any(b.customer.phone == customer.phone for b in store.booked(entry, slot.start_at)):
+                raise ContractError(ErrorCode.NOT_ALLOWED, "Khách đã có lịch ở khung giờ này.")
+            rules.require_available(store, slot)
+            place = slot.label.split(" (")[0]
+            who = customer.full_name or "khách"
+            extra_text = "".join(f"; {k.lower()}: {v}" for k, v in details.items())
+            fee_text = f" Phí {vnd(entry.fee_vnd)}." if entry.fee_vnd else " Miễn phí."
+            summary = f"Đặt {label}: {place} cho {who} (SĐT {mask(customer.phone)}){extra_text}."
+            if body.dry_run:
+                return WriteResult(
+                    outcome=WriteOutcome.PREVIEW, summary=summary + fee_text, fee_vnd=entry.fee_vnd
+                )
+            record = BookingRecord(
+                code=store.next_code(store.policy.booking_code_prefix, "bookings"),
+                status=BookingStatus.CONFIRMED,
+                status_label=store.policy.booking_status_labels[BookingStatus.CONFIRMED],
+                customer=customer,
+                service_id=entry.service_id,
+                service_label=slot.service_label,
+                start_at=slot.start_at,
+                end_at=slot.end_at,
+                location_id=entry.location_id,
+                resource_name=entry.resource_name,
+                fee_vnd=entry.fee_vnd,
+                details=details,
+                schedule_id=entry.id,
+                extra=body.extra,
+            )
+            store.save("bookings", record)
+            return WriteResult(
+                outcome=WriteOutcome.DONE,
+                summary=f"Đã đặt lịch {record.code}: {place}.{fee_text}",
+                booking=public_booking(record),
+                fee_vnd=entry.fee_vnd,
+            )
+
+    @app.post("/reschedule_booking", response_model=WriteResult, response_model_exclude_none=True)
+    def reschedule_booking(body: RescheduleBookingIn, response: Response):
+        with store.lock:
+            booking = store.booking(body.booking_code, body.phone) or _mismatch()
+            check = rules.reschedule_check(store, booking)
+            if not check.allowed:
+                raise ContractError(ErrorCode.NOT_ALLOWED, check.reason)
+            entry, slot = rules.find_slot(store, body.new_slot_id, exclude=booking.code)
+            if entry.service_id != booking.service_id:
+                raise ContractError(
+                    ErrorCode.NOT_ALLOWED,
+                    f"Chỉ đổi sang khung cùng loại dịch vụ ({booking.service_label}).",
+                )
+            rules.require_available(store, slot, exclude=booking.code)
+            target = slot.label.split(" (")[0]
+            summary = f"Đổi lịch {booking.code} từ {when(booking.start_at)} sang {target}."
+            approval = check.reason if check.requires_approval else None
+            if approval:
+                summary += f" {approval}"
+            if body.dry_run:
+                return WriteResult(
+                    outcome=WriteOutcome.PREVIEW,
+                    summary=summary,
+                    booking=public_booking(booking),
+                    requires_approval=check.requires_approval,
+                    approval_reason=approval,
+                )
+            if approval:
+                request = new_request(
+                    RequestType.RESCHEDULE,
+                    booking.code,
+                    booking.customer.phone,
+                    needs_approval=True,
+                    reason=body.reason,
+                    change={"slot_id": body.new_slot_id},
+                )
+                response.status_code = 202
+                return WriteResult(
+                    outcome=WriteOutcome.PENDING_APPROVAL,
+                    summary=f"Đã gửi yêu cầu đổi lịch {booking.code} ({request.code}), "
+                    "lịch giữ nguyên cho tới khi nhân viên duyệt.",
+                    request=summary_of(request),
+                    requires_approval=True,
+                    approval_reason=approval,
+                )
+            move(booking, body.new_slot_id)
+            return WriteResult(
+                outcome=WriteOutcome.DONE,
+                summary=f"Đã đổi lịch {booking.code} sang {target}.",
+                booking=public_booking(booking),
+            )
+
+    @app.post("/cancel_booking", response_model=WriteResult, response_model_exclude_none=True)
+    def cancel_booking(body: CancelBookingIn, response: Response):
+        with store.lock:
+            booking = store.booking(body.booking_code, body.phone) or _mismatch()
+            check = rules.cancel_check(store, booking)
+            if not check.allowed:
+                raise ContractError(ErrorCode.NOT_ALLOWED, check.reason)
+            summary = f"Huỷ {label} {booking.code} ({when(booking.start_at)}). {check.reason}"
+            money = {"fee_vnd": check.fee_vnd, "refund_vnd": check.refund_vnd}
+            approval = check.reason if check.requires_approval else None
+            if body.dry_run:
+                return WriteResult(
+                    outcome=WriteOutcome.PREVIEW,
+                    summary=summary,
+                    requires_approval=check.requires_approval,
+                    approval_reason=approval,
+                    **money,
+                )
+            if approval:
+                request = new_request(
+                    RequestType.CANCELLATION,
+                    booking.code,
+                    booking.customer.phone,
+                    needs_approval=True,
+                    reason=body.reason,
+                    amount_vnd=check.refund_vnd,
+                    change=money,
+                )
+                response.status_code = 202
+                return WriteResult(
+                    outcome=WriteOutcome.PENDING_APPROVAL,
+                    summary=f"Đã gửi yêu cầu huỷ {booking.code} ({request.code}), lịch giữ "
+                    "nguyên cho tới khi nhân viên duyệt.",
+                    request=summary_of(request),
+                    requires_approval=True,
+                    approval_reason=approval,
+                    **money,
+                )
+            cancel(booking, check.fee_vnd)
+            return WriteResult(
+                outcome=WriteOutcome.DONE,
+                summary=f"Đã huỷ {booking.code}.",
+                booking=public_booking(booking),
+                **money,
+            )
+
+    @app.post("/create_request", response_model=WriteResult, response_model_exclude_none=True)
+    def create_request(body: CreateRequestIn, response: Response):
+        with store.lock:
+            if body.type not in store.meta.request_types:
+                raise ContractError(
+                    ErrorCode.INVALID_INPUT, f"Tiệm không nhận yêu cầu {body.type}."
+                )
+            ref = store.order(body.ref_code, body.phone) or store.booking(body.ref_code, body.phone)
+            if ref is None:
+                _mismatch()
+            needs = rules.request_needs_approval(store, body.type, body.amount_vnd)
+            amount = f" {vnd(body.amount_vnd)}" if body.amount_vnd else ""
+            summary = f"Ghi nhận yêu cầu {REQUEST_TYPE_VI[body.type]}{amount} cho {ref.code}" + (
+                ", cần nhân viên duyệt." if needs else ", được duyệt tự động theo chính sách."
+            )
+            if body.dry_run:
+                return WriteResult(
+                    outcome=WriteOutcome.PREVIEW, summary=summary, requires_approval=needs
+                )
+            request = new_request(
+                body.type,
+                ref.code,
+                body.phone,
+                needs_approval=needs,
+                reason=body.reason,
+                amount_vnd=body.amount_vnd,
+            )
+            if needs:
+                response.status_code = 202
+            return WriteResult(
+                outcome=WriteOutcome.PENDING_APPROVAL if needs else WriteOutcome.DONE,
+                summary=f"Đã ghi nhận yêu cầu {request.code}: {summary}",
+                request=summary_of(request),
+                requires_approval=needs,
+            )
+
+    # ------------------------------------------------------------ admin: test, eval, nhân viên
+    @app.post("/_admin/reset", tags=["admin"])
+    def admin_reset():
+        """Quay về đúng dữ liệu trong data.json, xoá sự cố giả lập."""
+        store.reset()
+        return {"now": store.now}
+
+    @app.post("/_admin/load", tags=["admin"])
+    def admin_load(patch: Annotated[dict, Body()]):
+        """Nạp kịch bản: {"now": ..., "bookings": [...], ...}; bản ghi trùng mã thì thay thế."""
+        return {"loaded": store.load(patch), "now": store.now}
+
+    @app.get("/_admin/state", tags=["admin"])
+    def admin_state():
+        return store.snapshot()
+
+    @app.post("/_admin/faults", tags=["admin"])
+    def admin_fault(fault: Fault):
+        store.faults[fault.endpoint.strip("/")] = fault
+        return {"faults": list(store.faults)}
+
+    @app.delete("/_admin/faults", tags=["admin"])
+    def admin_clear_faults():
+        store.faults.clear()
+        return {"faults": []}
+
+    @app.post("/_admin/requests/{code}/decision", tags=["admin"])
+    def admin_decide(code: str, body: Decision):
+        """Nhân viên duyệt / từ chối yêu cầu; duyệt huỷ / đổi lịch thì thực hiện luôn."""
+        with store.lock:
+            request = store.request(code)
+            if request is None or request.status != RequestStatus.PENDING_APPROVAL:
+                raise ContractError(ErrorCode.NOT_ALLOWED, f"Không có yêu cầu {code} đang chờ.")
+            if body.decision == RequestStatus.APPROVED:
+                booking = store.booking(request.ref_code)
+                if request.type == RequestType.CANCELLATION:
+                    cancel(booking, request.change.get("fee_vnd", 0))
+                elif request.type == RequestType.RESCHEDULE:
+                    move(booking, request.change["slot_id"])
+            elif body.decision != RequestStatus.REJECTED:
+                raise ContractError(ErrorCode.INVALID_INPUT, "decision chỉ nhận approved/rejected.")
+            request.status = body.decision
+            request.status_label = store.policy.request_status_labels[body.decision]
+            store.save("requests", request)
+            return summary_of(request)
+
+    return app
+
+
+def _stock_status(store: Store, quantity: int) -> StockStatus:
+    if quantity <= 0:
+        return StockStatus.OUT_OF_STOCK
+    return StockStatus.LOW_STOCK if quantity <= store.policy.low_stock_at else StockStatus.IN_STOCK

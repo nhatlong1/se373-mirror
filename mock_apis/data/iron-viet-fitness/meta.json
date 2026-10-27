@@ -1,0 +1,54 @@
+{
+  "contract_version": "1.0",
+  "workspace_id": "iron-viet-fitness",
+  "name": "Iron Việt Fitness",
+  "industry": "Phòng gym, lớp tập nhóm và PT",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "locations": [
+    {
+      "id": "quan-7",
+      "name": "Quận 7",
+      "address": "123 Nguyễn Thị Thập, Quận 7, TP.HCM"
+    },
+    {
+      "id": "quan-4",
+      "name": "Quận 4",
+      "address": "456 Khánh Hội, Quận 4, TP.HCM"
+    }
+  ],
+  "max_failed_verifications": 3,
+  "order": {
+    "label": "đăng ký gói tập / thẻ hội viên",
+    "code_example": "MS0001",
+    "code_hint": "trong email xác nhận đăng ký gói"
+  },
+  "booking": {
+    "label": "lịch tập lớp nhóm / buổi PT",
+    "code_example": "BKS001",
+    "services": [
+      {
+        "id": "class",
+        "label": "Lớp tập nhóm",
+        "note": "Đặt trước tối thiểu 1 giờ, tối đa 7 ngày; mỗi hội viên 1 chỗ mỗi buổi"
+      },
+      {
+        "id": "pt",
+        "label": "Buổi PT 1 kèm 1",
+        "note": "Đặt trước tối thiểu 12 giờ; có phí theo HLV"
+      }
+    ],
+    "customer_fields": [
+      "member_code"
+    ],
+    "extra_fields": []
+  },
+  "stock": {
+    "label": "găng tay, phụ kiện tập và nước tăng lực (bán tại quầy)",
+    "note": "quantity là số lượng thực tế tại chi nhánh"
+  },
+  "request_types": [
+    "refund",
+    "exchange",
+    "discount"
+  ]
+}

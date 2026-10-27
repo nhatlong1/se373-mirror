@@ -1,0 +1,142 @@
+[
+  {
+    "title": "Tra đơn đang giao (mã + SĐT khớp)",
+    "workspace": "moc-mien-florist",
+    "endpoint": "get_order",
+    "request": {"order_code": "MM10131", "phone": "0393826437"},
+    "http_status": 200,
+    "response": {
+      "order": {
+        "code": "MM10131",
+        "status": "delivering",
+        "status_label": "Đang giao",
+        "customer": {"full_name": "Quách Yến Thảo", "phone_masked": "0393 xxx 437"},
+        "items": [{"name": "Kệ Chia Buồn Thanh Thản (2 tầng)", "quantity": 1, "amount_vnd": 2500000}],
+        "total_vnd": 2375000,
+        "paid_vnd": 2375000,
+        "amount_due_vnd": 0,
+        "payment_status": "paid",
+        "payment_method_label": "Chuyển khoản ngân hàng",
+        "fulfillment": {
+          "type": "delivery",
+          "scheduled_date": "2026-10-16",
+          "window_label": "08:00–10:00",
+          "address": "144/9 Trần Quang Diệu, phường Long Tuyền, TP. Cần Thơ",
+          "location_id": "CN02"
+        },
+        "timeline": [{"at": "2026-10-16T02:57:00+07:00", "status": "confirmed", "note": "Đã nhận thanh toán."}]
+      }
+    }
+  },
+  {
+    "title": "Mã đúng nhưng SĐT sai: cùng một lỗi với mã không tồn tại",
+    "workspace": "moc-mien-florist",
+    "endpoint": "get_order",
+    "request": {"order_code": "MM10001", "phone": "0901234567"},
+    "http_status": 404,
+    "response": {
+      "error": {
+        "code": "NOT_FOUND_OR_MISMATCH",
+        "message": "Không tìm thấy thông tin khớp với mã và số điện thoại đã cung cấp."
+      }
+    }
+  },
+  {
+    "title": "Khung giờ lớp nhóm trong một ngày (gồm cả lớp đã kín)",
+    "workspace": "iron-viet-fitness",
+    "endpoint": "list_available_slots",
+    "request": {"date": "2026-10-26", "service_id": "class", "location_id": "quan-7"},
+    "http_status": 200,
+    "response": {
+      "date": "2026-10-26",
+      "slots": [
+        {
+          "slot_id": "BOX01@2026-10-26T19:00",
+          "service_id": "class",
+          "service_label": "Lớp tập nhóm",
+          "start_at": "2026-10-26T19:00:00+07:00",
+          "end_at": "2026-10-26T20:00:00+07:00",
+          "location_id": "quan-7",
+          "resource_name": "Trần Quốc Bảo",
+          "capacity": 12,
+          "remaining": 0,
+          "available": false,
+          "reason": "Lớp đã kín chỗ.",
+          "label": "Boxing Cơ Bản 19:00 Thứ Hai 26/10 tại Quận 7 (đã kín)"
+        },
+        {
+          "slot_id": "ZUMBA01@2026-10-26T19:30",
+          "service_id": "class",
+          "service_label": "Lớp tập nhóm",
+          "start_at": "2026-10-26T19:30:00+07:00",
+          "end_at": "2026-10-26T20:30:00+07:00",
+          "location_id": "quan-7",
+          "resource_name": "Phạm Thu Trang",
+          "capacity": 25,
+          "remaining": 18,
+          "available": true,
+          "label": "Zumba 19:30 Thứ Hai 26/10 tại Quận 7 (còn 18 chỗ)"
+        }
+      ]
+    }
+  },
+  {
+    "title": "Đặt lịch tư vấn: dry_run=true trả preview để hỏi khách xác nhận (không ghi)",
+    "workspace": "moc-mien-florist",
+    "endpoint": "create_booking",
+    "request": {
+      "slot_id": "studio@2026-10-21T09:00",
+      "customer": {"phone": "0909888777", "full_name": "Đỗ Thị Kiều Oanh"},
+      "extra": {"event_type": "wedding", "event_date": "2026-12-20"},
+      "dry_run": true
+    },
+    "http_status": 200,
+    "response": {
+      "outcome": "preview",
+      "summary": "Đặt lịch tư vấn tiệc cưới tại studio lúc 09:00 Thứ Tư 21/10/2026 cho Đỗ Thị Kiều Oanh (SĐT 0909 xxx 777); ngày sự kiện Chủ Nhật 20/12/2026. Tư vấn miễn phí.",
+      "fee_vnd": 0,
+      "requires_approval": false
+    }
+  },
+  {
+    "title": "Huỷ hợp đồng sát ngày: dry_run=true preview báo mất cọc và cần duyệt (không ghi)",
+    "workspace": "moc-mien-florist",
+    "endpoint": "cancel_booking",
+    "request": {"booking_code": "TV2002", "phone": "0905678123", "dry_run": true},
+    "http_status": 200,
+    "response": {
+      "outcome": "preview",
+      "summary": "Huỷ hợp đồng TV2002 khi còn 12 ngày trước sự kiện: không hoàn tiền cọc 2.670.000đ (CON-06). Yêu cầu huỷ sẽ được gửi quản lý studio duyệt.",
+      "refund_vnd": 0,
+      "requires_approval": true,
+      "approval_reason": "APR-05: mọi khoản hoàn cọc / huỷ hợp đồng cần quản lý studio duyệt"
+    }
+  },
+  {
+    "title": "Đổi sang lớp đã kín: 409 kèm khung gợi ý",
+    "workspace": "iron-viet-fitness",
+    "endpoint": "reschedule_booking",
+    "request": {"booking_code": "BKS001", "phone": "0900000001", "new_slot_id": "BOX01@2026-10-26T19:00", "dry_run": true},
+    "http_status": 409,
+    "response": {
+      "error": {
+        "code": "SLOT_UNAVAILABLE",
+        "message": "Lớp Boxing Cơ Bản 19:00 Thứ Hai 26/10 đã kín chỗ.",
+        "details": {
+          "alternatives": [
+            {
+              "slot_id": "ZUMBA01@2026-10-26T19:30",
+              "service_id": "class",
+              "service_label": "Lớp tập nhóm",
+              "start_at": "2026-10-26T19:30:00+07:00",
+              "location_id": "quan-7",
+              "remaining": 18,
+              "available": true,
+              "label": "Zumba 19:30 Thứ Hai 26/10 tại Quận 7 (còn 18 chỗ)"
+            }
+          ]
+        }
+      }
+    }
+  }
+]

@@ -1,0 +1,1566 @@
+openapi: 3.1.0
+info:
+  title: BizCare Business API
+  description: 'Mọi doanh nghiệp trên BizCare cài cùng bộ endpoint này tại `{workspace_url}`. Hướng dẫn
+    đầy đủ: docs/business-api/README.md.'
+  version: '1.0'
+paths:
+  /meta:
+    get:
+      tags:
+      - meta
+      summary: 'Doanh nghiệp tự mô tả: nhãn, mã mẫu, dịch vụ, trường riêng'
+      operationId: meta
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessMeta'
+      security:
+      - APIKeyHeader: []
+  /get_order:
+    post:
+      tags:
+      - order
+      summary: Tra đơn theo mã đơn + SĐT
+      description: Tool `get_order` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
+      operationId: get_order
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GetOrderIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetOrderOut'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: NOT_FOUND_OR_MISMATCH
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+  /get_booking:
+    post:
+      tags:
+      - booking
+      summary: Tra lịch theo mã + SĐT
+      description: Tool `get_booking` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
+      operationId: get_booking
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GetBookingIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetBookingOut'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: NOT_FOUND_OR_MISMATCH
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+  /list_available_slots:
+    post:
+      tags:
+      - booking
+      summary: Khung giờ trong một ngày
+      description: Tool `list_available_slots` của agent.
+      operationId: list_available_slots
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListAvailableSlotsIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListAvailableSlotsOut'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+  /check_stock:
+    post:
+      tags:
+      - stock
+      summary: Tồn kho theo từ khoá / mã sản phẩm
+      description: Tool `check_stock` của agent.
+      operationId: check_stock
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckStockIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckStockOut'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+  /create_booking:
+    post:
+      tags:
+      - booking
+      summary: Đặt lịch
+      description: 'Tool `create_booking` của agent. Mặc định ghi thật; body có ''dry_run'': true (tuỳ
+        chọn) để chỉ xem trước, không ghi.'
+      operationId: create_booking
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBookingIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteResult'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: SLOT_UNAVAILABLE, NOT_ALLOWED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+  /reschedule_booking:
+    post:
+      tags:
+      - booking
+      summary: Đổi lịch sang khung khác
+      description: 'Tool `reschedule_booking` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
+        Mặc định ghi thật; body có ''dry_run'': true (tuỳ chọn) để chỉ xem trước, không ghi.'
+      operationId: reschedule_booking
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RescheduleBookingIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteResult'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: NOT_FOUND_OR_MISMATCH
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: SLOT_UNAVAILABLE, NOT_ALLOWED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+  /cancel_booking:
+    post:
+      tags:
+      - booking
+      summary: Huỷ lịch
+      description: 'Tool `cancel_booking` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
+        Mặc định ghi thật; body có ''dry_run'': true (tuỳ chọn) để chỉ xem trước, không ghi.'
+      operationId: cancel_booking
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelBookingIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteResult'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: NOT_FOUND_OR_MISMATCH
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: SLOT_UNAVAILABLE, NOT_ALLOWED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+  /create_request:
+    post:
+      tags:
+      - request
+      summary: Ghi nhận yêu cầu hoàn tiền / đổi trả / mã giảm giá
+      description: 'Tool `create_request` của agent. Sai mã hoặc sai SĐT đều trả 404 NOT_FOUND_OR_MISMATCH.
+        Mặc định ghi thật; body có ''dry_run'': true (tuỳ chọn) để chỉ xem trước, không ghi.'
+      operationId: create_request
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRequestIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteResult'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: NOT_FOUND_OR_MISMATCH
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: SLOT_UNAVAILABLE, NOT_ALLOWED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
+components:
+  schemas:
+    ApiErrorBody:
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          title: Message
+          description: Câu giải thích bằng tiếng Việt
+        details:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Details
+          description: 'SLOT_UNAVAILABLE: {''alternatives'': [Slot, ...]} tối đa 5 khung gợi ý'
+      type: object
+      required:
+      - code
+      - message
+      title: ApiErrorBody
+    Booking:
+      properties:
+        code:
+          type: string
+          title: Code
+          examples:
+          - TV2001
+        status:
+          $ref: '#/components/schemas/BookingStatus'
+        status_label:
+          type: string
+          title: Status Label
+        customer:
+          $ref: '#/components/schemas/CustomerOut'
+        service_id:
+          type: string
+          title: Service Id
+        service_label:
+          type: string
+          title: Service Label
+        start_at:
+          type: string
+          format: date-time
+          title: Start At
+        end_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End At
+        location_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location Id
+        resource_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Name
+          description: HLV / tư vấn viên / kỹ thuật viên
+        fee_vnd:
+          type: integer
+          minimum: 0.0
+          title: Fee Vnd
+          description: Số tiền VND, số nguyên
+          default: 0
+        deposit_vnd:
+          type: integer
+          minimum: 0.0
+          title: Deposit Vnd
+          description: Số tiền VND, số nguyên
+          default: 0
+        details:
+          additionalProperties:
+            type: string
+          type: object
+          title: Details
+          description: Thông tin riêng của tiệm để hiển thị, nhãn -> giá trị
+          examples:
+          - Gói: Gói Mộc
+            Ngày sự kiện: 28/10/2026
+        reschedule:
+          anyOf:
+          - $ref: '#/components/schemas/PolicyCheck'
+          - type: 'null'
+        cancel:
+          anyOf:
+          - $ref: '#/components/schemas/PolicyCheck'
+          - type: 'null'
+        pending_request:
+          anyOf:
+          - $ref: '#/components/schemas/RequestSummary'
+          - type: 'null'
+      type: object
+      required:
+      - code
+      - status
+      - status_label
+      - customer
+      - service_id
+      - service_label
+      - start_at
+      title: Booking
+    BookingCapability:
+      properties:
+        label:
+          type: string
+          title: Label
+          description: Tiệm gọi 'lịch hẹn' là gì
+          examples:
+          - lịch tư vấn hoa cưới
+        code_example:
+          type: string
+          title: Code Example
+          examples:
+          - TV2001
+        services:
+          items:
+            $ref: '#/components/schemas/BookingService'
+          type: array
+          minItems: 1
+          title: Services
+        customer_fields:
+          items:
+            $ref: '#/components/schemas/CustomerField'
+          type: array
+          title: Customer Fields
+          description: Ngoài SĐT, khi đặt lịch cần thêm thông tin khách nào
+        extra_fields:
+          items:
+            $ref: '#/components/schemas/ExtraField'
+          type: array
+          title: Extra Fields
+      type: object
+      required:
+      - label
+      - code_example
+      - services
+      title: BookingCapability
+    BookingService:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Mã dịch vụ đặt lịch
+          examples:
+          - studio
+        label:
+          type: string
+          title: Label
+          examples:
+          - Tư vấn tại studio
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+          description: 'Lưu ý: phí, giờ nhận, điều kiện...'
+      type: object
+      required:
+      - id
+      - label
+      title: BookingService
+    BookingStatus:
+      type: string
+      enum:
+      - confirmed
+      - completed
+      - cancelled
+      - no_show
+      title: BookingStatus
+    BusinessMeta:
+      properties:
+        contract_version:
+          type: string
+          title: Contract Version
+          default: '1.0'
+        workspace_id:
+          type: string
+          title: Workspace Id
+          examples:
+          - moc-mien-florist
+        name:
+          type: string
+          title: Name
+          examples:
+          - Mộc Miên Florist
+        industry:
+          type: string
+          title: Industry
+          examples:
+          - Tiệm hoa
+        timezone:
+          type: string
+          title: Timezone
+          default: Asia/Ho_Chi_Minh
+        locations:
+          items:
+            $ref: '#/components/schemas/Location'
+          type: array
+          title: Locations
+        max_failed_verifications:
+          type: integer
+          minimum: 1.0
+          title: Max Failed Verifications
+          description: 'policy.yaml: sai mã / SĐT bao nhiêu lần trong một hội thoại thì khoá'
+          default: 3
+        order:
+          anyOf:
+          - $ref: '#/components/schemas/OrderCapability'
+          - type: 'null'
+          description: null = tiệm không có tra đơn
+        booking:
+          anyOf:
+          - $ref: '#/components/schemas/BookingCapability'
+          - type: 'null'
+          description: null = tiệm không nhận đặt lịch
+        stock:
+          anyOf:
+          - $ref: '#/components/schemas/StockCapability'
+          - type: 'null'
+          description: null = không có tra tồn kho
+        request_types:
+          items:
+            $ref: '#/components/schemas/RequestType'
+          type: array
+          title: Request Types
+          description: Loại yêu cầu tiệm nhận qua create_request
+      type: object
+      required:
+      - workspace_id
+      - name
+      - industry
+      title: BusinessMeta
+    CancelBookingIn:
+      properties:
+        booking_code:
+          type: string
+          title: Booking Code
+        phone:
+          type: string
+          pattern: ^0\d{9}$
+          title: Phone
+          description: SĐT 10 số bắt đầu bằng 0 (platform đã chuẩn hoá trước khi gửi)
+          examples:
+          - 0912345678
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        dry_run:
+          type: boolean
+          title: Dry Run
+          default: false
+      type: object
+      required:
+      - booking_code
+      - phone
+      title: CancelBookingIn
+    CheckStockIn:
+      properties:
+        query:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Query
+          description: Từ khoá tên sản phẩm; tiệm so khớp không phân biệt dấu và hoa thường
+        sku:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sku
+        location_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location Id
+      type: object
+      title: CheckStockIn
+    CheckStockOut:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/StockItem'
+          type: array
+          title: Items
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - items
+      title: CheckStockOut
+    CreateBookingIn:
+      properties:
+        slot_id:
+          type: string
+          title: Slot Id
+          description: Lấy từ list_available_slots
+        customer:
+          $ref: '#/components/schemas/CustomerIn'
+        extra:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: integer
+          type: object
+          title: Extra
+          description: Các trường trong meta.booking.extra_fields
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        dry_run:
+          type: boolean
+          title: Dry Run
+          description: 'Tuỳ chọn, chỉ để xem trước (preview): kiểm tra đủ mọi điều kiện nhưng không ghi
+            gì. Mặc định false = ghi thật; BizCare không gửi trường này khi chạy tool thật.'
+          default: false
+      type: object
+      required:
+      - slot_id
+      - customer
+      title: CreateBookingIn
+    CreateRequestIn:
+      properties:
+        type:
+          $ref: '#/components/schemas/RequestType'
+        ref_code:
+          type: string
+          title: Ref Code
+          description: Mã đơn hoặc mã lịch liên quan
+        phone:
+          type: string
+          pattern: ^0\d{9}$
+          title: Phone
+          description: SĐT 10 số bắt đầu bằng 0 (platform đã chuẩn hoá trước khi gửi)
+          examples:
+          - 0912345678
+        reason:
+          type: string
+          title: Reason
+        amount_vnd:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+            description: Số tiền VND, số nguyên
+          - type: 'null'
+          title: Amount Vnd
+          description: Số tiền khách yêu cầu (hoàn tiền)
+        evidence_urls:
+          items:
+            type: string
+          type: array
+          title: Evidence Urls
+          description: Ảnh / video bằng chứng
+        dry_run:
+          type: boolean
+          title: Dry Run
+          default: false
+      type: object
+      required:
+      - type
+      - ref_code
+      - phone
+      - reason
+      title: CreateRequestIn
+    CustomerField:
+      type: string
+      enum:
+      - full_name
+      - member_code
+      - email
+      title: CustomerField
+      description: Thông tin khách cần thêm (ngoài SĐT) khi đặt lịch.
+    CustomerIn:
+      properties:
+        phone:
+          type: string
+          pattern: ^0\d{9}$
+          title: Phone
+          description: SĐT 10 số bắt đầu bằng 0 (platform đã chuẩn hoá trước khi gửi)
+          examples:
+          - 0912345678
+        full_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Full Name
+        member_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Member Code
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+      type: object
+      required:
+      - phone
+      title: CustomerIn
+    CustomerOut:
+      properties:
+        full_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Full Name
+        phone_masked:
+          type: string
+          title: Phone Masked
+          description: 'SĐT người đặt đã che: 4 số đầu + '' xxx '' + 3 số cuối. Platform đối chiếu lại
+            với SĐT khách đưa trước khi cho agent xem dữ liệu.'
+          examples:
+          - 0912 xxx 678
+      type: object
+      required:
+      - phone_masked
+      title: CustomerOut
+    ErrorCode:
+      type: string
+      enum:
+      - INVALID_INPUT
+      - UNAUTHORIZED
+      - NOT_FOUND_OR_MISMATCH
+      - SLOT_UNAVAILABLE
+      - NOT_ALLOWED
+      - INTERNAL_ERROR
+      title: ErrorCode
+    ErrorResponse:
+      properties:
+        error:
+          $ref: '#/components/schemas/ApiErrorBody'
+      type: object
+      required:
+      - error
+      title: ErrorResponse
+    ExtraField:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Khoá trong create_booking.extra
+          examples:
+          - event_date
+        label:
+          type: string
+          title: Label
+          examples:
+          - Ngày diễn ra sự kiện
+        type:
+          $ref: '#/components/schemas/FieldType'
+        required:
+          type: boolean
+          title: Required
+          default: false
+        choices:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Choices
+          description: Giá trị hợp lệ khi type=choice
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+          description: Giải thích cho agent cách hỏi / điền
+      type: object
+      required:
+      - name
+      - label
+      - type
+      title: ExtraField
+      description: Trường riêng của tiệm khi đặt lịch; platform thêm vào tham số của tool create_booking.
+    FieldType:
+      type: string
+      enum:
+      - string
+      - integer
+      - date
+      - choice
+      title: FieldType
+    Fulfillment:
+      properties:
+        type:
+          $ref: '#/components/schemas/FulfillmentType'
+        scheduled_date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Scheduled Date
+        window_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Window Label
+          examples:
+          - 10:00–12:00
+        address:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Address
+        location_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location Id
+        completed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At
+      type: object
+      required:
+      - type
+      title: Fulfillment
+    FulfillmentType:
+      type: string
+      enum:
+      - delivery
+      - pickup
+      - on_site
+      title: FulfillmentType
+    GetBookingIn:
+      properties:
+        booking_code:
+          type: string
+          title: Booking Code
+        phone:
+          type: string
+          pattern: ^0\d{9}$
+          title: Phone
+          description: SĐT 10 số bắt đầu bằng 0 (platform đã chuẩn hoá trước khi gửi)
+          examples:
+          - 0912345678
+      type: object
+      required:
+      - booking_code
+      - phone
+      title: GetBookingIn
+    GetBookingOut:
+      properties:
+        booking:
+          $ref: '#/components/schemas/Booking'
+      type: object
+      required:
+      - booking
+      title: GetBookingOut
+    GetOrderIn:
+      properties:
+        order_code:
+          type: string
+          title: Order Code
+        phone:
+          type: string
+          pattern: ^0\d{9}$
+          title: Phone
+          description: SĐT 10 số bắt đầu bằng 0 (platform đã chuẩn hoá trước khi gửi)
+          examples:
+          - 0912345678
+      type: object
+      required:
+      - order_code
+      - phone
+      title: GetOrderIn
+    GetOrderOut:
+      properties:
+        order:
+          $ref: '#/components/schemas/Order'
+      type: object
+      required:
+      - order
+      title: GetOrderOut
+    LineItem:
+      properties:
+        name:
+          type: string
+          title: Name
+        quantity:
+          type: integer
+          minimum: 1.0
+          title: Quantity
+        amount_vnd:
+          type: integer
+          title: Amount Vnd
+          description: 'Số tiền dòng, VND (số nguyên). Dòng phí (giao hàng, hỏa tốc) và dòng giảm giá
+            cũng nằm ở đây: phí dương, giảm giá âm, để tổng các dòng bằng đúng total_vnd.'
+      type: object
+      required:
+      - name
+      - quantity
+      - amount_vnd
+      title: LineItem
+    ListAvailableSlotsIn:
+      properties:
+        date:
+          type: string
+          format: date
+          title: Date
+        service_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Service Id
+          description: Lọc theo dịch vụ trong /meta
+        location_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location Id
+        resource_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Id
+          description: Lọc theo HLV / tư vấn viên
+      type: object
+      required:
+      - date
+      title: ListAvailableSlotsIn
+    ListAvailableSlotsOut:
+      properties:
+        date:
+          type: string
+          format: date
+          title: Date
+        slots:
+          items:
+            $ref: '#/components/schemas/Slot'
+          type: array
+          title: Slots
+          description: Gồm cả khung đã kín (available=false, kèm reason)
+      type: object
+      required:
+      - date
+      - slots
+      title: ListAvailableSlotsOut
+    Location:
+      properties:
+        id:
+          type: string
+          title: Id
+          examples:
+          - CN01
+        name:
+          type: string
+          title: Name
+          examples:
+          - Chi nhánh Ninh Kiều
+        address:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Address
+      type: object
+      required:
+      - id
+      - name
+      title: Location
+    Order:
+      properties:
+        code:
+          type: string
+          title: Code
+          examples:
+          - MM10001
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        status_label:
+          type: string
+          title: Status Label
+          examples:
+          - Đang giao
+        customer:
+          $ref: '#/components/schemas/CustomerOut'
+        items:
+          items:
+            $ref: '#/components/schemas/LineItem'
+          type: array
+          title: Items
+        total_vnd:
+          type: integer
+          minimum: 0.0
+          title: Total Vnd
+          description: Số tiền VND, số nguyên
+        paid_vnd:
+          type: integer
+          minimum: 0.0
+          title: Paid Vnd
+          description: Số tiền VND, số nguyên
+          default: 0
+        refunded_vnd:
+          type: integer
+          minimum: 0.0
+          title: Refunded Vnd
+          description: Số tiền VND, số nguyên
+          default: 0
+        amount_due_vnd:
+          type: integer
+          minimum: 0.0
+          title: Amount Due Vnd
+          description: Số tiền VND, số nguyên
+          default: 0
+        payment_status:
+          anyOf:
+          - $ref: '#/components/schemas/PaymentStatus'
+          - type: 'null'
+        payment_method_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Payment Method Label
+        fulfillment:
+          anyOf:
+          - $ref: '#/components/schemas/Fulfillment'
+          - type: 'null'
+        period:
+          anyOf:
+          - $ref: '#/components/schemas/Period'
+          - type: 'null'
+        timeline:
+          items:
+            $ref: '#/components/schemas/TimelineEvent'
+          type: array
+          title: Timeline
+        requests:
+          items:
+            $ref: '#/components/schemas/RequestSummary'
+          type: array
+          title: Requests
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - code
+      - status
+      - status_label
+      - customer
+      - total_vnd
+      title: Order
+    OrderCapability:
+      properties:
+        label:
+          type: string
+          title: Label
+          description: Tiệm gọi 'đơn' là gì với khách
+          examples:
+          - đơn hoa
+        code_example:
+          type: string
+          title: Code Example
+          description: Một mã đơn mẫu đúng định dạng
+          examples:
+          - MM10001
+        code_hint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Code Hint
+          description: Khách tìm mã ở đâu
+          examples:
+          - trong tin nhắn xác nhận đơn
+      type: object
+      required:
+      - label
+      - code_example
+      title: OrderCapability
+    OrderStatus:
+      type: string
+      enum:
+      - pending
+      - confirmed
+      - processing
+      - delivering
+      - completed
+      - failed
+      - active
+      - expired
+      - cancelled
+      - refunded
+      title: OrderStatus
+    PaymentStatus:
+      type: string
+      enum:
+      - unpaid
+      - partially_paid
+      - paid
+      - refund_pending
+      - partially_refunded
+      - refunded
+      title: PaymentStatus
+    Period:
+      properties:
+        start_date:
+          type: string
+          format: date
+          title: Start Date
+        end_date:
+          type: string
+          format: date
+          title: End Date
+      type: object
+      required:
+      - start_date
+      - end_date
+      title: Period
+      description: Thời hạn của gói / thẻ (đơn dạng đăng ký dịch vụ).
+    PolicyCheck:
+      properties:
+        allowed:
+          type: boolean
+          title: Allowed
+        requires_approval:
+          type: boolean
+          title: Requires Approval
+          default: false
+        fee_vnd:
+          type: integer
+          minimum: 0.0
+          title: Fee Vnd
+          description: Số tiền VND, số nguyên
+          default: 0
+        refund_vnd:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+            description: Số tiền VND, số nguyên
+          - type: 'null'
+          title: Refund Vnd
+        reason:
+          type: string
+          title: Reason
+          description: Giải thích ngắn cho khách, kèm mã luật nếu có
+      type: object
+      required:
+      - allowed
+      - reason
+      title: PolicyCheck
+      description: Điều kiện đổi / huỷ tính theo policy.yaml TẠI THỜI ĐIỂM tra cứu.
+    RequestStatus:
+      type: string
+      enum:
+      - pending_approval
+      - approved
+      - rejected
+      - completed
+      title: RequestStatus
+    RequestSummary:
+      properties:
+        code:
+          type: string
+          title: Code
+          examples:
+          - YC10001
+        type:
+          $ref: '#/components/schemas/RequestType'
+        status:
+          $ref: '#/components/schemas/RequestStatus'
+        status_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status Label
+        amount_vnd:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+            description: Số tiền VND, số nguyên
+          - type: 'null'
+          title: Amount Vnd
+      type: object
+      required:
+      - code
+      - type
+      - status
+      title: RequestSummary
+    RequestType:
+      type: string
+      enum:
+      - refund
+      - exchange
+      - discount
+      - cancellation
+      - reschedule
+      title: RequestType
+    RescheduleBookingIn:
+      properties:
+        booking_code:
+          type: string
+          title: Booking Code
+        phone:
+          type: string
+          pattern: ^0\d{9}$
+          title: Phone
+          description: SĐT 10 số bắt đầu bằng 0 (platform đã chuẩn hoá trước khi gửi)
+          examples:
+          - 0912345678
+        new_slot_id:
+          type: string
+          title: New Slot Id
+          description: Lấy từ list_available_slots
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        dry_run:
+          type: boolean
+          title: Dry Run
+          default: false
+      type: object
+      required:
+      - booking_code
+      - phone
+      - new_slot_id
+      title: RescheduleBookingIn
+    Slot:
+      properties:
+        slot_id:
+          type: string
+          title: Slot Id
+          description: Mã khung do tiệm đặt; platform truyền lại NGUYÊN VĂN khi đặt / đổi lịch
+          examples:
+          - studio@2026-10-21T09:00
+        service_id:
+          type: string
+          title: Service Id
+        service_label:
+          type: string
+          title: Service Label
+        start_at:
+          type: string
+          format: date-time
+          title: Start At
+        end_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End At
+        location_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location Id
+        resource_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Name
+        capacity:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Capacity
+        remaining:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Remaining
+        available:
+          type: boolean
+          title: Available
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Lý do không đặt được, khi available=false
+        label:
+          type: string
+          title: Label
+          description: Mô tả ngắn để đọc cho khách
+      type: object
+      required:
+      - slot_id
+      - service_id
+      - service_label
+      - start_at
+      - available
+      - label
+      title: Slot
+    StockCapability:
+      properties:
+        label:
+          type: string
+          title: Label
+          description: Tiệm bán gì
+          examples:
+          - hoa và quà tặng
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+          description: Ý nghĩa của quantity, thời gian đặt trước...
+      type: object
+      required:
+      - label
+      title: StockCapability
+    StockItem:
+      properties:
+        sku:
+          type: string
+          title: Sku
+        name:
+          type: string
+          title: Name
+        unit:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Unit
+        price_vnd:
+          type: integer
+          minimum: 0.0
+          title: Price Vnd
+          description: Số tiền VND, số nguyên
+        lead_time_hours:
+          type: integer
+          minimum: 0.0
+          title: Lead Time Hours
+          description: Cần đặt trước bao nhiêu giờ
+          default: 0
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        stock:
+          items:
+            $ref: '#/components/schemas/StockLevel'
+          type: array
+          title: Stock
+      type: object
+      required:
+      - sku
+      - name
+      - price_vnd
+      - stock
+      title: StockItem
+    StockLevel:
+      properties:
+        location_id:
+          type: string
+          title: Location Id
+        status:
+          $ref: '#/components/schemas/StockStatus'
+        quantity:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Quantity
+      type: object
+      required:
+      - location_id
+      - status
+      title: StockLevel
+    StockStatus:
+      type: string
+      enum:
+      - in_stock
+      - low_stock
+      - out_of_stock
+      title: StockStatus
+    TimelineEvent:
+      properties:
+        at:
+          type: string
+          format: date-time
+          title: At
+        status:
+          anyOf:
+          - $ref: '#/components/schemas/OrderStatus'
+          - type: 'null'
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - at
+      title: TimelineEvent
+    WriteOutcome:
+      type: string
+      enum:
+      - preview
+      - done
+      - pending_approval
+      title: WriteOutcome
+    WriteResult:
+      properties:
+        outcome:
+          $ref: '#/components/schemas/WriteOutcome'
+        summary:
+          type: string
+          title: Summary
+          description: Câu tóm tắt do tiệm viết. Với preview, agent đọc nguyên câu này để hỏi khách xác
+            nhận, nên phải nêu đủ giờ, phí, mức hoàn, việc cần duyệt.
+        booking:
+          anyOf:
+          - $ref: '#/components/schemas/Booking'
+          - type: 'null'
+        request:
+          anyOf:
+          - $ref: '#/components/schemas/RequestSummary'
+          - type: 'null'
+        fee_vnd:
+          type: integer
+          minimum: 0.0
+          title: Fee Vnd
+          description: Số tiền VND, số nguyên
+          default: 0
+        refund_vnd:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+            description: Số tiền VND, số nguyên
+          - type: 'null'
+          title: Refund Vnd
+        requires_approval:
+          type: boolean
+          title: Requires Approval
+          default: false
+        approval_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Reason
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+      type: object
+      required:
+      - outcome
+      - summary
+      title: WriteResult
+      description: Kết quả chung của mọi endpoint ghi.
+  securitySchemes:
+    APIKeyHeader:
+      type: apiKey
+      description: Khoá do doanh nghiệp cấp
+      in: header
+      name: X-Api-Key

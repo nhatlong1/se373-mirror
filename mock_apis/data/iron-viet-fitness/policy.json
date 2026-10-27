@@ -1,0 +1,45 @@
+{
+  "booking_code_prefix": "BKS",
+  "request_code_prefix": "RQ",
+  "low_stock_at": 3,
+  "booking_rules": {
+    "class": {
+      "min_hours_ahead": 1,
+      "max_days_ahead": 7,
+      "reschedule_min_hours": 2,
+      "late_reschedule": "deny",
+      "max_reschedules": 3,
+      "cancel_free_hours": 4,
+      "late_cancel_fee_vnd": 50000,
+      "late_cancel_requires_approval": true
+    },
+    "pt": {
+      "min_hours_ahead": 12,
+      "max_days_ahead": 7,
+      "reschedule_min_hours": 12,
+      "late_reschedule": "deny",
+      "max_reschedules": 2,
+      "cancel_free_hours": 12,
+      "late_cancel_fee_percent": 50,
+      "late_cancel_requires_approval": true
+    }
+  },
+  "deposit_refund": null,
+  "request_rules": {
+    "refund": {"auto_approve_max_vnd": null},
+    "exchange": {"auto_approve_max_vnd": null},
+    "discount": {"auto_approve_max_vnd": null}
+  },
+  "booking_status_labels": {
+    "confirmed": "Đã xác nhận",
+    "completed": "Đã tập",
+    "cancelled": "Đã huỷ",
+    "no_show": "Vắng mặt"
+  },
+  "request_status_labels": {
+    "pending_approval": "Chờ duyệt",
+    "approved": "Đã duyệt",
+    "rejected": "Từ chối",
+    "completed": "Hoàn tất"
+  }
+}

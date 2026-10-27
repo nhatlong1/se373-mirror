@@ -1,0 +1,122 @@
+"""Tool, schema và mô tả dựng từ /meta: không có dòng code nào riêng cho một doanh nghiệp.
+
+Có cả một doanh nghiệp thứ ba (Sen Mây Spa trong đề bài) chưa từng có trong code: chỉ cần /meta là
+agent có đủ tool, mô tả đúng cách tiệm gọi tên, tham số riêng của tiệm.
+"""
+
+from pathlib import Path
+
+import pytest
+from business_api.contract import BusinessMeta, Endpoint
+from tools import ConfirmationGate, IdentityGuard, PendingActionStore, ToolService, TurnContext
+from tools.api_client import BusinessApiClient
+from tools.langchain_tools import build_tools
+from tools.workspace import Workspace
+
+DATA = Path(__file__).resolve().parents[3] / "mock_apis" / "data"
+SPA = BusinessMeta.model_validate(
+    {
+        "workspace_id": "sen-may-spa",
+        "name": "Sen Mây Spa",
+        "industry": "Spa, chăm sóc da",
+        "locations": [{"id": "son-tra", "name": "Sơn Trà, Đà Nẵng"}],
+        "booking": {
+            "label": "lịch hẹn liệu trình",
+            "code_example": "SM1001",
+            "services": [
+                {"id": "facial", "label": "Chăm sóc da mặt"},
+                {"id": "massage", "label": "Massage body"},
+            ],
+            "customer_fields": ["full_name"],
+            "extra_fields": [
+                {
+                    "name": "skin_type",
+                    "label": "Loại da",
+                    "type": "choice",
+                    "required": True,
+                    "choices": ["dau", "kho", "hon_hop", "nhay_cam"],
+                },  # fmt: skip
+            ],
+        },
+        "stock": {"label": "mỹ phẩm bán lẻ"},
+    }
+)
+
+
+def meta(workspace: str) -> BusinessMeta:
+    return BusinessMeta.model_validate_json((DATA / workspace / "meta.json").read_text("utf-8"))
+
+
+def tools_for(m: BusinessMeta) -> dict:
+    api = BusinessApiClient("http://127.0.0.1:9")  # không gọi API trong các test này
+    service = ToolService(
+        Workspace(m.workspace_id, api, m), ConfirmationGate(PendingActionStore()), IdentityGuard()
+    )
+    return {t.name: t for t in build_tools(TurnContext(m.workspace_id, "c", 1, ""), service)}
+
+
+def schema(tools: dict, name: str) -> dict:
+    return tools[name].args_schema.model_json_schema()
+
+
+def test_tools_follow_capabilities_in_meta():
+    all_tools = set(Endpoint) - {Endpoint.META, Endpoint.CREATE_REQUEST}
+    assert set(tools_for(meta("moc-mien-florist"))) == all_tools
+    assert set(tools_for(meta("iron-viet-fitness"))) == all_tools
+    assert set(tools_for(SPA)) == all_tools - {Endpoint.GET_ORDER}  # spa không có tra đơn
+
+
+def test_new_business_needs_only_meta():
+    tools = tools_for(SPA)
+    assert "lịch hẹn liệu trình" in tools["get_booking"].description
+    assert "SM1001" in tools["get_booking"].description
+    slots = schema(tools, "list_available_slots")["properties"]
+    assert slots["service_id"]["anyOf"][0]["enum"] == ["facial", "massage"]
+    create = schema(tools, "create_booking")
+    assert create["$defs"]["ExtraArgs"]["properties"]["skin_type"]["enum"] == [
+        "dau",
+        "kho",
+        "hon_hop",
+        "nhay_cam",
+    ]
+    assert "mỹ phẩm bán lẻ" in tools["check_stock"].description
+
+
+def test_values_from_meta_become_enums():
+    tools = tools_for(meta("moc-mien-florist"))
+    slots = schema(tools, "list_available_slots")["properties"]
+    assert slots["service_id"]["anyOf"][0]["enum"] == ["studio", "online", "onsite"]
+    assert slots["location_id"]["anyOf"][0]["enum"] == ["CN01", "CN02"]
+    extra = schema(tools, "create_booking")["$defs"]["ExtraArgs"]
+    assert extra["properties"]["event_type"]["enum"] == [
+        "wedding",
+        "opening",
+        "conference",
+        "party",
+    ]
+    assert set(extra["required"]) == {"event_type", "event_date"}
+
+
+@pytest.mark.parametrize(
+    ("workspace", "required"),
+    [("moc-mien-florist", {"phone", "full_name"}), ("iron-viet-fitness", {"phone", "member_code"})],
+)
+def test_customer_fields_follow_meta(workspace, required):
+    customer = schema(tools_for(meta(workspace)), "create_booking")["$defs"]["CustomerArgs"]
+    assert set(customer["required"]) == required
+
+
+def test_descriptions_use_each_business_wording_and_point_to_the_right_tool():
+    gym = tools_for(meta("iron-viet-fitness"))
+    order = gym["get_order"].description
+    assert "đăng ký gói tập" in order and "MS0001" in order
+    assert "BKS001" in order and "dùng get_booking" in order  # nhầm mã lịch thì biết đổi tool
+    assert "mã hội viên" in gym["create_booking"].description
+    florist = tools_for(meta("moc-mien-florist"))
+    assert "đơn hoa" in florist["get_order"].description
+    assert "TV2001" in florist["get_order"].description
+
+
+def test_write_tools_explain_the_confirmation_gate():
+    for name in ("create_booking", "reschedule_booking", "cancel_booking"):
+        assert "confirmation_required" in tools_for(meta("moc-mien-florist"))[name].description

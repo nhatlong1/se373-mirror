@@ -1,0 +1,42 @@
+{
+  "booking_code_prefix": "TV",
+  "request_code_prefix": "YC",
+  "low_stock_at": 3,
+  "booking_rules": {
+    "default": {
+      "min_hours_ahead": 24,
+      "max_days_ahead": 90,
+      "reschedule_min_hours": 12,
+      "late_reschedule": "approval",
+      "max_reschedules": 2,
+      "cancel_free_hours": 0
+    }
+  },
+  "deposit_refund": {
+    "date_field": "event_date",
+    "rule_id": "CON-06",
+    "requires_approval": true,
+    "tiers": [
+      {"min_days": 30, "refund_percent": 100},
+      {"min_days": 15, "refund_percent": 50},
+      {"min_days": 0, "refund_percent": 0}
+    ]
+  },
+  "request_rules": {
+    "refund": {"auto_approve_max_vnd": 500000},
+    "exchange": {"auto_approve_max_vnd": null},
+    "discount": {"auto_approve_max_vnd": 100000}
+  },
+  "booking_status_labels": {
+    "confirmed": "Đã đặt lịch",
+    "completed": "Đã tư vấn",
+    "cancelled": "Đã huỷ",
+    "no_show": "Khách không đến"
+  },
+  "request_status_labels": {
+    "pending_approval": "Chờ duyệt",
+    "approved": "Đã duyệt",
+    "rejected": "Từ chối",
+    "completed": "Hoàn tất"
+  }
+}
