@@ -7,9 +7,10 @@ import pytest
 
 from services.knowledge.normalizer import DocumentNormalizer
 
-SAMPLE_PDF_PATH = Path("tests/resources/facility_rules.pdf")
-SAMPLE_MD_PATH = Path("tests/resources/faq_membership.md")
-SAMPLE_HTML_PATH = Path("tests/resources/19-huong-dan-cham-soc-hoa.html")
+RESOURCES_DIR = Path(__file__).parent / "resources"
+SAMPLE_PDF_PATH = RESOURCES_DIR / "facility_rules.pdf"
+SAMPLE_MD_PATH = RESOURCES_DIR / "faq_membership.md"
+SAMPLE_HTML_PATH = RESOURCES_DIR / "19-huong-dan-cham-soc-hoa.html"
 
 
 class TestDocumentNormalizer:
