@@ -354,7 +354,7 @@ class IngestionPipeline:
                             error_message=str(index_exc),
                             actor=actor,
                         )
-                    except Exception as rec_exc:
+                    except Exception as rec_exc:  # noqa: BLE001
                         logger.error(
                             "Failed to record index failure for '%s': %s",
                             doc_id,
@@ -369,7 +369,7 @@ class IngestionPipeline:
                 chunks_count=len(normalized_chunks),
                 status=IngestionStatus.ACTIVE,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # any failure including embedding length exceeded generates
             # a failure event
             logger.error("Failed to ingest document '%s': %s", file_path, exc)
@@ -421,7 +421,7 @@ class IngestionPipeline:
                     custom_doc_id=rel_posix,
                     version=version,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 doc_status = DocumentIngestionStatus(
                     doc_id=rel_posix,
                     uri=rel_posix,

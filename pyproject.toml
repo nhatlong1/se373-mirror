@@ -7,7 +7,7 @@ line-length = 120
 extend-exclude = ["vendor", "frontend", ".venv"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "BLE"]
 
 [tool.pytest.ini_options]
 pythonpath = ["backend/src", "."]

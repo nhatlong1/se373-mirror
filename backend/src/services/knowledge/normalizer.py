@@ -40,7 +40,7 @@ def _normalize_csv_text(raw_content: str) -> str:
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
         delimiter = dialect.delimiter
-    except Exception:
+    except Exception:  # noqa: BLE001
         delimiter = ","
 
     reader = csv.reader(io.StringIO(clean_content), delimiter=delimiter)

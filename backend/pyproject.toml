@@ -42,7 +42,7 @@ pythonpath = ["src", ".."]
 testpaths = ["tests"]
 
 [tool.ruff.lint]
-extend-ignore = ["UP006", "UP035", "BLE001"]
+extend-ignore = ["UP006", "UP035"]
 
 [build-system]
 requires = ["setuptools>=61.0"]

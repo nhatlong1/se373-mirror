@@ -528,7 +528,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 trace_data=trace_record,
                 base_dir=self.base_dir,
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             trace_record["storage_error"] = str(e)
 
         self.has_finished = True
@@ -563,6 +563,6 @@ def create_langsmith_tracer() -> Any | None:
 
         project_name = os.getenv("LANGCHAIN_PROJECT", "helpdesk-agent-se373")
         return LangChainTracer(project_name=project_name, client=client)
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Graceful fallback: do not interrupt execution if LangSmith connection fails
         return None

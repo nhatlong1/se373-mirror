@@ -106,7 +106,7 @@ class UC01Workflow:
                 "trace": trace,
                 "last_error": "",
             }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             trace = list(state.get("trace", []))
             trace_event(
                 trace,
@@ -218,7 +218,7 @@ class UC01Workflow:
                     tool_calls=calls,
                     ok=True,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 results.append(
                     {"intent": item.intent.value, "error": "API lookup failed"}
                 )

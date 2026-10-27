@@ -1,8 +1,8 @@
 """Interactive local runner for UC-01. Run from backend/: python scripts/run_uc01.py"""
 
-import json  # noqa: E402
-import sys  # noqa: E402
-from pathlib import Path  # noqa: E402
+import json
+import sys
+from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR / "src"))

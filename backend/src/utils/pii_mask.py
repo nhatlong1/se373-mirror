@@ -182,7 +182,7 @@ def detect_pii(text: str) -> list[dict]:
     """Nhận diện span nhạy cảm trong text; server lỗi thì trả rỗng (gọi lại mask để biết)."""
     try:
         spans, _ = _get_client().predict(text)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
     return [
         {"start": s.start, "end": s.end, "label": s.label, "score": round(s.score, 3)}
@@ -198,7 +198,7 @@ def mask_text(text: str) -> str:
         spans, _ = _get_client().predict(text)
         spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
         return _apply_spans(text, spans, partial=False)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _regex_mask(text)
 
 
@@ -210,7 +210,7 @@ def redact_text(text: str) -> str:
         spans, _ = _get_client().predict(text)
         spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
         return _apply_spans(text, spans, partial=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _regex_mask(text)
 
 

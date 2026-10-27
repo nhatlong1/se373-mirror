@@ -26,7 +26,7 @@ def pii_tracer():
         urllib.request.urlopen(endpoint, timeout=5)
     except urllib.error.HTTPError:
         pass  # server trả HTTP (vd 415 cho GET không body): vẫn đang chạy
-    except Exception:
+    except Exception:  # noqa: BLE001
         pytest.skip(f"PII-Tracer server không chạy được ở {endpoint}")
     yield endpoint
 

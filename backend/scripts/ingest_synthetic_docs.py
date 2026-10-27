@@ -3,10 +3,10 @@
 Ingests knowledge documents into the BizCare knowledge base
 """
 
-import argparse  # noqa: E402
-import re  # noqa: E402
-import sys  # noqa: E402
-from pathlib import Path  # noqa: E402
+import argparse
+import re
+import sys
+from pathlib import Path
 
 # Add src/ to python path to resolve modules
 ROOT_DIR = Path(__file__).resolve().parent.parent
