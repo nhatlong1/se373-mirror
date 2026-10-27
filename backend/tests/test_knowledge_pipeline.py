@@ -1,0 +1,715 @@
+"""Unit and integration tests for the ingestion pipeline."""
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from services.knowledge.pipeline import IngestionPipeline
+from services.knowledge.schemas import DocumentState, IngestionStatus
+
+
+def test_dry_run_ingestion_single_file(tmp_path: Path):
+    """Verify that dry-run mode processes files without calling external services."""
+    test_file = tmp_path / "01-policy.md"
+    test_file.write_text(
+        "# Chinh Sach Giao Hang\nNoi dung giao hang noi o Ninh Kieu.",
+        encoding="utf-8",
+    )
+
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(
+        test_file, workspace_id="moc-mien-florist", actor="test-runner"
+    )
+
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.chunks_count > 0
+    assert status.doc_id == "01-policy.md"
+
+
+def test_txt_ingested_whole_neither_normalised_nor_chunked(tmp_path: Path):
+    """Verify AGENTS.md rule: TXT is ingested whole, neither normalised nor chunked."""
+    test_file = tmp_path / "terms.txt"
+    raw_content = "Dong 1: Dieu khoan chung.\nDong 2: Khong tach doan.\nDong 3: Giu nguyen toan van."
+    test_file.write_text(raw_content, encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(
+        test_file, workspace_id="test-workspace", actor="test-runner"
+    )
+
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.chunks_count == 1  # Exactly one chunk
+    assert status.doc_id == "terms.txt"
+
+
+def test_pipeline_with_mocked_stores(tmp_path: Path):
+    """Verify full pipeline invocation calling mocked embedder, vector store, and document store."""
+    from test_document_store import FakeS3Client
+
+    test_file = tmp_path / "data.csv"
+    test_file.write_text(
+        """sku,price\nSKU1,100000\nSKU2,200000\n""",
+        encoding="utf-8",
+    )
+
+    fake_s3 = FakeS3Client()
+    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    status = pipeline.ingest_file(
+        test_file, workspace_id="moc-mien-florist", actor="test-runner"
+    )
+    assert status.status == IngestionStatus.ACTIVE, status.error
+    assert status.chunks_count == 1
+
+    # Verify mock interactions (upsert then delete_stale_chunks, then record_indexed)
+    mock_embedder.embed_texts.assert_called_once()
+    mock_vector_store.upsert_chunks.assert_called_once()
+    mock_vector_store.delete_stale_chunks.assert_called_once()
+    doc_key = mock_doc_store.get_doc_key("data.csv")
+    manifest = mock_doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest is not None
+    assert manifest.state == DocumentState.ACTIVE
+    assert manifest.indexed_version == 1
+
+
+def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
+    """Verify that multi-sheet XLSX documents keep uniform doc_id across chunks."""
+    import openpyxl
+    from test_document_store import FakeS3Client
+
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Sheet1"
+    ws1.append(["Col1", "Col2"])
+    ws1.append(["Val1", "Val2"])
+
+    ws2 = wb.create_sheet("Sheet2")
+    ws2.append(["ColA", "ColB"])
+    ws2.append(["ValA", "ValB"])
+
+    test_file = tmp_path / "catalog.xlsx"
+    wb.save(test_file)
+
+    fake_s3 = FakeS3Client()
+    pipeline, _, _, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    status = pipeline.ingest_file(
+        test_file, workspace_id="test-ws", actor="test-runner"
+    )
+    assert status.status == IngestionStatus.ACTIVE, status.error
+    assert status.doc_id == "catalog.xlsx"
+
+    # Verify that all upserted chunks have the same doc_id ("catalog.xlsx") and different indices
+    upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
+    assert len(upserted_chunks) == 2
+    assert upserted_chunks[0].metadata.doc_id == "catalog.xlsx"
+    assert upserted_chunks[1].metadata.doc_id == "catalog.xlsx"
+    assert upserted_chunks[0].metadata.chunk_index == 0
+    assert upserted_chunks[1].metadata.chunk_index == 1
+    assert upserted_chunks[0].metadata.location == "Sheet1"
+    assert upserted_chunks[1].metadata.location == "Sheet2"
+
+
+def test_ingest_file_custom_version(tmp_path: Path):
+    """Verify incremental version allocation updates chunk metadata and document store."""
+    from test_document_store import FakeS3Client
+
+    test_file = tmp_path / "policy_v2.md"
+    test_file.write_text("# Original Policy\nOriginal terms.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, mock_doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    # Ingest version 1
+    pipeline.ingest_file(test_file, workspace_id="test-ws", actor="author")
+
+    # Update content and ingest version 2
+    test_file.write_text("# Updated Policy\nNew policy terms v2.", encoding="utf-8")
+    status = pipeline.ingest_file(
+        test_file,
+        workspace_id="test-ws",
+        actor="reviewer",
+    )
+    assert status.status == IngestionStatus.ACTIVE, status.error
+
+    # Verify store_document stored version 2
+    doc_key = mock_doc_store.get_doc_key("policy_v2.md")
+    manifest = mock_doc_store.get_manifest("test-ws", doc_key)
+    assert manifest is not None
+    assert manifest.active_version == 2
+
+    # Verify vector store received chunks with version 2
+    upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
+    assert upserted_chunks[0].metadata.version == 2
+
+
+def test_ingest_directory_recursive_subfolders(tmp_path: Path):
+    """Verify that ingest_directory discovers files nested inside subdirectories."""
+    sub_dir = tmp_path / "policies" / "shipping"
+    sub_dir.mkdir(parents=True)
+    doc1 = sub_dir / "ship.md"
+    doc1.write_text(
+        "# Shipping Policy\nStandard shipping takes 2 days.", encoding="utf-8"
+    )
+    doc2 = tmp_path / "root.md"
+    doc2.write_text("# Root Doc\nRoot details.", encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    report = pipeline.ingest_directory(tmp_path, workspace_id="test-ws", actor="test")
+
+    assert report.total_documents == 2
+    assert report.succeeded_documents == 2
+    uris = [d.uri for d in report.documents]
+    assert any("ship.md" in u for u in uris)
+    assert any("root.md" in u for u in uris)
+
+
+def test_document_store_workspace_bucket_and_unicode_metadata():
+    """Verify bucket name <= 63 characters and S3 versioning storage layout."""
+    import json
+
+    from botocore.exceptions import ClientError
+
+    from services.knowledge.document_store import DocumentStore
+
+    # Verify bucket name length limit <= 63 chars for 60-character workspace_id
+    long_ws_id = "a" * 60
+    bucket_name = DocumentStore.get_workspace_bucket(long_ws_id)
+    assert len(bucket_name) <= 63
+    assert bucket_name == f"ws-{long_ws_id}"
+
+    # Mock S3 client to verify S3 versioning layout
+    mock_s3 = MagicMock()
+    mock_s3.get_object.side_effect = ClientError(
+        {"Error": {"Code": "NoSuchKey"}}, "GetObject"
+    )
+    doc_store = DocumentStore.__new__(DocumentStore)
+    doc_store._s3 = mock_s3
+    doc_store.region_name = "us-east-1"
+    doc_store._doc_locks = {}
+    doc_store._doc_locks_guard = MagicMock()
+    doc_store._doc_locks_guard.__enter__ = MagicMock(return_value=None)
+    doc_store._doc_locks_guard.__exit__ = MagicMock(return_value=None)
+    doc_store._ws_locks = {}
+    doc_store._ws_locks_guard = MagicMock()
+    doc_store._ws_locks_guard.__enter__ = MagicMock(return_value=None)
+    doc_store._ws_locks_guard.__exit__ = MagicMock(return_value=None)
+    doc_store.ensure_bucket_exists = MagicMock(return_value="ws-test-ws")
+
+    doc_key = DocumentStore.get_doc_key("Chính sách bảo hành.md")
+    content_key = doc_store.store_document(
+        workspace_id="test-ws",
+        doc_id="Chính sách bảo hành.md",
+        version=1,
+        filename="Chính sách bảo hành.md",
+        content_bytes=b"sample content",
+        actor="test",
+    )
+
+    assert content_key == f"documents/{doc_key}/versions/000001/content"
+    put_keys = [call[1]["Key"] for call in mock_s3.put_object.call_args_list]
+    assert f"documents/{doc_key}/versions/000001/content" in put_keys
+    assert f"documents/{doc_key}/versions/000001/meta.json" in put_keys
+    assert f"documents/{doc_key}/manifest.json" in put_keys
+    assert "index.json" in put_keys
+    assert any(k.startswith(f"audit/{doc_key}/") for k in put_keys)
+
+    # Verify version in meta.json is strictly integer 1
+    meta_call = next(
+        call
+        for call in mock_s3.put_object.call_args_list
+        if call[1]["Key"].endswith("meta.json")
+    )
+    meta_body = json.loads(meta_call[1]["Body"])
+    assert meta_body["version"] == 1
+    assert isinstance(meta_body["version"], int)
+    assert meta_body["doc_id"] == "Chính sách bảo hành.md"
+
+
+def test_ingest_synthetic_resources_end_to_end():
+    """Verify dry-run ingestion of PDF, HTML, and Markdown test resources through the full pipeline."""
+    res_dir = Path("tests/resources")
+    pdf_file = res_dir / "facility_rules.pdf"
+    html_file = res_dir / "19-huong-dan-cham-soc-hoa.html"
+    md_file = res_dir / "faq_membership.md"
+
+    pipeline = IngestionPipeline(dry_run=True)
+
+    assert pdf_file.exists(), f"Missing synthetic test resource: {pdf_file}"
+    pdf_status = pipeline.ingest_file(pdf_file, workspace_id="gym-center", actor="test")
+    assert pdf_status.status == IngestionStatus.ACTIVE
+    assert pdf_status.chunks_count > 0
+
+    assert html_file.exists(), f"Missing synthetic test resource: {html_file}"
+    html_status = pipeline.ingest_file(html_file, workspace_id="moc-mien", actor="test")
+    assert html_status.status == IngestionStatus.ACTIVE
+    assert html_status.chunks_count > 0
+
+    assert md_file.exists(), f"Missing synthetic test resource: {md_file}"
+    md_status = pipeline.ingest_file(md_file, workspace_id="gym-center", actor="test")
+    assert md_status.status == IngestionStatus.ACTIVE
+    assert md_status.chunks_count > 0
+
+
+def test_ingest_file_synchronizes_metadata_from_frontmatter(tmp_path: Path):
+    """Verify that IngestionPipeline strips frontmatter and does not let it override doc_id/version (F6)."""
+    md_path = tmp_path / "original_filename.md"
+    md_path.write_text(
+        "---\n"
+        "doc_id: FM-DOC-99\n"
+        "title: Frontmatter Custom Title\n"
+        "version: 3.5.0\n"
+        "---\n\n"
+        "# Tiêu Đề\n\n"
+        "Nội dung văn bản.",
+        encoding="utf-8",
+    )
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(
+        md_path, workspace_id="ws-test", actor="tester", version=1
+    )
+    assert status.status == IngestionStatus.ACTIVE
+    # doc_id is preserved from path/filename, frontmatter override is forbidden (F6)
+    assert status.doc_id == "original_filename.md"
+    assert status.chunks_count == 1
+
+
+def test_html_ingestion_preserves_horizontal_rules(tmp_path: Path):
+    """Verify HTML documents with horizontal rules are not stripped by frontmatter parser (F5/F8)."""
+    html_file = tmp_path / "page.html"
+    html_file.write_text(
+        "<html><body><hr/><p>Nội dung quan trọng</p><hr/><p>Phần tiếp theo</p></body></html>",
+        encoding="utf-8",
+    )
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(
+        html_file, workspace_id="ws-test", actor="tester", version=1
+    )
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.chunks_count >= 1
+
+
+def _create_test_pipeline(fake_s3):
+    from services.knowledge.document_store import DocumentStore
+    from services.knowledge.schemas import SparseVector
+
+    doc_store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    doc_store._s3 = fake_s3
+
+    mock_embedder = MagicMock()
+    mock_embedder.embed_texts.side_effect = lambda texts: [[0.1] * 768 for _ in texts]
+    mock_embedder.embed_sparse_texts.side_effect = lambda texts: [
+        SparseVector(indices=[1], values=[1.0]) for _ in texts
+    ]
+    mock_embedder.model_name = "dense"
+
+    mock_vector_store = MagicMock()
+    mock_vector_store.upsert_chunks.return_value = 1
+
+    pipeline = IngestionPipeline(
+        embedder=mock_embedder,
+        document_store=doc_store,
+        vector_store=mock_vector_store,
+        dry_run=False,
+    )
+    return pipeline, doc_store, mock_embedder, mock_vector_store
+
+
+def test_pipeline_doc_id_relative_path_collision_guard(tmp_path: Path):
+    """Issues 13, 14, 15: ingest_directory must derive doc_id from relative path from root, not bare filename."""
+    dir_path = tmp_path / "docs"
+    (dir_path / "hr").mkdir(parents=True)
+    (dir_path / "sales").mkdir(parents=True)
+    (dir_path / "hr" / "policy.md").write_text("# HR Policy", encoding="utf-8")
+    (dir_path / "sales" / "policy.md").write_text("# Sales Policy", encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    report = pipeline.ingest_directory(dir_path, workspace_id="ws-test", actor="tester")
+
+    assert report.total_documents == 2
+    doc_ids = {doc.doc_id for doc in report.documents}
+    assert "hr/policy.md" in doc_ids
+    assert "sales/policy.md" in doc_ids
+    assert "policy.md" not in doc_ids
+
+
+def test_pipeline_reingest_identical_content_returns_unchanged(tmp_path: Path):
+    """Issues 1, 2: Re-ingesting identical content must return UNCHANGED and not allocate a new version."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, _doc_store, _, _mock_vec = _create_test_pipeline(fake_s3)
+
+    file_path = tmp_path / "leave.md"
+    file_path.write_text("# Leave Policy\nContent here.", encoding="utf-8")
+
+    # 1. First ingest -> ACTIVE (v1)
+    status1 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status1.status == IngestionStatus.ACTIVE
+
+    # 2. Second ingest of identical file -> UNCHANGED
+    status2 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status2.status == IngestionStatus.UNCHANGED
+    assert status2.chunks_count == 0
+
+
+def test_pipeline_ingest_directory_second_run_reports_unchanged(tmp_path: Path):
+    """Issue 3: Second run of ingest_directory on unchanged directory must report all documents as UNCHANGED."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, _, _, _ = _create_test_pipeline(fake_s3)
+
+    dir_path = tmp_path / "knowledge"
+    dir_path.mkdir()
+    (dir_path / "a.md").write_text("# Document A", encoding="utf-8")
+    (dir_path / "b.md").write_text("# Document B", encoding="utf-8")
+
+    # First run: all ACTIVE
+    report1 = pipeline.ingest_directory(
+        dir_path, workspace_id="ws-test", actor="tester"
+    )
+    assert report1.total_documents == 2
+    assert report1.succeeded_documents == 2
+    assert report1.failed_documents == 0
+
+    # Second run: all UNCHANGED, 0 failures
+    report2 = pipeline.ingest_directory(
+        dir_path, workspace_id="ws-test", actor="tester"
+    )
+    assert report2.total_documents == 2
+    assert report2.failed_documents == 0
+    for doc in report2.documents:
+        assert doc.status == IngestionStatus.UNCHANGED
+
+
+def test_pipeline_auto_allocates_version_and_resurrects_deleted(tmp_path: Path):
+    """Issues 4, 16: Pipeline must auto-allocate latest_version + 1 on change and resurrect DELETED documents."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _, _ = _create_test_pipeline(fake_s3)
+
+    file_path = tmp_path / "policy.md"
+    file_path.write_text("# Policy v1", encoding="utf-8")
+
+    # First ingest -> v1
+    s1 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert s1.status == IngestionStatus.ACTIVE
+
+    # Update content -> auto-allocates v2 without caller passing version
+    file_path.write_text("# Policy v2 Updated", encoding="utf-8")
+    s2 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert s2.status == IngestionStatus.ACTIVE
+
+    manifest = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policy.md"))
+    assert manifest.latest_version == 2
+    assert manifest.active_version == 2
+
+    # Retract and Delete document
+    doc_store.retract("ws-test", "policy.md", actor="admin")
+    doc_store.delete_document("ws-test", "policy.md", actor="admin")
+
+    # Re-ingest (resurrection): auto-allocates v3 (continuing counter)
+    file_path.write_text("# Policy v3 Resurrected", encoding="utf-8")
+    s3 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert s3.status == IngestionStatus.ACTIVE
+
+    manifest3 = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policy.md"))
+    assert manifest3.latest_version == 3
+    assert manifest3.state == DocumentState.ACTIVE
+
+
+def test_pipeline_upserts_before_deleting_stale_and_calls_record_indexed(
+    tmp_path: Path,
+):
+    """Issues 5, 17 (MODIFY 14): Pipeline must upsert first, delete stale points after, and call record_indexed."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    call_order = []
+    mock_vector_store.upsert_chunks.side_effect = lambda *args, **kwargs: (
+        call_order.append("upsert") or 1
+    )
+    mock_vector_store.delete_document_chunks.side_effect = lambda *args, **kwargs: (
+        call_order.append("delete")
+    )
+    mock_vector_store.delete_stale_chunks = MagicMock(
+        side_effect=lambda *args, **kwargs: call_order.append("delete")
+    )
+
+    file_path = tmp_path / "guide.md"
+    file_path.write_text("# Guide", encoding="utf-8")
+
+    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status.status == IngestionStatus.ACTIVE
+
+    # Invariant: upsert must precede delete, not delete-before-upsert (F1 / MODIFY 14)
+    if "delete" in call_order:
+        assert call_order.index("upsert") < call_order.index("delete")
+
+    # Document must be ACTIVE in manifest (record_indexed was called)
+    manifest = doc_store.get_manifest("ws-test", doc_store.get_doc_key("guide.md"))
+    assert manifest.state == DocumentState.ACTIVE
+    assert manifest.indexed_version == 1
+
+
+def test_pipeline_rejects_whitespace_only_txt(tmp_path: Path):
+    """Issue 13: Whitespace-only TXT must fail instead of becoming an active 1-chunk document."""
+    file_path = tmp_path / "whitespace.txt"
+    file_path.write_text("   \n\t  \r\n   ", encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status.status == IngestionStatus.FAILED
+    assert status.chunks_count == 0
+    assert "empty" in status.error.lower() or "whitespace" in status.error.lower()
+
+
+def test_pipeline_fails_zero_chunk_documents_before_any_write(tmp_path: Path):
+    """Issue 12: Frontmatter-only MD or empty tables yielding 0 chunks must fail before any S3/Qdrant write."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    # Frontmatter only, no body
+    file_path = tmp_path / "fm_only.md"
+    file_path.write_text("---\ntitle: Only Frontmatter\n---\n", encoding="utf-8")
+
+    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status.status == IngestionStatus.FAILED
+    assert status.chunks_count == 0
+
+    # Ensure no S3 manifest written and no vector store upsert
+    manifest = doc_store.get_manifest("ws-test", doc_store.get_doc_key("fm_only.md"))
+    assert manifest is None
+    mock_vector_store.upsert_chunks.assert_not_called()
+
+
+def test_pipeline_strict_zip_and_embedding_dimension_guards(tmp_path: Path):
+    """Issue 11: Embedding dimension != 768 or mismatched embedding count must fail before write."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, mock_embedder, _mock_vector_store = _create_test_pipeline(
+        fake_s3
+    )
+
+    # Simulate embedder returning fewer vectors than chunks
+    mock_embedder.embed_texts.side_effect = None
+    mock_embedder.embed_texts.return_value = []  # 0 embeddings for 1 chunk
+
+    file_path = tmp_path / "doc.md"
+    file_path.write_text("# Heading\nSome content here.", encoding="utf-8")
+
+    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status.status == IngestionStatus.FAILED
+
+    # Ensure no S3 write occurred
+    manifest = doc_store.get_manifest("ws-test", doc_store.get_doc_key("doc.md"))
+    assert manifest is None
+
+
+def test_pipeline_ignores_frontmatter_doc_id_and_version(tmp_path: Path):
+    """Issue 2: Frontmatter cannot set doc_id or version (pipeline responsibility)."""
+    file_path = tmp_path / "policy.md"
+    file_path.write_text(
+        "---\ndoc_id: malicious_override\nversion: 999\ntitle: Legal Policy\n---\n# Header\nContent.",
+        encoding="utf-8",
+    )
+
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.doc_id == "policy.md"
+
+
+def test_pipeline_vector_upsert_failure_calls_record_index_failed_and_records_audit(
+    tmp_path: Path,
+):
+    """Issues 2, 3: Qdrant upsert failure must call record_index_failed, keeping STORED and recording audit."""
+    import json
+
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import AuditEventType, DocumentState
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
+    mock_vector_store.upsert_chunks.side_effect = RuntimeError(
+        "Qdrant connection refused"
+    )
+
+    file_path = tmp_path / "upsert_fail.md"
+    file_path.write_text("# Upsert Fail Test\nContent to fail index.", encoding="utf-8")
+
+    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    assert status.status == IngestionStatus.FAILED
+
+    # Document must exist in S3 with state STORED and last_error recorded
+    doc_key = doc_store.get_doc_key("upsert_fail.md")
+    manifest = doc_store.get_manifest("ws-test", doc_key)
+    assert manifest is not None
+    assert manifest.state == DocumentState.STORED
+    assert manifest.last_error is not None
+    assert manifest.last_error.stage == "index"
+    assert "Qdrant connection refused" in manifest.last_error.message
+
+    # Verify audit event for index_failed is emitted
+    bucket = doc_store.get_workspace_bucket("ws-test")
+    audit_keys = [
+        k for k in fake_s3.buckets[bucket] if k.startswith(f"audit/{doc_key}/")
+    ]
+    assert len(audit_keys) >= 2  # ingest and index_failed
+    audits = [
+        json.loads(fake_s3.buckets[bucket][k].decode("utf-8")) for k in audit_keys
+    ]
+    assert any(ev.get("event") == AuditEventType.INDEX_FAILED for ev in audits)
+
+
+def test_pipeline_embeds_breadcrumb_plus_page_content(tmp_path: Path):
+    """Issue 5: Texts sent to embedder must include breadcrumb + page_content for all chunks, including TXT and CSV."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, _, mock_embedder, _ = _create_test_pipeline(fake_s3)
+
+    # 1. TXT format
+    txt_file = tmp_path / "notes.txt"
+    txt_file.write_text("Line 1 content\nLine 2 content", encoding="utf-8")
+    status_txt = pipeline.ingest_file(
+        txt_file, workspace_id="ws-test", actor="tester", custom_title="Ghi Chú"
+    )
+    assert status_txt.status == IngestionStatus.ACTIVE
+
+    txt_embedded = mock_embedder.embed_texts.call_args[0][0]
+    assert len(txt_embedded) == 1
+    assert txt_embedded[0].startswith("Ghi Chú\n\n")
+
+    # 2. CSV format
+    csv_file = tmp_path / "items.csv"
+    csv_file.write_text("id,name\n1,Hoa Hong\n2,Hoa Cuc\n", encoding="utf-8")
+    status_csv = pipeline.ingest_file(
+        csv_file, workspace_id="ws-test", actor="tester", custom_title="Danh Mục Hoa"
+    )
+    assert status_csv.status == IngestionStatus.ACTIVE
+
+    csv_embedded = mock_embedder.embed_texts.call_args[0][0]
+    assert len(csv_embedded) >= 1
+    assert csv_embedded[0].startswith("Danh Mục Hoa\n\n")
+
+
+def test_pipeline_ingest_directory_missing_path_returns_explicit_failure(
+    tmp_path: Path,
+):
+    """Issue 6: Missing directory must return explicit failure, not all-zero empty report."""
+    non_existent = tmp_path / "does_not_exist"
+    pipeline = IngestionPipeline(dry_run=True)
+    report = pipeline.ingest_directory(
+        non_existent, workspace_id="ws-test", actor="tester"
+    )
+
+    assert report.total_documents == 1
+    assert report.failed_documents == 1
+    assert len(report.documents) == 1
+    assert report.documents[0].status == IngestionStatus.FAILED
+    assert "Directory not found" in (report.documents[0].error or "")
+
+
+def test_pipeline_ingest_directory_handles_unsupported_extensions_and_report_counts(
+    tmp_path: Path,
+):
+    """Issues 7, 8: Directory ingest lists unsupported files as SKIPPED and accurately counts categories."""
+    dir_path = tmp_path / "mixed_docs"
+    dir_path.mkdir()
+    (dir_path / "doc.md").write_text("# Valid Doc", encoding="utf-8")
+    (dir_path / "unsupported.docx").write_bytes(b"dummy docx binary")
+    (dir_path / "legacy.xls").write_bytes(b"dummy xls binary")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    report = pipeline.ingest_directory(dir_path, workspace_id="ws-test", actor="tester")
+
+    assert report.total_documents == 3
+    skipped_docs = [d for d in report.documents if d.status == IngestionStatus.SKIPPED]
+    assert len(skipped_docs) == 2
+    assert any("unsupported.docx" in d.doc_id for d in skipped_docs)
+    assert any("legacy.xls" in d.doc_id for d in skipped_docs)
+    assert report.skipped_documents == 2
+
+
+def test_pipeline_uri_hygiene_matches_doc_id_not_absolute_path(tmp_path: Path):
+    """Issue 9: uri in status must not leak absolute host filesystem paths."""
+    file_path = tmp_path / "hygiene_doc.md"
+    file_path.write_text("# Policy\nContent here.", encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    status = pipeline.ingest_file(
+        file_path.resolve(), workspace_id="ws-test", actor="tester"
+    )
+
+    assert status.uri == status.doc_id == "hygiene_doc.md"
+    assert "C:" not in status.uri
+    assert str(tmp_path) not in status.uri
+
+
+def test_pipeline_invalid_version_does_not_abort_directory_ingest(tmp_path: Path):
+    """Issue 11: Invalid version must not raise out of ingest_directory or crash ingest_file."""
+    dir_path = tmp_path / "docs"
+    dir_path.mkdir()
+    (dir_path / "doc.md").write_text("# Doc", encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+    report = pipeline.ingest_directory(
+        dir_path, workspace_id="ws-test", actor="tester", version=-1
+    )
+
+    assert report.total_documents == 1
+    assert report.failed_documents == 1
+    assert report.documents[0].status == IngestionStatus.FAILED
+    assert "version must be a positive integer" in (report.documents[0].error or "")
+
+
+def test_txt_embedding_failure_exits_cleanly_without_s3_or_qdrant_writes(
+    tmp_path: Path,
+):
+    """Verify TXT ingestion cleanly exits on embedder failure without writing to S3 or Qdrant."""
+    from test_document_store import FakeS3Client
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
+        fake_s3
+    )
+
+    # Simulate embedding failure (e.g., token limit exceeded or model error)
+    mock_embedder.embed_texts.side_effect = RuntimeError(
+        "Token sequence length 5000 exceeds maximum context length 512"
+    )
+
+    txt_file = tmp_path / "long_document.txt"
+    txt_file.write_text("Very long text content without headings ...", encoding="utf-8")
+
+    status = pipeline.ingest_file(
+        txt_file, workspace_id="ws-test", actor="tester", custom_title="Long Document"
+    )
+
+    # Clean failure reported
+    assert status.status == IngestionStatus.FAILED
+    assert status.chunks_count == 0
+    assert status.doc_id == "long_document.txt"
+    assert "Token sequence length 5000 exceeds maximum context length" in (
+        status.error or ""
+    )
+
+    # Zero S3 objects written
+    bucket = doc_store.get_workspace_bucket("ws-test")
+    assert bucket not in fake_s3.buckets or len(fake_s3.buckets[bucket]) == 0
+
+    # No Qdrant upsert attempted
+    mock_vector_store.upsert_chunks.assert_not_called()

@@ -1,0 +1,240 @@
+"""Custom application exceptions and centralized RFC 9457 error handlers."""
+
+import logging
+from collections.abc import Mapping
+from http import HTTPStatus
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from schemas.common import ErrorEnvelope, RFC9457Error
+
+logger = logging.getLogger("bizcare.exceptions")
+
+
+class AppException(Exception):
+    """Base exception for application-specific errors with RFC 9457 mapping."""
+
+    def __init__(
+        self,
+        status_code: int = 500,
+        title: Optional[str] = None,
+        detail: Optional[str] = None,
+        type_uri: str = "about:blank",
+        invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Initialize application exception with RFC 9457 attributes."""
+        self.status_code = status_code
+        self.title = title or self._get_default_title(status_code)
+        self.detail = detail
+        self.type_uri = type_uri
+        self.invalid_params = invalid_params
+        self.headers = headers
+        super().__init__(self.detail or self.title)
+
+    @staticmethod
+    def _get_default_title(status_code: int) -> str:
+        """Derive standard HTTP phrase for status code."""
+        try:
+            return HTTPStatus(status_code).phrase
+        except ValueError:
+            return "Application Error"
+
+
+class NotFoundError(AppException):
+    """Raised when a requested resource does not exist."""
+
+    def __init__(
+        self,
+        detail: Optional[str] = "Resource not found",
+        invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Initialize 404 Not Found exception."""
+        super().__init__(
+            status_code=404,
+            title="Not Found",
+            detail=detail,
+            invalid_params=invalid_params,
+            headers=headers,
+        )
+
+
+class BadRequestError(AppException):
+    """Raised when client input or parameter validation fails."""
+
+    def __init__(
+        self,
+        detail: Optional[str] = "Bad Request",
+        invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Initialize 400 Bad Request exception."""
+        super().__init__(
+            status_code=400,
+            title="Bad Request",
+            detail=detail,
+            invalid_params=invalid_params,
+            headers=headers,
+        )
+
+
+class UnauthorizedError(AppException):
+    """Raised when authentication credentials are missing or invalid."""
+
+    def __init__(
+        self,
+        detail: Optional[str] = "Unauthorized",
+        invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Initialize 401 Unauthorized exception."""
+        super().__init__(
+            status_code=401,
+            title="Unauthorized",
+            detail=detail,
+            invalid_params=invalid_params,
+            headers=headers,
+        )
+
+
+class ForbiddenError(AppException):
+    """Raised when client lacks permissions for the target resource."""
+
+    def __init__(
+        self,
+        detail: Optional[str] = "Forbidden",
+        invalid_params: Optional[List[Dict[str, Any]]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Initialize 403 Forbidden exception."""
+        super().__init__(
+            status_code=403,
+            title="Forbidden",
+            detail=detail,
+            invalid_params=invalid_params,
+            headers=headers,
+        )
+
+
+def _build_error_response(
+    status_code: int,
+    title: str,
+    detail: Optional[str],
+    instance: Optional[str],
+    type_uri: str = "about:blank",
+    invalid_params: Optional[List[Dict[str, Any]]] = None,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    """Helper to build RFC 9457 ErrorEnvelope JSONResponse."""
+    error_obj = RFC9457Error(
+        type=type_uri,
+        title=title,
+        status=status_code,
+        detail=detail,
+        instance=instance,
+        invalid_params=invalid_params,
+    )
+    envelope = ErrorEnvelope(error=error_obj)
+    return JSONResponse(
+        status_code=status_code,
+        content=envelope.model_dump(exclude_none=True),
+        headers=headers,
+    )
+
+
+async def app_exception_handler(
+    request: Request,
+    exc: Any,
+) -> JSONResponse:
+    """Handle custom application exceptions."""
+    app_exc: AppException = exc
+    return _build_error_response(
+        status_code=app_exc.status_code,
+        title=app_exc.title,
+        detail=app_exc.detail,
+        instance=request.url.path,
+        type_uri=app_exc.type_uri,
+        invalid_params=app_exc.invalid_params,
+        headers=app_exc.headers,
+    )
+
+
+async def http_exception_handler(
+    request: Request,
+    exc: Any,
+) -> JSONResponse:
+    """Handle standard Starlette/FastAPI HTTPExceptions."""
+    http_exc: StarletteHTTPException = exc
+    title = AppException._get_default_title(http_exc.status_code)
+    return _build_error_response(
+        status_code=http_exc.status_code,
+        title=title,
+        detail=str(http_exc.detail) if http_exc.detail else None,
+        instance=request.url.path,
+        headers=http_exc.headers,
+    )
+
+
+async def validation_exception_handler(
+    request: Request,
+    exc: Any,
+) -> JSONResponse:
+    """Handle FastAPI/Pydantic request validation errors."""
+    val_exc: RequestValidationError = exc
+    invalid_params: List[Dict[str, Any]] = []
+    for err in val_exc.errors():
+        loc = [str(x) for x in err.get("loc", [])]
+        field_name = ".".join(loc) if loc else "body"
+        invalid_params.append(
+            {
+                "name": field_name,
+                "reason": err.get("msg", "Validation error"),
+                "type": err.get("type", "value_error"),
+            }
+        )
+
+    return _build_error_response(
+        status_code=422,
+        title="Unprocessable Entity",
+        detail="Request validation failed. Verify parameters.",
+        instance=request.url.path,
+        invalid_params=invalid_params,
+    )
+
+
+async def unhandled_exception_handler(
+    request: Request,
+    exc: Any,
+) -> JSONResponse:
+    """Catch-all handler for unexpected internal exceptions."""
+    req_id = getattr(request.state, "request_id", "unknown")
+    logger.exception(
+        "Unhandled server error [%s] processing %s: %s",
+        req_id,
+        request.url.path,
+        exc,
+    )
+    return _build_error_response(
+        status_code=500,
+        title="Internal Server Error",
+        detail="An internal server error occurred.",
+        instance=request.url.path,
+    )
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Register all centralized RFC 9457 exception handlers on the app."""
+    handler_map: Dict[Any, Callable[..., Any]] = {
+        AppException: app_exception_handler,
+        StarletteHTTPException: http_exception_handler,
+        RequestValidationError: validation_exception_handler,
+        Exception: unhandled_exception_handler,
+    }
+    for exc_cls, handler in handler_map.items():
+        app.add_exception_handler(exc_cls, handler)
+
