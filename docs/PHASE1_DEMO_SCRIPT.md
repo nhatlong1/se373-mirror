@@ -51,15 +51,25 @@ Khởi động sẵn 4 dịch vụ ở 4 cửa sổ terminal:
 
 ---
 
-### SCENE 1: Giới Thiệu Nhóm & Trọng Tâm Bàn Giao Phase 1 (UC-03)
-- **Thời lượng:** `0:00 - 0:35` (35 giây)
-- **Màn hình hiển thị:** Slide mở đầu hiển thị Nhóm 2, đề tài BizCare, và nhấn mạnh trọng tâm bàn giao Phase 1: **UC-03: Dynamic Business Tools & Agent Loop**.
+### SCENE 1: Giới Thiệu Nhóm, Đề Tài 03 & Trọng Tâm Bàn Giao Phase 1 (UC-03)
+- **Thời lượng:** `0:00 - 0:40` (40 giây)
+- **Màn hình hiển thị:** Slide mở đầu hiển thị:
+  - Tên đề tài: **Đề tài 03 — Helpdesk Agent (Tên sản phẩm: BizCare)**
+  - Nhóm 2 (5 thành viên) kèm bảng phân công 5 use case phủ trọn vẹn 8 mảng kiến thức K1–K8 theo mục 3.1 đề cương:
+    1. **SV 1:** UC-01 — Phân loại ý định & Định tuyến hội thoại (K1, K5)
+    2. **SV 2:** UC-02 — RAG tri thức chính sách & FAQ (K3, K7)
+    3. **SV 3:** **UC-03 — Tra cứu nghiệp vụ động qua Tool (K1, K2)** *(Use case trọng tâm bàn giao Phase 1)*
+    4. **SV 4:** UC-06 — Bộ nhớ hội thoại & PII Masking / Observability (K4, K8)
+    5. **SV 5:** UC-07 — Hoàn tiền, đổi trả có người duyệt (K5, K8)
+  - Logo / mockup 2 doanh nghiệp mẫu độc lập: **Mộc Miên Florist** (bán lẻ hoa tươi) và **Iron Việt Fitness** (dịch vụ thể hình).
 - **Lời thoại (Voiceover):**
-  > *"Kính chào thầy cô và các bạn! Hôm nay, Nhóm 2 xin trình bày video báo cáo nghiệm thu Phase 1 – Bootstrap dự án môn học SE373.*
+  > *"Kính chào quý thầy cô và các bạn! Hôm nay, Nhóm 2 xin trình bày video báo cáo nghiệm thu Phase 1 – Bootstrap dự án môn học SE373.*
   >
-  > *Đề tài của nhóm chúng em là **BizCare – Nền tảng Trợ lý Helpdesk AI Đa Doanh Nghiệp**.*
+  > *Đề tài của nhóm chúng em là **Đề tài 03: Helpdesk Agent – Xây dựng nền tảng trợ lý CSKH AI đa doanh nghiệp (BizCare)**.*
   >
-  > *Theo đúng yêu cầu của Phase 1: cần chọn ra 1 Use Case hoàn chỉnh để triển khai từ giao diện tới agent, nhóm chúng em tập trung bàn giao trọn vẹn **UC-03: Vòng lặp Agent tra cứu nghiệp vụ động (Dynamic Business Lookup)**.*
+  > *Nhóm gồm 5 thành viên với sự phân công 5 use case nòng cốt phủ đủ 8 mảng kiến thức từ K1 đến K8 theo đúng đề cương môn học.*
+  >
+  > *Theo yêu cầu của Phase 1: cần chọn ra 1 use case hoàn chỉnh chạy từ ứng dụng tới agent kèm tối thiểu 10 eval cases, nhóm chúng em tập trung bàn giao trọn vẹn **UC-03: Vòng lặp Agent tra cứu nghiệp vụ động (Dynamic Business Lookup)**.*
   >
   > *Sau đây, nhóm xin bắt đầu với kiến trúc codebase và quy trình tích hợp liên tục CI/CD."*
 
