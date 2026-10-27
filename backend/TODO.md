@@ -106,9 +106,3 @@ Scan findings of values that are currently hardcoded in source instead of driven
 * **File:** `mock_apis/__main__.py` (`--port default=8010`)
 * **Problem:** Only a mild issue — the mock server defaults to port 8010, while `WORKSPACE_API_URLS` in `.env` lists `moc-mien-florist=http://127.0.0.1:8010` and `iron-viet-fitness=http://127.0.0.1:8001`. The gym workspace expects 8001 but the runner defaults to 8010, so two workspaces cannot run with the same default. Document or derive per-workspace default ports from a single source.
 * **Fix:** Keep the CLI flag, but record the canonical per-workspace ports in `mock_apis/README.md` (and/or `mock_apis/data/*/meta.json`) so the `WORKSPACE_API_URLS` example and the runner agree.
-
-### 4.9 Tenant business code prefixes hardcoded in PII masking regex
-
-* **File:** `backend/src/utils/pii_mask.py:79` (`_BUSINESS_CODE_RE = re.compile(r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB)\d{3,}\b")`)
-* **Problem:** To prevent the PII-Tracer model from misclassifying order and booking codes as `account_number`, a hardcoded regex whitelist is used. This hardcodes prefixes for only the two current demo tenants (`MM` for Mộc Miên Florist; `MS`, `TV`, `BKS`, `GD`, `MB`, `YC`, `RQ` for Iron Việt Fitness). If a new tenant is added, their order IDs will be masked as account numbers, breaking lookups.
-* **Fix:** Load business code prefixes dynamically from each tenant's `/meta` configuration (`code_example` or `BusinessMeta`) or pass an allowed code prefix whitelist into `mask_text(text, allowed_prefixes=...)` and `mask_args`.

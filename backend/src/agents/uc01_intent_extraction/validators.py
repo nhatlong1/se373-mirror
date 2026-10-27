@@ -4,20 +4,29 @@ import re
 from datetime import datetime
 
 PHONE_RE = re.compile(r"^0\d{9}$")
-REGISTRATION_RE = re.compile(r"^MS[A-Z0-9]{8}$", re.IGNORECASE)
-MEMBER_RE = re.compile(r"^MB[A-Z0-9]{8}$", re.IGNORECASE)
+ORDER_CODE_RE = re.compile(r"^(?:MS|MM)[A-Z0-9]{4,10}$", re.IGNORECASE)
+REGISTRATION_RE = ORDER_CODE_RE  # Backward compatibility alias
+MEMBER_RE = re.compile(r"^MB[A-Z0-9]{4,10}$", re.IGNORECASE)
+BOOKING_CODE_RE = re.compile(r"^(?:BKS|BK|TV)[A-Z0-9]{3,10}$", re.IGNORECASE)
 
 
 def validate_phone(value: str) -> bool:
     return not value or bool(PHONE_RE.fullmatch(value.strip()))
 
 
-def validate_registration_code(value: str) -> bool:
-    return not value or bool(REGISTRATION_RE.fullmatch(value.strip()))
+def validate_order_code(value: str) -> bool:
+    return not value or bool(ORDER_CODE_RE.fullmatch(value.strip()))
+
+
+validate_registration_code = validate_order_code
 
 
 def validate_member_id(value: str) -> bool:
     return not value or bool(MEMBER_RE.fullmatch(value.strip()))
+
+
+def validate_booking_code(value: str) -> bool:
+    return not value or bool(BOOKING_CODE_RE.fullmatch(value.strip()))
 
 
 def validate_datetime(value: str) -> bool:

@@ -7,7 +7,7 @@ from typing import Any
 from langchain_openai import ChatOpenAI
 from pydantic import ValidationError
 
-from .prompt import REPAIR_PROMPT, SYSTEM_PROMPT
+from .prompt import REPAIR_PROMPT, SYSTEM_PROMPT, get_system_prompt
 from .schemas import IntentResult, validate_result
 from .validators import entity_validation_errors
 
@@ -31,9 +31,11 @@ class IntentClassifier:
         message: str,
         previous: Any = None,
         errors: list[str] | None = None,
+        workspace: str | None = None,
     ) -> IntentResult:
+        sys_prompt = get_system_prompt(workspace) if workspace else SYSTEM_PROMPT
         if previous is None:
-            messages = [("system", SYSTEM_PROMPT), ("human", message)]
+            messages = [("system", sys_prompt), ("human", message)]
         else:
             repair = REPAIR_PROMPT.format(
                 errors="; ".join(errors or []),
@@ -44,7 +46,7 @@ class IntentClassifier:
                 ),
                 message=message,
             )
-            messages = [("system", SYSTEM_PROMPT), ("human", repair)]
+            messages = [("system", sys_prompt), ("human", repair)]
 
         raw = self.structured.invoke(messages)
         try:

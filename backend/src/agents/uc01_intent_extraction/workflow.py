@@ -13,6 +13,7 @@ from .trace import trace_event
 
 class UC01State(TypedDict, total=False):
     message: str
+    workspace: str
     result: dict[str, Any]
     parsed: dict[str, Any]
     attempts: int
@@ -65,10 +66,11 @@ class UC01Workflow:
         graph.add_edge("synthesis", END)
         self.graph = graph.compile()
 
-    def invoke(self, message: str) -> dict[str, Any]:
+    def invoke(self, message: str, workspace: str | None = None) -> dict[str, Any]:
         return self.graph.invoke(
             {
                 "message": message,
+                "workspace": workspace or "iron-viet-fitness",
                 "attempts": 0,
                 "max_repairs": self.max_repairs,
                 "tool_calls": 0,
@@ -80,15 +82,17 @@ class UC01Workflow:
 
     def _classify(self, state: UC01State):
         attempts = state.get("attempts", 0)
+        ws = state.get("workspace")
         try:
             if attempts:
                 result = self.classifier.classify(
                     state["message"],
                     previous=state.get("previous_output"),
                     errors=[state.get("last_error", "")],
+                    workspace=ws,
                 )
             else:
-                result = self.classifier.classify(state["message"])
+                result = self.classifier.classify(state["message"], workspace=ws)
 
             data = result.model_dump(mode="json")
             trace = list(state.get("trace", []))
@@ -150,14 +154,26 @@ class UC01Workflow:
                 + [field for item in result.intents for field in item.missing_fields]
             )
         )
-        labels = {
-            "order_code": "mã đăng ký gói (ví dụ MSXXXXXXXX)",
-            "member_id": "mã hội viên (ví dụ MBXXXXXXXX)",
-            "phone": "số điện thoại đã đăng ký",
-            "date_time": "ngày/giờ mong muốn",
-            "branch": "chi nhánh mong muốn",
-            "plan_id": "mã gói tập",
-        }
+        ws = state.get("workspace")
+        if ws == "moc-mien-florist":
+            labels = {
+                "order_code": "mã đơn hoa (ví dụ MM10001)",
+                "booking_code": "mã lịch tư vấn (ví dụ TV2001)",
+                "phone": "số điện thoại người đặt",
+                "date_time": "ngày/giờ mong muốn tư vấn hoặc nhận hoa",
+                "branch": "chi nhánh tiệm hoa mong muốn",
+                "plan_id": "loại hoa hoặc gói dịch vụ",
+            }
+        else:
+            labels = {
+                "order_code": "mã đăng ký gói / đơn hàng (ví dụ MSXXXXXXXX)",
+                "booking_code": "mã lịch tập (ví dụ BKXXXXXXXX)",
+                "member_id": "mã hội viên (ví dụ MBXXXXXXXX)",
+                "phone": "số điện thoại đã đăng ký",
+                "date_time": "ngày/giờ mong muốn",
+                "branch": "chi nhánh mong muốn",
+                "plan_id": "mã gói tập",
+            }
         question = (
             "Để mình kiểm tra chính xác, bạn vui lòng cung cấp: "
             + ", ".join(labels.get(field, field) for field in fields)

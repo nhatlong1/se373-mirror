@@ -11,9 +11,9 @@ from schemas.base import BaseSchema
 class Intent(str, Enum):
     FAQ = "faq"
     PRICING = "pricing"
-    ORDER_STATUS = "order_status"  # gym registration / membership lookup
+    ORDER_STATUS = "order_status"  # gym registration or florist order lookup
     MEMBERSHIP = "membership"
-    BOOKING = "booking"  # class or personal-training consultation
+    BOOKING = "booking"  # gym session / PT or florist consultation booking
     CANCEL = "cancel"
     REFUND_RETURN = "refund_return"
     COMPLAINT = "complaint"
@@ -37,7 +37,10 @@ class Sentiment(str, Enum):
 class Entities(BaseSchema):
     member_id: str = ""
     phone: str = ""
-    order_code: str = ""  # registration code such as MSXXXXXXXX
+    order_code: str = ""  # e.g. MS... (gym registration) or MM... (florist order)
+    booking_code: str = (
+        ""  # e.g. BKS.../BK... (gym booking) or TV... (florist consultation)
+    )
     plan_id: str = ""
     branch: str = ""
     date_time: str = ""
