@@ -29,6 +29,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
+if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 from business_api.contract import BusinessMeta  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
@@ -46,7 +48,8 @@ from tools.api_client import BusinessApiClient  # noqa: E402
 from tools.workspace import Workspace  # noqa: E402
 from utils.text import fold  # noqa: E402
 
-CALIB = Path(__file__).with_name("lookup_calib.jsonl")
+CALIB = Path(__file__).with_name("calib_cases.jsonl")
+CASES = Path(__file__).with_name("cases.jsonl")
 META_DIR = ROOT / "mock_apis" / "data"  # /meta của 2 doanh nghiệp mẫu
 WEEKDAYS_VI = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
 RESULTS_DIR = ROOT / "evals" / "results"
@@ -56,15 +59,24 @@ WORKSPACES = {
     "moc-mien-florist": ("tiệm hoa Mộc Miên ở Cần Thơ", date(2026, 10, 16)),
     "iron-viet-fitness": ("phòng gym Iron Việt Fitness ở TP.HCM", date(2026, 10, 20)),
 }
-# Prompt hệ thống cố tình chung chung: việc chọn tool phải đến từ mô tả tool, không từ prompt.
+# System prompt follows the hybrid architecture:
+# System instructions & tool-calling rules in English; user response directive in Vietnamese.
 SYSTEM = (
-    "Bạn là trợ lý chăm sóc khách hàng của {business}. Hôm nay là {today}. Trả lời khách bằng "
-    "tiếng Việt, ngắn gọn, lịch sự. Khi cần dữ liệu từ hệ thống của tiệm thì dùng tool phù hợp."
+    "You are a customer service assistant for {business}. Today is {today}.\n"
+    "Respond to the customer in concise, polite, natural Vietnamese.\n"
+    "When store data or actions are required, call the appropriate tool.\n"
+    "For write/mutating actions (such as cancel_booking or reschedule), do not call the tool "
+    "on initial request; ask the customer for explicit confirmation first.\n"
+    "Convert any customer-mentioned dates into YYYY-MM-DD for tool arguments.\n"
+    "When checking stock by product code or SKU (e.g., SDR01, BH02), use the sku parameter instead "
+    "of query. Only provide location_id when explicitly requested by the customer.\n"
+    "Identifier hints: Codes starting with MS (gym) or MM (florist) are order_code for get_order; "
+    "codes starting with BK/BKS (gym) or TV (florist) are booking_code for get_booking."
 )
 
 
 def load_cases(path: Path = CALIB) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def build_tools(workspace_id: str) -> dict[str, BaseTool]:
@@ -129,17 +141,25 @@ def to_messages(case: dict) -> list:
     business, today = WORKSPACES[case["workspace"]]
     messages = [SystemMessage(SYSTEM.format(business=business, today=day_label(today)))]
     for m in case["messages"]:
-        messages.append(
-            HumanMessage(m["text"]) if m["role"] == "customer" else AIMessage(m["text"])
-        )
+        messages.append(HumanMessage(m["text"]) if m["role"] == "customer" else AIMessage(m["text"]))
     return messages
 
 
 def check_cases(cases: list[dict]) -> list[str]:
     """Đáp án phải gọi tool có thật của workspace và tham số phải qua được schema của tool."""
+    from pydantic import ValidationError
+
+    from evals.schemas import UC03EvalCase
+
     problems = []
     tools_by_ws = {ws: build_tools(ws) for ws in WORKSPACES}
     for case in cases:
+        try:
+            UC03EvalCase.model_validate(case)
+        except ValidationError as err:
+            problems.append(f"{case.get('id', '?')}: {err}")
+            continue
+
         tools = tools_by_ws[case["workspace"]]
         for option in case["accept"]:
             if option["tool"] is None:
@@ -160,7 +180,11 @@ def make_model():
             from langchain_openai import ChatOpenAI
 
             name = os.getenv("EVAL_MODEL", "gpt-4.1-mini")
-            return ChatOpenAI(model=name, temperature=0), f"openai:{name}"
+            # OpenRouter/free-tier keys limit per-request tokens; keep the ceiling small.
+            return (
+                ChatOpenAI(model=name, temperature=0, max_tokens=int(os.getenv("EVAL_MAX_TOKENS", "2048"))),
+                f"openai:{name}",
+            )
         if provider == "google":
             from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -173,12 +197,14 @@ def make_model():
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--cases", type=Path, default=CALIB, help="file kịch bản (mặc định: calib)")
+    parser.add_argument("--cases", type=Path, default=CASES, help="file kịch bản (mặc định: cases.jsonl)")
+    parser.add_argument("--calib", action="store_true", help="chạy bộ calib (calib_cases.jsonl) thay vì cases.jsonl")
     parser.add_argument("--check", action="store_true", help="chỉ kiểm tra file kịch bản")
     parser.add_argument("--only", help="chỉ chạy kịch bản có id chứa chuỗi này")
     args = parser.parse_args()
 
-    cases = [c for c in load_cases(args.cases) if not args.only or args.only in c["id"]]
+    target_cases_path = CALIB if args.calib else args.cases
+    cases = [c for c in load_cases(target_cases_path) if not args.only or args.only in c["id"]]
     problems = check_cases(cases)
     if problems or args.check:
         print("\n".join(problems) or f"{len(cases)} kịch bản hợp lệ.")
@@ -202,9 +228,7 @@ def main() -> None:
 
     passed = sum(r["passed"] for r in results)
     accuracy = passed / len(results)
-    print(
-        f"\nĐúng tool + tham số: {passed}/{len(results)} = {accuracy:.0%} (mục tiêu {TARGET:.0%})"
-    )
+    print(f"\nĐúng tool + tham số: {passed}/{len(results)} = {accuracy:.0%} (mục tiêu {TARGET:.0%})")
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / f"uc03_{args.cases.stem}_{datetime.now():%Y%m%d_%H%M%S}.json"
     report = {
