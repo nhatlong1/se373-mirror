@@ -67,15 +67,23 @@ def test_mask_recursive_dict():
     # Non-sensitive keys preserved
     assert sanitized["workspace_id"] == "moc-mien-florist"
     assert sanitized["customer"]["name"] == "Nguyễn Văn A"
-    assert sanitized["customer"]["phone"] == "0901234567"
     assert sanitized["order"]["order_id"] == "MM-8921"
     assert sanitized["order"]["item"] == "Bó hoa hồng ecuador pastel"
 
     # Nested PII values masked
+    assert sanitized["customer"]["phone"] == "[REDACTED_PHONE]"
     assert sanitized["customer"]["cccd"] == "[REDACTED_CCCD]"
     assert "[REDACTED_OTP]" in sanitized["customer"]["notes"]
     assert "[REDACTED_PASSWORD]" in sanitized["customer"]["notes"]
     assert sanitized["order"]["bank_account"] == "[REDACTED_CARD]"
+
+
+def test_mask_phone_number():
+    text = "Số điện thoại của em là 0393826437 hoặc +84901234567 nhé"
+    result = mask_string(text)
+    assert "0393826437" not in result
+    assert "+84901234567" not in result
+    assert "[REDACTED_PHONE]" in result
 
 
 def test_mask_list_and_tuple():

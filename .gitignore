@@ -53,3 +53,6 @@ mock_apis/.state/
 
 # Evaluation run results
 evals/results/
+
+# Execution trace logs
+traces/

@@ -37,6 +37,8 @@ from business_api.contract import BusinessMeta  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
+from utils.text import fold  # noqa: E402
+
 from tools import (  # noqa: E402
     ConfirmationGate,
     IdentityGuard,
@@ -47,7 +49,6 @@ from tools import (  # noqa: E402
 from tools import build_tools as build_uc03_tools  # noqa: E402
 from tools.api_client import BusinessApiClient  # noqa: E402
 from tools.workspace import Workspace  # noqa: E402
-from utils.text import fold  # noqa: E402
 
 CALIB = Path(__file__).with_name("calib_cases.jsonl")
 CASES = Path(__file__).with_name("cases.jsonl")

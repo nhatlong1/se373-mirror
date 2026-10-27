@@ -138,7 +138,7 @@ class UC03Agent:
                             if isinstance(res, dict)
                             else str(res)
                         )
-                    except Exception as err:
+                    except Exception as err:  # noqa: BLE001
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},
                             ensure_ascii=False,
@@ -169,8 +169,14 @@ class UC03Agent:
         if tool_outputs and final_reply:
             try:
                 ungrounded = find_ungrounded_facts(str(final_reply), tool_outputs)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.debug("Grounding check skipped: %s", e)
+
+        # Finalize and persist observability trace
+        try:
+            tracer._finalize_and_save(status="success")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Failed to finalize trace: %s", e)
 
         return {
             "reply": str(final_reply),

@@ -10,10 +10,24 @@ DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
 _file_write_lock = threading.Lock()
 
 
+def get_trace_root(base_dir: str | None = None) -> Path:
+    """Resolve trace directory root robustly across working directories."""
+    if base_dir:
+        return Path(base_dir)
+    env_dir = os.getenv("LOCAL_TRACE_DIR", "traces")
+    p = Path(env_dir)
+    if p.is_absolute():
+        return p
+    project_root = Path(__file__).resolve().parents[3]
+    if (project_root / p).exists() or (project_root / "traces").exists():
+        return project_root / p.name
+    return p
+
+
 def get_workspace_dir(workspace_id: str, base_dir: str | None = None) -> Path:
     """Get the partitioned directory path for a workspace."""
     clean_ws = (workspace_id or "default").strip()
-    root = Path(base_dir) if base_dir else Path(DEFAULT_TRACE_DIR)
+    root = get_trace_root(base_dir)
     target_dir = root / clean_ws
     target_dir.mkdir(parents=True, exist_ok=True)
     return target_dir

@@ -7,7 +7,7 @@ Zero hardcoded business facts.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from business_api.contract import BusinessMeta
@@ -49,8 +49,8 @@ def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> st
     if today is None:
         try:
             tz = ZoneInfo(meta.timezone)
-        except Exception:
-            tz = timezone.utc
+        except Exception:  # noqa: BLE001
+            tz = UTC
         today = datetime.now(tz).strftime("%Y-%m-%d")
 
     locs = format_locations(meta)

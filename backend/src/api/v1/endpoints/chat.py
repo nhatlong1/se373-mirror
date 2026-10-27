@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter
@@ -64,7 +64,7 @@ async def send_chat_message(payload: ChatRequest) -> ChatResponse:
 
     return ChatResponse(
         reply=reply,
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=datetime.now(UTC).isoformat(),
         run_id=run_id,
         tool_calls_count=tool_calls_count,
     )

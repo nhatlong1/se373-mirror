@@ -46,6 +46,16 @@ PATTERNS = [
         re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"),
         "[REDACTED_CARD]",
     ),
+    # 6. Phone Numbers (Vietnamese 10 digits starting with 0 or +84)
+    (
+        re.compile(r"(?<!\d)(?:(?:\+84|0)(?:[ -]?\d){9})(?!\d)"),
+        "[REDACTED_PHONE]",
+    ),
+    # 7. Emails
+    (
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),
+        "[REDACTED_EMAIL]",
+    ),
 ]
 
 
@@ -80,6 +90,11 @@ def mask_sensitive_data(data: Any) -> Any:
                 cleaned[k] = "[REDACTED_SECRET]"
             elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
                 cleaned[k] = "[REDACTED_PASSWORD]"
+            elif (
+                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai")
+                or key_lower.endswith("_phone")
+            ) and key_lower != "phone_masked":
+                cleaned[k] = "[REDACTED_PHONE]"
             else:
                 cleaned[k] = mask_sensitive_data(v)
         return cleaned

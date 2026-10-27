@@ -1,6 +1,7 @@
 """Unit and agent loop tests for UC03Agent."""
 
 from unittest.mock import MagicMock
+
 from langchain_core.messages import AIMessage
 
 from agents.uc03_agent.agent import UC03Agent

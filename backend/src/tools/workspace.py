@@ -96,7 +96,7 @@ def load_workspace(
                     )
                     api = BusinessApiClient("http://127.0.0.1:8001")
                     break
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
 
         if meta is None or api is None:
