@@ -214,15 +214,10 @@ def redact_text(text: str) -> str:
         return _regex_mask(text)
 
 
-def mask_value(value: Any) -> Any:
-    """`mask_args` nâng cấp: đệ quy che SĐT/thẻ/OTP trong tham số tool trước khi lưu trace."""
+def mask_args(value: Any) -> Any:
+    """Đệ quy che SĐT/thẻ/OTP/CCCD trong tham số tool (dict/list/str) trước khi lưu trace."""
     if isinstance(value, dict):
-        return {k: mask_value(v) for k, v in value.items()}
+        return {k: mask_args(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [mask_value(v) for v in value]
+        return [mask_args(v) for v in value]
     return mask_text(value) if isinstance(value, str) else value
-
-
-# Tên tương thích với chỗ cũ: các file đang gọi mask_args / mask_phones của tools.text có thể
-# đổi import sang utils.pii_mask mà không cần sửa chỗ gọi.
-mask_args = mask_value
