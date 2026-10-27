@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LookupResponseTemplate",
+  "description": "Standardized output structure for agent response after lookup",
+  "type": "object",
+  "required": ["status", "workspace", "code", "masked_phone", "response_vi"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["ok", "not_found", "mismatch", "clarify_required", "error"]
+    },
+    "workspace": {
+      "type": "string",
+      "enum": ["iron-viet-fitness", "moc-mien-florist"]
+    },
+    "code": {
+      "type": "string",
+      "description": "Order or booking identifier (e.g. MM10001, MS0001)"
+    },
+    "code_type": {
+      "type": "string",
+      "enum": ["order", "booking", "member"]
+    },
+    "masked_phone": {
+      "type": "string",
+      "description": "Phone number with middle digits masked for privacy (e.g. 09****5678)"
+    },
+    "data": {
+      "type": "object",
+      "description": "Raw verified API data returned from the store system"
+    },
+    "response_vi": {
+      "type": "string",
+      "description": "Polite customer-facing explanation in natural Vietnamese"
+    }
+  },
+  "examples": [
+    {
+      "status": "ok",
+      "workspace": "moc-mien-florist",
+      "code": "MM10131",
+      "code_type": "order",
+      "masked_phone": "03****6437",
+      "data": {
+        "status": "delivering",
+        "fulfillment_window": "08:00–10:00"
+      },
+      "response_vi": "Dạ em kiểm tra thấy đơn hoa MM10131 của anh/chị đang trong trạng thái Đang giao, dự kiến giao trong khung giờ 08:00–10:00 hôm nay ạ."
+    }
+  ]
+}
