@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from business_api.contract import (
     ENDPOINTS,
     BusinessMeta,
@@ -18,7 +19,9 @@ from business_api.openapi import OUTPUT, render
 ROOT = Path(__file__).resolve().parents[3]
 DOCS = ROOT / "docs" / "business-api"
 MOCK_DATA = ROOT / "mock_apis" / "data"
-EXCHANGES = json.loads((DOCS / "examples" / "exchanges.json").read_text(encoding="utf-8"))
+EXCHANGES = json.loads(
+    (DOCS / "examples" / "exchanges.json").read_text(encoding="utf-8")
+)
 
 
 def test_openapi_file_is_generated_from_contract():

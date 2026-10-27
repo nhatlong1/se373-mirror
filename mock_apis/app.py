@@ -98,9 +98,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc: RequestValidationError):
-        reasons = "; ".join(
-            f"{'.'.join(str(p) for p in err['loc'][1:])}: {err['msg']}" for err in exc.errors()
-        )
+        reasons = "; ".join(f"{'.'.join(str(p) for p in err['loc'][1:])}: {err['msg']}" for err in exc.errors())
         return _error(422, ErrorCode.INVALID_INPUT, f"Dữ liệu gửi lên không hợp lệ: {reasons}")
 
     @app.middleware("http")
@@ -122,11 +120,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
 
     def public_booking(b: BookingRecord) -> Booking:
         pending = next(
-            (
-                r
-                for r in store.all("requests")
-                if r.ref_code == b.code and r.status == RequestStatus.PENDING_APPROVAL
-            ),
+            (r for r in store.all("requests") if r.ref_code == b.code and r.status == RequestStatus.PENDING_APPROVAL),
             None,
         )
         return Booking.model_validate(
@@ -139,9 +133,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
             }
         )
 
-    def new_request(
-        kind: RequestType, ref_code: str, phone: str, *, needs_approval: bool, **extra
-    ) -> RequestRecord:
+    def new_request(kind: RequestType, ref_code: str, phone: str, *, needs_approval: bool, **extra) -> RequestRecord:
         """Tạo yêu cầu; có yêu cầu cùng loại đang chờ duyệt thì trả lại cái cũ, không tạo trùng."""
         for r in store.all("requests"):
             same = r.ref_code == ref_code and r.type == kind
@@ -240,9 +232,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
         response_model_exclude_none=True,
     )
     def list_available_slots(body: ListAvailableSlotsIn):
-        slots = rules.slots_for_day(
-            store, body.date, body.service_id, body.location_id, body.resource_id
-        )
+        slots = rules.slots_for_day(store, body.date, body.service_id, body.location_id, body.resource_id)
         return ListAvailableSlotsOut(date=body.date, slots=slots)
 
     def check_stock(body: CheckStockIn):
@@ -264,9 +254,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
         return CheckStockOut(items=found[:MAX_STOCK_ITEMS], note=store.meta.stock.note)
 
     if store.meta.stock:  # tiệm không khai báo nhóm "stock" trong /meta thì không có endpoint này
-        app.post("/check_stock", response_model=CheckStockOut, response_model_exclude_none=True)(
-            check_stock
-        )
+        app.post("/check_stock", response_model=CheckStockOut, response_model_exclude_none=True)(check_stock)
 
     @app.post("/create_booking", response_model=WriteResult, response_model_exclude_none=True)
     def create_booking(body: CreateBookingIn):
@@ -283,9 +271,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
             fee_text = f" Phí {vnd(entry.fee_vnd)}." if entry.fee_vnd else " Miễn phí."
             summary = f"Đặt {label}: {place} cho {who} (SĐT {mask(customer.phone)}){extra_text}."
             if body.dry_run:
-                return WriteResult(
-                    outcome=WriteOutcome.PREVIEW, summary=summary + fee_text, fee_vnd=entry.fee_vnd
-                )
+                return WriteResult(outcome=WriteOutcome.PREVIEW, summary=summary + fee_text, fee_vnd=entry.fee_vnd)
             record = BookingRecord(
                 code=store.next_code(store.policy.booking_code_prefix, "bookings"),
                 status=BookingStatus.CONFIRMED,
@@ -412,9 +398,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
     def create_request(body: CreateRequestIn, response: Response):
         with store.lock:
             if body.type not in store.meta.request_types:
-                raise ContractError(
-                    ErrorCode.INVALID_INPUT, f"Tiệm không nhận yêu cầu {body.type}."
-                )
+                raise ContractError(ErrorCode.INVALID_INPUT, f"Tiệm không nhận yêu cầu {body.type}.")
             ref = store.order(body.ref_code, body.phone) or store.booking(body.ref_code, body.phone)
             if ref is None:
                 _mismatch()
@@ -424,9 +408,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
                 ", cần nhân viên duyệt." if needs else ", được duyệt tự động theo chính sách."
             )
             if body.dry_run:
-                return WriteResult(
-                    outcome=WriteOutcome.PREVIEW, summary=summary, requires_approval=needs
-                )
+                return WriteResult(outcome=WriteOutcome.PREVIEW, summary=summary, requires_approval=needs)
             request = new_request(
                 body.type,
                 ref.code,

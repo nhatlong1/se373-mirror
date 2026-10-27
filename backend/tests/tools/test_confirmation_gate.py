@@ -5,12 +5,13 @@ dry_run — lời xem trước thì có dry_run=true).
 """
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from business_api.contract import Endpoint
 from langchain_core.callbacks import BaseCallbackHandler
+
+from business_api.contract import Endpoint
 from tools import (
     ConfirmationGate,
     IdentityGuard,
@@ -29,7 +30,7 @@ FULL_SLOT = "studio@2026-10-22T14:00"  # 2 tư vấn viên đều bận
 
 class Clock:
     def __init__(self):
-        self.now = datetime(2026, 10, 16, 1, 0, tzinfo=timezone.utc)
+        self.now = datetime(2026, 10, 16, 1, 0, tzinfo=UTC)
 
     def __call__(self):
         return self.now
@@ -40,12 +41,19 @@ def env(tmp_path, mock_api):
     api, store = mock_api(WS)
     writes = []
 
-    WRITE_PATHS = {"/create_booking", "/reschedule_booking", "/cancel_booking", "/create_request"}
+    WRITE_PATHS = {
+        "/create_booking",
+        "/reschedule_booking",
+        "/cancel_booking",
+        "/create_request",
+    }
 
     def record(request):
         if request.url.path in WRITE_PATHS:
             body = json.loads(request.content or b"{}")
-            if "dry_run" not in body:  # lời ghi thật: không có dry_run (preview thì dry_run=true)
+            if (
+                "dry_run" not in body
+            ):  # lời ghi thật: không có dry_run (preview thì dry_run=true)
                 writes.append((request.url.path, body))
 
     api._http.event_hooks["request"].append(record)
@@ -141,7 +149,10 @@ def test_confirmation_must_come_in_the_very_next_turn(env):
 
 def test_other_conversation_cannot_confirm(env):
     cancel(env, ctx(1, "huỷ lịch TV2003", conversation="conv-A"))
-    assert cancel(env, ctx(2, "ok", conversation="conv-B")).status == "confirmation_required"
+    assert (
+        cancel(env, ctx(2, "ok", conversation="conv-B")).status
+        == "confirmation_required"
+    )
     assert env.writes == []
 
 
@@ -204,7 +215,9 @@ def test_free_text_reason_may_change_between_turns(env):
     assert env.writes[0][1]["reason"] == "bận"  # chạy đúng nội dung đã hỏi khách
 
 
-def test_pending_action_after_restart_asks_again_never_writes_masked_args(tmp_path, mock_api):
+def test_pending_action_after_restart_asks_again_never_writes_masked_args(
+    tmp_path, mock_api
+):
     """Restart server: bản tham số THÔ mất (chỉ nằm trong bộ nhớ đệm), store còn bản ĐÃ CHE.
 
     Đúng luật an toàn: KHÔNG chạy ghi với tham số đã che (SĐT -> '[SĐT]'), mà đóng đề xuất cũ
@@ -213,19 +226,25 @@ def test_pending_action_after_restart_asks_again_never_writes_masked_args(tmp_pa
     api, store = mock_api(WS)
     path = tmp_path / "pending.db"
     workspace = load_workspace(WS, api=api)
-    first = ToolService(workspace, ConfirmationGate(PendingActionStore(path)), IdentityGuard())
+    first = ToolService(
+        workspace, ConfirmationGate(PendingActionStore(path)), IdentityGuard()
+    )
     first.run(
         ctx(1, "huỷ lịch TV2003"),
         Endpoint.CANCEL_BOOKING,
         first.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
     )
-    restarted = ToolService(workspace, ConfirmationGate(PendingActionStore(path)), IdentityGuard())
+    restarted = ToolService(
+        workspace, ConfirmationGate(PendingActionStore(path)), IdentityGuard()
+    )
     result = restarted.run(
         ctx(2, "ok"),
         Endpoint.CANCEL_BOOKING,
         restarted.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
     )
-    assert result.status == "confirmation_required"  # hỏi lại, không ghi với tham số che
+    assert (
+        result.status == "confirmation_required"
+    )  # hỏi lại, không ghi với tham số che
     assert store.booking("TV2003").status == "confirmed"  # chưa ghi gì
 
     # Xác nhận lại từ đầu: đề xuất mới (lượt 2) -> đồng ý ở lượt 3 -> chạy được.
@@ -249,7 +268,9 @@ def test_full_slot_is_refused_with_suggestions(env):
     )
     assert result.status == "slot_unavailable"
     assert result.alternatives
-    assert all(alt["slot_id"] != FULL_SLOT and alt["available"] for alt in result.alternatives)
+    assert all(
+        alt["slot_id"] != FULL_SLOT and alt["available"] for alt in result.alternatives
+    )
     assert env.gate.history(WS, "conv-1") == []  # không tạo đề xuất cho khung đã kín
     assert env.writes == []
 
@@ -270,10 +291,12 @@ def test_tool_output_with_confirmation_reaches_trace_callbacks(env):
             self.outputs.append(output)
 
     capture = Capture()
-    {t.name: t for t in build_tools(ctx(1, "huỷ lịch"), env.service)}["cancel_booking"].invoke(
-        CANCEL
-    )
-    tool = {t.name: t for t in build_tools(ctx(2, "ok em"), env.service)}["cancel_booking"]
+    {t.name: t for t in build_tools(ctx(1, "huỷ lịch"), env.service)}[
+        "cancel_booking"
+    ].invoke(CANCEL)
+    tool = {t.name: t for t in build_tools(ctx(2, "ok em"), env.service)}[
+        "cancel_booking"
+    ]
     tool.invoke(CANCEL, config={"callbacks": [capture]})
     traced = str(capture.outputs[-1])
     assert "ok em" in traced

@@ -88,7 +88,10 @@ def test_settings_missing_infrastructure_or_model_id_throws(missing_key: str):
     """Verify failure when any required infrastructure endpoint, key, or MODEL_ID is missing."""
     env = dict(BASE_VALID_OPENAI_ENV)
     del env[missing_key]
-    with patch.dict(os.environ, env, clear=True), pytest.raises(ValidationError) as exc_info:
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
         load_settings()
     assert missing_key in str(exc_info.value)
 
@@ -97,13 +100,19 @@ def test_settings_missing_openai_keys_throws():
     """Verify failure when openai provider is missing api key or base url."""
     env = dict(BASE_VALID_OPENAI_ENV)
     del env["OPENAI_API_KEY"]
-    with patch.dict(os.environ, env, clear=True), pytest.raises(ValidationError) as exc_info:
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
         load_settings()
     assert "OPENAI_API_KEY" in str(exc_info.value)
 
     env2 = dict(BASE_VALID_OPENAI_ENV)
     del env2["OPENAI_BASE_URL"]
-    with patch.dict(os.environ, env2, clear=True), pytest.raises(ValidationError) as exc_info:
+    with (
+        patch.dict(os.environ, env2, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
         load_settings()
     assert "OPENAI_BASE_URL" in str(exc_info.value)
 
@@ -113,7 +122,10 @@ def test_settings_missing_gemini_key_throws():
     env = dict(BASE_VALID_OPENAI_ENV)
     env["MODEL_PROVIDER"] = "gemini"
     env.pop("GOOGLE_API_KEY", None)
-    with patch.dict(os.environ, env, clear=True), pytest.raises(ValidationError) as exc_info:
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
         load_settings()
     assert "GOOGLE_API_KEY" in str(exc_info.value)
 
@@ -123,7 +135,10 @@ def test_settings_missing_vertexai_project_throws():
     env = dict(BASE_VALID_OPENAI_ENV)
     env["MODEL_PROVIDER"] = "vertexai"
     env.pop("GOOGLE_PROJECT_ID", None)
-    with patch.dict(os.environ, env, clear=True), pytest.raises(ValidationError) as exc_info:
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
         load_settings()
     assert "GOOGLE_PROJECT_ID" in str(exc_info.value)
 

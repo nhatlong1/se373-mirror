@@ -30,7 +30,9 @@ DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")
 # sẵn trong assets/, chỉ cần numpy + tokenizers + safetensors, không cần PyTorch.
 # Đưa thư mục vendor vào sys.path NGAY LÚC IMPORT MODULE (không đợi đến lúc gọi hàm) để mọi
 # lệnh `import pii_tracer_client` từ đâu cũng chạy được, không phụ thuộc thứ tự import.
-_VENDOR_DIR = Path(__file__).resolve().parents[3] / "vendor"  # backend/src/utils -> <repo>/vendor
+_VENDOR_DIR = (
+    Path(__file__).resolve().parents[3] / "vendor"
+)  # backend/src/utils -> <repo>/vendor
 if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
     sys.path.insert(0, str(_VENDOR_DIR))
 
@@ -97,7 +99,9 @@ def _drop_business_code_spans(text: str, spans):
     out = []
     for s in spans:
         span_text = text[s.start : s.end].strip()
-        if s.label in {"account_number", "other_pii"} and _BUSINESS_CODE_RE.fullmatch(span_text):
+        if s.label in {"account_number", "other_pii"} and _BUSINESS_CODE_RE.fullmatch(
+            span_text
+        ):
             continue
         out.append(s)
     return out
@@ -116,7 +120,13 @@ def _complete_digit_boundary(text: str, spans):
     sep = " .-()+"
     out = []
     for s in spans:
-        if s.label not in {"private_phone", "account_number", "cccd", "other_pii", "secret"}:
+        if s.label not in {
+            "private_phone",
+            "account_number",
+            "cccd",
+            "other_pii",
+            "secret",
+        }:
             out.append(s)
             continue
         start, end = s.start, s.end
@@ -172,7 +182,7 @@ def detect_pii(text: str) -> list[dict]:
     """Nhận diện span nhạy cảm trong text; server lỗi thì trả rỗng (gọi lại mask để biết)."""
     try:
         spans, _ = _get_client().predict(text)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
     return [
         {"start": s.start, "end": s.end, "label": s.label, "score": round(s.score, 3)}
@@ -188,7 +198,7 @@ def mask_text(text: str) -> str:
         spans, _ = _get_client().predict(text)
         spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
         return _apply_spans(text, spans, partial=False)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _regex_mask(text)
 
 
@@ -200,19 +210,14 @@ def redact_text(text: str) -> str:
         spans, _ = _get_client().predict(text)
         spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
         return _apply_spans(text, spans, partial=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _regex_mask(text)
 
 
-def mask_value(value: Any) -> Any:
-    """`mask_args` nâng cấp: đệ quy che SĐT/thẻ/OTP trong tham số tool trước khi lưu trace."""
+def mask_args(value: Any) -> Any:
+    """Đệ quy che SĐT/thẻ/OTP/CCCD trong tham số tool (dict/list/str) trước khi lưu trace."""
     if isinstance(value, dict):
-        return {k: mask_value(v) for k, v in value.items()}
+        return {k: mask_args(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [mask_value(v) for v in value]
+        return [mask_args(v) for v in value]
     return mask_text(value) if isinstance(value, str) else value
-
-
-# Tên tương thích với chỗ cũ: các file đang gọi mask_args / mask_phones của tools.text có thể
-# đổi import sang utils.pii_mask mà không cần sửa chỗ gọi.
-mask_args = mask_value

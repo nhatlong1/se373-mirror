@@ -52,7 +52,9 @@ def test_pipeline_with_mocked_stores(tmp_path: Path):
     )
 
     fake_s3 = FakeS3Client()
-    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
+        fake_s3
+    )
 
     status = pipeline.ingest_file(
         test_file, workspace_id="moc-mien-florist", actor="test-runner"
@@ -227,7 +229,7 @@ def test_document_store_workspace_bucket_and_unicode_metadata():
 
 def test_ingest_synthetic_resources_end_to_end():
     """Verify dry-run ingestion of PDF, HTML, and Markdown test resources through the full pipeline."""
-    res_dir = Path("tests/resources")
+    res_dir = Path(__file__).parent / "resources"
     pdf_file = res_dir / "facility_rules.pdf"
     html_file = res_dir / "19-huong-dan-cham-soc-hoa.html"
     md_file = res_dir / "faq_membership.md"

@@ -22,11 +22,12 @@ import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel
+
 from utils.pii_mask import mask_args, mask_text
 from utils.text import fold, words
 
@@ -73,9 +74,69 @@ ACTION_VERBS = {
 # Từ đệm được phép xuất hiện trong một câu xác nhận. Câu có từ nằm ngoài các danh sách này
 # ("ok nhưng đổi sang 10h", "có thể đặt thêm...") bị coi là chưa rõ để hỏi lại cho chắc.
 FILLER = frozenset(
-    "em anh chị chi mình minh tôi toi tui t e a c bạn ban nha nhé nhe nhen nghen nhá ạ à ha "
-    "đi di luôn luon giúp giup giùm gium hộ ho cho với voi lịch lich đó do này nay vậy vay "
-    "rồi roi shop tiệm tiem ad admin cảm cam ơn on thanks thank you nhiều nhieu".split()
+    [
+        "em",
+        "anh",
+        "chị",
+        "chi",
+        "mình",
+        "minh",
+        "tôi",
+        "toi",
+        "tui",
+        "t",
+        "e",
+        "a",
+        "c",
+        "bạn",
+        "ban",
+        "nha",
+        "nhé",
+        "nhe",
+        "nhen",
+        "nghen",
+        "nhá",
+        "ạ",
+        "à",
+        "ha",
+        "đi",
+        "di",
+        "luôn",
+        "luon",
+        "giúp",
+        "giup",
+        "giùm",
+        "gium",
+        "hộ",
+        "ho",
+        "cho",
+        "với",
+        "voi",
+        "lịch",
+        "lich",
+        "đó",
+        "do",
+        "này",
+        "nay",
+        "vậy",
+        "vay",
+        "rồi",
+        "roi",
+        "shop",
+        "tiệm",
+        "tiem",
+        "ad",
+        "admin",
+        "cảm",
+        "cam",
+        "ơn",
+        "on",
+        "thanks",
+        "thank",
+        "you",
+        "nhiều",
+        "nhieu",
+    ]
 )
 
 
@@ -107,7 +168,9 @@ def classify_confirmation(message: str, action: str) -> Verdict:
     if not (confirm_words or _hits(text, verbs)) or "?" in message:
         return "unclear"
     tokens = text.split()
-    allowed = FILLER | {word for phrase in confirm_phrases + verbs for word in phrase.split()}
+    allowed = FILLER | {
+        word for phrase in confirm_phrases + verbs for word in phrase.split()
+    }
     if len(tokens) > MAX_CONFIRM_WORDS or any(t not in allowed for t in tokens):
         return "unclear"
     return "confirm"
@@ -122,7 +185,9 @@ class TurnContext:
 
     workspace_id: str
     conversation_id: str
-    turn_id: int  # số thứ tự tin nhắn của khách trong hội thoại, tăng 1 mỗi lần khách nhắn
+    turn_id: (
+        int  # số thứ tự tin nhắn của khách trong hội thoại, tăng 1 mỗi lần khách nhắn
+    )
     customer_message: str  # nguyên văn tin nhắn khách vừa gửi ở lượt này
     run_id: str | None = None  # run ID của lượt (trùng với trace)
 
@@ -142,7 +207,9 @@ class PendingAction(BaseModel):
     decided_turn: int | None = None
     decided_run_id: str | None = None
     decided_at: datetime | None = None
-    customer_message: str | None = None  # tin nhắn xác nhận / từ chối của khách (đã che SĐT)
+    customer_message: str | None = (
+        None  # tin nhắn xác nhận / từ chối của khách (đã che SĐT)
+    )
     result: dict[str, Any] | None = None
 
     def trace_info(self) -> dict[str, Any]:
@@ -175,7 +242,9 @@ class PendingActionStore:
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self._lock = threading.Lock()
-        self._raw: dict[str, dict[str, Any]] = {}  # action_id -> tham số NGUYÊN của đề xuất
+        self._raw: dict[
+            str, dict[str, Any]
+        ] = {}  # action_id -> tham số NGUYÊN của đề xuất
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS pending_actions ("
@@ -188,7 +257,9 @@ class PendingActionStore:
             " ON pending_actions (workspace_id, conversation_id, proposed_at)"
         )
 
-    def save(self, action: PendingAction, *, raw_args: dict[str, Any] | None = None) -> None:
+    def save(
+        self, action: PendingAction, *, raw_args: dict[str, Any] | None = None
+    ) -> None:
         if raw_args is not None:
             self._raw[action.action_id] = raw_args
         with self._lock, self._db:
@@ -238,13 +309,15 @@ class ConfirmationGate:
         store: PendingActionStore,
         *,
         ttl: timedelta = DEFAULT_TTL,
-        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.store = store
         self.ttl = ttl
         self._clock = clock
 
-    def check(self, ctx: TurnContext, tool_name: str, args: dict[str, Any]) -> GateDecision | None:
+    def check(
+        self, ctx: TurnContext, tool_name: str, args: dict[str, Any]
+    ) -> GateDecision | None:
         """Gọi mỗi khi LLM gọi một tool ghi.
 
         Trả về None khi cần một đề xuất mới (service sẽ xem trước bằng dry_run=true rồi gọi
@@ -260,12 +333,19 @@ class ConfirmationGate:
         ):
             return None
         if last.status == "executed" and last.decided_turn == ctx.turn_id:
-            return GateDecision("already_done", last)  # LLM gọi lặp trong cùng lượt: không chạy lại
+            return GateDecision(
+                "already_done", last
+            )  # LLM gọi lặp trong cùng lượt: không chạy lại
         if last.status != "pending":
             return None
         if last.proposed_turn == ctx.turn_id:
-            return GateDecision("ask_again", last)  # vẫn đang ở lượt đề xuất: khách chưa trả lời
-        if ctx.turn_id != last.proposed_turn + 1 or self._clock() - last.proposed_at > self.ttl:
+            return GateDecision(
+                "ask_again", last
+            )  # vẫn đang ở lượt đề xuất: khách chưa trả lời
+        if (
+            ctx.turn_id != last.proposed_turn + 1
+            or self._clock() - last.proposed_at > self.ttl
+        ):
             self._close(last, "expired", ctx)
             return None
 
@@ -280,7 +360,12 @@ class ConfirmationGate:
         return None
 
     def propose(
-        self, ctx: TurnContext, tool_name: str, args: dict[str, Any], summary: str, preview: Any
+        self,
+        ctx: TurnContext,
+        tool_name: str,
+        args: dict[str, Any],
+        summary: str,
+        preview: Any,
     ) -> PendingAction:
         last = self.store.latest(ctx.workspace_id, ctx.conversation_id)
         if last is not None and last.status in ("pending", "confirmed"):
@@ -303,7 +388,9 @@ class ConfirmationGate:
         self.store.save(action, raw_args=args)
         return action
 
-    def record_result(self, action: PendingAction, *, executed: bool, result: dict) -> None:
+    def record_result(
+        self, action: PendingAction, *, executed: bool, result: dict
+    ) -> None:
         action.status = "executed" if executed else "failed"
         action.result = result
         self.store.save(action)
@@ -315,7 +402,9 @@ class ConfirmationGate:
     def history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
         return self.store.history(workspace_id, conversation_id)
 
-    def _close(self, action: PendingAction, status: ActionStatus, ctx: TurnContext) -> None:
+    def _close(
+        self, action: PendingAction, status: ActionStatus, ctx: TurnContext
+    ) -> None:
         action.status = status
         action.decided_turn = ctx.turn_id
         action.decided_run_id = ctx.run_id

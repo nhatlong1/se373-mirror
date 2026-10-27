@@ -62,7 +62,7 @@ class StructureAwareChunker:
         # Validate mistletoe AST line numbers
         prev_line = 0
         for child in children:
-            line_no = getattr(child, "line_number")
+            line_no = child.line_number
             if line_no is None or not isinstance(line_no, int) or line_no <= prev_line:
                 raise ValueError(
                     f"Corrupted mistletoe AST line_number: expected line > {prev_line}, got {line_no}"

@@ -68,6 +68,7 @@ def create_app() -> FastAPI:
     # Route registrations
     app_instance.include_router(health_router)
     app_instance.include_router(api_v1_router, prefix="/api/v1")
+    app_instance.include_router(api_v1_router, prefix="/api")
 
     return app_instance
 

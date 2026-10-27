@@ -1,8 +1,6 @@
 """Offline tests for UC-01 contracts and routing helpers."""
 
 import pytest
-from pydantic import ValidationError
-
 from agents.uc01_intent_extraction.schemas import IntentResult, validate_result
 from agents.uc01_intent_extraction.validators import (
     validate_datetime,
@@ -10,6 +8,7 @@ from agents.uc01_intent_extraction.validators import (
     validate_phone,
     validate_registration_code,
 )
+from pydantic import ValidationError
 
 BASE = {
     "primary_intent": "order_status",

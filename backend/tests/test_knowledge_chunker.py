@@ -126,7 +126,6 @@ def test_tabular_csv_char_limit_and_row_cap_guards():
     assert "2,UserB,Short comment" in chunks[1].text
 
 
-
 def test_markdown_chunking_skips_empty_adjacent_headings(sample_doc_meta):
     """Verify that adjacent headings without body content do not produce empty chunks."""
     chunker = StructureAwareChunker(max_chunk_chars=500)
@@ -200,7 +199,9 @@ def test_markdown_chunking_oversized_table_emitted_intact(sample_doc_meta):
     assert "Hàng thứ hai cũng rất dài" in chunks[0].text
 
 
-def test_markdown_chunking_preserves_paragraph_starting_with_hash_digit(sample_doc_meta):
+def test_markdown_chunking_preserves_paragraph_starting_with_hash_digit(
+    sample_doc_meta,
+):
     """Verify that paragraphs starting with # but without space (e.g. #1) are not treated as headings."""
     chunker = StructureAwareChunker(max_chunk_chars=500)
     markdown_text = """# Section 1
@@ -283,14 +284,14 @@ Nội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ.
     assert chunk.metadata.location == expected_breadcrumb
     assert chunk.metadata.heading_path == ["Chính Sách", "Đổi Trả"]
     # page_content must be clean text without the synthetic breadcrumb
-    assert chunk.metadata.page_content == "## Đổi Trả\n\nNội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ."
+    assert (
+        chunk.metadata.page_content
+        == "## Đổi Trả\n\nNội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ."
+    )
     assert expected_breadcrumb not in chunk.metadata.page_content
     # chunk.text (text to embed) must prepend breadcrumb
     assert expected_breadcrumb in chunk.text
     assert chunk.text.startswith(expected_breadcrumb)
-
-
-
 
 
 def test_tabular_xlsx_multi_sheet_contiguous_indexing():

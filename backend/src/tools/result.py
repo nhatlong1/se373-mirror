@@ -78,7 +78,9 @@ class ToolResult(BaseModel):
 
 
 def tool_result(status: ToolStatus, message: str, **extra: Any) -> ToolResult:
-    return ToolResult(status=status, message=message, next_step=NEXT_STEP.get(status), **extra)
+    return ToolResult(
+        status=status, message=message, next_step=NEXT_STEP.get(status), **extra
+    )
 
 
 def validation_message(exc: ValidationError) -> str:
@@ -88,4 +90,6 @@ def validation_message(exc: ValidationError) -> str:
         field = ".".join(str(part) for part in err["loc"])
         reason = err["msg"].removeprefix("Value error, ")
         reasons.append(f"{field}: {reason}" if field else reason)
-    return json.dumps(tool_result("invalid_args", "; ".join(reasons)).dump(), ensure_ascii=False)
+    return json.dumps(
+        tool_result("invalid_args", "; ".join(reasons)).dump(), ensure_ascii=False
+    )

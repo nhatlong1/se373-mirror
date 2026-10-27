@@ -1,6 +1,7 @@
 """utils/text.py: fold, tách từ, chuẩn hoá SĐT/mã, che SĐT trong câu và trong tham số tool."""
 
 import pytest
+
 from utils.text import (
     contains_phrase,
     fold,
@@ -52,7 +53,10 @@ def test_mask_phones_masks_embedded_numbers():
 
 
 def test_mask_args_masks_nested_customer_phone():
-    args = {"customer": {"phone": "0912345678", "full_name": "An"}, "note": "gọi 0912 345 678"}
+    args = {
+        "customer": {"phone": "0912345678", "full_name": "An"},
+        "note": "gọi 0912 345 678",
+    }
     out = mask_args(args)
     assert out["customer"]["phone"] == "0912 xxx 678"
     assert out["customer"]["full_name"] == "An"

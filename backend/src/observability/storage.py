@@ -1,0 +1,104 @@
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+from observability.pii_masker import mask_sensitive_data
+
+DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
+_file_write_lock = threading.Lock()
+
+
+def get_trace_root(base_dir: str | None = None) -> Path:
+    """Resolve trace directory root robustly across working directories."""
+    if base_dir:
+        return Path(base_dir)
+    env_dir = os.getenv("LOCAL_TRACE_DIR", "traces")
+    p = Path(env_dir)
+    if p.is_absolute():
+        return p
+    project_root = Path(__file__).resolve().parents[3]
+    if (project_root / p).exists() or (project_root / "traces").exists():
+        return project_root / p.name
+    return p
+
+
+def get_workspace_dir(workspace_id: str, base_dir: str | None = None) -> Path:
+    """Get the partitioned directory path for a workspace."""
+    clean_ws = (workspace_id or "default").strip()
+    root = get_trace_root(base_dir)
+    target_dir = root / clean_ws
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir
+
+
+def save_run_trace(
+    workspace_id: str,
+    trace_data: dict[str, Any],
+    base_dir: str | None = None,
+) -> str:
+    """
+    Save a completed run trace to the workspace-isolated JSONL file.
+    Ensures 100% PII masking before writing and thread-safe file appending.
+    """
+    if not workspace_id:
+        raise ValueError("workspace_id is required to save trace.")
+
+    # Enforce PII masking on the trace data before writing to disk
+    sanitized_trace = mask_sensitive_data(trace_data)
+
+    ws_dir = get_workspace_dir(workspace_id, base_dir=base_dir)
+    trace_file = ws_dir / "trace.jsonl"
+
+    json_line = json.dumps(sanitized_trace, ensure_ascii=False)
+
+    with _file_write_lock, open(trace_file, "a", encoding="utf-8") as f:
+        f.write(json_line + "\n")
+
+    return str(trace_file)
+
+
+def get_workspace_traces(
+    requester_workspace_id: str,
+    target_workspace_id: str,
+    limit: int = 50,
+    base_dir: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Retrieve trace records for a workspace with strict tenant isolation.
+
+    Raises:
+        PermissionError: If requester_workspace_id != target_workspace_id.
+    """
+    if not requester_workspace_id or not target_workspace_id:
+        raise ValueError(
+            "Both requester_workspace_id and target_workspace_id are required."
+        )
+
+    # Strict multi-tenant authorization check
+    if requester_workspace_id != target_workspace_id:
+        raise PermissionError(
+            f"Access Denied: Cross-workspace trace access is strictly forbidden. "
+            f"Requester '{requester_workspace_id}' cannot access traces of '{target_workspace_id}'."
+        )
+
+    root = Path(base_dir) if base_dir else Path(DEFAULT_TRACE_DIR)
+    trace_file = root / target_workspace_id / "trace.jsonl"
+
+    if not trace_file.exists():
+        return []
+
+    records: list[dict[str, Any]] = []
+    with open(trace_file, encoding="utf-8") as f:
+        for line in f:
+            line_str = line.strip()
+            if line_str:
+                try:
+                    records.append(json.loads(line_str))
+                except json.JSONDecodeError:
+                    continue
+
+    if limit > 0:
+        return records[-limit:]
+    return records

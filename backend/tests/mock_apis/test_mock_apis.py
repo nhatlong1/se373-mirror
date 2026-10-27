@@ -1,11 +1,11 @@
 """API giả lập (mock_apis/): dữ liệu SQLite, nạp kịch bản, giả lập lỗi, luật từ policy.json."""
 
 import pytest
-from business_api.contract import BookingStatus, OrderStatus
 from fastapi.testclient import TestClient
-
 from mock_apis.app import create_app
 from mock_apis.store import Store
+
+from business_api.contract import BookingStatus, OrderStatus
 
 MM, GYM = "moc-mien-florist", "iron-viet-fitness"
 CREATE = {
@@ -48,15 +48,21 @@ def test_load_scenario_overrides_records_and_clock():
     api, store = client(MM)
     order = store.order("MM10001", "0912345678").model_dump(mode="json")
     order["status"], order["status_label"] = "delivering", "Đang giao"
-    api.post("/_admin/load", json={"now": "2026-10-20T09:00:00+07:00", "orders": [order]})
-    got = api.post("/get_order", json={"order_code": "MM10001", "phone": "0912345678"}).json()
+    api.post(
+        "/_admin/load", json={"now": "2026-10-20T09:00:00+07:00", "orders": [order]}
+    )
+    got = api.post(
+        "/get_order", json={"order_code": "MM10001", "phone": "0912345678"}
+    ).json()
     assert got["order"]["status"] == OrderStatus.DELIVERING
     assert store.now.day == 20
 
 
 def test_simulated_fault_then_back_to_normal():
     api, _ = client(MM)
-    api.post("/_admin/faults", json={"endpoint": "get_order", "status": 503, "times": 1})
+    api.post(
+        "/_admin/faults", json={"endpoint": "get_order", "status": 503, "times": 1}
+    )
     body = {"order_code": "MM10131", "phone": "0393826437"}
     assert api.post("/get_order", json=body).status_code == 503
     assert api.post("/get_order", json=body).status_code == 200
@@ -78,9 +84,13 @@ def test_dry_run_true_writes_nothing_but_real_write_defaults_to_done():
 def test_consultants_are_shared_across_services():
     """Studio và online dùng chung 2 tư vấn viên (capacity_group): online 09:00 làm studio còn 1."""
     api, _ = client(MM)
-    slots = api.post("/list_available_slots", json={"date": "2026-10-22"}).json()["slots"]
+    slots = api.post("/list_available_slots", json={"date": "2026-10-22"}).json()[
+        "slots"
+    ]
     by_id = {s["slot_id"]: s for s in slots}
-    assert by_id["studio@2026-10-22T09:00"]["remaining"] == 1  # TV2024 đặt online lúc 09:00
+    assert (
+        by_id["studio@2026-10-22T09:00"]["remaining"] == 1
+    )  # TV2024 đặt online lúc 09:00
     assert by_id["studio@2026-10-22T14:00"]["available"] is False
 
 
@@ -94,7 +104,9 @@ def test_consultants_are_shared_across_services():
 )
 def test_deposit_refund_tiers_always_need_approval(code, phone, refund):
     api, _ = client(MM)
-    preview = api.post("/cancel_booking", json={"booking_code": code, "phone": phone}).json()
+    preview = api.post(
+        "/cancel_booking", json={"booking_code": code, "phone": phone}
+    ).json()
     assert (preview["refund_vnd"], preview["requires_approval"]) == (refund, True)
 
 
@@ -116,8 +128,12 @@ def test_late_reschedule_needs_approval_then_staff_moves_it():
 def test_gym_rules_from_policy():
     api, store = client(GYM)
     late = {"booking_code": "BKS002", "phone": "0900000002"}  # PT tối nay, còn 10 giờ
-    assert api.post("/cancel_booking", json=late).json()["fee_vnd"] == 200000  # 50% buổi PT
-    moved = api.post("/reschedule_booking", json={**late, "new_slot_id": "PT002@2026-10-22T09:00"})
+    assert (
+        api.post("/cancel_booking", json=late).json()["fee_vnd"] == 200000
+    )  # 50% buổi PT
+    moved = api.post(
+        "/reschedule_booking", json={**late, "new_slot_id": "PT002@2026-10-22T09:00"}
+    )
     assert moved.status_code == 409  # PT phải đổi trước 12 giờ
     free = {"booking_code": "BKS003", "phone": "0900000003"}
     assert api.post("/cancel_booking", json=free).json()["outcome"] == "done"
@@ -127,9 +143,15 @@ def test_gym_rules_from_policy():
 def test_gym_booking_needs_matching_member_code():
     api, _ = client(GYM)
     slot = "ZUMBA01@2026-10-26T19:30"
-    wrong = {"slot_id": slot, "customer": {"phone": "0900000005", "member_code": "MB0006"}}
+    wrong = {
+        "slot_id": slot,
+        "customer": {"phone": "0900000005", "member_code": "MB0006"},
+    }
     assert api.post("/create_booking", json=wrong).status_code == 422
-    right = {"slot_id": slot, "customer": {"phone": "0900000005", "member_code": "MB0005"}}
+    right = {
+        "slot_id": slot,
+        "customer": {"phone": "0900000005", "member_code": "MB0005"},
+    }
     assert api.post("/create_booking", json=right).json()["outcome"] == "done"
 
 
@@ -141,8 +163,8 @@ def test_gym_has_stock_endpoint_with_three_statuses():
     statuses = {s["status"] for i in items for s in i["stock"]}
     assert statuses == {"low_stock"}  # FOAM01: 2 và 1, đều dưới ngưỡng 3
     assert (
-        api.post("/check_stock", json={"query": "đai lưng"}).json()["items"][0]["stock"][1][
-            "status"
-        ]
+        api.post("/check_stock", json={"query": "đai lưng"}).json()["items"][0][
+            "stock"
+        ][1]["status"]
         == "out_of_stock"
     )

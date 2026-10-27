@@ -45,5 +45,5 @@ def extract_and_strip_frontmatter(text: str) -> tuple[str, dict[str, str]]:
         elif isinstance(v, (int, float, bool)):
             metadata[str(k).strip()] = str(v)
 
-    cleaned_text = text[match.end():]
+    cleaned_text = text[match.end() :]
     return cleaned_text, metadata

@@ -82,19 +82,27 @@ class BusinessApiClient:
                     self._wait(attempt)
                     continue
                 return _failure(
-                    "API_UNREACHABLE", "Không kết nối được hệ thống của tiệm.", exc, attempt
+                    "API_UNREACHABLE",
+                    "Không kết nối được hệ thống của tiệm.",
+                    exc,
+                    attempt,
                 )
             except httpx.TimeoutException as exc:
                 if can_retry and idempotent:
                     self._wait(attempt)
                     continue
-                return _failure("API_TIMEOUT", "Hệ thống của tiệm phản hồi quá lâu.", exc, attempt)
+                return _failure(
+                    "API_TIMEOUT", "Hệ thống của tiệm phản hồi quá lâu.", exc, attempt
+                )
             except httpx.TransportError as exc:
                 if can_retry and idempotent:
                     self._wait(attempt)
                     continue
                 return _failure(
-                    "API_UNREACHABLE", "Kết nối tới hệ thống của tiệm bị gián đoạn.", exc, attempt
+                    "API_UNREACHABLE",
+                    "Kết nối tới hệ thống của tiệm bị gián đoạn.",
+                    exc,
+                    attempt,
                 )
 
             if resp.status_code in RETRYABLE_STATUS and can_retry and idempotent:
@@ -111,7 +119,11 @@ class BusinessApiClient:
 
 def _failure(code: str, message: str, exc: Exception, attempts: int) -> ApiResponse:
     return ApiResponse(
-        ok=False, error_code=code, message=message, details=type(exc).__name__, attempts=attempts
+        ok=False,
+        error_code=code,
+        message=message,
+        details=type(exc).__name__,
+        attempts=attempts,
     )
 
 
@@ -121,7 +133,9 @@ def _parse(resp: httpx.Response, attempts: int) -> ApiResponse:
     except ValueError:
         body = None
     if resp.is_success:
-        return ApiResponse(ok=True, status_code=resp.status_code, data=body, attempts=attempts)
+        return ApiResponse(
+            ok=True, status_code=resp.status_code, data=body, attempts=attempts
+        )
     code, message, details = _error_fields(resp.status_code, body)
     return ApiResponse(
         ok=False,
@@ -142,7 +156,11 @@ def _error_fields(status: int, body: Any) -> tuple[str, str, Any]:
     """
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         err = body["error"]
-        return err.get("code") or f"HTTP_{status}", err.get("message") or "", err.get("details")
+        return (
+            err.get("code") or f"HTTP_{status}",
+            err.get("message") or "",
+            err.get("details"),
+        )
     if isinstance(body, dict) and "detail" in body:
         detail = body["detail"]
         if isinstance(detail, list):

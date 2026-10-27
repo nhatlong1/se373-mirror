@@ -7,9 +7,10 @@ import pytest
 
 from services.knowledge.normalizer import DocumentNormalizer
 
-SAMPLE_PDF_PATH = Path("tests/resources/facility_rules.pdf")
-SAMPLE_MD_PATH = Path("tests/resources/faq_membership.md")
-SAMPLE_HTML_PATH = Path("tests/resources/19-huong-dan-cham-soc-hoa.html")
+RESOURCES_DIR = Path(__file__).parent / "resources"
+SAMPLE_PDF_PATH = RESOURCES_DIR / "facility_rules.pdf"
+SAMPLE_MD_PATH = RESOURCES_DIR / "faq_membership.md"
+SAMPLE_HTML_PATH = RESOURCES_DIR / "19-huong-dan-cham-soc-hoa.html"
 
 
 class TestDocumentNormalizer:
@@ -63,12 +64,12 @@ class TestDocumentNormalizer:
         assert isinstance(result, str)
         assert len(result.strip()) > 0
         # PyMuPDF4LLM preserves markdown headings (#, ##) and markdown tables (|)
-        assert "#" in result, (
-            "Converted PDF markdown must contain markdown heading syntax"
-        )
-        assert "|" in result, (
-            "Converted PDF markdown must contain markdown table syntax"
-        )
+        assert (
+            "#" in result
+        ), "Converted PDF markdown must contain markdown heading syntax"
+        assert (
+            "|" in result
+        ), "Converted PDF markdown must contain markdown table syntax"
 
     def test_normalize_html_delegates_to_markitdown(
         self, normalizer: DocumentNormalizer, tmp_path: Path

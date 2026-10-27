@@ -20,8 +20,12 @@ ORDER_RESULT = {  # kết quả get_order theo chuẩn API
                 "scheduled_date": "2026-10-20",
                 "window_label": "10:00–12:00",
             },
-            "items": [{"name": "Bó Thương Thương", "quantity": 1, "amount_vnd": 420000}],
-            "timeline": [{"at": "2026-10-14T20:18:00+07:00", "note": "Đã nhận thanh toán."}],
+            "items": [
+                {"name": "Bó Thương Thương", "quantity": 1, "amount_vnd": 420000}
+            ],
+            "timeline": [
+                {"at": "2026-10-14T20:18:00+07:00", "note": "Đã nhận thanh toán."}
+            ],
         }
     },
     "next_step": "Không nói là đã huỷ/đổi xong.",
@@ -47,7 +51,9 @@ def test_invented_facts_are_reported():
 
 
 def test_money_formats_are_normalised():
-    result = {"data": {"refund_vnd": 1495000, "fee_vnd": 418000, "deposit_vnd": 2000000}}
+    result = {
+        "data": {"refund_vnd": 1495000, "fee_vnd": 418000, "deposit_vnd": 2000000}
+    }
     reply = "Hoàn 1.495.000 đồng, phí 418k, cọc 2 triệu; tổng 1,5 triệu."
     assert find_ungrounded_facts(reply, [result]) == ["số tiền 1,5triệu"]
 
@@ -55,7 +61,9 @@ def test_money_formats_are_normalised():
 def test_status_is_checked_against_enum_values():
     booking = {"data": {"booking": {"status": "cancelled", "status_label": "Đã huỷ"}}}
     assert find_ungrounded_facts("Lịch của chị đã hủy rồi ạ", [booking]) == []
-    assert find_ungrounded_facts("lich da huy roi a", [booking]) == []  # không dấu vẫn nhận ra
+    assert (
+        find_ungrounded_facts("lich da huy roi a", [booking]) == []
+    )  # không dấu vẫn nhận ra
     assert find_ungrounded_facts("Lịch vẫn đang chờ duyệt ạ", [booking]) == [
         "trạng thái 'chờ duyệt'"
     ]
@@ -63,7 +71,9 @@ def test_status_is_checked_against_enum_values():
 
 def test_guidance_text_does_not_count_as_data():
     # next_step có chữ "đã huỷ" nhưng đó là hướng dẫn cho LLM, không phải trạng thái của đơn.
-    assert find_ungrounded_facts("Đơn đã huỷ rồi ạ.", [ORDER_RESULT]) == ["trạng thái 'đã huỷ'"]
+    assert find_ungrounded_facts("Đơn đã huỷ rồi ạ.", [ORDER_RESULT]) == [
+        "trạng thái 'đã huỷ'"
+    ]
 
 
 def test_durations_and_common_phrases_are_not_times_or_dates():
@@ -72,7 +82,9 @@ def test_durations_and_common_phrases_are_not_times_or_dates():
 
 
 def test_accepts_json_strings_like_tool_messages():
-    slots = {"data": {"slots": [{"start_at": "2026-10-26T19:00:00+07:00", "remaining": 0}]}}
+    slots = {
+        "data": {"slots": [{"start_at": "2026-10-26T19:00:00+07:00", "remaining": 0}]}
+    }
     reply = "Lớp Boxing lúc 19h00 Thứ Hai 26/10 đã kín chỗ ạ."
     assert find_ungrounded_facts(reply, [json.dumps(slots)]) == []
 

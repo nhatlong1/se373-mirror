@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Mapping
 from http import HTTPStatus
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -21,11 +21,11 @@ class AppException(Exception):
     def __init__(
         self,
         status_code: int = 500,
-        title: Optional[str] = None,
-        detail: Optional[str] = None,
+        title: str | None = None,
+        detail: str | None = None,
         type_uri: str = "about:blank",
-        invalid_params: Optional[List[Dict[str, Any]]] = None,
-        headers: Optional[Dict[str, str]] = None,
+        invalid_params: List[Dict[str, Any]] | None = None,
+        headers: Dict[str, str] | None = None,
     ) -> None:
         """Initialize application exception with RFC 9457 attributes."""
         self.status_code = status_code
@@ -50,9 +50,9 @@ class NotFoundError(AppException):
 
     def __init__(
         self,
-        detail: Optional[str] = "Resource not found",
-        invalid_params: Optional[List[Dict[str, Any]]] = None,
-        headers: Optional[Dict[str, str]] = None,
+        detail: str | None = "Resource not found",
+        invalid_params: List[Dict[str, Any]] | None = None,
+        headers: Dict[str, str] | None = None,
     ) -> None:
         """Initialize 404 Not Found exception."""
         super().__init__(
@@ -69,9 +69,9 @@ class BadRequestError(AppException):
 
     def __init__(
         self,
-        detail: Optional[str] = "Bad Request",
-        invalid_params: Optional[List[Dict[str, Any]]] = None,
-        headers: Optional[Dict[str, str]] = None,
+        detail: str | None = "Bad Request",
+        invalid_params: List[Dict[str, Any]] | None = None,
+        headers: Dict[str, str] | None = None,
     ) -> None:
         """Initialize 400 Bad Request exception."""
         super().__init__(
@@ -88,9 +88,9 @@ class UnauthorizedError(AppException):
 
     def __init__(
         self,
-        detail: Optional[str] = "Unauthorized",
-        invalid_params: Optional[List[Dict[str, Any]]] = None,
-        headers: Optional[Dict[str, str]] = None,
+        detail: str | None = "Unauthorized",
+        invalid_params: List[Dict[str, Any]] | None = None,
+        headers: Dict[str, str] | None = None,
     ) -> None:
         """Initialize 401 Unauthorized exception."""
         super().__init__(
@@ -107,9 +107,9 @@ class ForbiddenError(AppException):
 
     def __init__(
         self,
-        detail: Optional[str] = "Forbidden",
-        invalid_params: Optional[List[Dict[str, Any]]] = None,
-        headers: Optional[Dict[str, str]] = None,
+        detail: str | None = "Forbidden",
+        invalid_params: List[Dict[str, Any]] | None = None,
+        headers: Dict[str, str] | None = None,
     ) -> None:
         """Initialize 403 Forbidden exception."""
         super().__init__(
@@ -124,10 +124,10 @@ class ForbiddenError(AppException):
 def _build_error_response(
     status_code: int,
     title: str,
-    detail: Optional[str],
-    instance: Optional[str],
+    detail: str | None,
+    instance: str | None,
     type_uri: str = "about:blank",
-    invalid_params: Optional[List[Dict[str, Any]]] = None,
+    invalid_params: List[Dict[str, Any]] | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     """Helper to build RFC 9457 ErrorEnvelope JSONResponse."""
@@ -237,4 +237,3 @@ def register_exception_handlers(app: FastAPI) -> None:
     }
     for exc_cls, handler in handler_map.items():
         app.add_exception_handler(exc_cls, handler)
-
