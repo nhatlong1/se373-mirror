@@ -3,7 +3,9 @@
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
+
+from schemas.base import BaseSchema
 
 
 class Intent(str, Enum):
@@ -32,8 +34,7 @@ class Sentiment(str, Enum):
     NEGATIVE = "negative"
 
 
-class Entities(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Entities(BaseSchema):
     member_id: str = ""
     phone: str = ""
     order_code: str = ""  # registration code such as MSXXXXXXXX
@@ -43,17 +44,15 @@ class Entities(BaseModel):
     activity_type: str = ""
 
 
-class IntentItem(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class IntentItem(BaseSchema):
     intent: Intent
     entities: Entities = Field(default_factory=Entities)
     missing_fields: list[str] = Field(default_factory=list)
 
 
-class IntentResult(BaseModel):
+class IntentResult(BaseSchema):
     """Stable output contract; no additional properties are accepted."""
 
-    model_config = ConfigDict(extra="forbid")
     primary_intent: Intent
     intents: list[IntentItem] = Field(min_length=1, max_length=3)
     entities: Entities = Field(default_factory=Entities)
