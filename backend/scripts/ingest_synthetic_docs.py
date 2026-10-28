@@ -12,12 +12,12 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "src"))
 
-import httpx  # noqa: E402
-from langchain_openai import OpenAIEmbeddings  # noqa: E402
+import httpx
+from langchain_openai import OpenAIEmbeddings
 
-from services.knowledge.embedder import KnowledgeEmbedder  # noqa: E402
-from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline  # noqa: E402
-from services.knowledge.schemas import IngestionReport  # noqa: E402
+from services.knowledge.embedder import KnowledgeEmbedder
+from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
+from services.knowledge.schemas import IngestionReport, IngestionStatus
 
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 
@@ -76,8 +76,10 @@ def ingest_workspace(
     for f in candidate_files:
         doc_status = pipeline.ingest_file(f, workspace_id=ws_name, actor=actor)
         print(f"Processed {f}. {doc_status.status}")
+        # if doc_status.status not in (IngestionStatus.STORED, IngestionStatus.ACTIVE):
+        #     print("\tError:", doc_status.error)
         report.documents.append(doc_status)
-        if doc_status.status == "indexed":
+        if doc_status.status == IngestionStatus.ACTIVE:
             report.succeeded_documents += 1
             report.total_chunks += doc_status.chunks_count
         else:
@@ -195,7 +197,11 @@ def main() -> None:
         )
 
         for doc in report.documents:
-            mark = "[OK]" if doc.status == "indexed" else "[FAIL]"
+            mark = (
+                "[OK]"
+                if doc.status in (IngestionStatus.ACTIVE, IngestionStatus.STORED)
+                else "[FAIL]"
+            )
             err_msg = f" ({doc.error})" if doc.error else ""
             print(f"  {mark} {doc.uri:<60} -> {doc.chunks_count} chunks{err_msg}")
 
