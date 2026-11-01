@@ -9,12 +9,16 @@ from memory.config import (
     get_checkpoint_dir,
 )
 from memory.state import ConversationState, LangGraphConversationState
+from memory.thread import assert_tenant_access, build_thread_id, parse_thread_id
 
 __all__ = [
     "DEFAULT_CHECKPOINT_DIR",
     "ConversationState",
     "LangGraphConversationState",
+    "assert_tenant_access",
+    "build_thread_id",
     "get_checkpoint_base_dir",
     "get_checkpoint_db_path",
     "get_checkpoint_dir",
+    "parse_thread_id",
 ]
