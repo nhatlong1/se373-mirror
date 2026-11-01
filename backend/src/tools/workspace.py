@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -65,19 +64,22 @@ def load_workspace(
                 f"/meta của {workspace_id!r} sai chuẩn: {exc}"
             ) from exc
     elif url is not None:
-        try_api = BusinessApiClient(url)
-        resp = try_api.get(f"/{Endpoint.META}")
-        if resp.ok:
-            try:
-                meta = BusinessMeta.model_validate(resp.data)
-                api = try_api
-            except ValidationError as exc:
-                raise WorkspaceUnavailable(
-                    f"/meta của {workspace_id!r} sai chuẩn: {exc}"
-                ) from exc
+        api = BusinessApiClient(url)
+        resp = api.get(f"/{Endpoint.META}")
+        if not resp.ok:
+            raise WorkspaceUnavailable(
+                f"Không đọc được /meta của {workspace_id!r}: {resp.message}"
+            )
+        try:
+            meta = BusinessMeta.model_validate(resp.data)
+        except ValidationError as exc:
+            raise WorkspaceUnavailable(
+                f"/meta của {workspace_id!r} sai chuẩn: {exc}"
+            ) from exc
+    else:
+        # Fallback to local meta.json file only if no server is configured
+        from pathlib import Path
 
-    if meta is None:
-        # Fallback to local meta.json file if server is offline or not configured
         candidates = [
             Path(__file__).resolve().parents[3]
             / "mock_apis"
@@ -92,14 +94,14 @@ def load_workspace(
                     meta = BusinessMeta.model_validate_json(
                         p.read_text(encoding="utf-8")
                     )
-                    api = BusinessApiClient(url or "http://127.0.0.1:8001")
+                    api = BusinessApiClient("http://127.0.0.1:8001")
                     break
                 except Exception:  # noqa: BLE001, S110
                     pass
 
         if meta is None or api is None:
             raise WorkspaceUnavailable(
-                f"Không đọc được /meta của {workspace_id!r} từ API hoặc file cấu hình."
+                f"Chưa cấu hình địa chỉ API cho workspace {workspace_id!r}."
             )
 
     if meta.workspace_id != workspace_id:
