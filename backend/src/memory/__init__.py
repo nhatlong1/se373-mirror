@@ -14,6 +14,7 @@ from memory.config import (
     get_checkpoint_db_path,
     get_checkpoint_dir,
 )
+from memory.manager import ConversationMemoryManager
 from memory.sanitizer import (
     sanitize_conversation_state,
     sanitize_message,
@@ -25,6 +26,7 @@ from memory.thread import assert_tenant_access, build_thread_id, parse_thread_id
 
 __all__ = [
     "DEFAULT_CHECKPOINT_DIR",
+    "ConversationMemoryManager",
     "ConversationState",
     "LangGraphConversationState",
     "assert_tenant_access",
