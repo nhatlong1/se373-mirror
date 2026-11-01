@@ -14,6 +14,7 @@ from memory.checkpoint import get_checkpointer
 from memory.sanitizer import sanitize_message, sanitize_state_dict
 from memory.state import ConversationState
 from memory.thread import assert_tenant_access, build_thread_id
+from security.hook import mask_for_checkpoint
 
 
 class ConversationMemoryManager:
@@ -21,7 +22,7 @@ class ConversationMemoryManager:
 
     Guarantees:
     1. Multi-tenant isolation: threads are partitioned and validated per workspace.
-    2. Zero PII / secret leakage: all state and messages are sanitized prior to checkpoint persistence.
+    2. Zero PII / secret leakage: all state and messages are sanitized prior to checkpoint persistence via centralized security hook.
     3. Server restart resilience: state survives across process restarts via SQLite.
     """
 
@@ -117,8 +118,8 @@ class ConversationMemoryManager:
         if messages is not None:
             state_dict["messages"] = [sanitize_message(m) for m in messages]
 
-        # Ensure all channels are thoroughly sanitized before persisting to SQLite
-        clean_channels = sanitize_state_dict(state_dict)
+        # Enforce centralized security hook on state channels before persisting to SQLite
+        clean_channels = mask_for_checkpoint(sanitize_state_dict(state_dict))
 
         now = datetime.datetime.now(datetime.timezone.utc)
         now_iso = now.isoformat()
@@ -145,7 +146,7 @@ class ConversationMemoryManager:
             "turn_count": clean_channels.get("turn_count", 0),
         }
 
-        self._checkpointer.put(config, checkpoint, metadata, {})
+        self._checkpointer.put(config, checkpoint, metadata)
 
         return ConversationState(
             workspace_id=self.workspace_id,
@@ -159,16 +160,15 @@ class ConversationMemoryManager:
         )
 
     def has_state(self, conversation_id: str) -> bool:
-        """Check whether a previous checkpoint exists for conversation_id."""
+        """Check if an existing checkpoint exists for conversation_id."""
         config = self.get_config(conversation_id)
-        checkpoint = self._checkpointer.get(config)
-        return bool(checkpoint and checkpoint.get("channel_values"))
+        cp = self._checkpointer.get(config)
+        return cp is not None and bool(cp.get("channel_values"))
 
     def clear_state(self, conversation_id: str) -> None:
-        """Clear conversation state (for user data erasure requests or session resets)."""
+        """Clear conversation state by overwriting with an empty checkpoint."""
         empty_state = ConversationState(
             workspace_id=self.workspace_id,
             conversation_id=conversation_id,
-            turn_count=0,
         )
         self.save_state(conversation_id, empty_state, messages=[])
