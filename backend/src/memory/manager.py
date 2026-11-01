@@ -146,7 +146,7 @@ class ConversationMemoryManager:
             "turn_count": clean_channels.get("turn_count", 0),
         }
 
-        self._checkpointer.put(config, checkpoint, metadata)
+        self._checkpointer.put(config, checkpoint, metadata, channel_versions)
 
         return ConversationState(
             workspace_id=self.workspace_id,
