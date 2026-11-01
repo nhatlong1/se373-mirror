@@ -8,9 +8,12 @@ from memory.config import (
     get_checkpoint_db_path,
     get_checkpoint_dir,
 )
+from memory.state import ConversationState, LangGraphConversationState
 
 __all__ = [
     "DEFAULT_CHECKPOINT_DIR",
+    "ConversationState",
+    "LangGraphConversationState",
     "get_checkpoint_base_dir",
     "get_checkpoint_db_path",
     "get_checkpoint_dir",
