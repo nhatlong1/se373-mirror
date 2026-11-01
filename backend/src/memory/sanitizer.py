@@ -35,10 +35,10 @@ EXTRA_PATTERNS = [
         ),
         r"\1: [REDACTED_OTP]",
     ),
-    # 3. Passwords (with optional quotes for JSON and optional filler words)
+    # 3. Passwords (with optional quotes for JSON and optional filler words; require : or = for short 'pass')
     (
         re.compile(
-            r'(?i)(["\']?\b(?:password|mật khẩu|mat khau|pass)\b["\']?)[:\s="]*(?:của tôi là|là)?[:\s="]*([^\s,;"\']+)'
+            r'(?i)(?:(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?)[:\s="]*(?:của tôi là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
         ),
         r"\1: [REDACTED_PASSWORD]",
     ),
@@ -74,7 +74,7 @@ UNMASKED_AUDIT_PATTERNS = [
     (
         "PASSWORD",
         re.compile(
-            r'(?i)["\']?\b(?:password|mật khẩu|mat khau|pass)\b["\']?[:\s="]*(?:của tôi là|là)?[:\s="]*([^\s,;"\']+)'
+            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của tôi là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
         ),
     ),
     ("SECRET_KEY", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,})\b")),
@@ -94,7 +94,6 @@ def sanitize_text(text: str) -> str:
         try:
             parsed = json.loads(stripped)
             masked = mask_sensitive_data(parsed)
-            # Re-serialize to JSON and also pass through regex
             res = json.dumps(masked, ensure_ascii=False)
             for pattern, replacement in EXTRA_PATTERNS:
                 res = pattern.sub(replacement, res)
@@ -209,8 +208,7 @@ def scan_for_unmasked_pii(data: Any) -> list[str]:
     def _check_text(text: str) -> None:
         for name, pattern in UNMASKED_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
-                # If the pattern has groups (like password or OTP), inspect the captured secret
-                val = match.group(1) if match.groups() else match.group(0)
+                val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
                 if not val.startswith("[REDACTED_") and not val == "[REDACTED_OTP]" and not val == "[REDACTED_PASSWORD]":
                     violations.append(f"Unmasked {name} found: '{val[:10]}...'")
 
