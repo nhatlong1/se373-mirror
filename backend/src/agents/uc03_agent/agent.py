@@ -1,4 +1,4 @@
-"""UC-03 Agent Loop for executing multi-tenant customer requests with tools, skills, and checkpointer memory."""
+"""UC-03 Agent Loop for executing multi-tenant customer requests with tools, skills, checkpointer memory, and security guards."""
 
 from __future__ import annotations
 
@@ -22,6 +22,11 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from agents.uc03_agent.prompt import build_uc03_system_prompt
 from memory.manager import ConversationMemoryManager
 from observability.tracer import HelpdeskTraceCallbackHandler
+from security.agent_guard import (
+    detect_sensitive_numbers,
+    enforce_sensitive_reply_guard,
+    process_health_consent_turn,
+)
 from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
 from tools.grounding import find_ungrounded_facts
 from tools.identity import IdentityGuard
@@ -45,7 +50,7 @@ class UC03Agent:
         identity_guard: IdentityGuard | None = None,
         memory_manager: ConversationMemoryManager | None = None,
         checkpointer: SqliteSaver | None = None,
-    ):
+    ) -> None:
         self.workspace_id = workspace_id
         self._llm = llm
         self.max_tool_calls = max_tool_calls
@@ -77,13 +82,20 @@ class UC03Agent:
     def run(
         self,
         message: str,
-        session_id: str = "default_session",
-        turn_id: int = 1,
-        run_id: str | None = None,
+        session_id: str | None = None,
         today: str | None = None,
+        turn_id: int | None = None,
     ) -> dict[str, Any]:
-        """Execute a single conversation turn through the agent loop with checkpointer persistence."""
-        run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        """Execute a conversation turn, preserving state across restarts via SqliteSaver."""
+        session_id = session_id or "default-session"
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+
+        # 1. Load prior state from LangGraph checkpointer
+        state = self._memory.load_state(session_id)
+        is_resumed = self._memory.has_state(session_id)
+        actual_turn_id = (state.turn_count + 1) if turn_id is None else turn_id
+
+        # Observability tracer
         tracer = HelpdeskTraceCallbackHandler(
             workspace_id=self.workspace_id,
             conversation_id=session_id,
@@ -92,10 +104,55 @@ class UC03Agent:
         tracer.user_input = message
         tracer.root_run_id = run_id
 
-        # 1. Load persisted state and history from checkpointer
-        state = self._memory.load_state(session_id)
-        is_resumed = bool(state.verified_info or state.turn_count > 0)
-        actual_turn_id = (state.turn_count + 1) if is_resumed else turn_id
+        # 2. Check for health consent workflow interception
+        consent_reply, updated_meta = process_health_consent_turn(
+            message=message,
+            metadata=state.metadata,
+            workspace_id=self.workspace_id,
+            conversation_id=session_id,
+        )
+        state.metadata = updated_meta
+
+        prior_messages = self._memory.load_messages(session_id)
+        conversation_history: list[BaseMessage] = [
+            m for m in prior_messages if not isinstance(m, SystemMessage)
+        ]
+
+        if consent_reply is not None:
+            # Direct response for health consent disclosure or decision confirmation
+            final_messages = [
+                *conversation_history,
+                HumanMessage(content=message),
+                AIMessage(content=consent_reply),
+            ]
+            state.turn_count = actual_turn_id
+            self._memory.save_state(
+                conversation_id=session_id,
+                state=state,
+                messages=final_messages,
+                run_id=run_id,
+            )
+            try:
+                tracer._finalize_and_save(status="success")
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Failed to finalize trace: %s", e)
+
+            return {
+                "reply": consent_reply,
+                "run_id": run_id,
+                "tool_calls_count": 0,
+                "ungrounded_facts": [],
+                "messages": [
+                    m.model_dump()
+                    if hasattr(m, "model_dump")
+                    else (m.dict() if hasattr(m, "dict") else str(m))
+                    for m in final_messages
+                ],
+                "trace": tracer.final_trace,
+                "verified_info": dict(state.verified_info),
+                "primary_intent": state.primary_intent,
+                "is_resumed": is_resumed,
+            }
 
         ctx = TurnContext(
             workspace_id=self.workspace_id,
@@ -110,7 +167,7 @@ class UC03Agent:
 
         base_system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
 
-        # 2. Inject verified context if resuming an existing conversation
+        # 3. Inject verified context if resuming an existing conversation
         context_guidance = ""
         if state.verified_info:
             context_lines = []
@@ -132,13 +189,17 @@ class UC03Agent:
                     + "\nTUYỆT ĐỐI KHÔNG hỏi lại khách hàng những thông tin đã xác minh ở trên. Hãy sử dụng trực tiếp để xử lý yêu cầu tiếp theo của khách."
                 )
 
-        full_system_prompt = base_system_prompt + context_guidance
+        # 4. Check for unmasked sensitive numbers (CCCD / Cards) and inject guard
+        detected_sensitive = detect_sensitive_numbers(message)
+        if detected_sensitive.get("cccd") or detected_sensitive.get("cards"):
+            context_guidance += (
+                "\n\n[CẢNH BÁO BẢO MẬT DỮ LIỆU CÁ NHÂN]:\n"
+                "Khách hàng vừa gửi thông tin nhạy cảm (số thẻ/tài khoản ngân hàng hoặc số CCCD). "
+                "TUYỆT ĐỐI KHÔNG lặp lại bất kỳ số nào này trong câu trả lời. "
+                "Hãy nhắc nhở khách hàng: 'Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản qua chat.'"
+            )
 
-        # 3. Load prior message history from checkpointer (excluding old SystemMessages)
-        prior_messages = self._memory.load_messages(session_id)
-        conversation_history: list[BaseMessage] = [
-            m for m in prior_messages if not isinstance(m, SystemMessage)
-        ]
+        full_system_prompt = base_system_prompt + context_guidance
 
         # Bind tools to the LLM
         bound_llm = self.llm.bind_tools(tools)
@@ -180,21 +241,17 @@ class UC03Agent:
                 elif tool_name in ("get_booking", "list_available_slots", "create_booking", "reschedule_booking", "cancel_booking"):
                     state.primary_intent = "booking_management"
 
-                tool = tool_map.get(tool_name)
-                if tool is not None:
+                tool_fn = tool_map.get(tool_name)
+                if tool_fn is not None:
                     try:
-                        res = tool.invoke(tool_args, config={"callbacks": [tracer]})
-                        tool_outputs.append(
-                            res if isinstance(res, dict) else {"result": res}
-                        )
+                        res = tool_fn.invoke(tool_args)
                         res_str = (
                             json.dumps(res, ensure_ascii=False)
                             if isinstance(res, dict)
                             else str(res)
                         )
-
-                        # Capture verified info into state
-                        if isinstance(res, dict) and res.get("status") != "error":
+                        if isinstance(res, dict):
+                            tool_outputs.append(res)
                             if "order_code" in tool_args:
                                 state.update_verified_info("order_code", tool_args["order_code"])
                             if "booking_code" in tool_args:
@@ -230,6 +287,9 @@ class UC03Agent:
             final_ai = self.llm.invoke(messages, config={"callbacks": [tracer]})
             final_reply = final_ai.content
 
+        # Enforce security reply guard: anti-repetition of sensitive numbers + customer reminder
+        final_reply = enforce_sensitive_reply_guard(str(final_reply), detected_sensitive)
+
         # Grounding check if tools were invoked
         ungrounded = []
         if tool_outputs and final_reply:
@@ -238,7 +298,7 @@ class UC03Agent:
             except Exception as e:  # noqa: BLE001
                 logger.debug("Grounding check skipped: %s", e)
 
-        # 4. Update and persist state into SQLite checkpointer
+        # 5. Update and persist state into SQLite checkpointer
         state.turn_count = actual_turn_id
         try:
             self._memory.save_state(
