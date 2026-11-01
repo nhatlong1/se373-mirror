@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from memory.checkpoint import (
+    close_all_checkpointers,
+    close_checkpointer,
+    get_checkpointer,
+    is_checkpointer_active,
+)
 from memory.config import (
     DEFAULT_CHECKPOINT_DIR,
     get_checkpoint_base_dir,
@@ -23,9 +29,13 @@ __all__ = [
     "LangGraphConversationState",
     "assert_tenant_access",
     "build_thread_id",
+    "close_all_checkpointers",
+    "close_checkpointer",
     "get_checkpoint_base_dir",
     "get_checkpoint_db_path",
     "get_checkpoint_dir",
+    "get_checkpointer",
+    "is_checkpointer_active",
     "parse_thread_id",
     "sanitize_conversation_state",
     "sanitize_message",
