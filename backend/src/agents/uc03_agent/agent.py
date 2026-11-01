@@ -1,4 +1,4 @@
-"""UC-03 Agent Loop for executing multi-tenant customer requests with tools and skills."""
+"""UC-03 Agent Loop for executing multi-tenant customer requests with tools, skills, and checkpointer memory."""
 
 from __future__ import annotations
 
@@ -17,8 +17,10 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_system_prompt
+from memory.manager import ConversationMemoryManager
 from observability.tracer import HelpdeskTraceCallbackHandler
 from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
 from tools.grounding import find_ungrounded_facts
@@ -31,7 +33,7 @@ logger = logging.getLogger("bizcare.agents.uc03")
 
 
 class UC03Agent:
-    """Agent loop for UC-03: binds tools, enforces step limits, traces execution, and loads skills."""
+    """Agent loop for UC-03: binds tools, enforces step limits, traces execution, and preserves state via checkpointer."""
 
     def __init__(
         self,
@@ -41,12 +43,18 @@ class UC03Agent:
         max_tool_calls: int = 6,
         confirmation_gate: ConfirmationGate | None = None,
         identity_guard: IdentityGuard | None = None,
+        memory_manager: ConversationMemoryManager | None = None,
+        checkpointer: SqliteSaver | None = None,
     ):
         self.workspace_id = workspace_id
         self._llm = llm
         self.max_tool_calls = max_tool_calls
         self._gate = confirmation_gate or ConfirmationGate(PendingActionStore())
         self._guard = identity_guard or IdentityGuard()
+        self._memory = memory_manager or ConversationMemoryManager(
+            workspace_id=self.workspace_id,
+            checkpointer=checkpointer,
+        )
 
         if service is not None:
             self.service = service
@@ -62,6 +70,10 @@ class UC03Agent:
             self._llm = ChatOpenAI(model=model_name, temperature=0.0)
         return self._llm
 
+    @property
+    def memory_manager(self) -> ConversationMemoryManager:
+        return self._memory
+
     def run(
         self,
         message: str,
@@ -70,7 +82,7 @@ class UC03Agent:
         run_id: str | None = None,
         today: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a single conversation turn through the agent loop."""
+        """Execute a single conversation turn through the agent loop with checkpointer persistence."""
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         tracer = HelpdeskTraceCallbackHandler(
             workspace_id=self.workspace_id,
@@ -80,10 +92,15 @@ class UC03Agent:
         tracer.user_input = message
         tracer.root_run_id = run_id
 
+        # 1. Load persisted state and history from checkpointer
+        state = self._memory.load_state(session_id)
+        is_resumed = bool(state.verified_info or state.turn_count > 0)
+        actual_turn_id = (state.turn_count + 1) if is_resumed else turn_id
+
         ctx = TurnContext(
             workspace_id=self.workspace_id,
             conversation_id=session_id,
-            turn_id=turn_id,
+            turn_id=actual_turn_id,
             customer_message=message,
             run_id=run_id,
         )
@@ -91,13 +108,44 @@ class UC03Agent:
         tools = build_tools(ctx, self.service)
         tool_map = {tool.name: tool for tool in tools}
 
-        system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
+        base_system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
+
+        # 2. Inject verified context if resuming an existing conversation
+        context_guidance = ""
+        if state.verified_info:
+            context_lines = []
+            if "order_code" in state.verified_info:
+                context_lines.append(f"- Mã tra cứu đơn: {state.verified_info['order_code']}")
+            if "booking_code" in state.verified_info:
+                context_lines.append(f"- Mã lịch hẹn: {state.verified_info['booking_code']}")
+            if "customer_name" in state.verified_info:
+                context_lines.append(f"- Tên khách hàng: {state.verified_info['customer_name']}")
+            if "phone" in state.verified_info:
+                context_lines.append("- Số điện thoại: Đã xác minh")
+            for k, v in state.verified_info.items():
+                if k not in ("order_code", "booking_code", "customer_name", "phone"):
+                    context_lines.append(f"- {k}: {v}")
+            if context_lines:
+                context_guidance = (
+                    "\n\n[THÔNG TIN ĐÃ XÁC MINH TRƯỚC ĐÓ - KHÔNG HỎI LẠI]:\n"
+                    + "\n".join(context_lines)
+                    + "\nTUYỆT ĐỐI KHÔNG hỏi lại khách hàng những thông tin đã xác minh ở trên. Hãy sử dụng trực tiếp để xử lý yêu cầu tiếp theo của khách."
+                )
+
+        full_system_prompt = base_system_prompt + context_guidance
+
+        # 3. Load prior message history from checkpointer (excluding old SystemMessages)
+        prior_messages = self._memory.load_messages(session_id)
+        conversation_history: list[BaseMessage] = [
+            m for m in prior_messages if not isinstance(m, SystemMessage)
+        ]
 
         # Bind tools to the LLM
         bound_llm = self.llm.bind_tools(tools)
 
         messages: list[BaseMessage] = [
-            SystemMessage(content=system_prompt),
+            SystemMessage(content=full_system_prompt),
+            *conversation_history,
             HumanMessage(content=message),
         ]
 
@@ -126,6 +174,12 @@ class UC03Agent:
                 tool_args = tool_call["args"]
                 tool_id = tool_call.get("id", str(uuid.uuid4()))
 
+                # Update primary intent based on tool invoked
+                if tool_name in ("get_order", "check_stock"):
+                    state.primary_intent = "order_status"
+                elif tool_name in ("get_booking", "list_available_slots", "create_booking", "reschedule_booking", "cancel_booking"):
+                    state.primary_intent = "booking_management"
+
                 tool = tool_map.get(tool_name)
                 if tool is not None:
                     try:
@@ -138,6 +192,18 @@ class UC03Agent:
                             if isinstance(res, dict)
                             else str(res)
                         )
+
+                        # Capture verified info into state
+                        if isinstance(res, dict) and res.get("status") != "error":
+                            if "order_code" in tool_args:
+                                state.update_verified_info("order_code", tool_args["order_code"])
+                            if "booking_code" in tool_args:
+                                state.update_verified_info("booking_code", tool_args["booking_code"])
+                            if "phone" in tool_args:
+                                state.update_verified_info("phone", tool_args["phone"])
+                            customer = res.get("customer") or res.get("customer_name")
+                            if customer:
+                                state.update_verified_info("customer_name", str(customer))
                     except Exception as err:  # noqa: BLE001
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},
@@ -172,6 +238,18 @@ class UC03Agent:
             except Exception as e:  # noqa: BLE001
                 logger.debug("Grounding check skipped: %s", e)
 
+        # 4. Update and persist state into SQLite checkpointer
+        state.turn_count = actual_turn_id
+        try:
+            self._memory.save_state(
+                conversation_id=session_id,
+                state=state,
+                messages=messages,
+                run_id=run_id,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Failed to persist conversation state to checkpointer: %s", e)
+
         # Finalize and persist observability trace
         try:
             tracer._finalize_and_save(status="success")
@@ -190,4 +268,7 @@ class UC03Agent:
                 for m in messages
             ],
             "trace": tracer.final_trace,
+            "verified_info": dict(state.verified_info),
+            "primary_intent": state.primary_intent,
+            "is_resumed": is_resumed,
         }
