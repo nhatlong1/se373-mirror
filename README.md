@@ -75,3 +75,12 @@ cd backend
 uv sync
 & .venv\Scripts\python.exe -m pytest -q
 ```
+
+## UC-04 — Ticket hỗ trợ
+
+UC-04 nằm trong backend, agent UC-03 đã gắn sẵn 4 tool ticket:
+- `backend/src/tickets/`: schema ticket, validator (summary ≤ 300 ký tự, đủ trường), máy trạng thái (agent không tự `resolved`/`closed`), chống trùng 24 giờ, lưu SQLite `data/tickets.db` (đổi bằng `TICKETS_DB_PATH`).
+- Tool cho LLM: `create_ticket`, `get_ticket`, `list_tickets`, `update_ticket`.
+- `skills/ticket-triage/SKILL.md`: hợp đồng skill phân loại ticket.
+- `backend/tests/tickets/`: kịch bản EV-TICKET-01…08 không cần LLM (`cd backend && .venv\Scripts\python.exe -m pytest tests/tickets`).
+- `evals/uc04/`: đo category / priority bằng LLM thật (cần API key): `backend/.venv/Scripts/python -m evals.uc04.ticket_triage`.

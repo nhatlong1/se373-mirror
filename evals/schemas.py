@@ -1,4 +1,4 @@
-"""Pydantic schemas for evaluation cases across all use cases (UC-01, UC-03, KB).
+"""Pydantic schemas for evaluation cases across all use cases (UC-01, UC-03, UC-04, KB).
 
 Standardizes the dataset schema across evals so that every test case has:
 - `id`: unique identifier
@@ -96,6 +96,33 @@ class UC03EvalCase(BaseEvalCase):
     """Evaluation case for UC-03 tool selection and parameter extraction."""
 
     accept: list[UC03AcceptOption] = Field(
+        ..., min_length=1, description="List of acceptable tool calls or no-call actions"
+    )
+
+
+# =============================================================================
+# UC-04: Ticket triage (category / priority) & ticket tool selection
+# =============================================================================
+
+
+class UC04AcceptOption(BaseModel):
+    """Acceptable first tool call; for create_ticket also the acceptable category / priority values."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str | None = Field(default=None, description="Tool to call, or None if the agent must ask back / answer")
+    args: dict[str, Any] = Field(
+        default_factory=dict, description="Subset of normalized arguments that must match; other fields are free"
+    )
+    category: list[str] | None = Field(default=None, description="Acceptable ticket categories (create_ticket)")
+    priority: list[str] | None = Field(default=None, description="Acceptable ticket priorities (create_ticket)")
+
+
+class UC04EvalCase(BaseEvalCase):
+    """Evaluation case for UC-04 ticket triage and ticket tool selection."""
+
+    ev: str | None = Field(default=None, description="Scenario type in BizCare §3.6.c (EV-TICKET-0x)")
+    accept: list[UC04AcceptOption] = Field(
         ..., min_length=1, description="List of acceptable tool calls or no-call actions"
     )
 

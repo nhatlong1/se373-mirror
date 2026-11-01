@@ -20,6 +20,7 @@ from langchain_openai import ChatOpenAI
 
 from agents.uc03_agent.prompt import build_uc03_system_prompt
 from observability.tracer import HelpdeskTraceCallbackHandler
+from tickets import TicketService, build_ticket_tools, default_ticket_service
 from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
 from tools.grounding import find_ungrounded_facts
 from tools.identity import IdentityGuard
@@ -41,12 +42,15 @@ class UC03Agent:
         max_tool_calls: int = 6,
         confirmation_gate: ConfirmationGate | None = None,
         identity_guard: IdentityGuard | None = None,
+        ticket_service: TicketService | None = None,
     ):
         self.workspace_id = workspace_id
         self._llm = llm
         self.max_tool_calls = max_tool_calls
         self._gate = confirmation_gate or ConfirmationGate(PendingActionStore())
         self._guard = identity_guard or IdentityGuard()
+        # Ticket UC-04 lưu ở SQLite của BizCare (data/tickets.db), chỉ mở file khi có tool ticket chạy.
+        self.tickets = ticket_service or default_ticket_service()
 
         if service is not None:
             self.service = service
@@ -88,7 +92,7 @@ class UC03Agent:
             run_id=run_id,
         )
 
-        tools = build_tools(ctx, self.service)
+        tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
         tool_map = {tool.name: tool for tool in tools}
 
         system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
