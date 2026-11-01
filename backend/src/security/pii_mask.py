@@ -108,19 +108,19 @@ def mask_sensitive_payload(data: Any) -> Any:
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
-            if key_lower in SENSITIVE_DICT_KEYS or any(
+            if key_lower in ("cccd", "so_cccd", "citizen_id"):
+                cleaned[k] = REDACTED_CCCD
+            elif key_lower in ("card", "card_number", "so_the", "bank_account", "so_tai_khoan"):
+                cleaned[k] = REDACTED_CARD
+            elif "otp" in key_lower or key_lower in ("ma_otp", "verification_code"):
+                cleaned[k] = REDACTED_OTP
+            elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
+                cleaned[k] = REDACTED_PASSWORD
+            elif key_lower in SENSITIVE_DICT_KEYS or any(
                 s in key_lower
                 for s in ("access_token", "api_key", "client_secret", "app_secret", "private_key")
             ):
                 cleaned[k] = REDACTED_SECRET
-            elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
-                cleaned[k] = REDACTED_PASSWORD
-            elif "otp" in key_lower or key_lower in ("ma_otp", "verification_code"):
-                cleaned[k] = REDACTED_OTP
-            elif key_lower in ("cccd", "so_cccd", "citizen_id"):
-                cleaned[k] = REDACTED_CCCD
-            elif key_lower in ("card_number", "so_the", "bank_account", "so_tai_khoan"):
-                cleaned[k] = REDACTED_CARD
             elif (
                 key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai")
                 or key_lower.endswith("_phone")
