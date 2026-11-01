@@ -18,7 +18,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-DEFAULT_AUDIT_DIR = os.getenv("AUDIT_DIR", "data/audit")
 _audit_lock = threading.Lock()
 
 
@@ -110,8 +109,11 @@ def get_audit_dir(base_dir: str | None = None) -> Path:
     if base_dir:
         p = Path(base_dir)
     else:
-        root = Path(__file__).resolve().parents[3]
-        p = root / DEFAULT_AUDIT_DIR
+        env_dir = os.getenv("AUDIT_DIR", "data/audit")
+        p = Path(env_dir)
+        if not p.is_absolute():
+            root = Path(__file__).resolve().parents[3]
+            p = root / env_dir
     p.mkdir(parents=True, exist_ok=True)
     return p
 
