@@ -120,8 +120,10 @@ class ConversationMemoryManager:
         # Ensure all channels are thoroughly sanitized before persisting to SQLite
         clean_channels = sanitize_state_dict(state_dict)
 
-        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        checkpoint_id = f"chk-{uuid.uuid4().hex[:12]}"
+        now = datetime.datetime.now(datetime.timezone.utc)
+        now_iso = now.isoformat()
+        # Strictly monotonic checkpoint_id for SqliteSaver descending order query
+        checkpoint_id = f"chk-{now.strftime('%Y%m%d%H%M%S%f')}-{uuid.uuid4().hex[:6]}"
 
         channel_versions = {k: 1 for k in clean_channels}
 
