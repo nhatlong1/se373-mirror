@@ -19,10 +19,12 @@ Detailed symbol signatures, parameter typing, and helper functions are declared 
 - **SeaweedFS bucket naming restriction (`document_store.py`)**: `validate_workspace_id` enforces `^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$` (3–60 lowercase alphanumeric characters and hyphens only, starting and ending with alphanumeric). SeaweedFS S3 bucket names reject uppercase characters and underscores.
 - **Plaintext passthrough boundary (`pipeline.py`, `chunker.py`)**: TXT documents (`.txt`) carry no hierarchical structure and are ingested whole without AST or row splitting. If an oversized TXT document exceeds the context window of the configured embedding model, the embedder invocation fails and the document is marked as `FAILED`.
 - **Soft target for structural chunking (`chunker.py`)**: `max_chunk_chars` (default 4000) acts as a soft budget for greedy block accumulation. Cohesive structures (paragraphs, tables, fenced code blocks) are preserved intact and are never bisected mid-paragraph or mid-row to conform to character limits. `StructureAwareChunker` emits lightweight `RawChunk` models decoupled from document identity and metadata stamping.
+- **Admission gate concurrency regulation (`admission.py`)**: `AdmissionGate` runs strictly on the asyncio event loop to bound concurrent operations ($G, W, Q, E$) without consuming worker threads while waiting in queues. It enforces a strict acquisition hierarchy (Document Gate $\to$ Workspace Slot $\to$ Global Slot) to prevent deadlocks, claims a swappable shadow slot for directory batch jobs, and schedules global capacity via cross-workspace round-robin fair queueing. `QueueFullError` is a pure domain exception without HTTP dependencies.
 - **Synchronous execution (`pipeline.py`)**: `IngestionPipeline` operates synchronously across all pipeline stages (`ingest_file`, `ingest_directory`, embedding, S3 storage, and Qdrant indexing) and does not currently expose an asynchronous interface entry point.
 
 ## Documentation index
 
+- [Admission gate](admission.md): Concurrency bounding, swappable shadow slots, deadlock prevention, and cross-workspace fair queueing.
 - [Ingestion pipeline](pipeline.md): End-to-end ingestion orchestrator coordinating normalization, chunking, embedding, storage, and indexing.
 - [Document store](document_store.md): S3 SeaweedFS storage adapter managing versioned blobs, directory manifests, and audit events.
 - [Vector store](vector_store.md): Qdrant vector database adapter managing collection isolation, hybrid dense/sparse vector indexing, and stale point purges.
