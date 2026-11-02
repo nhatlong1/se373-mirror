@@ -149,6 +149,18 @@ def mask_sensitive_payload(data: Any) -> Any:
             if key_lower in ("customer_name", "customer", "order_code", "booking_code"):
                 cleaned[k] = v
                 continue
+            if key_lower == "verified_info" and isinstance(v, dict):
+                cleaned_vi = {}
+                for vi_k, vi_v in v.items():
+                    vi_k_lower = str(vi_k).lower().strip()
+                    if "phone" in vi_k_lower and vi_k_lower != "phone_masked":
+                        cleaned_vi[vi_k] = str(vi_v)
+                    elif vi_k_lower in ("customer_name", "customer", "order_code", "booking_code"):
+                        cleaned_vi[vi_k] = vi_v
+                    else:
+                        cleaned_vi[vi_k] = mask_sensitive_payload(vi_v)
+                cleaned[k] = cleaned_vi
+                continue
             if key_lower in ("cccd", "so_cccd", "citizen_id"):
                 cleaned[k] = REDACTED_CCCD
             elif key_lower in ("card", "card_number", "so_the", "bank_account", "so_tai_khoan"):

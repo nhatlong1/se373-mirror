@@ -51,6 +51,20 @@ def setup_test_env(monkeypatch):
             monkeypatch.setenv(key, val)
 
 
+@pytest.fixture(autouse=True)
+def isolate_checkpoints_dir(tmp_path, monkeypatch):
+    """Ensure all tests use an isolated temporary checkpoint directory instead of real disk."""
+    chk_dir = tmp_path / "checkpoints"
+    chk_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("CHECKPOINT_DIR", str(chk_dir))
+    try:
+        yield chk_dir
+    finally:
+        from memory.checkpoint import close_all_checkpointers
+
+        close_all_checkpointers()
+
+
 @pytest.fixture
 def tenant_headers() -> dict[str, str]:
     """Provide standard tenant workspace headers."""
@@ -71,21 +85,10 @@ def inprocess_api(workspace: str) -> tuple[BusinessApiClient, Store]:
     ), store
 
 
-@pytest.fixture()
-def mock_api():
-    return inprocess_api
-
-
 def _free_port() -> int:
     with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
+        s.bind(("", 0))
         return s.getsockname()[1]
-
-
-@pytest.fixture()
-def unused_url():
-    """Địa chỉ không có server nào nghe: giả lập API sập hẳn."""
-    return f"http://127.0.0.1:{_free_port()}"
 
 
 def _serve(workspace: str, db: Path):

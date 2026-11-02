@@ -51,23 +51,25 @@ class UC03Agent:
         identity_guard: IdentityGuard | None = None,
         memory_manager: ConversationMemoryManager | None = None,
         checkpointer: SqliteSaver | None = None,
-    ) -> None:
+    ):
         self.workspace_id = workspace_id
         self._llm = llm
         self.max_tool_calls = max_tool_calls
         self._gate = confirmation_gate or ConfirmationGate(PendingActionStore())
         self._guard = identity_guard or IdentityGuard()
-        self._memory = memory_manager or ConversationMemoryManager(
-            workspace_id=self.workspace_id,
-            checkpointer=checkpointer,
-        )
 
+        # Load workspace first to validate workspace existence and prevent path traversal
         if service is not None:
             self.service = service
             self.workspace = service.workspace
         else:
             self.workspace = load_workspace(workspace_id)
             self.service = ToolService(self.workspace, self._gate, self._guard)
+
+        self._memory = memory_manager or ConversationMemoryManager(
+            workspace_id=self.workspace_id,
+            checkpointer=checkpointer,
+        )
 
     @property
     def llm(self) -> BaseChatModel:
@@ -174,13 +176,13 @@ class UC03Agent:
         if state.verified_info:
             context_lines = []
             if "order_code" in state.verified_info:
-                context_lines.append(f"- Mã tra cứu đơn: {state.verified_info['order_code']}")
+                context_lines.append(f"- Mã đơn hàng: {state.verified_info['order_code']}")
             if "booking_code" in state.verified_info:
                 context_lines.append(f"- Mã lịch hẹn: {state.verified_info['booking_code']}")
             if "customer_name" in state.verified_info:
                 context_lines.append(f"- Tên khách hàng: {state.verified_info['customer_name']}")
             if "phone" in state.verified_info:
-                context_lines.append("- Số điện thoại: Đã xác minh")
+                context_lines.append(f"- Số điện thoại: {state.verified_info['phone']} (Đã xác minh)")
             for k, v in state.verified_info.items():
                 if k not in ("order_code", "booking_code", "customer_name", "phone"):
                     context_lines.append(f"- {k}: {v}")
@@ -245,7 +247,13 @@ class UC03Agent:
                 # Update primary intent based on tool invoked
                 if tool_name in ("get_order", "check_stock"):
                     state.primary_intent = "order_status"
-                elif tool_name in ("get_booking", "list_available_slots", "create_booking", "reschedule_booking", "cancel_booking"):
+                elif tool_name in (
+                    "get_booking",
+                    "list_available_slots",
+                    "create_booking",
+                    "reschedule_booking",
+                    "cancel_booking",
+                ):
                     state.primary_intent = "booking_management"
 
                 tool_fn = tool_map.get(tool_name)
@@ -259,15 +267,37 @@ class UC03Agent:
                         )
                         if isinstance(res, dict):
                             tool_outputs.append(res)
+
+                        # Capture verified info into state ONLY when tool execution is successful
+                        if isinstance(res, dict) and res.get("status") in ("ok", "done"):
                             if "order_code" in tool_args:
                                 state.update_verified_info("order_code", tool_args["order_code"])
                             if "booking_code" in tool_args:
                                 state.update_verified_info("booking_code", tool_args["booking_code"])
                             if "phone" in tool_args:
                                 state.update_verified_info("phone", tool_args["phone"])
-                            customer = res.get("customer") or res.get("customer_name")
-                            if customer:
-                                state.update_verified_info("customer_name", str(customer))
+                            data_field = res.get("data")
+                            customer_name = None
+                            if isinstance(data_field, dict):
+                                order_or_booking = (
+                                    data_field.get("order")
+                                    or data_field.get("booking")
+                                    or data_field
+                                )
+                                if isinstance(order_or_booking, dict):
+                                    cust = order_or_booking.get("customer")
+                                    if isinstance(cust, dict):
+                                        customer_name = cust.get("full_name") or cust.get("name")
+                                    elif isinstance(cust, str):
+                                        customer_name = cust
+                            if not customer_name:
+                                customer_name = (
+                                    res.get("full_name")
+                                    or res.get("customer")
+                                    or res.get("customer_name")
+                                )
+                            if customer_name:
+                                state.update_verified_info("customer_name", str(customer_name))
                     except Exception as err:  # noqa: BLE001
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},
@@ -301,25 +331,27 @@ class UC03Agent:
         ungrounded = []
         if tool_outputs and final_reply:
             try:
-                ungrounded = find_ungrounded_facts(str(final_reply), tool_outputs)
+                ungrounded = find_ungrounded_facts(
+                    str(final_reply),
+                    tool_outputs,
+                    self.workspace.meta,
+                )
             except Exception as e:  # noqa: BLE001
-                logger.debug("Grounding check skipped: %s", e)
+                logger.warning("Grounding check failed: %s", e)
 
-        # 5. Update and persist state into SQLite checkpointer
+        # 4. Save state & message history back to SQLite checkpointer
         state.turn_count = actual_turn_id
-        try:
-            self._memory.save_state(
-                conversation_id=session_id,
-                state=state,
-                messages=messages,
-                run_id=run_id,
-            )
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Failed to persist conversation state to checkpointer: %s", e)
+        saved_state = self._memory.save_state(
+            conversation_id=session_id,
+            state=state,
+            messages=messages,
+            run_id=run_id,
+        )
 
-        # Finalize and persist observability trace
+        # Finalize and persist trace
         try:
-            tracer._finalize_and_save(status="success")
+            status = "flagged" if ungrounded else "success"
+            tracer._finalize_and_save(status=status)
         except Exception as e:  # noqa: BLE001
             logger.warning("Failed to finalize trace: %s", e)
 
@@ -335,7 +367,7 @@ class UC03Agent:
                 for m in messages
             ],
             "trace": tracer.final_trace,
-            "verified_info": dict(state.verified_info),
-            "primary_intent": state.primary_intent,
+            "verified_info": dict(saved_state.verified_info),
+            "primary_intent": saved_state.primary_intent,
             "is_resumed": is_resumed,
         }

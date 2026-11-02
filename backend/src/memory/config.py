@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 # Base directory for storing SQLite checkpoints per workspace
 DEFAULT_CHECKPOINT_DIR = "data/checkpoints"
+
+WORKSPACE_ID_PATTERN = re.compile(r"^[a-z0-9-]+$")
 
 
 def get_checkpoint_base_dir() -> Path:
@@ -22,8 +25,16 @@ def get_checkpoint_dir(workspace_id: str, base_dir: Path | str | None = None) ->
     if not workspace_id or not workspace_id.strip():
         raise ValueError("workspace_id cannot be empty")
     clean_workspace_id = workspace_id.strip()
+    if not WORKSPACE_ID_PATTERN.match(clean_workspace_id):
+        raise ValueError(
+            f"Invalid workspace_id: '{clean_workspace_id}'. Must match ^[a-z0-9-]+$"
+        )
     root = Path(base_dir).resolve() if base_dir else get_checkpoint_base_dir()
-    ws_dir = root / clean_workspace_id
+    ws_dir = (root / clean_workspace_id).resolve()
+    if not ws_dir.is_relative_to(root):
+        raise ValueError(
+            f"Path traversal detected for workspace_id: '{clean_workspace_id}'"
+        )
     ws_dir.mkdir(parents=True, exist_ok=True)
     return ws_dir
 

@@ -1,4 +1,4 @@
-"""Conversation memory manager orchestrating LangGraph checkpointer persistence with strict tenant isolation and PII sanitization."""
+"""Conversation Memory Manager orchestrating state persistence, retrieval, and LangGraph checkpointer interaction."""
 
 from __future__ import annotations
 
@@ -8,10 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import BaseMessage
+from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from memory.checkpoint import get_checkpointer
-from memory.sanitizer import sanitize_message, sanitize_state_dict
+from memory.sanitizer import (
+    sanitize_conversation_state,
+    sanitize_message,
+    sanitize_state_dict,
+)
 from memory.state import ConversationState
 from memory.thread import assert_tenant_access, build_thread_id
 from security.hook import mask_for_checkpoint
@@ -29,84 +34,83 @@ class ConversationMemoryManager:
     def __init__(
         self,
         workspace_id: str,
-        db_path: Path | str | None = None,
         checkpointer: SqliteSaver | None = None,
+        db_path: Path | str | None = None,
     ) -> None:
-        if not workspace_id or not workspace_id.strip():
-            raise ValueError("workspace_id cannot be empty")
-        self.workspace_id = workspace_id.strip()
-        self.db_path = db_path
-        self._checkpointer = checkpointer or get_checkpointer(self.workspace_id, db_path=db_path)
+        self.workspace_id = workspace_id
+        self._checkpointer = checkpointer or get_checkpointer(
+            workspace_id, db_path=db_path
+        )
 
     @property
     def checkpointer(self) -> SqliteSaver:
         return self._checkpointer
 
     def get_config(self, conversation_id: str) -> dict[str, Any]:
-        """Generate LangGraph RunnableConfig with thread_id and tenant metadata."""
+        """Generate the RunnableConfig dictionary with isolated thread_id."""
         thread_id = build_thread_id(self.workspace_id, conversation_id)
-        assert_tenant_access(thread_id, self.workspace_id)
-        return {
-            "configurable": {
-                "thread_id": thread_id,
-                "checkpoint_ns": "",
-                "workspace_id": self.workspace_id,
-                "conversation_id": conversation_id,
-            }
-        }
+        return {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
 
     def load_state(self, conversation_id: str) -> ConversationState:
-        """Load conversation state from the workspace's checkpointer.
-
-        Returns an empty ConversationState if no previous checkpoint exists.
-        """
+        """Load conversation state from the latest checkpoint for the given conversation_id."""
         config = self.get_config(conversation_id)
-        checkpoint = self._checkpointer.get(config)
-        if not checkpoint or not checkpoint.get("channel_values"):
+        checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
+
+        if not checkpoint_tuple or not checkpoint_tuple.checkpoint:
             return ConversationState(
                 workspace_id=self.workspace_id,
                 conversation_id=conversation_id,
+                turn_count=0,
             )
 
-        channel_values = checkpoint["channel_values"]
+        channel_values = checkpoint_tuple.checkpoint.get("channel_values", {})
+        metadata = checkpoint_tuple.metadata or {}
+
+        turn_count = channel_values.get("turn_count")
+        if turn_count is None:
+            turn_count = metadata.get("turn_count", 0)
+
         return ConversationState(
             workspace_id=self.workspace_id,
             conversation_id=conversation_id,
             primary_intent=channel_values.get("primary_intent"),
             verified_info=channel_values.get("verified_info") or {},
             next_step=channel_values.get("next_step"),
-            turn_count=channel_values.get("turn_count", 0),
+            turn_count=turn_count,
             summary=channel_values.get("summary"),
             metadata=channel_values.get("metadata") or {},
         )
 
     def load_messages(self, conversation_id: str) -> list[BaseMessage]:
-        """Load serialized messages from the checkpointer for this conversation."""
+        """Load message history from the latest checkpoint for the given conversation_id."""
         config = self.get_config(conversation_id)
-        checkpoint = self._checkpointer.get(config)
-        if not checkpoint or not checkpoint.get("channel_values"):
+        checkpoint_tuple: CheckpointTuple | None = self._checkpointer.get_tuple(config)
+        if not checkpoint_tuple or not checkpoint_tuple.checkpoint:
             return []
-        msgs = checkpoint["channel_values"].get("messages") or []
-        return [m for m in msgs if isinstance(m, BaseMessage)]
+
+        channel_values = checkpoint_tuple.checkpoint.get("channel_values", {})
+        messages = channel_values.get("messages", [])
+        return list(messages) if isinstance(messages, list) else []
 
     def save_state(
         self,
         conversation_id: str,
         state: ConversationState | dict[str, Any],
-        messages: list[Any] | None = None,
+        messages: list[BaseMessage] | None = None,
         run_id: str | None = None,
     ) -> ConversationState:
-        """Sanitize and persist conversation state + messages to the checkpointer."""
+        """Persist conversation state and messages into SQLite checkpointer with pre-sanitization."""
         config = self.get_config(conversation_id)
 
         if isinstance(state, ConversationState):
+            clean_state = sanitize_conversation_state(state)
             state_dict = {
-                "primary_intent": state.primary_intent,
-                "verified_info": dict(state.verified_info),
-                "next_step": state.next_step,
-                "turn_count": state.turn_count,
-                "summary": state.summary,
-                "metadata": dict(state.metadata),
+                "primary_intent": clean_state.primary_intent,
+                "verified_info": clean_state.verified_info,
+                "next_step": clean_state.next_step,
+                "turn_count": clean_state.turn_count,
+                "summary": clean_state.summary,
+                "metadata": clean_state.metadata,
                 "workspace_id": self.workspace_id,
                 "conversation_id": conversation_id,
             }
@@ -160,15 +164,25 @@ class ConversationMemoryManager:
         )
 
     def has_state(self, conversation_id: str) -> bool:
-        """Check if an existing checkpoint exists for conversation_id."""
+        """Check whether an active conversation state exists for conversation_id."""
         config = self.get_config(conversation_id)
-        cp = self._checkpointer.get(config)
-        return cp is not None and bool(cp.get("channel_values"))
+        checkpoint = self._checkpointer.get(config)
+        if not checkpoint:
+            return False
+        channels = checkpoint.get("channel_values", {})
+        return bool(
+            channels.get("turn_count", 0) > 0
+            or channels.get("primary_intent")
+            or channels.get("verified_info")
+            or channels.get("messages")
+        )
 
     def clear_state(self, conversation_id: str) -> None:
         """Clear conversation state by overwriting with an empty checkpoint."""
         empty_state = ConversationState(
             workspace_id=self.workspace_id,
             conversation_id=conversation_id,
+            primary_intent=None,
+            turn_count=0,
         )
         self.save_state(conversation_id, empty_state, messages=[])

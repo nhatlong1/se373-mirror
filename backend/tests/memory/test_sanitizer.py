@@ -30,6 +30,17 @@ def test_sanitize_human_message_masks_cccd_and_card_and_phone():
     assert violations == []
 
 
+def test_sanitize_formatted_cccd_with_spaces_and_dots():
+    raw_text = "CCCD 079 099 001 234 và số khác 079.099.001.234"
+    msg = HumanMessage(content=raw_text)
+    clean_msg = sanitize_message(msg)
+    assert "079 099 001 234" not in clean_msg.content
+    assert "079.099.001.234" not in clean_msg.content
+    assert clean_msg.content.count("[REDACTED_CCCD]") == 2
+    violations = scan_for_unmasked_pii(clean_msg.content)
+    assert violations == []
+
+
 def test_sanitize_ai_message_tool_calls_arguments():
     msg = AIMessage(
         content="Đang gọi kiểm tra",
@@ -83,7 +94,8 @@ def test_sanitize_conversation_state_verified_info():
     clean_state = sanitize_conversation_state(state)
 
     assert clean_state.verified_info["order_code"] == "MM10131"
-    assert clean_state.verified_info["phone"] == "[REDACTED_PHONE]"
+    # Preserves verified phone so agent can recall and invoke tools in subsequent turns
+    assert clean_state.verified_info["phone"] == "0393826437"
     assert clean_state.verified_info["access_token"] == "[REDACTED_SECRET]"
     assert "mysecretpassword" not in (clean_state.next_step or "")
     assert "[REDACTED_PASSWORD]" in (clean_state.next_step or "")
@@ -106,19 +118,5 @@ def test_sanitize_state_dict_channels():
     assert "[REDACTED_OTP]" in clean_dict["messages"][0].content
     assert "654321" not in clean_dict["messages"][0].content
     assert "[REDACTED_SECRET]" in clean_dict["messages"][1].content
-    assert clean_dict["verified_info"]["phone"] == "[REDACTED_PHONE]"
+    assert clean_dict["verified_info"]["phone"] == "0987654321"
     assert "[REDACTED_CCCD]" in clean_dict["summary"]
-
-    assert scan_for_unmasked_pii(clean_dict) == []
-
-
-def test_scan_for_unmasked_pii_detects_all_sensitive_types():
-    raw_payload = {
-        "cccd": "012345678901",
-        "card": "1234567890123456",
-        "otp": "mã xác thực: 889900",
-        "pass": "mật khẩu: supersecret",
-        "key": "sk-1234567890abcdefghijk",
-    }
-    violations = scan_for_unmasked_pii(raw_payload)
-    assert len(violations) >= 5

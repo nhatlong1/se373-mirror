@@ -14,6 +14,7 @@ from security.consent import (
 from security.constants import (
     PII_MODEL_LABELS,
     PII_SENSITIVE_TYPES,
+    STRICT_AUDIT_PATTERNS,
     SensitiveDataType,
 )
 from utils.pii_mask import detect_pii
@@ -24,7 +25,7 @@ SECURITY_CUSTOMER_REMINDER = (
 
 
 def detect_sensitive_pii(text: str) -> dict[str, list[str]]:
-    """Detect PII entities in customer text using the PII-Tracer model (vendor/pii_tracer_client)."""
+    """Detect PII entities in customer text using the PII-Tracer model (vendor/pii_tracer_client) with regex fallback."""
     if not isinstance(text, str) or not text.strip():
         return {}
 
@@ -43,6 +44,25 @@ def detect_sensitive_pii(text: str) -> dict[str, list[str]]:
                 detected.setdefault("bank_account", []).append(val)
             elif label == "cccd":
                 detected.setdefault("cccd", []).append(val)
+
+    # Fallback to regex patterns if model is offline or missed entities
+    for name, pattern in STRICT_AUDIT_PATTERNS:
+        for match in pattern.finditer(text):
+            val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
+            val = val.strip()
+            if not val or val.startswith("["):
+                continue
+            if name == "CCCD":
+                if val not in detected.get("cccd", []):
+                    detected.setdefault("cccd", []).append(val)
+            elif name == "CARD":
+                if val not in detected.get("cards", []):
+                    detected.setdefault("cards", []).append(val)
+                    detected.setdefault("account_number", []).append(val)
+                    detected.setdefault("bank_account", []).append(val)
+            elif name in ("OTP", "PASSWORD", "SECRET_KEY", "BEARER"):
+                if val not in detected.get("secret", []):
+                    detected.setdefault("secret", []).append(val)
 
     return detected
 
@@ -74,11 +94,11 @@ def enforce_sensitive_reply_guard(reply: str, detected_inputs: dict[str, list[st
             if val and val in cleaned_reply:
                 cleaned_reply = cleaned_reply.replace(val, "[THÔNG TIN BẢO MẬT]")
 
-    # 2. Customer reminder: if user submitted sensitive PII, ensure reminder is present
+    # 2. Customer reminder: if user submitted sensitive PII (CCCD, Cards, Bank Account), ensure reminder is present
     has_sensitive = any(
         is_pii_type(lbl)
         for lbl, vals in detected_inputs.items()
-        if vals and lbl not in ("cards", "bank_account")
+        if vals and lbl not in ("private_address", "private_person", "phone", "private_phone")
     )
     if has_sensitive:
         reminder_keywords = (

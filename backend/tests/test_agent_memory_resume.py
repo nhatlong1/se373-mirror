@@ -69,6 +69,8 @@ def test_uc03_agent_multi_turn_state_persisted(tmp_path):
 
     assert result_turn1["tool_calls_count"] == 1
     assert result_turn1["verified_info"].get("order_code") == "MM10131"
+    assert result_turn1["verified_info"].get("phone") == "0393826437"
+    assert result_turn1["verified_info"].get("customer_name") == "Quách Yến Thảo"
     assert result_turn1["is_resumed"] is False
 
     # Turn 2: customer asks follow up without repeating order code or phone
@@ -86,11 +88,13 @@ def test_uc03_agent_multi_turn_state_persisted(tmp_path):
 
     assert result_turn2["is_resumed"] is True
     assert result_turn2["verified_info"].get("order_code") == "MM10131"
+    assert result_turn2["verified_info"].get("phone") == "0393826437"
 
     # Verify that the system prompt passed to LLM in turn 2 included verified context
     last_call_args = mock_bound.invoke.call_args[0][0]
     sys_msg = [m for m in last_call_args if m.type == "system"][0]
     assert "MM10131" in sys_msg.content
+    assert "0393826437" in sys_msg.content
     assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_msg.content
 
     close_checkpointer("moc-mien-florist")
@@ -130,11 +134,12 @@ def test_uc03_agent_simulated_restart_resumes_without_reasking(tmp_path):
         session_id="session-restart-01",
     )
     assert res1["verified_info"]["order_code"] == "MM10131"
+    assert res1["verified_info"]["phone"] == "0393826437"
 
     # Simulate server shutdown: close connection
     close_checkpointer("moc-mien-florist")
 
-    # --- PROCESS 2 (Server restarts, new memory manager, new agent instance) ---
+    # --- PROCESS 2 (Server restarts, new memory manager, new agent instance) ---\
     mgr2 = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
     mock_llm2 = MagicMock()
     mock_bound2 = MagicMock()
@@ -159,11 +164,59 @@ def test_uc03_agent_simulated_restart_resumes_without_reasking(tmp_path):
     assert res2["is_resumed"] is True
     # 2. Retains verified info across process boundary
     assert res2["verified_info"]["order_code"] == "MM10131"
+    assert res2["verified_info"]["phone"] == "0393826437"
     # 3. Agent does not re-ask for order code or phone
     last_call_args = mock_bound2.invoke.call_args[0][0]
     sys_msg = [m for m in last_call_args if m.type == "system"][0]
     assert "MM10131" in sys_msg.content
+    assert "0393826437" in sys_msg.content
     assert "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_msg.content
+
+    close_checkpointer("moc-mien-florist")
+
+
+def test_uc03_agent_wrong_phone_not_verified(tmp_path):
+    """Lỗi 1 check: calling get_order with wrong phone returns not_found and MUST NOT be saved to verified_info."""
+    db_file = tmp_path / "wrong_phone.db"
+    mgr = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+
+    mock_llm = MagicMock()
+    mock_bound = MagicMock()
+    mock_llm.bind_tools.return_value = mock_bound
+
+    # Agent calls get_order with wrong phone 0999999999
+    mock_bound.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0999999999"},
+                    "id": "c1",
+                }
+            ],
+        ),
+        AIMessage(
+            content="Dạ thông tin tra cứu không khớp, nhờ anh/chị kiểm tra lại số điện thoại ạ.",
+            tool_calls=[],
+        ),
+    ]
+
+    agent = _make_agent_with_inprocess_service("moc-mien-florist", mock_llm, mgr)
+
+    res = agent.run(
+        "Kiểm tra đơn MM10131 với số 0999999999",
+        session_id="session-wrong-phone",
+    )
+
+    # Tool returned not_found, so verified_info must remain EMPTY!
+    assert "phone" not in res["verified_info"]
+    assert "order_code" not in res["verified_info"]
+    assert "customer_name" not in res["verified_info"]
+
+    # Verify state saved in SQLite checkpointer also has NO verified phone
+    saved_state = mgr.load_state("session-wrong-phone")
+    assert saved_state.verified_info == {}
 
     close_checkpointer("moc-mien-florist")
 

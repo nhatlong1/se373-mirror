@@ -42,8 +42,13 @@ EXTRA_PATTERNS = [
         ),
         r"\1: [REDACTED_PASSWORD]",
     ),
-    # 4. Vietnamese Citizen ID (CCCD - exactly 12 digits)
-    (re.compile(r"(?<!\d)\d{12}(?!\d)"), "[REDACTED_CCCD]"),
+    # 4. Vietnamese Citizen ID (CCCD - 12 digits contiguous or formatted with spaces/dots/dashes)
+    (
+        re.compile(
+            r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"
+        ),
+        "[REDACTED_CCCD]",
+    ),
     # 5. Bank Account / Credit Cards (13 to 19 digits or formatted with spaces/dashes)
     (
         re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"),
@@ -63,7 +68,12 @@ EXTRA_PATTERNS = [
 
 # Unmasked pattern checkers used for regex audit scans
 UNMASKED_AUDIT_PATTERNS = [
-    ("CCCD", re.compile(r"(?<!\d)\d{12}(?!\d)")),
+    (
+        "CCCD",
+        re.compile(
+            r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"
+        ),
+    ),
     ("CARD", re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")),
     (
         "OTP",
@@ -120,15 +130,22 @@ def sanitize_message(msg: Any) -> Any:
                 id=msg.id,
             )
         if isinstance(msg, AIMessage):
-            clean_tool_calls = []
-            for tc in getattr(msg, "tool_calls", []) or []:
-                clean_tc = dict(tc)
-                clean_tc["args"] = mask_sensitive_data(clean_tc.get("args", {}))
-                clean_tool_calls.append(clean_tc)
+            # Sanitize tool call arguments
+            sanitized_tool_calls = []
+            for tc in msg.tool_calls or []:
+                raw_args = tc.get("args", {})
+                sanitized_args = mask_sensitive_data(raw_args)
+                sanitized_tool_calls.append(
+                    {
+                        "name": tc["name"],
+                        "args": sanitized_args,
+                        "id": tc.get("id"),
+                    }
+                )
             return AIMessage(
                 content=masked_content,
                 additional_kwargs=masked_additional_kwargs,
-                tool_calls=clean_tool_calls,
+                tool_calls=sanitized_tool_calls,
                 id=msg.id,
             )
         if isinstance(msg, ToolMessage):
@@ -144,7 +161,7 @@ def sanitize_message(msg: Any) -> Any:
                 additional_kwargs=masked_additional_kwargs,
                 id=msg.id,
             )
-        return type(msg)(
+        return BaseMessage(
             content=masked_content,
             additional_kwargs=masked_additional_kwargs,
             id=msg.id,
@@ -165,8 +182,8 @@ def sanitize_conversation_state(state: ConversationState) -> ConversationState:
     for k, v in state.verified_info.items():
         key_lower = str(k).lower()
         if "phone" in key_lower and key_lower != "phone_masked":
-            masked_phone = sanitize_text(str(v))
-            cleaned_verified[k] = masked_phone
+            # Preserve verified phone intact so agent can recall and invoke tools in subsequent turns
+            cleaned_verified[k] = str(v)
         else:
             cleaned_verified[k] = mask_sensitive_data(v)
 
@@ -193,7 +210,13 @@ def sanitize_state_dict(state_dict: dict[str, Any]) -> dict[str, Any]:
         if k == "messages" and isinstance(v, list):
             cleaned[k] = [sanitize_message(m) for m in v]
         elif k == "verified_info" and isinstance(v, dict):
-            cleaned[k] = mask_sensitive_data(v)
+            cleaned_vi = {}
+            for vk, vv in v.items():
+                if "phone" in str(vk).lower() and str(vk).lower() != "phone_masked":
+                    cleaned_vi[vk] = str(vv)
+                else:
+                    cleaned_vi[vk] = mask_sensitive_data(vv)
+            cleaned[k] = cleaned_vi
         elif k in ("summary", "next_step") and isinstance(v, str):
             cleaned[k] = sanitize_text(v)
         else:
@@ -208,24 +231,20 @@ def scan_for_unmasked_pii(data: Any) -> list[str]:
     def _check_text(text: str) -> None:
         for name, pattern in UNMASKED_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
-                val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
-                if not val.startswith("[REDACTED_") and not val == "[REDACTED_OTP]" and not val == "[REDACTED_PASSWORD]":
-                    violations.append(f"Unmasked {name} found: '{val[:10]}...'")
+                matched_str = match.group(0)
+                if "[REDACTED" not in matched_str:
+                    violations.append(f"{name}: {matched_str}")
 
-    if isinstance(data, str):
-        _check_text(data)
-    elif isinstance(data, dict):
-        for k, v in data.items():
-            key_lower = str(k).lower()
-            if any(s in key_lower for s in ("access_token", "api_key", "secret", "private_key")):
-                if isinstance(v, str) and not v.startswith("[REDACTED_"):
-                    violations.append(f"Unmasked SECRET in key '{k}': '{v[:10]}...'")
-            if isinstance(v, str):
-                _check_text(v)
-            else:
-                violations.extend(scan_for_unmasked_pii(v))
-    elif isinstance(data, (list, tuple, set)):
-        for item in data:
-            violations.extend(scan_for_unmasked_pii(item))
+    def _recurse(obj: Any) -> None:
+        if isinstance(obj, str):
+            _check_text(obj)
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                _check_text(str(k))
+                _recurse(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                _recurse(item)
 
+    _recurse(data)
     return violations
