@@ -47,8 +47,13 @@ class AdmissionGate:
         self._queue_limit = queue_limit
         self._embed_limit = embed_limit
 
+        self.G = asyncio.Semaphore(global_limit)
+        self.E = asyncio.Semaphore(embed_limit)
+        self._ws_semaphores: dict[str, asyncio.Semaphore] = {}
+
         self._active_docs: set[str] = set()
         self._doc_waiters: dict[str, list[asyncio.Event]] = {}
+        self._ws_locks: dict[str, asyncio.Lock] = {}
 
     @staticmethod
     def _make_key(workspace_id: str, doc_id: str) -> str:
@@ -56,13 +61,33 @@ class AdmissionGate:
         doc_key = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
         return f"{workspace_id}:{doc_key}"
 
-    async def acquire(self, workspace_id: str, doc_id: str) -> None:
-        """Acquire document gate, fast-failing if queue depth limit Q is reached.
+    def _get_ws_semaphore(self, workspace_id: str) -> asyncio.Semaphore:
+        """Retrieve or initialize the semaphore for a given workspace."""
+        if workspace_id not in self._ws_semaphores:
+            self._ws_semaphores[workspace_id] = asyncio.Semaphore(self._ws_limit)
+        return self._ws_semaphores[workspace_id]
 
-        Guarantees zero await expressions between state inspection and queue check.
+    def _release_doc_gate(self, key: str) -> None:
+        """Advance document gate FIFO waiter or free active document key."""
+        waiters = self._doc_waiters.get(key)
+        if waiters:
+            next_waiter = waiters.pop(0)
+            next_waiter.set()
+        else:
+            self._active_docs.discard(key)
+            self._doc_waiters.pop(key, None)
+
+    async def acquire(self, workspace_id: str, doc_id: str) -> None:
+        """Acquire document gate, workspace slot, and global slot in strict order.
+
+        Order:
+            1. Document Gate (zero await between check and queue enqueue).
+            2. Workspace Slot (Semaphore(W)).
+            3. Global Slot (Semaphore(G)).
         """
         key = self._make_key(workspace_id, doc_id)
 
+        # 1. Document Gate
         if key in self._active_docs:
             waiters = self._doc_waiters.setdefault(key, [])
             if len(waiters) >= self._queue_limit:
@@ -73,21 +98,41 @@ class AdmissionGate:
                 )
             event = asyncio.Event()
             waiters.append(event)
-            await event.wait()
+            try:
+                await event.wait()
+            except asyncio.CancelledError:
+                if event in waiters:
+                    waiters.remove(event)
+                raise
         else:
             self._active_docs.add(key)
 
+        doc_acquired = True
+        ws_acquired = False
+        try:
+            # 2. Workspace Slot
+            ws_sem = self._get_ws_semaphore(workspace_id)
+            await ws_sem.acquire()
+            ws_acquired = True
+
+            # 3. Global Slot
+            await self.G.acquire()
+        except (Exception, asyncio.CancelledError):
+            if ws_acquired:
+                self._get_ws_semaphore(workspace_id).release()
+            if doc_acquired:
+                self._release_doc_gate(key)
+            raise
+
     def release(self, workspace_id: str, doc_id: str) -> None:
-        """Release document gate and advance FIFO queue."""
+        """Release global slot, workspace slot, and advance document gate in reverse order."""
         key = self._make_key(workspace_id, doc_id)
 
-        waiters = self._doc_waiters.get(key)
-        if waiters:
-            next_waiter = waiters.pop(0)
-            next_waiter.set()
-        else:
-            self._active_docs.discard(key)
-            self._doc_waiters.pop(key, None)
+        # Release in reverse order: G, then W, then document gate
+        self.G.release()
+        if workspace_id in self._ws_semaphores:
+            self._ws_semaphores[workspace_id].release()
+        self._release_doc_gate(key)
 
     @asynccontextmanager
     async def admit(self, workspace_id: str, doc_id: str) -> AsyncIterator[None]:
@@ -107,3 +152,14 @@ class AdmissionGate:
         """Return the number of waiters currently queued for a document."""
         key = self._make_key(workspace_id, doc_id)
         return len(self._doc_waiters.get(key, []))
+
+    def get_active_workspace_count(self, workspace_id: str) -> int:
+        """Return the number of active operations currently in flight in a workspace."""
+        sem = self._ws_semaphores.get(workspace_id)
+        if sem is None:
+            return 0
+        return self._ws_limit - sem._value
+
+    def get_active_global_count(self) -> int:
+        """Return the number of active operations currently in flight across the service."""
+        return self._global_limit - self.G._value

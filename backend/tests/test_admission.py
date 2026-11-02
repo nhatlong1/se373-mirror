@@ -152,3 +152,145 @@ async def test_independent_documents_do_not_block_each_other() -> None:
 
     both_running.set()
     await asyncio.gather(t_a, t_b)
+
+
+@pytest.mark.asyncio
+async def test_workspace_concurrency_ceiling_enforced() -> None:
+    """Workspace concurrency is bounded by W even when documents are distinct."""
+    ws_limit = 2
+    gate = AdmissionGate(global_limit=10, ws_limit=ws_limit, queue_limit=5)
+    workspace_id = "ws-slot-01"
+
+    running = asyncio.Event()
+    entered_count = 0
+    gate_lock = asyncio.Lock()
+
+    async def worker(doc: str, entered_event: asyncio.Event) -> None:
+        nonlocal entered_count
+        async with gate.admit(workspace_id, doc):
+            async with gate_lock:
+                entered_count += 1
+            entered_event.set()
+            await running.wait()
+
+    e1, e2, e3 = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    t1 = asyncio.create_task(worker("doc1.md", e1))
+    t2 = asyncio.create_task(worker("doc2.md", e2))
+
+    await e1.wait()
+    await e2.wait()
+
+    assert gate.get_active_workspace_count(workspace_id) == ws_limit
+    assert entered_count == 2
+
+    # 3rd worker on distinct document must block waiting for W slot
+    t3 = asyncio.create_task(worker("doc3.md", e3))
+    await asyncio.sleep(0.02)
+    assert not e3.is_set()
+    assert entered_count == 2
+
+    # Release running workers
+    running.set()
+    await asyncio.gather(t1, t2, t3)
+    assert entered_count == 3
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_global_concurrency_ceiling_enforced() -> None:
+    """Global concurrency is bounded by G across different workspaces."""
+    global_limit = 2
+    gate = AdmissionGate(global_limit=global_limit, ws_limit=5, queue_limit=5)
+
+    running = asyncio.Event()
+    entered_count = 0
+    gate_lock = asyncio.Lock()
+
+    async def worker(ws: str, doc: str, entered_event: asyncio.Event) -> None:
+        nonlocal entered_count
+        async with gate.admit(ws, doc):
+            async with gate_lock:
+                entered_count += 1
+            entered_event.set()
+            await running.wait()
+
+    e1, e2, e3 = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    t1 = asyncio.create_task(worker("ws-g-01", "doc.md", e1))
+    t2 = asyncio.create_task(worker("ws-g-02", "doc.md", e2))
+
+    await e1.wait()
+    await e2.wait()
+
+    assert gate.get_active_global_count() == global_limit
+    assert entered_count == 2
+
+    # 3rd worker in separate workspace must block waiting for G slot
+    t3 = asyncio.create_task(worker("ws-g-03", "doc.md", e3))
+    await asyncio.sleep(0.02)
+    assert not e3.is_set()
+    assert entered_count == 2
+
+    # Release running workers
+    running.set()
+    await asyncio.gather(t1, t2, t3)
+    assert entered_count == 3
+    assert gate.get_active_global_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_waiting_document_does_not_hold_workspace_or_global_slot() -> None:
+    """A task blocked on a busy document gate does not steal a workspace or global slot."""
+    gate = AdmissionGate(global_limit=2, ws_limit=2, queue_limit=2)
+    workspace_id = "ws-starve-01"
+
+    release_doc1 = asyncio.Event()
+    doc1_entered = asyncio.Event()
+
+    async def worker_doc1() -> None:
+        async with gate.admit(workspace_id, "doc1.md"):
+            doc1_entered.set()
+            await release_doc1.wait()
+
+    t_doc1 = asyncio.create_task(worker_doc1())
+    await doc1_entered.wait()
+
+    assert gate.get_active_workspace_count(workspace_id) == 1
+    assert gate.get_active_global_count() == 1
+
+    # Second worker queues for busy doc1.md
+    t_doc1_waiter = asyncio.create_task(gate.acquire(workspace_id, "doc1.md"))
+    await asyncio.sleep(0.02)
+    assert gate.get_queue_depth(workspace_id, "doc1.md") == 1
+
+    # While doc1_waiter is blocked on doc gate, workspace and global count should STILL be 1!
+    assert gate.get_active_workspace_count(workspace_id) == 1
+    assert gate.get_active_global_count() == 1
+
+    # An independent doc2 in same workspace can acquire the remaining W and G slot!
+    doc2_entered = asyncio.Event()
+    release_doc2 = asyncio.Event()
+
+    async def worker_doc2() -> None:
+        async with gate.admit(workspace_id, "doc2.md"):
+            doc2_entered.set()
+            await release_doc2.wait()
+
+    t_doc2 = asyncio.create_task(worker_doc2())
+    await doc2_entered.wait()
+
+    # Now both W and G slots are fully occupied (by doc1 and doc2, NOT by doc1_waiter)
+    assert gate.get_active_workspace_count(workspace_id) == 2
+    assert gate.get_active_global_count() == 2
+
+    # Cleanup
+    release_doc2.set()
+    await t_doc2
+    release_doc1.set()
+    await t_doc1
+
+    # Let doc1_waiter acquire, then release
+    await t_doc1_waiter
+    gate.release(workspace_id, "doc1.md")
+
+    assert gate.get_active_workspace_count(workspace_id) == 0
+    assert gate.get_active_global_count() == 0
