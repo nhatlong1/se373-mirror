@@ -211,19 +211,43 @@ def test_store_document_write_order_and_artifacts(
     assert '"to_state": "STORED"' in audit_raw
 
 
-def test_concurrency_locking(doc_store: DocumentStore):
-    """Verify document locks and workspace locks return the same lock instance for identical keys."""
-    lock1 = doc_store.get_doc_lock("ws-1", "key-a")
-    lock2 = doc_store.get_doc_lock("ws-1", "key-a")
-    lock3 = doc_store.get_doc_lock("ws-1", "key-b")
-    assert lock1 is lock2
-    assert lock1 is not lock3
+def test_mutex_elimination_and_boto3_pool_tuning(fake_s3: FakeS3Client):
+    """Verify DocumentStore has zero threading locks and tunes boto3 max_pool_connections."""
+    import concurrent.futures
+    import threading
 
-    ws_lock1 = doc_store.get_ws_lock("ws-1")
-    ws_lock2 = doc_store.get_ws_lock("ws-1")
-    ws_lock3 = doc_store.get_ws_lock("ws-2")
-    assert ws_lock1 is ws_lock2
-    assert ws_lock1 is not ws_lock3
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+        max_pool_connections=20,
+    )
+    # 1. Zero threading mutexes exist on the instance
+    assert not hasattr(store, "_doc_locks")
+    assert not hasattr(store, "_ws_locks")
+    assert not hasattr(store, "get_doc_lock")
+    assert not hasattr(store, "get_ws_lock")
+    lock_type = type(threading.Lock())
+    for attr, val in store.__dict__.items():
+        assert not isinstance(val, lock_type), f"Found threading.Lock at store.{attr}"
+
+    # 2. boto3 client has max_pool_connections >= 20
+    assert store._s3._client_config.max_pool_connections >= 20
+
+    # 3. Concurrent operations execute without acquiring threading locks
+    store._s3 = fake_s3  # type: ignore[assignment]
+    ws = "tenant-concurrent"
+    store.ensure_bucket_exists(ws)
+
+    def do_write(idx: int):
+        doc_id = f"doc_{idx}.txt"
+        return store.store_document(ws, doc_id, 1, doc_id, f"content {idx}".encode("utf-8"), "user")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        futures = [pool.submit(do_write, i) for i in range(10)]
+        results = [f.result() for f in concurrent.futures.as_completed(futures)]
+    assert len(results) == 10
 
 
 def test_version_allocation_and_unchanged_fast_track(doc_store: DocumentStore):
