@@ -1,0 +1,120 @@
+# BizCare Backend Service
+
+> Multi-tenant AI helpdesk backend service for BizCare.
+
+This document is the authoritative runtime configuration and API service index for the BizCare backend. For detailed architectural specifications, format normalization matrices, object store versioning lifecycles, and observability systems, refer to the [Documentation Suite](docs/README.md).
+
+---
+
+## Tech Stack
+
+- API Framework: FastAPI + Uvicorn with centralized error handling inspired by RFC 9457 format, CORS, access logging, and request correlation tracing.
+- Agent Orchestration: LangChain 1.x + LangGraph for intent classification, stateful workflows, tool calling, and guardrails.
+- Document Processing:
+  - pymupdf4llm: Designated engine for PDF structural extraction and markdown normalization.
+  - markitdown: Designated engine for HTML documents and tabular formats (.csv, .xlsx).
+  - mistletoe: Markdown AST parser driving section-aware and heading-hierarchy chunking.
+- Vector Database: Qdrant with hybrid retrieval (dense 768-dimensional embeddings via an OpenAI-compatible endpoint + sparse BM25 vectors via FastEmbed).
+- Document & Version Store: S3-compatible SeaweedFS providing tenant-isolated object storage with immutable versioning, metadata manifests, and audit trails.
+- State Checkpointing: langchain-checkpoint-sqlite managing workflow checkpoint persistence.
+- Data Validation: Pydantic v2 defining every input/output schema, entity model, and configuration contract.
+- Testing: pytest for testing and test coverage.
+
+---
+
+## Config
+
+Runtime settings are loaded from environment variables and .env files, validated via Pydantic in [src/core/config.py](src/core/config.py). Operational defaults and placeholders are documented in [operation.env.example](operation.env.example).
+
+| # | Key | Value | Default Value | Required | Description |
+|---|---|---|---|---|---|
+| 1 | APP_NAME | string | BizCare API | false | Application display name. |
+| 2 | APP_VERSION | string (semver) | 0.1.0 | false | Semantic version of the backend service. |
+| 3 | APP_ENV | development \| staging \| production | development | false | Runtime environment classification. |
+| 4 | APP_DEBUG | boolean string (true/1/yes or false/0/no) | false | false | Controls verbose logging and stack trace generation. |
+| 5 | APP_HOST | IPv4 / IPv6 / hostname | 0.0.0.0 | false | Network interface bound by Uvicorn server. |
+| 6 | APP_PORT | integer [1-65535] | 8000 | false | Port number bound by Uvicorn server. |
+| 7 | APP_CORS_ORIGINS | comma-separated strings or all origins (*) | * | false | Permitted CORS origin domains. |
+| 8 | DOCS_URL | relative path string or empty | /docs | false | Route serving Swagger UI documentation. |
+| 9 | REDOC_URL | relative path string or empty | /redoc | false | Route serving ReDoc UI documentation. |
+| 10 | OPENAPI_URL | relative path string or empty | /openapi.json | false | Route serving OpenAPI JSON specification schema. |
+| 11 | QDRANT_URL | HTTP URL without trailing slash | - | true | Qdrant vector database REST endpoint. |
+| 12 | QDRANT_GRPC_URL | gRPC URL without trailing slash | - | false | Qdrant vector database gRPC transport endpoint. |
+| 13 | QDRANT_API_KEY | string | - | true | Authentication key for Qdrant vector store. |
+| 14 | FS_S3_ENDPOINT | HTTP URL without trailing slash | - | true | S3-compatible SeaweedFS object storage endpoint. |
+| 15 | FS_S3_REGION | string | us-east-1 | false | Region identifier for S3 client compatibility. |
+| 16 | SEAWEEDFS_ACCESS_KEY | string (min 20 chars) | - | true | Master access key for document object storage. |
+| 17 | SEAWEEDFS_SECRET_KEY | string (min 40 chars) | - | true | Master secret key for document object storage. |
+| 18 | EMBEDDING_ENDPOINT | HTTP URL without /v1 suffix | - | true | OpenAI-compatible text embedding service endpoint. |
+| 19 | EMBEDDING_MODEL | string (dense model identifier) | - | true | Dense embedding model producing 768-dimensional vectors. |
+| 20 | MODEL_PROVIDER | openai \| gemini \| vertexai | openai | false | LLM backend provider selection. |
+| 21 | MODEL_ID | string (model identifier) | - | true | Primary LLM chat model identifier. |
+| 22 | OPENAI_API_KEY | string | - | false | API key for OpenAI or OpenAI-compatible provider. |
+| 23 | OPENAI_BASE_URL | HTTP URL with or without /v1 | - | false | Base endpoint URL for OpenAI-compatible provider. |
+| 24 | GOOGLE_API_KEY | string | - | false | API key for Google Gemini provider. |
+| 25 | GOOGLE_PROJECT_ID | string (GCP project ID) | - | false | Google Cloud project ID for Vertex AI provider. |
+| 26 | GOOGLE_LOCATION | string (GCP region name) | global | false | Google Cloud region for Vertex AI provider. |
+
+---
+
+## HTTP Endpoints
+
+The API router is assembled in [src/main.py](src/main.py). All tenant endpoints are scoped under canonical API versions. For detailed payload models and dependency injection providers, see [docs/api/](docs/api/README.md).
+
+| # | Method | Endpoint | Description | Request Schema | Response Schema |
+|---|---|---|---|---|---|
+| 1 | GET | /health | Application liveness probe returning service health, version, and UTC timestamp | None | [HealthResponse](src/schemas/common.py#L11-L17) |
+| 2 | POST | /api/v1/chat/message | Conversational customer turn processing via UC-03 agent loop (Canonical; /api/chat/message mounted as alias) | [ChatRequest](src/api/v1/endpoints/chat.py#L20-L26) | [ChatResponse](src/api/v1/endpoints/chat.py#L28-L37) |
+
+---
+
+## Core Services
+
+This table catalogues core service subsystems and identifies their async interface entry point callable directly by HTTP route handlers.
+
+| # | Name | Description | Interface Entry Point |
+|---|---|---|---|
+| 1 | KnowledgeBase | Multi-tenant document ingestion, structural chunking, dense/sparse indexing, retrieval, rollback, retraction, and deletion | TBD (Lacks unified async class interface; currently split across synchronous IngestionPipeline, DocumentStore, VectorStore, and KnowledgeEmbedder) |
+| 2 | AgentService (UC03Agent) | Multi-turn conversational agent loop binding business tools, confirmation gating, identity guard, and trace recording | [UC03Agent](src/agents/uc03_agent/agent.py#L33-L72) (Synchronous run(); native async entry point arun() TBD) |
+| 3 | ToolService | Unified dispatch pipeline for business operations (order/booking lookup, slot discovery, gated writes with dry-run preview, PII masking) | [ToolService](src/tools/service.py#L53-L74) (Synchronous run(); native async interface TBD) |
+| 4 | IntentExtractionService (UC01Workflow) | LangGraph state graph for intent classification, entity extraction, missing field clarification, and routing | [UC01Workflow](src/agents/uc01_intent_extraction/workflow.py#L30-L82) (Supports ainvoke() and invoke()) |
+| 5 | ObservabilityTracer | Turn lifecycle tracing, token/cost estimation, PII scrubbing, and multi-tenant file persistence | [HelpdeskTraceCallbackHandler](src/observability/tracer.py#L16-L50) (BaseCallbackHandler) |
+
+---
+
+## Business API Tool
+
+Business tools interact with external tenant systems under strict identity verification and confirmation gates:
+
+| Tool / Endpoint | Operation Type | Identity Verification | Confirmation Gate Policy | Description |
+|---|---|---|---|---|
+| get_order | Read | Yes (Code + Masked Phone) | None (direct read after verification) | Look up customer order status and item details. |
+| get_booking | Read | Yes (Code + Masked Phone) | None (direct read after verification) | Look up service booking and appointment details. |
+| list_available_slots | Read | No | None (public discovery) | Query available appointment time slots for a branch/date. |
+| search_items | Read | No | None (public discovery) | Search product catalogue, pricing, and availability. |
+| cancel_order | Gated Write | Yes | Dry-run preview (dry_run=true) -> customer approval -> execute | Cancel an order; requires explicit user confirmation. |
+| create_booking | Gated Write | Optional | Dry-run preview (dry_run=true) -> customer approval -> execute | Book an appointment; requires explicit user confirmation. |
+| reschedule_booking | Gated Write | Yes | Dry-run preview (dry_run=true) -> customer approval -> execute | Reschedule an existing appointment; requires explicit confirmation. |
+
+---
+
+## External Services and Ports
+
+Module-level constants load endpoints once at startup from environment variables:
+
+| Service | Env Var | Default Port | Tailscale / Remote Port | Local Compose Default |
+|---|---|---|---|---|
+| Qdrant (REST) | QDRANT_URL | 6333 | http://oracle-vps-arm-1:6333 | http://127.0.0.1:6333 |
+| Qdrant (gRPC) | QDRANT_GRPC_URL | 6334 | http://oracle-vps-arm-1:6334 | http://127.0.0.1:6334 |
+| SeaweedFS S3 | FS_S3_ENDPOINT | 8333 | http://oracle-vps-arm-1:8333 | http://127.0.0.1:8333 |
+| SeaweedFS Admin | FS_ADMIN_PORT | 23646 | - | http://127.0.0.1:23646 |
+
+---
+
+## Architecture and Subsystem Documentation
+
+Comprehensive technical specifications, lifecycle state machines, format normalization matrices, and schemas are partitioned across the [docs/](docs/README.md) suite:
+
+- [API and Schemas](docs/api/README.md): Detailed route specifications, dependency injection providers, RFC 9457 error envelopes, and request/response validation schemas.
+- [Observability Infrastructure](docs/observability/README.md): Distributed LangSmith/local tracing, tenant storage isolation, PII sanitization rules, and operational token cost calculations.
+- [Domain Services](docs/services/README.md): Multi-tenant knowledge base architecture, format normalization, Mistletoe AST chunking, S3 SeaweedFS versioning, Qdrant hybrid vector indexing, and data contracts.
