@@ -51,17 +51,19 @@ class UC03Agent:
         self.max_tool_calls = max_tool_calls
         self._gate = confirmation_gate or ConfirmationGate(PendingActionStore())
         self._guard = identity_guard or IdentityGuard()
-        self._memory = memory_manager or ConversationMemoryManager(
-            workspace_id=self.workspace_id,
-            checkpointer=checkpointer,
-        )
 
+        # Load workspace first to validate workspace existence and prevent path traversal
         if service is not None:
             self.service = service
             self.workspace = service.workspace
         else:
             self.workspace = load_workspace(workspace_id)
             self.service = ToolService(self.workspace, self._gate, self._guard)
+
+        self._memory = memory_manager or ConversationMemoryManager(
+            workspace_id=self.workspace_id,
+            checkpointer=checkpointer,
+        )
 
     @property
     def llm(self) -> BaseChatModel:
@@ -82,8 +84,16 @@ class UC03Agent:
         run_id: str | None = None,
         today: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a single conversation turn through the agent loop with checkpointer persistence."""
+        """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver."""
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        session_id = session_id or "default_session"
+
+        # 1. Load prior state from LangGraph checkpointer
+        state = self._memory.load_state(session_id)
+        is_resumed = self._memory.has_state(session_id)
+        actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
+
+        # Observability tracer
         tracer = HelpdeskTraceCallbackHandler(
             workspace_id=self.workspace_id,
             conversation_id=session_id,
@@ -92,11 +102,7 @@ class UC03Agent:
         tracer.user_input = message
         tracer.root_run_id = run_id
 
-        # 1. Load persisted state and history from checkpointer
-        state = self._memory.load_state(session_id)
-        is_resumed = bool(state.verified_info or state.turn_count > 0)
-        actual_turn_id = (state.turn_count + 1) if is_resumed else turn_id
-
+        # 2. Build turn context and available tools
         ctx = TurnContext(
             workspace_id=self.workspace_id,
             conversation_id=session_id,
@@ -110,18 +116,18 @@ class UC03Agent:
 
         base_system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
 
-        # 2. Inject verified context if resuming an existing conversation
+        # Inject previously verified information into prompt to avoid redundant re-asking
         context_guidance = ""
         if state.verified_info:
             context_lines = []
             if "order_code" in state.verified_info:
-                context_lines.append(f"- Mã tra cứu đơn: {state.verified_info['order_code']}")
+                context_lines.append(f"- Mã đơn hàng: {state.verified_info['order_code']}")
             if "booking_code" in state.verified_info:
                 context_lines.append(f"- Mã lịch hẹn: {state.verified_info['booking_code']}")
             if "customer_name" in state.verified_info:
                 context_lines.append(f"- Tên khách hàng: {state.verified_info['customer_name']}")
             if "phone" in state.verified_info:
-                context_lines.append("- Số điện thoại: Đã xác minh")
+                context_lines.append(f"- Số điện thoại: {state.verified_info['phone']} (Đã xác minh)")
             for k, v in state.verified_info.items():
                 if k not in ("order_code", "booking_code", "customer_name", "phone"):
                     context_lines.append(f"- {k}: {v}")
@@ -177,7 +183,13 @@ class UC03Agent:
                 # Update primary intent based on tool invoked
                 if tool_name in ("get_order", "check_stock"):
                     state.primary_intent = "order_status"
-                elif tool_name in ("get_booking", "list_available_slots", "create_booking", "reschedule_booking", "cancel_booking"):
+                elif tool_name in (
+                    "get_booking",
+                    "list_available_slots",
+                    "create_booking",
+                    "reschedule_booking",
+                    "cancel_booking",
+                ):
                     state.primary_intent = "booking_management"
 
                 tool = tool_map.get(tool_name)
@@ -193,17 +205,36 @@ class UC03Agent:
                             else str(res)
                         )
 
-                        # Capture verified info into state
-                        if isinstance(res, dict) and res.get("status") != "error":
+                        # Capture verified info into state ONLY when tool execution is successful
+                        if isinstance(res, dict) and res.get("status") in ("ok", "done"):
                             if "order_code" in tool_args:
                                 state.update_verified_info("order_code", tool_args["order_code"])
                             if "booking_code" in tool_args:
                                 state.update_verified_info("booking_code", tool_args["booking_code"])
                             if "phone" in tool_args:
                                 state.update_verified_info("phone", tool_args["phone"])
-                            customer = res.get("customer") or res.get("customer_name")
-                            if customer:
-                                state.update_verified_info("customer_name", str(customer))
+                            data_field = res.get("data")
+                            customer_name = None
+                            if isinstance(data_field, dict):
+                                order_or_booking = (
+                                    data_field.get("order")
+                                    or data_field.get("booking")
+                                    or data_field
+                                )
+                                if isinstance(order_or_booking, dict):
+                                    cust = order_or_booking.get("customer")
+                                    if isinstance(cust, dict):
+                                        customer_name = cust.get("full_name") or cust.get("name")
+                                    elif isinstance(cust, str):
+                                        customer_name = cust
+                            if not customer_name:
+                                customer_name = (
+                                    res.get("full_name")
+                                    or res.get("customer")
+                                    or res.get("customer_name")
+                                )
+                            if customer_name:
+                                state.update_verified_info("customer_name", str(customer_name))
                     except Exception as err:  # noqa: BLE001
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},

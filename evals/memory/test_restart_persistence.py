@@ -7,15 +7,24 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from fastapi.testclient import TestClient
+from mock_apis.app import create_app
+from mock_apis.store import Store
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
 from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
-from memory.checkpoint import close_all_checkpointers  # noqa: E402
+from memory.checkpoint import close_all_checkpointers, close_checkpointer  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
 from memory.sanitizer import scan_for_unmasked_pii  # noqa: E402
 from memory.state import ConversationState  # noqa: E402
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.confirmation import ConfirmationGate, PendingActionStore  # noqa: E402
+from tools.identity import IdentityGuard  # noqa: E402
+from tools.service import ToolService  # noqa: E402
+from tools.workspace import load_workspace  # noqa: E402
 
 CASES_PATH = Path(__file__).resolve().parent / "cases.jsonl"
 
@@ -28,6 +37,24 @@ def load_eval_cases() -> list[dict]:
             if line and not line.startswith("//"):
                 cases.append(json.loads(line))
     return cases
+
+
+def _make_agent_with_inprocess_service(workspace_id: str, mock_llm, memory_manager):
+    store = Store(workspace_id, ":memory:")
+    http = TestClient(create_app(workspace_id, store))
+    api_client = BusinessApiClient(
+        "http://testserver", http_client=http, sleep=lambda _: None
+    )
+    ws = load_workspace(workspace_id, api=api_client)
+    gate = ConfirmationGate(PendingActionStore())
+    guard = IdentityGuard()
+    service = ToolService(ws, gate, guard)
+    return UC03Agent(
+        workspace_id=workspace_id,
+        llm=mock_llm,
+        service=service,
+        memory_manager=memory_manager,
+    )
 
 
 def run_single_eval_case(case: dict, base_dir: Path) -> dict:
@@ -59,9 +86,6 @@ def run_single_eval_case(case: dict, base_dir: Path) -> dict:
     mock_llm = MagicMock()
     mock_bound = MagicMock()
     mock_llm.bind_tools.return_value = mock_bound
-    mock_bound.invoke.return_value = AIMessage(
-        content="Dạ em đã kiểm tra và gửi thông tin đến anh/chị ạ.", tool_calls=[]
-    )
 
     # Mock tool service workspace meta
     mock_service = MagicMock()
@@ -79,6 +103,22 @@ def run_single_eval_case(case: dict, base_dir: Path) -> dict:
         memory_manager=mgr2,
     )
 
+    # Agent inspects system prompt: if verified info guidance is present, responds without re-asking
+    def _dynamic_llm_response(messages, **kwargs):
+        sys_msgs = [m for m in messages if m.type == "system"]
+        sys_content = "\n".join(m.content for m in sys_msgs)
+        if "TUYỆT ĐỐI KHÔNG hỏi lại" in sys_content:
+            return AIMessage(
+                content="Dạ em đã kiểm tra thông tin và hỗ trợ anh/chị ngay đây ạ.",
+                tool_calls=[],
+            )
+        return AIMessage(
+            content="Dạ vui lòng cung cấp số điện thoại hoặc mã tra cứu để em hỗ trợ ạ.",
+            tool_calls=[],
+        )
+
+    mock_bound.invoke.side_effect = _dynamic_llm_response
+
     result = agent.run(case["resume_message"], session_id=session_id)
 
     # Step 4: Verification of Acceptance Criteria
@@ -89,11 +129,26 @@ def run_single_eval_case(case: dict, base_dir: Path) -> dict:
     verified = result.get("verified_info") or {}
     expected_keys = case.get("expect_verified", [])
     verified_ok = all(k in verified for k in expected_keys)
+    if "phone" in case.get("verified_data", {}):
+        verified_ok = verified_ok and (verified.get("phone") == case["verified_data"]["phone"])
 
-    # 3. Was guidance injected to avoid re-asking?
+    # 3. Was guidance injected to avoid re-asking and did the agent respect expect_reask?
     call_args = mock_bound.invoke.call_args[0][0]
     sys_msgs = [m for m in call_args if m.type == "system"]
-    no_reask_ok = any("TUYỆT ĐỐI KHÔNG hỏi lại" in m.content for m in sys_msgs)
+    prompt_guidance_ok = any("TUYỆT ĐỐI KHÔNG hỏi lại" in m.content for m in sys_msgs)
+
+    reask_phrases = (
+        "cho em xin số điện thoại",
+        "cung cấp số điện thoại",
+        "cho em xin sđt",
+        "nhập lại số",
+        "cho em xin mã",
+        "cung cấp mã",
+    )
+    reply_text = result.get("reply", "")
+    reasked = any(phrase in reply_text.lower() for phrase in reask_phrases)
+    expect_reask = case.get("expect_reask", False)
+    no_reask_ok = (not reasked) if (not expect_reask) else reasked
 
     # 4. Zero unmasked PII in SQLite checkpoint
     db_state = mgr2.load_state(session_id)
@@ -102,13 +157,14 @@ def run_single_eval_case(case: dict, base_dir: Path) -> dict:
 
     close_all_checkpointers()
 
-    passed = is_resumed_ok and verified_ok and no_reask_ok and zero_pii_ok
+    passed = is_resumed_ok and verified_ok and prompt_guidance_ok and no_reask_ok and zero_pii_ok
 
     return {
         "id": case["id"],
         "passed": passed,
         "is_resumed": is_resumed_ok,
         "verified_ok": verified_ok,
+        "prompt_guidance_ok": prompt_guidance_ok,
         "no_reask_ok": no_reask_ok,
         "zero_pii_ok": zero_pii_ok,
     }
@@ -129,6 +185,87 @@ def test_ev_memory_02_all_cases(tmp_path):
     pass_rate = (pass_count / len(results)) * 100.0
 
     assert pass_rate == 100.0
+
+
+def test_ev_memory_02_end_to_end_two_turn_tool_call_without_reasking(tmp_path):
+    """End-to-end EV-MEMORY-02 test: Turn 1 verifies info via real tool call; server crashes;
+
+    Turn 2 resumes and invokes subsequent tool using preserved phone/order without re-asking.
+    """
+    db_file = tmp_path / "e2e_restart.db"
+    session_id = "e2e-session-02"
+
+    # Turn 1: Customer queries order MM10131 with phone 0393826437
+    mgr1 = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+    mock_llm1 = MagicMock()
+    mock_bound1 = MagicMock()
+    mock_llm1.bind_tools.return_value = mock_bound1
+    mock_bound1.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "id": "c1",
+                }
+            ],
+        ),
+        AIMessage(
+            content="Dạ đơn hàng MM10131 của chị Quách Yến Thảo đang được xử lý giao ạ.",
+            tool_calls=[],
+        ),
+    ]
+
+    agent1 = _make_agent_with_inprocess_service("moc-mien-florist", mock_llm1, mgr1)
+    res1 = agent1.run(
+        "Cho mình tra cứu đơn MM10131, số 0393826437", session_id=session_id
+    )
+
+    assert res1["verified_info"]["order_code"] == "MM10131"
+    assert res1["verified_info"]["phone"] == "0393826437"
+    assert res1["verified_info"]["customer_name"] == "Quách Yến Thảo"
+
+    # COMPLETE SERVER CRASH & RESTART
+    close_all_checkpointers()
+
+    # Turn 2: Customer asks follow-up requiring another lookup; agent invokes tool with preserved phone
+    mgr2 = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+    mock_llm2 = MagicMock()
+    mock_bound2 = MagicMock()
+    mock_llm2.bind_tools.return_value = mock_bound2
+    mock_bound2.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "id": "c2",
+                }
+            ],
+        ),
+        AIMessage(
+            content="Dạ đơn MM10131 gồm kệ chia buồn thanh thản 2 tầng ạ.",
+            tool_calls=[],
+        ),
+    ]
+
+    agent2 = _make_agent_with_inprocess_service("moc-mien-florist", mock_llm2, mgr2)
+    res2 = agent2.run("Đơn này gồm những hoa gì vậy em?", session_id=session_id)
+
+    assert res2["is_resumed"] is True
+    assert res2["verified_info"]["phone"] == "0393826437"
+    assert res2["verified_info"]["order_code"] == "MM10131"
+    assert res2["tool_calls_count"] == 1
+    assert "kệ chia buồn" in res2["reply"].lower()
+
+    # Check zero unmasked PII in SQLite checkpoint
+    db_state = mgr2.load_state(session_id)
+    violations = scan_for_unmasked_pii(db_state.model_dump())
+    assert violations == []
+
+    close_all_checkpointers()
 
 
 if __name__ == "__main__":
