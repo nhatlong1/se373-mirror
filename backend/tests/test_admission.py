@@ -418,3 +418,47 @@ async def test_directory_child_queue_full_and_exception_handling() -> None:
     assert gate.get_active_workspace_count(workspace_id) == 0
 
 
+@pytest.mark.asyncio
+async def test_cross_workspace_fair_queueing_under_contention() -> None:
+    """Contending workspaces alternate access to global slots rather than strict FIFO."""
+    gate = AdmissionGate(global_limit=1, ws_limit=10, queue_limit=10)
+    ws_a = "ws-fair-a"
+    ws_b = "ws-fair-b"
+
+    admission_order: list[str] = []
+    initial_running = asyncio.Event()
+    release_initial = asyncio.Event()
+
+    # Step 1: Claim the 1 global slot
+    async def initial_task() -> None:
+        async with gate.admit(ws_a, "initial.md"):
+            initial_running.set()
+            await release_initial.wait()
+
+    t_init = asyncio.create_task(initial_task())
+    await initial_running.wait()
+
+    # Step 2: Workspace A enqueues 3 tasks (A1, A2, A3)
+    async def worker(ws: str, label: str) -> None:
+        async with gate.admit(ws, f"{label}.md"):
+            admission_order.append(label)
+
+    t_a1 = asyncio.create_task(worker(ws_a, "A1"))
+    t_a2 = asyncio.create_task(worker(ws_a, "A2"))
+    t_a3 = asyncio.create_task(worker(ws_a, "A3"))
+    await asyncio.sleep(0.02)
+
+    # Step 3: Workspace B arrives later and enqueues 2 tasks (B1, B2)
+    t_b1 = asyncio.create_task(worker(ws_b, "B1"))
+    t_b2 = asyncio.create_task(worker(ws_b, "B2"))
+    await asyncio.sleep(0.02)
+
+    # Step 4: Release initial task and await all queued tasks
+    release_initial.set()
+    await asyncio.gather(t_init, t_a1, t_a2, t_a3, t_b1, t_b2)
+
+    # In fair round-robin scheduling, B1 must NOT wait behind all A tasks.
+    # The order must alternate across workspaces: A1 -> B1 -> A2 -> B2 -> A3.
+    assert admission_order == ["A1", "B1", "A2", "B2", "A3"]
+
+

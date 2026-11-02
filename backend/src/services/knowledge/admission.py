@@ -47,12 +47,20 @@ class AdmissionGate:
         self._queue_limit = queue_limit
         self._embed_limit = embed_limit
 
-        self.G = asyncio.Semaphore(global_limit)
+        self._active_global = 0
+        self._global_waiters: dict[str, list[asyncio.Event]] = {}
+        self._ws_waiter_order: list[str] = []
+
         self.E = asyncio.Semaphore(embed_limit)
         self._ws_semaphores: dict[str, asyncio.Semaphore] = {}
 
         self._active_docs: set[str] = set()
         self._doc_waiters: dict[str, list[asyncio.Event]] = {}
+
+    @property
+    def G(self) -> int:
+        """Expose global capacity limit for inspection."""
+        return self._global_limit
 
     @staticmethod
     def _make_key(workspace_id: str, doc_id: str) -> str:
@@ -76,13 +84,54 @@ class AdmissionGate:
             self._active_docs.discard(key)
             self._doc_waiters.pop(key, None)
 
+    async def _acquire_global(self, workspace_id: str) -> None:
+        """Acquire a global concurrency slot with fair cross-workspace scheduling."""
+        if self._active_global < self._global_limit and not self._ws_waiter_order:
+            self._active_global += 1
+            return
+
+        waiters = self._global_waiters.setdefault(workspace_id, [])
+        event = asyncio.Event()
+        waiters.append(event)
+        if workspace_id not in self._ws_waiter_order:
+            self._ws_waiter_order.append(workspace_id)
+
+        try:
+            await event.wait()
+        except asyncio.CancelledError:
+            if event in waiters:
+                waiters.remove(event)
+                if not waiters:
+                    self._global_waiters.pop(workspace_id, None)
+                    if workspace_id in self._ws_waiter_order:
+                        self._ws_waiter_order.remove(workspace_id)
+            elif event.is_set():
+                self._release_global()
+            raise
+
+    def _release_global(self) -> None:
+        """Release global slot, rotating fair-share access to the next waiting workspace."""
+        while self._ws_waiter_order:
+            next_ws = self._ws_waiter_order.pop(0)
+            waiters = self._global_waiters.get(next_ws)
+            if waiters:
+                next_event = waiters.pop(0)
+                if waiters:
+                    self._ws_waiter_order.append(next_ws)
+                else:
+                    self._global_waiters.pop(next_ws, None)
+                next_event.set()
+                return
+
+        self._active_global = max(0, self._active_global - 1)
+
     async def acquire(self, workspace_id: str, doc_id: str) -> None:
         """Acquire document gate, workspace slot, and global slot in strict order.
 
         Order:
             1. Document Gate (zero await between check and queue enqueue).
             2. Workspace Slot (Semaphore(W)).
-            3. Global Slot (Semaphore(G)).
+            3. Global Slot with cross-workspace fair scheduling.
         """
         key = self._make_key(workspace_id, doc_id)
 
@@ -115,7 +164,7 @@ class AdmissionGate:
             ws_acquired = True
 
             # 3. Global Slot
-            await self.G.acquire()
+            await self._acquire_global(workspace_id)
         except (Exception, asyncio.CancelledError):
             if ws_acquired:
                 self._get_ws_semaphore(workspace_id).release()
@@ -128,7 +177,7 @@ class AdmissionGate:
         key = self._make_key(workspace_id, doc_id)
 
         # Release in reverse order: G, then W, then document gate
-        self.G.release()
+        self._release_global()
         if workspace_id in self._ws_semaphores:
             self._ws_semaphores[workspace_id].release()
         self._release_doc_gate(key)
@@ -161,7 +210,7 @@ class AdmissionGate:
 
     def get_active_global_count(self) -> int:
         """Return the number of active operations currently in flight across the service."""
-        return self._global_limit - self.G._value
+        return self._active_global
 
     @asynccontextmanager
     async def admit_directory(
@@ -239,8 +288,8 @@ class DirectoryAdmissionSession:
                     ws_expanded = True
                     self._active_children_count += 1
 
-            # 4. Global Slot
-            await self._gate.G.acquire()
+            # 4. Global Slot with fair scheduling
+            await self._gate._acquire_global(self._workspace_id)
         except (Exception, asyncio.CancelledError):
             if ws_expanded:
                 self._gate._get_ws_semaphore(self._workspace_id).release()
@@ -262,7 +311,7 @@ class DirectoryAdmissionSession:
         key = self._gate._make_key(self._workspace_id, doc_id)
 
         # 1. Global Slot
-        self._gate.G.release()
+        self._gate._release_global()
 
         # 2. Workspace capacity: reclaim shadow slot or release expanded slot
         async with self._swap_lock:
