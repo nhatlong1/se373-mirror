@@ -106,3 +106,99 @@ Scan findings of values that are currently hardcoded in source instead of driven
 * **File:** `mock_apis/__main__.py` (`--port default=8010`)
 * **Problem:** Only a mild issue — the mock server defaults to port 8010, while `WORKSPACE_API_URLS` in `.env` lists `moc-mien-florist=http://127.0.0.1:8010` and `iron-viet-fitness=http://127.0.0.1:8001`. The gym workspace expects 8001 but the runner defaults to 8010, so two workspaces cannot run with the same default. Document or derive per-workspace default ports from a single source.
 * **Fix:** Keep the CLI flag, but record the canonical per-workspace ports in `mock_apis/README.md` (and/or `mock_apis/data/*/meta.json`) so the `WORKSPACE_API_URLS` example and the runner agree.
+
+---
+
+## Task 5: Unified Tenant Context Extraction (Header and Body) & Middleware Refactor
+
+* **Status:** Deferred
+* **Affected Components:** `src/api/deps.py`, `src/api/v1/endpoints/chat.py`
+
+### Scope & Description
+
+* **Problem:** `src/api/deps.py` defines `get_tenant_context` for `X-Workspace-ID` header extraction, but conversational endpoints (such as `src/api/v1/endpoints/chat.py`) manually extract `workspace_id` from the `ChatRequest` JSON payload body. `deps.py` is currently unmounted across active route handlers.
+* **Target Enhancement:**
+  1. Expand tenant context resolution to accept `workspace_id` from either the `X-Workspace-ID` HTTP header or a request body key.
+  2. Investigate implementing an idiomatic FastAPI middleware to handle workspace extraction globally and inject the resolved `TenantContext` into request state / route handlers if feasible natively and idiomatically in FastAPI.
+  3. Refactor existing manual extraction code in `chat.py` (and any future endpoints) to use the unified dependency / middleware.
+
+---
+
+## Task 6: Align Workspace ID Format with SeaweedFS Invariants
+
+* **Status:** Deferred
+* **Affected Components:** `src/api/deps.py`, `src/services/knowledge/document_store.py`
+
+### Scope & Description
+
+* **Problem:** `src/api/deps.py` validates workspace IDs with regex `^[a-zA-Z0-9_\-]{1,64}$` (permitting uppercase characters and underscores). However, SeaweedFS S3 bucket naming and downstream storage adapters (`DocumentStore`, `VectorStore`) strictly require `^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$` (lowercase alphanumeric and hyphens only, 3–60 chars).
+* **Target Enhancement:** Force all workspace IDs project-wide to take only lowercase alphanumeric characters and hyphens, harmonizing API validation with SeaweedFS bucket naming invariants.
+
+---
+
+## Task 7: Defect — Event Loop Blocking in Chat Endpoint (`send_chat_message`)
+
+* **Status:** Open Defect
+* **Affected Component:** `src/api/v1/endpoints/chat.py` (`send_chat_message`)
+
+### Scope & Description
+
+* **Problem:** `send_chat_message` is declared as an `async def` route handler, but invokes `agent.run()` synchronously. In FastAPI, calling synchronous, blocking code inside an async handler runs directly on the main event loop thread, blocking concurrent request handling across the application.
+* **Target Fix:** Offload synchronous `agent.run()` execution to a worker thread via `fastapi.concurrency.run_in_threadpool` or `asyncio.to_thread`, or implement a native asynchronous execution interface (`arun()`) on `UC03Agent`.
+
+---
+
+## Task 8: Defect — Path Resolution Asymmetry in Trace Storage (`get_workspace_traces`)
+
+* **Status:** Open Defect
+* **Affected Component:** `src/observability/storage.py` (`get_workspace_traces`)
+
+### Scope & Description
+
+* **Problem:** `save_run_trace()` resolves relative storage paths via `get_trace_root()`, which searches `Path(__file__).resolve().parents[3] / p.name` (repository root). Conversely, `get_workspace_traces()` uses `Path(base_dir) if base_dir else Path(DEFAULT_TRACE_DIR)` directly, bypassing `get_trace_root()`.
+* **Impact:** When running from different working directories without an explicit `base_dir`, `get_workspace_traces()` fails to locate trace files written by `save_run_trace()`.
+* **Target Fix:** Update `get_workspace_traces()` to resolve its root path via `get_trace_root(base_dir)`.
+
+---
+
+## Task 9: Refactor Repo-Root 'vendor' Directory into Domain Services
+
+* **Status:** Deferred
+* **Affected Components:** `<repo>/vendor`, `src/utils/pii_mask.py`, `src/services/`
+
+### Scope & Description
+
+* **Problem:** A `vendor` directory (`vendor/pii_tracer_client`) is wrongfully placed at the repository root and consumed by `src/utils/pii_mask.py` via dynamic `sys.path` injection (`Path(__file__).resolve().parents[3] / "vendor"`). However, the PII masking model client and postprocessor code are fully self-made implementations rather than an external third-party vendored package. While the Viterbi decoder and sequence label decoder classes could theoretically be candidate utilities, they are not complete or independent enough to justify a standalone vendored package at the repository root.
+* **Target Enhancement:**
+  1. Refactor and move the self-made PII masking model client, token classification heads, and postprocessor logic from `<repo>/vendor/pii_tracer_client` into the backend domain services layer (e.g., `src/services/pii/` or an integrated privacy/masking service).
+  2. Eliminate dynamic `sys.path` manipulation in `src/utils/pii_mask.py`, converting all imports to canonical workspace package imports (`from services...`).
+  3. Retain the Viterbi decoder and helper classes as internal service modules rather than an external vendored package.
+  4. Ensure model assets (`heads.safetensors`, `pii_head_config.json`, `tokenizer.json`) resolve deterministically through runtime configuration or standard asset directories rather than repository root traversal.
+
+---
+
+## Task 10: Deduplicate Breadcrumb Composition in StructureAwareChunker
+
+* **Status:** Open Refactor
+* **Affected Component:** `src/services/knowledge/chunker.py` (`StructureAwareChunker.chunk_markdown`)
+
+### Scope & Description
+
+* **Problem:** In `chunk_markdown()`, breadcrumb composition is duplicated across two decoupled paths: `current_section_path()` constructs `" > ".join(...)` for the string `location`, while `emit_chunk()` receives `sec_path` as a parameter but independently recomputes `heading_hierarchy` from the live `breadcrumb_stack`. Because `emit_chunk` inspects the mutable stack directly instead of deriving from the same atomic snapshot as `sec_path`, their values can conceptually diverge if block buffering or stack popping operations shift between chunk boundaries.
+* **Target Enhancement:** Unify breadcrumb derivation to a single authoritative source: derive both the display string (`location`) and hierarchical list (`heading_path`) directly from the breadcrumb stack at the exact moment a chunk is assembled.
+
+---
+
+## Task 11: Defect — Enforce Strictly Read-Only Invariant for check_ingest_candidate (R5 & Issue 6)
+
+* **Status:** Open Defect
+* **Affected Component:** `src/services/knowledge/document_store.py` (`check_ingest_candidate`)
+
+### Scope & Description
+
+* **Problem (Issue 6):** `DocumentStore.check_ingest_candidate()` is not read-only. When candidate content matches `latest_sha256` or `active_sha256` and the entry is missing from `index.json`, lines 360–373 invoke `self.ensure_bucket_exists(workspace_id)` and `self._upsert_index_entry(...)`, executing mutating S3 API calls (creating a bucket if absent and updating `index.json`) during candidate evaluation.
+* **Architectural Invariant Violation (R5):** `check_ingest_candidate()` executes prior to document chunking and vector embedding. Foundational architectural invariants §1 ("Embed before any S3 or Qdrant write") and §8 ("Embedder rejects: no transition, because nothing has been written yet") dictate that this evaluation step must allocate nothing on disk and perform zero storage mutations. If mutations occur before embedding, a subsequent zero-chunk rejection, invalid formatting error, or embedder failure leaves orphaned or premature storage artifacts (a phantom bucket or premature directory index entry).
+* **Target Fix:**
+  1. Remove all mutating calls (`ensure_bucket_exists`, `_upsert_index_entry`) from `check_ingest_candidate()`.
+  2. Ensure `check_ingest_candidate()` remains strictly read-only, returning pure in-memory evaluation tuples (`(alloc_ver, is_unchanged, cur_state)`).
+  3. Relocate directory index repair / self-healing logic exclusively to explicit index rebuild procedures (`rebuild_index`) or post-embedding storage commit phases (`store_document` / `record_indexed`).
