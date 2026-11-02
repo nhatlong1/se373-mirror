@@ -1,14 +1,10 @@
-"""Fixture chung cho test ticket: DB trong bộ nhớ, đồng hồ giả (tua được 2 giờ / 25 giờ)."""
+"""Shared helpers for the UC-04 ticket tests: constants, a fake clock (jump 2h / 25h), sample arguments."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import pytest
-
-from tickets import TicketService, TicketStore, build_ticket_tools
-from tools.confirmation import TurnContext
-from utils.text import mask_phones
+from tools import TurnContext
 
 WS = "moc-mien-florist"
 OTHER_WS = "iron-viet-fitness"
@@ -27,29 +23,12 @@ class FakeClock:
         self.now += timedelta(**delta)
 
 
-@pytest.fixture
-def clock() -> FakeClock:
-    return FakeClock()
-
-
-@pytest.fixture
-def service(clock: FakeClock) -> TicketService:
-    # mask_phones (regex) thay cho mask_text để test không gọi server PII-Tracer.
-    return TicketService(TicketStore(":memory:"), clock=clock, mask=mask_phones)
-
-
 def make_ctx(workspace_id: str = WS, run_id: str = "run-test") -> TurnContext:
     return TurnContext(workspace_id, "conv-1", 1, "", run_id)
 
 
-@pytest.fixture
-def tools(service: TicketService) -> dict:
-    """Bốn tool đúng như LLM thấy, của workspace WS."""
-    return {tool.name: tool for tool in build_ticket_tools(make_ctx(), service)}
-
-
 def wrong_color(**override) -> dict:
-    """Tham số create_ticket hợp lệ cho khiếu nại giao sai màu (EV-TICKET-01)."""
+    """Valid create_ticket arguments for a wrong-color complaint (EV-TICKET-01)."""
     args = {
         "phone": "0912 345 678",
         "category": "order_problem",
@@ -61,3 +40,8 @@ def wrong_color(**override) -> dict:
     }
     args.update(override)
     return args
+
+
+def created_id(result: dict) -> str:
+    assert result["status"] == "done", result
+    return result["data"]["ticket"]["ticket_id"]

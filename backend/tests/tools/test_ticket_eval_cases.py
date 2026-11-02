@@ -1,4 +1,4 @@
-"""Bộ kịch bản evals/uc04/cases.jsonl hợp lệ và đủ loại (không gọi LLM)."""
+"""evals/uc04/cases.jsonl is valid and covers the scenario types (no LLM call)."""
 
 from collections import Counter
 

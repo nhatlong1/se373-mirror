@@ -1,14 +1,15 @@
-"""Lưu ticket bằng SQLite phía BizCare (ticket thuộc Inbox nhân viên, không thuộc API của tiệm).
+"""UC-04 ticket storage: SQLite owned by BizCare (tickets belong to the staff inbox, not to a business API).
 
-Mỗi dòng có workspace_id, mọi truy vấn đều lọc theo workspace: tiệm này không đọc được ticket của
-tiệm kia (BizCare mục 6). Bảng blocked_transitions lưu mọi lần cố chuyển trạng thái không hợp lệ.
+Every row carries workspace_id and every query filters on it, so one business never reads another
+business's tickets (BizCare §6). The blocked_transitions table keeps every invalid status change.
 
-Timeout + retry như mọi tool khác (BizCare mục 4.3): chờ khoá DB tối đa 5 giây, lỗi DB thì thử lại
-tối đa 2 lần. Mỗi thao tác chạy trong một transaction nên lỗi giữa chừng được rollback, thử lại
-không bị ghi hai lần. Vẫn lỗi thì báo TicketStoreUnavailable để tool trả api_unavailable.
+Timeout + retry like every other tool (BizCare §4.3): wait at most 5 seconds for a DB lock and retry
+at most 2 times on DB errors. Each operation runs in one transaction, so a failure is rolled back and
+a retry never writes twice. Still failing -> TicketStoreUnavailable, which the tool reports as
+api_unavailable.
 
-File mặc định: data/tickets.db ở gốc repo (đổi bằng biến môi trường TICKETS_DB_PATH; ":memory:"
-cho test). Chỉ mở file ở lần dùng đầu tiên.
+Default file: data/tickets.db at the repo root (override with TICKETS_DB_PATH; ":memory:" in tests).
+The file is only opened on first use.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from tickets.schema import BlockedTransition, Ticket
+from schemas.ticket import BlockedTransition, Ticket
 
 DEFAULT_DB = Path(__file__).resolve().parents[3] / "data" / "tickets.db"
 DEFAULT_TIMEOUT_SECONDS = 5.0
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS blocked_transitions (
 
 
 class TicketStoreUnavailable(Exception):
-    """DB ticket vẫn lỗi sau khi đã thử lại."""
+    """The ticket DB still fails after the retries."""
 
 
 class TicketStore:
@@ -78,17 +79,17 @@ class TicketStore:
             try:
                 with self._lock:
                     db = self._conn()
-                    with db:  # một transaction: lỗi thì rollback
+                    with db:  # one transaction: rolled back on error
                         return work(db)
             except (
                 sqlite3.OperationalError
-            ) as err:  # DB bị khoá quá timeout, đĩa lỗi...
+            ) as err:  # lock held past the timeout, disk error...
                 error = err
         raise TicketStoreUnavailable(str(error)) from error
 
-    # ------------------------------------------------------------------ ticket
+    # ------------------------------------------------------------------ tickets
     def new_ticket_id(self) -> str:
-        """Mã dạng TK123456, ngẫu nhiên (không đoán được mã của khách khác), không trùng."""
+        """TK + 6 random digits: unique, and not guessable from another customer's ticket id."""
 
         def pick(db: sqlite3.Connection) -> str:
             while True:
@@ -125,7 +126,7 @@ class TicketStore:
         return Ticket.model_validate_json(row[0]) if row else None
 
     def list_for_customer(self, workspace_id: str, customer_ref: str) -> list[Ticket]:
-        """Mọi ticket của một khách trong một workspace, mới nhất trước."""
+        """All tickets of one customer in one workspace, newest first."""
         rows = self._run(
             lambda db: db.execute(
                 "SELECT body FROM tickets WHERE workspace_id = ? AND customer_ref = ? ORDER BY created_at DESC",
@@ -134,7 +135,7 @@ class TicketStore:
         )
         return [Ticket.model_validate_json(body) for (body,) in rows]
 
-    # ------------------------------------------------------------------ chuyển trạng thái bị chặn
+    # ------------------------------------------------------------------ blocked status changes
     def log_blocked(self, record: BlockedTransition) -> None:
         row = (
             record.at.isoformat(),

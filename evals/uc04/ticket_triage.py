@@ -1,23 +1,25 @@
-"""Eval UC-04: LLM có phân loại ticket đúng (category ≥ 85%, priority ≥ 80%) và chọn đúng tool ticket không.
+"""UC-04 eval: does the LLM triage tickets correctly (category >= 85%, priority >= 80%) and pick the right ticket tool?
 
-LLM được gắn ĐÚNG bộ tool agent thật có (7 tool UC-03 + 4 tool ticket), prompt thật của agent, và tự
-quyết định gọi tool nào (KHÔNG ép tool_choice). Mỗi kịch bản (cases.jsonl) là một đoạn hội thoại kèm
-các đáp án chấp nhận được (một số kịch bản mơ hồ chấp nhận 2 mức priority / 2 category).
+The LLM gets EXACTLY the agent's tools (7 UC-03 tools + 4 ticket tools) and the agent's real prompt, and
+decides by itself which tool to call (tool_choice is NOT forced). Each case (cases.jsonl) is a conversation
+with the acceptable answers (a few ambiguous cases accept two priorities / two categories).
 
-Chấm:
-    tool       lời gọi tool ĐẦU TIÊN đúng tên + đúng các tham số đáp án nêu (hoặc không gọi tool khi
-               đúng ra phải hỏi lại khách)                                         mục tiêu ≥ 90%
-    category   ticket đã lưu có category nằm trong đáp án                         mục tiêu ≥ 85%
-    priority   ticket đã lưu có priority nằm trong đáp án                         mục tiêu ≥ 80%
-    valid      kịch bản cần tạo ticket có ticket được lưu và qua validator        mục tiêu 100%
-create_ticket chạy THẬT trên một DB ticket trong bộ nhớ: validator trả invalid_args thì LLM được sửa
-tối đa 2 lần như agent thật. Tool UC-03 không chạy (eval chỉ chấm lựa chọn).
-Chống trùng / chặn chuyển trạng thái là luật trong code, kiểm bằng backend/tests/tickets (không cần LLM).
+Scoring:
+    tool       the FIRST tool call has the right name + the arguments the answer names (or no tool call
+               when the agent should ask the customer back)                          target >= 90%
+    category   the stored ticket's category is in the answer                         target >= 85%
+    priority   the stored ticket's priority is in the answer                         target >= 80%
+    valid      cases that need a ticket end with a stored ticket that passes the validator   target 100%
+create_ticket REALLY runs against an in-memory ticket DB: when the validator returns invalid_args the LLM
+may fix it up to 2 times, like the real agent. UC-03 tools do not run (only the choice is scored).
+Dedup and blocked status changes are code rules, tested in backend/tests/tools/test_ticket_tools.py.
 
-Chạy từ gốc repo bằng Python của backend:
-    backend/.venv/Scripts/python -m evals.uc04.ticket_triage --check   # chỉ kiểm tra kịch bản
-    backend/.venv/Scripts/python -m evals.uc04.ticket_triage           # cần OPENAI_API_KEY hoặc GOOGLE_API_KEY
-Chọn model: EVAL_PROVIDER=openai|google, EVAL_MODEL=<tên model>. Kết quả ghi vào evals/results/.
+Run from the repo root with the backend Python:
+    backend/.venv/Scripts/python -m evals.uc04.ticket_triage --check   # validate the cases only
+    backend/.venv/Scripts/python -m evals.uc04.ticket_triage           # needs OPENAI_API_KEY or GOOGLE_API_KEY
+Model: EVAL_PROVIDER=openai|google, EVAL_MODEL=<model name>. Results go to evals/results/.
+Any OpenAI-compatible server works through OPENAI_BASE_URL, e.g. Groq: OPENAI_API_KEY=<groq key>,
+OPENAI_BASE_URL=https://api.groq.com/openai/v1, EVAL_MODEL=openai/gpt-oss-120b.
 """
 
 from __future__ import annotations
@@ -32,8 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "src"))
 
 from langchain_core.messages import ToolMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
+from langchain_openai import ChatOpenAI  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
-from tickets import Category, Priority, TicketService, TicketStore, build_ticket_tools, check_ticket  # noqa: E402
+from schemas.ticket import Category, Priority  # noqa: E402
 from utils.text import mask_phones  # noqa: E402
 
 from evals.uc03.tool_selection import (  # noqa: E402
@@ -45,15 +48,34 @@ from evals.uc03.tool_selection import (  # noqa: E402
     to_messages,
 )
 from evals.uc03.tool_selection import build_tools as build_uc03_tools  # noqa: E402
-from tools import TurnContext  # noqa: E402
+from tools import TicketService, TicketStore, TurnContext, build_ticket_tools  # noqa: E402
+from tools.ticket_rules import check_ticket  # noqa: E402
 
 CASES = Path(__file__).with_name("cases.jsonl")
 TARGETS = {"tool": 0.90, "category": 0.85, "priority": 0.80, "valid": 1.0}
-MAX_FIX_ROUNDS = 2  # validator trả lỗi -> LLM sửa tối đa 2 lần (agent_limits.max_schema_self_repair)
+MAX_FIX_ROUNDS = 2  # validator errors -> the LLM may fix up to 2 times (agent_limits.max_schema_self_repair)
+RATE_LIMIT_RETRIES = 10
+
+
+def make_retrying_model():
+    """The UC-03 eval model, but an OpenAI-compatible one waits out HTTP 429 instead of failing.
+
+    Free-tier keys allow few tokens per minute (Groq: 8k, one agent request is ~3.6k), so a run hits 429
+    often; the openai client sleeps for the server's retry-after before each retry.
+    """
+    model, name = make_model()
+    if isinstance(model, ChatOpenAI):
+        model = ChatOpenAI(
+            model=model.model_name,
+            temperature=model.temperature,
+            max_tokens=model.max_tokens,
+            max_retries=RATE_LIMIT_RETRIES,
+        )
+    return model, name
 
 
 def agent_tools(workspace_id: str) -> tuple[dict[str, BaseTool], TicketService]:
-    """Bộ tool như agent thật; tool ticket ghi vào DB trong bộ nhớ, riêng cho từng kịch bản."""
+    """The real agent tool set; ticket tools write to an in-memory DB of their own per case."""
     tickets = TicketService(TicketStore(":memory:"), mask=mask_phones)
     tools = build_uc03_tools(workspace_id)
     tools.update({t.name: t for t in build_ticket_tools(TurnContext(workspace_id, "eval", 1, ""), tickets)})
@@ -78,13 +100,13 @@ def call_matches(option: dict, call: dict | None, tools: dict[str, BaseTool]) ->
 
 def run_case(case: dict, model) -> dict:
     tools, tickets = agent_tools(case["workspace"])
-    llm = model.bind_tools(list(tools.values()))  # không truyền tool_choice: LLM tự chọn
+    llm = model.bind_tools(list(tools.values()))  # no tool_choice: the LLM chooses
     messages = to_messages(case)
     reply = llm.invoke(messages)
     first = reply.tool_calls[0] if reply.tool_calls else None
 
     ticket, first_try_valid, call = None, None, first
-    for _ in range(MAX_FIX_ROUNDS + 1):  # chạy thật create_ticket, cho LLM sửa khi validator báo lỗi
+    for _ in range(MAX_FIX_ROUNDS + 1):  # really run create_ticket; let the LLM fix validator errors
         if call is None or call["name"] != "create_ticket":
             break
         result = tools["create_ticket"].invoke(call["args"])
@@ -108,7 +130,7 @@ def run_case(case: dict, model) -> dict:
         "accept": case["accept"],
     }
     expected = next((o for o in case["accept"] if o.get("category")), None)
-    if expected:  # kịch bản phải tạo ticket
+    if expected:  # the case requires a ticket
         graded |= {
             "ticket": ticket.model_dump(mode="json", exclude={"history"}) if ticket else None,
             "valid": ticket is not None and not check_ticket(ticket),
@@ -120,7 +142,7 @@ def run_case(case: dict, model) -> dict:
 
 
 def check_cases(cases: list[dict]) -> list[str]:
-    """Đáp án phải gọi tool có thật, tham số là trường có thật, category / priority là giá trị enum."""
+    """Answers must name real tools and real fields, and category / priority must be enum values."""
     from evals.schemas import UC04EvalCase
 
     problems = []
@@ -134,16 +156,16 @@ def check_cases(cases: list[dict]) -> list[str]:
         for option in case["accept"]:
             tool = tools_by_ws[case["workspace"]].get(option["tool"]) if option["tool"] else None
             if option["tool"] and tool is None:
-                problems.append(f"{case['id']}: không có tool {option['tool']}")
+                problems.append(f"{case['id']}: unknown tool {option['tool']}")
                 continue
             if tool and set(option.get("args", {})) - set(tool.args_schema.model_fields):
-                problems.append(f"{case['id']}: tham số lạ {option['args']}")
+                problems.append(f"{case['id']}: unknown argument in {option['args']}")
             if set(option.get("category") or []) - set(Category):
-                problems.append(f"{case['id']}: category lạ {option['category']}")
+                problems.append(f"{case['id']}: unknown category {option['category']}")
             if set(option.get("priority") or []) - set(Priority):
-                problems.append(f"{case['id']}: priority lạ {option['priority']}")
+                problems.append(f"{case['id']}: unknown priority {option['priority']}")
             if bool(option.get("category")) != bool(option.get("priority")):
-                problems.append(f"{case['id']}: cần nêu cả category lẫn priority")
+                problems.append(f"{case['id']}: give both category and priority")
     return problems
 
 
@@ -155,15 +177,15 @@ def rate(results: list[dict], key: str) -> tuple[int, int, float]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--cases", type=Path, default=CASES, help="file kịch bản (mặc định: cases.jsonl)")
-    parser.add_argument("--check", action="store_true", help="chỉ kiểm tra file kịch bản")
-    parser.add_argument("--only", help="chỉ chạy kịch bản có id chứa chuỗi này")
+    parser.add_argument("--cases", type=Path, default=CASES, help="case file (default: cases.jsonl)")
+    parser.add_argument("--check", action="store_true", help="only validate the case file")
+    parser.add_argument("--only", help="only run cases whose id contains this text")
     args = parser.parse_args()
 
     cases = [c for c in load_cases(args.cases) if not args.only or args.only in c["id"]]
     problems = check_cases(cases)
     if problems or args.check:
-        print("\n".join(problems) or f"{len(cases)} kịch bản hợp lệ.")
+        print("\n".join(problems) or f"{len(cases)} valid cases.")
         sys.exit(1 if problems else 0)
 
     try:
@@ -172,7 +194,7 @@ def main() -> None:
         load_dotenv(ROOT / ".env")
     except ImportError:
         pass
-    model, model_name = make_model()
+    model, model_name = make_retrying_model()
     results = []
     for case in cases:
         result = run_case(case, model)
@@ -188,9 +210,9 @@ def main() -> None:
     metrics = {name: rate(results, key) for name, key in keys.items()}
     print()
     for name, (passed, total, value) in metrics.items():
-        print(f"{name:<9} {passed}/{total} = {value:.0%} (mục tiêu {TARGETS[name]:.0%})")
+        print(f"{name:<9} {passed}/{total} = {value:.0%} (target {TARGETS[name]:.0%})")
     first_try = rate(results, "first_try_valid")
-    print(f"ticket hợp lệ ngay lần gọi đầu (tham khảo): {first_try[0]}/{first_try[1]}")
+    print(f"valid on the first create_ticket call (info only): {first_try[0]}/{first_try[1]}")
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / f"uc04_{args.cases.stem}_{datetime.now():%Y%m%d_%H%M%S}.json"
@@ -203,7 +225,7 @@ def main() -> None:
         "cases": results,
     }
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Đã ghi {out.relative_to(ROOT)}")
+    print(f"Wrote {out.relative_to(ROOT)}")
     sys.exit(0 if all(metrics[name][2] >= TARGETS[name] for name in TARGETS) else 1)
 
 

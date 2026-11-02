@@ -1,27 +1,33 @@
-"""TicketService: vòng đời ticket UC-04. Mọi luật cứng nằm ở đây, LLM không lách được.
+"""TicketService: the UC-04 ticket lifecycle. Every hard rule lives here, so the LLM cannot bypass it.
 
-    create_ticket()  validator (validator.py) -> chống trùng 24 giờ -> tạo mới hoặc cập nhật ticket cũ
-    get_ticket()     mã ticket + SĐT phải khớp, không khớp thì không tiết lộ gì
-    list_tickets()   ticket của khách (theo SĐT), lọc theo trạng thái / mã đơn
-    update_ticket()  agent thêm thông tin khách bổ sung; đổi trạng thái phải qua state_machine.py
-    staff_update()   nhân viên đổi trạng thái (Inbox, BizCare mục 5.3)
+    create_ticket()  validator (ticket_rules.py) -> 24h dedup -> new ticket or update of the old one
+    get_ticket()     ticket id + phone must match, otherwise nothing is revealed
+    list_tickets()   the customer's tickets (by phone), filtered by status / order code
+    update_ticket()  agent adds what the customer sent; status changes go through the state machine
+    staff_update()   staff changes status (staff inbox, BizCare §5.3)
 
-Mọi lần chuyển trạng thái bị chặn: ticket giữ nguyên, ghi log (logger "bizcare.tickets"), lưu
-vào bảng blocked_transitions, và kết quả tool (error_code=INVALID_TRANSITION) nằm trong trace.
+Every blocked status change leaves the ticket unchanged and is recorded three ways: a warning on
+the "bizcare.tickets" logger, a row in blocked_transitions, and the tool output
+(error_code=INVALID_TRANSITION) that the tracer stores in the trace.
 
-Chống trùng (BizCare mục 3.6.a): cùng workspace + cùng SĐT + ticket chưa closed + tạo cách đây
-dưới 24 giờ + cùng vấn đề (cùng mã đơn / lịch; nếu một bên không có mã thì cùng category)
--> cập nhật ticket cũ, trả lại mã cũ, không tạo ticket mới.
+Dedup (BizCare §3.6.a): same workspace + same phone + ticket not closed + created less than 24h ago
++ same issue (same order / booking code; if one side has no code, same category)
+-> update the old ticket and return its id instead of creating a new one.
+
+Tool results reuse ToolResult (result.py) but carry their own next_step texts below.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import cache, wraps
 
-from tickets.schema import (
+from pydantic import ValidationError
+
+from schemas.ticket import (
     PRIORITY_RANK,
     STATUS_LABELS,
     Actor,
@@ -31,11 +37,10 @@ from tickets.schema import (
     TicketDraft,
     TicketStatus,
 )
-from tickets.state_machine import STAFF_ONLY, blocked_reason
-from tickets.store import TicketStore, TicketStoreUnavailable
-from tickets.validator import check_ticket
 from tools.confirmation import TurnContext
-from tools.result import ToolResult, tool_result
+from tools.result import ToolResult, ToolStatus
+from tools.ticket_rules import STAFF_ONLY, blocked_reason, check_ticket
+from tools.ticket_store import TicketStore, TicketStoreUnavailable
 from utils.pii_mask import mask_text
 from utils.text import mask_phone
 
@@ -43,20 +48,58 @@ logger = logging.getLogger("bizcare.tickets")
 
 DUPLICATE_WINDOW = timedelta(hours=24)
 LIST_LIMIT = 10
-# Câu cố định khi không khớp: không lộ mã ticket có tồn tại hay không.
-NOT_FOUND = "Không tìm thấy ticket nào khớp mã ticket và số điện thoại này."
-STORE_DOWN_NEXT_STEP = (
-    "Xin lỗi khách vì hệ thống ghi nhận yêu cầu đang lỗi. Không bịa mã ticket hay trạng thái; "
-    "đề nghị khách thử lại sau ít phút hoặc chuyển nhân viên hỗ trợ."
-)
+# Fixed text on mismatch: does not reveal whether the ticket id exists.
+NOT_FOUND = "No ticket matches this ticket id and phone number."
+NEXT_STEP: dict[str, str] = {
+    "done": (
+        "Tell the customer the result, using the exact ticket_id from data. Do not promise an outcome, "
+        "refund or deadline."
+    ),
+    "ok": (
+        "Answer only with what is in data: the exact current status (status_label explains it). Do not "
+        "guess progress, dates or amounts."
+    ),
+    "not_found": (
+        "The ticket id and phone do not match. Do not say whether the ticket exists; ask the customer to "
+        "check the ticket id and phone number."
+    ),
+    "invalid_args": (
+        "Nothing was saved. Fix exactly the problems listed in message and call the tool again; if "
+        "information is missing, ask the customer instead of guessing."
+    ),
+    "not_allowed": (
+        "Nothing changed. Tell the customer that staff will handle it; never say the ticket was changed, "
+        "resolved or closed."
+    ),
+    "api_unavailable": (
+        "Apologize: the ticket system is down. Do not invent a ticket id or status; suggest trying again "
+        "shortly or talking to staff."
+    ),
+}
 
 
 class InvalidTransition(Exception):
-    """Nhân viên chuyển trạng thái không hợp lệ (đã bị chặn và ghi log)."""
+    """Staff tried an invalid status change (already blocked and logged)."""
 
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def ticket_result(status: ToolStatus, message: str, **extra) -> ToolResult:
+    return ToolResult(
+        status=status, message=message, next_step=NEXT_STEP[status], **extra
+    )
+
+
+def ticket_validation_message(exc: ValidationError) -> str:
+    """handle_validation_error of the ticket tools: the LLM gets the exact field problems."""
+    reasons = [
+        f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
+    ]
+    return json.dumps(
+        ticket_result("invalid_args", "; ".join(reasons)).dump(), ensure_ascii=False
+    )
 
 
 def same_issue(old: TicketDraft, new: TicketDraft) -> bool:
@@ -66,7 +109,7 @@ def same_issue(old: TicketDraft, new: TicketDraft) -> bool:
 
 
 def ticket_view(ticket: Ticket, *, full: bool = False) -> dict:
-    """Phần ticket LLM được thấy: SĐT luôn che; danh sách thì bỏ details / history cho gọn."""
+    """What the LLM sees: phone always masked; list views drop details / history."""
     hidden = {"customer_ref"} if full else {"customer_ref", "details", "history"}
     data = ticket.model_dump(mode="json", exclude=hidden, exclude_none=True)
     data["customer_phone"] = mask_phone(ticket.customer_ref)
@@ -75,19 +118,18 @@ def ticket_view(ticket: Ticket, *, full: bool = False) -> dict:
 
 
 def _store_errors(method: Callable[..., ToolResult]) -> Callable[..., ToolResult]:
-    """DB vẫn lỗi sau khi đã retry -> api_unavailable, không để lỗi thô tới LLM."""
+    """DB still failing after the retries -> api_unavailable, never a raw error to the LLM."""
 
     @wraps(method)
     def run(*args, **kwargs) -> ToolResult:
         try:
             return method(*args, **kwargs)
         except TicketStoreUnavailable as err:
-            logger.error("Ticket store không dùng được: %s", err)
-            return ToolResult(
-                status="api_unavailable",
-                message="Hệ thống ghi nhận ticket đang lỗi, chưa thực hiện được.",
+            logger.error("Ticket store unavailable: %s", err)
+            return ticket_result(
+                "api_unavailable",
+                "The ticket system is unavailable; nothing was done.",
                 error_code="TICKET_STORE_UNAVAILABLE",
-                next_step=STORE_DOWN_NEXT_STEP,
             )
 
     return run
@@ -103,18 +145,18 @@ class TicketService:
     ) -> None:
         self.store = store
         self._clock = clock
-        self._mask = mask  # che PII trong chữ tự do trước khi lưu
+        self._mask = mask  # masks PII in free text before it is stored
 
-    # ------------------------------------------------------------------ tool của agent
+    # ------------------------------------------------------------------ agent tools
     @_store_errors
     def create_ticket(
         self, ctx: TurnContext, phone: str, draft: TicketDraft
     ) -> ToolResult:
         problems = check_ticket(draft)
         if problems:
-            return tool_result(
+            return ticket_result(
                 "invalid_args",
-                "Ticket chưa hợp lệ nên CHƯA được tạo. " + " ".join(problems),
+                "The ticket is NOT created yet. " + " ".join(problems),
                 error_code="TICKET_INVALID",
             )
         now = self._clock()
@@ -123,10 +165,11 @@ class TicketService:
         if old:
             ticket = self._follow_up(old, draft, now)
             self.store.save(ticket)
-            return tool_result(
+            return ticket_result(
                 "done",
-                f"Khách đã báo cùng vấn đề này trong ticket {ticket.ticket_id} (tạo chưa tới 24 giờ) nên KHÔNG "
-                f"tạo ticket mới; đã cập nhật thông tin mới vào ticket {ticket.ticket_id}. Báo khách đúng mã này.",
+                f"The customer already reported this issue in ticket {ticket.ticket_id} less than 24 hours ago, "
+                f"so NO new ticket was created; the new information was added to {ticket.ticket_id}. Give the "
+                "customer this ticket id.",
                 data={"ticket": ticket_view(ticket), "deduplicated": True},
             )
         ticket = Ticket(
@@ -140,12 +183,15 @@ class TicketService:
         )
         self.store.save(ticket)
         logger.info(
-            "Tạo ticket %s (%s) run=%s", ticket.ticket_id, ctx.workspace_id, ctx.run_id
+            "Created ticket %s (%s) run=%s",
+            ticket.ticket_id,
+            ctx.workspace_id,
+            ctx.run_id,
         )
-        return tool_result(
+        return ticket_result(
             "done",
-            f"Đã tạo ticket {ticket.ticket_id} ({ticket.category}, priority {ticket.priority}). Báo khách mã "
-            "ticket; nhân viên sẽ xử lý, không hứa kết quả hay thời gian cụ thể.",
+            f"Created ticket {ticket.ticket_id} ({ticket.category}, priority {ticket.priority}). Give the customer "
+            "the ticket id; staff will follow up.",
             data={"ticket": ticket_view(ticket), "deduplicated": False},
         )
 
@@ -153,10 +199,10 @@ class TicketService:
     def get_ticket(self, ctx: TurnContext, ticket_id: str, phone: str) -> ToolResult:
         ticket = self._customer_ticket(ctx.workspace_id, ticket_id, phone)
         if ticket is None:
-            return tool_result("not_found", NOT_FOUND)
-        return tool_result(
+            return ticket_result("not_found", NOT_FOUND)
+        return ticket_result(
             "ok",
-            f"Ticket {ticket.ticket_id}: trạng thái hiện tại là {ticket.status} ({STATUS_LABELS[ticket.status]}).",
+            f"Ticket {ticket.ticket_id}: current status is {ticket.status} ({STATUS_LABELS[ticket.status]}).",
             data={"ticket": ticket_view(ticket, full=True)},
         )
 
@@ -178,13 +224,13 @@ class TicketService:
             )
         ]
         if not tickets:
-            return tool_result(
-                "ok", "Số điện thoại này chưa có ticket nào khớp.", data={"tickets": []}
+            return ticket_result(
+                "ok", "This phone number has no matching ticket.", data={"tickets": []}
             )
-        return tool_result(
+        return ticket_result(
             "ok",
-            f"Có {len(tickets)} ticket (mới nhất trước). Chọn ticket khớp điều khách hỏi; nhiều ticket cùng khớp "
-            "thì báo tất cả, không rõ khách hỏi ticket nào thì hỏi lại khách.",
+            f"{len(tickets)} ticket(s), newest first. Pick the one matching what the customer asked; if several "
+            "match, report all of them; if it is unclear which one, ask the customer.",
             data={"tickets": [ticket_view(t) for t in tickets[:LIST_LIMIT]]},
         )
 
@@ -199,19 +245,18 @@ class TicketService:
     ) -> ToolResult:
         ticket = self._customer_ticket(ctx.workspace_id, ticket_id, phone)
         if ticket is None:
-            return tool_result("not_found", NOT_FOUND)
+            return ticket_result("not_found", NOT_FOUND)
         if not (note and note.strip()) and status is None:
-            return tool_result(
-                "invalid_args", "Cần note (thông tin khách bổ sung) hoặc status."
+            return ticket_result(
+                "invalid_args", "Give a note (what the customer added) or a status."
             )
         if status is not None:
             reason = self._transition_problem(ticket, status, Actor.AGENT)
             if reason:
                 self._log_blocked(ticket, status, Actor.AGENT, reason, ctx)
-                return tool_result(
+                return ticket_result(
                     "not_allowed",
-                    f"{reason} Ticket {ticket.ticket_id} giữ nguyên trạng thái '{ticket.status}'. Không nói với "
-                    "khách là đã đổi trạng thái; nhân viên sẽ xử lý.",
+                    f"{reason} Ticket {ticket.ticket_id} stays '{ticket.status}'.",
                     error_code="INVALID_TRANSITION",
                     data={"ticket_id": ticket.ticket_id, "status": ticket.status},
                 )
@@ -222,13 +267,13 @@ class TicketService:
         if status is not None and status != ticket.status:
             self._set_status(ticket, status, Actor.AGENT, now)
         self.store.save(ticket)
-        return tool_result(
+        return ticket_result(
             "done",
-            f"Đã cập nhật ticket {ticket.ticket_id}, trạng thái hiện tại: {ticket.status}.",
+            f"Updated ticket {ticket.ticket_id}; current status: {ticket.status}.",
             data={"ticket": ticket_view(ticket)},
         )
 
-    # ------------------------------------------------------------------ nhân viên (Inbox)
+    # ------------------------------------------------------------------ staff (inbox)
     def staff_update(
         self,
         workspace_id: str,
@@ -254,7 +299,7 @@ class TicketService:
         self.store.save(ticket)
         return ticket
 
-    # ------------------------------------------------------------------ nội bộ
+    # ------------------------------------------------------------------ internals
     def _customer_ticket(
         self, workspace_id: str, ticket_id: str, phone: str
     ) -> Ticket | None:
@@ -264,9 +309,7 @@ class TicketService:
     def _find_duplicate(
         self, workspace_id: str, phone: str, draft: TicketDraft, now: datetime
     ) -> Ticket | None:
-        for ticket in self.store.list_for_customer(
-            workspace_id, phone
-        ):  # mới nhất trước
+        for ticket in self.store.list_for_customer(workspace_id, phone):  # newest first
             if (
                 ticket.status != TicketStatus.CLOSED
                 and now - ticket.created_at < DUPLICATE_WINDOW
@@ -276,9 +319,9 @@ class TicketService:
         return None
 
     def _follow_up(self, old: Ticket, draft: TicketDraft, now: datetime) -> Ticket:
-        """Khách báo lại cùng vấn đề: gộp vào ticket cũ thay vì tạo ticket mới."""
+        """The customer reports the same issue again: merge into the old ticket instead of a new one."""
         ticket = old.model_copy(deep=True)
-        ticket.details = f"{ticket.details}\n[Khách nhắn lại] {draft.details}"
+        ticket.details = f"{ticket.details}\n[Customer follow-up] {draft.details}"
         ticket.history.append(
             HistoryEntry(
                 at=now,
@@ -289,7 +332,7 @@ class TicketService:
         )
         if (
             PRIORITY_RANK[draft.priority] > PRIORITY_RANK[ticket.priority]
-        ):  # chỉ nâng, không hạ
+        ):  # raise only, never lower
             ticket.priority, ticket.priority_reason = (
                 draft.priority,
                 draft.priority_reason,
@@ -298,7 +341,7 @@ class TicketService:
             ticket.related_order_or_booking = draft.related_order_or_booking
         if (
             ticket.status == TicketStatus.WAITING_CUSTOMER
-        ):  # khách đã phản hồi: bước agent được làm
+        ):  # the customer replied: the one step the agent may take
             self._set_status(ticket, TicketStatus.IN_PROGRESS, Actor.AGENT, now)
         ticket.updated_at = now
         return ticket
@@ -306,7 +349,7 @@ class TicketService:
     def _add_note(self, ticket: Ticket, note: str, actor: Actor, now: datetime) -> None:
         note = self._mask(note.strip())
         if actor == Actor.AGENT:
-            ticket.details = f"{ticket.details}\n[Khách bổ sung] {note}"
+            ticket.details = f"{ticket.details}\n[Customer added] {note}"
         ticket.history.append(
             HistoryEntry(at=now, actor=actor, action="note", note=note)
         )
@@ -335,7 +378,7 @@ class TicketService:
         if target == ticket.status and not (
             actor == Actor.AGENT and target in STAFF_ONLY
         ):
-            return None  # giữ nguyên trạng thái: không phải một lần chuyển
+            return None  # same status: not a status change
         return blocked_reason(ticket.status, target, actor)
 
     def _log_blocked(
@@ -358,7 +401,7 @@ class TicketService:
             run_id=ctx.run_id if ctx else None,
         )
         logger.warning(
-            "Chặn chuyển trạng thái ticket %s: %s -> %s (actor=%s, run=%s): %s",
+            "Blocked ticket status change %s: %s -> %s (actor=%s, run=%s): %s",
             ticket.ticket_id,
             ticket.status,
             target,
@@ -371,5 +414,5 @@ class TicketService:
 
 @cache
 def default_ticket_service() -> TicketService:
-    """Một TicketService dùng chung cả server (agent được tạo lại mỗi tin nhắn, DB thì không)."""
+    """One TicketService for the whole server (the agent is rebuilt per message, the DB is not)."""
     return TicketService(TicketStore())

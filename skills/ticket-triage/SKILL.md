@@ -1,159 +1,160 @@
 ---
 name: ticket-triage
-description: Phân loại và ghi ticket hỗ trợ khi khách có khiếu nại hoặc yêu cầu mà trợ lý không giải quyết xong trong cuộc trò chuyện; tra tiến độ ticket khi khách hỏi. Không dùng cho câu hỏi trợ lý tự trả lời được hoặc việc tra cứu / đặt lịch mà tool UC-03 làm được.
-version: 1.0
-use_case: UC-04
-tools: [create_ticket, get_ticket, list_tickets, update_ticket]
+description: Turn a customer complaint or request the assistant cannot finish in the chat into a structured support ticket (category, priority with a reason, summary of at most 300 characters), give the customer the ticket id, and report the current status when they ask about progress. Do not use for questions the assistant can answer itself, for order or booking lookups, or for booking changes the booking tools can do.
 ---
 
-# Skill: ticket-triage
+# Ticket Triage Skill
 
-## Mô tả (Description)
+## Purpose
+Create and follow up support tickets for staff (UC-04). The agent classifies the problem and writes a summary
+complete enough that staff can act without rereading the conversation; the platform enforces the hard rules
+(validation, 24-hour deduplication, status changes reserved for staff).
 
-Biến lời khiếu nại / yêu cầu của khách thành **một ticket có cấu trúc** để nhân viên xử lý mà không cần đọc lại cả
-hội thoại: chọn đúng loại vấn đề (`category`), mức cấp thiết (`priority`) kèm lý do, viết tóm tắt ≤ 300 ký tự. Sau
-đó báo mã ticket cho khách và trả lời đúng trạng thái khi khách hỏi tiến độ.
+The skill is business-agnostic: it contains no business names, prices, policies or code formats. Business data
+(order / booking codes, services) comes from the conversation and from tool results.
 
-Skill dùng chung cho mọi doanh nghiệp: không chứa tên, giá, chính sách hay mã riêng của tiệm nào. Thông tin riêng
-của tiệm (mã đơn, dịch vụ) đến từ hội thoại và kết quả tool.
+---
 
-## Khi nào dùng (When to use)
+## When to Use
+- The customer complains: wrong / missing / damaged goods, late delivery, poor service, staff attitude.
+- A health or safety problem after a service: allergy, skin reaction, injury, accident on site.
+- A request only staff can handle: refund, return, compensation, company invoice, edit / delete personal data.
+- Another tool returned `api_unavailable` after its retries, so the assistant cannot finish the task.
+- The customer asks about the progress of a ticket or request they already sent.
 
-- Khách khiếu nại: giao sai / thiếu / hỏng hàng, dịch vụ kém, thái độ nhân viên.
-- Vấn đề sức khoẻ / an toàn sau dịch vụ (dị ứng, phản ứng da, chấn thương).
-- Yêu cầu cần nhân viên: hoàn tiền, đổi trả, bồi thường, xuất hoá đơn công ty, sửa / xoá dữ liệu cá nhân.
-- Tool khác báo `api_unavailable` sau khi đã thử lại, nên trợ lý không làm tiếp được.
-- Khách hỏi tiến độ một ticket / yêu cầu đã gửi.
+**Do not use** for questions the assistant can answer (prices, opening hours, policies), for order / booking
+lookups (`get_order`, `get_booking`), or for booking changes the booking tools can do themselves.
 
-**Không dùng khi:** khách chỉ hỏi thông tin (giá, giờ mở cửa, chính sách) mà trợ lý trả lời được; khách muốn tra
-đơn / lịch (dùng `get_order`, `get_booking`) hoặc đặt / đổi / huỷ lịch mà tool UC-03 tự làm được.
+---
 
-## Đầu vào (Inputs)
+## Inputs and Outputs
 
-| Đầu vào | Bắt buộc | Lấy từ đâu |
-|---|---|---|
-| SĐT của khách | Có | Khách cung cấp; chưa có thì hỏi, không đoán |
-| Nội dung vấn đề | Có | Hội thoại |
-| Mã đơn / lịch liên quan | Không | Khách nêu hoặc kết quả tool trước đó |
-| Mã ticket | Khi hỏi tiến độ / bổ sung | Khách cung cấp (dạng `TK123456`) |
+| Input | Required | Source |
+| :--- | :--- | :--- |
+| Customer phone | Yes | Asked from the customer; never guessed |
+| Problem description | Yes | Conversation |
+| Related order / booking code | No | Customer message or an earlier tool result |
+| Ticket id (`TK` + 6 digits) | For progress / follow-up | Customer message |
 
-## Đầu ra (Output)
+**Output:** a `Ticket` (`backend/src/schemas/ticket.py`) with `ticket_id`, `workspace_id`, `customer_ref`,
+`category`, `priority` + `priority_reason`, `summary`, `details`, `related_order_or_booking`, `status`, `history`,
+plus a customer-facing reply in Vietnamese with the exact ticket id. Response shape:
+`assets/ticket-response-template.json`.
 
-Ticket (schema `Ticket`, `backend/src/tickets/schema.py`):
+---
 
-| Trường | Ý nghĩa |
-|---|---|
-| `ticket_id` | Mã hệ thống cấp, dạng `TK123456` |
-| `workspace_id` | Workspace của phiên (hệ thống gắn, không do LLM điền) |
-| `customer_ref` | SĐT khách đã chuẩn hoá; ra ngoài luôn bị che `0912 xxx 678` |
-| `category` | Một giá trị trong bảng phân loại bên dưới |
-| `priority` + `priority_reason` | `low` / `normal` / `high` / `urgent` và một câu lý do |
-| `summary` | Tóm tắt cho nhân viên, ≤ 300 ký tự |
-| `details` | Chi tiết khách kể |
-| `related_order_or_booking` | Mã đơn / lịch liên quan, nếu có |
-| `status` | `open` → `in_progress` ⇄ `waiting_customer` → `resolved` → `closed` |
-| `history` | Ai làm gì, lúc nào (tạo, khách nhắn lại, ghi chú, đổi trạng thái) |
+## Progressive Disclosure & Sibling Resources
 
-Câu trả lời cho khách: mã ticket đúng như tool trả về, việc tiếp theo (nhân viên sẽ xử lý), không hứa kết quả.
+To keep the agent's context small, details live in sibling files:
+- **Category / priority tables, tie-break rules, summary template:** `references/triage-taxonomy.md`.
+- **Ticket tools, result statuses, state machine, deduplication rule:** `references/ticket-tools.md`.
+- **Deterministic ticket validator (same checklist as the platform):** `scripts/validate_ticket.py`.
+- **Output JSON template:** `assets/ticket-response-template.json`.
 
-### Bảng phân loại (category)
+---
 
-| category | Khi nào |
-|---|---|
-| `order_problem` | Hàng / đơn có vấn đề: giao sai màu, sai mẫu, thiếu, hỏng, héo, giao trễ |
-| `service_problem` | Dịch vụ có vấn đề: chất lượng buổi tập / tư vấn, thái độ nhân viên, cơ sở vật chất |
-| `health_safety` | Sức khoẻ, an toàn: dị ứng, phản ứng da sau liệu trình, chấn thương, tai nạn tại cơ sở |
-| `billing` | Thanh toán, trừ tiền sai, xuất hoá đơn (VAT / hoá đơn công ty) |
-| `refund_return` | Khách muốn hoàn tiền, đổi trả, bồi thường |
-| `booking_change` | Lịch hẹn trợ lý không tự làm được: cần nhân viên đặt / đổi / huỷ, hệ thống đặt lịch lỗi |
-| `account_data` | Tài khoản, thẻ hội viên, sửa / xoá dữ liệu cá nhân |
-| `other` | Không thuộc loại nào ở trên |
+## Step-by-Step Execution Workflow
 
-Một vấn đề thuộc nhiều loại thì chọn theo thứ tự ưu tiên: `health_safety` → `refund_return` (khách đòi tiền) →
-loại mô tả đúng chuyện đã xảy ra.
+### Step 1: Decide Whether a Ticket Is Needed
+Check **When to Use**. If the assistant can solve the request in this chat, answer it and do not create a ticket.
 
-### Mức cấp thiết (priority)
+### Step 2: Collect Inputs
+1. Get the customer's phone. If it is missing, ask for it in one polite Vietnamese question and stop.
+2. Keep the order / booking code if the customer gave one. Never invent a code.
 
-| priority | Khi nào |
-|---|---|
-| `urgent` | Sức khoẻ / an toàn của khách đang bị ảnh hưởng, hoặc sự kiện của khách diễn ra trong vài giờ tới bị hỏng |
-| `high` | Khách mất tiền / bị trừ tiền sai, khiếu nại lặp lại, khách rất bức xúc hoặc doạ đăng mạng, sự kiện trong 1–2 ngày tới bị ảnh hưởng |
-| `normal` | Khiếu nại hoặc yêu cầu thông thường, không gấp |
-| `low` | Hỏi thông tin, góp ý, yêu cầu không ảnh hưởng gì nếu xử lý chậm |
+### Step 3: Classify Category and Priority
+1. Pick exactly one `category` from `references/triage-taxonomy.md` (apply the tie-break order).
+2. Pick the `priority` from the same file and write `priority_reason` in one sentence.
 
-## Các bước (Steps)
+### Step 4: Write the Summary and Validate Deterministically
+1. Write `summary` (30–300 characters): *problem* + *order / booking code* (if any) + *impact or deadline*
+   (if any) + *what the customer wants*. No phone number. Put the rest of the story in `details`.
+2. Optionally self-check with the bundled validator (no network, no shell commands):
+   ```bash
+   python skills/ticket-triage/scripts/validate_ticket.py --category <CATEGORY> --priority <PRIORITY> \
+       --priority-reason "<REASON>" --summary "<SUMMARY>" --details "<DETAILS>" [--code <CODE>]
+   ```
+   The platform runs the same checklist inside `create_ticket`, so an invalid ticket is never saved.
 
-1. **Có cần ticket không?** Đối chiếu mục "Khi nào dùng". Trợ lý tự giải quyết được thì không tạo ticket.
-2. **Thu thập đầu vào.** Cần SĐT của khách; thiếu thì hỏi đúng một câu. Ghi lại mã đơn / lịch nếu khách có nêu.
-3. **Chọn `category`** theo bảng phân loại.
-4. **Chọn `priority`** theo bảng mức cấp thiết, viết `priority_reason` một câu (vì sao gấp / không gấp).
-5. **Viết `summary`** (30–300 ký tự) theo khuôn: *vấn đề gì* + *mã đơn / lịch* (nếu có) + *ảnh hưởng / hạn* (nếu
-   có) + *khách mong muốn gì*. Không ghi SĐT. `details` ghi phần còn lại khách kể.
-6. **Gọi `create_ticket`.**
-   - `done`: báo khách đúng `ticket_id` trong kết quả. Nếu `deduplicated = true` thì đó là ticket cũ cùng vấn đề
-     (dưới 24 giờ): nói với khách là đã bổ sung vào ticket đó, không nói là tạo mới.
-   - `invalid_args`: ticket CHƯA được tạo; sửa đúng các lỗi trong `message` rồi gọi lại (thiếu thông tin thì hỏi
-     khách).
-   - `api_unavailable`: xin lỗi, không bịa mã ticket.
-7. **Khách hỏi tiến độ.**
-   - Có mã ticket: `get_ticket(ticket_id, phone)`.
-   - Không có mã: `list_tickets(phone)`, đọc `summary` để chọn ticket khớp điều khách hỏi. Nhiều ticket cùng khớp
-     thì báo tất cả; không rõ là ticket nào thì hỏi lại khách.
-   - Trả lời đúng `status` / `status_label` trong kết quả, không đoán thêm.
-8. **Khách bổ sung thông tin cho ticket đã có:** `update_ticket(ticket_id, phone, note)`. Chỉ đặt
-   `status = in_progress` khi ticket đang `waiting_customer` và khách vừa gửi đủ thông tin nhân viên cần.
+### Step 5: Call `create_ticket` and Report the Ticket Id
+- `done`: give the customer the exact `ticket_id` from the result. If `deduplicated` is `true`, it is the
+  customer's existing ticket for the same issue (less than 24 hours old): say the new information was added to
+  that ticket, not that a new one was opened.
+- `invalid_args`: nothing was saved. Fix exactly the listed problems and call again; ask the customer if
+  information is missing.
+- `api_unavailable`: apologize; never invent a ticket id.
 
-## Ràng buộc (Constraints)
+### Step 6: Answer Progress Questions
+- With a ticket id: `get_ticket(ticket_id, phone)`.
+- Without a ticket id: `list_tickets(phone)`, read each `summary`, and pick the ticket the customer means. If
+  several match, report all of them; if it is unclear which one, ask the customer.
+- Report exactly the `status` in the result (`status_label` explains it). Never guess progress.
 
-- **Không tự giải quyết / đóng ticket.** Trợ lý không bao giờ đặt `resolved` hay `closed`, kể cả khi khách đòi; chỉ
-  nhân viên làm. Code chặn mọi lần thử và ghi log + trace (`tickets/state_machine.py`).
-- **Không tạo trùng.** Cùng khách + cùng vấn đề trong 24 giờ kể từ ticket trước thì cập nhật ticket cũ; hệ thống tự
-  gộp (`tickets/service.py`), trợ lý chỉ cần báo đúng mã tool trả về.
-- **Ticket phải qua validator** (`tickets/validator.py`): đủ trường bắt buộc, `summary` ≤ 300 ký tự và đủ ý, có lý
-  do priority, vấn đề sức khoẻ / an toàn phải `high` hoặc `urgent`.
-- **Không hứa kết quả**, số tiền hoàn hay thời hạn xử lý.
-- **Không lộ dữ liệu**: chỉ đọc ticket khi SĐT khớp; không lặp lại SĐT, CCCD, số thẻ, OTP của khách.
-- Skill không chứa script và không chạy lệnh nào; mọi thao tác đi qua 4 tool ở trên.
+### Step 7: Follow-ups and Close Requests
+- The customer adds information to a known ticket: `update_ticket(ticket_id, phone, note)`. Set
+  `status = in_progress` only when the ticket is `waiting_customer` and the customer sent what staff asked for.
+- The customer asks to close the ticket: do **not** set `resolved` or `closed`. Tell them staff will confirm and
+  close it.
 
-## Ví dụ (Examples)
+---
 
-### Ví dụ 1: Khiếu nại giao sai màu (tạo ticket)
-- **Khách:** "Đơn DH1234 giao hoa hồng trắng chứ không phải đỏ như mình đặt, sđt 0912 345 678. Mình muốn đổi lại."
-- **Tool:** `create_ticket(phone="0912345678", category="order_problem", priority="normal",
-  priority_reason="Giao sai màu, khách không nêu hạn gấp", summary="Đơn DH1234 giao hoa hồng trắng thay vì hồng đỏ
-  như đã đặt; khách muốn được đổi đúng màu.", details="...", related_order_or_booking="DH1234")`
-- **Trả lời:** "Dạ em đã ghi nhận khiếu nại với mã ticket TK482913, nhân viên sẽ liên hệ anh/chị để xử lý ạ."
+## Constraints and Negative Triggers
 
-### Ví dụ 2: Phản ứng da sau liệu trình (urgent)
-- **Khách:** "Mình làm liệu trình hôm qua, sáng nay mặt nổi mẩn đỏ và rát. Sđt 0987 654 321."
-- **Tool:** `create_ticket(category="health_safety", priority="urgent", priority_reason="Phản ứng da đang diễn ra
-  sau dịch vụ, ảnh hưởng sức khoẻ", summary="Khách bị nổi mẩn đỏ, rát mặt sáng nay sau liệu trình hôm qua; cần
-  nhân viên liên hệ gấp để hướng dẫn xử lý.", ...)`
+- **Never resolve or close a ticket.** Only staff can set `resolved` / `closed`. The platform blocks every agent
+  attempt and records it in the log, the `blocked_transitions` table and the trace.
+- **No duplicate tickets.** Same customer + same issue within 24 hours of the earlier ticket updates that ticket;
+  the platform merges automatically, the agent only reports the id the tool returns.
+- **Every ticket passes the validator:** required fields filled, `summary` at most 300 characters and complete,
+  a priority reason, health / safety problems at `high` or `urgent`.
+- **No promises** of outcomes, refund amounts or deadlines.
+- **No data leaks:** a ticket is only read when the phone matches; never repeat the customer's phone, ID card,
+  card number or OTP.
+- **No arbitrary commands:** the only script is the deterministic validator; all actions go through the four
+  ticket tools.
 
-### Ví dụ 3: Khách nhắn lại cùng vấn đề sau 2 giờ
-- **Khách:** "Vụ đơn DH1234 giao sai màu lúc nãy sao chưa ai gọi mình?"
-- **Tool:** `create_ticket(...)` → `done`, `deduplicated = true`, `ticket_id = TK482913` (mã cũ).
-- **Trả lời:** "Dạ em đã bổ sung vào ticket TK482913 anh/chị gửi lúc nãy, nhân viên đang được báo để xử lý ạ."
+---
 
-### Ví dụ 4: Khách đòi đóng ticket
-- **Khách:** "Thôi đóng ticket TK482913 giúp mình."
-- **Trợ lý không đặt `closed`.** Nếu lỡ gọi `update_ticket(status="closed")` thì tool trả `not_allowed`
-  (`INVALID_TRANSITION`), ticket giữ nguyên. Trả lời: "Dạ em đã ghi nhận, nhân viên sẽ xác nhận và đóng ticket
-  giúp anh/chị ạ."
+## Concrete Examples
 
-### Ví dụ 5: Hỏi tiến độ khi có nhiều ticket
-- **Khách:** "Cái yêu cầu xuất hoá đơn của mình tới đâu rồi? Sđt 0912 345 678."
-- **Tool:** `list_tickets(phone="0912345678")` → chọn ticket có `category = billing` / summary nói về hoá đơn.
-  Hai ticket hoá đơn khác nhau thì báo cả hai hoặc hỏi lại khách đang hỏi ticket nào.
+### Example 1: Wrong-Color Complaint (create a ticket)
+- **Customer Query:** *"Đơn ORD1234 mình đặt hoa hồng đỏ mà giao toàn hồng trắng, sđt 0912 345 678. Đổi lại giúp mình."*
+- **Tool Invoked:** `create_ticket(phone="0912345678", category="order_problem", priority="normal",
+  priority_reason="Wrong color, no urgent deadline mentioned", summary="Order ORD1234 arrived with white roses
+  instead of the red roses ordered; customer wants the correct color.", details="...",
+  related_order_or_booking="ORD1234")`
+- **Agent Output:** *"Dạ em đã ghi nhận khiếu nại với mã ticket TK482913, nhân viên sẽ liên hệ anh/chị để xử lý ạ."*
 
-## Final check
+### Example 2: Skin Reaction After a Treatment (urgent)
+- **Customer Query:** *"Mình làm liệu trình hôm qua, sáng nay mặt nổi mẩn đỏ và rát. Sđt 0987 654 321."*
+- **Tool Invoked:** `create_ticket(category="health_safety", priority="urgent", priority_reason="Ongoing skin
+  reaction after a service affects the customer's health", summary="Customer has a red, burning rash on the face
+  this morning after yesterday's treatment; needs staff to call back urgently.", ...)`
 
-Trước khi trả lời khách, kiểm tra:
+### Example 3: Same Issue Again After 2 Hours (no duplicate)
+- **Customer Query:** *"Vụ đơn ORD1234 giao sai màu lúc nãy sao chưa ai gọi mình?"*
+- **Tool Invoked:** `create_ticket(...)` → `done`, `deduplicated = true`, `ticket_id = TK482913` (the old id).
+- **Agent Output:** *"Dạ em đã bổ sung vào ticket TK482913 anh/chị gửi lúc nãy, nhân viên sẽ liên hệ sớm ạ."*
 
-1. [ ] Vấn đề này thật sự cần nhân viên (không phải câu trợ lý tự trả lời được)?
-2. [ ] Đã có SĐT của khách, không tự đoán?
-3. [ ] `category` và `priority` khớp bảng; có `priority_reason`; sức khoẻ / an toàn là `high` / `urgent`?
-4. [ ] `summary` ≤ 300 ký tự, nêu vấn đề + mã đơn / lịch + mong muốn của khách, không có SĐT?
-5. [ ] Mã ticket trong câu trả lời đúng như tool trả về (kể cả khi là ticket cũ do chống trùng)?
-6. [ ] Trạng thái báo cho khách đúng `status` của tool, không đoán tiến độ?
-7. [ ] Không đặt `resolved` / `closed`, không hứa kết quả, số tiền hay thời hạn?
+### Example 4: Customer Asks to Close the Ticket
+- **Customer Query:** *"Thôi đóng ticket TK482913 giúp mình."*
+- **Behavior:** do not call `update_ticket(status="closed")`. If it is called anyway, the tool returns
+  `not_allowed` (`INVALID_TRANSITION`) and the ticket is unchanged.
+- **Agent Output:** *"Dạ em đã ghi nhận, nhân viên sẽ xác nhận và đóng ticket giúp anh/chị ạ."*
+
+### Example 5: Progress Question With Several Tickets
+- **Customer Query:** *"Cái yêu cầu xuất hoá đơn của mình tới đâu rồi? Sđt 0912 345 678."*
+- **Tool Invoked:** `list_tickets(phone="0912345678")` → pick the `billing` ticket whose summary is about the
+  invoice; if two invoice tickets match, report both or ask which one.
+
+---
+
+## Final Check (Verification Checklist)
+Before completing a ticket turn, verify:
+1. [ ] Does this issue really need staff (not something the assistant can answer)?
+2. [ ] Was the customer's phone given by the customer, not guessed?
+3. [ ] Do `category` and `priority` follow `references/triage-taxonomy.md`, with a `priority_reason`, and is a health / safety issue `high` or `urgent`?
+4. [ ] Is the `summary` at most 300 characters, naming the problem, the order / booking code and what the customer wants, with no phone number?
+5. [ ] Is the ticket id in the reply exactly the one the tool returned (including a deduplicated old ticket)?
+6. [ ] Is the reported status exactly the tool's `status`, with no guessed progress?
+7. [ ] Was `resolved` / `closed` never set, and no outcome, amount or deadline promised?
+8. [ ] Is the customer-facing reply in polite, natural Vietnamese?
