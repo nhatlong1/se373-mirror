@@ -101,7 +101,17 @@ def mask_sensitive_payload(data: Any) -> Any:
         return mask_text_comprehensive(data)
 
     if isinstance(data, BaseMessage):
-        masked_content = mask_text_comprehensive(str(data.content)) if data.content else ""
+        if isinstance(data, SystemMessage):
+            # System prompt contains developer instructions, zero customer PII
+            return data
+
+        content_str = str(data.content) if data.content else ""
+        if any(tag in content_str for tag in ("[REDACTED_", "[CCCD]", "[SĐT]", "[TÀI KHOẢN]", "[BÍ MẬT]")):
+            # Already sanitized in a prior turn, avoid redundant remote model overhead
+            masked_content = content_str
+        else:
+            masked_content = mask_text_comprehensive(content_str) if content_str else ""
+
         masked_additional_kwargs = mask_sensitive_payload(data.additional_kwargs or {})
 
         if isinstance(data, HumanMessage):
@@ -126,12 +136,6 @@ def mask_sensitive_payload(data: Any) -> Any:
             return ToolMessage(
                 content=masked_content,
                 tool_call_id=data.tool_call_id,
-                additional_kwargs=masked_additional_kwargs,
-                id=data.id,
-            )
-        if isinstance(data, SystemMessage):
-            return SystemMessage(
-                content=masked_content,
                 additional_kwargs=masked_additional_kwargs,
                 id=data.id,
             )

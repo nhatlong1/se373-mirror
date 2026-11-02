@@ -35,6 +35,12 @@ from tools.langchain_tools import build_tools
 from tools.service import ToolService
 from tools.workspace import load_workspace
 
+try:
+    import dotenv
+    dotenv.load_dotenv()
+except Exception:  # noqa: BLE001
+    pass
+
 logger = logging.getLogger("bizcare.agents.uc03")
 
 
@@ -75,7 +81,14 @@ class UC03Agent:
     def llm(self) -> BaseChatModel:
         if self._llm is None:
             model_name = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            self._llm = ChatOpenAI(model=model_name, temperature=0.0)
+            base_url = os.getenv("OPENAI_BASE_URL")
+            api_key = os.getenv("OPENAI_API_KEY")
+            kwargs: dict[str, Any] = {"model": model_name, "temperature": 0.0}
+            if base_url:
+                kwargs["base_url"] = base_url
+            if api_key:
+                kwargs["api_key"] = api_key
+            self._llm = ChatOpenAI(**kwargs)
         return self._llm
 
     @property
@@ -334,7 +347,6 @@ class UC03Agent:
                 ungrounded = find_ungrounded_facts(
                     str(final_reply),
                     tool_outputs,
-                    self.workspace.meta,
                 )
             except Exception as e:  # noqa: BLE001
                 logger.warning("Grounding check failed: %s", e)
