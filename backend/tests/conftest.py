@@ -34,6 +34,7 @@ TEST_MOCK_ENV = {
     "MODEL_ID": "test-mock-model",
     "OPENAI_API_KEY": "test-mock-openai-key",
     "OPENAI_BASE_URL": "http://127.0.0.1:11434/v1",
+    "WORKSPACE_API_URLS": "",
 }
 
 # Apply default mock environment at test collection time so module-level SETTINGS initialization succeeds
@@ -47,8 +48,7 @@ def setup_test_env(monkeypatch):
     """Ensure pytest tests are isolated from the local .env file and have default test vars."""
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)
     for key, val in TEST_MOCK_ENV.items():
-        if key not in os.environ or not os.environ[key]:
-            monkeypatch.setenv(key, val)
+        monkeypatch.setenv(key, val)
 
 
 @pytest.fixture(autouse=True)

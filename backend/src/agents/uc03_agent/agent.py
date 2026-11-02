@@ -35,11 +35,12 @@ from tools.langchain_tools import build_tools
 from tools.service import ToolService
 from tools.workspace import load_workspace
 
-try:
-    import dotenv
-    dotenv.load_dotenv()
-except Exception:  # noqa: BLE001
-    pass
+if "PYTEST_CURRENT_TEST" not in os.environ:
+    try:
+        import dotenv
+        dotenv.load_dotenv()
+    except Exception:  # noqa: BLE001
+        pass
 
 logger = logging.getLogger("bizcare.agents.uc03")
 
