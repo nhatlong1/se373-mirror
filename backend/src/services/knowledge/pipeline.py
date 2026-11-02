@@ -22,11 +22,12 @@ from services.knowledge.schemas import (
     ChunkMetadata,
     DocType,
     DocumentIngestionStatus,
-    DocumentMetadata,
     DocumentState,
     IngestionReport,
     IngestionStatus,
     ProcessedChunk,
+    RawChunk,
+    make_chunk_id,
 )
 from services.knowledge.vector_store import VectorStore
 
@@ -73,9 +74,7 @@ class IngestionPipeline:
         file_path: Path,
         workspace_id: str,
         actor: str,
-        custom_doc_id: str | None = None,
-        custom_title: str | None = None,
-        version: int | None = None,
+        ingestion_root: Path,
     ) -> DocumentIngestionStatus:
         """Process a single document through steps 1 to 6.
 
@@ -83,17 +82,36 @@ class IngestionPipeline:
             file_path: Absolute or relative Path to document.
             workspace_id: Tenant workspace ID.
             actor: Identity of actor performing ingestion.
-            custom_doc_id: Optional preset doc_id.
-            custom_title: Optional preset customer-facing title.
-            version: Optional positive integer document revision override.
+            ingestion_root: Directory root from which doc_id is derived.
 
         Returns:
             DocumentIngestionStatus recording the outcome.
         """
-        file_path = Path(file_path)
         filename = file_path.name
-        raw_doc_id = custom_doc_id or filename
-        title = custom_title or filename
+        title = filename
+
+        if ".." in file_path.parts:
+            return DocumentIngestionStatus(
+                doc_id=filename,
+                uri=filename,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"File path contains traversal outside ingestion_root: {file_path}",
+            )
+
+        root_path = ingestion_root.resolve()
+        try:
+            resolved_file = file_path.resolve()
+            rel_path = resolved_file.relative_to(root_path)
+        except ValueError:
+            return DocumentIngestionStatus(
+                doc_id=filename,
+                uri=filename,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"File {file_path} is outside ingestion_root {ingestion_root}",
+            )
+        raw_doc_id = rel_path.as_posix()
 
         try:
             doc_id = normalize_doc_id(raw_doc_id)
@@ -104,15 +122,6 @@ class IngestionPipeline:
                 chunks_count=0,
                 status=IngestionStatus.FAILED,
                 error=f"Invalid doc_id: {exc}",
-            )
-
-        if version is not None and (not isinstance(version, int) or version < 1):
-            return DocumentIngestionStatus(
-                doc_id=doc_id,
-                uri=doc_id,
-                chunks_count=0,
-                status=IngestionStatus.FAILED,
-                error=f"version must be a positive integer >= 1, got {version!r}",
             )
 
         # Step 1: Input Check
@@ -150,7 +159,6 @@ class IngestionPipeline:
             doc_key = DocumentStore.get_doc_key(doc_id)
             raw_bytes = file_path.read_bytes()
             content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-            size_bytes = len(raw_bytes)
 
             already_stored = False
             if not self.dry_run and self.document_store is not None:
@@ -173,28 +181,10 @@ class IngestionPipeline:
                 else:
                     target_version = alloc_ver
             else:
-                target_version = version or 1
-
-            content_key = DocumentStore.get_content_key(doc_key, target_version)
-            now_iso = datetime.now(UTC).isoformat()
-
-            doc_meta = DocumentMetadata(
-                schema_version=1,
-                doc_id=doc_id,
-                doc_key=doc_key,
-                version=target_version,
-                filename=filename,
-                doc_type=doc_type,
-                title=title,
-                size_bytes=size_bytes,
-                sha256=content_sha256,
-                content_key=content_key,
-                created_at=now_iso,
-                created_by=actor,
-            )
+                target_version = 1
 
             # Normalisation & Chunking
-            normalized_chunks: list[ProcessedChunk] = []
+            raw_chunks: list[RawChunk] = []
 
             if doc_type == DocType.TXT:
                 # TXT carries no document structure to split on, so it is
@@ -202,28 +192,13 @@ class IngestionPipeline:
                 # If an oversized TXT document exceeds the embedding model
                 # context length, the embedder call fails and will be caught.
                 raw_text = file_path.read_text(encoding="utf-8-sig")
-                if not raw_text.strip():
-                    normalized_chunks = []
-                else:
-                    chunk_meta = ChunkMetadata(
-                        doc_id=doc_id,
-                        content_sha256=content_sha256,
-                        version=target_version,
-                        title=title,
-                        doc_type=DocType.TXT,
-                        location=title,
-                        heading_path=[title],
-                        chunk_index=0,
-                        chunk_count=1,
-                        embedding_model="",
-                        indexed_at="",
-                        page_content=raw_text,
-                    )
-                    normalized_chunks = [
-                        ProcessedChunk(
-                            chunk_id=f"{doc_key}_0",
+                if raw_text.strip():
+                    raw_chunks = [
+                        RawChunk(
                             text=raw_text,
-                            metadata=chunk_meta,
+                            location=title,
+                            heading_path=[title],
+                            page_content=raw_text,
                         )
                     ]
             elif doc_type == DocType.MARKDOWN:
@@ -231,22 +206,21 @@ class IngestionPipeline:
                 clean_text, frontmatter = extract_and_strip_frontmatter(raw_text)
                 if frontmatter and "title" in frontmatter and frontmatter["title"]:
                     title = str(frontmatter["title"])
-                    doc_meta = doc_meta.model_copy(update={"title": title})
-                normalized_chunks = self.chunker.chunk_markdown(doc_meta, clean_text)
+                raw_chunks = self.chunker.chunk_markdown(clean_text, title=title)
             elif doc_type == DocType.HTML:
                 md_text = self.normalizer.normalize_html(file_path)
-                normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
+                raw_chunks = self.chunker.chunk_markdown(md_text, title=title)
             elif doc_type == DocType.PDF:
                 md_text = self.normalizer.normalize_pdf(file_path)
-                normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
+                raw_chunks = self.chunker.chunk_markdown(md_text, title=title)
             elif doc_type == DocType.CSV:
                 raw_text = self.normalizer.normalize_csv(file_path)
-                normalized_chunks = self.chunker.chunk_tabular_csv(doc_meta, raw_text)
+                raw_chunks = self.chunker.chunk_tabular_csv(raw_text, section_name=title)
             elif doc_type == DocType.XLSX:
                 sheets = self.normalizer.normalize_xlsx(file_path)
-                normalized_chunks = self.chunker.chunk_tabular_xlsx(doc_meta, sheets)
+                raw_chunks = self.chunker.chunk_tabular_xlsx(sheets)
 
-            total_chunks = len(normalized_chunks)
+            total_chunks = len(raw_chunks)
             if total_chunks == 0:
                 return DocumentIngestionStatus(
                     doc_id=doc_id,
@@ -256,15 +230,36 @@ class IngestionPipeline:
                     error="Document yielded 0 chunks (empty or only whitespace/headers)",
                 )
 
-            for i, chunk in enumerate(normalized_chunks):
-                chunk.metadata.chunk_index = i
-                chunk.metadata.chunk_count = total_chunks
-                chunk.chunk_id = f"{doc_key}_{i}"
-                breadcrumb = chunk.metadata.location
+            # Pipeline is the single owner of ProcessedChunk and ChunkMetadata
+            normalized_chunks: list[ProcessedChunk] = []
+            for i, raw in enumerate(raw_chunks):
+                breadcrumb = raw.location
                 if breadcrumb:
-                    chunk.text = f"{breadcrumb}\n\n{chunk.metadata.page_content}"
+                    embed_text = f"{breadcrumb}\n\n{raw.page_content}"
                 else:
-                    chunk.text = chunk.metadata.page_content
+                    embed_text = raw.page_content
+
+                chunk_meta = ChunkMetadata(
+                    doc_id=doc_id,
+                    content_sha256=content_sha256,
+                    version=target_version,
+                    title=title,
+                    doc_type=doc_type,
+                    location=raw.location,
+                    heading_path=raw.heading_path,
+                    chunk_index=i,
+                    chunk_count=total_chunks,
+                    embedding_model="",
+                    indexed_at="",
+                    page_content=raw.page_content,
+                )
+                normalized_chunks.append(
+                    ProcessedChunk(
+                        chunk_id=make_chunk_id(doc_key, i),
+                        text=embed_text,
+                        metadata=chunk_meta,
+                    )
+                )
 
             # Dry run returns simulated success ACTIVE
             if self.dry_run:
@@ -386,10 +381,9 @@ class IngestionPipeline:
         directory_path: Path,
         workspace_id: str,
         actor: str,
-        version: int | None = None,
     ) -> IngestionReport:
         """Ingest all supported documents inside a directory for a workspace."""
-        dir_path = Path(directory_path)
+        dir_path = directory_path
         report = IngestionReport(workspace_id=workspace_id)
 
         if not dir_path.is_dir():
@@ -418,8 +412,7 @@ class IngestionPipeline:
                     f,
                     workspace_id,
                     actor=actor,
-                    custom_doc_id=rel_posix,
-                    version=version,
+                    ingestion_root=dir_path,
                 )
             except Exception as exc:  # noqa: BLE001
                 doc_status = DocumentIngestionStatus(

@@ -492,9 +492,7 @@ class DocumentStore:
             indexed_version=(
                 existing_manifest.indexed_version if existing_manifest else None
             ),
-            created_at=(
-                existing_manifest.created_at if existing_manifest else now_iso
-            ),
+            created_at=(existing_manifest.created_at if existing_manifest else now_iso),
             updated_at=now_iso,
         )
         self._s3.put_object(
@@ -799,9 +797,7 @@ class DocumentStore:
         if manifest.state == DocumentState.DELETED:
             raise ValueError(f"Cannot retract DELETED document '{norm_doc_id}'.")
         if manifest.state == DocumentState.RETRACTED:
-            return (
-                manifest  # Idempotent re-run: preserve timestamps and audit event
-            )
+            return manifest  # Idempotent re-run: preserve timestamps and audit event
 
         now_iso = datetime.now(UTC).isoformat()
         from_state = manifest.state
@@ -863,9 +859,7 @@ class DocumentStore:
         if manifest is None:
             raise ValueError(f"Document '{norm_doc_id}' does not exist.")
         if manifest.state == DocumentState.DELETED:
-            return (
-                manifest  # Idempotent re-run: preserve timestamps and audit event
-            )
+            return manifest  # Idempotent re-run: preserve timestamps and audit event
         if manifest.state != DocumentState.RETRACTED:
             raise ValueError(
                 f"Document '{norm_doc_id}' must be in RETRACTED state before delete (current: {manifest.state})."
@@ -875,9 +869,7 @@ class DocumentStore:
         from_state = manifest.state
 
         for v in range(1, manifest.latest_version + 1):
-            self._s3.delete_object(
-                Bucket=bucket, Key=self.get_content_key(doc_key, v)
-            )
+            self._s3.delete_object(Bucket=bucket, Key=self.get_content_key(doc_key, v))
             meta = self.get_version_metadata(workspace_id, doc_key, v)
             if meta is not None and meta.content_deleted_at is None:
                 meta.content_deleted_at = now_iso
@@ -976,10 +968,7 @@ class DocumentStore:
                 if len(parts) == 2 and parts[0] == "documents":
                     doc_key = parts[1]
                     manifest = self.get_manifest(workspace_id, doc_key)
-                    if (
-                        manifest is not None
-                        and manifest.state != DocumentState.DELETED
-                    ):
+                    if manifest is not None and manifest.state != DocumentState.DELETED:
                         entries.append(
                             IndexDocumentEntry(
                                 doc_id=manifest.doc_id,

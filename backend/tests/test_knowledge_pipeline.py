@@ -3,6 +3,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from services.knowledge.pipeline import IngestionPipeline
 from services.knowledge.schemas import DocumentState, IngestionStatus
 
@@ -17,7 +19,10 @@ def test_dry_run_ingestion_single_file(tmp_path: Path):
 
     pipeline = IngestionPipeline(dry_run=True)
     status = pipeline.ingest_file(
-        test_file, workspace_id="moc-mien-florist", actor="test-runner"
+        test_file,
+        workspace_id="moc-mien-florist",
+        actor="test-runner",
+        ingestion_root=tmp_path,
     )
 
     assert status.status == IngestionStatus.ACTIVE
@@ -33,7 +38,10 @@ def test_txt_ingested_whole_neither_normalised_nor_chunked(tmp_path: Path):
 
     pipeline = IngestionPipeline(dry_run=True)
     status = pipeline.ingest_file(
-        test_file, workspace_id="test-workspace", actor="test-runner"
+        test_file,
+        workspace_id="test-workspace",
+        actor="test-runner",
+        ingestion_root=tmp_path,
     )
 
     assert status.status == IngestionStatus.ACTIVE
@@ -57,7 +65,10 @@ def test_pipeline_with_mocked_stores(tmp_path: Path):
     )
 
     status = pipeline.ingest_file(
-        test_file, workspace_id="moc-mien-florist", actor="test-runner"
+        test_file,
+        workspace_id="moc-mien-florist",
+        actor="test-runner",
+        ingestion_root=tmp_path,
     )
     assert status.status == IngestionStatus.ACTIVE, status.error
     assert status.chunks_count == 1
@@ -95,7 +106,10 @@ def test_xlsx_ingestion_preserves_doc_id(tmp_path: Path):
     pipeline, _, _, mock_vector_store = _create_test_pipeline(fake_s3)
 
     status = pipeline.ingest_file(
-        test_file, workspace_id="test-ws", actor="test-runner"
+        test_file,
+        workspace_id="test-ws",
+        actor="test-runner",
+        ingestion_root=tmp_path,
     )
     assert status.status == IngestionStatus.ACTIVE, status.error
     assert status.doc_id == "catalog.xlsx"
@@ -122,7 +136,12 @@ def test_ingest_file_custom_version(tmp_path: Path):
     pipeline, mock_doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # Ingest version 1
-    pipeline.ingest_file(test_file, workspace_id="test-ws", actor="author")
+    pipeline.ingest_file(
+        test_file,
+        workspace_id="test-ws",
+        actor="author",
+        ingestion_root=tmp_path,
+    )
 
     # Update content and ingest version 2
     test_file.write_text("# Updated Policy\nNew policy terms v2.", encoding="utf-8")
@@ -130,6 +149,7 @@ def test_ingest_file_custom_version(tmp_path: Path):
         test_file,
         workspace_id="test-ws",
         actor="reviewer",
+        ingestion_root=tmp_path,
     )
     assert status.status == IngestionStatus.ACTIVE, status.error
 
@@ -187,14 +207,6 @@ def test_document_store_workspace_bucket_and_unicode_metadata():
     doc_store = DocumentStore.__new__(DocumentStore)
     doc_store._s3 = mock_s3
     doc_store.region_name = "us-east-1"
-    doc_store._doc_locks = {}
-    doc_store._doc_locks_guard = MagicMock()
-    doc_store._doc_locks_guard.__enter__ = MagicMock(return_value=None)
-    doc_store._doc_locks_guard.__exit__ = MagicMock(return_value=None)
-    doc_store._ws_locks = {}
-    doc_store._ws_locks_guard = MagicMock()
-    doc_store._ws_locks_guard.__enter__ = MagicMock(return_value=None)
-    doc_store._ws_locks_guard.__exit__ = MagicMock(return_value=None)
     doc_store.ensure_bucket_exists = MagicMock(return_value="ws-test-ws")
 
     doc_key = DocumentStore.get_doc_key("Chính sách bảo hành.md")
@@ -237,17 +249,23 @@ def test_ingest_synthetic_resources_end_to_end():
     pipeline = IngestionPipeline(dry_run=True)
 
     assert pdf_file.exists(), f"Missing synthetic test resource: {pdf_file}"
-    pdf_status = pipeline.ingest_file(pdf_file, workspace_id="gym-center", actor="test")
+    pdf_status = pipeline.ingest_file(
+        pdf_file, workspace_id="gym-center", actor="test", ingestion_root=res_dir
+    )
     assert pdf_status.status == IngestionStatus.ACTIVE
     assert pdf_status.chunks_count > 0
 
     assert html_file.exists(), f"Missing synthetic test resource: {html_file}"
-    html_status = pipeline.ingest_file(html_file, workspace_id="moc-mien", actor="test")
+    html_status = pipeline.ingest_file(
+        html_file, workspace_id="moc-mien", actor="test", ingestion_root=res_dir
+    )
     assert html_status.status == IngestionStatus.ACTIVE
     assert html_status.chunks_count > 0
 
     assert md_file.exists(), f"Missing synthetic test resource: {md_file}"
-    md_status = pipeline.ingest_file(md_file, workspace_id="gym-center", actor="test")
+    md_status = pipeline.ingest_file(
+        md_file, workspace_id="gym-center", actor="test", ingestion_root=res_dir
+    )
     assert md_status.status == IngestionStatus.ACTIVE
     assert md_status.chunks_count > 0
 
@@ -267,7 +285,10 @@ def test_ingest_file_synchronizes_metadata_from_frontmatter(tmp_path: Path):
     )
     pipeline = IngestionPipeline(dry_run=True)
     status = pipeline.ingest_file(
-        md_path, workspace_id="ws-test", actor="tester", version=1
+        md_path,
+        workspace_id="ws-test",
+        actor="tester",
+        ingestion_root=tmp_path,
     )
     assert status.status == IngestionStatus.ACTIVE
     # doc_id is preserved from path/filename, frontmatter override is forbidden (F6)
@@ -284,7 +305,10 @@ def test_html_ingestion_preserves_horizontal_rules(tmp_path: Path):
     )
     pipeline = IngestionPipeline(dry_run=True)
     status = pipeline.ingest_file(
-        html_file, workspace_id="ws-test", actor="tester", version=1
+        html_file,
+        workspace_id="ws-test",
+        actor="tester",
+        ingestion_root=tmp_path,
     )
     assert status.status == IngestionStatus.ACTIVE
     assert status.chunks_count >= 1
@@ -350,11 +374,15 @@ def test_pipeline_reingest_identical_content_returns_unchanged(tmp_path: Path):
     file_path.write_text("# Leave Policy\nContent here.", encoding="utf-8")
 
     # 1. First ingest -> ACTIVE (v1)
-    status1 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status1 = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status1.status == IngestionStatus.ACTIVE
 
     # 2. Second ingest of identical file -> UNCHANGED
-    status2 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status2 = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status2.status == IngestionStatus.UNCHANGED
     assert status2.chunks_count == 0
 
@@ -400,12 +428,16 @@ def test_pipeline_auto_allocates_version_and_resurrects_deleted(tmp_path: Path):
     file_path.write_text("# Policy v1", encoding="utf-8")
 
     # First ingest -> v1
-    s1 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    s1 = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert s1.status == IngestionStatus.ACTIVE
 
     # Update content -> auto-allocates v2 without caller passing version
     file_path.write_text("# Policy v2 Updated", encoding="utf-8")
-    s2 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    s2 = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert s2.status == IngestionStatus.ACTIVE
 
     manifest = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policy.md"))
@@ -418,7 +450,9 @@ def test_pipeline_auto_allocates_version_and_resurrects_deleted(tmp_path: Path):
 
     # Re-ingest (resurrection): auto-allocates v3 (continuing counter)
     file_path.write_text("# Policy v3 Resurrected", encoding="utf-8")
-    s3 = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    s3 = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert s3.status == IngestionStatus.ACTIVE
 
     manifest3 = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policy.md"))
@@ -449,7 +483,9 @@ def test_pipeline_upserts_before_deleting_stale_and_calls_record_indexed(
     file_path = tmp_path / "guide.md"
     file_path.write_text("# Guide", encoding="utf-8")
 
-    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status.status == IngestionStatus.ACTIVE
 
     # Invariant: upsert must precede delete, not delete-before-upsert (F1 / MODIFY 14)
@@ -468,7 +504,9 @@ def test_pipeline_rejects_whitespace_only_txt(tmp_path: Path):
     file_path.write_text("   \n\t  \r\n   ", encoding="utf-8")
 
     pipeline = IngestionPipeline(dry_run=True)
-    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status.status == IngestionStatus.FAILED
     assert status.chunks_count == 0
     assert "empty" in status.error.lower() or "whitespace" in status.error.lower()
@@ -485,7 +523,9 @@ def test_pipeline_fails_zero_chunk_documents_before_any_write(tmp_path: Path):
     file_path = tmp_path / "fm_only.md"
     file_path.write_text("---\ntitle: Only Frontmatter\n---\n", encoding="utf-8")
 
-    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status.status == IngestionStatus.FAILED
     assert status.chunks_count == 0
 
@@ -511,7 +551,9 @@ def test_pipeline_strict_zip_and_embedding_dimension_guards(tmp_path: Path):
     file_path = tmp_path / "doc.md"
     file_path.write_text("# Heading\nSome content here.", encoding="utf-8")
 
-    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status.status == IngestionStatus.FAILED
 
     # Ensure no S3 write occurred
@@ -528,7 +570,9 @@ def test_pipeline_ignores_frontmatter_doc_id_and_version(tmp_path: Path):
     )
 
     pipeline = IngestionPipeline(dry_run=True)
-    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status.status == IngestionStatus.ACTIVE
     assert status.doc_id == "policy.md"
 
@@ -552,7 +596,9 @@ def test_pipeline_vector_upsert_failure_calls_record_index_failed_and_records_au
     file_path = tmp_path / "upsert_fail.md"
     file_path.write_text("# Upsert Fail Test\nContent to fail index.", encoding="utf-8")
 
-    status = pipeline.ingest_file(file_path, workspace_id="ws-test", actor="tester")
+    status = pipeline.ingest_file(
+        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
+    )
     assert status.status == IngestionStatus.FAILED
 
     # Document must exist in S3 with state STORED and last_error recorded
@@ -587,25 +633,25 @@ def test_pipeline_embeds_breadcrumb_plus_page_content(tmp_path: Path):
     txt_file = tmp_path / "notes.txt"
     txt_file.write_text("Line 1 content\nLine 2 content", encoding="utf-8")
     status_txt = pipeline.ingest_file(
-        txt_file, workspace_id="ws-test", actor="tester", custom_title="Ghi Chú"
+        txt_file, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
     )
     assert status_txt.status == IngestionStatus.ACTIVE
 
     txt_embedded = mock_embedder.embed_texts.call_args[0][0]
     assert len(txt_embedded) == 1
-    assert txt_embedded[0].startswith("Ghi Chú\n\n")
+    assert txt_embedded[0].startswith("notes.txt\n\n")
 
     # 2. CSV format
     csv_file = tmp_path / "items.csv"
     csv_file.write_text("id,name\n1,Hoa Hong\n2,Hoa Cuc\n", encoding="utf-8")
     status_csv = pipeline.ingest_file(
-        csv_file, workspace_id="ws-test", actor="tester", custom_title="Danh Mục Hoa"
+        csv_file, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
     )
     assert status_csv.status == IngestionStatus.ACTIVE
 
     csv_embedded = mock_embedder.embed_texts.call_args[0][0]
     assert len(csv_embedded) >= 1
-    assert csv_embedded[0].startswith("Danh Mục Hoa\n\n")
+    assert csv_embedded[0].startswith("items.csv\n\n")
 
 
 def test_pipeline_ingest_directory_missing_path_returns_explicit_failure(
@@ -653,29 +699,15 @@ def test_pipeline_uri_hygiene_matches_doc_id_not_absolute_path(tmp_path: Path):
 
     pipeline = IngestionPipeline(dry_run=True)
     status = pipeline.ingest_file(
-        file_path.resolve(), workspace_id="ws-test", actor="tester"
+        file_path.resolve(),
+        workspace_id="ws-test",
+        actor="tester",
+        ingestion_root=tmp_path,
     )
 
     assert status.uri == status.doc_id == "hygiene_doc.md"
     assert "C:" not in status.uri
     assert str(tmp_path) not in status.uri
-
-
-def test_pipeline_invalid_version_does_not_abort_directory_ingest(tmp_path: Path):
-    """Issue 11: Invalid version must not raise out of ingest_directory or crash ingest_file."""
-    dir_path = tmp_path / "docs"
-    dir_path.mkdir()
-    (dir_path / "doc.md").write_text("# Doc", encoding="utf-8")
-
-    pipeline = IngestionPipeline(dry_run=True)
-    report = pipeline.ingest_directory(
-        dir_path, workspace_id="ws-test", actor="tester", version=-1
-    )
-
-    assert report.total_documents == 1
-    assert report.failed_documents == 1
-    assert report.documents[0].status == IngestionStatus.FAILED
-    assert "version must be a positive integer" in (report.documents[0].error or "")
 
 
 def test_txt_embedding_failure_exits_cleanly_without_s3_or_qdrant_writes(
@@ -698,7 +730,7 @@ def test_txt_embedding_failure_exits_cleanly_without_s3_or_qdrant_writes(
     txt_file.write_text("Very long text content without headings ...", encoding="utf-8")
 
     status = pipeline.ingest_file(
-        txt_file, workspace_id="ws-test", actor="tester", custom_title="Long Document"
+        txt_file, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
     )
 
     # Clean failure reported
@@ -715,3 +747,86 @@ def test_txt_embedding_failure_exits_cleanly_without_s3_or_qdrant_writes(
 
     # No Qdrant upsert attempted
     mock_vector_store.upsert_chunks.assert_not_called()
+
+
+def test_ingest_file_path_derivation_and_signature_guards(tmp_path: Path):
+    """Verify ingest_file derives doc_id from explicit ingestion_root, rejects traversal, and drops overrides."""
+    root = tmp_path / "knowledge_root"
+    nested_dir = root / "policies" / "hr"
+    nested_dir.mkdir(parents=True)
+    test_file = nested_dir / "leave.md"
+    test_file.write_text("# Leave Policy", encoding="utf-8")
+
+    pipeline = IngestionPipeline(dry_run=True)
+
+    # 1. Derives relative POSIX doc_id from ingestion_root
+    status = pipeline.ingest_file(
+        test_file,
+        workspace_id="test-ws",
+        actor="tester",
+        ingestion_root=root,
+    )
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.doc_id == "policies/hr/leave.md"
+
+    # 2. Rejects path outside ingestion_root or traversal
+    outside_file = tmp_path / "outside.md"
+    outside_file.write_text("# Outside", encoding="utf-8")
+    status_outside = pipeline.ingest_file(
+        outside_file,
+        workspace_id="test-ws",
+        actor="tester",
+        ingestion_root=root,
+    )
+    assert status_outside.status == IngestionStatus.FAILED
+    assert (
+        "ingestion_root" in (status_outside.error or "").lower()
+        or "outside" in (status_outside.error or "").lower()
+    )
+
+    # 2b. Rejects in-root traversal
+    in_root_traversal = root / "policies" / ".." / "policies" / "hr" / "leave.md"
+    status_traversal = pipeline.ingest_file(
+        in_root_traversal,
+        workspace_id="test-ws",
+        actor="tester",
+        ingestion_root=root,
+    )
+    assert status_traversal.status == IngestionStatus.FAILED
+    assert "traversal" in (status_traversal.error or "").lower()
+
+    # 3. Drops version, custom_doc_id, and custom_title overrides from signature
+    with pytest.raises(TypeError):
+        pipeline.ingest_file(
+            test_file,
+            workspace_id="test-ws",
+            actor="tester",
+            ingestion_root=root,
+            custom_doc_id="custom/id.md",  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(TypeError):
+        pipeline.ingest_file(
+            test_file,
+            workspace_id="test-ws",
+            actor="tester",
+            ingestion_root=root,
+            version=2,  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(TypeError):
+        pipeline.ingest_file(
+            test_file,
+            workspace_id="test-ws",
+            actor="tester",
+            ingestion_root=root,
+            custom_title="Custom Title",  # type: ignore[call-arg]
+        )
+
+    # 4. Requires explicit ingestion_root parameter
+    with pytest.raises(TypeError):
+        pipeline.ingest_file(
+            test_file,
+            workspace_id="test-ws",
+            actor="tester",
+        )  # type: ignore[call-arg]

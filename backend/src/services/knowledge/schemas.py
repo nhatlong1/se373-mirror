@@ -250,6 +250,20 @@ def make_chunk_id(doc_key: str, index: int) -> str:
     return f"{doc_key.strip()}_{index}"
 
 
+class RawChunk(BaseSchema):
+    """Structural chunk emitted by StructureAwareChunker before pipeline metadata stamping."""
+
+    text: str = Field(description="Raw chunk text content.")
+    location: str = Field(description="Hierarchical section breadcrumb display string.")
+    heading_path: list[str] = Field(
+        default_factory=list,
+        description="Breadcrumb hierarchy as a list of heading strings.",
+    )
+    page_content: str = Field(
+        description="Clean raw chunk text content without prepended breadcrumb.",
+    )
+
+
 class ProcessedChunk(BaseSchema):
     """Represents a chunk prepared for vector indexing."""
 

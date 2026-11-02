@@ -64,12 +64,12 @@ class TestDocumentNormalizer:
         assert isinstance(result, str)
         assert len(result.strip()) > 0
         # PyMuPDF4LLM preserves markdown headings (#, ##) and markdown tables (|)
-        assert (
-            "#" in result
-        ), "Converted PDF markdown must contain markdown heading syntax"
-        assert (
-            "|" in result
-        ), "Converted PDF markdown must contain markdown table syntax"
+        assert "#" in result, (
+            "Converted PDF markdown must contain markdown heading syntax"
+        )
+        assert "|" in result, (
+            "Converted PDF markdown must contain markdown table syntax"
+        )
 
     def test_normalize_html_delegates_to_markitdown(
         self, normalizer: DocumentNormalizer, tmp_path: Path
