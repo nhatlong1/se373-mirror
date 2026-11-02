@@ -4,7 +4,11 @@ import asyncio
 
 import pytest
 
-from services.knowledge.admission import AdmissionGate, QueueFullError
+from services.knowledge.admission import (
+    AdmissionGate,
+    DirectoryAdmissionSession,
+    QueueFullError,
+)
 
 
 @pytest.mark.asyncio
@@ -294,3 +298,123 @@ async def test_waiting_document_does_not_hold_workspace_or_global_slot() -> None
 
     assert gate.get_active_workspace_count(workspace_id) == 0
     assert gate.get_active_global_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_directory_shadow_slot_prevents_deadlock_when_w_is_one() -> None:
+    """A directory task claims 1 shadow slot in W and allows children to run without deadlock when W=1."""
+    ws_limit = 1
+    gate = AdmissionGate(global_limit=5, ws_limit=ws_limit, queue_limit=5)
+    workspace_id = "ws-shadow-01"
+
+    external_started = asyncio.Event()
+    external_completed = False
+    children_completed: list[str] = []
+
+    # 1. Directory task claims the workspace shadow slot
+    async with gate.admit_directory(workspace_id, parent_id="dir-parent-1") as session:
+        assert gate.get_active_workspace_count(workspace_id) == 1
+
+        # 2. External single-file request arrives while directory is active
+        async def external_worker() -> None:
+            nonlocal external_completed
+            external_started.set()
+            async with gate.admit(workspace_id, "external.md"):
+                external_completed = True
+
+        ext_task = asyncio.create_task(external_worker())
+        await external_started.wait()
+        await asyncio.sleep(0.02)
+        # External task must be blocked because W=1 is held by directory shadow slot
+        assert not external_completed
+
+        # 3. Directory admits child 1 (swapping with shadow slot)
+        async with session.admit_child("file1.md"):
+            assert gate.get_active_workspace_count(workspace_id) == 1
+            children_completed.append("file1.md")
+
+        # 4. Directory admits child 2
+        async with session.admit_child("file2.md"):
+            assert gate.get_active_workspace_count(workspace_id) == 1
+            children_completed.append("file2.md")
+
+        # While directory session is still open, external task is still blocked
+        assert not external_completed
+
+    # 5. Directory session exited: shadow slot released, external task now proceeds
+    await ext_task
+    assert children_completed == ["file1.md", "file2.md"]
+    assert external_completed
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_directory_dynamic_expansion_up_to_w() -> None:
+    """Directory task expands dynamically up to W concurrent children."""
+    ws_limit = 3
+    gate = AdmissionGate(global_limit=10, ws_limit=ws_limit, queue_limit=5)
+    workspace_id = "ws-shadow-02"
+
+    max_concurrent_seen = 0
+    current_concurrent = 0
+    lock = asyncio.Lock()
+
+    async def child_task(session: DirectoryAdmissionSession, doc_id: str) -> None:
+        nonlocal max_concurrent_seen, current_concurrent
+        async with session.admit_child(doc_id):
+            async with lock:
+                current_concurrent += 1
+                max_concurrent_seen = max(max_concurrent_seen, current_concurrent)
+            await asyncio.sleep(0.03)
+            async with lock:
+                current_concurrent -= 1
+
+    async with gate.admit_directory(workspace_id, parent_id="dir-parent-2") as session:
+        # Launch 6 child tasks
+        tasks = [asyncio.create_task(child_task(session, f"child_{i}.md")) for i in range(6)]
+        await asyncio.gather(*tasks)
+
+    # Max concurrent children should not exceed W=3
+    assert max_concurrent_seen == ws_limit
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_directory_child_queue_full_and_exception_handling() -> None:
+    """Child task respects Q limit and properly cleans up when cancelled."""
+    ws_limit = 2
+    gate = AdmissionGate(global_limit=5, ws_limit=ws_limit, queue_limit=1)
+    workspace_id = "ws-shadow-err"
+
+    async with gate.admit_directory(workspace_id, parent_id="dir-err") as session:
+        # Child 1 acquires doc.md
+        release_child1 = asyncio.Event()
+        child1_in = asyncio.Event()
+
+        async def worker1() -> None:
+            async with session.admit_child("doc.md"):
+                child1_in.set()
+                await release_child1.wait()
+
+        t1 = asyncio.create_task(worker1())
+        await child1_in.wait()
+
+        # Child 2 queues for doc.md (Q=1)
+        t2 = asyncio.create_task(session.acquire_child("doc.md"))
+        await asyncio.sleep(0.01)
+
+        # Child 3 attempting doc.md must fast-fail with QueueFullError
+        with pytest.raises(QueueFullError):
+            await session.acquire_child("doc.md")
+
+        # Cancel t2 while waiting
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+
+        release_child1.set()
+        await t1
+
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
