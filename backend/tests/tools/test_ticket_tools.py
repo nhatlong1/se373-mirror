@@ -378,6 +378,7 @@ def test_ev08_closed_to_open_is_blocked_for_agent_and_staff(
         agent_try["status"] == "not_allowed"
         and agent_try["error_code"] == "INVALID_TRANSITION"
     )
+    assert "new ticket" in agent_try["message"]
     with pytest.raises(InvalidTransition):
         ticket_service.staff_update(WS, ticket_id, status=TicketStatus.OPEN)
 
@@ -388,6 +389,26 @@ def test_ev08_closed_to_open_is_blocked_for_agent_and_staff(
         (Actor.STAFF, TicketStatus.CLOSED, TicketStatus.OPEN),
     ]
     assert all(b.reason for b in blocked)
+
+
+def test_ev08_closed_ticket_takes_no_note(ticket_tools, ticket_service):
+    # Real run: "reopen it" -> the LLM only added a note, got done and told the customer it was reopened.
+    ticket_id = created_id(ticket_tools["create_ticket"].invoke(wrong_color()))
+    for status in (
+        TicketStatus.IN_PROGRESS,
+        TicketStatus.RESOLVED,
+        TicketStatus.CLOSED,
+    ):
+        ticket_service.staff_update(WS, ticket_id, status=status)
+    before = ticket_service.store.get(WS, ticket_id)
+
+    result = ticket_tools["update_ticket"].invoke(
+        {"ticket_id": ticket_id, "phone": PHONE, "note": "Khách muốn mở lại ticket"}
+    )
+
+    assert result["status"] == "not_allowed" and result["error_code"] == "TICKET_CLOSED"
+    assert "new ticket" in result["message"]
+    assert ticket_service.store.get(WS, ticket_id) == before
 
 
 @pytest.mark.parametrize("target", ["in_progress", "waiting_customer", "open"])

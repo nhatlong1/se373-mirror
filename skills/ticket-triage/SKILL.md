@@ -88,13 +88,16 @@ Check **When to Use**. If the assistant can solve the request in this chat, answ
 - With a ticket id: `get_ticket(ticket_id, phone)`.
 - Without a ticket id: `list_tickets(phone)`, read each `summary`, and pick the ticket the customer means. If
   several match, report all of them; if it is unclear which one, ask the customer.
-- Report exactly the `status` in the result (`status_label` explains it). Never guess progress.
+- Report exactly the `status` in the result, in Vietnamese words (`status_label` explains it); never show raw
+  codes such as `in_progress`. Never guess progress.
 
 ### Step 7: Follow-ups and Close Requests
 - The customer adds information to a known ticket: `update_ticket(ticket_id, phone, note)`. Set
   `status = in_progress` only when the ticket is `waiting_customer` and the customer sent what staff asked for.
 - The customer asks to close the ticket: do **not** set `resolved` or `closed`. Tell them staff will confirm and
   close it.
+- The ticket is already `closed` (or the customer asks to reopen it): a closed ticket is final and takes nothing
+  (`TICKET_CLOSED`). Never say it was reopened; if the problem is still there, offer a new ticket.
 
 ---
 

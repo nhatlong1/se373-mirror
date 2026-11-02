@@ -3,7 +3,8 @@
     create_ticket()  validator (ticket_rules.py) -> 24h dedup -> new ticket or update of the old one
     get_ticket()     ticket id + phone must match, otherwise nothing is revealed
     list_tickets()   the customer's tickets (by phone), filtered by status / order code
-    update_ticket()  agent adds what the customer sent; status changes go through the state machine
+    update_ticket()  agent adds what the customer sent; status changes go through the state machine;
+                     a closed ticket takes nothing (TICKET_CLOSED: offer a new ticket instead)
     staff_update()   staff changes status (staff inbox, BizCare §5.3)
 
 Every blocked status change leaves the ticket unchanged and is recorded three ways: a warning on
@@ -50,14 +51,19 @@ DUPLICATE_WINDOW = timedelta(hours=24)
 LIST_LIMIT = 10
 # Fixed text on mismatch: does not reveal whether the ticket id exists.
 NOT_FOUND = "No ticket matches this ticket id and phone number."
+CLOSED_HINT = (
+    "Closed tickets are final: they cannot be reopened or changed. If the problem is still there, "
+    "offer to create a new ticket for it."
+)
 NEXT_STEP: dict[str, str] = {
     "done": (
         "Tell the customer the result, using the exact ticket_id from data. Do not promise an outcome, "
         "refund or deadline."
     ),
     "ok": (
-        "Answer only with what is in data: the exact current status (status_label explains it). Do not "
-        "guess progress, dates or amounts."
+        "Answer only with what is in data. Say the current status in natural Vietnamese: status_label "
+        "explains it in English, translate it (e.g. 'nhân viên đang xử lý'), never quote it or the raw "
+        "status code. Do not guess progress, dates or amounts."
     ),
     "not_found": (
         "The ticket id and phone do not match. Do not say whether the ticket exists; ask the customer to "
@@ -68,8 +74,8 @@ NEXT_STEP: dict[str, str] = {
         "information is missing, ask the customer instead of guessing."
     ),
     "not_allowed": (
-        "Nothing changed. Tell the customer that staff will handle it; never say the ticket was changed, "
-        "resolved or closed."
+        "Nothing changed. Explain to the customer what message says and what they can do instead; never "
+        "say the ticket was changed, reopened, resolved or closed."
     ),
     "api_unavailable": (
         "Apologize: the ticket system is down. Do not invent a ticket id or status; suggest trying again "
@@ -250,16 +256,25 @@ class TicketService:
             return ticket_result(
                 "invalid_args", "Give a note (what the customer added) or a status."
             )
+        closed = ticket.status == TicketStatus.CLOSED
         if status is not None:
             reason = self._transition_problem(ticket, status, Actor.AGENT)
             if reason:
                 self._log_blocked(ticket, status, Actor.AGENT, reason, ctx)
                 return ticket_result(
                     "not_allowed",
-                    f"{reason} Ticket {ticket.ticket_id} stays '{ticket.status}'.",
+                    f"{reason} Ticket {ticket.ticket_id} stays '{ticket.status}'."
+                    + (f" {CLOSED_HINT}" if closed else ""),
                     error_code="INVALID_TRANSITION",
                     data={"ticket_id": ticket.ticket_id, "status": ticket.status},
                 )
+        if closed:  # a note on a closed ticket reaches nobody
+            return ticket_result(
+                "not_allowed",
+                f"Ticket {ticket.ticket_id} is closed; nothing was saved. {CLOSED_HINT}",
+                error_code="TICKET_CLOSED",
+                data={"ticket_id": ticket.ticket_id, "status": ticket.status},
+            )
         now = self._clock()
         ticket = ticket.model_copy(deep=True)
         if note and note.strip():

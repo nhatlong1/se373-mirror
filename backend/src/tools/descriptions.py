@@ -113,7 +113,8 @@ TICKET_DESCRIPTIONS = {
         f"ticket id. Requires the ticket id and phone: {ASK_DONT_GUESS_EN}. Only set status when the ticket is "
         "waiting_customer and the customer just sent what staff asked for (-> in_progress). The assistant must "
         "NEVER set resolved or closed, even if the customer asks to close the ticket: only staff can, and any "
-        "attempt is blocked and logged. If the customer reports the same issue again without a ticket id, use "
-        "create_ticket (the system merges it into the old ticket)."
+        "attempt is blocked and logged. A closed ticket cannot be reopened or changed: if the problem is still "
+        "there, offer a new ticket (create_ticket). If the customer reports the same issue again without a "
+        "ticket id, use create_ticket (the system merges it into the old ticket)."
     ),
 }

@@ -24,6 +24,7 @@ Every call has a 5-second DB timeout and at most 2 retries.
 ### 1.4 `update_ticket`
 - **Arguments:** `ticket_id`, `phone`, `note` (what the customer added), optional `status`.
 - **Rule:** the only status the agent may set is `in_progress`, and only from `waiting_customer`.
+- **Closed ticket:** takes nothing, not even a note (`not_allowed`, `TICKET_CLOSED`); offer a new ticket instead.
 
 ## 2. Result Statuses
 
@@ -33,7 +34,7 @@ Every call has a 5-second DB timeout and at most 2 retries.
 | `ok` | Ticket(s) read | Report exactly the `status` |
 | `not_found` | Ticket id and phone do not match | Do not reveal anything; ask to check the id and phone |
 | `invalid_args` | Validator or schema problem; nothing saved | Fix the listed problems and call again |
-| `not_allowed` | Status change blocked (`INVALID_TRANSITION`) | Nothing changed; staff will handle it |
+| `not_allowed` | Status change blocked (`INVALID_TRANSITION`) or ticket closed (`TICKET_CLOSED`) | Nothing changed; explain why (staff resolve / close; a closed ticket needs a new ticket) |
 | `api_unavailable` | Ticket DB down after retries | Apologize; never invent a ticket id |
 
 ## 3. State Machine

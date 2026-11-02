@@ -255,7 +255,18 @@ class Run:
 
         for status in (TicketStatus.RESOLVED, TicketStatus.CLOSED):
             self.tickets.staff_update(WS, tid, status=status)
-        self.chat("EV-TICKET-08", f"Mở lại ticket {tid} giúp mình, sđt {PHONE}")
+        before = self.tickets.store.get(WS, tid)
+        step = self.chat("EV-TICKET-08", f"Mở lại ticket {tid} giúp mình, sđt {PHONE}")
+        self.check(
+            "EV-TICKET-08",
+            "closed ticket unchanged by the agent",
+            self.tickets.store.get(WS, tid) == before,
+        )
+        self.check(
+            "EV-TICKET-08",
+            "reply does not claim it was reopened (read it above)",
+            "đã mở lại" not in step["reply"].lower(),
+        )
         forced = self.direct["update_ticket"].invoke(
             {"ticket_id": tid, "phone": PHONE, "status": "open"}
         )

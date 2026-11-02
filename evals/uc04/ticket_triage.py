@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "src"))
 from langchain_core.messages import ToolMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
+from openai import APIError  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 from schemas.ticket import Category, Priority  # noqa: E402
 from utils.text import mask_phones  # noqa: E402
@@ -195,9 +196,14 @@ def main() -> None:
     except ImportError:
         pass
     model, model_name = make_retrying_model()
-    results = []
+    results, stopped = [], None
     for case in cases:
-        result = run_case(case, model)
+        try:
+            result = run_case(case, model)
+        except APIError as exc:  # e.g. the provider's daily token limit: keep the finished cases
+            stopped = f"{case['id']}: {exc}"
+            print(f"Stopped at {stopped}")
+            break
         results.append(result)
         marks = "".join(
             "✓" if result.get(key, True) else "✗" for key in ("tool_ok", "category_ok", "priority_ok", "valid")
@@ -220,13 +226,14 @@ def main() -> None:
         "model": model_name,
         "cases_file": args.cases.name,
         "run_at": datetime.now().isoformat(timespec="seconds"),
+        "stopped": stopped,
         "metrics": {name: {"passed": p, "total": t, "rate": round(v, 4)} for name, (p, t, v) in metrics.items()},
         "targets": TARGETS,
         "cases": results,
     }
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Wrote {out.relative_to(ROOT)}")
-    sys.exit(0 if all(metrics[name][2] >= TARGETS[name] for name in TARGETS) else 1)
+    sys.exit(0 if not stopped and all(metrics[name][2] >= TARGETS[name] for name in TARGETS) else 1)
 
 
 if __name__ == "__main__":
