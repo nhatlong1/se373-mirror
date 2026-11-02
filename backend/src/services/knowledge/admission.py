@@ -56,6 +56,7 @@ class AdmissionGate:
 
         self._active_docs: set[str] = set()
         self._doc_waiters: dict[str, list[asyncio.Event]] = {}
+        self._active_directories: dict[str, DirectoryAdmissionSession] = {}
 
     @property
     def G(self) -> int:
@@ -222,10 +223,20 @@ class AdmissionGate:
         ws_sem = self._get_ws_semaphore(workspace_id)
         await ws_sem.acquire()
         session = DirectoryAdmissionSession(self, workspace_id, parent_id)
+        self._active_directories[parent_id] = session
         try:
             yield session
         finally:
+            self._active_directories.pop(parent_id, None)
             await session._close()
+
+    def cancel_directory(self, parent_id: str) -> bool:
+        """Cancel an active directory admission session if present."""
+        session = self._active_directories.get(parent_id)
+        if session is not None:
+            session.cancel()
+            return True
+        return False
 
 
 class DirectoryAdmissionSession:
@@ -241,13 +252,26 @@ class DirectoryAdmissionSession:
         self._gate = gate
         self._workspace_id = workspace_id
         self._parent_id = parent_id
+        self._cancelled = False
         self._shadow_slot_held = True
         self._active_children_count = 0
         self._child_limit_sem = asyncio.Semaphore(gate._ws_limit)
         self._swap_lock = asyncio.Lock()
 
+    @property
+    def is_cancelled(self) -> bool:
+        """Return whether this directory session has been cancelled."""
+        return self._cancelled
+
+    def cancel(self) -> None:
+        """Signal cooperative cancellation for this directory session."""
+        self._cancelled = True
+
     async def acquire_child(self, doc_id: str) -> None:
         """Acquire child admission: doc gate, child limit, swappable shadow/expanded slot, global slot."""
+        if self._cancelled:
+            raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
+
         # 1. Document Gate (zero await between check and queue enqueue)
         key = self._gate._make_key(self._workspace_id, doc_id)
         if key in self._gate._active_docs:
@@ -276,6 +300,8 @@ class DirectoryAdmissionSession:
             # 2. Bounded concurrency up to W children within the directory
             await self._child_limit_sem.acquire()
             child_sem_acquired = True
+            if self._cancelled:
+                raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
 
             # 3. Workspace capacity check with shadow slot swapping
             async with self._swap_lock:

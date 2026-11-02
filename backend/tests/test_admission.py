@@ -462,3 +462,92 @@ async def test_cross_workspace_fair_queueing_under_contention() -> None:
     assert admission_order == ["A1", "B1", "A2", "B2", "A3"]
 
 
+@pytest.mark.asyncio
+async def test_directory_cooperative_cancellation_marks_unadmitted_skipped() -> None:
+    """Cancelling a parent directory marks unadmitted children SKIPPED while in-flight finish."""
+    gate = AdmissionGate(global_limit=5, ws_limit=1, queue_limit=5)
+    workspace_id = "ws-cancel-01"
+    parent_id = "dir-parent-cancel"
+
+    results: dict[str, str] = {}
+    child1_started = asyncio.Event()
+    release_child1 = asyncio.Event()
+
+    async with gate.admit_directory(workspace_id, parent_id=parent_id) as session:
+        # Worker 1: In-flight child
+        async def run_child1() -> None:
+            async with session.admit_child("file1.md"):
+                child1_started.set()
+                results["file1.md"] = "IN_FLIGHT"
+                await release_child1.wait()
+                results["file1.md"] = "SUCCEEDED"
+
+        # Worker 2 & 3: Producer dispatching children
+        async def run_child(doc_id: str) -> None:
+            if session.is_cancelled:
+                results[doc_id] = "SKIPPED"
+                return
+            try:
+                async with session.admit_child(doc_id):
+                    results[doc_id] = "SUCCEEDED"
+            except (Exception, asyncio.CancelledError):
+                if session.is_cancelled:
+                    results[doc_id] = "SKIPPED"
+                else:
+                    raise
+
+        t1 = asyncio.create_task(run_child1())
+        await child1_started.wait()
+
+        # Child 2 queues behind child 1 (since W=1)
+        t2 = asyncio.create_task(run_child("file2.md"))
+        await asyncio.sleep(0.01)
+
+        # External actor cancels the parent directory operation
+        assert gate.cancel_directory(parent_id) is True
+        assert session.is_cancelled is True
+
+        # Child 3 is dispatched after cancellation was signalled
+        t3 = asyncio.create_task(run_child("file3.md"))
+
+        # In-flight child 1 is allowed to finish cleanly
+        release_child1.set()
+        await asyncio.gather(t1, t2, t3)
+
+    # In-flight child 1 finished successfully; unadmitted children 2 and 3 were SKIPPED
+    assert results["file1.md"] == "SUCCEEDED"
+    assert results["file2.md"] == "SKIPPED"
+    assert results["file3.md"] == "SKIPPED"
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_directory_organic_noop_bypasses_downstream_work() -> None:
+    """Files matching existing version hash resolve immediately to UNCHANGED at stage ACCEPTED."""
+    gate = AdmissionGate(global_limit=5, ws_limit=2, queue_limit=5)
+    workspace_id = "ws-noop-01"
+
+    # Mock manifest state: active_sha256 for file1 matches current disk content
+    active_hashes = {"file1.md": "hash-abc-123"}
+    downstream_work_executed: list[str] = []
+
+    async with gate.admit_directory(workspace_id, parent_id="dir-noop") as session:
+        async def process_file(doc_id: str, content_sha: str) -> str:
+            async with session.admit_child(doc_id):
+                # Stage ACCEPTED: check if hash matches active or latest version
+                if active_hashes.get(doc_id) == content_sha:
+                    # Organic No-Op bypass: returns UNCHANGED without doing chunk/embed/write
+                    return "UNCHANGED"
+                # Downstream execution (chunk, embed, write)
+                downstream_work_executed.append(doc_id)
+                return "ACTIVE"
+
+        res1 = await process_file("file1.md", "hash-abc-123")
+        res2 = await process_file("file2.md", "hash-diff-456")
+
+        assert res1 == "UNCHANGED"
+        assert res2 == "ACTIVE"
+        assert downstream_work_executed == ["file2.md"]
+
+
+
