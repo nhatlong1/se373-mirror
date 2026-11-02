@@ -592,6 +592,48 @@ Represents a processed chunk prepared for embedding and vector upsert.
 }
 ```
 
+### Class specification: RawChunk
+
+Represents a structural chunk emitted by StructureAwareChunker before pipeline metadata stamping.
+
+#### Class attributes and fields
+
+- `text` (`str`): Raw chunk text content. Required.
+- `location` (`str`): Hierarchical section breadcrumb display string. Required.
+- `heading_path` (`list[str]`): Breadcrumb hierarchy as an array of heading strings. Defaults to `[]`.
+- `page_content` (`str`): Clean raw chunk text content without prepended breadcrumb. Required.
+
+#### Schema in JSON format
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RawChunk",
+  "type": "object",
+  "properties": {
+    "text": {"type": "string"},
+    "location": {"type": "string"},
+    "heading_path": {"type": "array", "items": {"type": "string"}, "default": []},
+    "page_content": {"type": "string"}
+  },
+  "required": ["text", "location", "page_content"],
+  "additionalProperties": false
+}
+```
+
+### Helper function: make_chunk_id
+
+```python
+def make_chunk_id(doc_key: str, index: int) -> str:
+    """Generate deterministic chunk identifier: {doc_key}_{index}."""
+```
+
+- Parameters:
+  - `doc_key` (`str`): Non-empty SHA-256 hex digest of `doc_id`.
+  - `index` (`int`): Non-negative chunk sequence index.
+- Returns:
+  - Formatted chunk ID string formatted as `f"{doc_key.strip()}_{index}"`.
+
 ## Class specifications: Ingestion reporting
 
 ### Class specification: DocumentIngestionStatus

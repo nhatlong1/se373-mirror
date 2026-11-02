@@ -49,50 +49,48 @@ def __init__(self, max_chunk_chars: int = 4000, table_batch_rows: int = 10) -> N
 ```python
 def chunk_markdown(
     self,
-    doc_meta: DocumentMetadata,
     markdown_text: str,
-) -> list[ProcessedChunk]:
+    title: str = "Chung",
+) -> list[RawChunk]:
     """Split Markdown along heading hierarchy while preserving atomic blocks.
 
     Args:
-        doc_meta: Document level metadata.
         markdown_text: Raw Markdown string.
+        title: Section or document title for top-level breadcrumb.
 
     Returns:
-        List of ProcessedChunk objects with hierarchical section paths and intact blocks.
+        List of RawChunk objects with hierarchical section paths and intact blocks.
     """
 ```
 
 - Parameters:
-  - `doc_meta` (`DocumentMetadata`): Document metadata containing `doc_id`, `doc_key`, `version`, `title`, and `doc_type`.
   - `markdown_text` (`str`): Clean Markdown body string.
+  - `title` (`str`): Section or document title used for top-level breadcrumb fallback (default `"Chung"`).
 - Return value:
-  - `list[ProcessedChunk]`: Processed chunks populated with deterministic `chunk_id` (`{doc_key}_{index}`), hierarchical `location` breadcrumb, and structured `ChunkMetadata`.
+  - `list[RawChunk]`: Structural chunks containing clean raw text, hierarchical `location` breadcrumb, and `heading_path` list. Decoupled from `DocumentMetadata`.
 - Processing mechanics:
   - Builds a Mistletoe AST document.
   - Validates that AST tokens contain monotonically increasing line numbers.
   - Tracks a breadcrumb stack of `(heading_level, heading_title)`. When higher-level headings appear, lower levels are popped.
   - Flushes accumulated block tokens when section boundaries change or when character size exceeds `max_chunk_chars`. Never splits an atomic block across chunks.
-  - Injects `location` breadcrumbs into `chunk.text` for embedding: `f"{sec_path}\n\n{clean_text}"`.
+  - Emits clean raw chunk content in `text` and `page_content`. Contextual breadcrumb embedding preparation is owned by the ingestion pipeline.
 
 #### Method: chunk_tabular_csv
 
 ```python
 def chunk_tabular_csv(
     self,
-    doc_meta: DocumentMetadata,
     csv_text: str,
-    section_name: str | None = None,
-) -> list[ProcessedChunk]:
+    section_name: str = "Dữ liệu bảng",
+) -> list[RawChunk]:
     """Split CSV into batches, ensuring every chunk embeds the complete header row."""
 ```
 
 - Parameters:
-  - `doc_meta` (`DocumentMetadata`): Document metadata.
   - `csv_text` (`str`): Comma-separated CSV string with a header row.
-  - `section_name` (`str | None`): Optional section title (e.g., sheet name).
+  - `section_name` (`str`): Section title or sheet identifier (default `"Dữ liệu bảng"`).
 - Return value:
-  - `list[ProcessedChunk]`: Tabular chunks embedding header row and contiguous data rows.
+  - `list[RawChunk]`: Tabular chunks embedding header row and contiguous data rows.
 - Invariants enforced:
   - Every chunk contains the complete CSV header row on line 1.
   - Batches emit when `len(curr_batch) >= table_batch_rows`.
@@ -103,14 +101,12 @@ def chunk_tabular_csv(
 ```python
 def chunk_tabular_xlsx(
     self,
-    doc_meta: DocumentMetadata,
     sheets: list[tuple[str, str]],
-) -> list[ProcessedChunk]:
+) -> list[RawChunk]:
     """Split multi-sheet XLSX into batches across all sheets with contiguous indices."""
 ```
 
 - Parameters:
-  - `doc_meta` (`DocumentMetadata`): Document metadata.
   - `sheets` (`list[tuple[str, str]]`): List of `(sheet_name, sheet_csv_text)` pairs.
 - Return value:
-  - `list[ProcessedChunk]`: Continuous sequence of chunks across sheets, using sheet names as location breadcrumbs.
+  - `list[RawChunk]`: Continuous sequence of chunks across sheets, delegating each sheet to `chunk_tabular_csv`.

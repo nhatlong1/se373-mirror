@@ -76,9 +76,7 @@ def ingest_file(
     file_path: Path,
     workspace_id: str,
     actor: str,
-    custom_doc_id: str | None = None,
-    custom_title: str | None = None,
-    version: int | None = None,
+    ingestion_root: Path,
 ) -> DocumentIngestionStatus:
     """Process a single document through steps 1 to 6.
 
@@ -86,9 +84,7 @@ def ingest_file(
         file_path: Absolute or relative Path to document.
         workspace_id: Tenant workspace ID.
         actor: Identity of actor performing ingestion.
-        custom_doc_id: Optional preset doc_id.
-        custom_title: Optional preset customer-facing title.
-        version: Optional positive integer document revision override.
+        ingestion_root: Directory root from which doc_id is derived.
 
     Returns:
         DocumentIngestionStatus recording the outcome.
@@ -96,19 +92,20 @@ def ingest_file(
 ```
 
 - Processing sequence:
-  1. Path validation: Normalizes `doc_id` via `normalize_doc_id`. Rejects invalid paths with `status=FAILED`.
+  1. Path derivation and validation: Rejects in-root and cross-root traversal (`..` segments). Derives relative POSIX path against `ingestion_root` and normalizes `doc_id` via `normalize_doc_id`. Rejects invalid paths or files outside `ingestion_root` with `status=FAILED`.
   2. Input check: Checks file existence, non-empty size, and extension matching `SUPPORTED_EXTENSIONS`.
   3. Idempotency check: Queries `document_store.check_ingest_candidate(workspace_id, doc_id, raw_bytes)`. If content SHA-256 matches active version, returns `status=UNCHANGED` immediately without re-embedding.
   4. Parsing and chunking: Normalizes format and applies structural chunking:
      - Markdown: Strips YAML frontmatter (extracting title if present) and splits via Mistletoe AST.
      - HTML / PDF: Normalizes to Markdown then chunks hierarchically.
      - CSV / XLSX: Normalizes delimiters and batches rows with table headers.
-     - TXT: Passed through as a single chunk without AST or row splitting. If an oversized TXT document exceeds the context window of the embedding model, the embedder invocation fails and is recorded as an ingestion failure.
-  5. Dry run branch: Returns `status=ACTIVE` with chunk counts without writing to S3 or Qdrant.
-  6. Dual embedding: Generates 768-dimensional dense vectors and BM25 sparse vectors.
-  7. S3 upload: Calls `document_store.store_document(...)` to commit raw content and audit log in `STORED` state.
-  8. Vector indexing: Upserts points to Qdrant, calls `delete_stale_chunks` to purge older versions, and transitions document state to `ACTIVE` via `record_indexed`.
-  9. Error recovery: If Qdrant indexing fails, calls `document_store.record_index_failed` to record failure telemetry.
+     - TXT: Passed through as a single raw chunk without AST or row splitting. If an oversized TXT document exceeds the context window of the embedding model, the embedder invocation fails and is recorded as an ingestion failure.
+  5. Chunk metadata stamping: Pipeline serves as single owner of `ProcessedChunk` and `ChunkMetadata`, assigning deterministic IDs via `make_chunk_id(doc_key, i)` and prepending hierarchical section breadcrumbs to `ProcessedChunk.text`.
+  6. Dry run branch: Returns `status=ACTIVE` with chunk counts without writing to S3 or Qdrant.
+  7. Dual embedding: Generates 768-dimensional dense vectors and BM25 sparse vectors.
+  8. S3 upload: Calls `document_store.store_document(...)` to commit raw content and audit log in `STORED` state.
+  9. Vector indexing: Upserts points to Qdrant, calls `delete_stale_chunks` to purge older versions, and transitions document state to `ACTIVE` via `record_indexed`.
+  10. Error recovery: If Qdrant indexing fails, calls `document_store.record_index_failed` to record failure telemetry.
 
 #### Method: ingest_directory
 
@@ -118,15 +115,13 @@ def ingest_directory(
     directory_path: Path,
     workspace_id: str,
     actor: str,
-    version: int | None = None,
 ) -> IngestionReport:
     """Ingest all supported documents inside a directory for a workspace."""
 ```
 
 - Parameters:
-  - `directory_path` (`Path`): Directory path containing source documents.
+  - `directory_path` (`Path`): Directory path containing source documents, passed as `ingestion_root` to child file ingestions.
   - `workspace_id` (`str`): Target tenant workspace ID.
   - `actor` (`str`): Actor identity.
-  - `version` (`int | None`): Optional version override.
 - Return value:
   - `IngestionReport`: Aggregated summary report containing `total_documents`, `succeeded_documents`, `failed_documents`, `unchanged_documents`, `skipped_documents`, `total_chunks`, and the detailed list of [DocumentIngestionStatus](schemas.md#class-specification-documentingestionstatus) items.

@@ -18,7 +18,7 @@ Detailed symbol signatures, parameter typing, and helper functions are declared 
 
 - **SeaweedFS bucket naming restriction (`document_store.py`)**: `validate_workspace_id` enforces `^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$` (3–60 lowercase alphanumeric characters and hyphens only, starting and ending with alphanumeric). SeaweedFS S3 bucket names reject uppercase characters and underscores.
 - **Plaintext passthrough boundary (`pipeline.py`, `chunker.py`)**: TXT documents (`.txt`) carry no hierarchical structure and are ingested whole without AST or row splitting. If an oversized TXT document exceeds the context window of the configured embedding model, the embedder invocation fails and the document is marked as `FAILED`.
-- **Soft target for structural chunking (`chunker.py`)**: `max_chunk_chars` (default 4000) acts as a soft budget for greedy block accumulation. Cohesive structures (paragraphs, tables, fenced code blocks) are preserved intact and are never bisected mid-paragraph or mid-row to conform to character limits.
+- **Soft target for structural chunking (`chunker.py`)**: `max_chunk_chars` (default 4000) acts as a soft budget for greedy block accumulation. Cohesive structures (paragraphs, tables, fenced code blocks) are preserved intact and are never bisected mid-paragraph or mid-row to conform to character limits. `StructureAwareChunker` emits lightweight `RawChunk` models decoupled from document identity and metadata stamping.
 - **Synchronous execution (`pipeline.py`)**: `IngestionPipeline` operates synchronously across all pipeline stages (`ingest_file`, `ingest_directory`, embedding, S3 storage, and Qdrant indexing) and does not currently expose an asynchronous interface entry point.
 
 ## Documentation index
