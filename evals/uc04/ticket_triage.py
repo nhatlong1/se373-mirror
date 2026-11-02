@@ -4,14 +4,18 @@ The LLM gets EXACTLY the agent's tools (7 UC-03 tools + 4 ticket tools) and the 
 decides by itself which tool to call (tool_choice is NOT forced). Each case (cases.jsonl) is a conversation
 with the acceptable answers (a few ambiguous cases accept two priorities / two categories).
 
-Scoring:
-    tool       the FIRST tool call has the right name + the arguments the answer names (or no tool call
-               when the agent should ask the customer back)                          target >= 90%
+Like the agent loop, every call really runs and the LLM sees its result (up to 5 LLM calls per case):
+UC-03 tools call the mock business API in-process (fresh data per case), ticket tools an in-memory ticket
+DB. So the agent may look an order / booking up before it files the ticket, and may fix a create_ticket
+the validator rejected (up to 2 times). Codes and phones in the cases match the mock data.
+
+Scoring ("action" = the first call that is not a lookup: get_order, get_booking, list_available_slots,
+check_stock):
+    tool       the action has the right name + the arguments the answer names; for answers without a
+               tool (ask the customer back) or with a lookup, no action at all          target >= 90%
     category   the stored ticket's category is in the answer                         target >= 85%
     priority   the stored ticket's priority is in the answer                         target >= 80%
     valid      cases that need a ticket end with a stored ticket that passes the validator   target 100%
-create_ticket REALLY runs against an in-memory ticket DB: when the validator returns invalid_args the LLM
-may fix it up to 2 times, like the real agent. UC-03 tools do not run (only the choice is scored).
 Dedup and blocked status changes are code rules, tested in backend/tests/tools/test_ticket_tools.py.
 
 Run from the repo root with the backend Python:
@@ -32,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "src"))
 
+from fastapi.testclient import TestClient  # noqa: E402
 from langchain_core.messages import ToolMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
@@ -48,12 +53,27 @@ from evals.uc03.tool_selection import (  # noqa: E402
     make_model,
     to_messages,
 )
-from evals.uc03.tool_selection import build_tools as build_uc03_tools  # noqa: E402
-from tools import TicketService, TicketStore, TurnContext, build_ticket_tools  # noqa: E402
+from mock_apis.app import create_app  # noqa: E402
+from mock_apis.store import Store  # noqa: E402
+from tools import (  # noqa: E402
+    ConfirmationGate,
+    IdentityGuard,
+    PendingActionStore,
+    TicketService,
+    TicketStore,
+    ToolService,
+    TurnContext,
+    Workspace,
+    build_ticket_tools,
+    build_tools,
+)
+from tools.api_client import BusinessApiClient  # noqa: E402
 from tools.ticket_rules import check_ticket  # noqa: E402
 
 CASES = Path(__file__).with_name("cases.jsonl")
 TARGETS = {"tool": 0.90, "category": 0.85, "priority": 0.80, "valid": 1.0}
+LOOKUP_TOOLS = frozenset({"get_order", "get_booking", "list_available_slots", "check_stock"})
+MAX_STEPS = 5  # LLM calls per case: lookups, create_ticket, its fixes
 MAX_FIX_ROUNDS = 2  # validator errors -> the LLM may fix up to 2 times (agent_limits.max_schema_self_repair)
 RATE_LIMIT_RETRIES = 10
 
@@ -76,11 +96,16 @@ def make_retrying_model():
 
 
 def agent_tools(workspace_id: str) -> tuple[dict[str, BaseTool], TicketService]:
-    """The real agent tool set; ticket tools write to an in-memory DB of their own per case."""
+    """The real agent tool set on fresh data: UC-03 tools reach the mock business API in-process (no
+    server, nothing over the network), ticket tools write to an in-memory ticket DB."""
+    store = Store(workspace_id, ":memory:")
+    api = BusinessApiClient("http://testserver", http_client=TestClient(create_app(workspace_id, store)))
+    service = ToolService(
+        Workspace(workspace_id, api, store.meta), ConfirmationGate(PendingActionStore()), IdentityGuard()
+    )
     tickets = TicketService(TicketStore(":memory:"), mask=mask_phones)
-    tools = build_uc03_tools(workspace_id)
-    tools.update({t.name: t for t in build_ticket_tools(TurnContext(workspace_id, "eval", 1, ""), tickets)})
-    return tools, tickets
+    ctx = TurnContext(workspace_id, "eval", 1, "")
+    return {t.name: t for t in build_tools(ctx, service) + build_ticket_tools(ctx, tickets)}, tickets
 
 
 def normalized(tool: BaseTool, args: dict) -> dict | None:
@@ -91,43 +116,62 @@ def normalized(tool: BaseTool, args: dict) -> dict | None:
 
 
 def call_matches(option: dict, call: dict | None, tools: dict[str, BaseTool]) -> bool:
-    if option["tool"] is None:
-        return call is None
     if call is None or call["name"] != option["tool"]:
         return False
     got = normalized(tools[call["name"]], call["args"])
     return got is not None and all(got.get(field) == value for field, value in option.get("args", {}).items())
 
 
+def first_action(calls: list[dict]) -> dict | None:
+    return next((c for c in calls if c["name"] not in LOOKUP_TOOLS), None)
+
+
+def option_ok(option: dict, calls: list[dict], tools: dict[str, BaseTool]) -> bool:
+    action = first_action(calls)
+    if option["tool"] is None:  # ask the customer back / answer: lookups are fine, no action
+        return action is None
+    if option["tool"] in LOOKUP_TOOLS:  # the answer is the lookup itself, not a ticket
+        return action is None and any(call_matches(option, c, tools) for c in calls)
+    return call_matches(option, action, tools)
+
+
+def run_tool(tools: dict[str, BaseTool], call: dict) -> dict:
+    if call["name"] not in tools:
+        return {"status": "invalid_args", "message": f"Unknown tool {call['name']}."}
+    result = tools[call["name"]].invoke(call["args"])
+    return json.loads(result) if isinstance(result, str) else result  # validation errors come back as JSON
+
+
 def run_case(case: dict, model) -> dict:
     tools, tickets = agent_tools(case["workspace"])
     llm = model.bind_tools(list(tools.values()))  # no tool_choice: the LLM chooses
     messages = to_messages(case)
-    reply = llm.invoke(messages)
-    first = reply.tool_calls[0] if reply.tool_calls else None
-
-    ticket, first_try_valid, call = None, None, first
-    for _ in range(MAX_FIX_ROUNDS + 1):  # really run create_ticket; let the LLM fix validator errors
-        if call is None or call["name"] != "create_ticket":
-            break
-        result = tools["create_ticket"].invoke(call["args"])
-        result = json.loads(result) if isinstance(result, str) else result
-        if first_try_valid is None:
-            first_try_valid = result["status"] == "done"
-        if result["status"] == "done":
-            ticket = tickets.store.get(case["workspace"], result["data"]["ticket"]["ticket_id"])
-            break
-        messages += [reply, ToolMessage(json.dumps(result, ensure_ascii=False), tool_call_id=call["id"])]
+    calls: list[dict] = []
+    ticket, reply = None, None
+    for _ in range(MAX_STEPS):
         reply = llm.invoke(messages)
-        call = reply.tool_calls[0] if reply.tool_calls else None
+        if not reply.tool_calls:
+            break
+        messages.append(reply)
+        for call in reply.tool_calls:
+            result = run_tool(tools, call)
+            calls.append({"name": call["name"], "args": call["args"], "status": result.get("status")})
+            messages.append(ToolMessage(json.dumps(result, ensure_ascii=False), tool_call_id=call["id"]))
+            if call["name"] == "create_ticket" and result["status"] == "done":
+                ticket = tickets.store.get(case["workspace"], result["data"]["ticket"]["ticket_id"])
+        attempts = sum(c["name"] == "create_ticket" for c in calls)
+        action = first_action(calls)
+        if ticket or attempts > MAX_FIX_ROUNDS or (action and action["name"] != "create_ticket"):
+            break  # what is scored has happened
 
-    tool_ok = any(call_matches(option, first, tools) for option in case["accept"])
+    first_try = next((c for c in calls if c["name"] == "create_ticket"), None)
     graded = {
         "id": case["id"],
         "ev": case.get("ev"),
         "note": case.get("note"),
-        "tool_ok": tool_ok,
-        "got": {"tool": first["name"], "args": first["args"]} if first else {"tool": None, "reply": reply.content},
+        "tool_ok": any(option_ok(option, calls, tools) for option in case["accept"]),
+        "calls": calls,
+        "reply": reply.content if reply is not None and not reply.tool_calls else None,
         "accept": case["accept"],
     }
     expected = next((o for o in case["accept"] if o.get("category")), None)
@@ -135,7 +179,7 @@ def run_case(case: dict, model) -> dict:
         graded |= {
             "ticket": ticket.model_dump(mode="json", exclude={"history"}) if ticket else None,
             "valid": ticket is not None and not check_ticket(ticket),
-            "first_try_valid": bool(first_try_valid),
+            "first_try_valid": first_try is not None and first_try["status"] == "done",
             "category_ok": ticket is not None and ticket.category in expected["category"],
             "priority_ok": ticket is not None and ticket.priority in expected["priority"],
         }
@@ -209,7 +253,8 @@ def main() -> None:
             "✓" if result.get(key, True) else "✗" for key in ("tool_ok", "category_ok", "priority_ok", "valid")
         )
         ticket = result.get("ticket") or {}
-        got = f"{result['got']['tool']} {ticket.get('category', '')} {ticket.get('priority', '')}"
+        path = " > ".join(c["name"] for c in result["calls"]) or "(reply)"
+        got = f"{path} {ticket.get('category', '')} {ticket.get('priority', '')}"
         print(f"{marks} {case['id']:<28} -> {got}")
 
     keys = {"tool": "tool_ok", "category": "category_ok", "priority": "priority_ok", "valid": "valid"}
