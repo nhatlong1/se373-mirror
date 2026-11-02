@@ -65,7 +65,7 @@ def test_manager_restart_simulation(tmp_path):
 
     assert recovered.primary_intent == "order_status"
     assert recovered.verified_info["order_code"] == "MM10131"
-    assert recovered.verified_info["phone"] == "[REDACTED_PHONE]"
+    assert recovered.verified_info["phone"] in ("[REDACTED_PHONE]", "[SĐT]")
     assert recovered.turn_count == 1
 
     close_checkpointer("moc-mien-florist")
@@ -151,9 +151,9 @@ def test_manager_zero_unmasked_pii_in_saved_state(tmp_path):
 
     violations = scan_for_unmasked_pii(dumped)
     assert violations == []
-    assert saved.verified_info["cccd"] == "[REDACTED_CCCD]"
-    assert saved.verified_info["card"] == "[REDACTED_CARD]"
-    assert saved.verified_info["phone"] == "[REDACTED_PHONE]"
-    assert saved.metadata["token"] == "[REDACTED_SECRET]"
+    assert saved.verified_info["cccd"] in ("[REDACTED_CCCD]", "[CCCD]")
+    assert saved.verified_info["card"] in ("[REDACTED_CARD]", "[TÀI KHOẢN]")
+    assert saved.verified_info["phone"] in ("[REDACTED_PHONE]", "[SĐT]")
+    assert saved.metadata["token"] in ("[REDACTED_SECRET]", "[BÍ MẬT]")
 
     close_checkpointer("moc-mien-florist")

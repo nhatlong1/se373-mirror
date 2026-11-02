@@ -1,8 +1,7 @@
-"""Agent security guards ensuring zero echoing of sensitive numbers, customer reminders, and health consent workflow."""
+"""Agent security guards ensuring zero echoing of sensitive information, customer reminders, and health consent workflow."""
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from security.consent import (
@@ -12,43 +11,75 @@ from security.consent import (
     format_health_policy_disclosure_prompt,
     log_consent_event,
 )
-
-CCCD_REGEX = re.compile(r"(?<!\d)\d{12}(?!\d)")
-CARD_REGEX = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+from security.constants import (
+    PII_MODEL_LABELS,
+    PII_SENSITIVE_TYPES,
+    SensitiveDataType,
+)
+from utils.pii_mask import detect_pii
 
 SECURITY_CUSTOMER_REMINDER = (
     "Để đảm bảo an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản ngân hàng qua kênh chat ạ."
 )
 
 
-def detect_sensitive_numbers(text: str) -> dict[str, list[str]]:
-    """Detect raw unmasked CCCD and bank card numbers in user text."""
-    if not isinstance(text, str):
-        return {"cccd": [], "cards": []}
+def detect_sensitive_pii(text: str) -> dict[str, list[str]]:
+    """Detect PII entities in customer text using the PII-Tracer model (vendor/pii_tracer_client)."""
+    if not isinstance(text, str) or not text.strip():
+        return {}
 
-    cccds = CCCD_REGEX.findall(text)
-    cards = [m.replace(" ", "").replace("-", "") for m in CARD_REGEX.findall(text)]
-    return {"cccd": cccds, "cards": cards}
+    detected: dict[str, list[str]] = {}
+    spans = detect_pii(text)
+    for span in spans:
+        label = span.get("label")
+        if not label:
+            continue
+        val = text[span["start"] : span["end"]].strip()
+        if val:
+            detected.setdefault(label, []).append(val)
+            # Normalize to convenient lookups for callers
+            if label == "account_number":
+                detected.setdefault("cards", []).append(val)
+                detected.setdefault("bank_account", []).append(val)
+            elif label == "cccd":
+                detected.setdefault("cccd", []).append(val)
+
+    return detected
+
+
+# Backwards compatibility alias
+detect_sensitive_numbers = detect_sensitive_pii
+
+
+def is_pii_type(label: str) -> bool:
+    """Check if a label belongs to SensitiveDataType / PII_SENSITIVE_TYPES."""
+    if label in PII_MODEL_LABELS or label in PII_SENSITIVE_TYPES:
+        return True
+    try:
+        return SensitiveDataType(label) in PII_SENSITIVE_TYPES
+    except ValueError:
+        return False
 
 
 def enforce_sensitive_reply_guard(reply: str, detected_inputs: dict[str, list[str]]) -> str:
-    """
-    Ensure the agent:
-    1. NEVER repeats raw sensitive numbers back to the customer.
-    2. Reminds the customer not to send CCCD/Card info (DoD EV-MEMORY-05).
+    """Ensure the agent:
+    1. NEVER repeats raw sensitive values back to the customer (zero echo).
+    2. Reminds the customer not to send sensitive information (DoD EV-MEMORY-05).
     """
     cleaned_reply = reply
 
-    # 1. Strip any echoed CCCD
-    for c in detected_inputs.get("cccd", []):
-        cleaned_reply = cleaned_reply.replace(c, "[THÔNG TIN BẢO MẬT]")
+    # 1. Anti-echo: strip any customer PII value that leaked into the reply
+    for pii_list in detected_inputs.values():
+        for val in pii_list:
+            if val and val in cleaned_reply:
+                cleaned_reply = cleaned_reply.replace(val, "[THÔNG TIN BẢO MẬT]")
 
-    # 2. Strip any echoed Card/Account numbers
-    for card in detected_inputs.get("cards", []):
-        cleaned_reply = cleaned_reply.replace(card, "[THÔNG TIN BẢO MẬT]")
-
-    # 3. If customer provided sensitive numbers, ensure reminder is present
-    has_sensitive = bool(detected_inputs.get("cccd") or detected_inputs.get("cards"))
+    # 2. Customer reminder: if user submitted sensitive PII, ensure reminder is present
+    has_sensitive = any(
+        is_pii_type(lbl)
+        for lbl, vals in detected_inputs.items()
+        if vals and lbl not in ("cards", "bank_account")
+    )
     if has_sensitive:
         reminder_keywords = (
             "không cung cấp",
@@ -73,8 +104,7 @@ def process_health_consent_turn(
     workspace_id: str,
     conversation_id: str,
 ) -> tuple[str | None, dict[str, Any]]:
-    """
-    Process health consent workflow during an agent turn.
+    """Process health consent workflow during an agent turn.
 
     Returns:
         (direct_reply_override, updated_metadata)

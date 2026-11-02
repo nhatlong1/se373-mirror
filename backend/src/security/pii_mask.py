@@ -1,7 +1,8 @@
 """Comprehensive PII & Secret Masking Engine for BizCare Helpdesk Agent.
 
 Fulfills requirements:
-- Merged PII list: CCCD, Card/Bank Account, OTP, Password, Unnecessary detailed address, Secret tokens, Phone, Email.
+- Uses vendor/pii_tracer_client via utils.pii_mask (BIOES token classifier + Viterbi)
+- Covers: CCCD, Card/Bank Account, OTP, Password, Unnecessary detailed address, Secret tokens, Phone, Email.
 - Handles text, nested dictionaries, lists, and LangChain message objects.
 - High performance, deterministic, and safe against regex injection.
 """
@@ -9,6 +10,7 @@ Fulfills requirements:
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from langchain_core.messages import (
@@ -20,7 +22,6 @@ from langchain_core.messages import (
 )
 
 from security.constants import (
-    COMPILED_PATTERNS,
     REDACTED_CARD,
     REDACTED_CCCD,
     REDACTED_EMAIL,
@@ -31,10 +32,44 @@ from security.constants import (
     SENSITIVE_DICT_KEYS,
     STRICT_AUDIT_PATTERNS,
 )
+from utils.pii_mask import mask_args as pii_tracer_mask_args
+from utils.pii_mask import mask_text as pii_tracer_mask_text
+
+# Additional regexes for developer secrets/tokens, OTPs, and passwords that supplement the NLP entity model
+_SPECIAL_PATTERNS = [
+    # 1. Bearer Tokens & Secret Keys (sk-, ghp_, EAAG, lsv2)
+    (
+        re.compile(r"Bearer\s+(?!\[)[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
+        "Bearer " + REDACTED_SECRET,
+    ),
+    (
+        re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{10,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{10,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"),
+        REDACTED_SECRET,
+    ),
+    # 2. OTP Codes (4 to 6 digits accompanied by keywords)
+    (
+        re.compile(
+            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*)([0-9]{4,6})\b'
+        ),
+        r"\g<1>" + REDACTED_OTP,
+    ),
+    # 3. Passwords (accompanying password/mật khẩu keywords)
+    (
+        re.compile(
+            r'(?i)(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*|\bpass[:=]\s*)([^\s,;"\']+)'
+        ),
+        r"\g<1>" + REDACTED_PASSWORD,
+    ),
+    # 4. Email addresses
+    (
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),
+        REDACTED_EMAIL,
+    ),
+]
 
 
 def mask_text_comprehensive(text: str) -> str:
-    """Mask all sensitive PII patterns in string, with JSON-aware recursive handling if valid JSON."""
+    """Mask sensitive PII using the PII-Tracer model, with recursive JSON-aware payload handling."""
     if not isinstance(text, str) or not text.strip():
         return text if isinstance(text, str) else ""
 
@@ -46,20 +81,22 @@ def mask_text_comprehensive(text: str) -> str:
             parsed = json.loads(stripped)
             masked_obj = mask_sensitive_payload(parsed)
             res = json.dumps(masked_obj, ensure_ascii=False)
-            for pattern, replacement in COMPILED_PATTERNS:
-                res = pattern.sub(replacement, res)
+            for pattern, rep in _SPECIAL_PATTERNS:
+                res = pattern.sub(rep, res)
             return res
         except Exception:
             pass
 
     sanitized = text
-    for pattern, replacement in COMPILED_PATTERNS:
-        sanitized = pattern.sub(replacement, sanitized)
+    for pattern, rep in _SPECIAL_PATTERNS:
+        sanitized = pattern.sub(rep, sanitized)
+
+    sanitized = pii_tracer_mask_text(sanitized)
     return sanitized
 
 
 def mask_sensitive_payload(data: Any) -> Any:
-    """Recursively mask sensitive PII in dicts, lists, primitives, and LangChain messages."""
+    """Recursively mask sensitive PII in dicts, lists, primitives, and LangChain messages using pii_mask."""
     if isinstance(data, str):
         return mask_text_comprehensive(data)
 
@@ -108,6 +145,10 @@ def mask_sensitive_payload(data: Any) -> Any:
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
+            # Verified business entity fields must NOT be masked
+            if key_lower in ("customer_name", "customer", "order_code", "booking_code"):
+                cleaned[k] = v
+                continue
             if key_lower in ("cccd", "so_cccd", "citizen_id"):
                 cleaned[k] = REDACTED_CCCD
             elif key_lower in ("card", "card_number", "so_the", "bank_account", "so_tai_khoan"):
@@ -116,9 +157,13 @@ def mask_sensitive_payload(data: Any) -> Any:
                 cleaned[k] = REDACTED_OTP
             elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
                 cleaned[k] = REDACTED_PASSWORD
-            elif key_lower in SENSITIVE_DICT_KEYS or any(
-                s in key_lower
-                for s in ("access_token", "api_key", "client_secret", "app_secret", "private_key")
+            elif (
+                key_lower in SENSITIVE_DICT_KEYS
+                or any(
+                    s in key_lower
+                    for s in ("access_token", "api_key", "client_secret", "app_secret", "private_key", "secret")
+                )
+                or (key_lower == "key" and isinstance(v, str) and (v.startswith("sk-") or "secret" in v.lower()))
             ):
                 cleaned[k] = REDACTED_SECRET
             elif (
@@ -152,7 +197,7 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
         for name, pattern in STRICT_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
                 val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
-                if not val.startswith("[REDACTED_") and val not in (
+                if not val.startswith("[") and val not in (
                     REDACTED_OTP,
                     REDACTED_PASSWORD,
                     REDACTED_CCCD,
@@ -167,7 +212,7 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
         for k, v in data.items():
             key_lower = str(k).lower()
             if any(s in key_lower for s in ("access_token", "api_key", "secret", "private_key")):
-                if isinstance(v, str) and not v.startswith("[REDACTED_"):
+                if isinstance(v, str) and not v.startswith("["):
                     violations.append(f"Unmasked SECRET in key '{k}': '{v[:10]}...'")
             if isinstance(v, str):
                 _check_text(v)

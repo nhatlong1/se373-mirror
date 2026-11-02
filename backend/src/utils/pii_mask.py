@@ -78,6 +78,8 @@ def _get_client():
 # mã số thành account_number; che mã thì tra cứu/duyệt không còn chạy được, nên bỏ qua.
 _BUSINESS_CODE_RE = re.compile(r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB)\d{3,}\b")
 
+# Placeholders đã được che từ trước (tránh model phân loại nhầm phần chữ trong placeholder thành PII khác)
+_PLACEHOLDER_RE = re.compile(r"\[[A-ZÀ-Ỹa-z\s_]+\]")
 
 # SĐT Việt Nam 10 số bắt đầu bằng 0 (model đôi khi gán nhãn account_number cho SĐT).
 _VN_PHONE_10_RE = re.compile(r"^0\d{9}$")
@@ -107,6 +109,19 @@ def _drop_business_code_spans(text: str, spans):
     return out
 
 
+def _drop_existing_placeholder_spans(text: str, spans):
+    """Bỏ qua mọi span bị trùng/lồng trong placeholder [TÊN_LOẠI] đã có từ trước."""
+    placeholders = [(m.start(), m.end()) for m in _PLACEHOLDER_RE.finditer(text)]
+    if not placeholders:
+        return spans
+    out = []
+    for s in spans:
+        if any(not (s.end <= p_start or s.start >= p_end) for p_start, p_end in placeholders):
+            continue
+        out.append(s)
+    return out
+
+
 def _complete_digit_boundary(text: str, spans):
     """Mở rộng span số sang trái/phải để phủ đủ chuỗi số liền kề.
 
@@ -116,6 +131,7 @@ def _complete_digit_boundary(text: str, spans):
     khoảng trắng hai mép. Nhãn giữ nguyên — validator của pii_tracer_client đã phân loại.
     """
     from pii_tracer_client.decoder import PredictedSpan
+    from pii_tracer_client.postprocess import is_vietnamese_cccd
 
     sep = " .-()+"
     out = []
@@ -146,7 +162,10 @@ def _complete_digit_boundary(text: str, spans):
 
         # Chỉ áp dụng khi span mở rộng chứa nhiều số hơn span gốc (thực sự bị hụt số)
         if span_text and digits(span_text) > digits(original):
-            s = PredictedSpan(start, end, s.label, s.score)
+            new_label = "cccd" if is_vietnamese_cccd(span_text) else s.label
+            s = PredictedSpan(start, end, new_label, s.score)
+        elif is_vietnamese_cccd(span_text):
+            s = PredictedSpan(s.start, s.end, "cccd", s.score)
         out.append(s)
     return out
 
@@ -179,13 +198,24 @@ def _regex_mask(text: str) -> str:
 
 
 def detect_pii(text: str) -> list[dict]:
-    """Nhận diện span nhạy cảm trong text; server lỗi thì trả rỗng (gọi lại mask để biết)."""
+    """Nhận diện span nhạy cảm trong text bằng model PII-Tracer; server lỗi thì trả rỗng."""
+    if not text or not text.strip():
+        return []
     try:
         spans, _ = _get_client().predict(text)
+        spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
+        spans = _drop_existing_placeholder_spans(text, spans)
+        spans = _complete_digit_boundary(text, spans)
     except Exception:  # noqa: BLE001
         return []
     return [
-        {"start": s.start, "end": s.end, "label": s.label, "score": round(s.score, 3)}
+        {
+            "start": s.start,
+            "end": s.end,
+            "label": s.label,
+            "score": round(s.score, 3),
+            "text": text[s.start : s.end],
+        }
         for s in spans
     ]
 
@@ -197,6 +227,7 @@ def mask_text(text: str) -> str:
     try:
         spans, _ = _get_client().predict(text)
         spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
+        spans = _drop_existing_placeholder_spans(text, spans)
         return _apply_spans(text, spans, partial=False)
     except Exception:  # noqa: BLE001
         return _regex_mask(text)
@@ -209,6 +240,7 @@ def redact_text(text: str) -> str:
     try:
         spans, _ = _get_client().predict(text)
         spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
+        spans = _drop_existing_placeholder_spans(text, spans)
         return _apply_spans(text, spans, partial=True)
     except Exception:  # noqa: BLE001
         return _regex_mask(text)

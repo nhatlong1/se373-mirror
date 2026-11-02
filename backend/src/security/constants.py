@@ -1,23 +1,53 @@
-"""Constants, Regex Patterns, and Sensitive Types for PII Masking."""
+"""Constants, Sensitive Types Enum, and Audit Patterns for PII Masking.
+
+Aligned with:
+- vendor/pii_tracer_client and utils/pii_mask (model-based PII classification & placeholders)
+- BizCare §3.7.a, §4.2, and UC-06 specifications
+"""
 
 from __future__ import annotations
 
 import enum
 import re
 
+from utils.pii_mask import LABEL_VI, SENSITIVE_LABELS
+
 
 class SensitiveDataType(str, enum.Enum):
+    """Enumeration of all sensitive data types recognized across BizCare and PII-Tracer."""
+
     CCCD = "cccd"
+    ACCOUNT_NUMBER = "account_number"
     BANK_CARD = "bank_card"
     BANK_ACCOUNT = "bank_account"
+    SECRET = "secret"
     OTP = "otp"
     PASSWORD = "password"
-    DETAILED_ADDRESS = "detailed_address"
     SECRET_KEY = "secret_key"
+    DETAILED_ADDRESS = "detailed_address"
+    PRIVATE_ADDRESS = "private_address"
     PHONE = "phone"
+    PRIVATE_PHONE = "private_phone"
     EMAIL = "email"
+    PRIVATE_EMAIL = "private_email"
+    PERSON = "person"
+    PRIVATE_PERSON = "private_person"
     HEALTH_DATA = "health_data"
 
+
+# Set of sensitive types that trigger customer security reminders & zero-echoing
+PII_SENSITIVE_TYPES = frozenset(SensitiveDataType)
+
+# Raw token labels produced by vendor/pii_tracer_client
+PII_MODEL_LABELS = frozenset({
+    "cccd",
+    "account_number",
+    "secret",
+    "private_address",
+    "private_phone",
+    "private_email",
+    "private_person",
+})
 
 # Dictionary keys that must have their values masked immediately
 SENSITIVE_DICT_KEYS = frozenset({
@@ -44,83 +74,19 @@ SENSITIVE_DICT_KEYS = frozenset({
     "thong_tin_suc_khoe",
 })
 
-# Standardized Redaction Placeholders
-REDACTED_CCCD = "[REDACTED_CCCD]"
-REDACTED_CARD = "[REDACTED_CARD]"
-REDACTED_ACCOUNT = "[REDACTED_CARD]"
-REDACTED_OTP = "[REDACTED_OTP]"
-REDACTED_PASSWORD = "[REDACTED_PASSWORD]"
-REDACTED_ADDRESS = "[REDACTED_ADDRESS]"
-REDACTED_SECRET = "[REDACTED_SECRET]"
-REDACTED_PHONE = "[REDACTED_PHONE]"
-REDACTED_EMAIL = "[REDACTED_EMAIL]"
+# Standardized placeholders aligned with utils.pii_mask / pii-tracer
+REDACTED_CCCD = f"[{LABEL_VI.get('cccd', 'CCCD')}]"
+REDACTED_CARD = f"[{LABEL_VI.get('account_number', 'TÀI KHOẢN')}]"
+REDACTED_ACCOUNT = f"[{LABEL_VI.get('account_number', 'TÀI KHOẢN')}]"
+REDACTED_OTP = f"[{LABEL_VI.get('secret', 'BÍ MẬT')}]"
+REDACTED_PASSWORD = f"[{LABEL_VI.get('secret', 'BÍ MẬT')}]"
+REDACTED_ADDRESS = f"[{LABEL_VI.get('private_address', 'ĐỊA CHỈ')}]"
+REDACTED_SECRET = f"[{LABEL_VI.get('secret', 'BÍ MẬT')}]"
+REDACTED_PHONE = f"[{LABEL_VI.get('private_phone', 'SĐT')}]"
+REDACTED_EMAIL = f"[{LABEL_VI.get('private_email', 'EMAIL')}]"
+REDACTED_PERSON = f"[{LABEL_VI.get('private_person', 'TÊN')}]"
 
-# Comprehensive Regex Sanitization Patterns in priority order
-COMPILED_PATTERNS = [
-    # 1. Bearer Tokens & Secret Keys (sk-, ghp_, EAAG, lsv2)
-    (
-        re.compile(r"Bearer\s+(?!\[REDACTED)[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
-        "Bearer " + REDACTED_SECRET,
-    ),
-    (re.compile(r"\b(sk-[a-zA-Z0-9_\-]{15,})\b"), REDACTED_SECRET),
-    (re.compile(r"\b(ghp_[a-zA-Z0-9]{15,})\b"), REDACTED_SECRET),
-    (re.compile(r"\b(EAAG[a-zA-Z0-9]{10,})\b"), REDACTED_SECRET),
-    (re.compile(r"\b(lsv2_pt_[a-zA-Z0-9_\-]{15,})\b"), REDACTED_SECRET),
-
-    # 2. OTP Codes (4 to 6 digits accompanied by keywords or colons)
-    (
-        re.compile(
-            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?)[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*([0-9]{4,6})\b'
-        ),
-        r"\1: " + REDACTED_OTP,
-    ),
-
-    # 3. Passwords (accompanying password/mật khẩu keywords)
-    (
-        re.compile(
-            r'(?i)(?:(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?)[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
-        ),
-        r"\1: " + REDACTED_PASSWORD,
-    ),
-
-    # 4. Vietnamese Citizen ID (CCCD - exactly 12 digits, boundaries checked)
-    (re.compile(r"(?<!\d)\d{12}(?!\d)"), REDACTED_CCCD),
-
-    # 5. Bank Account & Credit Cards (13 to 19 digits, with optional spaces or dashes)
-    (re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"), REDACTED_CARD),
-
-    # 6. Detailed Address Redaction (Street numbers, alley, ward details)
-    # Matches: "số 144/9 đường X", "ngõ 12 ngách 3", "123/45/6 đường Nguyễn Huệ", "tại 12A phố Lý Thường Kiệt"
-    (
-        re.compile(
-            r"(?i)\b(?:số\s+)?\d+[a-zA-Z]?(?:[/-]\d+[a-zA-Z]?)+(?:\s+(?:đường|phố|ngõ|ngách|hẻm))?\b"
-        ),
-        REDACTED_ADDRESS,
-    ),
-    (
-        re.compile(
-            r"(?i)\b(?:số\s+\d+[a-zA-Z]?\s+(?:đường|phố|ngõ|ngách|hẻm|ấp|thôn)\s+[^\n,;.]+)"
-        ),
-        REDACTED_ADDRESS,
-    ),
-    (
-        re.compile(
-            r"(?i)\b(?:ngõ|ngách|hẻm)\s+\d+(?:[/-]\d+)*\s+[^\n,;.]+"
-        ),
-        REDACTED_ADDRESS,
-    ),
-
-    # 7. Phone Numbers (Vietnamese 10 digits starting with 0 or +84)
-    (re.compile(r"(?<!\d)(?:(?:\+84|0)(?:[ -]?\d){9})(?!\d)"), REDACTED_PHONE),
-
-    # 8. Emails
-    (
-        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),
-        REDACTED_EMAIL,
-    ),
-]
-
-# Patterns used for strict post-masking regex audit scanners
+# Patterns used for strict post-masking regex audit scanners (DoD §3.7.b)
 STRICT_AUDIT_PATTERNS = [
     ("CCCD", re.compile(r"(?<!\d)\d{12}(?!\d)")),
     ("CARD", re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")),
@@ -137,5 +103,5 @@ STRICT_AUDIT_PATTERNS = [
         ),
     ),
     ("SECRET_KEY", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,})\b")),
-    ("BEARER", re.compile(r"Bearer\s+(?!\[REDACTED)[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE)),
+    ("BEARER", re.compile(r"Bearer\s+(?!\[(?:REDACTED|BÍ MẬT|TÀI KHOẢN))[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE)),
 ]

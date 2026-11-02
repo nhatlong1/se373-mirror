@@ -23,8 +23,9 @@ from agents.uc03_agent.prompt import build_uc03_system_prompt
 from memory.manager import ConversationMemoryManager
 from observability.tracer import HelpdeskTraceCallbackHandler
 from security.agent_guard import (
-    detect_sensitive_numbers,
+    detect_sensitive_pii,
     enforce_sensitive_reply_guard,
+    is_pii_type,
     process_health_consent_turn,
 )
 from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
@@ -82,18 +83,19 @@ class UC03Agent:
     def run(
         self,
         message: str,
-        session_id: str | None = None,
+        session_id: str = "default_session",
+        turn_id: int = 1,
+        run_id: str | None = None,
         today: str | None = None,
-        turn_id: int | None = None,
     ) -> dict[str, Any]:
-        """Execute a conversation turn, preserving state across restarts via SqliteSaver."""
-        session_id = session_id or "default-session"
-        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver."""
+        run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        session_id = session_id or "default_session"
 
         # 1. Load prior state from LangGraph checkpointer
         state = self._memory.load_state(session_id)
         is_resumed = self._memory.has_state(session_id)
-        actual_turn_id = (state.turn_count + 1) if turn_id is None else turn_id
+        actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
 
         # Observability tracer
         tracer = HelpdeskTraceCallbackHandler(
@@ -189,14 +191,19 @@ class UC03Agent:
                     + "\nTUYỆT ĐỐI KHÔNG hỏi lại khách hàng những thông tin đã xác minh ở trên. Hãy sử dụng trực tiếp để xử lý yêu cầu tiếp theo của khách."
                 )
 
-        # 4. Check for unmasked sensitive numbers (CCCD / Cards) and inject guard
-        detected_sensitive = detect_sensitive_numbers(message)
-        if detected_sensitive.get("cccd") or detected_sensitive.get("cards"):
+        # 4. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
+        detected_sensitive = detect_sensitive_pii(message)
+        has_pii = any(
+            is_pii_type(lbl)
+            for lbl, vals in detected_sensitive.items()
+            if vals and lbl not in ("cards", "bank_account")
+        )
+        if has_pii:
             context_guidance += (
                 "\n\n[CẢNH BÁO BẢO MẬT DỮ LIỆU CÁ NHÂN]:\n"
-                "Khách hàng vừa gửi thông tin nhạy cảm (số thẻ/tài khoản ngân hàng hoặc số CCCD). "
-                "TUYỆT ĐỐI KHÔNG lặp lại bất kỳ số nào này trong câu trả lời. "
-                "Hãy nhắc nhở khách hàng: 'Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản qua chat.'"
+                "Khách hàng vừa cung cấp thông tin cá nhân/nhạy cảm (PII). "
+                "TUYỆT ĐỐI KHÔNG lặp lại bất kỳ thông tin nhạy cảm nào trong câu trả lời. "
+                "Hãy nhắc nhở khách hàng: 'Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat.'"
             )
 
         full_system_prompt = base_system_prompt + context_guidance
