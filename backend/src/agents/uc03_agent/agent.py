@@ -93,6 +93,10 @@ class UC03Agent:
         return self._llm
 
     @property
+    def memory(self) -> ConversationMemoryManager:
+        return self._memory
+
+    @property
     def memory_manager(self) -> ConversationMemoryManager:
         return self._memory
 
@@ -109,7 +113,8 @@ class UC03Agent:
         session_id = session_id or "default_session"
 
         # 1. Load prior state from LangGraph checkpointer
-        state = self._memory.load_state(session_id)
+        conversation_state = self._memory.load_state(session_id)
+        state = conversation_state
         is_resumed = self._memory.has_state(session_id)
         actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
 
