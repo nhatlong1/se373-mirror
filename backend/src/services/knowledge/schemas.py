@@ -230,6 +230,26 @@ class SparseVector(BaseSchema):
     values: list[float] = Field(description="Sparse dimension values.")
 
 
+def make_chunk_id(doc_key: str, index: int) -> str:
+    """Generate a deterministic chunk identifier from document key and chunk index.
+
+    Args:
+        doc_key: Document content or identity key (e.g. SHA-256 hex digest).
+        index: Zero-based sequence index of the chunk within the document.
+
+    Returns:
+        Deterministic string identifier formatted as '{doc_key}_{index}'.
+
+    Raises:
+        ValueError: If doc_key is empty or index is negative.
+    """
+    if not doc_key or not doc_key.strip():
+        raise ValueError("doc_key must be a non-empty string.")
+    if index < 0:
+        raise ValueError("Chunk index must be non-negative.")
+    return f"{doc_key.strip()}_{index}"
+
+
 class ProcessedChunk(BaseSchema):
     """Represents a chunk prepared for vector indexing."""
 

@@ -17,6 +17,7 @@ from services.knowledge.schemas import (
     DocumentMetadata,
     DocumentState,
     IngestionStatus,
+    make_chunk_id,
 )
 
 
@@ -303,3 +304,30 @@ def test_workspace_id_validation_invalid():
     for wid in invalid_ids:
         with pytest.raises(ValueError, match="workspace_id"):
             validate_workspace_id(wid)
+
+
+def test_make_chunk_id_deterministic():
+    """Verify make_chunk_id generates deterministic chunk IDs and point UUIDs."""
+    import uuid
+
+    doc_key = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    id0 = make_chunk_id(doc_key, 0)
+    id1 = make_chunk_id(doc_key, 1)
+
+    assert id0 == f"{doc_key}_0"
+    assert id1 == f"{doc_key}_1"
+    assert id0 != id1
+
+    # Determinism across multiple calls
+    assert make_chunk_id(doc_key, 0) == id0
+
+    # Deterministic UUID generation via uuid5
+    u0_a = uuid.uuid5(uuid.NAMESPACE_DNS, id0)
+    u0_b = uuid.uuid5(uuid.NAMESPACE_DNS, id0)
+    assert u0_a == u0_b
+
+    # Input validation
+    with pytest.raises(ValueError, match="doc_key"):
+        make_chunk_id("", 0)
+    with pytest.raises(ValueError, match="index"):
+        make_chunk_id(doc_key, -1)
