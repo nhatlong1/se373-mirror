@@ -93,7 +93,26 @@ class OperationsRegistry:
         with self._lock:
             self._operations[assigned_op_id] = initial_event
 
+        self._notify(initial_event)
         return handle
+
+    def _notify(self, event: OperationEvent) -> None:
+        callbacks: list[Callable[[OperationEvent], None]] = []
+        with self._lock:
+            for cb, target_op_id, target_ws_id in self._subscribers:
+                if target_op_id is not None and target_op_id != event.op_id:
+                    continue
+                if target_ws_id is not None and target_ws_id != event.workspace_id:
+                    continue
+                callbacks.append(cb)
+
+        for cb in callbacks:
+            try:
+                cb(event)
+            except Exception:
+                logger.exception(
+                    "Swallowed error in subscriber callback for op %s", event.op_id
+                )
 
     def get(self, op_id: str) -> OperationEvent | None:
         """Fetch the current snapshot of an operation."""
@@ -140,22 +159,7 @@ class OperationsRegistry:
 
             self._operations[event.op_id] = event
 
-            # Snapshot matching callbacks to invoke outside the lock
-            callbacks: list[Callable[[OperationEvent], None]] = []
-            for cb, target_op_id, target_ws_id in self._subscribers:
-                if target_op_id is not None and target_op_id != event.op_id:
-                    continue
-                if target_ws_id is not None and target_ws_id != event.workspace_id:
-                    continue
-                callbacks.append(cb)
-
-        for cb in callbacks:
-            try:
-                cb(event)
-            except Exception:
-                logger.exception(
-                    "Swallowed error in subscriber callback for op %s", event.op_id
-                )
+        self._notify(event)
 
     def subscribe(
         self,
@@ -239,4 +243,34 @@ async def stream_operation_events(
                 break
     finally:
         unsubscribe()
+
+
+async def stream_workspace_operations(
+    registry: OperationsRegistry,
+    workspace_id: str,
+    *,
+    keepalive_interval: float = 15.0,
+) -> AsyncIterator[str]:
+    """Yield persistent SSE formatted events for a workspace with keep-alive pings."""
+    queue: asyncio.Queue[OperationEvent] = asyncio.Queue()
+
+    def on_event(event: OperationEvent) -> None:
+        queue.put_nowait(event)
+
+    unsubscribe = registry.subscribe(
+        on_event,
+        workspace_id=workspace_id,
+        replay=True,
+    )
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=keepalive_interval)
+                payload = event.model_dump_json()
+                yield f"data: {payload}\n\n"
+            except TimeoutError:
+                yield ": keepalive\n\n"
+    finally:
+        unsubscribe()
+
 

@@ -10,6 +10,7 @@ from services.knowledge.operations import (
     OperationNotFoundError,
     OperationsRegistry,
     stream_operation_events,
+    stream_workspace_operations,
 )
 from services.knowledge.schemas import (
     STAGE_SEQUENCES,
@@ -32,14 +33,16 @@ def make_event(
     version: int | None = None,
     error: ErrorInfo | None = None,
     failed_stage: OperationStage | None = None,
+    workspace_id: str = "ws-sse",
+    doc_id: str = "sse.md",
 ) -> OperationEvent:
     seq_list = STAGE_SEQUENCES[kind]
     stage_idx = seq_list.index(stage) if stage in seq_list else 0
     return OperationEvent(
         op_id=op_id,
         kind=kind,
-        workspace_id="ws-sse",
-        doc_id="sse.md",
+        workspace_id=workspace_id,
+        doc_id=doc_id,
         seq=seq,
         at=datetime.now(UTC),
         status=status,
@@ -151,3 +154,119 @@ async def test_stream_operation_events_unknown_op_raises_error():
     with pytest.raises(OperationNotFoundError):
         async for _ in stream_operation_events(registry, "non-existent-op"):
             pass
+
+
+@pytest.mark.asyncio
+async def test_stream_workspace_operations_persists_across_multiple_operations():
+    """Workspace stream stays open across completed operations and filters by workspace."""
+    registry = OperationsRegistry()
+    ws_id = "ws-persistent"
+    other_ws = "ws-other"
+
+    h1 = registry.register(kind=OperationKind.INGEST, workspace_id=ws_id, doc_id="1.md")
+
+    received_messages: list[str] = []
+
+    async def consume_workspace():
+        async for chunk in stream_workspace_operations(
+            registry, ws_id, keepalive_interval=0.1
+        ):
+            received_messages.append(chunk)
+
+    task = asyncio.create_task(consume_workspace())
+    await asyncio.sleep(0.01)
+
+    # Complete op 1
+    registry.record(
+        make_event(
+            h1.op_id,
+            OperationKind.INGEST,
+            OperationStage.ACTIVE,
+            status=OperationStatus.SUCCEEDED,
+            seq=1,
+            doc_state=DocumentState.ACTIVE,
+            workspace_id=ws_id,
+            doc_id="1.md",
+        )
+    )
+    await asyncio.sleep(0.01)
+
+    # Trigger event in OTHER workspace - should be filtered out
+    h_other = registry.register(kind=OperationKind.DELETE, workspace_id=other_ws, doc_id="other.md")
+    registry.record(
+        OperationEvent(
+            op_id=h_other.op_id,
+            kind=OperationKind.DELETE,
+            workspace_id=other_ws,
+            doc_id="other.md",
+            seq=1,
+            at=datetime.now(UTC),
+            status=OperationStatus.SUCCEEDED,
+            stage=OperationStage.DELETED,
+            stage_index=1,
+            stage_count=2,
+            doc_state=DocumentState.DELETED,
+        )
+    )
+    await asyncio.sleep(0.01)
+
+    # Now register and complete op 2 in target workspace
+    h2 = registry.register(kind=OperationKind.DELETE, workspace_id=ws_id, doc_id="2.md")
+    registry.record(
+        OperationEvent(
+            op_id=h2.op_id,
+            kind=OperationKind.DELETE,
+            workspace_id=ws_id,
+            doc_id="2.md",
+            seq=1,
+            at=datetime.now(UTC),
+            status=OperationStatus.SUCCEEDED,
+            stage=OperationStage.DELETED,
+            stage_index=1,
+            stage_count=2,
+            doc_state=DocumentState.DELETED,
+        )
+    )
+    await asyncio.sleep(0.01)
+
+    # Cancel stream consumer
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Verify messages
+    data_messages = [m for m in received_messages if m.startswith("data: ")]
+    # Initial replay of h1 (QUEUED) + h1 SUCCEEDED + h2 SUCCEEDED
+    assert len(data_messages) >= 3
+    # Ensure other_ws is never present
+    for msg in data_messages:
+        assert other_ws not in msg
+        assert ws_id in msg
+
+
+@pytest.mark.asyncio
+async def test_stream_workspace_operations_emits_keepalive_comments():
+    """Workspace stream emits SSE comment keepalive pings when idle."""
+    registry = OperationsRegistry()
+    ws_id = "ws-idle"
+
+    received_messages: list[str] = []
+
+    async def consume_workspace():
+        async for chunk in stream_workspace_operations(
+            registry, ws_id, keepalive_interval=0.05
+        ):
+            received_messages.append(chunk)
+
+    task = asyncio.create_task(consume_workspace())
+    # Wait for at least 2 keepalive intervals (0.12s)
+    await asyncio.sleep(0.12)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    keepalive_messages = [m for m in received_messages if m.startswith(":")]
+    assert len(keepalive_messages) >= 2
+    for ping in keepalive_messages:
+        assert ping == ": ping\n\n" or ping == ": keepalive\n\n"
+
