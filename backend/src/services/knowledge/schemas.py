@@ -1,5 +1,6 @@
 """Pydantic schemas and metadata contracts for knowledge base ingestion."""
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -301,3 +302,153 @@ class IngestionReport(BaseSchema):
     skipped_documents: int = 0
     total_chunks: int = 0
     documents: list[DocumentIngestionStatus] = Field(default_factory=list)
+
+
+class OperationKind(StrEnum):
+    """Supported lifecycle operation kinds."""
+
+    INGEST = "ingest"
+    INDEX = "index"
+    ROLLBACK = "rollback"
+    RETRACT = "retract"
+    DELETE = "delete"
+    INGEST_DIRECTORY = "ingest_directory"
+
+
+class OperationStage(StrEnum):
+    """Static stage progression states."""
+
+    ACCEPTED = "ACCEPTED"
+    PARSED = "PARSED"
+    EMBEDDED = "EMBEDDED"
+    STORED = "STORED"
+    ACTIVE = "ACTIVE"
+    RETRACTED = "RETRACTED"
+    DELETED = "DELETED"
+
+
+class OperationStatus(StrEnum):
+    """Execution and outcome status for operations."""
+
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    UNCHANGED = "UNCHANGED"
+    SKIPPED = "SKIPPED"
+    CANCELLED = "CANCELLED"
+
+
+STAGE_SEQUENCES: dict[OperationKind, list[OperationStage]] = {
+    OperationKind.INGEST: [
+        OperationStage.ACCEPTED,
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ],
+    OperationKind.INDEX: [
+        OperationStage.ACCEPTED,
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ],
+    OperationKind.ROLLBACK: [
+        OperationStage.ACCEPTED,
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ],
+    OperationKind.RETRACT: [
+        OperationStage.ACCEPTED,
+        OperationStage.RETRACTED,
+    ],
+    OperationKind.DELETE: [
+        OperationStage.ACCEPTED,
+        OperationStage.DELETED,
+    ],
+    OperationKind.INGEST_DIRECTORY: [
+        OperationStage.ACCEPTED,
+        OperationStage.ACTIVE,
+    ],
+}
+
+
+class ErrorInfo(BaseSchema):
+    """Stable error details for failed operation events."""
+
+    code: str = Field(description="Stable machine-readable error code.")
+    message: str = Field(description="Human-readable safe error message.")
+
+
+class OperationEvent(BaseSchema):
+    """Snapshot event emitted during or at completion of an operation."""
+
+    op_id: str = Field(description="Unique operation identifier.")
+    parent_id: str | None = Field(
+        default=None,
+        description="Parent operation identifier for child directory tasks.",
+    )
+    kind: OperationKind = Field(description="Operation kind.")
+    workspace_id: str = Field(description="Workspace identifier.")
+    doc_id: str = Field(description="Document identifier.")
+    seq: int = Field(
+        ge=0,
+        description="Monotonically increasing sequence number per operation.",
+    )
+    at: datetime = Field(description="UTC timestamp of the event.")
+    status: OperationStatus = Field(description="Current status of the operation.")
+    stage: OperationStage = Field(
+        description="Current stage in the operation pipeline."
+    )
+    stage_index: int = Field(
+        ge=0,
+        description="Zero-based index of the current stage.",
+    )
+    stage_count: int = Field(
+        ge=1,
+        description="Total number of stages in the operation sequence.",
+    )
+    progress: tuple[int, int] | None = Field(
+        default=None,
+        description="Sub-stage progress counter, e.g. (completed_units, total_units).",
+    )
+    failed_stage: OperationStage | None = Field(
+        default=None,
+        description="Stage where a failure occurred if status is FAILED.",
+    )
+    error: ErrorInfo | None = Field(
+        default=None,
+        description="Structured error details if status is FAILED.",
+    )
+    doc_state: DocumentState | None = Field(
+        default=None,
+        description="S3 document store lifecycle state after this event.",
+    )
+    version: int | None = Field(
+        default=None,
+        ge=1,
+        description="Document version associated with this event.",
+    )
+
+
+class OperationHandle(BaseSchema):
+    """Handle returned upon asynchronous admission of an operation."""
+
+    op_id: str = Field(description="Unique operation identifier.")
+    workspace_id: str = Field(description="Workspace identifier.")
+    doc_id: str = Field(description="Document identifier.")
+    kind: OperationKind = Field(description="Operation kind.")
+    parent_id: str | None = Field(
+        default=None,
+        description="Parent operation identifier for child directory tasks.",
+    )
+    status: OperationStatus = Field(
+        default=OperationStatus.QUEUED,
+        description="Initial status of the operation upon admission.",
+    )
+    submitted_at: datetime = Field(
+        description="UTC timestamp when the operation was accepted.",
+    )

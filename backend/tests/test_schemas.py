@@ -65,3 +65,66 @@ def test_tenant_context_validation():
 
     with pytest.raises(ValidationError):
         TenantContext(workspace_id="")
+
+
+def test_operation_schemas_and_validation():
+    """Verify OperationEvent, OperationHandle, and ErrorInfo schemas."""
+    from services.knowledge.schemas import (
+        STAGE_SEQUENCES,
+        ErrorInfo,
+        OperationEvent,
+        OperationHandle,
+        OperationKind,
+        OperationStage,
+        OperationStatus,
+    )
+
+    err = ErrorInfo(code="PARSE_FAILED", message="  Failed to parse Markdown  ")
+    assert err.code == "PARSE_FAILED"
+    assert err.message == "Failed to parse Markdown"
+
+    now = datetime.now(UTC)
+    handle = OperationHandle(
+        op_id="op-1",
+        workspace_id="ws-1",
+        doc_id="doc-1",
+        kind=OperationKind.INGEST,
+        submitted_at=now,
+    )
+    assert handle.status == OperationStatus.QUEUED
+    assert handle.submitted_at == now
+
+    ev = OperationEvent(
+        op_id="op-1",
+        kind=OperationKind.INGEST,
+        workspace_id="ws-1",
+        doc_id="doc-1",
+        seq=1,
+        at=now,
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.PARSED,
+        stage_index=1,
+        stage_count=len(STAGE_SEQUENCES[OperationKind.INGEST]),
+    )
+    assert ev.seq == 1
+    assert ev.stage == OperationStage.PARSED
+    assert ev.error is None
+
+    # Verify forbidding extra fields
+    with pytest.raises(ValidationError):
+        OperationEvent.model_validate(
+            {
+                "op_id": "op-1",
+                "kind": "ingest",
+                "workspace_id": "ws-1",
+                "doc_id": "doc-1",
+                "seq": 1,
+                "at": now.isoformat(),
+                "status": "RUNNING",
+                "stage": "PARSED",
+                "stage_index": 1,
+                "stage_count": 5,
+                "extra": "forbidden",
+            }
+        )
+
