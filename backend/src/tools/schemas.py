@@ -24,6 +24,14 @@ from business_api.contract import (
     FieldType,
     Location,
 )
+from schemas.ticket import (
+    CATEGORY_HINTS,
+    PRIORITY_HINTS,
+    Category,
+    Priority,
+    TicketStatus,
+)
+from tools.ticket_rules import SUMMARY_MAX_CHARS
 from utils.text import normalize_code, normalize_phone
 
 PhoneArg = Annotated[str, AfterValidator(normalize_phone)]
@@ -189,3 +197,75 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             location_id=_location_field(meta.locations),
         )
     return models
+
+
+# ---------------------------------------------------------------------------------- UC-04 tickets
+# The four ticket tools are the same for every business (tickets belong to BizCare), so their
+# argument models are static. Agent-facing texts are in English; the agent still answers in Vietnamese.
+TicketIdArg = CodeArg  # "tk 123456" -> "TK123456"
+TICKET_PHONE = Field(
+    description="Customer phone exactly as the customer gave it (the ticket's customer key)"
+)
+TICKET_ID = Field(description="Ticket id given by the customer, like TK123456")
+
+
+def _options(hints: dict) -> str:
+    return "; ".join(f"{value}: {hint}" for value, hint in hints.items())
+
+
+class CreateTicketArgs(BaseModel):
+    phone: PhoneArg = TICKET_PHONE
+    category: Category = Field(
+        description=f"Kind of problem. {_options(CATEGORY_HINTS)}"
+    )
+    priority: Priority = Field(description=f"Urgency. {_options(PRIORITY_HINTS)}")
+    priority_reason: str = Field(description="One sentence: why this priority")
+    summary: str = Field(
+        description=(
+            f"Summary for staff, AT MOST {SUMMARY_MAX_CHARS} characters, complete enough that staff can act "
+            "without rereading the chat: what the problem is, the order / booking code if any, what the "
+            "customer wants. No phone number."
+        )
+    )
+    details: str = Field(
+        description="Details the customer gave: when, which product / service, what happened, what they tried"
+    )
+    related_order_or_booking: CodeArg | None = Field(
+        None,
+        description="Related order / booking code if the customer gave one; otherwise leave empty",
+    )
+
+
+class GetTicketArgs(BaseModel):
+    ticket_id: TicketIdArg = TICKET_ID
+    phone: PhoneArg = TICKET_PHONE
+
+
+class ListTicketsArgs(BaseModel):
+    phone: PhoneArg = TICKET_PHONE
+    status: TicketStatus | None = Field(
+        None, description="Only tickets in this status; empty = all"
+    )
+    related_order_or_booking: CodeArg | None = Field(
+        None, description="Only tickets linked to this order / booking code"
+    )
+
+
+class UpdateTicketArgs(BaseModel):
+    ticket_id: TicketIdArg = TICKET_ID
+    phone: PhoneArg = TICKET_PHONE
+    note: str | None = Field(
+        None, description="What the customer just added, written briefly for staff"
+    )
+    status: TicketStatus | None = Field(
+        None,
+        description="Only in_progress, and only when the ticket is waiting_customer and the customer sent what was asked",
+    )
+
+
+TICKET_ARG_MODELS: dict[str, type[BaseModel]] = {
+    "create_ticket": CreateTicketArgs,
+    "get_ticket": GetTicketArgs,
+    "list_tickets": ListTicketsArgs,
+    "update_ticket": UpdateTicketArgs,
+}

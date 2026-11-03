@@ -51,6 +51,9 @@ Documents/
 # File SQLite lúc chạy của mock API
 mock_apis/.state/
 
+# File SQLite ticket UC-04 lúc chạy (backend/src/tools/ticket_store.py)
+data/*.db
+
 # Evaluation run results
 evals/results/
 

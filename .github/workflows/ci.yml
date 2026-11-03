@@ -47,4 +47,4 @@ jobs:
         env:
           OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
         run: |
-          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc03_agent.py
+          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc03_agent.py backend/tests/tools/test_ticket_*.py

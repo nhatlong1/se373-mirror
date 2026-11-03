@@ -1,0 +1,134 @@
+"""UC-04 ticket schema (de_tai_03 UC-04, BizCare §3.6.a).
+
+Tickets belong to BizCare (the staff inbox, BizCare §5.3), not to a business API, so every
+workspace shares the same Category / Priority vocabulary below. The *_HINTS texts are copied
+into the ticket tool descriptions for the LLM and listed again in skills/ticket-triage/.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+
+class Category(StrEnum):
+    ORDER_PROBLEM = "order_problem"
+    SERVICE_PROBLEM = "service_problem"
+    HEALTH_SAFETY = "health_safety"
+    BILLING = "billing"
+    REFUND_RETURN = "refund_return"
+    BOOKING_CHANGE = "booking_change"
+    ACCOUNT_DATA = "account_data"
+    OTHER = "other"
+
+
+CATEGORY_HINTS = {
+    Category.ORDER_PROBLEM: "problem with an order or product: wrong color/model, missing, damaged, wilted, late",
+    Category.SERVICE_PROBLEM: "problem with a service: session/consultation quality, staff attitude, facilities",
+    Category.HEALTH_SAFETY: "health or safety: allergy, skin reaction after a treatment, injury, accident on site",
+    Category.BILLING: "payment, wrong or double charge, invoice request (VAT / company invoice)",
+    Category.REFUND_RETURN: "customer wants a refund, return or compensation (staff must approve)",
+    Category.BOOKING_CHANGE: (
+        "booking work the assistant cannot do itself: staff must book/move/cancel, booking system down"
+    ),
+    Category.ACCOUNT_DATA: "account, membership card, edit/delete personal data",
+    Category.OTHER: "none of the above",
+}
+
+
+class Priority(StrEnum):
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    URGENT = "urgent"
+
+
+PRIORITY_HINTS = {
+    Priority.URGENT: (
+        "the customer's health or safety is affected right now, or their event in the next few hours is ruined"
+    ),
+    Priority.HIGH: (
+        "customer lost money / was charged wrongly, repeated complaint, very upset or threatens to post "
+        "publicly, event in the next 1-2 days is affected"
+    ),
+    Priority.NORMAL: "ordinary complaint or request, not time-critical",
+    Priority.LOW: "information request, feedback, nothing is harmed if handled later",
+}
+PRIORITY_RANK = {
+    Priority.LOW: 0,
+    Priority.NORMAL: 1,
+    Priority.HIGH: 2,
+    Priority.URGENT: 3,
+}
+
+
+class TicketStatus(StrEnum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    WAITING_CUSTOMER = "waiting_customer"
+    RESOLVED = "resolved"
+    CLOSED = "closed"
+
+
+STATUS_LABELS = {
+    TicketStatus.OPEN: "received, waiting for staff",
+    TicketStatus.IN_PROGRESS: "staff is working on it",
+    TicketStatus.WAITING_CUSTOMER: "waiting for more information from the customer",
+    TicketStatus.RESOLVED: "resolved by staff",
+    TicketStatus.CLOSED: "closed",
+}
+
+
+class Actor(StrEnum):
+    """Who performs an action. Agent tools always act as AGENT (set by code, never by the LLM)."""
+
+    AGENT = "agent"
+    STAFF = "staff"
+
+
+class HistoryEntry(BaseModel):
+    at: datetime
+    actor: Actor
+    action: str  # created | customer_follow_up | note | status_changed
+    note: str | None = None
+    from_status: TicketStatus | None = None
+    to_status: TicketStatus | None = None
+
+
+class TicketDraft(BaseModel):
+    """The part of a ticket the LLM writes (create_ticket arguments, no id / status yet)."""
+
+    category: Category
+    priority: Priority
+    priority_reason: str
+    summary: str
+    details: str
+    related_order_or_booking: str | None = None
+
+
+class Ticket(TicketDraft):
+    ticket_id: str
+    workspace_id: str
+    customer_ref: str = Field(
+        description="Normalized customer phone (10 digits); always masked in tool output"
+    )
+    status: TicketStatus = TicketStatus.OPEN
+    created_at: datetime
+    updated_at: datetime
+    history: list[HistoryEntry] = Field(default_factory=list)
+
+
+class BlockedTransition(BaseModel):
+    """One attempt to make an invalid status change: blocked, ticket unchanged, this record kept."""
+
+    at: datetime
+    workspace_id: str
+    ticket_id: str
+    actor: Actor
+    from_status: TicketStatus
+    to_status: TicketStatus
+    reason: str
+    conversation_id: str | None = None
+    run_id: str | None = None

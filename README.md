@@ -75,3 +75,13 @@ cd backend
 uv sync
 & .venv\Scripts\python.exe -m pytest -q
 ```
+
+## UC-04 — Ticket hỗ trợ
+
+UC-04 nằm theo đúng khuôn UC-03, agent UC-03 đã gắn sẵn 4 tool ticket `create_ticket`, `get_ticket`, `list_tickets`, `update_ticket`:
+- `backend/src/schemas/ticket.py`: schema Ticket + enum category / priority / status.
+- `backend/src/tools/ticket_rules.py` (máy trạng thái, validator), `ticket_service.py` (chống trùng 24 giờ, chặn + ghi log), `ticket_store.py` (SQLite `data/tickets.db`, đổi bằng `TICKETS_DB_PATH`); tham số / mô tả / tool LangChain nằm trong `tools/schemas.py`, `tools/descriptions.py`, `tools/langchain_tools.py`.
+- `skills/ticket-triage/`: hợp đồng skill (SKILL.md + references/ + assets/ + scripts/validate_ticket.py).
+- `backend/tests/tools/test_ticket_*.py`: EV-TICKET-01…08 không cần LLM.
+- Chạy tay với LLM thật: `cd backend && .venv\Scripts\python.exe scripts/run_uc04.py` (cần key trong `.env`).
+- Eval category / priority: `backend/.venv/Scripts/python -m evals.uc04.ticket_triage` (cần key).
