@@ -11,6 +11,16 @@ from services.knowledge.admission import (
 )
 
 
+def test_admission_gate_properties_and_aliases() -> None:
+    """Verify naming convention compliance and backwards-compatible aliases."""
+    gate = AdmissionGate(global_limit=12, ws_limit=6, queue_limit=3, embed_limit=4)
+    assert gate.global_limit == 12
+    assert gate.G == 12
+    assert gate.embed_limit == 4
+    assert isinstance(gate.embed_semaphore, asyncio.Semaphore)
+    assert gate.E is gate.embed_semaphore
+
+
 @pytest.mark.asyncio
 async def test_single_document_admission_succeeds_immediately() -> None:
     """An operation on an idle document is admitted immediately."""

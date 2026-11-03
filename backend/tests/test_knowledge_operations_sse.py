@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import pytest
@@ -269,4 +270,55 @@ async def test_stream_workspace_operations_emits_keepalive_comments():
     assert len(keepalive_messages) >= 2
     for ping in keepalive_messages:
         assert ping == ": ping\n\n" or ping == ": keepalive\n\n"
+
+
+@pytest.mark.asyncio
+async def test_stream_operation_events_thread_safe_emission():
+    """Verify stream_operation_events safely consumes events recorded from a background thread."""
+    registry = OperationsRegistry()
+    handle = registry.register(
+        kind=OperationKind.INGEST,
+        workspace_id="ws-thread",
+        doc_id="thread.md",
+    )
+    op_id = handle.op_id
+
+    received: list[str] = []
+
+    async def consume():
+        async for chunk in stream_operation_events(registry, op_id):
+            received.append(chunk)
+
+    stream_task = asyncio.create_task(consume())
+    await asyncio.sleep(0.01)
+
+    def worker_record():
+        registry.record(
+            make_event(
+                op_id,
+                OperationKind.INGEST,
+                OperationStage.PARSED,
+                seq=1,
+                workspace_id="ws-thread",
+                doc_id="thread.md",
+            )
+        )
+        registry.record(
+            make_event(
+                op_id,
+                OperationKind.INGEST,
+                OperationStage.ACTIVE,
+                status=OperationStatus.SUCCEEDED,
+                seq=2,
+                workspace_id="ws-thread",
+                doc_id="thread.md",
+            )
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(worker_record).result()
+
+    await asyncio.wait_for(stream_task, timeout=1.0)
+    assert len(received) == 3  # QUEUED + PARSED + SUCCEEDED
+
 

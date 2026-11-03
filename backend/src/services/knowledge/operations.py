@@ -57,7 +57,18 @@ class OperationsRegistry:
         parent_id: str | None = None,
         op_id: str | None = None,
     ) -> OperationHandle:
-        """Register a new operation in the QUEUED state."""
+        """Register a new operation in the QUEUED state.
+
+        Args:
+            kind: OperationKind describing the pipeline type.
+            workspace_id: Unique identifier of the tenant workspace.
+            doc_id: Normalized path or identifier of the document.
+            parent_id: Optional parent operation identifier for child tasks.
+            op_id: Optional predetermined operation identifier.
+
+        Returns:
+            OperationHandle containing initial QUEUED snapshot metadata.
+        """
         assigned_op_id = op_id or f"op_{uuid4().hex[:16]}"
         now = datetime.now(UTC)
 
@@ -115,19 +126,41 @@ class OperationsRegistry:
                 )
 
     def get(self, op_id: str) -> OperationEvent | None:
-        """Fetch the current snapshot of an operation."""
+        """Fetch the current snapshot of an operation.
+
+        Args:
+            op_id: Unique identifier of the operation to fetch.
+
+        Returns:
+            Current OperationEvent snapshot if found, or None.
+        """
         with self._lock:
             return self._operations.get(op_id)
 
     def is_terminal(self, op_id: str) -> bool:
-        """Check if an operation has reached a terminal status."""
+        """Check if an operation has reached a terminal status.
+
+        Args:
+            op_id: Unique identifier of the operation to query.
+
+        Returns:
+            True if operation exists and is in a terminal status, False otherwise.
+        """
         event = self.get(op_id)
         if event is None:
             return False
         return event.status in TERMINAL_STATUSES
 
     def record(self, event: OperationEvent) -> None:
-        """Record an operation event, validating stage progression and enforcing terminal guarantee."""
+        """Record an operation event, validating stage progression and enforcing terminal guarantee.
+
+        Args:
+            event: OperationEvent representing the new snapshot state.
+
+        Raises:
+            OperationNotFoundError: If the operation is not registered.
+            InvalidStageTransitionError: If the stage is invalid or moves backward.
+        """
         with self._lock:
             current = self._operations.get(event.op_id)
             if current is None:
@@ -169,7 +202,20 @@ class OperationsRegistry:
         workspace_id: str | None = None,
         replay: bool = True,
     ) -> Callable[[], None]:
-        """Subscribe to operation events, with optional op_id / workspace_id filtering and initial replay."""
+        """Subscribe to operation events, with optional op_id / workspace_id filtering and initial replay.
+
+        Args:
+            callback: Callable invoked with each matching OperationEvent.
+            op_id: Optional operation identifier filter.
+            workspace_id: Optional workspace identifier filter.
+            replay: Whether to synchronously replay current snapshot(s) upon subscribing.
+
+        Returns:
+            Unsubscribe callable that deregisters the subscription.
+
+        Raises:
+            OperationNotFoundError: If op_id is specified but does not exist in registry.
+        """
         with self._lock:
             if op_id is not None and op_id not in self._operations:
                 raise OperationNotFoundError(f"Operation {op_id} does not exist.")
@@ -209,7 +255,14 @@ class OperationsRegistry:
     def list_operations(
         self, workspace_id: str | None = None
     ) -> list[OperationEvent]:
-        """List current snapshots, optionally filtered by workspace_id."""
+        """List current snapshots, optionally filtered by workspace_id.
+
+        Args:
+            workspace_id: Optional workspace identifier filter.
+
+        Returns:
+            List of OperationEvent snapshots matching the criteria.
+        """
         with self._lock:
             if workspace_id is None:
                 return list(self._operations.values())
@@ -224,14 +277,30 @@ async def stream_operation_events(
     registry: OperationsRegistry,
     op_id: str,
 ) -> AsyncIterator[str]:
-    """Yield SSE formatted events for a single operation until it reaches a terminal status."""
+    """Yield SSE formatted events for a single operation until it reaches a terminal status.
+
+    Args:
+        registry: OperationsRegistry instance to observe.
+        op_id: Operation identifier to stream events for.
+
+    Returns:
+        Async iterator yielding SSE formatted text chunks.
+
+    Raises:
+        OperationNotFoundError: If op_id does not exist in the registry.
+    """
     if registry.get(op_id) is None:
         raise OperationNotFoundError(f"Operation {op_id} does not exist.")
 
+    loop = asyncio.get_running_loop()
     queue: asyncio.Queue[OperationEvent] = asyncio.Queue()
 
     def on_event(event: OperationEvent) -> None:
-        queue.put_nowait(event)
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+        except RuntimeError:
+            pass
 
     unsubscribe = registry.subscribe(on_event, op_id=op_id, replay=True)
     try:
@@ -251,11 +320,25 @@ async def stream_workspace_operations(
     *,
     keepalive_interval: float = 15.0,
 ) -> AsyncIterator[str]:
-    """Yield persistent SSE formatted events for a workspace with keep-alive pings."""
+    """Yield persistent SSE formatted events for a workspace with keep-alive pings.
+
+    Args:
+        registry: OperationsRegistry instance to observe.
+        workspace_id: Workspace identifier to stream events for.
+        keepalive_interval: Inactivity timeout in seconds before sending keepalive comments.
+
+    Returns:
+        Async iterator yielding persistent SSE formatted event chunks and comments.
+    """
+    loop = asyncio.get_running_loop()
     queue: asyncio.Queue[OperationEvent] = asyncio.Queue()
 
     def on_event(event: OperationEvent) -> None:
-        queue.put_nowait(event)
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+        except RuntimeError:
+            pass
 
     unsubscribe = registry.subscribe(
         on_event,

@@ -28,6 +28,8 @@ def test_reporter_protocol_conformance() -> None:
     assert isinstance(reporter, Reporter)
     assert hasattr(reporter, "report")
     assert callable(reporter.report)
+    assert hasattr(reporter, "report_terminal")
+    assert callable(reporter.report_terminal)
 
 
 @pytest.mark.asyncio
