@@ -59,3 +59,9 @@ evals/results/
 
 # Execution trace logs
 traces/
+
+# Persistent checkpoint storage (SQLite databases)
+data/
+*.sqlite
+*.sqlite3
+*.db

@@ -34,6 +34,7 @@ TEST_MOCK_ENV = {
     "MODEL_ID": "test-mock-model",
     "OPENAI_API_KEY": "test-mock-openai-key",
     "OPENAI_BASE_URL": "http://127.0.0.1:11434/v1",
+    "WORKSPACE_API_URLS": "",
 }
 
 # Apply default mock environment at test collection time so module-level SETTINGS initialization succeeds
@@ -47,8 +48,21 @@ def setup_test_env(monkeypatch):
     """Ensure pytest tests are isolated from the local .env file and have default test vars."""
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)
     for key, val in TEST_MOCK_ENV.items():
-        if key not in os.environ or not os.environ[key]:
-            monkeypatch.setenv(key, val)
+        monkeypatch.setenv(key, val)
+
+
+@pytest.fixture(autouse=True)
+def isolate_checkpoints_dir(tmp_path, monkeypatch):
+    """Ensure all tests use an isolated temporary checkpoint directory instead of real disk."""
+    chk_dir = tmp_path / "checkpoints"
+    chk_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("CHECKPOINT_DIR", str(chk_dir))
+    try:
+        yield chk_dir
+    finally:
+        from memory.checkpoint import close_all_checkpointers
+
+        close_all_checkpointers()
 
 
 @pytest.fixture
@@ -71,21 +85,10 @@ def inprocess_api(workspace: str) -> tuple[BusinessApiClient, Store]:
     ), store
 
 
-@pytest.fixture()
-def mock_api():
-    return inprocess_api
-
-
 def _free_port() -> int:
     with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
+        s.bind(("", 0))
         return s.getsockname()[1]
-
-
-@pytest.fixture()
-def unused_url():
-    """Địa chỉ không có server nào nghe: giả lập API sập hẳn."""
-    return f"http://127.0.0.1:{_free_port()}"
 
 
 def _serve(workspace: str, db: Path):

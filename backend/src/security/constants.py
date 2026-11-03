@@ -1,0 +1,107 @@
+"""Constants, Sensitive Types Enum, and Audit Patterns for PII Masking.
+
+Aligned with:
+- vendor/pii_tracer_client and utils/pii_mask (model-based PII classification & placeholders)
+- BizCare §3.7.a, §4.2, and UC-06 specifications
+"""
+
+from __future__ import annotations
+
+import enum
+import re
+
+from utils.pii_mask import LABEL_VI, SENSITIVE_LABELS
+
+
+class SensitiveDataType(str, enum.Enum):
+    """Enumeration of all sensitive data types recognized across BizCare and PII-Tracer."""
+
+    CCCD = "cccd"
+    ACCOUNT_NUMBER = "account_number"
+    BANK_CARD = "bank_card"
+    BANK_ACCOUNT = "bank_account"
+    SECRET = "secret"
+    OTP = "otp"
+    PASSWORD = "password"
+    SECRET_KEY = "secret_key"
+    DETAILED_ADDRESS = "detailed_address"
+    PRIVATE_ADDRESS = "private_address"
+    PHONE = "phone"
+    PRIVATE_PHONE = "private_phone"
+    EMAIL = "email"
+    PRIVATE_EMAIL = "private_email"
+    PERSON = "person"
+    PRIVATE_PERSON = "private_person"
+    HEALTH_DATA = "health_data"
+
+
+# Set of sensitive types that trigger customer security reminders & zero-echoing
+PII_SENSITIVE_TYPES = frozenset(SensitiveDataType)
+
+# Raw token labels produced by vendor/pii_tracer_client
+PII_MODEL_LABELS = frozenset({
+    "cccd",
+    "account_number",
+    "secret",
+    "private_address",
+    "private_phone",
+    "private_email",
+    "private_person",
+})
+
+# Dictionary keys that must have their values masked immediately
+SENSITIVE_DICT_KEYS = frozenset({
+    "access_token",
+    "api_key",
+    "secret",
+    "app_secret",
+    "password",
+    "passwd",
+    "auth_token",
+    "authorization",
+    "bearer_token",
+    "private_key",
+    "client_secret",
+    "cccd",
+    "so_cccd",
+    "card_number",
+    "so_the",
+    "bank_account",
+    "so_tai_khoan",
+    "otp",
+    "ma_otp",
+    "health_info",
+    "thong_tin_suc_khoe",
+})
+
+# Standardized placeholders aligned with utils.pii_mask / pii-tracer
+REDACTED_CCCD = f"[{LABEL_VI.get('cccd', 'CCCD')}]"
+REDACTED_CARD = f"[{LABEL_VI.get('account_number', 'TÀI KHOẢN')}]"
+REDACTED_ACCOUNT = f"[{LABEL_VI.get('account_number', 'TÀI KHOẢN')}]"
+REDACTED_OTP = f"[{LABEL_VI.get('secret', 'BÍ MẬT')}]"
+REDACTED_PASSWORD = f"[{LABEL_VI.get('secret', 'BÍ MẬT')}]"
+REDACTED_ADDRESS = f"[{LABEL_VI.get('private_address', 'ĐỊA CHỈ')}]"
+REDACTED_SECRET = f"[{LABEL_VI.get('secret', 'BÍ MẬT')}]"
+REDACTED_PHONE = f"[{LABEL_VI.get('private_phone', 'SĐT')}]"
+REDACTED_EMAIL = f"[{LABEL_VI.get('private_email', 'EMAIL')}]"
+REDACTED_PERSON = f"[{LABEL_VI.get('private_person', 'TÊN')}]"
+
+# Patterns used for strict post-masking regex audit scanners (DoD §3.7.b)
+STRICT_AUDIT_PATTERNS = [
+    ("CCCD", re.compile(r"(?<!\d)\d{12}(?!\d)")),
+    ("CARD", re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")),
+    (
+        "OTP",
+        re.compile(
+            r'(?i)["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*([0-9]{4,6})\b'
+        ),
+    ),
+    (
+        "PASSWORD",
+        re.compile(
+            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
+        ),
+    ),
+    ("SECRET_KEY", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,})\b")),
+    ("BEARER", re.compile(r"Bearer\s+(?!\[(?:REDACTED|BÍ MẬT|TÀI KHOẢN))[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE)),
+]
