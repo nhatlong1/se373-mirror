@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from observability.pii_masker import mask_sensitive_data
+from security.hook import mask_for_trace
 
 DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
 _file_write_lock = threading.Lock()
@@ -40,13 +41,13 @@ def save_run_trace(
 ) -> str:
     """
     Save a completed run trace to the workspace-isolated JSONL file.
-    Ensures 100% PII masking before writing and thread-safe file appending.
+    Ensures 100% PII masking before writing via centralized security hook and thread-safe file appending.
     """
     if not workspace_id:
         raise ValueError("workspace_id is required to save trace.")
 
-    # Enforce PII masking on the trace data before writing to disk
-    sanitized_trace = mask_sensitive_data(trace_data)
+    # Enforce PII masking on the trace data before writing to disk through centralized hook
+    sanitized_trace = mask_for_trace(trace_data)
 
     ws_dir = get_workspace_dir(workspace_id, base_dir=base_dir)
     trace_file = ws_dir / "trace.jsonl"

@@ -1,4 +1,4 @@
-"""UC-03 Agent Loop for executing multi-tenant customer requests with tools, skills, and checkpointer memory."""
+"""UC-03 Agent Loop for executing multi-tenant customer requests with tools, skills, checkpointer memory, and security guards."""
 
 from __future__ import annotations
 
@@ -22,12 +22,25 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from agents.uc03_agent.prompt import build_uc03_system_prompt
 from memory.manager import ConversationMemoryManager
 from observability.tracer import HelpdeskTraceCallbackHandler
+from security.agent_guard import (
+    detect_sensitive_pii,
+    enforce_sensitive_reply_guard,
+    is_pii_type,
+    process_health_consent_turn,
+)
 from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
 from tools.grounding import find_ungrounded_facts
 from tools.identity import IdentityGuard
 from tools.langchain_tools import build_tools
 from tools.service import ToolService
 from tools.workspace import load_workspace
+
+if "PYTEST_CURRENT_TEST" not in os.environ:
+    try:
+        import dotenv
+        dotenv.load_dotenv()
+    except Exception:  # noqa: BLE001
+        pass
 
 logger = logging.getLogger("bizcare.agents.uc03")
 
@@ -69,8 +82,19 @@ class UC03Agent:
     def llm(self) -> BaseChatModel:
         if self._llm is None:
             model_name = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            self._llm = ChatOpenAI(model=model_name, temperature=0.0)
+            base_url = os.getenv("OPENAI_BASE_URL")
+            api_key = os.getenv("OPENAI_API_KEY")
+            kwargs: dict[str, Any] = {"model": model_name, "temperature": 0.0}
+            if base_url:
+                kwargs["base_url"] = base_url
+            if api_key:
+                kwargs["api_key"] = api_key
+            self._llm = ChatOpenAI(**kwargs)
         return self._llm
+
+    @property
+    def memory(self) -> ConversationMemoryManager:
+        return self._memory
 
     @property
     def memory_manager(self) -> ConversationMemoryManager:
@@ -89,7 +113,8 @@ class UC03Agent:
         session_id = session_id or "default_session"
 
         # 1. Load prior state from LangGraph checkpointer
-        state = self._memory.load_state(session_id)
+        conversation_state = self._memory.load_state(session_id)
+        state = conversation_state
         is_resumed = self._memory.has_state(session_id)
         actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
 
@@ -102,7 +127,56 @@ class UC03Agent:
         tracer.user_input = message
         tracer.root_run_id = run_id
 
-        # 2. Build turn context and available tools
+        # 2. Check for health consent workflow interception
+        consent_reply, updated_meta = process_health_consent_turn(
+            message=message,
+            metadata=state.metadata,
+            workspace_id=self.workspace_id,
+            conversation_id=session_id,
+        )
+        state.metadata = updated_meta
+
+        prior_messages = self._memory.load_messages(session_id)
+        conversation_history: list[BaseMessage] = [
+            m for m in prior_messages if not isinstance(m, SystemMessage)
+        ]
+
+        if consent_reply is not None:
+            # Direct response for health consent disclosure or decision confirmation
+            final_messages = [
+                *conversation_history,
+                HumanMessage(content=message),
+                AIMessage(content=consent_reply),
+            ]
+            state.turn_count = actual_turn_id
+            self._memory.save_state(
+                conversation_id=session_id,
+                state=state,
+                messages=final_messages,
+                run_id=run_id,
+            )
+            try:
+                tracer._finalize_and_save(status="success")
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Failed to finalize trace: %s", e)
+
+            return {
+                "reply": consent_reply,
+                "run_id": run_id,
+                "tool_calls_count": 0,
+                "ungrounded_facts": [],
+                "messages": [
+                    m.model_dump()
+                    if hasattr(m, "model_dump")
+                    else (m.dict() if hasattr(m, "dict") else str(m))
+                    for m in final_messages
+                ],
+                "trace": tracer.final_trace,
+                "verified_info": dict(state.verified_info),
+                "primary_intent": state.primary_intent,
+                "is_resumed": is_resumed,
+            }
+
         ctx = TurnContext(
             workspace_id=self.workspace_id,
             conversation_id=session_id,
@@ -116,7 +190,7 @@ class UC03Agent:
 
         base_system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
 
-        # Inject previously verified information into prompt to avoid redundant re-asking
+        # 3. Inject verified context if resuming an existing conversation
         context_guidance = ""
         if state.verified_info:
             context_lines = []
@@ -138,13 +212,22 @@ class UC03Agent:
                     + "\nTUYỆT ĐỐI KHÔNG hỏi lại khách hàng những thông tin đã xác minh ở trên. Hãy sử dụng trực tiếp để xử lý yêu cầu tiếp theo của khách."
                 )
 
-        full_system_prompt = base_system_prompt + context_guidance
+        # 4. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
+        detected_sensitive = detect_sensitive_pii(message)
+        has_pii = any(
+            is_pii_type(lbl)
+            for lbl, vals in detected_sensitive.items()
+            if vals and lbl not in ("cards", "bank_account")
+        )
+        if has_pii:
+            context_guidance += (
+                "\n\n[CẢNH BÁO BẢO MẬT DỮ LIỆU CÁ NHÂN]:\n"
+                "Khách hàng vừa cung cấp thông tin cá nhân/nhạy cảm (PII). "
+                "TUYỆT ĐỐI KHÔNG lặp lại bất kỳ thông tin nhạy cảm nào trong câu trả lời. "
+                "Hãy nhắc nhở khách hàng: 'Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat.'"
+            )
 
-        # 3. Load prior message history from checkpointer (excluding old SystemMessages)
-        prior_messages = self._memory.load_messages(session_id)
-        conversation_history: list[BaseMessage] = [
-            m for m in prior_messages if not isinstance(m, SystemMessage)
-        ]
+        full_system_prompt = base_system_prompt + context_guidance
 
         # Bind tools to the LLM
         bound_llm = self.llm.bind_tools(tools)
@@ -192,18 +275,17 @@ class UC03Agent:
                 ):
                     state.primary_intent = "booking_management"
 
-                tool = tool_map.get(tool_name)
-                if tool is not None:
+                tool_fn = tool_map.get(tool_name)
+                if tool_fn is not None:
                     try:
-                        res = tool.invoke(tool_args, config={"callbacks": [tracer]})
-                        tool_outputs.append(
-                            res if isinstance(res, dict) else {"result": res}
-                        )
+                        res = tool_fn.invoke(tool_args)
                         res_str = (
                             json.dumps(res, ensure_ascii=False)
                             if isinstance(res, dict)
                             else str(res)
                         )
+                        if isinstance(res, dict):
+                            tool_outputs.append(res)
 
                         # Capture verified info into state ONLY when tool execution is successful
                         if isinstance(res, dict) and res.get("status") in ("ok", "done"):
@@ -261,29 +343,33 @@ class UC03Agent:
             final_ai = self.llm.invoke(messages, config={"callbacks": [tracer]})
             final_reply = final_ai.content
 
+        # Enforce security reply guard: anti-repetition of sensitive numbers + customer reminder
+        final_reply = enforce_sensitive_reply_guard(str(final_reply), detected_sensitive)
+
         # Grounding check if tools were invoked
         ungrounded = []
         if tool_outputs and final_reply:
             try:
-                ungrounded = find_ungrounded_facts(str(final_reply), tool_outputs)
+                ungrounded = find_ungrounded_facts(
+                    str(final_reply),
+                    tool_outputs,
+                )
             except Exception as e:  # noqa: BLE001
-                logger.debug("Grounding check skipped: %s", e)
+                logger.warning("Grounding check failed: %s", e)
 
-        # 4. Update and persist state into SQLite checkpointer
+        # 4. Save state & message history back to SQLite checkpointer
         state.turn_count = actual_turn_id
-        try:
-            self._memory.save_state(
-                conversation_id=session_id,
-                state=state,
-                messages=messages,
-                run_id=run_id,
-            )
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Failed to persist conversation state to checkpointer: %s", e)
+        saved_state = self._memory.save_state(
+            conversation_id=session_id,
+            state=state,
+            messages=messages,
+            run_id=run_id,
+        )
 
-        # Finalize and persist observability trace
+        # Finalize and persist trace
         try:
-            tracer._finalize_and_save(status="success")
+            status = "flagged" if ungrounded else "success"
+            tracer._finalize_and_save(status=status)
         except Exception as e:  # noqa: BLE001
             logger.warning("Failed to finalize trace: %s", e)
 
@@ -299,7 +385,7 @@ class UC03Agent:
                 for m in messages
             ],
             "trace": tracer.final_trace,
-            "verified_info": dict(state.verified_info),
-            "primary_intent": state.primary_intent,
+            "verified_info": dict(saved_state.verified_info),
+            "primary_intent": saved_state.primary_intent,
             "is_resumed": is_resumed,
         }

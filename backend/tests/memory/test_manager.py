@@ -4,6 +4,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from memory.checkpoint import close_checkpointer
 from memory.manager import ConversationMemoryManager
+from memory.sanitizer import scan_for_unmasked_pii
 from memory.state import ConversationState
 
 
@@ -118,6 +119,7 @@ def test_manager_has_and_clear_state(tmp_path):
             workspace_id="moc-mien-florist",
             conversation_id="conv-temp",
             primary_intent="general_inquiry",
+            verified_info={"item": "hoa hồng"},
         ),
     )
     assert mgr.has_state("conv-temp")
@@ -148,5 +150,34 @@ def test_manager_monotonic_checkpoint_id(tmp_path):
     # Load state should return the last saved state (turn_count == 10)
     latest_state = mgr.load_state("conv-monotonic")
     assert latest_state.turn_count == 10
+
+    close_checkpointer("moc-mien-florist")
+
+
+def test_manager_zero_unmasked_pii_in_saved_state(tmp_path):
+    db_file = tmp_path / "pii_test.db"
+    mgr = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
+
+    sensitive_state = ConversationState(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-pii",
+        verified_info={
+            "cccd": "079201012345",
+            "card": "9704151234567890",
+            "phone": "0901234567",
+        },
+        metadata={"token": "sk-proj-supersecretkey1234567890"},
+    )
+    msgs = [HumanMessage(content="Mật khẩu của tôi là pass123456 và OTP: 998877")]
+
+    saved = mgr.save_state("conv-pii", sensitive_state, messages=msgs)
+    dumped = saved.model_dump()
+
+    violations = scan_for_unmasked_pii(dumped)
+    assert violations == []
+    assert saved.verified_info["cccd"] in ("[REDACTED_CCCD]", "[CCCD]")
+    assert saved.verified_info["card"] in ("[REDACTED_CARD]", "[TÀI KHOẢN]")
+    assert saved.verified_info["phone"] == "0901234567"
+    assert saved.metadata["token"] in ("[REDACTED_SECRET]", "[BÍ MẬT]")
 
     close_checkpointer("moc-mien-florist")

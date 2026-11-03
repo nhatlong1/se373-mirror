@@ -18,11 +18,18 @@ from memory.sanitizer import (
     sanitize_state_dict,
 )
 from memory.state import ConversationState
-from memory.thread import build_thread_id
+from memory.thread import assert_tenant_access, build_thread_id
+from security.hook import mask_for_checkpoint
 
 
 class ConversationMemoryManager:
-    """Manages conversational memory persistence and LangGraph checkpointer integration per workspace."""
+    """High-level conversation memory manager backed by LangGraph native SqliteSaver checkpointer.
+
+    Guarantees:
+    1. Multi-tenant isolation: threads are partitioned and validated per workspace.
+    2. Zero PII / secret leakage: all state and messages are sanitized prior to checkpoint persistence via centralized security hook.
+    3. Server restart resilience: state survives across process restarts via SQLite.
+    """
 
     def __init__(
         self,
@@ -115,8 +122,8 @@ class ConversationMemoryManager:
         if messages is not None:
             state_dict["messages"] = [sanitize_message(m) for m in messages]
 
-        # Ensure all channels are thoroughly sanitized before persisting to SQLite
-        clean_channels = sanitize_state_dict(state_dict)
+        # Enforce centralized security hook on state channels before persisting to SQLite
+        clean_channels = mask_for_checkpoint(sanitize_state_dict(state_dict))
 
         now = datetime.datetime.now(datetime.timezone.utc)
         now_iso = now.isoformat()
@@ -143,7 +150,7 @@ class ConversationMemoryManager:
             "turn_count": clean_channels.get("turn_count", 0),
         }
 
-        self._checkpointer.put(config, checkpoint, metadata, {})
+        self._checkpointer.put(config, checkpoint, metadata, channel_versions)
 
         return ConversationState(
             workspace_id=self.workspace_id,
@@ -171,7 +178,7 @@ class ConversationMemoryManager:
         )
 
     def clear_state(self, conversation_id: str) -> None:
-        """Clear conversation state (for user data erasure requests or session resets)."""
+        """Clear conversation state by overwriting with an empty checkpoint."""
         empty_state = ConversationState(
             workspace_id=self.workspace_id,
             conversation_id=conversation_id,
