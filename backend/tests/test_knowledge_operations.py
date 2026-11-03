@@ -1,5 +1,8 @@
 """Unit tests for Operations in-memory registry and stage progression state machine."""
 
+import asyncio
+import json
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -8,6 +11,7 @@ from services.knowledge.operations import (
     InvalidStageTransitionError,
     OperationNotFoundError,
     OperationsRegistry,
+    stream_operation_events,
 )
 from services.knowledge.schemas import (
     STAGE_SEQUENCES,
@@ -333,4 +337,161 @@ def test_list_operations_and_workspace_filtering():
 
     ws_c_ops = registry.list_operations(workspace_id="ws-C")
     assert len(ws_c_ops) == 0
+
+
+def test_operations_registry_bounded_history_retention():
+    """OperationsRegistry bounds finished operation history to max_history."""
+    max_history = 3
+    registry = OperationsRegistry(max_history=max_history, ttl_seconds=3600.0)
+
+    # Register 1 in-flight operation
+    h_inflight = registry.register(kind=OperationKind.INGEST, workspace_id="ws-1", doc_id="inflight.md")
+
+    # Register and complete 5 operations
+    handles = [
+        registry.register(kind=OperationKind.INGEST, workspace_id="ws-1", doc_id=f"doc_{i}.md")
+        for i in range(5)
+    ]
+
+    for i, h in enumerate(handles):
+        registry.record(
+            make_event(
+                h.op_id,
+                OperationKind.INGEST,
+                OperationStage.ACTIVE,
+                status=OperationStatus.SUCCEEDED,
+                seq=1,
+            )
+        )
+
+    # The first 2 finished operations should have been pruned
+    assert registry.get(handles[0].op_id) is None
+    assert registry.get(handles[1].op_id) is None
+
+    # The last 3 finished operations should be retained
+    assert registry.get(handles[2].op_id) is not None
+    assert registry.get(handles[3].op_id) is not None
+    assert registry.get(handles[4].op_id) is not None
+
+    # In-flight operation must NEVER be pruned
+    assert registry.get(h_inflight.op_id) is not None
+
+
+def test_operations_registry_ttl_expiration_pruning():
+    """OperationsRegistry evicts finished operations older than TTL."""
+    registry = OperationsRegistry(max_history=100, ttl_seconds=0.05)
+    h = registry.register(kind=OperationKind.INGEST, workspace_id="ws-1", doc_id="ttl.md")
+    registry.record(
+        make_event(
+            h.op_id,
+            OperationKind.INGEST,
+            OperationStage.ACTIVE,
+            status=OperationStatus.SUCCEEDED,
+            seq=1,
+        )
+    )
+
+    assert registry.get(h.op_id) is not None
+
+    time.sleep(0.06)
+    pruned = registry.prune()
+    assert pruned == 1
+    assert registry.get(h.op_id) is None
+
+
+@pytest.mark.asyncio
+async def test_stream_operation_events_coalesces_intermediate_progress_events():
+    """SSE stream coalesces intermediate progress events for slow subscribers."""
+    registry = OperationsRegistry()
+    handle = registry.register(
+        kind=OperationKind.INGEST,
+        workspace_id="ws-coalesce",
+        doc_id="coalesce.md",
+    )
+    op_id = handle.op_id
+
+    received: list[dict] = []
+
+    async def consume_stream():
+        async for chunk in stream_operation_events(registry, op_id):
+            assert chunk.startswith("data: ")
+            payload = json.loads(chunk[len("data: ") : -2])
+            received.append(payload)
+
+    # Start consumer task so it subscribes and receives initial QUEUED replay
+    task = asyncio.create_task(consume_stream())
+    await asyncio.sleep(0.01)
+
+    # Synchronously record multiple intermediate progress events without yielding to event loop
+    for p in range(1, 6):
+        registry.record(
+            make_event(
+                op_id,
+                OperationKind.INGEST,
+                OperationStage.EMBEDDED,
+                seq=p,
+                progress=(p, 5),
+            )
+        )
+
+    # Record terminal SUCCEEDED
+    registry.record(
+        make_event(
+            op_id,
+            OperationKind.INGEST,
+            OperationStage.ACTIVE,
+            status=OperationStatus.SUCCEEDED,
+            seq=6,
+            doc_state=DocumentState.ACTIVE,
+            version=1,
+        )
+    )
+
+    await asyncio.wait_for(task, timeout=1.0)
+
+    # Should receive:
+    # 1. Initial QUEUED replay
+    # 2. Latest intermediate progress event (progress=[5, 5]) - skipping [1, 5]..[4, 5]
+    # 3. Terminal event SUCCEEDED
+    assert len(received) == 3
+    assert received[0]["status"] == "QUEUED"
+    assert received[1]["stage"] == "EMBEDDED"
+    assert received[1]["progress"] == [5, 5]
+    assert received[2]["status"] == "SUCCEEDED"
+    assert received[2]["stage"] == "ACTIVE"
+
+
+def test_ingest_directory_not_in_static_stage_sequences():
+    """INGEST_DIRECTORY is not part of static STAGE_SEQUENCES and handles aggregate events."""
+    assert OperationKind.INGEST_DIRECTORY not in STAGE_SEQUENCES
+    assert len(STAGE_SEQUENCES) == 5
+
+    # OperationsRegistry still allows registering and recording events for INGEST_DIRECTORY
+    registry = OperationsRegistry()
+    handle = registry.register(
+        kind=OperationKind.INGEST_DIRECTORY,
+        workspace_id="ws-dir",
+        doc_id="directory/",
+    )
+    assert handle.kind == OperationKind.INGEST_DIRECTORY
+
+    # Emit aggregate event without static stage progression validation error
+    event = OperationEvent(
+        op_id=handle.op_id,
+        kind=OperationKind.INGEST_DIRECTORY,
+        workspace_id="ws-dir",
+        doc_id="directory/",
+        seq=1,
+        at=datetime.now(UTC),
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.ACTIVE,
+        stage_index=0,
+        stage_count=1,
+        progress=(3, 10),
+    )
+    registry.record(event)
+    saved = registry.get(handle.op_id)
+    assert saved is not None
+    assert saved.progress == (3, 10)
+
 

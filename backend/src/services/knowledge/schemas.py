@@ -369,10 +369,6 @@ STAGE_SEQUENCES: dict[OperationKind, list[OperationStage]] = {
         OperationStage.ACCEPTED,
         OperationStage.DELETED,
     ],
-    OperationKind.INGEST_DIRECTORY: [
-        OperationStage.ACCEPTED,
-        OperationStage.ACTIVE,
-    ],
 }
 
 

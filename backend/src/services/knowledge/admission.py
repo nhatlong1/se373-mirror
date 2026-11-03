@@ -54,6 +54,7 @@ class AdmissionGate:
         self.embed_semaphore = asyncio.Semaphore(embed_limit)
         self._ws_semaphores: dict[str, asyncio.Semaphore] = {}
         self._active_ws_slots: dict[str, int] = {}
+        self._ws_waiters: dict[str, list[object]] = {}
 
         self._active_docs: set[str] = set()
         self._doc_waiters: dict[str, list[asyncio.Event]] = {}
@@ -229,24 +230,48 @@ class AdmissionGate:
             doc_id: Normalized path or identifier of the target document.
 
         Raises:
-            QueueFullError: If the document's wait queue has reached capacity.
+            QueueFullError: If the document's wait queue or workspace queue has reached capacity.
             asyncio.CancelledError: If admission was cancelled while waiting.
         """
-        key = await self._acquire_document_gate(workspace_id, doc_id)
+        # Workspace wait queue saturation fast-fail before holding document gate or slots
+        ws_waiters = self._ws_waiters.setdefault(workspace_id, [])
+        if len(ws_waiters) >= self._ws_limit:
+            raise QueueFullError(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                limit=self._ws_limit,
+            )
 
-        doc_acquired = True
+        waiter_token = object()
+        ws_waiters.append(waiter_token)
+        doc_acquired = False
         ws_acquired = False
+        key = None
         try:
+            # 1. Document Gate
+            key = await self._acquire_document_gate(workspace_id, doc_id)
+            doc_acquired = True
+
             # 2. Workspace Slot
             await self._acquire_ws_slot(workspace_id)
             ws_acquired = True
 
+            # Successfully acquired workspace slot; no longer waiting in workspace queue
+            if waiter_token in ws_waiters:
+                ws_waiters.remove(waiter_token)
+                if not ws_waiters:
+                    self._ws_waiters.pop(workspace_id, None)
+
             # 3. Global Slot
             await self._acquire_global(workspace_id)
         except (Exception, asyncio.CancelledError):
+            if waiter_token in ws_waiters:
+                ws_waiters.remove(waiter_token)
+                if not ws_waiters:
+                    self._ws_waiters.pop(workspace_id, None)
             if ws_acquired:
                 self._release_ws_slot(workspace_id)
-            if doc_acquired:
+            if doc_acquired and key is not None:
                 self._release_doc_gate(key)
             raise
 
@@ -309,6 +334,17 @@ class AdmissionGate:
         """
         key = self._make_key(workspace_id, doc_id)
         return len(self._doc_waiters.get(key, []))
+
+    def get_workspace_queue_depth(self, workspace_id: str) -> int:
+        """Return the number of waiters currently queued in a workspace.
+
+        Args:
+            workspace_id: Unique identifier of the tenant workspace.
+
+        Returns:
+            Count of waiting operations currently enqueued for this workspace.
+        """
+        return len(self._ws_waiters.get(workspace_id, []))
 
     def get_active_workspace_count(self, workspace_id: str) -> int:
         """Return the number of active operations currently in flight in a workspace.
@@ -391,8 +427,19 @@ class DirectoryAdmissionSession:
         self._cancelled = False
         self._shadow_slot_held = True
         self._active_children_count = 0
+        self._waiting_children_count = 0
         self._child_limit_sem = asyncio.Semaphore(gate._ws_limit)
         self._swap_lock = asyncio.Lock()
+
+    @property
+    def active_children_count(self) -> int:
+        """Return number of currently active child operations."""
+        return self._active_children_count
+
+    @property
+    def shadow_slot_held(self) -> bool:
+        """Return whether the shadow slot is currently held by this session."""
+        return self._shadow_slot_held
 
     @property
     def is_cancelled(self) -> bool:
@@ -423,9 +470,12 @@ class DirectoryAdmissionSession:
         # 1. Document Gate (zero await between check and queue enqueue)
         key = await self._gate._acquire_document_gate(self._workspace_id, doc_id)
 
-        doc_acquired = True
+        doc_gate_key = key
         child_sem_acquired = False
+        held_shadow = False
         ws_expanded = False
+        is_waiting_ws = False
+
         try:
             # 2. Bounded concurrency up to W children within the directory
             await self._child_limit_sem.acquire()
@@ -434,31 +484,56 @@ class DirectoryAdmissionSession:
                 raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
 
             # 3. Workspace capacity check with shadow slot swapping
+            # Synchronous state check inside _swap_lock
             async with self._swap_lock:
+                if self._cancelled:
+                    raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
                 if self._shadow_slot_held:
                     self._shadow_slot_held = False
                     self._active_children_count += 1
+                    held_shadow = True
                 else:
-                    await self._gate._acquire_ws_slot(self._workspace_id)
-                    ws_expanded = True
+                    self._waiting_children_count += 1
+                    is_waiting_ws = True
+
+            # If expanding slot, await semaphore OUTSIDE _swap_lock to prevent deadlock!
+            if not held_shadow:
+                await self._gate._acquire_ws_slot(self._workspace_id)
+                ws_expanded = True
+                async with self._swap_lock:
+                    is_waiting_ws = False
+                    self._waiting_children_count = max(0, self._waiting_children_count - 1)
                     self._active_children_count += 1
 
             # 4. Global Slot with fair scheduling
             await self._gate._acquire_global(self._workspace_id)
         except (Exception, asyncio.CancelledError):
             if ws_expanded:
-                self._gate._release_ws_slot(self._workspace_id)
                 async with self._swap_lock:
-                    self._active_children_count -= 1
-            elif child_sem_acquired and not self._shadow_slot_held:
-                async with self._swap_lock:
-                    self._active_children_count -= 1
-                    if self._active_children_count == 0:
+                    if not is_waiting_ws:
+                        self._active_children_count = max(0, self._active_children_count - 1)
+                    else:
+                        self._waiting_children_count = max(0, self._waiting_children_count - 1)
+
+                    if self._active_children_count == 0 and self._waiting_children_count == 0:
                         self._shadow_slot_held = True
+                    else:
+                        self._gate._release_ws_slot(self._workspace_id)
+            elif held_shadow:
+                async with self._swap_lock:
+                    self._active_children_count = max(0, self._active_children_count - 1)
+                    if self._active_children_count == 0 and self._waiting_children_count == 0:
+                        self._shadow_slot_held = True
+                    else:
+                        self._gate._release_ws_slot(self._workspace_id)
+            elif is_waiting_ws:
+                async with self._swap_lock:
+                    self._waiting_children_count = max(0, self._waiting_children_count - 1)
+
             if child_sem_acquired:
                 self._child_limit_sem.release()
-            if doc_acquired:
-                self._gate._release_doc_gate(key)
+            if doc_gate_key is not None:
+                self._gate._release_doc_gate(doc_gate_key)
             raise
 
     async def release_child(self, doc_id: str) -> None:
@@ -472,8 +547,8 @@ class DirectoryAdmissionSession:
 
         # 2. Workspace capacity: reclaim shadow slot or release expanded slot
         async with self._swap_lock:
-            self._active_children_count -= 1
-            if self._active_children_count == 0:
+            self._active_children_count = max(0, self._active_children_count - 1)
+            if self._active_children_count == 0 and self._waiting_children_count == 0:
                 self._shadow_slot_held = True
             else:
                 self._gate._release_ws_slot(self._workspace_id)

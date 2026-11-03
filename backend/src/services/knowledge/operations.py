@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Callable
@@ -41,8 +42,21 @@ class InvalidStageTransitionError(ValueError):
 class OperationsRegistry:
     """In-memory registry maintaining operation snapshots and stage progression validation."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        max_history: int = 1000,
+        ttl_seconds: float = 3600.0,
+    ) -> None:
+        """Initialize operations registry with bounded retention and TTL for finished operations.
+
+        Args:
+            max_history: Maximum finished operations retained in memory before pruning.
+            ttl_seconds: Time-to-live in seconds for finished operations before eviction.
+        """
+        self._max_history = max_history
+        self._ttl_seconds = ttl_seconds
         self._operations: dict[str, OperationEvent] = {}
+        self._finished_ops: dict[str, float] = {}
         self._subscribers: list[
             tuple[Callable[[OperationEvent], None], str | None, str | None]
         ] = []
@@ -192,7 +206,49 @@ class OperationsRegistry:
 
             self._operations[event.op_id] = event
 
+            if event.status in TERMINAL_STATUSES:
+                if event.op_id not in self._finished_ops:
+                    self._finished_ops[event.op_id] = time.monotonic()
+                self._prune_finished()
+
         self._notify(event)
+
+    def prune(self, now: float | None = None) -> int:
+        """Prune finished operations exceeding max_history or older than TTL.
+
+        Args:
+            now: Optional reference timestamp in monotonic seconds for testing.
+
+        Returns:
+            Count of pruned operations.
+        """
+        with self._lock:
+            return self._prune_finished(now)
+
+    def _prune_finished(self, now: float | None = None) -> int:
+        """Internal helper for pruning finished operations. Must hold self._lock."""
+        if now is None:
+            now = time.monotonic()
+
+        pruned_count = 0
+        if self._ttl_seconds is not None:
+            expired_op_ids = [
+                op_id
+                for op_id, finished_at in self._finished_ops.items()
+                if now - finished_at > self._ttl_seconds
+            ]
+            for op_id in expired_op_ids:
+                self._finished_ops.pop(op_id, None)
+                self._operations.pop(op_id, None)
+                pruned_count += 1
+
+        while len(self._finished_ops) > self._max_history:
+            oldest_op_id, _ = next(iter(self._finished_ops.items()))
+            self._finished_ops.pop(oldest_op_id, None)
+            self._operations.pop(oldest_op_id, None)
+            pruned_count += 1
+
+        return pruned_count
 
     def subscribe(
         self,
@@ -273,6 +329,45 @@ class OperationsRegistry:
             ]
 
 
+class CoalescingQueue:
+    """Async event queue with per-operation intermediate progress event coalescing."""
+
+    def __init__(self) -> None:
+        self._events: list[OperationEvent] = []
+        self._event_ready = asyncio.Event()
+
+    def put(self, event: OperationEvent) -> None:
+        """Add an event, coalescing intermediate progress events for the same operation."""
+        is_terminal = event.status in TERMINAL_STATUSES
+
+        if not is_terminal:
+            for idx, existing in enumerate(self._events):
+                if (
+                    existing.op_id == event.op_id
+                    and existing.status not in TERMINAL_STATUSES
+                    and (
+                        existing.stage == event.stage
+                        or (existing.progress is not None and event.progress is not None)
+                    )
+                ):
+                    self._events[idx] = event
+                    return
+
+        self._events.append(event)
+        self._event_ready.set()
+
+    async def get(self) -> OperationEvent:
+        """Retrieve next event from the queue."""
+        while not self._events:
+            self._event_ready.clear()
+            await self._event_ready.wait()
+
+        event = self._events.pop(0)
+        if not self._events:
+            self._event_ready.clear()
+        return event
+
+
 async def stream_operation_events(
     registry: OperationsRegistry,
     op_id: str,
@@ -293,12 +388,12 @@ async def stream_operation_events(
         raise OperationNotFoundError(f"Operation {op_id} does not exist.")
 
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[OperationEvent] = asyncio.Queue()
+    queue = CoalescingQueue()
 
     def on_event(event: OperationEvent) -> None:
         try:
             if not loop.is_closed():
-                loop.call_soon_threadsafe(queue.put_nowait, event)
+                loop.call_soon_threadsafe(queue.put, event)
         except RuntimeError:
             pass
 
@@ -331,12 +426,12 @@ async def stream_workspace_operations(
         Async iterator yielding persistent SSE formatted event chunks and comments.
     """
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[OperationEvent] = asyncio.Queue()
+    queue = CoalescingQueue()
 
     def on_event(event: OperationEvent) -> None:
         try:
             if not loop.is_closed():
-                loop.call_soon_threadsafe(queue.put_nowait, event)
+                loop.call_soon_threadsafe(queue.put, event)
         except RuntimeError:
             pass
 

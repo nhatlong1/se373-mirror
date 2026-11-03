@@ -560,4 +560,175 @@ async def test_directory_organic_noop_bypasses_downstream_work() -> None:
         assert downstream_work_executed == ["file2.md"]
 
 
+@pytest.mark.asyncio
+async def test_directory_child_expansion_deadlock_free_under_workspace_contention() -> None:
+    """Directory child expansion does not deadlock when workspace slots are contended."""
+    ws_limit = 2
+    gate = AdmissionGate(global_limit=10, ws_limit=ws_limit, queue_limit=5)
+    workspace_id = "ws-deadlock-01"
+
+    child1_running = asyncio.Event()
+    child1_finish = asyncio.Event()
+    child2_entered = asyncio.Event()
+    ext_running = asyncio.Event()
+    ext_finish = asyncio.Event()
+
+    async with gate.admit_directory(workspace_id, parent_id="parent-dl") as session:
+        # Child 1 claims shadow slot
+        async def run_child1() -> None:
+            async with session.admit_child("child1.md"):
+                child1_running.set()
+                await child1_finish.wait()
+
+        # External task claims second workspace slot
+        async def run_external() -> None:
+            async with gate.admit(workspace_id, "ext.md"):
+                ext_running.set()
+                await ext_finish.wait()
+
+        # Child 2 must expand workspace slot when both are in use
+        async def run_child2() -> None:
+            async with session.admit_child("child2.md"):
+                child2_entered.set()
+
+        t_child1 = asyncio.create_task(run_child1())
+        await child1_running.wait()
+
+        t_ext = asyncio.create_task(run_external())
+        await ext_running.wait()
+
+        # Both slots in workspace are now active
+        assert gate.get_active_workspace_count(workspace_id) == ws_limit
+
+        # Child 2 tries to expand; must wait on workspace semaphore
+        t_child2 = asyncio.create_task(run_child2())
+        await asyncio.sleep(0.02)
+        assert not child2_entered.is_set()
+
+        # In-flight child 1 completes and releases slot without deadlock
+        child1_finish.set()
+        await asyncio.wait_for(t_child1, timeout=1.0)
+
+        # Child 2 receives the freed slot and enters successfully
+        await asyncio.wait_for(child2_entered.wait(), timeout=1.0)
+        assert child2_entered.is_set()
+        await t_child2
+
+        # Finish external task
+        ext_finish.set()
+        await asyncio.wait_for(t_ext, timeout=1.0)
+
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_directory_child_expansion_cancellation_no_slot_corruption() -> None:
+    """Cancelling a child waiting for slot expansion does not corrupt shadow slot or active counts."""
+    ws_limit = 2
+    gate = AdmissionGate(global_limit=10, ws_limit=ws_limit, queue_limit=5)
+    workspace_id = "ws-cancel-slot-01"
+
+    child1_running = asyncio.Event()
+    child1_finish = asyncio.Event()
+    ext_running = asyncio.Event()
+    ext_finish = asyncio.Event()
+
+    async with gate.admit_directory(workspace_id, parent_id="parent-corrupt-check") as session:
+        async def run_child1() -> None:
+            async with session.admit_child("child1.md"):
+                child1_running.set()
+                await child1_finish.wait()
+
+        async def run_external() -> None:
+            async with gate.admit(workspace_id, "ext.md"):
+                ext_running.set()
+                await ext_finish.wait()
+
+        t_child1 = asyncio.create_task(run_child1())
+        await child1_running.wait()
+
+        t_ext = asyncio.create_task(run_external())
+        await ext_running.wait()
+
+        assert gate.get_active_workspace_count(workspace_id) == ws_limit
+
+        # Child 2 starts and blocks waiting for workspace slot expansion
+        t_child2 = asyncio.create_task(session.acquire_child("child2.md"))
+        await asyncio.sleep(0.02)
+
+        # Cancel child 2 while it is waiting for slot expansion
+        t_child2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_child2
+
+        # Invariant checks: child 1 is still active, shadow slot NOT restored prematurely
+        assert session.active_children_count == 1
+        assert session.shadow_slot_held is False
+
+        # Release child 1 and external task
+        child1_finish.set()
+        await t_child1
+        ext_finish.set()
+        await t_ext
+
+        # Once child 1 exits, shadow slot is properly reclaimed
+        assert session.active_children_count == 0
+        assert session.shadow_slot_held is True
+
+    # Upon directory exit, shadow slot is released and total active count is 0
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_workspace_queue_saturation_fast_fails_with_queue_full_error() -> None:
+    """Workspace-level queue depth saturation immediately fast-fails new requests."""
+    ws_limit = 2
+    gate = AdmissionGate(global_limit=10, ws_limit=ws_limit, queue_limit=5)
+    workspace_id = "ws-sat-test"
+
+    running = asyncio.Event()
+    e1, e2 = asyncio.Event(), asyncio.Event()
+
+    async def worker(doc: str, entered: asyncio.Event) -> None:
+        async with gate.admit(workspace_id, doc):
+            entered.set()
+            await running.wait()
+
+    t1 = asyncio.create_task(worker("doc1.md", e1))
+    t2 = asyncio.create_task(worker("doc2.md", e2))
+    await e1.wait()
+    await e2.wait()
+
+    assert gate.get_active_workspace_count(workspace_id) == ws_limit
+
+    # Enqueue 2 requests on distinct documents (saturating the workspace queue depth W=2)
+    t3 = asyncio.create_task(gate.acquire(workspace_id, "doc3.md"))
+    t4 = asyncio.create_task(gate.acquire(workspace_id, "doc4.md"))
+    await asyncio.sleep(0.02)
+
+    assert gate.get_workspace_queue_depth(workspace_id) == ws_limit
+
+    # 5th request across any document must fast-fail with QueueFullError immediately
+    with pytest.raises(QueueFullError) as exc_info:
+        await gate.acquire(workspace_id, "doc5.md")
+
+    assert exc_info.value.workspace_id == workspace_id
+    assert exc_info.value.doc_id == "doc5.md"
+    assert exc_info.value.limit == ws_limit
+
+    # Release running tasks and drain queued tasks
+    running.set()
+    await asyncio.gather(t1, t2)
+
+    await t3
+    gate.release(workspace_id, "doc3.md")
+
+    await t4
+    gate.release(workspace_id, "doc4.md")
+
+    assert gate.get_workspace_queue_depth(workspace_id) == 0
+    assert gate.get_active_workspace_count(workspace_id) == 0
+
+
+
 
