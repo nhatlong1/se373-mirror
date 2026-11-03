@@ -35,6 +35,15 @@ Defines transition event types recorded in append-only audit logs: `ingest`, `in
 ### DocType (Format normalization)
 Defines document source formats supported by normalization and parsing engines: `markdown`, `html`, `pdf`, `csv`, `xlsx`, `txt`.
 
+### OperationKind (Lifecycle operation kinds)
+Defines supported mutating operation workflows: `ingest`, `index`, `rollback`, `retract`, `delete`, `ingest_directory`.
+
+### OperationStage (Pipeline stage progression)
+Defines discrete progress milestones: `ACCEPTED`, `PARSED`, `EMBEDDED`, `STORED`, `ACTIVE`, `RETRACTED`, `DELETED`.
+
+### OperationStatus (Execution state)
+Defines current execution outcome: `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `UNCHANGED`, `SKIPPED`, `CANCELLED`.
+
 ## Storage and manifest contracts architecture
 
 Object store persistence in SeaweedFS is organized around a tripartite metadata model:
@@ -401,6 +410,59 @@ Represents the cached index stored at `index.json` in the root of the workspace 
 }
 ```
 
+---
+
+## Operations and event streaming contracts architecture
+
+The operations registry and SSE streaming layers utilize standardized models for tracking and dispatching asynchronous lifecycle tasks:
+
+### OperationHandle (Asynchronous submission handle)
+
+Returned in HTTP 202 Accepted responses upon admitting an operation to the admission gate.
+
+#### Fields
+
+- `op_id` (`str`): Unique operation identifier (e.g. `op_a1b2c3d4e5f60718`). Required.
+- `workspace_id` (`str`): Tenant workspace identifier. Required.
+- `doc_id` (`str`): Normalized relative document path. Required.
+- `kind` (`OperationKind`): Operation kind (`ingest`, `index`, `rollback`, `retract`, `delete`, `ingest_directory`). Required.
+- `parent_id` (`str | None`): Parent operation ID for child directory tasks. Defaults to `None`.
+- `status` (`OperationStatus`): Initial admission status, defaults to `QUEUED`.
+- `submitted_at` (`datetime`): UTC timestamp when admitted. Required.
+
+### OperationEvent (Snapshot and progress event)
+
+Represents an in-flight progress transition or final terminal event for an operation.
+
+#### Fields
+
+- `op_id` (`str`): Unique operation identifier. Required.
+- `parent_id` (`str | None`): Parent operation ID if part of a directory batch. Defaults to `None`.
+- `kind` (`OperationKind`): Operation kind. Required.
+- `workspace_id` (`str`): Tenant workspace identifier. Required.
+- `doc_id` (`str`): Document path. Required.
+- `seq` (`int`): Monotonically increasing sequence number per operation. Required.
+- `at` (`datetime`): UTC timestamp of the event. Required.
+- `status` (`OperationStatus`): Execution status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `UNCHANGED`, `SKIPPED`, `CANCELLED`). Required.
+- `stage` (`OperationStage`): Current pipeline stage. Required.
+- `stage_index` (`int`): Zero-based index in the kind's stage sequence. Required.
+- `stage_count` (`int`): Total stage count in the kind's sequence. Required.
+- `progress` (`tuple[int, int] | None`): Sub-stage counter, e.g. `(completed, total)`. Defaults to `None`.
+- `failed_stage` (`OperationStage | None`): Stage where failure occurred if `status == FAILED`. Defaults to `None`.
+- `error` (`ErrorInfo | None`): Structured error code and message. Defaults to `None`.
+- `doc_state` (`DocumentState | None`): Resulting object store lifecycle state. Defaults to `None`.
+- `version` (`int | None`): Target document version number. Defaults to `None`.
+
+### ErrorInfo (Structured error payload)
+
+Captures stable, machine-readable error codes and safe messages:
+
+#### Fields
+
+- `code` (`str`): Machine-readable error code (e.g. `PARSE_FAILED`, `EMBED_REJECTED`, `QUEUE_FULL`). Required.
+- `message` (`str`): Safe, human-readable error description. Required.
+
+
 ### Class specification: AuditEvent
 
 Represents an append-only lifecycle event stored under `audit/{doc_key}/{utc_ts}-{event_id}.json`.
@@ -592,6 +654,59 @@ Represents a processed chunk prepared for embedding and vector upsert.
 }
 ```
 
+---
+
+## Operations and event streaming contracts architecture
+
+The operations registry and SSE streaming layers utilize standardized models for tracking and dispatching asynchronous lifecycle tasks:
+
+### OperationHandle (Asynchronous submission handle)
+
+Returned in HTTP 202 Accepted responses upon admitting an operation to the admission gate.
+
+#### Fields
+
+- `op_id` (`str`): Unique operation identifier (e.g. `op_a1b2c3d4e5f60718`). Required.
+- `workspace_id` (`str`): Tenant workspace identifier. Required.
+- `doc_id` (`str`): Normalized relative document path. Required.
+- `kind` (`OperationKind`): Operation kind (`ingest`, `index`, `rollback`, `retract`, `delete`, `ingest_directory`). Required.
+- `parent_id` (`str | None`): Parent operation ID for child directory tasks. Defaults to `None`.
+- `status` (`OperationStatus`): Initial admission status, defaults to `QUEUED`.
+- `submitted_at` (`datetime`): UTC timestamp when admitted. Required.
+
+### OperationEvent (Snapshot and progress event)
+
+Represents an in-flight progress transition or final terminal event for an operation.
+
+#### Fields
+
+- `op_id` (`str`): Unique operation identifier. Required.
+- `parent_id` (`str | None`): Parent operation ID if part of a directory batch. Defaults to `None`.
+- `kind` (`OperationKind`): Operation kind. Required.
+- `workspace_id` (`str`): Tenant workspace identifier. Required.
+- `doc_id` (`str`): Document path. Required.
+- `seq` (`int`): Monotonically increasing sequence number per operation. Required.
+- `at` (`datetime`): UTC timestamp of the event. Required.
+- `status` (`OperationStatus`): Execution status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `UNCHANGED`, `SKIPPED`, `CANCELLED`). Required.
+- `stage` (`OperationStage`): Current pipeline stage. Required.
+- `stage_index` (`int`): Zero-based index in the kind's stage sequence. Required.
+- `stage_count` (`int`): Total stage count in the kind's sequence. Required.
+- `progress` (`tuple[int, int] | None`): Sub-stage counter, e.g. `(completed, total)`. Defaults to `None`.
+- `failed_stage` (`OperationStage | None`): Stage where failure occurred if `status == FAILED`. Defaults to `None`.
+- `error` (`ErrorInfo | None`): Structured error code and message. Defaults to `None`.
+- `doc_state` (`DocumentState | None`): Resulting object store lifecycle state. Defaults to `None`.
+- `version` (`int | None`): Target document version number. Defaults to `None`.
+
+### ErrorInfo (Structured error payload)
+
+Captures stable, machine-readable error codes and safe messages:
+
+#### Fields
+
+- `code` (`str`): Machine-readable error code (e.g. `PARSE_FAILED`, `EMBED_REJECTED`, `QUEUE_FULL`). Required.
+- `message` (`str`): Safe, human-readable error description. Required.
+
+
 ### Class specification: RawChunk
 
 Represents a structural chunk emitted by StructureAwareChunker before pipeline metadata stamping.
@@ -724,3 +839,56 @@ Summarizes the outcome of a batch directory ingestion run.
   }
 }
 ```
+
+---
+
+## Operations and event streaming contracts architecture
+
+The operations registry and SSE streaming layers utilize standardized models for tracking and dispatching asynchronous lifecycle tasks:
+
+### OperationHandle (Asynchronous submission handle)
+
+Returned in HTTP 202 Accepted responses upon admitting an operation to the admission gate.
+
+#### Fields
+
+- `op_id` (`str`): Unique operation identifier (e.g. `op_a1b2c3d4e5f60718`). Required.
+- `workspace_id` (`str`): Tenant workspace identifier. Required.
+- `doc_id` (`str`): Normalized relative document path. Required.
+- `kind` (`OperationKind`): Operation kind (`ingest`, `index`, `rollback`, `retract`, `delete`, `ingest_directory`). Required.
+- `parent_id` (`str | None`): Parent operation ID for child directory tasks. Defaults to `None`.
+- `status` (`OperationStatus`): Initial admission status, defaults to `QUEUED`.
+- `submitted_at` (`datetime`): UTC timestamp when admitted. Required.
+
+### OperationEvent (Snapshot and progress event)
+
+Represents an in-flight progress transition or final terminal event for an operation.
+
+#### Fields
+
+- `op_id` (`str`): Unique operation identifier. Required.
+- `parent_id` (`str | None`): Parent operation ID if part of a directory batch. Defaults to `None`.
+- `kind` (`OperationKind`): Operation kind. Required.
+- `workspace_id` (`str`): Tenant workspace identifier. Required.
+- `doc_id` (`str`): Document path. Required.
+- `seq` (`int`): Monotonically increasing sequence number per operation. Required.
+- `at` (`datetime`): UTC timestamp of the event. Required.
+- `status` (`OperationStatus`): Execution status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `UNCHANGED`, `SKIPPED`, `CANCELLED`). Required.
+- `stage` (`OperationStage`): Current pipeline stage. Required.
+- `stage_index` (`int`): Zero-based index in the kind's stage sequence. Required.
+- `stage_count` (`int`): Total stage count in the kind's sequence. Required.
+- `progress` (`tuple[int, int] | None`): Sub-stage counter, e.g. `(completed, total)`. Defaults to `None`.
+- `failed_stage` (`OperationStage | None`): Stage where failure occurred if `status == FAILED`. Defaults to `None`.
+- `error` (`ErrorInfo | None`): Structured error code and message. Defaults to `None`.
+- `doc_state` (`DocumentState | None`): Resulting object store lifecycle state. Defaults to `None`.
+- `version` (`int | None`): Target document version number. Defaults to `None`.
+
+### ErrorInfo (Structured error payload)
+
+Captures stable, machine-readable error codes and safe messages:
+
+#### Fields
+
+- `code` (`str`): Machine-readable error code (e.g. `PARSE_FAILED`, `EMBED_REJECTED`, `QUEUE_FULL`). Required.
+- `message` (`str`): Safe, human-readable error description. Required.
+
