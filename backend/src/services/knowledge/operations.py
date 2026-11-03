@@ -1,8 +1,11 @@
 """In-memory operations registry and static stage state machine."""
 
+import asyncio
 import logging
 import threading
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Callable
 from uuid import uuid4
 
 from services.knowledge.schemas import (
@@ -40,6 +43,9 @@ class OperationsRegistry:
 
     def __init__(self) -> None:
         self._operations: dict[str, OperationEvent] = {}
+        self._subscribers: list[
+            tuple[Callable[[OperationEvent], None], str | None, str | None]
+        ] = []
         self._lock = threading.Lock()
 
     def register(
@@ -134,6 +140,68 @@ class OperationsRegistry:
 
             self._operations[event.op_id] = event
 
+            # Snapshot matching callbacks to invoke outside the lock
+            callbacks: list[Callable[[OperationEvent], None]] = []
+            for cb, target_op_id, target_ws_id in self._subscribers:
+                if target_op_id is not None and target_op_id != event.op_id:
+                    continue
+                if target_ws_id is not None and target_ws_id != event.workspace_id:
+                    continue
+                callbacks.append(cb)
+
+        for cb in callbacks:
+            try:
+                cb(event)
+            except Exception:
+                logger.exception(
+                    "Swallowed error in subscriber callback for op %s", event.op_id
+                )
+
+    def subscribe(
+        self,
+        callback: Callable[[OperationEvent], None],
+        *,
+        op_id: str | None = None,
+        workspace_id: str | None = None,
+        replay: bool = True,
+    ) -> Callable[[], None]:
+        """Subscribe to operation events, with optional op_id / workspace_id filtering and initial replay."""
+        with self._lock:
+            if op_id is not None and op_id not in self._operations:
+                raise OperationNotFoundError(f"Operation {op_id} does not exist.")
+
+            sub_entry = (callback, op_id, workspace_id)
+            self._subscribers.append(sub_entry)
+
+            replays: list[OperationEvent] = []
+            if replay:
+                if op_id is not None:
+                    event = self._operations.get(op_id)
+                    if event is not None:
+                        replays.append(event)
+                elif workspace_id is not None:
+                    replays.extend(
+                        ev
+                        for ev in self._operations.values()
+                        if ev.workspace_id == workspace_id
+                    )
+
+        # Replay outside the lock
+        for event in replays:
+            try:
+                callback(event)
+            except Exception:
+                logger.exception(
+                    "Swallowed error in replay callback for op %s", event.op_id
+                )
+
+        def unsubscribe() -> None:
+            with self._lock:
+                if sub_entry in self._subscribers:
+                    self._subscribers.remove(sub_entry)
+
+        return unsubscribe
+
     def list_operations(
         self, workspace_id: str | None = None
     ) -> list[OperationEvent]:
@@ -146,3 +214,29 @@ class OperationsRegistry:
                 for ev in self._operations.values()
                 if ev.workspace_id == workspace_id
             ]
+
+
+async def stream_operation_events(
+    registry: OperationsRegistry,
+    op_id: str,
+) -> AsyncIterator[str]:
+    """Yield SSE formatted events for a single operation until it reaches a terminal status."""
+    if registry.get(op_id) is None:
+        raise OperationNotFoundError(f"Operation {op_id} does not exist.")
+
+    queue: asyncio.Queue[OperationEvent] = asyncio.Queue()
+
+    def on_event(event: OperationEvent) -> None:
+        queue.put_nowait(event)
+
+    unsubscribe = registry.subscribe(on_event, op_id=op_id, replay=True)
+    try:
+        while True:
+            event = await queue.get()
+            payload = event.model_dump_json()
+            yield f"data: {payload}\n\n"
+            if event.status in TERMINAL_STATUSES:
+                break
+    finally:
+        unsubscribe()
+
