@@ -36,6 +36,14 @@ _VENDOR_DIR = (
 if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
     sys.path.insert(0, str(_VENDOR_DIR))
 
+# Context patterns for passwords, OTPs, and developer tokens
+_SECRET_KEYWORD_RE = re.compile(
+    r'(?i)\b(?:mật\s+khẩu|mat\s+khau|password|pass|mã\s+xác\s+thực|ma\s+xac\s+thuc|mã\s+otp|otp|token|api[_\s-]?key)\b'
+)
+_SECRET_EXPLICIT_RE = re.compile(
+    r'(?i)(?:["\']?\b(?:mật\s+khẩu|mat\s+khau|password|pass|mã\s+xác\s+thực|ma\s+xac\s+thuc|mã\s+otp|otp|token|api[_\s-]?key)\b["\']?[\s:="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý\s+khách)\s+là|là)?[\s:="]*|\bpass[:=]\s*)([^\s,;"\']+)'
+)
+
 
 def _import_client():
     from pii_tracer_client import PiiTracerClient
@@ -163,6 +171,12 @@ def _clean_and_resolve_spans(text: str, spans):
         # Tên người trong tiếng Việt phải có ký tự viết hoa; danh từ thường không viết hoa là nhận nhầm
         if s.label == "private_person" and not any(ch.isupper() for ch in span_text):
             continue
+        # Nếu model gán private_person nhưng ngữ cảnh trước đó là mật khẩu / token -> sửa thành secret
+        if s.label == "private_person":
+            preceding = text[: s.start]
+            if _SECRET_KEYWORD_RE.search(preceding[-30:]):
+                s = PredictedSpan(s.start, s.end, "secret", s.score)
+
         # Các nhãn số / định danh: CCCD, tài khoản, SĐT, OTP
         if s.label in {"account_number", "cccd", "private_phone", "other_pii"}:
             num_digits = sum(ch.isdigit() for ch in span_text)
@@ -206,6 +220,15 @@ def _prepare_spans(text: str, spans):
     spans = _drop_existing_placeholder_spans(text, spans)
     spans = _clean_and_resolve_spans(text, spans)
     spans = _complete_digit_boundary(text, spans)
+    # Bổ sung các secret/password/token theo ngữ cảnh nếu model bị bỏ sót
+    from pii_tracer_client.decoder import PredictedSpan
+    for m in _SECRET_EXPLICIT_RE.finditer(text):
+        val = m.group(1).strip()
+        if val and not val.startswith("["):
+            v_start = m.start(1)
+            v_end = m.end(1)
+            if not any(not (v_end <= s.start or v_start >= s.end) for s in spans):
+                spans.append(PredictedSpan(v_start, v_end, "secret", 0.99))
     return _clean_and_resolve_spans(text, spans)
 
 
