@@ -1128,3 +1128,191 @@ def test_discrete_reindex_missing_and_deleted_guard(tmp_path: Path):
     assert rep2.terminals[0][1]["error"].code == "DOC_DELETED"
 
 
+def test_discrete_rollback_operation_workflow_and_reporting(tmp_path: Path):
+    """Verify discrete rollback operation:
+    embeds target version k first -> switches manifest to STORED -> indexes to ACTIVE.
+    """
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import OperationStage, OperationStatus
+
+    file_v1 = tmp_path / "policies" / "terms.md"
+    file_v1.parent.mkdir(parents=True, exist_ok=True)
+    file_v1.write_text("# Terms v1\nOriginal terms content.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    # 1. Ingest v1
+    res1 = pipeline.ingest(file_v1, "moc-mien-florist", "tester", tmp_path)
+    assert res1.status == IngestionStatus.ACTIVE
+
+    # 2. Ingest v2
+    file_v2 = tmp_path / "policies" / "terms.md"
+    file_v2.write_text("# Terms v2\nUpdated terms content with revisions.", encoding="utf-8")
+    res2 = pipeline.ingest(file_v2, "moc-mien-florist", "tester", tmp_path)
+    assert res2.status == IngestionStatus.ACTIVE
+
+    doc_key = doc_store.get_doc_key("policies/terms.md")
+    manifest2 = doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest2 is not None
+    assert manifest2.active_version == 2
+    assert manifest2.latest_version == 2
+
+    # Reset mock vector store calls
+    mock_vector_store.upsert_chunks.reset_mock()
+    mock_vector_store.delete_stale_chunks.reset_mock()
+
+    acquired_during_embed = []
+    original_embed_texts = mock_embedder.embed_texts.side_effect
+
+    def wrapped_embed_texts(texts):
+        acquired_during_embed.append(pipeline.embedding_semaphore._value)
+        return original_embed_texts(texts)
+
+    mock_embedder.embed_texts.side_effect = wrapped_embed_texts
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    reporter = MockReporter()
+
+    # 3. Rollback to v1
+    status = pipeline.rollback(
+        workspace_id="moc-mien-florist",
+        doc_id="policies/terms.md",
+        target_version=1,
+        actor="rollback-runner",
+        reason="Reverting to v1 terms",
+        reporter=reporter,
+    )
+
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.doc_id == "policies/terms.md"
+    assert status.chunks_count > 0
+
+    assert len(acquired_during_embed) == 1
+    assert acquired_during_embed[0] < 2
+
+    reported_stage_names = [s[0] for s in reporter.stages]
+    assert reported_stage_names == [
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ]
+
+    assert len(reporter.terminals) == 1
+    term_status, term_kwargs = reporter.terminals[0]
+    assert term_status == OperationStatus.SUCCEEDED
+    assert term_kwargs.get("stage") == OperationStage.ACTIVE
+    assert term_kwargs.get("doc_state") == DocumentState.ACTIVE
+    assert term_kwargs.get("version") == 1
+
+    # Verify manifest transitioned back to active_version = 1, indexed_version = 1
+    manifest_after = doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest_after is not None
+    assert manifest_after.state == DocumentState.ACTIVE
+    assert manifest_after.active_version == 1
+    assert manifest_after.indexed_version == 1
+    assert manifest_after.latest_version == 2
+
+    mock_vector_store.upsert_chunks.assert_called_once()
+    mock_vector_store.delete_stale_chunks.assert_called_once()
+
+
+def test_discrete_rollback_guards(tmp_path: Path):
+    """Verify rollback rejects out-of-range versions, already active version, and deleted docs."""
+    import json
+
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import (
+        DocType,
+        DocumentManifest,
+        DocumentState,
+        OperationStage,
+        OperationStatus,
+    )
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
+
+    file_v1 = tmp_path / "policies" / "terms.md"
+    file_v1.parent.mkdir(parents=True, exist_ok=True)
+    file_v1.write_text("# Terms v1\nOriginal terms.", encoding="utf-8")
+    pipeline.ingest(file_v1, "ws-test", "tester", tmp_path)
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    # 1. Target version out of range (> latest_version or < 1)
+    rep1 = MockReporter()
+    status1 = pipeline.rollback("ws-test", "policies/terms.md", target_version=5, actor="tester", reporter=rep1)
+    assert status1.status == IngestionStatus.FAILED
+    assert len(rep1.terminals) == 1
+    assert rep1.terminals[0][0] == OperationStatus.FAILED
+    assert rep1.terminals[0][1]["error"].code == "OUT_OF_RANGE"
+
+    # 2. Target version already active in ACTIVE state
+    rep2 = MockReporter()
+    status2 = pipeline.rollback("ws-test", "policies/terms.md", target_version=1, actor="tester", reporter=rep2)
+    assert status2.status == IngestionStatus.FAILED
+    assert len(rep2.terminals) == 1
+    assert rep2.terminals[0][0] == OperationStatus.FAILED
+    assert rep2.terminals[0][1]["error"].code == "ALREADY_ACTIVE"
+
+    # 3. Non-existent document
+    rep3 = MockReporter()
+    status3 = pipeline.rollback("ws-test", "non/existent.md", target_version=1, actor="tester", reporter=rep3)
+    assert status3.status == IngestionStatus.FAILED
+    assert len(rep3.terminals) == 1
+    assert rep3.terminals[0][0] == OperationStatus.FAILED
+    assert rep3.terminals[0][1]["error"].code == "DOC_NOT_FOUND"
+
+    # 4. Deleted document
+    doc_key = doc_store.get_doc_key("deleted/doc.md")
+    bucket = doc_store.ensure_bucket_exists("ws-test")
+    deleted_manifest = DocumentManifest(
+        schema_version=1,
+        workspace_id="ws-test",
+        doc_id="deleted/doc.md",
+        doc_key=doc_key,
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.DELETED,
+        latest_version=1,
+        latest_sha256="abc",
+        active_version=1,
+        active_sha256="abc",
+        created_at="2026-11-03T00:00:00Z",
+        updated_at="2026-11-03T00:00:00Z",
+    )
+    doc_store._s3.put_object(
+        Bucket=bucket,
+        Key=f"documents/{doc_key}/manifest.json",
+        Body=json.dumps(deleted_manifest.model_dump(mode="json")).encode("utf-8"),
+    )
+    rep4 = MockReporter()
+    status4 = pipeline.rollback("ws-test", "deleted/doc.md", target_version=1, actor="tester", reporter=rep4)
+    assert status4.status == IngestionStatus.FAILED
+    assert len(rep4.terminals) == 1
+    assert rep4.terminals[0][0] == OperationStatus.FAILED
+    assert rep4.terminals[0][1]["error"].code == "DOC_DELETED"
+
+
