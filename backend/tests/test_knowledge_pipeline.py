@@ -830,3 +830,140 @@ def test_ingest_file_path_derivation_and_signature_guards(tmp_path: Path):
             workspace_id="test-ws",
             actor="tester",
         )  # type: ignore[call-arg]
+
+
+def test_discrete_ingest_operation_workflow_and_embedding_cap(tmp_path: Path):
+    """Verify discrete ingest workflow:
+    parse -> embed under E cap -> S3 write -> Qdrant upsert -> stale purge -> ACTIVE.
+    """
+    import threading
+
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import OperationStage, OperationStatus
+
+    test_file = tmp_path / "policies" / "return.md"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    assert hasattr(pipeline, "embedding_semaphore")
+    assert isinstance(pipeline.embedding_semaphore, threading.BoundedSemaphore)
+
+    acquired_during_embed = []
+    original_embed_texts = mock_embedder.embed_texts.side_effect
+
+    def wrapped_embed_texts(texts):
+        acquired_during_embed.append(pipeline.embedding_semaphore._value)
+        return original_embed_texts(texts)
+
+    mock_embedder.embed_texts.side_effect = wrapped_embed_texts
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    reporter = MockReporter()
+
+    status = pipeline.ingest(
+        file_path=test_file,
+        workspace_id="moc-mien-florist",
+        actor="test-runner",
+        ingestion_root=tmp_path,
+        reporter=reporter,
+    )
+
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.doc_id == "policies/return.md"
+
+    assert len(acquired_during_embed) == 1
+    assert acquired_during_embed[0] < 2
+
+    reported_stage_names = [s[0] for s in reporter.stages]
+    assert reported_stage_names == [
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ]
+
+    assert len(reporter.terminals) == 1
+    term_status, term_kwargs = reporter.terminals[0]
+    assert term_status == OperationStatus.SUCCEEDED
+    assert term_kwargs.get("stage") == OperationStage.ACTIVE
+    assert term_kwargs.get("doc_state") == DocumentState.ACTIVE
+    assert term_kwargs.get("version") == 1
+
+    doc_key = doc_store.get_doc_key("policies/return.md")
+    manifest = doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest is not None
+    assert manifest.state == DocumentState.ACTIVE
+    assert manifest.active_version == 1
+    assert manifest.indexed_version == 1
+
+    mock_vector_store.upsert_chunks.assert_called_once()
+    mock_vector_store.delete_stale_chunks.assert_called_once()
+
+
+def test_discrete_ingest_duplicate_and_failure_reporting(tmp_path: Path):
+    """Verify that discrete ingest reports UNCHANGED and INDEX_FAILED appropriately."""
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import OperationStage, OperationStatus
+
+    test_file = tmp_path / "policies" / "return.md"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, _doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    # 1. Ingest once
+    rep1 = MockReporter()
+    pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep1)
+    assert rep1.terminals[0][0] == OperationStatus.SUCCEEDED
+
+    # 2. Reingest identical content -> UNCHANGED terminal
+    rep2 = MockReporter()
+    status2 = pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep2)
+    assert status2.status == IngestionStatus.UNCHANGED
+    assert len(rep2.terminals) == 1
+    assert rep2.terminals[0][0] == OperationStatus.UNCHANGED
+    assert rep2.terminals[0][1]["stage"] == OperationStage.ACCEPTED
+
+    # 3. Ingest with Qdrant indexing error -> FAILED terminal with INDEX_FAILED & STORED state
+    file2 = tmp_path / "policies" / "shipping.md"
+    file2.write_text("# Van chuyen\nGiao hoa trong 2 gio.", encoding="utf-8")
+    mock_vector_store.upsert_chunks.side_effect = RuntimeError("Qdrant unavailable")
+
+    rep3 = MockReporter()
+    status3 = pipeline.ingest(file2, "ws-test", "tester", tmp_path, reporter=rep3)
+    assert status3.status == IngestionStatus.FAILED
+    assert len(rep3.terminals) == 1
+    term_status, term_kwargs = rep3.terminals[0]
+    assert term_status == OperationStatus.FAILED
+    assert term_kwargs["failed_stage"] == OperationStage.ACTIVE
+    assert term_kwargs["error"].code == "INDEX_FAILED"
+    assert term_kwargs["doc_state"] == DocumentState.STORED
+
+

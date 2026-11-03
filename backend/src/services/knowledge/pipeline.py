@@ -10,6 +10,7 @@
 
 import hashlib
 import logging
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,13 +19,17 @@ from services.knowledge.document_store import DocumentStore, normalize_doc_id
 from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.frontmatter import extract_and_strip_frontmatter
 from services.knowledge.normalizer import DocumentNormalizer
+from services.knowledge.reporter import Reporter
 from services.knowledge.schemas import (
     ChunkMetadata,
     DocType,
     DocumentIngestionStatus,
     DocumentState,
+    ErrorInfo,
     IngestionReport,
     IngestionStatus,
+    OperationStage,
+    OperationStatus,
     ProcessedChunk,
     RawChunk,
     make_chunk_id,
@@ -55,10 +60,15 @@ class IngestionPipeline:
         document_store: DocumentStore | None = None,
         vector_store: VectorStore | None = None,
         dry_run: bool = False,
+        embedding_limit: int = 2,
+        embedding_semaphore: threading.BoundedSemaphore | None = None,
     ) -> None:
         self.normalizer = normalizer or DocumentNormalizer()
         self.chunker = chunker or StructureAwareChunker()
         self.dry_run = dry_run
+        self.embedding_semaphore = (
+            embedding_semaphore or threading.BoundedSemaphore(embedding_limit)
+        )
 
         if not self.dry_run:
             self.embedder = embedder or KnowledgeEmbedder()
@@ -69,20 +79,22 @@ class IngestionPipeline:
             self.document_store = None
             self.vector_store = None
 
-    def ingest_file(
+    def ingest(
         self,
         file_path: Path,
         workspace_id: str,
         actor: str,
         ingestion_root: Path,
+        reporter: Reporter | None = None,
     ) -> DocumentIngestionStatus:
-        """Process a single document through steps 1 to 6.
+        """Process a single document through steps 1 to 6 (discrete ingest).
 
         Args:
             file_path: Absolute or relative Path to document.
             workspace_id: Tenant workspace ID.
             actor: Identity of actor performing ingestion.
             ingestion_root: Directory root from which doc_id is derived.
+            reporter: Optional Reporter protocol to bridge progress events.
 
         Returns:
             DocumentIngestionStatus recording the outcome.
@@ -91,6 +103,15 @@ class IngestionPipeline:
         title = filename
 
         if ".." in file_path.parts:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="PATH_TRAVERSAL",
+                        message=f"File path contains traversal outside ingestion_root: {file_path}",
+                    ),
+                )
             return DocumentIngestionStatus(
                 doc_id=filename,
                 uri=filename,
@@ -104,6 +125,15 @@ class IngestionPipeline:
             resolved_file = file_path.resolve()
             rel_path = resolved_file.relative_to(root_path)
         except ValueError:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="PATH_OUTSIDE_ROOT",
+                        message=f"File {file_path} is outside ingestion_root {ingestion_root}",
+                    ),
+                )
             return DocumentIngestionStatus(
                 doc_id=filename,
                 uri=filename,
@@ -116,6 +146,15 @@ class IngestionPipeline:
         try:
             doc_id = normalize_doc_id(raw_doc_id)
         except (ValueError, TypeError) as exc:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="INVALID_DOC_ID",
+                        message=f"Invalid doc_id: {exc}",
+                    ),
+                )
             return DocumentIngestionStatus(
                 doc_id=raw_doc_id,
                 uri=raw_doc_id,
@@ -126,6 +165,15 @@ class IngestionPipeline:
 
         # Step 1: Input Check
         if not file_path.exists():
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="FILE_NOT_FOUND",
+                        message=f"File does not exist: {file_path}",
+                    ),
+                )
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=doc_id,
@@ -136,6 +184,15 @@ class IngestionPipeline:
 
         ext = file_path.suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.SKIPPED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="UNSUPPORTED_FORMAT",
+                        message=f"Unsupported file format '{ext}'",
+                    ),
+                )
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=doc_id,
@@ -145,6 +202,15 @@ class IngestionPipeline:
             )
 
         if file_path.stat().st_size == 0:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="EMPTY_FILE",
+                        message="File is empty (0 bytes)",
+                    ),
+                )
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=doc_id,
@@ -154,6 +220,7 @@ class IngestionPipeline:
             )
 
         doc_type = SUPPORTED_EXTENSIONS[ext]
+        reported_terminal = False
 
         try:
             doc_key = DocumentStore.get_doc_key(doc_id)
@@ -169,6 +236,13 @@ class IngestionPipeline:
                 )
                 if is_unchanged:
                     if cur_state == DocumentState.ACTIVE:
+                        if reporter is not None:
+                            reporter.report_terminal(
+                                OperationStatus.UNCHANGED,
+                                stage=OperationStage.ACCEPTED,
+                                doc_state=DocumentState.ACTIVE,
+                                version=alloc_ver,
+                            )
                         return DocumentIngestionStatus(
                             doc_id=doc_id,
                             uri=doc_id,
@@ -222,6 +296,15 @@ class IngestionPipeline:
 
             total_chunks = len(raw_chunks)
             if total_chunks == 0:
+                if reporter is not None:
+                    reporter.report_terminal(
+                        OperationStatus.FAILED,
+                        failed_stage=OperationStage.PARSED,
+                        error=ErrorInfo(
+                            code="ZERO_CHUNKS",
+                            message="Document yielded 0 chunks (empty or only whitespace/headers)",
+                        ),
+                    )
                 return DocumentIngestionStatus(
                     doc_id=doc_id,
                     uri=doc_id,
@@ -261,8 +344,35 @@ class IngestionPipeline:
                     )
                 )
 
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.PARSED,
+                    progress=(total_chunks, total_chunks),
+                )
+
             # Dry run returns simulated success ACTIVE
             if self.dry_run:
+                if reporter is not None:
+                    reporter.report(
+                        OperationStage.EMBEDDED,
+                        progress=(total_chunks, total_chunks),
+                    )
+                    reporter.report(
+                        OperationStage.STORED,
+                        doc_state=DocumentState.STORED,
+                        version=target_version,
+                    )
+                    reporter.report(
+                        OperationStage.ACTIVE,
+                        doc_state=DocumentState.ACTIVE,
+                        version=target_version,
+                    )
+                    reporter.report_terminal(
+                        OperationStatus.SUCCEEDED,
+                        stage=OperationStage.ACTIVE,
+                        doc_state=DocumentState.ACTIVE,
+                        version=target_version,
+                    )
                 return DocumentIngestionStatus(
                     doc_id=doc_id,
                     uri=doc_id,
@@ -278,24 +388,25 @@ class IngestionPipeline:
             assert self.vector_store is not None, "vector_store cannot be empty"
             assert self.document_store is not None, "document_store cannot be empty"
 
-            # 4a. Embed chunk texts first (both dense and sparse before any S3/Qdrant write)
+            # 4a. Embed chunk texts first under embedding concurrency cap E
             texts_to_embed = [c.text for c in normalized_chunks]
-            embeddings = self.embedder.embed_texts(texts_to_embed)
-            if len(embeddings) != len(normalized_chunks):
-                raise ValueError(
-                    f"Embedder returned {len(embeddings)} vectors for {len(normalized_chunks)} chunks"
-                )
-            for emb in embeddings:
-                if len(emb) != 768:
+            with self.embedding_semaphore:
+                embeddings = self.embedder.embed_texts(texts_to_embed)
+                if len(embeddings) != len(normalized_chunks):
                     raise ValueError(
-                        f"Embedding dimension {len(emb)} != 768 required by schema"
+                        f"Embedder returned {len(embeddings)} vectors for {len(normalized_chunks)} chunks"
                     )
+                for emb in embeddings:
+                    if len(emb) != 768:
+                        raise ValueError(
+                            f"Embedding dimension {len(emb)} != 768 required by schema"
+                        )
 
-            sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
-            if len(sparse_embeddings) != len(normalized_chunks):
-                raise ValueError(
-                    f"Sparse embedder returned {len(sparse_embeddings)} vectors for {len(normalized_chunks)} chunks"
-                )
+                sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
+                if len(sparse_embeddings) != len(normalized_chunks):
+                    raise ValueError(
+                        f"Sparse embedder returned {len(sparse_embeddings)} vectors for {len(normalized_chunks)} chunks"
+                    )
 
             now_utc = datetime.now(UTC).isoformat()
             for chunk, emb, sparse_emb in zip(
@@ -305,6 +416,12 @@ class IngestionPipeline:
                 chunk.sparse_embedding = sparse_emb
                 chunk.metadata.embedding_model = self.embedder.model_name
                 chunk.metadata.indexed_at = now_utc
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.EMBEDDED,
+                    progress=(total_chunks, total_chunks),
+                )
 
             # 5. Store original file & audit entry in S3 (if not already stored during recovery)
             stored_in_s3 = already_stored
@@ -321,6 +438,13 @@ class IngestionPipeline:
                     title=title,
                 )
                 stored_in_s3 = True
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.STORED,
+                    doc_state=DocumentState.STORED,
+                    version=target_version,
+                )
 
             try:
                 # 4b. Upsert chunks to Qdrant
@@ -355,7 +479,30 @@ class IngestionPipeline:
                             doc_id,
                             rec_exc,
                         )
+                if reporter is not None:
+                    reporter.report_terminal(
+                        OperationStatus.FAILED,
+                        failed_stage=OperationStage.ACTIVE,
+                        error=ErrorInfo(code="INDEX_FAILED", message=str(index_exc)),
+                        doc_state=DocumentState.STORED if stored_in_s3 else None,
+                        version=target_version if stored_in_s3 else None,
+                    )
+                    reported_terminal = True
                 raise
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.ACTIVE,
+                    doc_state=DocumentState.ACTIVE,
+                    version=target_version,
+                )
+                reporter.report_terminal(
+                    OperationStatus.SUCCEEDED,
+                    stage=OperationStage.ACTIVE,
+                    doc_state=DocumentState.ACTIVE,
+                    version=target_version,
+                )
+                reported_terminal = True
 
             # Step 6: Report status
             return DocumentIngestionStatus(
@@ -368,6 +515,12 @@ class IngestionPipeline:
             # any failure including embedding length exceeded generates
             # a failure event
             logger.error("Failed to ingest document '%s': %s", file_path, exc)
+            if reporter is not None and not reported_terminal:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    error=ErrorInfo(code="INGEST_FAILED", message=str(exc)),
+                )
+                reported_terminal = True
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=doc_id,
@@ -375,6 +528,34 @@ class IngestionPipeline:
                 status=IngestionStatus.FAILED,
                 error=str(exc),
             )
+
+    def ingest_file(
+        self,
+        file_path: Path,
+        workspace_id: str,
+        actor: str,
+        ingestion_root: Path,
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
+        """Process a single document through steps 1 to 6.
+
+        Args:
+            file_path: Absolute or relative Path to document.
+            workspace_id: Tenant workspace ID.
+            actor: Identity of actor performing ingestion.
+            ingestion_root: Directory root from which doc_id is derived.
+            reporter: Optional Reporter protocol to bridge progress events.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
+        """
+        return self.ingest(
+            file_path=file_path,
+            workspace_id=workspace_id,
+            actor=actor,
+            ingestion_root=ingestion_root,
+            reporter=reporter,
+        )
 
     def ingest_directory(
         self,
