@@ -14,9 +14,18 @@ from pydantic import BaseModel
 
 from business_api.contract import Endpoint
 from tools.confirmation import TurnContext
-from tools.descriptions import describe
-from tools.result import validation_message
+from schemas.ticket import TicketDraft
+from tools.descriptions import TICKET_DESCRIPTIONS, describe
+from tools.result import ToolResult, validation_message
+from tools.schemas import (
+    TICKET_ARG_MODELS,
+    CreateTicketArgs,
+    GetTicketArgs,
+    ListTicketsArgs,
+    UpdateTicketArgs,
+)
 from tools.service import ToolService
+from tools.ticket_service import TicketService, ticket_validation_message
 
 # 7 tool của UC-03, theo thứ tự hiện cho LLM. create_request thuộc UC-07, chưa bật ở đây.
 UC03_TOOLS = (
@@ -51,3 +60,53 @@ def build_tools(ctx: TurnContext, service: ToolService) -> list[BaseTool]:
         for endpoint in UC03_TOOLS
         if endpoint in service.arg_models
     ]
+
+
+# ---------------------------------------------------------------------------------- UC-04 tickets
+# Built per turn like the UC-03 tools: workspace and actor (always the agent) are bound by code, so
+# the LLM only fills business arguments. list_tickets filters by customer phone, which covers
+# de_tai_03's list_tickets_by_customer.
+TICKET_TOOLS = ("create_ticket", "get_ticket", "list_tickets", "update_ticket")
+
+
+def build_ticket_tools(ctx: TurnContext, tickets: TicketService) -> list[BaseTool]:
+    def create(args: CreateTicketArgs) -> ToolResult:
+        draft = TicketDraft.model_validate(args.model_dump(exclude={"phone"}))
+        return tickets.create_ticket(ctx, args.phone, draft)
+
+    def get(args: GetTicketArgs) -> ToolResult:
+        return tickets.get_ticket(ctx, args.ticket_id, args.phone)
+
+    def list_(args: ListTicketsArgs) -> ToolResult:
+        return tickets.list_tickets(
+            ctx, args.phone, args.status, args.related_order_or_booking
+        )
+
+    def update(args: UpdateTicketArgs) -> ToolResult:
+        return tickets.update_ticket(
+            ctx, args.ticket_id, args.phone, args.note, args.status
+        )
+
+    handlers = {
+        "create_ticket": create,
+        "get_ticket": get,
+        "list_tickets": list_,
+        "update_ticket": update,
+    }
+    return [
+        _ticket_tool(name, TICKET_ARG_MODELS[name], handlers[name])
+        for name in TICKET_TOOLS
+    ]
+
+
+def _ticket_tool(name: str, schema: type[BaseModel], handler) -> BaseTool:
+    def run(**kwargs) -> dict:
+        return handler(schema.model_validate(kwargs)).dump()
+
+    return StructuredTool.from_function(
+        func=run,
+        name=name,
+        description=TICKET_DESCRIPTIONS[name],
+        args_schema=schema,
+        handle_validation_error=ticket_validation_message,
+    )
