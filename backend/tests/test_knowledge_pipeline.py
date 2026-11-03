@@ -1418,23 +1418,25 @@ def test_ingest_unchanged_for_stored_and_retracted_states(tmp_path: Path):
     s1 = pipeline.ingest(test_file, "ws-test", "tester", tmp_path)
     assert s1.status == IngestionStatus.FAILED
     mock_vector_store.upsert_chunks.side_effect = None
+    mock_vector_store.upsert_chunks.reset_mock()
     mock_embedder.embed_texts.reset_mock()
 
-    # Re-ingest identical content while in STORED -> must return UNCHANGED at ACCEPTED
+    # Re-ingest identical content while in STORED -> automatically recovers via reindex to ACTIVE
     rep_stored = MockReporter()
     s_stored = pipeline.ingest(
         test_file, "ws-test", "tester", tmp_path, reporter=rep_stored
     )
-    assert s_stored.status == IngestionStatus.UNCHANGED
-    assert len(rep_stored.terminals) == 1
-    assert rep_stored.terminals[0][0] == OperationStatus.UNCHANGED
-    assert rep_stored.terminals[0][1]["stage"] == OperationStage.ACCEPTED
-    assert rep_stored.terminals[0][1]["doc_state"] == DocumentState.STORED
-    mock_embedder.embed_texts.assert_not_called()
+    assert s_stored.status == IngestionStatus.ACTIVE
+    assert s_stored.chunks_count > 0
+    mock_embedder.embed_texts.assert_called_once()
+    mock_vector_store.upsert_chunks.assert_called_once()
+    manifest_stored = doc_store.get_manifest(
+        "ws-test", doc_store.get_doc_key("policies/leave.md")
+    )
+    assert manifest_stored is not None
+    assert manifest_stored.state == DocumentState.ACTIVE
 
-    # 2. Index via reindex to ACTIVE, then retract -> RETRACTED
-    s_reindex = pipeline.reindex("ws-test", "policies/leave.md", "tester")
-    assert s_reindex.status == IngestionStatus.ACTIVE
+    # 2. Retract from ACTIVE -> RETRACTED
     s_retract = pipeline.retract("ws-test", "policies/leave.md", "tester")
     assert s_retract.status == IngestionStatus.RETRACTED
     mock_embedder.embed_texts.reset_mock()

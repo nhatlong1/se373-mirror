@@ -12,6 +12,7 @@ from services.knowledge.document_store import DocumentStore, validate_workspace_
 from services.knowledge.schemas import (
     DocType,
     DocumentState,
+    IndexDocumentEntry,
 )
 
 
@@ -848,3 +849,88 @@ def test_store_document_leaves_chunk_count_null_until_record_indexed(
     assert meta_after is not None
     assert meta_after.indexed_at is not None
     assert meta_after.chunk_count == 3
+
+
+def test_upsert_index_entry_prevents_active_to_stored_downgrade(
+    doc_store: DocumentStore,
+):
+    """Verify _upsert_index_entry rejects overwriting an ACTIVE entry with a stale STORED entry."""
+    ws = "test-ws"
+    bucket = doc_store.ensure_bucket_exists(ws)
+    doc_key = doc_store.get_doc_key("policy.md")
+
+    # 1. Simulate active entry in index.json
+    active_entry = IndexDocumentEntry(
+        doc_id="policy.md",
+        doc_key=doc_key,
+        state=DocumentState.ACTIVE,
+        active_version=1,
+        latest_version=1,
+        updated_at="2026-11-03T16:53:20.000000+00:00",
+    )
+    doc_store._upsert_index_entry(bucket, ws, active_entry, active_entry.updated_at)
+
+    # 2. Simulate out-of-order write attempting to set STORED for same version with earlier timestamp
+    stale_stored_entry = IndexDocumentEntry(
+        doc_id="policy.md",
+        doc_key=doc_key,
+        state=DocumentState.STORED,
+        active_version=1,
+        latest_version=1,
+        updated_at="2026-11-03T16:53:15.000000+00:00",
+    )
+    doc_store._upsert_index_entry(
+        bucket, ws, stale_stored_entry, stale_stored_entry.updated_at
+    )
+
+    # 3. Assert index.json retains ACTIVE state
+    idx = doc_store.get_index(ws)
+    entry = next(d for d in idx.documents if d.doc_key == doc_key)
+    assert entry.state == DocumentState.ACTIVE
+    assert entry.updated_at == "2026-11-03T16:53:20.000000+00:00"
+
+
+def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore):
+    """Verify concurrent _upsert_index_entry calls do not lose entries or cause race conditions."""
+    import concurrent.futures
+    import time
+
+    ws = "test-concurrent-index"
+    bucket = doc_store.ensure_bucket_exists(ws)
+    count = 10
+
+    orig_get_index = doc_store.get_index
+
+    def delayed_get_index(workspace_id: str):
+        idx = orig_get_index(workspace_id)
+        time.sleep(0.01)  # Simulate network latency between GET and PUT
+        return idx
+
+    doc_store.get_index = delayed_get_index  # type: ignore[assignment]
+
+    def upsert_doc(i: int):
+        doc_id = f"doc_{i:02d}.md"
+        doc_key = doc_store.get_doc_key(doc_id)
+        entry = IndexDocumentEntry(
+            doc_id=doc_id,
+            doc_key=doc_key,
+            state=DocumentState.ACTIVE,
+            active_version=1,
+            latest_version=1,
+            updated_at=f"2026-11-04T00:00:{i:02d}.000000+00:00",
+        )
+        doc_store._upsert_index_entry(bucket, ws, entry, entry.updated_at)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+        futures = [executor.submit(upsert_doc, i) for i in range(count)]
+        for f in concurrent.futures.as_completed(futures):
+            f.result()
+
+    doc_store.get_index = orig_get_index  # type: ignore[assignment]
+    idx = doc_store.get_index(ws)
+    assert len(idx.documents) == count, f"Expected {count} entries, got {len(idx.documents)}"
+    assert sorted([d.doc_id for d in idx.documents]) == sorted(
+        [f"doc_{i:02d}.md" for i in range(count)]
+    )
+
+

@@ -594,6 +594,17 @@ class IngestionPipeline:
                     )
                 )
                 if is_unchanged:
+                    if cur_state == DocumentState.STORED:
+                        logger.info(
+                            "Document '%s' is in STORED state with matching content hash; resuming indexing via reindex.",
+                            doc_id,
+                        )
+                        return self.reindex(
+                            workspace_id=workspace_id,
+                            doc_id=doc_id,
+                            actor=actor,
+                            reporter=reporter,
+                        )
                     if reporter is not None:
                         reporter.report_terminal(
                             OperationStatus.UNCHANGED,

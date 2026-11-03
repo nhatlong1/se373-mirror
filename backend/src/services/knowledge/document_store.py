@@ -11,6 +11,7 @@ audit/{doc_key}/{utc_ts}-{event_id}.json
 import hashlib
 import logging
 import re
+import threading
 import unicodedata
 from datetime import UTC, datetime
 from typing import Any
@@ -36,6 +37,17 @@ from services.knowledge.schemas import (
 logger = logging.getLogger(__name__)
 
 WORKSPACE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$")
+
+_INDEX_LOCKS_GUARD = threading.Lock()
+_WORKSPACE_INDEX_LOCKS: dict[str, threading.Lock] = {}
+
+
+def get_workspace_index_lock(workspace_id: str) -> threading.Lock:
+    """Acquire the fine-grained per-workspace lock dedicated strictly to index.json S3 mutations."""
+    with _INDEX_LOCKS_GUARD:
+        if workspace_id not in _WORKSPACE_INDEX_LOCKS:
+            _WORKSPACE_INDEX_LOCKS[workspace_id] = threading.Lock()
+        return _WORKSPACE_INDEX_LOCKS[workspace_id]
 
 
 def validate_workspace_id(workspace_id: str) -> str:
@@ -270,37 +282,56 @@ class DocumentStore:
         self, bucket: str, workspace_id: str, entry: IndexDocumentEntry, now_iso: str
     ) -> None:
         """Update or insert a document entry in index.json."""
-        directory_index = self.get_index(workspace_id)
-        updated_docs = [
-            d for d in directory_index.documents if d.doc_key != entry.doc_key
-        ]
-        updated_docs.append(entry)
-        directory_index.documents = updated_docs
-        directory_index.updated_at = now_iso
+        with get_workspace_index_lock(workspace_id):
+            directory_index = self.get_index(workspace_id)
+            existing = next(
+                (d for d in directory_index.documents if d.doc_key == entry.doc_key),
+                None,
+            )
+            if existing is not None:
+                # Never downgrade an ACTIVE document to STORED for the same version
+                if (
+                    existing.state == DocumentState.ACTIVE
+                    and entry.state == DocumentState.STORED
+                    and existing.active_version == entry.active_version
+                ):
+                    return
+                # Never overwrite a newer entry with an older timestamp
+                if existing.updated_at > entry.updated_at:
+                    return
 
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_index_key(),
-            Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
+            updated_docs = [
+                d for d in directory_index.documents if d.doc_key != entry.doc_key
+            ]
+            updated_docs.append(entry)
+            updated_docs.sort(key=lambda d: d.doc_id)
+            directory_index.documents = updated_docs
+            directory_index.updated_at = now_iso
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_index_key(),
+                Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
 
     def _remove_index_entry(
         self, bucket: str, workspace_id: str, doc_key: str, now_iso: str
     ) -> None:
         """Remove a document entry from index.json."""
-        directory_index = self.get_index(workspace_id)
-        directory_index.documents = [
-            d for d in directory_index.documents if d.doc_key != doc_key
-        ]
-        directory_index.updated_at = now_iso
+        with get_workspace_index_lock(workspace_id):
+            directory_index = self.get_index(workspace_id)
+            directory_index.documents = [
+                d for d in directory_index.documents if d.doc_key != doc_key
+            ]
+            directory_index.updated_at = now_iso
 
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_index_key(),
-            Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_index_key(),
+                Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
 
     def _write_audit_event(self, bucket: str, doc_key: str, event: AuditEvent) -> str:
         """Write an append-only audit event to audit/{doc_key}/{utc_ts}-{event_id}.json."""
@@ -340,7 +371,10 @@ class DocumentStore:
         if file_sha256 in (manifest.latest_sha256, manifest.active_sha256):
             if manifest.state != DocumentState.DELETED:
                 index = self.get_index(workspace_id)
-                if not any(e.doc_key == doc_key for e in index.documents):
+                existing = next(
+                    (e for e in index.documents if e.doc_key == doc_key), None
+                )
+                if existing is None or existing.state != manifest.state:
                     bucket = self.ensure_bucket_exists(workspace_id)
                     entry = IndexDocumentEntry(
                         doc_id=manifest.doc_id,
