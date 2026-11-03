@@ -1316,3 +1316,170 @@ def test_discrete_rollback_guards(tmp_path: Path):
     assert rep4.terminals[0][1]["error"].code == "DOC_DELETED"
 
 
+def test_discrete_retract_operation_workflow_and_reporting(tmp_path: Path):
+    """Verify discrete retract operation:
+    purges Qdrant points, sets indexed_version = None, and transitions manifest to RETRACTED.
+    """
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import OperationStage, OperationStatus
+
+    test_file = tmp_path / "policies" / "refund.md"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    # Ingest document to ACTIVE
+    ingest_res = pipeline.ingest(test_file, "moc-mien-florist", "tester", tmp_path)
+    assert ingest_res.status == IngestionStatus.ACTIVE
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    reporter = MockReporter()
+
+    # Retract
+    status = pipeline.retract(
+        workspace_id="moc-mien-florist",
+        doc_id="policies/refund.md",
+        actor="retract-runner",
+        reason="Policy temporarily withdrawn",
+        reporter=reporter,
+    )
+
+    assert status.status == IngestionStatus.RETRACTED
+    assert status.doc_id == "policies/refund.md"
+
+    mock_vector_store.delete_document_chunks.assert_called_once_with(
+        "moc-mien-florist", "policies/refund.md"
+    )
+
+    reported_stage_names = [s[0] for s in reporter.stages]
+    assert reported_stage_names == [OperationStage.RETRACTED]
+
+    assert len(reporter.terminals) == 1
+    term_status, term_kwargs = reporter.terminals[0]
+    assert term_status == OperationStatus.SUCCEEDED
+    assert term_kwargs.get("stage") == OperationStage.RETRACTED
+    assert term_kwargs.get("doc_state") == DocumentState.RETRACTED
+
+    doc_key = doc_store.get_doc_key("policies/refund.md")
+    manifest = doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest is not None
+    assert manifest.state == DocumentState.RETRACTED
+    assert manifest.indexed_version is None
+    assert manifest.retracted_at is not None
+
+
+def test_discrete_delete_operation_workflow_and_reporting(tmp_path: Path):
+    """Verify discrete delete operation:
+    requires RETRACTED state, purges all S3 version content bytes, marks content_deleted_at, and sets manifest DELETED.
+    """
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import OperationStage, OperationStatus
+
+    test_file = tmp_path / "policies" / "refund.md"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
+
+    # Ingest then retract
+    pipeline.ingest(test_file, "moc-mien-florist", "tester", tmp_path)
+    pipeline.retract("moc-mien-florist", "policies/refund.md", "tester")
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    reporter = MockReporter()
+
+    # Delete
+    status = pipeline.delete(
+        workspace_id="moc-mien-florist",
+        doc_id="policies/refund.md",
+        actor="delete-runner",
+        reason="Permanent removal",
+        reporter=reporter,
+    )
+
+    assert status.status == IngestionStatus.DELETED
+    assert status.doc_id == "policies/refund.md"
+
+    reported_stage_names = [s[0] for s in reporter.stages]
+    assert reported_stage_names == [OperationStage.DELETED]
+
+    assert len(reporter.terminals) == 1
+    term_status, term_kwargs = reporter.terminals[0]
+    assert term_status == OperationStatus.SUCCEEDED
+    assert term_kwargs.get("stage") == OperationStage.DELETED
+    assert term_kwargs.get("doc_state") == DocumentState.DELETED
+
+    doc_key = doc_store.get_doc_key("policies/refund.md")
+    manifest = doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest is not None
+    assert manifest.state == DocumentState.DELETED
+    assert manifest.deleted_at is not None
+
+
+def test_discrete_delete_outside_retracted_raises_state_conflict(tmp_path: Path):
+    """Verify deleting a document that is in ACTIVE state fails with STATE_CONFLICT."""
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import OperationStage, OperationStatus
+
+    test_file = tmp_path / "policies" / "refund.md"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, _doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
+
+    pipeline.ingest(test_file, "moc-mien-florist", "tester", tmp_path)
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    reporter = MockReporter()
+
+    # Attempt delete while ACTIVE
+    status = pipeline.delete(
+        workspace_id="moc-mien-florist",
+        doc_id="policies/refund.md",
+        actor="delete-runner",
+        reporter=reporter,
+    )
+
+    assert status.status == IngestionStatus.FAILED
+    assert len(reporter.terminals) == 1
+    assert reporter.terminals[0][0] == OperationStatus.FAILED
+    assert reporter.terminals[0][1]["error"].code == "STATE_CONFLICT"
+
+

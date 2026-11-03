@@ -1263,6 +1263,267 @@ class IngestionPipeline:
         finally:
             tmp_file_path.unlink(missing_ok=True)
 
+    def retract(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
+        """Execute discrete retract operation for a document.
+
+        Purges all points for doc_id from Qdrant, transitions document to RETRACTED
+        in DocumentStore (indexed_version = None), and reports lifecycle progress.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: POSIX relative document ID.
+            actor: Identity of actor triggering retraction.
+            reason: Optional explanation for retraction.
+            reporter: Optional Reporter protocol to bridge progress events.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
+        """
+        if self.document_store is None:
+            raise RuntimeError("DocumentStore is required for retract operation.")
+        if self.vector_store is None:
+            raise RuntimeError("VectorStore is required for retract operation.")
+
+        try:
+            norm_doc_id = normalize_doc_id(doc_id)
+        except (ValueError, TypeError) as exc:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="INVALID_DOC_ID",
+                        message=f"Invalid doc_id: {exc}",
+                    ),
+                )
+            return DocumentIngestionStatus(
+                doc_id=doc_id,
+                uri=doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"Invalid doc_id: {exc}",
+            )
+
+        doc_key = self.document_store.get_doc_key(norm_doc_id)
+        manifest = self.document_store.get_manifest(workspace_id, doc_key)
+        if manifest is None:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="DOC_NOT_FOUND",
+                        message=f"Document '{norm_doc_id}' not found.",
+                    ),
+                )
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"Document '{norm_doc_id}' not found.",
+            )
+
+        if manifest.state == DocumentState.DELETED:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="DOC_DELETED",
+                        message=f"Document '{norm_doc_id}' has been deleted.",
+                    ),
+                )
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"Document '{norm_doc_id}' has been deleted.",
+            )
+
+        try:
+            # 1. Purge all vector points in Qdrant
+            self.vector_store.delete_document_chunks(workspace_id, norm_doc_id)
+
+            # 2. Update manifest to RETRACTED in DocumentStore
+            retracted_manifest = self.document_store.retract(
+                workspace_id=workspace_id,
+                doc_id=norm_doc_id,
+                actor=actor,
+                reason=reason,
+            )
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.RETRACTED,
+                    doc_state=DocumentState.RETRACTED,
+                    version=retracted_manifest.active_version,
+                )
+                reporter.report_terminal(
+                    OperationStatus.SUCCEEDED,
+                    stage=OperationStage.RETRACTED,
+                    doc_state=DocumentState.RETRACTED,
+                    version=retracted_manifest.active_version,
+                )
+
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.RETRACTED,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to retract document '%s': %s", norm_doc_id, exc)
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.RETRACTED,
+                    error=ErrorInfo(code="RETRACT_FAILED", message=str(exc)),
+                )
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=str(exc),
+            )
+
+    def delete(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
+        """Execute discrete delete operation for a document.
+
+        Requires RETRACTED state. Deletes all version content bytes in S3, marks
+        content_deleted_at in meta.json, transitions manifest to DELETED, and removes
+        index.json cache entry.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: POSIX relative document ID.
+            actor: Identity of actor triggering deletion.
+            reason: Optional explanation for deletion.
+            reporter: Optional Reporter protocol to bridge progress events.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
+        """
+        if self.document_store is None:
+            raise RuntimeError("DocumentStore is required for delete operation.")
+
+        try:
+            norm_doc_id = normalize_doc_id(doc_id)
+        except (ValueError, TypeError) as exc:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="INVALID_DOC_ID",
+                        message=f"Invalid doc_id: {exc}",
+                    ),
+                )
+            return DocumentIngestionStatus(
+                doc_id=doc_id,
+                uri=doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"Invalid doc_id: {exc}",
+            )
+
+        doc_key = self.document_store.get_doc_key(norm_doc_id)
+        manifest = self.document_store.get_manifest(workspace_id, doc_key)
+        if manifest is None:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="DOC_NOT_FOUND",
+                        message=f"Document '{norm_doc_id}' not found.",
+                    ),
+                )
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"Document '{norm_doc_id}' not found.",
+            )
+
+        if manifest.state != DocumentState.RETRACTED and manifest.state != DocumentState.DELETED:
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.ACCEPTED,
+                    error=ErrorInfo(
+                        code="STATE_CONFLICT",
+                        message=f"Document '{norm_doc_id}' must be in RETRACTED state before delete (current: {manifest.state}).",
+                    ),
+                )
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=f"Document '{norm_doc_id}' must be in RETRACTED state before delete (current: {manifest.state}).",
+            )
+
+        try:
+            deleted_manifest = self.document_store.delete_document(
+                workspace_id=workspace_id,
+                doc_id=norm_doc_id,
+                actor=actor,
+                reason=reason,
+            )
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.DELETED,
+                    doc_state=DocumentState.DELETED,
+                    version=deleted_manifest.active_version,
+                )
+                reporter.report_terminal(
+                    OperationStatus.SUCCEEDED,
+                    stage=OperationStage.DELETED,
+                    doc_state=DocumentState.DELETED,
+                    version=deleted_manifest.active_version,
+                )
+
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.DELETED,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to delete document '%s': %s", norm_doc_id, exc)
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.FAILED,
+                    failed_stage=OperationStage.DELETED,
+                    error=ErrorInfo(code="DELETE_FAILED", message=str(exc)),
+                )
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.FAILED,
+                error=str(exc),
+            )
+
     def ingest_file(
         self,
         file_path: Path,
