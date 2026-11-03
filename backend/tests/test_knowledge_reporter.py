@@ -1,6 +1,7 @@
 import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,26 @@ from services.knowledge.reporter import (
     ThreadSafeReporter,
 )
 from services.knowledge.schemas import DocumentState
+
+
+class MockReporter:
+    """In-memory recording Reporter test double capturing stage and terminal events."""
+
+    def __init__(self) -> None:
+        self.stages: list[tuple[OperationStage, dict[str, Any]]] = []
+        self.terminals: list[tuple[OperationStatus, dict[str, Any]]] = []
+
+    def report(self, stage: OperationStage, **kwargs: Any) -> None:
+        self.stages.append((stage, kwargs))
+
+    def report_terminal(self, status: OperationStatus, **kwargs: Any) -> None:
+        self.terminals.append((status, kwargs))
+
+
+@pytest.fixture
+def mock_reporter() -> MockReporter:
+    """Provide a fresh MockReporter recording instance."""
+    return MockReporter()
 
 
 def test_reporter_protocol_conformance() -> None:

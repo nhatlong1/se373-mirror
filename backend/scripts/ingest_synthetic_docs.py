@@ -74,7 +74,7 @@ def ingest_workspace(
     report.total_documents = len(candidate_files)
 
     for f in candidate_files:
-        doc_status = pipeline.ingest_file(f, workspace_id=ws_name, actor=actor, ingestion_root=ws_dir)
+        doc_status = pipeline.ingest(f, workspace_id=ws_name, actor=actor, ingestion_root=ws_dir)
         print(f"Processed {f}. {doc_status.status}")
         # if doc_status.status not in (IngestionStatus.STORED, IngestionStatus.ACTIVE):
         #     print("\tError:", doc_status.error)

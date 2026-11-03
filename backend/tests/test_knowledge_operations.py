@@ -17,6 +17,7 @@ from services.knowledge.schemas import (
     STAGE_SEQUENCES,
     DocumentState,
     ErrorInfo,
+    OperationErrorCode,
     OperationEvent,
     OperationKind,
     OperationStage,
@@ -227,7 +228,7 @@ def test_failure_transition_allowed_from_any_stage():
     )
 
     # Fail during embedding
-    err = ErrorInfo(code="EMBED_REJECTED", message="Quota exceeded")
+    err = ErrorInfo(code=OperationErrorCode.EMBED_REJECTED, message="Quota exceeded")
     registry.record(
         make_event(
             op_id,

@@ -72,6 +72,7 @@ def test_operation_schemas_and_validation():
     from services.knowledge.schemas import (
         STAGE_SEQUENCES,
         ErrorInfo,
+        OperationErrorCode,
         OperationEvent,
         OperationHandle,
         OperationKind,
@@ -79,8 +80,11 @@ def test_operation_schemas_and_validation():
         OperationStatus,
     )
 
-    err = ErrorInfo(code="PARSE_FAILED", message="  Failed to parse Markdown  ")
-    assert err.code == "PARSE_FAILED"
+    err = ErrorInfo(
+        code=OperationErrorCode.PARSE_FAILED,
+        message="  Failed to parse Markdown  ",
+    )
+    assert err.code == OperationErrorCode.PARSE_FAILED
     assert err.message == "Failed to parse Markdown"
 
     now = datetime.now(UTC)

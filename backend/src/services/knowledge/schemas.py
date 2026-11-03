@@ -372,10 +372,46 @@ STAGE_SEQUENCES: dict[OperationKind, list[OperationStage]] = {
 }
 
 
+class OperationErrorCode(StrEnum):
+    """Stable machine-readable error codes for knowledge operations."""
+
+    INVALID_PATH = "INVALID_PATH"
+    INVALID_WORKSPACE = "INVALID_WORKSPACE"
+    UNSUPPORTED_TYPE = "UNSUPPORTED_TYPE"
+    PARSE_FAILED = "PARSE_FAILED"
+    ZERO_CHUNKS = "ZERO_CHUNKS"
+    EMBED_REJECTED = "EMBED_REJECTED"
+    EMBED_DIM_MISMATCH = "EMBED_DIM_MISMATCH"
+    S3_WRITE_FAILED = "S3_WRITE_FAILED"
+    INDEX_FAILED = "INDEX_FAILED"
+    QUEUE_FULL = "QUEUE_FULL"
+    STATE_CONFLICT = "STATE_CONFLICT"
+    NOT_FOUND = "NOT_FOUND"
+    INTERNAL = "INTERNAL"
+    PATH_TRAVERSAL = "PATH_TRAVERSAL"
+    PATH_OUTSIDE_ROOT = "PATH_OUTSIDE_ROOT"
+    INVALID_DOC_ID = "INVALID_DOC_ID"
+    FILE_NOT_FOUND = "FILE_NOT_FOUND"
+    UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
+    EMPTY_FILE = "EMPTY_FILE"
+    INGEST_FAILED = "INGEST_FAILED"
+    DOC_NOT_FOUND = "DOC_NOT_FOUND"
+    DOC_DELETED = "DOC_DELETED"
+    CONTENT_NOT_FOUND = "CONTENT_NOT_FOUND"
+    REINDEX_FAILED = "REINDEX_FAILED"
+    OUT_OF_RANGE = "OUT_OF_RANGE"
+    ALREADY_ACTIVE = "ALREADY_ACTIVE"
+    ROLLBACK_FAILED = "ROLLBACK_FAILED"
+    RETRACT_FAILED = "RETRACT_FAILED"
+    DELETE_FAILED = "DELETE_FAILED"
+
+
 class ErrorInfo(BaseSchema):
     """Stable error details for failed operation events."""
 
-    code: str = Field(description="Stable machine-readable error code.")
+    code: OperationErrorCode = Field(
+        description="Stable machine-readable error code."
+    )
     message: str = Field(description="Human-readable safe error message.")
 
 
