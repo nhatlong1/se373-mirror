@@ -967,3 +967,164 @@ def test_discrete_ingest_duplicate_and_failure_reporting(tmp_path: Path):
     assert term_kwargs["doc_state"] == DocumentState.STORED
 
 
+def test_discrete_reindex_operation_workflow_and_reporting(tmp_path: Path):
+    """Verify discrete reindex operation:
+    reads stored S3 bytes of active_version -> parses & chunks -> embeds under E cap -> upserts to Qdrant -> ACTIVE.
+    Skips STORED stage because content is already in S3.
+    """
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import OperationStage, OperationStatus
+
+    test_file = tmp_path / "policies" / "return.md"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8")
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    # Initial ingest leaves document in STORED state due to index failure
+    mock_vector_store.upsert_chunks.side_effect = RuntimeError("Initial index glitch")
+    init_status = pipeline.ingest(test_file, "moc-mien-florist", "tester", tmp_path)
+    assert init_status.status == IngestionStatus.FAILED
+
+    doc_key = doc_store.get_doc_key("policies/return.md")
+    manifest = doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest is not None
+    assert manifest.state == DocumentState.STORED
+    assert manifest.active_version == 1
+    assert manifest.indexed_version is None
+
+    # Reset mock vector store side effect and mock calls
+    mock_vector_store.upsert_chunks.side_effect = None
+    mock_vector_store.upsert_chunks.reset_mock()
+    mock_vector_store.delete_stale_chunks.reset_mock()
+
+    acquired_during_embed = []
+    original_embed_texts = mock_embedder.embed_texts.side_effect
+
+    def wrapped_embed_texts(texts):
+        acquired_during_embed.append(pipeline.embedding_semaphore._value)
+        return original_embed_texts(texts)
+
+    mock_embedder.embed_texts.side_effect = wrapped_embed_texts
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    reporter = MockReporter()
+
+    # Now execute discrete reindex
+    status = pipeline.reindex(
+        workspace_id="moc-mien-florist",
+        doc_id="policies/return.md",
+        actor="reindex-runner",
+        reporter=reporter,
+    )
+
+    assert status.status == IngestionStatus.ACTIVE
+    assert status.doc_id == "policies/return.md"
+    assert status.chunks_count > 0
+
+    assert len(acquired_during_embed) == 1
+    assert acquired_during_embed[0] < 2
+
+    reported_stage_names = [s[0] for s in reporter.stages]
+    assert reported_stage_names == [
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ]
+
+    assert len(reporter.terminals) == 1
+    term_status, term_kwargs = reporter.terminals[0]
+    assert term_status == OperationStatus.SUCCEEDED
+    assert term_kwargs.get("stage") == OperationStage.ACTIVE
+    assert term_kwargs.get("doc_state") == DocumentState.ACTIVE
+    assert term_kwargs.get("version") == 1
+
+    # Verify document store manifest transitioned to ACTIVE
+    manifest_after = doc_store.get_manifest("moc-mien-florist", doc_key)
+    assert manifest_after is not None
+    assert manifest_after.state == DocumentState.ACTIVE
+    assert manifest_after.indexed_version == 1
+
+    mock_vector_store.upsert_chunks.assert_called_once()
+    mock_vector_store.delete_stale_chunks.assert_called_once()
+
+
+def test_discrete_reindex_missing_and_deleted_guard(tmp_path: Path):
+    """Verify reindex handles non-existent or deleted documents cleanly."""
+    import json
+
+    from test_document_store import FakeS3Client
+
+    from services.knowledge.schemas import (
+        DocType,
+        DocumentManifest,
+        DocumentState,
+        OperationStage,
+        OperationStatus,
+    )
+
+    fake_s3 = FakeS3Client()
+    pipeline, doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
+
+    class MockReporter:
+        def __init__(self):
+            self.stages: list[tuple[OperationStage, dict]] = []
+            self.terminals: list[tuple[OperationStatus, dict]] = []
+
+        def report(self, stage: OperationStage, **kwargs):
+            self.stages.append((stage, kwargs))
+
+        def report_terminal(self, status: OperationStatus, **kwargs):
+            self.terminals.append((status, kwargs))
+
+    # 1. Non-existent document
+    rep1 = MockReporter()
+    status1 = pipeline.reindex("ws-test", "non/existent.md", "tester", reporter=rep1)
+    assert status1.status == IngestionStatus.FAILED
+    assert len(rep1.terminals) == 1
+    assert rep1.terminals[0][0] == OperationStatus.FAILED
+    assert rep1.terminals[0][1]["error"].code == "DOC_NOT_FOUND"
+
+    # 2. Deleted document
+    doc_key = doc_store.get_doc_key("deleted/doc.md")
+    bucket = doc_store.ensure_bucket_exists("ws-test")
+    deleted_manifest = DocumentManifest(
+        schema_version=1,
+        workspace_id="ws-test",
+        doc_id="deleted/doc.md",
+        doc_key=doc_key,
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.DELETED,
+        latest_version=1,
+        latest_sha256="abc",
+        active_version=1,
+        active_sha256="abc",
+        created_at="2026-11-03T00:00:00Z",
+        updated_at="2026-11-03T00:00:00Z",
+    )
+    doc_store._s3.put_object(
+        Bucket=bucket,
+        Key=f"documents/{doc_key}/manifest.json",
+        Body=json.dumps(deleted_manifest.model_dump(mode="json")).encode("utf-8"),
+    )
+    rep2 = MockReporter()
+    status2 = pipeline.reindex("ws-test", "deleted/doc.md", "tester", reporter=rep2)
+    assert status2.status == IngestionStatus.FAILED
+    assert len(rep2.terminals) == 1
+    assert rep2.terminals[0][0] == OperationStatus.FAILED
+    assert rep2.terminals[0][1]["error"].code == "DOC_DELETED"
+
+
