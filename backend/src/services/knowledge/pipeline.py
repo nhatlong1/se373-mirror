@@ -89,16 +89,32 @@ class IngestionPipeline:
         message: str,
         *,
         reporter: Reporter | None = None,
-        failed_stage: OperationStage | None = OperationStage.ACCEPTED,
-        status: IngestionStatus = IngestionStatus.FAILED,
-        op_status: OperationStatus = OperationStatus.FAILED,
+        failed_stage: OperationStage = OperationStage.ACCEPTED,
         doc_state: DocumentState | None = None,
         version: int | None = None,
+        exc: Exception | str | None = None,
     ) -> DocumentIngestionStatus:
-        """Report terminal failure/skip event and construct DocumentIngestionStatus."""
+        """Log failure, report terminal FAILED event, and construct DocumentIngestionStatus."""
+        if exc is not None:
+            logger.error(
+                "Operation failed [code=%s stage=%s doc_id=%s]: %s (%s)",
+                code,
+                failed_stage,
+                doc_id,
+                message,
+                exc,
+            )
+        else:
+            logger.warning(
+                "Operation rejected [code=%s stage=%s doc_id=%s]: %s",
+                code,
+                failed_stage,
+                doc_id,
+                message,
+            )
         if reporter is not None:
             reporter.report_terminal(
-                op_status,
+                OperationStatus.FAILED,
                 failed_stage=failed_stage,
                 error=ErrorInfo(code=code, message=message),
                 doc_state=doc_state,
@@ -108,7 +124,7 @@ class IngestionPipeline:
             doc_id=doc_id,
             uri=doc_id,
             chunks_count=0,
-            status=status,
+            status=IngestionStatus.FAILED,
             error=message,
         )
 
@@ -124,11 +140,11 @@ class IngestionPipeline:
         assert self.document_store is not None, "document_store cannot be empty"
         try:
             norm_doc_id = normalize_doc_id(doc_id)
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError):
             return self._fail(
                 doc_id,
-                OperationErrorCode.INVALID_DOC_ID,
-                f"Invalid doc_id: {exc}",
+                OperationErrorCode.INVALID_PATH,
+                "Invalid document path identifier.",
                 reporter=reporter,
             )
 
@@ -137,7 +153,7 @@ class IngestionPipeline:
         if manifest is None:
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.DOC_NOT_FOUND,
+                OperationErrorCode.NOT_FOUND,
                 f"Document '{norm_doc_id}' not found.",
                 reporter=reporter,
             )
@@ -145,9 +161,10 @@ class IngestionPipeline:
         if not allow_deleted and manifest.state == DocumentState.DELETED:
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.DOC_DELETED,
+                OperationErrorCode.STATE_CONFLICT,
                 f"Document '{norm_doc_id}' has been deleted.",
                 reporter=reporter,
+                doc_state=DocumentState.DELETED,
             )
 
         return norm_doc_id, doc_key, manifest
@@ -211,11 +228,22 @@ class IngestionPipeline:
         zero_chunks_message: str,
     ) -> tuple[list[ProcessedChunk], str] | DocumentIngestionStatus:
         """Normalize, chunk, stamp ChunkMetadata, and report PARSED stage."""
-        raw_chunks, title = self._extract_raw_chunks(
-            file_path=file_path,
-            doc_type=doc_type,
-            default_title=default_title,
-        )
+        try:
+            raw_chunks, title = self._extract_raw_chunks(
+                file_path=file_path,
+                doc_type=doc_type,
+                default_title=default_title,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                doc_id,
+                OperationErrorCode.PARSE_FAILED,
+                f"Failed to parse or chunk document '{doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.PARSED,
+                exc=exc,
+            )
+
         total_chunks = len(raw_chunks)
         if total_chunks == 0:
             return self._fail(
@@ -267,31 +295,60 @@ class IngestionPipeline:
 
     def _embed_chunks(
         self,
+        doc_id: str,
         normalized_chunks: list[ProcessedChunk],
         reporter: Reporter | None,
-    ) -> None:
+    ) -> DocumentIngestionStatus | None:
         """Generate dense and sparse embeddings under semaphore cap E and report EMBEDDED."""
         assert self.embedder is not None, "embedder cannot be empty"
         total_chunks = len(normalized_chunks)
         texts_to_embed = [c.text for c in normalized_chunks]
 
-        with self.embedding_semaphore:
-            embeddings = self.embedder.embed_texts(texts_to_embed)
-            if len(embeddings) != total_chunks:
-                raise ValueError(
-                    f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
-                )
-            for emb in embeddings:
-                if len(emb) != 768:
-                    raise ValueError(
-                        f"Embedding dimension {len(emb)} != 768 required by schema"
+        try:
+            with self.embedding_semaphore:
+                embeddings = self.embedder.embed_texts(texts_to_embed)
+                if len(embeddings) != total_chunks:
+                    msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
+                    return self._fail(
+                        doc_id,
+                        OperationErrorCode.EMBED_REJECTED,
+                        f"Embedding count mismatch for '{doc_id}'.",
+                        reporter=reporter,
+                        failed_stage=OperationStage.EMBEDDED,
+                        exc=msg,
                     )
+                for emb in embeddings:
+                    if len(emb) != 768:
+                        msg = f"Embedding dimension {len(emb)} != 768 required by schema"
+                        return self._fail(
+                            doc_id,
+                            OperationErrorCode.EMBED_DIM_MISMATCH,
+                            "Embedding dimension mismatch (expected 768).",
+                            reporter=reporter,
+                            failed_stage=OperationStage.EMBEDDED,
+                            exc=msg,
+                        )
 
-            sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
-            if len(sparse_embeddings) != total_chunks:
-                raise ValueError(
-                    f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
-                )
+                sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
+                if len(sparse_embeddings) != total_chunks:
+                    msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
+                    return self._fail(
+                        doc_id,
+                        OperationErrorCode.EMBED_REJECTED,
+                        f"Sparse embedding count mismatch for '{doc_id}'.",
+                        reporter=reporter,
+                        failed_stage=OperationStage.EMBEDDED,
+                        exc=msg,
+                    )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                doc_id,
+                OperationErrorCode.EMBED_REJECTED,
+                f"Embedding request failed for document '{doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.EMBEDDED,
+                exc=exc,
+            )
 
         now_utc = datetime.now(UTC).isoformat()
         for chunk, emb, sparse_emb in zip(
@@ -307,6 +364,7 @@ class IngestionPipeline:
                 OperationStage.EMBEDDED,
                 progress=(total_chunks, total_chunks),
             )
+        return None
 
     def _parse_and_embed_bytes(
         self,
@@ -343,7 +401,9 @@ class IngestionPipeline:
                 return parsed
 
             normalized_chunks, _ = parsed
-            self._embed_chunks(normalized_chunks, reporter)
+            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter)
+            if embed_err is not None:
+                return embed_err
             return normalized_chunks
         finally:
             tmp_file_path.unlink(missing_ok=True)
@@ -393,15 +453,15 @@ class IngestionPipeline:
                         doc_id,
                         rec_exc,
                     )
-            logger.error("Failed to index document '%s': %s", doc_id, index_exc)
             return self._fail(
                 doc_id,
                 OperationErrorCode.INDEX_FAILED,
-                str(index_exc),
+                f"Failed to index document '{doc_id}'.",
                 reporter=reporter,
                 failed_stage=OperationStage.ACTIVE,
                 doc_state=failure_doc_state if stored_in_s3 else None,
                 version=target_version if stored_in_s3 else None,
+                exc=index_exc,
             )
 
         if reporter is not None:
@@ -449,8 +509,8 @@ class IngestionPipeline:
         if ".." in file_path.parts:
             return self._fail(
                 filename,
-                OperationErrorCode.PATH_TRAVERSAL,
-                f"File path contains traversal outside ingestion_root: {file_path}",
+                OperationErrorCode.INVALID_PATH,
+                "File path contains traversal outside ingestion_root.",
                 reporter=reporter,
             )
 
@@ -461,19 +521,19 @@ class IngestionPipeline:
         except ValueError:
             return self._fail(
                 filename,
-                OperationErrorCode.PATH_OUTSIDE_ROOT,
-                f"File {file_path} is outside ingestion_root {ingestion_root}",
+                OperationErrorCode.INVALID_PATH,
+                "File is outside ingestion_root.",
                 reporter=reporter,
             )
         raw_doc_id = rel_path.as_posix()
 
         try:
             doc_id = normalize_doc_id(raw_doc_id)
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError):
             return self._fail(
                 raw_doc_id,
-                OperationErrorCode.INVALID_DOC_ID,
-                f"Invalid doc_id: {exc}",
+                OperationErrorCode.INVALID_PATH,
+                "Invalid document path identifier.",
                 reporter=reporter,
             )
 
@@ -481,38 +541,52 @@ class IngestionPipeline:
         if not file_path.exists():
             return self._fail(
                 doc_id,
-                OperationErrorCode.FILE_NOT_FOUND,
-                f"File does not exist: {file_path}",
+                OperationErrorCode.NOT_FOUND,
+                f"File not found: '{doc_id}'.",
                 reporter=reporter,
             )
 
         ext = file_path.suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
-            return self._fail(
+            skip_msg = f"Unsupported file format '{ext}'"
+            logger.warning(
+                "Operation skipped [code=%s doc_id=%s]: %s",
+                OperationErrorCode.UNSUPPORTED_TYPE,
                 doc_id,
-                OperationErrorCode.UNSUPPORTED_FORMAT,
-                f"Unsupported file format '{ext}'",
-                reporter=reporter,
+                skip_msg,
+            )
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.SKIPPED,
+                    error=ErrorInfo(
+                        code=OperationErrorCode.UNSUPPORTED_TYPE,
+                        message=skip_msg,
+                    ),
+                )
+            return DocumentIngestionStatus(
+                doc_id=doc_id,
+                uri=doc_id,
+                chunks_count=0,
                 status=IngestionStatus.SKIPPED,
-                op_status=OperationStatus.SKIPPED,
+                error=skip_msg,
             )
 
         if file_path.stat().st_size == 0:
             return self._fail(
                 doc_id,
-                OperationErrorCode.EMPTY_FILE,
+                OperationErrorCode.ZERO_CHUNKS,
                 "File is empty (0 bytes)",
                 reporter=reporter,
             )
 
         doc_type = SUPPORTED_EXTENSIONS[ext]
+        current_stage = OperationStage.ACCEPTED
 
         try:
             doc_key = DocumentStore.get_doc_key(doc_id)
             raw_bytes = file_path.read_bytes()
             content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
 
-            already_stored = False
             if not self.dry_run and self.document_store is not None:
                 alloc_ver, is_unchanged, cur_state = (
                     self.document_store.check_ingest_candidate(
@@ -520,27 +594,24 @@ class IngestionPipeline:
                     )
                 )
                 if is_unchanged:
-                    if cur_state == DocumentState.ACTIVE:
-                        if reporter is not None:
-                            reporter.report_terminal(
-                                OperationStatus.UNCHANGED,
-                                stage=OperationStage.ACCEPTED,
-                                doc_state=DocumentState.ACTIVE,
-                                version=alloc_ver,
-                            )
-                        return DocumentIngestionStatus(
-                            doc_id=doc_id,
-                            uri=doc_id,
-                            chunks_count=0,
-                            status=IngestionStatus.UNCHANGED,
+                    if reporter is not None:
+                        reporter.report_terminal(
+                            OperationStatus.UNCHANGED,
+                            stage=OperationStage.ACCEPTED,
+                            doc_state=cur_state,
+                            version=alloc_ver,
                         )
-                    target_version = alloc_ver
-                    already_stored = cur_state == DocumentState.STORED
-                else:
-                    target_version = alloc_ver
+                    return DocumentIngestionStatus(
+                        doc_id=doc_id,
+                        uri=doc_id,
+                        chunks_count=0,
+                        status=IngestionStatus.UNCHANGED,
+                    )
+                target_version = alloc_ver
             else:
                 target_version = 1
 
+            current_stage = OperationStage.PARSED
             parsed = self._parse_and_build_chunks(
                 file_path=file_path,
                 doc_id=doc_id,
@@ -589,10 +660,13 @@ class IngestionPipeline:
                 )
 
             assert self.document_store is not None, "document_store cannot be empty"
-            self._embed_chunks(normalized_chunks, reporter)
+            current_stage = OperationStage.EMBEDDED
+            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter)
+            if embed_err is not None:
+                return embed_err
 
-            stored_in_s3 = already_stored
-            if not already_stored:
+            current_stage = OperationStage.STORED
+            try:
                 self.document_store.store_document(
                     workspace_id=workspace_id,
                     doc_id=doc_id,
@@ -604,7 +678,15 @@ class IngestionPipeline:
                     doc_type=doc_type,
                     title=title,
                 )
-                stored_in_s3 = True
+            except Exception as store_exc:  # noqa: BLE001
+                return self._fail(
+                    doc_id,
+                    OperationErrorCode.S3_WRITE_FAILED,
+                    f"Failed to store document '{doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.STORED,
+                    exc=store_exc,
+                )
 
             if reporter is not None:
                 reporter.report(
@@ -613,6 +695,7 @@ class IngestionPipeline:
                     version=target_version,
                 )
 
+            current_stage = OperationStage.ACTIVE
             return self._index_and_activate(
                 workspace_id=workspace_id,
                 doc_id=doc_id,
@@ -621,17 +704,17 @@ class IngestionPipeline:
                 normalized_chunks=normalized_chunks,
                 actor=actor,
                 reporter=reporter,
-                stored_in_s3=stored_in_s3,
+                stored_in_s3=True,
                 failure_doc_state=DocumentState.STORED,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to ingest document '%s': %s", file_path, exc)
             return self._fail(
                 doc_id,
-                OperationErrorCode.INGEST_FAILED,
-                str(exc),
+                OperationErrorCode.INTERNAL,
+                f"Internal error while ingesting '{doc_id}'.",
                 reporter=reporter,
-                failed_stage=None,
+                failed_stage=current_stage,
+                exc=exc,
             )
 
     def reindex(
@@ -670,6 +753,16 @@ class IngestionPipeline:
             return validated
         norm_doc_id, doc_key, manifest = validated
 
+        if manifest.state == DocumentState.RETRACTED:
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.STATE_CONFLICT,
+                f"Cannot reindex document '{norm_doc_id}' in RETRACTED state.",
+                reporter=reporter,
+                failed_stage=OperationStage.ACCEPTED,
+                doc_state=DocumentState.RETRACTED,
+            )
+
         target_version = manifest.active_version
         content_sha256 = manifest.active_sha256
 
@@ -680,9 +773,10 @@ class IngestionPipeline:
         except Exception as exc:  # noqa: BLE001
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.CONTENT_NOT_FOUND,
-                f"Failed to read content for '{norm_doc_id}' v{target_version}: {exc}",
+                OperationErrorCode.NOT_FOUND,
+                f"Stored content not found for '{norm_doc_id}' v{target_version}.",
                 reporter=reporter,
+                exc=exc,
             )
 
         meta = self.document_store.get_version_metadata(
@@ -698,6 +792,7 @@ class IngestionPipeline:
             ext = Path(norm_doc_id).suffix.lower()
             doc_type = SUPPORTED_EXTENSIONS.get(ext, DocType.MARKDOWN)
 
+        current_stage = OperationStage.PARSED
         try:
             embedded = self._parse_and_embed_bytes(
                 raw_bytes=raw_bytes,
@@ -714,6 +809,7 @@ class IngestionPipeline:
             if isinstance(embedded, DocumentIngestionStatus):
                 return embedded
 
+            current_stage = OperationStage.STORED
             if reporter is not None:
                 reporter.report(
                     OperationStage.STORED,
@@ -721,6 +817,7 @@ class IngestionPipeline:
                     version=target_version,
                 )
 
+            current_stage = OperationStage.ACTIVE
             return self._index_and_activate(
                 workspace_id=workspace_id,
                 doc_id=norm_doc_id,
@@ -733,13 +830,13 @@ class IngestionPipeline:
                 failure_doc_state=manifest.state,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to reindex document '%s': %s", norm_doc_id, exc)
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.REINDEX_FAILED,
-                str(exc),
+                OperationErrorCode.INTERNAL,
+                f"Internal error while re-indexing '{norm_doc_id}'.",
                 reporter=reporter,
-                failed_stage=None,
+                failed_stage=current_stage,
+                exc=exc,
             )
 
     def rollback(
@@ -784,17 +881,20 @@ class IngestionPipeline:
         if target_version < 1 or target_version > manifest.latest_version:
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.OUT_OF_RANGE,
+                OperationErrorCode.STATE_CONFLICT,
                 f"target_version {target_version} is out of range (1..{manifest.latest_version})",
                 reporter=reporter,
+                doc_state=manifest.state,
             )
 
         if target_version == manifest.active_version and manifest.state == DocumentState.ACTIVE:
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.ALREADY_ACTIVE,
+                OperationErrorCode.STATE_CONFLICT,
                 f"Version {target_version} is already active for '{norm_doc_id}'",
                 reporter=reporter,
+                doc_state=manifest.state,
+                version=target_version,
             )
 
         meta = self.document_store.get_version_metadata(
@@ -803,7 +903,7 @@ class IngestionPipeline:
         if meta is None or meta.content_deleted_at is not None:
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.CONTENT_NOT_FOUND,
+                OperationErrorCode.NOT_FOUND,
                 f"Version {target_version} content has been deleted or is missing",
                 reporter=reporter,
             )
@@ -815,9 +915,10 @@ class IngestionPipeline:
         except Exception as exc:  # noqa: BLE001
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.CONTENT_NOT_FOUND,
-                f"Failed to read content for '{norm_doc_id}' v{target_version}: {exc}",
+                OperationErrorCode.NOT_FOUND,
+                f"Stored content not found for '{norm_doc_id}' v{target_version}.",
                 reporter=reporter,
+                exc=exc,
             )
 
         doc_type = meta.doc_type
@@ -825,6 +926,7 @@ class IngestionPipeline:
         title = meta.title or meta.filename
         content_sha256 = meta.sha256
 
+        current_stage = OperationStage.PARSED
         try:
             embedded = self._parse_and_embed_bytes(
                 raw_bytes=raw_bytes,
@@ -841,13 +943,24 @@ class IngestionPipeline:
             if isinstance(embedded, DocumentIngestionStatus):
                 return embedded
 
-            self.document_store.rollback(
-                workspace_id=workspace_id,
-                doc_id=norm_doc_id,
-                target_version=target_version,
-                actor=actor,
-                reason=reason,
-            )
+            current_stage = OperationStage.STORED
+            try:
+                self.document_store.rollback(
+                    workspace_id=workspace_id,
+                    doc_id=norm_doc_id,
+                    target_version=target_version,
+                    actor=actor,
+                    reason=reason,
+                )
+            except Exception as store_exc:  # noqa: BLE001
+                return self._fail(
+                    norm_doc_id,
+                    OperationErrorCode.S3_WRITE_FAILED,
+                    f"Failed to update manifest during rollback for '{norm_doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.STORED,
+                    exc=store_exc,
+                )
 
             if reporter is not None:
                 reporter.report(
@@ -856,6 +969,7 @@ class IngestionPipeline:
                     version=target_version,
                 )
 
+            current_stage = OperationStage.ACTIVE
             return self._index_and_activate(
                 workspace_id=workspace_id,
                 doc_id=norm_doc_id,
@@ -868,13 +982,13 @@ class IngestionPipeline:
                 failure_doc_state=DocumentState.STORED,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to rollback document '%s': %s", norm_doc_id, exc)
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.ROLLBACK_FAILED,
-                str(exc),
+                OperationErrorCode.INTERNAL,
+                f"Internal error while rolling back '{norm_doc_id}'.",
                 reporter=reporter,
-                failed_stage=None,
+                failed_stage=current_stage,
+                exc=exc,
             )
 
     def retract(
@@ -914,6 +1028,17 @@ class IngestionPipeline:
 
         try:
             self.vector_store.delete_document_chunks(workspace_id, norm_doc_id)
+        except Exception as vec_exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.INDEX_FAILED,
+                f"Failed to purge vectors for '{norm_doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.RETRACTED,
+                exc=vec_exc,
+            )
+
+        try:
             retracted_manifest = self.document_store.retract(
                 workspace_id=workspace_id,
                 doc_id=norm_doc_id,
@@ -941,13 +1066,13 @@ class IngestionPipeline:
                 status=IngestionStatus.RETRACTED,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to retract document '%s': %s", norm_doc_id, exc)
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.RETRACT_FAILED,
-                str(exc),
+                OperationErrorCode.S3_WRITE_FAILED,
+                f"Failed to retract document '{norm_doc_id}'.",
                 reporter=reporter,
                 failed_stage=OperationStage.RETRACTED,
+                exc=exc,
             )
 
     def delete(
@@ -1020,13 +1145,13 @@ class IngestionPipeline:
                 status=IngestionStatus.DELETED,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to delete document '%s': %s", norm_doc_id, exc)
             return self._fail(
                 norm_doc_id,
-                OperationErrorCode.DELETE_FAILED,
-                str(exc),
+                OperationErrorCode.S3_WRITE_FAILED,
+                f"Failed to delete document '{norm_doc_id}'.",
                 reporter=reporter,
                 failed_stage=OperationStage.DELETED,
+                exc=exc,
             )
 
     def ingest_directory(
