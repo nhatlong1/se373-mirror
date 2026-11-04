@@ -2,7 +2,10 @@
 
 import logging
 import re
+import threading
 import unicodedata
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -18,6 +21,74 @@ TARGET_VECTOR_DIMENSION = 768
 
 _CANDIDATE_SPAN = re.compile(r"[^\W_]+(?:[-/._][^\W_]+)*")
 _INTERNAL_SEPARATORS = re.compile(r"[-/._]")
+
+
+class EmbeddingSlotGate:
+    """Manages concurrent embedding slots (capacity E) with query preemption.
+
+    High-priority query embeddings preempt waiting low-priority document ingestion batches.
+    Ingestion batches acquire and release slots per HTTP batch (batch_size=32).
+    """
+
+    def __init__(self, capacity: int = 5) -> None:
+        if capacity < 1:
+            raise ValueError(f"Capacity must be >= 1, got {capacity}")
+        self.capacity = capacity
+        self.active: int = 0
+        self.query_waiters: int = 0
+        self._lock = threading.Lock()
+        self._condition = threading.Condition(self._lock)
+
+    def acquire_query(self) -> None:
+        """Acquire a high-priority slot for a query embedding."""
+        with self._lock:
+            self.query_waiters += 1
+            try:
+                while self.active >= self.capacity:
+                    self._condition.wait()
+                self.active += 1
+            finally:
+                self.query_waiters -= 1
+
+    def release_query(self) -> None:
+        """Release a high-priority query slot."""
+        with self._lock:
+            self.active -= 1
+            self._condition.notify_all()
+
+    def acquire_batch(self) -> None:
+        """Acquire a low-priority slot for an ingestion batch.
+
+        Waits until active < capacity AND query_waiters == 0.
+        """
+        with self._lock:
+            while self.active >= self.capacity or self.query_waiters > 0:
+                self._condition.wait()
+            self.active += 1
+
+    def release_batch(self) -> None:
+        """Release a low-priority ingestion batch slot."""
+        with self._lock:
+            self.active -= 1
+            self._condition.notify_all()
+
+    @contextmanager
+    def query_slot(self) -> Generator[None, None, None]:
+        """Context manager for acquiring and releasing a query slot."""
+        self.acquire_query()
+        try:
+            yield
+        finally:
+            self.release_query()
+
+    @contextmanager
+    def batch_slot(self) -> Generator[None, None, None]:
+        """Context manager for acquiring and releasing a batch slot."""
+        self.acquire_batch()
+        try:
+            yield
+        finally:
+            self.release_batch()
 
 
 def prepare_sparse_text(text: str) -> str:
@@ -92,12 +163,15 @@ class KnowledgeEmbedder:
         api_key: str | None = None,
         batch_size: int = 32,
         sparse_model: Any | None = None,
+        slot_gate: EmbeddingSlotGate | None = None,
+        embedding_limit: int = 5,
     ) -> None:
         settings = get_settings()
         self.endpoint_url = (endpoint_url or settings.embedding_endpoint).strip()
         self.model_name = (model_name or settings.embedding_model).strip()
         self.api_key = (api_key or settings.openai_api_key or "none").strip()
         self.batch_size = batch_size
+        self.slot_gate = slot_gate or EmbeddingSlotGate(capacity=embedding_limit)
 
         if not self.endpoint_url:
             raise ValueError("Embedding endpoint URL is required and cannot be empty.")
@@ -134,7 +208,8 @@ class KnowledgeEmbedder:
         all_embeddings: list[list[float]] = []
         for i in range(0, len(texts), self.batch_size):
             batch = texts[i : i + self.batch_size]
-            batch_vectors = self._client.embed_documents(batch)
+            with self.slot_gate.batch_slot():
+                batch_vectors = self._client.embed_documents(batch)
             for vec in batch_vectors:
                 if len(vec) != TARGET_VECTOR_DIMENSION:
                     logger.error(
@@ -215,4 +290,5 @@ class KnowledgeEmbedder:
 
     def embed_query(self, query: str) -> list[float]:
         """Generate embedding for a single user query."""
-        return self._client.embed_query(query)
+        with self.slot_gate.query_slot():
+            return self._client.embed_query(query)

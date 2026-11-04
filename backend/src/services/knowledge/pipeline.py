@@ -11,7 +11,6 @@
 import hashlib
 import logging
 import tempfile
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -64,17 +63,13 @@ class IngestionPipeline:
         vector_store: VectorStore | None = None,
         dry_run: bool = False,
         embedding_limit: int = 2,
-        embedding_semaphore: threading.BoundedSemaphore | None = None,
     ) -> None:
         self.normalizer = normalizer or DocumentNormalizer()
         self.chunker = chunker or StructureAwareChunker()
         self.dry_run = dry_run
-        self.embedding_semaphore = (
-            embedding_semaphore or threading.BoundedSemaphore(embedding_limit)
-        )
 
         if not self.dry_run:
-            self.embedder = embedder or KnowledgeEmbedder()
+            self.embedder = embedder or KnowledgeEmbedder(embedding_limit=embedding_limit)
             self.document_store = document_store or DocumentStore()
             self.vector_store = vector_store or VectorStore()
         else:
@@ -305,32 +300,32 @@ class IngestionPipeline:
         texts_to_embed = [c.text for c in normalized_chunks]
 
         try:
-            with self.embedding_semaphore:
-                embeddings = self.embedder.embed_texts(texts_to_embed)
-                if len(embeddings) != total_chunks:
-                    msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
+            embeddings = self.embedder.embed_texts(texts_to_embed)
+
+            if len(embeddings) != total_chunks:
+                msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
+                return self._fail(
+                    doc_id,
+                    OperationErrorCode.EMBED_REJECTED,
+                    f"Embedding count mismatch for '{doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.EMBEDDED,
+                    exc=msg,
+                )
+            for emb in embeddings:
+                if len(emb) != 768:
+                    msg = f"Embedding dimension {len(emb)} != 768 required by schema"
                     return self._fail(
                         doc_id,
-                        OperationErrorCode.EMBED_REJECTED,
-                        f"Embedding count mismatch for '{doc_id}'.",
+                        OperationErrorCode.EMBED_DIM_MISMATCH,
+                        "Embedding dimension mismatch (expected 768).",
                         reporter=reporter,
                         failed_stage=OperationStage.EMBEDDED,
                         exc=msg,
                     )
-                for emb in embeddings:
-                    if len(emb) != 768:
-                        msg = f"Embedding dimension {len(emb)} != 768 required by schema"
-                        return self._fail(
-                            doc_id,
-                            OperationErrorCode.EMBED_DIM_MISMATCH,
-                            "Embedding dimension mismatch (expected 768).",
-                            reporter=reporter,
-                            failed_stage=OperationStage.EMBEDDED,
-                            exc=msg,
-                        )
 
-                sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
-                if len(sparse_embeddings) != total_chunks:
+            sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
+            if len(sparse_embeddings) != total_chunks:
                     msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
                     return self._fail(
                         doc_id,

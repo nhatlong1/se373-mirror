@@ -1,9 +1,15 @@
 """Tests for KnowledgeEmbedder and sparse text preparation."""
 
+import threading
+import time
 import unicodedata
 from unittest.mock import MagicMock, patch
 
-from services.knowledge.embedder import KnowledgeEmbedder, prepare_sparse_text
+from services.knowledge.embedder import (
+    EmbeddingSlotGate,
+    KnowledgeEmbedder,
+    prepare_sparse_text,
+)
 from services.knowledge.schemas import SparseVector
 
 
@@ -156,4 +162,202 @@ def test_sparse_encoding_doc_and_query_share_sp001_token_id():
 
     shared = set(doc_vec.indices).intersection(set(query_vec.indices))
     assert len(shared) > 0
+
+
+def test_embedding_slot_gate_concurrency_never_exceeds_capacity():
+    capacity = 2
+    gate = EmbeddingSlotGate(capacity=capacity)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=2,
+        slot_gate=gate,
+    )
+
+    current_concurrent = 0
+    max_concurrent = 0
+    lock = threading.Lock()
+
+    def fake_embed_documents(batch):
+        nonlocal current_concurrent, max_concurrent
+        with lock:
+            current_concurrent += 1
+            max_concurrent = max(max_concurrent, current_concurrent)
+        time.sleep(0.03)
+        with lock:
+            current_concurrent -= 1
+        return [[0.1] * 768 for _ in batch]
+
+    def fake_embed_query(query):
+        nonlocal current_concurrent, max_concurrent
+        with lock:
+            current_concurrent += 1
+            max_concurrent = max(max_concurrent, current_concurrent)
+        time.sleep(0.03)
+        with lock:
+            current_concurrent -= 1
+        return [0.1] * 768
+
+    mock_client = MagicMock()
+    mock_client.embed_documents.side_effect = fake_embed_documents
+    mock_client.embed_query.side_effect = fake_embed_query
+    embedder._client = mock_client
+
+    threads: list[threading.Thread] = []
+    # 3 threads calling embed_texts (each has 4 items -> 2 batches each)
+    for _ in range(3):
+        t = threading.Thread(
+            target=embedder.embed_texts,
+            args=(["chunk1", "chunk2", "chunk3", "chunk4"],),
+        )
+        threads.append(t)
+    # 3 threads calling embed_query
+    for _ in range(3):
+        t = threading.Thread(target=embedder.embed_query, args=("query",))
+        threads.append(t)
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert max_concurrent <= capacity
+
+
+def test_embed_texts_acquires_and_releases_per_batch():
+    gate = EmbeddingSlotGate(capacity=2)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=2,
+        slot_gate=gate,
+    )
+
+    active_counts: list[int] = []
+
+    def fake_embed_documents(batch):
+        active_counts.append(gate.active)
+        return [[0.1] * 768 for _ in batch]
+
+    mock_client = MagicMock()
+    mock_client.embed_documents.side_effect = fake_embed_documents
+    embedder._client = mock_client
+
+    # 4 texts with batch_size 2 means 2 separate batches
+    embedder.embed_texts(["a", "b", "c", "d"])
+
+    assert len(active_counts) == 2
+    # During batch execution active was 1
+    assert active_counts == [1, 1]
+    # After completion active must be back to 0
+    assert gate.active == 0
+
+
+def test_waiting_embed_query_preempts_queued_embed_texts_batches():
+    gate = EmbeddingSlotGate(capacity=1)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=1,
+        slot_gate=gate,
+    )
+
+    execution_order: list[str] = []
+    batch1_started = threading.Event()
+    release_batch1 = threading.Event()
+
+    def fake_embed_documents(batch):
+        name = batch[0]
+        if name == "batch1":
+            batch1_started.set()
+            release_batch1.wait(timeout=2.0)
+        execution_order.append(name)
+        return [[0.1] * 768]
+
+    def fake_embed_query(query):
+        execution_order.append(query)
+        return [0.1] * 768
+
+    mock_client = MagicMock()
+    mock_client.embed_documents.side_effect = fake_embed_documents
+    mock_client.embed_query.side_effect = fake_embed_query
+    embedder._client = mock_client
+
+    # Thread 1 starts batch 1 (occupying capacity=1)
+    t1 = threading.Thread(target=embedder.embed_texts, args=(["batch1"],))
+    t1.start()
+    assert batch1_started.wait(timeout=2.0)
+
+    # Thread 2 queues batch 2
+    t2 = threading.Thread(target=embedder.embed_texts, args=(["batch2"],))
+    t2.start()
+    time.sleep(0.02)
+
+    # Thread 3 queues query (high priority: query_waiters > 0)
+    t3 = threading.Thread(target=embedder.embed_query, args=("high_priority_query",))
+    t3.start()
+    time.sleep(0.02)
+
+    # Now release batch 1
+    release_batch1.set()
+    t1.join()
+    t3.join()
+    t2.join()
+
+    # Query MUST execute before batch 2!
+    assert execution_order == ["batch1", "high_priority_query", "batch2"]
+
+
+def test_sparse_methods_do_not_acquire_slot_gate():
+    gate = EmbeddingSlotGate(capacity=1)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        slot_gate=gate,
+    )
+
+    embedder.embed_sparse_texts(["some text"])
+    assert gate.active == 0
+    assert gate.query_waiters == 0
+
+    embedder.embed_sparse_query("some query")
+    assert gate.active == 0
+    assert gate.query_waiters == 0
+
+
+def test_embedding_slot_gate_blocks_by_sleeping_not_spinlocking():
+    gate = EmbeddingSlotGate(capacity=1)
+    gate.acquire_batch()
+
+    worker_started = threading.Event()
+    worker_finished = threading.Event()
+
+    def blocked_worker():
+        worker_started.set()
+        with gate.batch_slot():
+            pass
+        worker_finished.set()
+
+    t = threading.Thread(target=blocked_worker)
+    t.start()
+    assert worker_started.wait(timeout=2.0)
+
+    # Measure CPU time while the worker thread is blocked waiting
+    cpu_start = time.process_time()
+    time.sleep(0.1)
+    cpu_elapsed = time.process_time() - cpu_start
+
+    # Release the slot and join thread
+    gate.release_batch()
+    t.join(timeout=2.0)
+
+    assert worker_finished.is_set()
+    # If the thread were spinlocking, cpu_elapsed would consume ~0.1s CPU.
+    # When sleeping in Condition.wait(), process CPU time remains near 0.
+    assert cpu_elapsed < 0.05
+
 

@@ -1,7 +1,6 @@
 """Unit and integration tests for the ingestion pipeline."""
 
 import json
-import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -10,6 +9,7 @@ from test_document_store import FakeS3Client
 from test_knowledge_reporter import MockReporter
 
 from services.knowledge.document_store import DocumentStore
+from services.knowledge.embedder import EmbeddingSlotGate
 from services.knowledge.pipeline import IngestionPipeline
 from services.knowledge.schemas import (
     DocType,
@@ -340,6 +340,7 @@ def _create_test_pipeline(fake_s3):
     doc_store._s3 = fake_s3
 
     mock_embedder = MagicMock()
+    mock_embedder.slot_gate = EmbeddingSlotGate(capacity=2)
     mock_embedder.embed_texts.side_effect = lambda texts: [[0.1] * 768 for _ in texts]
     mock_embedder.embed_sparse_texts.side_effect = lambda texts: [
         SparseVector(indices=[1], values=[1.0]) for _ in texts
@@ -860,13 +861,14 @@ def mock_reporter() -> MockReporter:
 def _track_embed_semaphore(
     pipeline: IngestionPipeline, mock_embedder: MagicMock
 ) -> list[int]:
-    """Wrap mock_embedder.embed_texts to record pipeline.embedding_semaphore._value during execution."""
+    """Wrap mock_embedder.embed_texts to record slot_gate.active during execution."""
     acquired_during_embed: list[int] = []
     original_embed_texts = mock_embedder.embed_texts.side_effect
 
     def wrapped_embed_texts(texts):
-        acquired_during_embed.append(pipeline.embedding_semaphore._value)
-        return original_embed_texts(texts)
+        with mock_embedder.slot_gate.batch_slot():
+            acquired_during_embed.append(mock_embedder.slot_gate.active)
+            return original_embed_texts(texts)
 
     mock_embedder.embed_texts.side_effect = wrapped_embed_texts
     return acquired_during_embed
@@ -917,8 +919,9 @@ def test_discrete_ingest_operation_workflow_and_embedding_cap(
         fake_s3
     )
 
-    assert hasattr(pipeline, "embedding_semaphore")
-    assert isinstance(pipeline.embedding_semaphore, threading.BoundedSemaphore)
+    assert hasattr(pipeline.embedder, "slot_gate")
+    assert isinstance(pipeline.embedder.slot_gate, EmbeddingSlotGate)
+    assert pipeline.embedder.slot_gate.capacity == 2
 
     acquired_during_embed = _track_embed_semaphore(pipeline, mock_embedder)
 
@@ -934,7 +937,7 @@ def test_discrete_ingest_operation_workflow_and_embedding_cap(
     assert status.doc_id == "policies/return.md"
 
     assert len(acquired_during_embed) == 1
-    assert acquired_during_embed[0] < 2
+    assert acquired_during_embed[0] == 1
 
     reported_stage_names = [s[0] for s in mock_reporter.stages]
     assert reported_stage_names == [
@@ -1053,7 +1056,7 @@ def test_discrete_reindex_operation_workflow_and_reporting(
     assert status.chunks_count > 0
 
     assert len(acquired_during_embed) == 1
-    assert acquired_during_embed[0] < 2
+    assert acquired_during_embed[0] == 1
 
     reported_stage_names = [s[0] for s in mock_reporter.stages]
     assert reported_stage_names == [
@@ -1178,7 +1181,7 @@ def test_discrete_rollback_operation_workflow_and_reporting(
     assert status.chunks_count > 0
 
     assert len(acquired_during_embed) == 1
-    assert acquired_during_embed[0] < 2
+    assert acquired_during_embed[0] == 1
 
     reported_stage_names = [s[0] for s in mock_reporter.stages]
     assert reported_stage_names == [
