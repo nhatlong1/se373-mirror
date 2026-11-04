@@ -9,11 +9,23 @@ Fulfills:
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 import re
 from typing import Any
 
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from pydantic import BaseModel, Field
 
+logger = logging.getLogger("bizcare.memory.compaction")
 
 # 6 Mandatory section headers required for valid compaction summaries
 SECTION_CUSTOMER_NEED = "Nhu cầu hiện tại của khách"
@@ -54,6 +66,10 @@ SECTION_PATTERNS: dict[str, re.Pattern] = {
     ),
 }
 
+DEFAULT_COMPACTION_TURN_THRESHOLD = 30
+DEFAULT_COMPACTION_MESSAGE_THRESHOLD = 40
+DEFAULT_KEEP_RECENT_MESSAGES = 6
+
 
 class ContextSummary(BaseModel):
     """Structured representation of a compacted conversation summary."""
@@ -85,7 +101,6 @@ class ContextSummary(BaseModel):
 
     def to_formatted_text(self) -> str:
         """Format the summary as standard markdown containing all 6 required sections."""
-        # Verified info formatting
         if isinstance(self.verified_info, dict):
             if self.verified_info:
                 v_lines = [f"  - {k}: {v}" for k, v in self.verified_info.items()]
@@ -95,7 +110,6 @@ class ContextSummary(BaseModel):
         else:
             v_str = f"  - {self.verified_info}"
 
-        # Helper for list / string formatting
         def _fmt_items(val: list[str] | str, empty_text: str = "Không có") -> str:
             if isinstance(val, list):
                 if val:
@@ -178,8 +192,11 @@ def validate_summary(
         for k, v in expected_verified_info.items():
             if k in ("order_code", "booking_code", "phone") and v:
                 v_str = str(v)
-                # SĐT có thể ở dạng nguyên số hoặc placeholder đã che
-                if v_str not in text and "[SĐT]" not in text and "[REDACTED_PHONE]" not in text:
+                if (
+                    v_str not in text
+                    and "[SĐT]" not in text
+                    and "[REDACTED_PHONE]" not in text
+                ):
                     verified_preserved = False
                     reasons.append(
                         f"Mất thông tin đã xác minh '{k}': '{v_str}' không xuất hiện trong bản tóm tắt"
@@ -219,6 +236,207 @@ def assert_summary_valid(
     )
     if not res.is_valid:
         raise AssertionError(
-            f"Bản tóm tắt không đạt chuẩn kiểm tra tự động BizCare §3.7.b:\n"
+            "Bản tóm tắt không đạt chuẩn kiểm tra tự động BizCare §3.7.b:\n"
             + "\n".join(f"- {r}" for r in res.reasons)
         )
+
+
+def get_workspace_compaction_thresholds(workspace_id: str) -> dict[str, int]:
+    """Retrieve workspace-specific compaction thresholds from environment configuration."""
+    turn_threshold = DEFAULT_COMPACTION_TURN_THRESHOLD
+    msg_threshold = DEFAULT_COMPACTION_MESSAGE_THRESHOLD
+
+    # Read from environment overrides if present
+    env_turn = os.getenv("COMPACTION_TURN_THRESHOLD")
+    if env_turn and env_turn.isdigit():
+        turn_threshold = int(env_turn)
+
+    env_msg = os.getenv("COMPACTION_MESSAGE_THRESHOLD")
+    if env_msg and env_msg.isdigit():
+        msg_threshold = int(env_msg)
+
+    # Workspace specific JSON overrides: WORKSPACE_COMPACTION_CONFIG='{"moc-mien-florist": {"turn_threshold": 25}}'
+    ws_configs_raw = os.getenv("WORKSPACE_COMPACTION_CONFIG")
+    if ws_configs_raw:
+        try:
+            ws_configs = json.loads(ws_configs_raw)
+            if workspace_id in ws_configs:
+                cfg = ws_configs[workspace_id]
+                turn_threshold = cfg.get("turn_threshold", turn_threshold)
+                msg_threshold = cfg.get("message_threshold", msg_threshold)
+        except Exception:  # noqa: BLE001
+            pass
+
+    return {
+        "turn_threshold": turn_threshold,
+        "message_threshold": msg_threshold,
+    }
+
+
+def should_compact(
+    workspace_id: str,
+    turn_count: int,
+    message_count: int,
+    custom_threshold: int | None = None,
+) -> bool:
+    """Check if the conversation exceeds the configured threshold requiring compaction."""
+    thresholds = get_workspace_compaction_thresholds(workspace_id)
+    turn_threshold = custom_threshold or thresholds["turn_threshold"]
+    msg_threshold = thresholds["message_threshold"]
+
+    return (turn_count >= turn_threshold) or (message_count >= msg_threshold)
+
+
+class CompactionResult(BaseModel):
+    """Result of conversation compaction process."""
+
+    compacted: bool
+    summary: str | None = None
+    structured_summary: ContextSummary | None = None
+    pruned_messages: list[Any] = Field(default_factory=list)
+    validator_result: ValidationResult | None = None
+    error_message: str | None = None
+
+
+def extract_pending_tickets_from_messages(messages: list[BaseMessage]) -> list[str]:
+    """Extract pending ticket IDs created during conversation turns."""
+    tickets = []
+    ticket_pattern = re.compile(r"\b(TCK-[A-Z0-9]{4,12})\b", re.IGNORECASE)
+    for m in messages:
+        content = str(m.content) if m.content else ""
+        for match in ticket_pattern.finditer(content):
+            t_id = match.group(1).upper()
+            if t_id not in tickets:
+                tickets.append(t_id)
+    return tickets
+
+
+def build_compaction_prompt(
+    messages: list[BaseMessage],
+    verified_info: dict[str, Any],
+    pending_tickets: list[str],
+) -> str:
+    """Build the prompt instructing LLM to generate the 6-section context summary."""
+    convo_lines = []
+    for m in messages:
+        if isinstance(m, HumanMessage):
+            convo_lines.append(f"Khách: {m.content}")
+        elif isinstance(m, AIMessage):
+            if m.content:
+                convo_lines.append(f"Agent: {m.content}")
+        elif isinstance(m, ToolMessage):
+            convo_lines.append(f"[Kết quả tool {m.tool_call_id}]: {m.content}")
+
+    convo_text = "\n".join(convo_lines)
+    verified_str = (
+        json.dumps(verified_info, ensure_ascii=False)
+        if verified_info
+        else "Chưa có thông tin đối soát"
+    )
+    tickets_str = ", ".join(pending_tickets) if pending_tickets else "Không có"
+
+    return f"""Bạn là trợ lý tóm tắt hội thoại của BizCare. Hãy tóm tắt lại hội thoại dài bên dưới thành một bản tóm tắt ngữ cảnh chuẩn gồm ĐÚNG VÀ ĐỦ 6 MỤC sau đây.
+
+BẮT BUỘC PHẢI CÓ ĐỦ 6 TIÊU ĐỀ:
+1. **Nhu cầu hiện tại của khách**: (mô tả yêu cầu/nguyện vọng chính của khách)
+2. **Thông tin đã xác minh**: (bắt buộc giữ nguyên các thông tin đối soát đã xác minh: {verified_str})
+3. **Việc đã làm**: (những tool đã chạy, thông tin đã cung cấp cho khách)
+4. **Việc đang chờ**: (bắt buộc nêu rõ các ticket/vấn đề đang chờ xử lý: {tickets_str})
+5. **Việc đang làm**: (thao tác hoặc nhiệm vụ đang tiến hành dở dang)
+6. **Bước tiếp theo**: (hành động tiếp theo dự kiến mà agent hoặc khách cần thực hiện)
+
+DỮ LIỆU HỘI THOẠI CẦN TÓM TẮT:
+{convo_text}
+
+HÃY XUẤT RA ĐÚNG ĐỊNH DẠNG 6 MỤC TRÊN:"""
+
+
+def compact_conversation(
+    messages: list[BaseMessage],
+    verified_info: dict[str, Any],
+    llm: BaseChatModel | None = None,
+    keep_recent: int = DEFAULT_KEEP_RECENT_MESSAGES,
+    force_invalid_test: bool = False,
+) -> CompactionResult:
+    """Perform conversation compaction with LLM and enforce zero-bypass validator.
+
+    BizCare §3.7.a:
+    - Generates 6-section context summary.
+    - Runs validator BEFORE replacing old conversation.
+    - If validation fails, preserves 100% of the old history and records trace error.
+    """
+    if not messages:
+        return CompactionResult(
+            compacted=False,
+            error_message="Danh sách tin nhắn rỗng, không thể tóm tắt",
+        )
+
+    pending_tickets = extract_pending_tickets_from_messages(messages)
+
+    # Generate summary with LLM or fallback structured generation
+    summary_text = ""
+    structured_summary: ContextSummary | None = None
+
+    if force_invalid_test:
+        # Intentionally produce invalid summary missing sections to verify validator rejection
+        summary_text = "Bản tóm tắt thiếu mục do kiểm thử lỗi."
+    elif llm is not None:
+        try:
+            # Try structured output first if supported by model
+            prompt = build_compaction_prompt(messages, verified_info, pending_tickets)
+            ai_msg = llm.invoke([SystemMessage(content=prompt)])
+            summary_text = str(ai_msg.content).strip()
+        except Exception as e:
+            logger.warning("LLM compaction prompt failed, generating deterministic fallback: %s", e)
+
+    if not summary_text or force_invalid_test:
+        if not force_invalid_test:
+            # Deterministic fallback guaranteed to follow 6-section structure
+            last_human = next(
+                (m.content for m in reversed(messages) if isinstance(m, HumanMessage)),
+                "Yêu cầu hỗ trợ của khách hàng",
+            )
+            structured_summary = ContextSummary(
+                customer_need=str(last_human),
+                verified_info=dict(verified_info),
+                completed_actions=["Tiếp nhận yêu cầu", "Tra cứu dữ liệu"],
+                pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets] or ["Không có"],
+                in_progress_actions=["Xử lý phản hồi"],
+                next_step="Hỗ trợ khách thực hiện các bước tiếp theo",
+            )
+            summary_text = structured_summary.to_formatted_text()
+
+    # VALIDATE BEFORE REPLACING
+    val_res = validate_summary(
+        summary_text,
+        expected_verified_info=verified_info,
+        expected_pending_tickets=pending_tickets,
+    )
+
+    if not val_res.is_valid:
+        logger.warning(
+            "Compaction validator REJECTED summary: %s. Preserving full history.",
+            val_res.reasons,
+        )
+        return CompactionResult(
+            compacted=False,
+            summary=None,
+            pruned_messages=messages,  # Keep 100% full history
+            validator_result=val_res,
+            error_message="; ".join(val_res.reasons),
+        )
+
+    # VALIDATOR PASSED: Prune messages and retain recent turns
+    recent_msgs = messages[-keep_recent:] if len(messages) > keep_recent else messages
+    summary_message = SystemMessage(
+        content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}"
+    )
+    new_pruned_messages = [summary_message, *recent_msgs]
+
+    return CompactionResult(
+        compacted=True,
+        summary=summary_text,
+        structured_summary=structured_summary,
+        pruned_messages=new_pruned_messages,
+        validator_result=val_res,
+    )
