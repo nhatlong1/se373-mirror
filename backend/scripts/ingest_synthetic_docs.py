@@ -40,7 +40,7 @@ def create_patched_embedder(
     """Create KnowledgeEmbedder with custom httpx transport (disabled keepalive & extended timeout)."""
     http_client = httpx.Client(
         transport=httpx.HTTPTransport(retries=3),
-        timeout=httpx.Timeout(180.0, connect=15.0),
+        timeout=httpx.Timeout(180.0, connect=30.0),
         limits=httpx.Limits(
             max_keepalive_connections=0,
             max_connections=max_connections,
@@ -97,7 +97,9 @@ async def ingest_workspace_async(
 
     parent_id = f"dir-{ws_name}-{uuid.uuid4().hex[:8]}"
 
-    async with gate.admit_directory(workspace_id=ws_name, parent_id=parent_id) as session:
+    async with gate.admit_directory(
+        workspace_id=ws_name, parent_id=parent_id
+    ) as session:
         loop = asyncio.get_running_loop()
 
         async def process_file(file_path: Path) -> DocumentIngestionStatus:
@@ -129,10 +131,7 @@ async def ingest_workspace_async(
             print(f"[{ws_name}] Processed {file_path}. {doc_status.status}")
             return doc_status
 
-        child_tasks = [
-            asyncio.create_task(process_file(f))
-            for f in candidate_files
-        ]
+        child_tasks = [asyncio.create_task(process_file(f)) for f in candidate_files]
         doc_statuses = await asyncio.gather(*child_tasks)
 
     for doc_status in doc_statuses:
@@ -226,7 +225,9 @@ async def async_main(args: argparse.Namespace) -> int:
         print(f"\n--- Queued workspace: {ws_name} ---")
         print(f"Source Directory: {ws_dir.resolve()}")
 
-    with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ingest-worker") as executor:
+    with ThreadPoolExecutor(
+        max_workers=max_workers, thread_name_prefix="ingest-worker"
+    ) as executor:
         workspace_tasks = [
             asyncio.create_task(
                 ingest_workspace_async(
@@ -342,7 +343,7 @@ def main() -> None:
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=4,
+        default=32,
         help="Batch size for vector embedding generation (default: 4).",
     )
 
