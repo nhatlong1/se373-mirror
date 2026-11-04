@@ -1,0 +1,159 @@
+"""UC-04 ticket storage: SQLite owned by BizCare (tickets belong to the staff inbox, not to a business API).
+
+Every row carries workspace_id and every query filters on it, so one business never reads another
+business's tickets (BizCare §6). The blocked_transitions table keeps every invalid status change.
+
+Timeout + retry like every other tool (BizCare §4.3): wait at most 5 seconds for a DB lock and retry
+at most 2 times on DB errors. Each operation runs in one transaction, so a failure is rolled back and
+a retry never writes twice. Still failing -> TicketStoreUnavailable, which the tool reports as
+api_unavailable.
+
+Default file: data/tickets.db at the repo root (override with TICKETS_DB_PATH; ":memory:" in tests).
+The file is only opened on first use.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from schemas.ticket import BlockedTransition, Ticket
+
+DEFAULT_DB = Path(__file__).resolve().parents[3] / "data" / "tickets.db"
+DEFAULT_TIMEOUT_SECONDS = 5.0
+DEFAULT_MAX_RETRIES = 2
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tickets (
+    ticket_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, customer_ref TEXT NOT NULL,
+    status TEXT NOT NULL, created_at TEXT NOT NULL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_tickets_customer ON tickets (workspace_id, customer_ref, created_at);
+CREATE TABLE IF NOT EXISTS blocked_transitions (
+    at TEXT NOT NULL, workspace_id TEXT NOT NULL, ticket_id TEXT NOT NULL, body TEXT NOT NULL);
+"""
+
+
+class TicketStoreUnavailable(Exception):
+    """The ticket DB still fails after the retries."""
+
+
+class TicketStore:
+    def __init__(
+        self,
+        path: str | Path | None = None,
+        *,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        backoff_seconds: float = 0.2,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.path = str(path or os.getenv("TICKETS_DB_PATH") or DEFAULT_DB)
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.backoff_seconds = backoff_seconds
+        self._sleep = sleep
+        self._lock = threading.Lock()
+        self._db: sqlite3.Connection | None = None
+
+    def _conn(self) -> sqlite3.Connection:
+        if self._db is None:
+            if self.path != ":memory:":
+                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(
+                self.path, timeout=self.timeout, check_same_thread=False
+            )
+            db.executescript(SCHEMA)
+            self._db = db
+        return self._db
+
+    def _run(self, work: Callable[[sqlite3.Connection], Any]) -> Any:
+        error: sqlite3.OperationalError | None = None
+        for attempt in range(self.max_retries + 1):
+            if attempt:
+                self._sleep(self.backoff_seconds)
+            try:
+                with self._lock:
+                    db = self._conn()
+                    with db:  # one transaction: rolled back on error
+                        return work(db)
+            except (
+                sqlite3.OperationalError
+            ) as err:  # lock held past the timeout, disk error...
+                error = err
+        raise TicketStoreUnavailable(str(error)) from error
+
+    # ------------------------------------------------------------------ tickets
+    def new_ticket_id(self) -> str:
+        """TK + 6 random digits: unique, and not guessable from another customer's ticket id."""
+
+        def pick(db: sqlite3.Connection) -> str:
+            while True:
+                ticket_id = f"TK{secrets.randbelow(900000) + 100000}"
+                if not db.execute(
+                    "SELECT 1 FROM tickets WHERE ticket_id = ?", (ticket_id,)
+                ).fetchone():
+                    return ticket_id
+
+        return self._run(pick)
+
+    def save(self, ticket: Ticket) -> None:
+        row = (
+            ticket.ticket_id,
+            ticket.workspace_id,
+            ticket.customer_ref,
+            ticket.status,
+            ticket.created_at.isoformat(),
+            ticket.model_dump_json(),
+        )
+        self._run(
+            lambda db: db.execute(
+                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?)", row
+            )
+        )
+
+    def get(self, workspace_id: str, ticket_id: str) -> Ticket | None:
+        row = self._run(
+            lambda db: db.execute(
+                "SELECT body FROM tickets WHERE workspace_id = ? AND ticket_id = ?",
+                (workspace_id, ticket_id),
+            ).fetchone()
+        )
+        return Ticket.model_validate_json(row[0]) if row else None
+
+    def list_for_customer(self, workspace_id: str, customer_ref: str) -> list[Ticket]:
+        """All tickets of one customer in one workspace, newest first."""
+        rows = self._run(
+            lambda db: db.execute(
+                "SELECT body FROM tickets WHERE workspace_id = ? AND customer_ref = ? ORDER BY created_at DESC",
+                (workspace_id, customer_ref),
+            ).fetchall()
+        )
+        return [Ticket.model_validate_json(body) for (body,) in rows]
+
+    # ------------------------------------------------------------------ blocked status changes
+    def log_blocked(self, record: BlockedTransition) -> None:
+        row = (
+            record.at.isoformat(),
+            record.workspace_id,
+            record.ticket_id,
+            record.model_dump_json(),
+        )
+        self._run(
+            lambda db: db.execute(
+                "INSERT INTO blocked_transitions VALUES (?, ?, ?, ?)", row
+            )
+        )
+
+    def blocked(self, workspace_id: str) -> list[BlockedTransition]:
+        rows = self._run(
+            lambda db: db.execute(
+                "SELECT body FROM blocked_transitions WHERE workspace_id = ? ORDER BY at, rowid",
+                (workspace_id,),
+            ).fetchall()
+        )
+        return [BlockedTransition.model_validate_json(body) for (body,) in rows]

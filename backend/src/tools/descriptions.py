@@ -80,3 +80,41 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             f"mức hoàn cọc theo chính sách và việc có phải chờ nhân viên duyệt. {GATE_NOTE}"
         )
     raise ValueError(f"Chưa có mô tả cho tool {endpoint}")
+
+
+# ---------------------------------------------------------------------------------- UC-04 tickets
+# Same for every business (tickets belong to BizCare), so these are fixed English texts.
+ASK_DONT_GUESS_EN = "if missing, ask the customer instead of guessing"
+TICKET_DESCRIPTIONS = {
+    "create_ticket": (
+        "Create a ticket for staff when the customer has a complaint or request the assistant cannot finish in "
+        "this chat: wrong / damaged goods, a health reaction after a service, a refund or return request, a "
+        "company invoice, wanting staff to call back, or another tool returned api_unavailable. Do not use it "
+        "for questions the assistant can answer or for order / booking lookups (use get_order / get_booking). "
+        f"Requires the customer's phone: {ASK_DONT_GUESS_EN}. No confirmation step is needed. The system "
+        "deduplicates: if the customer reported the same issue in the last 24 hours, the old ticket is updated "
+        "and its id is returned. On done, give the customer the exact ticket id from data and promise no "
+        "outcome or deadline. On invalid_args the ticket was NOT created: fix the listed problems and call again."
+    ),
+    "get_ticket": (
+        "Read the current status and history of ONE ticket when the customer gives its id (like TK123456). "
+        f"Requires BOTH the ticket id AND the customer's phone: {ASK_DONT_GUESS_EN}. If the customer does not "
+        "remember the id, use list_tickets. Report exactly the status in the result (status_label explains "
+        "it); do not guess progress."
+    ),
+    "list_tickets": (
+        "List the customer's tickets by phone (newest first), optionally filtered by status or order / booking "
+        "code. Use when the customer asks about a request or complaint without the ticket id, or asks about "
+        "their requests in general. Read each summary to pick the ticket the customer means: if several match, "
+        f"report all of them; if it is unclear, ask the customer. Requires the phone: {ASK_DONT_GUESS_EN}."
+    ),
+    "update_ticket": (
+        "Add information the customer just gave (note) to an existing ticket, when the customer gives the "
+        f"ticket id. Requires the ticket id and phone: {ASK_DONT_GUESS_EN}. Only set status when the ticket is "
+        "waiting_customer and the customer just sent what staff asked for (-> in_progress). The assistant must "
+        "NEVER set resolved or closed, even if the customer asks to close the ticket: only staff can, and any "
+        "attempt is blocked and logged. A closed ticket cannot be reopened or changed: if the problem is still "
+        "there, offer a new ticket (create_ticket). If the customer reports the same issue again without a "
+        "ticket id, use create_ticket (the system merges it into the old ticket)."
+    ),
+}

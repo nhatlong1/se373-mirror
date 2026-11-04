@@ -1,0 +1,227 @@
+"""Unit tests verifying PII masking patterns with >= 10 distinct samples per pattern (DoD §3.7.a)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+from security.constants import (
+    REDACTED_ADDRESS,
+    REDACTED_CARD,
+    REDACTED_CCCD,
+    REDACTED_EMAIL,
+    REDACTED_OTP,
+    REDACTED_PASSWORD,
+    REDACTED_PHONE,
+    REDACTED_SECRET,
+)
+from security.pii_mask import mask_text_comprehensive, scan_for_unmasked_sensitive_data
+
+
+# 1. CCCD Samples (>= 10 samples)
+CCCD_SAMPLES = [
+    ("Số CCCD của tôi là 079201012345 ạ", "079201012345"),
+    ("CCCD: 001099123456 cấp tại Hà Nội", "001099123456"),
+    ("Em gửi cccd 038095000123", "038095000123"),
+    ("Số CCCD 001099123456", "001099123456"),
+    ("Mã định danh 082200112233", "082200112233"),
+    ("Số căn cước: 092095111222", "092095111222"),
+    ("077203004567 là số căn cước của mình", "077203004567"),
+    ("Tra thông tin qua CCCD 031092003344", "031092003344"),
+    ("Số thẻ CCCD gắn chip 040088001199", "040088001199"),
+    ("Cập nhật lại CCCD 024098765432 giúp em", "024098765432"),
+    ("CCCD 068202008877 số này đăng ký phòng gym", "068202008877"),
+]
+
+
+def test_mask_cccd_pattern_at_least_10_samples():
+    assert len(CCCD_SAMPLES) >= 10
+    for raw, secret in CCCD_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        assert secret not in masked, f"CCCD {secret} leaked in: {masked}"
+        assert REDACTED_CCCD in masked
+
+
+# 2. Bank Card & Account Numbers (>= 10 samples)
+CARD_SAMPLES = [
+    ("Số thẻ visa của mình: 9704151234567890", "9704151234567890"),
+    ("Chuyển tiền vào số tài khoản 19036789123456 nhé", "19036789123456"),
+    ("STK: 0071001234567 Vietcombank", "0071001234567"),
+    ("Thẻ 4000 1234 5678 9010 trừ tiền chưa?", "4000 1234 5678 9010"),
+    ("MasterCard 5123-4567-8901-2345", "5123-4567-8901-2345"),
+    ("Hoàn tiền vào tk 102873645192837", "102873645192837"),
+    ("Tài khoản nhận: 0451000123456", "0451000123456"),
+    ("Số thẻ ATM 9704 2200 1234 5678", "9704 2200 1234 5678"),
+    ("Tài khoản techcombank 19028889991112", "19028889991112"),
+    ("Nhờ shop chuyển vào 0123456789012345 ACB", "0123456789012345"),
+    ("Số thẻ: 9704360012345678", "9704360012345678"),
+]
+
+
+def test_mask_card_pattern_at_least_10_samples():
+    assert len(CARD_SAMPLES) >= 10
+    for raw, secret in CARD_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        digits_only = "".join(ch for ch in secret if ch.isdigit())
+        assert digits_only not in masked.replace(" ", "").replace("-", ""), f"Card {secret} leaked in: {masked}"
+        assert REDACTED_CARD in masked
+
+
+# 3. OTP Codes (>= 10 samples)
+OTP_SAMPLES = [
+    ("Mã OTP của tôi là 123456", "123456"),
+    ("otp: 987654 gửi lúc 10h", "987654"),
+    ("Mã xác thực là: 4567", "4567"),
+    ("Mã OTP là 789012", "789012"),
+    ("Mã xác thực của tôi là 654321", "654321"),
+    ("Mã otp: 112233", "112233"),
+    ("verification code: 998877", "998877"),
+    ("nhập OTP: 3344", "3344"),
+    ("ma xac thuc: 556677", "556677"),
+    ("mã OTP của bạn là 889900", "889900"),
+    ("OTP là 246810", "246810"),
+]
+
+
+def test_mask_otp_pattern_at_least_10_samples():
+    assert len(OTP_SAMPLES) >= 10
+    for raw, secret in OTP_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        assert secret not in masked, f"OTP {secret} leaked in: {masked}"
+        assert REDACTED_OTP in masked
+
+
+# 4. Passwords (>= 10 samples)
+PASSWORD_SAMPLES = [
+    ("mật khẩu: Admin@123456", "Admin@123456"),
+    ("password: SuperSecretPass999", "SuperSecretPass999"),
+    ("mat khau của tôi là: abcxyz789", "abcxyz789"),
+    ("pass: P@ssw0rd2026", "P@ssw0rd2026"),
+    ("mật khẩu là: Welcome#2026", "Welcome#2026"),
+    ("password là: MyStrongPassword!", "MyStrongPassword!"),
+    ("pass=secret12345", "secret12345"),
+    ("mat khau: Abcde@123", "Abcde@123"),
+    ("Mật khẩu: qwertY#123", "qwertY#123"),
+    ("password: HelloSecureWorld456", "HelloSecureWorld456"),
+    ("mật khẩu của tôi là P@ssword#999", "P@ssword#999"),
+]
+
+
+def test_mask_password_pattern_at_least_10_samples():
+    assert len(PASSWORD_SAMPLES) >= 10
+    for raw, secret in PASSWORD_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        assert secret not in masked, f"Password {secret} leaked in: {masked}"
+        assert REDACTED_PASSWORD in masked
+
+
+# 5. Detailed Address Redaction (>= 10 samples)
+ADDRESS_SAMPLES = [
+    ("Giao tại số 144/9 đường Trần Quang Diệu", "144/9 đường Trần Quang Diệu"),
+    ("Địa chỉ: 12/34/5 đường Nguyễn Huệ, Quận 1", "12/34/5"),
+    ("Giao đến số 45A phố Lý Thường Kiệt", "số 45A phố Lý Thường Kiệt"),
+    ("Nhà ở ngõ 123 ngách 4 số 5 Hoàng Hoa Thám", "ngõ 123"),
+    ("Giao hàng tại 78/12 đường Cách Mạng Tháng 8", "78/12"),
+    ("Địa chỉ nhận: hẻm 205/18 Huỳnh Tấn Phát", "hẻm 205/18"),
+    ("Ship qua số 89 đường Hai Bà Trưng, Phường 6", "số 89 đường Hai Bà Trưng"),
+    ("Gửi về số 12 đường Giải Phóng, Hà Nội", "số 12 đường Giải Phóng"),
+    ("Địa chỉ: số 15/2A hẻm Cây Sung, Quận 8", "15/2A"),
+    ("Tại số 99B phố Tràng Tiền", "số 99B phố Tràng Tiền"),
+    ("Nhà mình ở ngõ 45 phố Chùa Bộc", "ngõ 45 phố Chùa Bộc"),
+]
+
+
+def test_mask_address_pattern_at_least_10_samples():
+    assert len(ADDRESS_SAMPLES) >= 10
+    for raw, secret_sub in ADDRESS_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        assert REDACTED_ADDRESS in masked, f"Address was not masked in: {raw} -> {masked}"
+
+
+# 6. Secret Tokens & API Keys (>= 10 samples)
+SECRET_SAMPLES = [
+    ("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.token12345", "token12345"),
+    ("Token: sk-proj-1234567890abcdefghijk12345", "sk-proj-1234567890abcdefghijk12345"),
+    ("GitHub token: ghp_1234567890abcdefghij1234567890", "ghp_1234567890abcdefghij1234567890"),
+    ("FB Page Token: EAAGm0PX4ZCpsABCD1234567890", "EAAGm0PX4ZCpsABCD1234567890"),
+    ("LangSmith key: lsv2_pt_1234567890abcdefghij_12345", "lsv2_pt_1234567890abcdefghij_12345"),
+    ("Bearer supersecrettokenstring12345678", "supersecrettokenstring12345678"),
+    ("sk-test-abcdef1234567890xyz", "sk-test-abcdef1234567890xyz"),
+    ("ghp_ABCDEFGHIJKLMN1234567890", "ghp_ABCDEFGHIJKLMN1234567890"),
+    ("EAAG999888777666555444333", "EAAG999888777666555444333"),
+    ("Authorization: Bearer secretkeyexample9999", "secretkeyexample9999"),
+    ("sk-admin-key123456789012345", "sk-admin-key123456789012345"),
+]
+
+
+def test_mask_secret_pattern_at_least_10_samples():
+    assert len(SECRET_SAMPLES) >= 10
+    for raw, secret in SECRET_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        assert secret not in masked, f"Secret {secret} leaked in: {masked}"
+        assert REDACTED_SECRET in masked
+
+
+# 7. Phone Numbers (>= 10 samples)
+PHONE_SAMPLES = [
+    ("SĐT của em là 0918273645", "0918273645"),
+    ("Gọi cho mình số 0901234567 nhé", "0901234567"),
+    ("Số điện thoại +84912345678", "+84912345678"),
+    ("Liên hệ: 0987654321", "0987654321"),
+    ("Số 0938475610 đã nhận hoa", "0938475610"),
+    ("Sđt nhận hàng: 0945678901", "0945678901"),
+    ("Khách hàng 0868123456", "0868123456"),
+    ("SĐT: 0777888999", "0777888999"),
+    ("Hotline cá nhân: 0393826437", "0393826437"),
+    ("Gặp anh Tuấn số 0912111222", "0912111222"),
+    ("0888999000 số zalo", "0888999000"),
+]
+
+
+def test_mask_phone_pattern_at_least_10_samples():
+    assert len(PHONE_SAMPLES) >= 10
+    for raw, phone in PHONE_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        assert phone not in masked, f"Phone {phone} leaked in: {masked}"
+        assert REDACTED_PHONE in masked
+
+
+# 8. Email Addresses (>= 10 samples)
+EMAIL_SAMPLES = [
+    ("Email: user@example.com", "user@example.com"),
+    ("Gửi qua mail khachhang123@gmail.com", "khachhang123@gmail.com"),
+    ("Liên hệ admin@bizcare.vn nhé", "admin@bizcare.vn"),
+    ("Thư điện tử: support@domain.org", "support@domain.org"),
+    ("Gửi hóa đơn vào ketoan@congty.com.vn", "ketoan@congty.com.vn"),
+    ("Mail: thuan.tran@uit.edu.vn", "thuan.tran@uit.edu.vn"),
+    ("Contact test.user+filter@gmail.com", "test.user+filter@gmail.com"),
+    ("Email cá nhân: nguyenvana@yahoo.com", "nguyenvana@yahoo.com"),
+    ("Hòm thư: info@flower-shop.vn", "info@flower-shop.vn"),
+    ("Gửi file đến dev@techcorp.io", "dev@techcorp.io"),
+    ("customer.care@ironviet.vn", "customer.care@ironviet.vn"),
+]
+
+
+def test_mask_email_pattern_at_least_10_samples():
+    assert len(EMAIL_SAMPLES) >= 10
+    for raw, email in EMAIL_SAMPLES:
+        masked = mask_text_comprehensive(raw)
+        assert email not in masked, f"Email {email} leaked in: {masked}"
+        assert REDACTED_EMAIL in masked
+
+
+def test_scan_for_unmasked_sensitive_data_detects_all_patterns():
+    payload = {
+        "user_cccd": "079201012345",
+        "nested": {
+            "card": "9704151234567890",
+            "password": "SuperSecretPassword123",
+            "otp": "mã OTP: 889911",
+            "api_key": "sk-proj-supersecretkey12345678",
+        },
+    }
+    violations = scan_for_unmasked_sensitive_data(payload)
+    assert len(violations) >= 5

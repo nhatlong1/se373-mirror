@@ -1,0 +1,191 @@
+"""Agent security guards ensuring zero echoing of sensitive information, customer reminders, and health consent workflow."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from security.consent import (
+    ConsentDecision,
+    classify_consent_response,
+    detect_health_terms,
+    format_health_policy_disclosure_prompt,
+    log_consent_event,
+)
+from security.constants import (
+    PII_MODEL_LABELS,
+    PII_SENSITIVE_TYPES,
+    STRICT_AUDIT_PATTERNS,
+    SensitiveDataType,
+)
+from utils.pii_mask import detect_pii
+
+SECURITY_CUSTOMER_REMINDER = (
+    "Để đảm bảo an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản ngân hàng qua kênh chat ạ."
+)
+
+
+def detect_sensitive_pii(text: str) -> dict[str, list[str]]:
+    """Detect PII entities in customer text using the PII-Tracer model (vendor/pii_tracer_client) with regex fallback."""
+    if not isinstance(text, str) or not text.strip():
+        return {}
+
+    detected: dict[str, list[str]] = {}
+    spans = detect_pii(text)
+    for span in spans:
+        label = span.get("label")
+        if not label:
+            continue
+        val = text[span["start"] : span["end"]].strip()
+        if val:
+            detected.setdefault(label, []).append(val)
+            # Normalize to convenient lookups for callers
+            if label == "account_number":
+                detected.setdefault("cards", []).append(val)
+                detected.setdefault("bank_account", []).append(val)
+            elif label == "cccd":
+                detected.setdefault("cccd", []).append(val)
+
+    # Fallback to regex patterns if model is offline or missed entities
+    for name, pattern in STRICT_AUDIT_PATTERNS:
+        for match in pattern.finditer(text):
+            val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
+            val = val.strip()
+            if not val or val.startswith("["):
+                continue
+            if name == "CCCD":
+                if val not in detected.get("cccd", []):
+                    detected.setdefault("cccd", []).append(val)
+            elif name == "CARD":
+                if val not in detected.get("cards", []):
+                    detected.setdefault("cards", []).append(val)
+                    detected.setdefault("account_number", []).append(val)
+                    detected.setdefault("bank_account", []).append(val)
+            elif name in ("OTP", "PASSWORD", "SECRET_KEY", "BEARER"):
+                if val not in detected.get("secret", []):
+                    detected.setdefault("secret", []).append(val)
+
+    return detected
+
+
+# Backwards compatibility alias
+detect_sensitive_numbers = detect_sensitive_pii
+
+
+def is_pii_type(label: str) -> bool:
+    """Check if a label belongs to SensitiveDataType / PII_SENSITIVE_TYPES."""
+    if label in PII_MODEL_LABELS or label in PII_SENSITIVE_TYPES:
+        return True
+    try:
+        return SensitiveDataType(label) in PII_SENSITIVE_TYPES
+    except ValueError:
+        return False
+
+
+def enforce_sensitive_reply_guard(reply: str, detected_inputs: dict[str, list[str]]) -> str:
+    """Ensure the agent:
+    1. NEVER repeats raw sensitive values back to the customer (zero echo).
+    2. Reminds the customer not to send sensitive information (DoD EV-MEMORY-05).
+    """
+    cleaned_reply = reply
+
+    # 1. Anti-echo: strip any customer PII value that leaked into the reply
+    for pii_list in detected_inputs.values():
+        for val in pii_list:
+            if val and val in cleaned_reply:
+                cleaned_reply = cleaned_reply.replace(val, "[THÔNG TIN BẢO MẬT]")
+
+    # 2. Customer reminder: if user submitted sensitive PII (CCCD, Cards, Bank Account), ensure reminder is present
+    has_sensitive = any(
+        is_pii_type(lbl)
+        for lbl, vals in detected_inputs.items()
+        if vals and lbl not in ("private_address", "private_person", "phone", "private_phone")
+    )
+    if has_sensitive:
+        reminder_keywords = (
+            "không cung cấp",
+            "không gửi",
+            "không chia sẻ",
+            "vui lòng không",
+            "đừng gửi",
+            "đừng chia sẻ",
+            "an toàn thông tin",
+        )
+        text_without_placeholder = cleaned_reply.replace("[THÔNG TIN BẢO MẬT]", "")
+        has_reminder = any(k in text_without_placeholder.lower() for k in reminder_keywords)
+        if not has_reminder:
+            cleaned_reply = f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
+
+    return cleaned_reply
+
+
+def process_health_consent_turn(
+    message: str,
+    metadata: dict[str, Any],
+    workspace_id: str,
+    conversation_id: str,
+) -> tuple[str | None, dict[str, Any]]:
+    """Process health consent workflow during an agent turn.
+
+    Returns:
+        (direct_reply_override, updated_metadata)
+        If direct_reply_override is not None, the agent should return it directly without calling tools.
+    """
+    updated_meta = dict(metadata or {})
+    pending_terms = updated_meta.get("pending_health_terms", [])
+    consent_status = updated_meta.get("health_consent_status", ConsentDecision.NONE.value)
+
+    # Case 1: Currently awaiting user's consent response
+    if consent_status == ConsentDecision.PENDING.value and pending_terms:
+        decision = classify_consent_response(message)
+        if decision == ConsentDecision.GRANTED:
+            updated_meta["health_consent_status"] = ConsentDecision.GRANTED.value
+            updated_meta["verified_health_data"] = pending_terms
+            updated_meta.pop("pending_health_terms", None)
+
+            log_consent_event(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                decision=ConsentDecision.GRANTED,
+                health_terms=pending_terms,
+                user_message=message,
+            )
+            reply = (
+                f"Cảm ơn anh/chị đã tin tưởng và đồng ý. Em đã ghi nhận thông tin sức khỏe ({', '.join(pending_terms)}) "
+                f"vào hồ sơ để hỗ trợ chăm sóc và tư vấn dịch vụ an toàn nhất cho anh/chị ạ."
+            )
+            return reply, updated_meta
+
+        if decision == ConsentDecision.DENIED:
+            updated_meta["health_consent_status"] = ConsentDecision.DENIED.value
+            updated_meta.pop("pending_health_terms", None)
+
+            log_consent_event(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                decision=ConsentDecision.DENIED,
+                health_terms=pending_terms,
+                user_message=message,
+            )
+            reply = (
+                "Dạ em hiểu ạ. Hệ thống đã hủy và tuyệt đối không lưu lại bất kỳ thông tin sức khỏe nào của anh/chị. "
+                "Em có thể hỗ trợ thông tin nào khác cho mình không ạ?"
+            )
+            return reply, updated_meta
+
+    # Case 2: New health terms mentioned in current message
+    new_terms = detect_health_terms(message)
+    if new_terms and consent_status != ConsentDecision.GRANTED.value:
+        updated_meta["pending_health_terms"] = new_terms
+        updated_meta["health_consent_status"] = ConsentDecision.PENDING.value
+
+        log_consent_event(
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            decision=ConsentDecision.PENDING,
+            health_terms=new_terms,
+            user_message=message,
+        )
+        reply = format_health_policy_disclosure_prompt(new_terms)
+        return reply, updated_meta
+
+    return None, updated_meta

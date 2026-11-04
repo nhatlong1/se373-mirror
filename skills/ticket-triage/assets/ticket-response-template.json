@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TicketResponseTemplate",
+  "description": "Standardized ticket output after a ticket turn (create, follow-up or progress question)",
+  "type": "object",
+  "required": ["status", "ticket_id", "category", "priority", "priority_reason", "summary", "ticket_status", "response_vi"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["done", "ok", "not_found", "invalid_args", "not_allowed", "api_unavailable", "clarify_required"]
+    },
+    "ticket_id": {
+      "type": "string",
+      "pattern": "^TK\\d{6}$",
+      "description": "Ticket id exactly as returned by the tool"
+    },
+    "deduplicated": {
+      "type": "boolean",
+      "description": "True when the customer's existing ticket for the same issue was updated instead of a new one"
+    },
+    "category": {
+      "type": "string",
+      "enum": ["order_problem", "service_problem", "health_safety", "billing", "refund_return", "booking_change", "account_data", "other"]
+    },
+    "priority": {
+      "type": "string",
+      "enum": ["low", "normal", "high", "urgent"]
+    },
+    "priority_reason": {
+      "type": "string",
+      "minLength": 10
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 30,
+      "maxLength": 300,
+      "description": "Problem + order / booking code + impact + what the customer wants; no phone number"
+    },
+    "related_order_or_booking": {
+      "type": ["string", "null"]
+    },
+    "ticket_status": {
+      "type": "string",
+      "enum": ["open", "in_progress", "waiting_customer", "resolved", "closed"]
+    },
+    "masked_phone": {
+      "type": "string",
+      "description": "Customer phone with middle digits masked (e.g. 0912 xxx 678)"
+    },
+    "response_vi": {
+      "type": "string",
+      "description": "Polite customer-facing reply in natural Vietnamese with the exact ticket id"
+    }
+  },
+  "examples": [
+    {
+      "status": "done",
+      "ticket_id": "TK482913",
+      "deduplicated": false,
+      "category": "order_problem",
+      "priority": "normal",
+      "priority_reason": "Wrong color, no urgent deadline mentioned",
+      "summary": "Order ORD1234 arrived with white roses instead of the red roses ordered; customer wants the correct color.",
+      "related_order_or_booking": "ORD1234",
+      "ticket_status": "open",
+      "masked_phone": "0912 xxx 678",
+      "response_vi": "Dạ em đã ghi nhận khiếu nại với mã ticket TK482913, nhân viên sẽ liên hệ anh/chị để xử lý ạ."
+    }
+  ]
+}

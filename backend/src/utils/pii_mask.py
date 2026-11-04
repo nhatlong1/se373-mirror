@@ -36,6 +36,14 @@ _VENDOR_DIR = (
 if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
     sys.path.insert(0, str(_VENDOR_DIR))
 
+# Context patterns for passwords, OTPs, and developer tokens
+_SECRET_KEYWORD_RE = re.compile(
+    r'(?i)\b(?:mật\s+khẩu|mat\s+khau|password|pass|mã\s+xác\s+thực|ma\s+xac\s+thuc|mã\s+otp|otp|token|api[_\s-]?key)\b'
+)
+_SECRET_EXPLICIT_RE = re.compile(
+    r'(?i)(?:["\']?\b(?:mật\s+khẩu|mat\s+khau|password|pass|mã\s+xác\s+thực|ma\s+xac\s+thuc|mã\s+otp|otp|token|api[_\s-]?key)\b["\']?[\s:="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý\s+khách)\s+là|là)?[\s:="]*|\bpass[:=]\s*)([^\s,;"\']+)'
+)
+
 
 def _import_client():
     from pii_tracer_client import PiiTracerClient
@@ -78,46 +86,31 @@ def _get_client():
 # mã số thành account_number; che mã thì tra cứu/duyệt không còn chạy được, nên bỏ qua.
 _BUSINESS_CODE_RE = re.compile(r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB)\d{3,}\b")
 
+# Placeholders đã được che từ trước (tránh model phân loại nhầm phần chữ trong placeholder thành PII khác)
+_PLACEHOLDER_RE = re.compile(r"\[[A-ZÀ-Ỹa-z\s_]+\]")
 
 # SĐT Việt Nam 10 số bắt đầu bằng 0 (model đôi khi gán nhãn account_number cho SĐT).
 _VN_PHONE_10_RE = re.compile(r"^0\d{9}$")
 
 
-def _relabel_vn_phone(text: str, spans):
+def _drop_existing_placeholder_spans(text: str, spans):
+    """Bỏ qua mọi span bị trùng/lồng trong placeholder [TÊN_LOẠI] đã có từ trước."""
+    placeholders = [(m.start(), m.end()) for m in _PLACEHOLDER_RE.finditer(text)]
+    if not placeholders:
+        return spans
     out = []
     for s in spans:
-        span_text = text[s.start : s.end].strip()
-        if s.label in {"account_number", "other_pii"} and _VN_PHONE_10_RE.fullmatch(
-            span_text.replace(" ", "")
-        ):
-            s = s.__class__(s.start, s.end, "private_phone", s.score)
-        out.append(s)
-    return out
-
-
-def _drop_business_code_spans(text: str, spans):
-    out = []
-    for s in spans:
-        span_text = text[s.start : s.end].strip()
-        if s.label in {"account_number", "other_pii"} and _BUSINESS_CODE_RE.fullmatch(
-            span_text
-        ):
+        if any(not (s.end <= p_start or s.start >= p_end) for p_start, p_end in placeholders):
             continue
         out.append(s)
     return out
 
 
 def _complete_digit_boundary(text: str, spans):
-    """Mở rộng span số sang trái/phải để phủ đủ chuỗi số liền kề.
-
-    Model đôi khi bỏ số đầu tiên của SĐT Việt Nam (vd 'sđt 0912345678' -> span '912345678')
-    hoặc hụt nhóm số cuối. Che hụt 1 số thì số thật vẫn lộ ra log, nên kéo mép span ra tới
-    biên số hoàn chỉnh; chỉ giữ bản mở rộng khi toàn phần số + ký tự ngăn cách, và trim
-    khoảng trắng hai mép. Nhãn giữ nguyên — validator của pii_tracer_client đã phân loại.
-    """
+    """Mở rộng span số sang trái/phải để phủ đủ chuỗi số liền kề (nếu model bị hụt số đầu/cuối)."""
     from pii_tracer_client.decoder import PredictedSpan
+    from pii_tracer_client.postprocess import is_vietnamese_cccd
 
-    sep = " .-()+"
     out = []
     for s in spans:
         if s.label not in {
@@ -129,26 +122,114 @@ def _complete_digit_boundary(text: str, spans):
         }:
             out.append(s)
             continue
-        start, end = s.start, s.end
-        while start > 0 and (text[start - 1].isdigit() or text[start - 1] in sep):
-            start -= 1
-        while end < len(text) and (text[end].isdigit() or text[end] in sep):
-            end += 1
-        while start < end and text[start] in sep:  # trim ký tự ngăn cách thừa hai mép
-            start += 1
-        while end > start and text[end - 1] in sep:
-            end -= 1
-        span_text = text[start:end]
         original = text[s.start : s.end]
+        if not any(ch.isdigit() for ch in original):
+            out.append(s)
+            continue
 
-        def digits(t: str) -> int:
-            return sum(ch.isdigit() for ch in t)
+        start, end = s.start, s.end
+        # Chỉ mở rộng sang trái khi ký tự liền kề là số hoặc phân cách đơn kèm số
+        while start > 0 and (
+            text[start - 1].isdigit()
+            or (text[start - 1] in ".- " and start > 1 and text[start - 2].isdigit())
+        ):
+            start -= 1
+        # Chỉ mở rộng sang phải khi ký tự liền kề là số hoặc phân cách đơn kèm số
+        while end < len(text) and (
+            text[end].isdigit()
+            or (text[end] in ".- " and end + 1 < len(text) and text[end + 1].isdigit())
+        ):
+            end += 1
+        # Trim ký tự phân cách ở hai mép
+        while start < end and text[start] in " .-()+":
+            start += 1
+        while end > start and text[end - 1] in " .-()+":
+            end -= 1
 
-        # Chỉ áp dụng khi span mở rộng chứa nhiều số hơn span gốc (thực sự bị hụt số)
-        if span_text and digits(span_text) > digits(original):
-            s = PredictedSpan(start, end, s.label, s.score)
+        span_text = text[start:end]
+        if span_text and sum(ch.isdigit() for ch in span_text) > sum(ch.isdigit() for ch in original):
+            new_label = "cccd" if is_vietnamese_cccd(span_text) else s.label
+            s = PredictedSpan(start, end, new_label, s.score)
+        elif is_vietnamese_cccd(span_text):
+            s = PredictedSpan(s.start, s.end, "cccd", s.score)
         out.append(s)
     return out
+
+
+def _clean_and_resolve_spans(text: str, spans):
+    """Lọc bỏ nhãn giả, trim mép thừa trên các span số và giải quyết xung đột span lồng nhau."""
+    from pii_tracer_client.decoder import PredictedSpan
+    from pii_tracer_client.postprocess import is_vietnamese_cccd, is_vietnamese_phone
+
+    cleaned = []
+    for s in spans:
+        span_text = text[s.start : s.end].strip()
+        if not span_text:
+            continue
+        if _BUSINESS_CODE_RE.fullmatch(span_text):
+            continue
+        # Tên người trong tiếng Việt phải có ký tự viết hoa; danh từ thường không viết hoa là nhận nhầm
+        if s.label == "private_person" and not any(ch.isupper() for ch in span_text):
+            continue
+        # Nếu model gán private_person nhưng ngữ cảnh trước đó là mật khẩu / token -> sửa thành secret
+        if s.label == "private_person":
+            preceding = text[: s.start]
+            if _SECRET_KEYWORD_RE.search(preceding[-30:]):
+                s = PredictedSpan(s.start, s.end, "secret", s.score)
+
+        # Các nhãn số / định danh: CCCD, tài khoản, SĐT, OTP
+        if s.label in {"account_number", "cccd", "private_phone", "other_pii"}:
+            num_digits = sum(ch.isdigit() for ch in span_text)
+            if num_digits == 0:
+                continue
+            start, end = s.start, s.end
+            # Trim ký tự chữ / từ hội thoại không phải số ở đầu
+            while start < end and not (text[start].isdigit() or (s.label == "private_phone" and text[start] in "+(")):
+                start += 1
+            # Trim ký tự chữ / từ hội thoại thừa ở cuối
+            while end > start and not (text[end - 1].isdigit() or (s.label == "private_phone" and text[end - 1] == ")")):
+                end -= 1
+            if start >= end:
+                continue
+            trimmed_text = text[start:end]
+            if sum(ch.isdigit() for ch in trimmed_text) == 0:
+                continue
+
+            lbl = s.label
+            clean_digits = re.sub(r"[ .\-]", "", trimmed_text)
+            if is_vietnamese_cccd(trimmed_text):
+                lbl = "cccd"
+            elif is_vietnamese_phone(trimmed_text) or _VN_PHONE_10_RE.fullmatch(clean_digits):
+                lbl = "private_phone"
+            cleaned.append(PredictedSpan(start, end, lbl, s.score))
+        else:
+            cleaned.append(s)
+
+    # Giải quyết xung đột span đè nhau: ưu tiên điểm tin cậy cao hơn, span ngắn gọn hơn
+    sorted_spans = sorted(cleaned, key=lambda s: (-s.score, s.end - s.start))
+    accepted = []
+    for s in sorted_spans:
+        if any(not (s.end <= a.start or s.start >= a.end) for a in accepted):
+            continue
+        accepted.append(s)
+    return accepted
+
+
+def _prepare_spans(text: str, spans):
+    """Chuẩn hóa toàn bộ danh sách span trước khi thay thế."""
+    spans = _drop_existing_placeholder_spans(text, spans)
+    spans = _clean_and_resolve_spans(text, spans)
+    spans = _complete_digit_boundary(text, spans)
+    # Bổ sung các secret/password/token theo ngữ cảnh nếu model bị bỏ sót
+    from pii_tracer_client.decoder import PredictedSpan
+    for m in _SECRET_EXPLICIT_RE.finditer(text):
+        val = m.group(1).strip()
+        if val and not val.startswith("["):
+            v_start = m.start(1)
+            v_end = m.end(1)
+            if not any(not (v_end <= s.start or v_start >= s.end) for s in spans):
+                spans.append(PredictedSpan(v_start, v_end, "secret", 0.99))
+    return _clean_and_resolve_spans(text, spans)
 
 
 def _apply_spans(text: str, spans, *, partial: bool) -> str:
@@ -157,7 +238,7 @@ def _apply_spans(text: str, spans, *, partial: bool) -> str:
         from pii_tracer_client.postprocess import partial_redact_span
 
     masked = text
-    for s in sorted(_complete_digit_boundary(text, spans), key=lambda s: -s.start):
+    for s in sorted(spans, key=lambda s: -s.start):
         if partial:
             rep = partial_redact_span(text[s.start : s.end], s.label)
         else:
@@ -179,13 +260,22 @@ def _regex_mask(text: str) -> str:
 
 
 def detect_pii(text: str) -> list[dict]:
-    """Nhận diện span nhạy cảm trong text; server lỗi thì trả rỗng (gọi lại mask để biết)."""
+    """Nhận diện span nhạy cảm trong text bằng model PII-Tracer; server lỗi thì trả rỗng."""
+    if not text or not text.strip():
+        return []
     try:
         spans, _ = _get_client().predict(text)
+        spans = _prepare_spans(text, spans)
     except Exception:  # noqa: BLE001
         return []
     return [
-        {"start": s.start, "end": s.end, "label": s.label, "score": round(s.score, 3)}
+        {
+            "start": s.start,
+            "end": s.end,
+            "label": s.label,
+            "score": round(s.score, 3),
+            "text": text[s.start : s.end],
+        }
         for s in spans
     ]
 
@@ -196,7 +286,7 @@ def mask_text(text: str) -> str:
         return text or ""
     try:
         spans, _ = _get_client().predict(text)
-        spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
+        spans = _prepare_spans(text, spans)
         return _apply_spans(text, spans, partial=False)
     except Exception:  # noqa: BLE001
         return _regex_mask(text)
@@ -208,7 +298,7 @@ def redact_text(text: str) -> str:
         return text or ""
     try:
         spans, _ = _get_client().predict(text)
-        spans = _relabel_vn_phone(text, _drop_business_code_spans(text, spans))
+        spans = _prepare_spans(text, spans)
         return _apply_spans(text, spans, partial=True)
     except Exception:  # noqa: BLE001
         return _regex_mask(text)
