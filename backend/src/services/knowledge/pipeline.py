@@ -326,15 +326,15 @@ class IngestionPipeline:
 
             sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
             if len(sparse_embeddings) != total_chunks:
-                    msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
-                    return self._fail(
-                        doc_id,
-                        OperationErrorCode.EMBED_REJECTED,
-                        f"Sparse embedding count mismatch for '{doc_id}'.",
-                        reporter=reporter,
-                        failed_stage=OperationStage.EMBEDDED,
-                        exc=msg,
-                    )
+                msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
+                return self._fail(
+                    doc_id,
+                    OperationErrorCode.EMBED_REJECTED,
+                    f"Sparse embedding count mismatch for '{doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.EMBEDDED,
+                    exc=msg,
+                )
         except Exception as exc:  # noqa: BLE001
             return self._fail(
                 doc_id,

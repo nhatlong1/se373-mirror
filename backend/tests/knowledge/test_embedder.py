@@ -398,8 +398,9 @@ def test_embedding_slot_gate_three_waves_schedule():
             acq = time.perf_counter()
             with concurrency_lock:
                 current_concurrent += 1
-                if current_concurrent > max_observed_concurrent:
-                    max_observed_concurrent = current_concurrent
+                max_observed_concurrent = max(
+                    max_observed_concurrent, current_concurrent
+                )
 
             if spec["wave"] == 1:
                 wave1_barrier.wait()

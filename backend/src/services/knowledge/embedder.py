@@ -31,6 +31,14 @@ class EmbeddingSlotGate:
     """
 
     def __init__(self, capacity: int = 5) -> None:
+        """Initializes the EmbeddingSlotGate with maximum concurrent slots.
+
+        Args:
+            capacity: Maximum concurrent dense embedding calls allowed (E >= 1).
+
+        Raises:
+            ValueError: If capacity is less than 1.
+        """
         if capacity < 1:
             raise ValueError(f"Capacity must be >= 1, got {capacity}")
         self.capacity = capacity
@@ -40,7 +48,11 @@ class EmbeddingSlotGate:
         self._condition = threading.Condition(self._lock)
 
     def acquire_query(self) -> None:
-        """Acquire a high-priority slot for a query embedding."""
+        """Acquire a high-priority slot for a query embedding.
+
+        Blocks if active slots equal capacity until a slot becomes free.
+        Preempts any waiting batch tasks.
+        """
         with self._lock:
             self.query_waiters += 1
             try:
@@ -54,7 +66,7 @@ class EmbeddingSlotGate:
                     self._condition.notify_all()
 
     def release_query(self) -> None:
-        """Release a high-priority query slot."""
+        """Release a high-priority query slot and notify waiting threads."""
         with self._lock:
             self.active -= 1
             self._condition.notify_all()
@@ -70,14 +82,18 @@ class EmbeddingSlotGate:
             self.active += 1
 
     def release_batch(self) -> None:
-        """Release a low-priority ingestion batch slot."""
+        """Release a low-priority ingestion batch slot and notify waiting threads."""
         with self._lock:
             self.active -= 1
             self._condition.notify_all()
 
     @contextmanager
     def query_slot(self) -> Generator[None, None, None]:
-        """Context manager for acquiring and releasing a query slot."""
+        """Context manager for acquiring and releasing a query slot.
+
+        Yields:
+            None once the slot is acquired.
+        """
         self.acquire_query()
         try:
             yield
@@ -86,7 +102,11 @@ class EmbeddingSlotGate:
 
     @contextmanager
     def batch_slot(self) -> Generator[None, None, None]:
-        """Context manager for acquiring and releasing a batch slot."""
+        """Context manager for acquiring and releasing a batch slot.
+
+        Yields:
+            None once the slot is acquired.
+        """
         self.acquire_batch()
         try:
             yield
@@ -106,6 +126,12 @@ def prepare_sparse_text(text: str) -> str:
        - If it contains Vietnamese diacritics, append the accent-folded form (diacritics removed; 'đ' -> 'd').
        - If it contains internal '-', '/', '.', or '_' between alphanumeric characters, append the compacted form.
        - If it contains both Vietnamese diacritics and internal separators, append the combined accent-folded and compacted form.
+
+    Args:
+        text: Raw text string to prepare for BM25 encoding.
+
+    Returns:
+        Processed string with sub-tokens, folded terms, and compacted identifier forms.
     """
     if not text:
         return text
@@ -227,55 +253,16 @@ class KnowledgeEmbedder:
 
         return all_embeddings
 
-    def embed_sparse_texts(self, texts: list[str]) -> list[SparseVector]:
-        """Generate sparse BM25 vectors for chunk texts in batches.
+    @staticmethod
+    def _to_sparse_vector(item: Any) -> SparseVector:
+        """Convert FastEmbed sparse embedding result item to a SparseVector.
 
         Args:
-            texts: List of chunk text strings.
+            item: FastEmbed sparse result object with indices and values.
 
         Returns:
-            List of SparseVector objects with indices and values.
+            SparseVector with integer indices and float values.
         """
-        if not texts:
-            return []
-
-        prepared_texts = [prepare_sparse_text(t) for t in texts]
-        results = list(self._sparse_client.embed(prepared_texts))
-        sparse_vectors: list[SparseVector] = []
-        for item in results:
-            indices = (
-                item.indices.tolist()
-                if hasattr(item.indices, "tolist")
-                else list(item.indices)
-            )
-            values = (
-                item.values.tolist()
-                if hasattr(item.values, "tolist")
-                else list(item.values)
-            )
-            sparse_vectors.append(
-                SparseVector(
-                    indices=[int(idx) for idx in indices],
-                    values=[float(val) for val in values],
-                )
-            )
-        return sparse_vectors
-
-    def embed_sparse_query(self, query: str) -> SparseVector:
-        """Generate sparse BM25 vector for a single query string.
-
-        Args:
-            query: User query text string.
-
-        Returns:
-            SparseVector with unit weights per distinct token.
-        """
-        prepared_query = prepare_sparse_text(query)
-        results = list(self._sparse_client.query_embed(prepared_query))
-        if not results:
-            return SparseVector(indices=[], values=[])
-
-        item = results[0]
         indices = (
             item.indices.tolist()
             if hasattr(item.indices, "tolist")
@@ -291,7 +278,46 @@ class KnowledgeEmbedder:
             values=[float(val) for val in values],
         )
 
+    def embed_sparse_texts(self, texts: list[str]) -> list[SparseVector]:
+        """Generate sparse BM25 vectors for chunk texts in batches.
+
+        Args:
+            texts: List of chunk text strings.
+
+        Returns:
+            List of SparseVector objects with indices and values.
+        """
+        if not texts:
+            return []
+
+        prepared_texts = [prepare_sparse_text(t) for t in texts]
+        results = list(self._sparse_client.embed(prepared_texts))
+        return [self._to_sparse_vector(item) for item in results]
+
+    def embed_sparse_query(self, query: str) -> SparseVector:
+        """Generate sparse BM25 vector for a single query string.
+
+        Args:
+            query: User query text string.
+
+        Returns:
+            SparseVector with unit weights per distinct token.
+        """
+        prepared_query = prepare_sparse_text(query)
+        results = list(self._sparse_client.query_embed(prepared_query))
+        if not results:
+            return SparseVector(indices=[], values=[])
+
+        return self._to_sparse_vector(results[0])
+
     def embed_query(self, query: str) -> list[float]:
-        """Generate embedding for a single user query."""
+        """Generate embedding for a single user query.
+
+        Args:
+            query: User query text string.
+
+        Returns:
+            768-dimensional dense vector coordinates.
+        """
         with self.slot_gate.query_slot():
             return self._client.embed_query(query)
