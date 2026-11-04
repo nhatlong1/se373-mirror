@@ -1,5 +1,7 @@
 """Embedding client for OpenAI-compatible embedding services and FastEmbed BM25."""
 
+import httpx
+
 import logging
 from typing import Any
 
@@ -36,10 +38,11 @@ class KnowledgeEmbedder:
             raise ValueError("Embedding model name is required and cannot be empty.")
 
         self._client = OpenAIEmbeddings(
-            base_url=self.endpoint_url,
             api_key=self.api_key,
             model=self.model_name,
             check_embedding_ctx_length=False,
+            request_timeout=httpx.Timeout(timeout=30, connect=30),
+            max_retries=3,
         )
 
         if sparse_model is not None:
