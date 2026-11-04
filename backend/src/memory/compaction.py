@@ -301,7 +301,7 @@ class CompactionResult(BaseModel):
 def extract_pending_tickets_from_messages(messages: list[BaseMessage]) -> list[str]:
     """Extract pending ticket IDs created during conversation turns."""
     tickets = []
-    ticket_pattern = re.compile(r"\b(TCK-[A-Z0-9]{4,12})\b", re.IGNORECASE)
+    ticket_pattern = re.compile(r"\b((?:TCK|TK)(?:-[A-Za-z0-9]+)+)\b", re.IGNORECASE)
     for m in messages:
         content = str(m.content) if m.content else ""
         for match in ticket_pattern.finditer(content):
@@ -387,24 +387,23 @@ def compact_conversation(
             ai_msg = llm.invoke([SystemMessage(content=prompt)])
             summary_text = str(ai_msg.content).strip()
         except Exception as e:
-            logger.warning("LLM compaction prompt failed, generating deterministic fallback: %s", e)
+            logger.warning("LLM compaction prompt failed: %s", e)
 
-    if not summary_text or force_invalid_test:
-        if not force_invalid_test:
-            # Deterministic fallback guaranteed to follow 6-section structure
-            last_human = next(
-                (m.content for m in reversed(messages) if isinstance(m, HumanMessage)),
-                "Yêu cầu hỗ trợ của khách hàng",
-            )
-            structured_summary = ContextSummary(
-                customer_need=str(last_human),
-                verified_info=dict(verified_info),
-                completed_actions=["Tiếp nhận yêu cầu", "Tra cứu dữ liệu"],
-                pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets] or ["Không có"],
-                in_progress_actions=["Xử lý phản hồi"],
-                next_step="Hỗ trợ khách thực hiện các bước tiếp theo",
-            )
-            summary_text = structured_summary.to_formatted_text()
+    if not summary_text and llm is None and not force_invalid_test:
+        # Deterministic fallback guaranteed to follow 6-section structure when no LLM is configured
+        last_human = next(
+            (m.content for m in reversed(messages) if isinstance(m, HumanMessage)),
+            "Yêu cầu hỗ trợ của khách hàng",
+        )
+        structured_summary = ContextSummary(
+            customer_need=str(last_human),
+            verified_info=dict(verified_info),
+            completed_actions=["Tiếp nhận yêu cầu", "Tra cứu dữ liệu"],
+            pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets] or ["Không có"],
+            in_progress_actions=["Xử lý phản hồi"],
+            next_step="Hỗ trợ khách thực hiện các bước tiếp theo",
+        )
+        summary_text = structured_summary.to_formatted_text()
 
     # VALIDATE BEFORE REPLACING
     val_res = validate_summary(
