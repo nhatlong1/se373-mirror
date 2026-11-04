@@ -18,6 +18,18 @@ def test_fold_removes_vietnamese_accents_and_case():
     assert fold("Hồng Đỏ Đà Lạt") == "hong do da lat"
     assert fold("Đồng Tiền") == "dong tien"
     assert fold("whey Protein") == "whey protein"
+    assert fold("đổi trả") == "doi tra"
+    assert fold("QĐ-01") == "qd-01"
+    assert fold("Chính sách đổi trả") == "chinh sach doi tra"
+
+
+def test_fold_comprehensive_vietnamese_diacritics():
+    assert fold("Ăn quả nhớ kẻ trồng cây") == "an qua nho ke trong cay"
+    assert fold("Ước mơ tuổi trẻ") == "uoc mo tuoi tre"
+    assert fold("Kỳ nghỉ hè ở Phú Quốc") == "ky nghi he o phu quoc"
+    assert fold("Nguyễn Trãi, Ba Đình, Hà Nội") == "nguyen trai, ba dinh, ha noi"
+    assert fold("Đ đ Ơ ơ Ư ư Ă ă Â â Ê ê Ô ô") == "d d o o u u a a a a e e o o"
+    assert fold("") == ""
 
 
 def test_words_keeps_accents_and_drops_punctuation():
