@@ -117,7 +117,7 @@ class KnowledgeEmbedder:
         else:
             from fastembed import SparseTextEmbedding
 
-            self._sparse_client = SparseTextEmbedding("Qdrant/bm25")
+            self._sparse_client = SparseTextEmbedding("Qdrant/bm25", disable_stemmer=True)
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Generate embeddings for a list of document chunk texts in batches.
@@ -161,7 +161,8 @@ class KnowledgeEmbedder:
         if not texts:
             return []
 
-        results = list(self._sparse_client.embed(texts))
+        prepared_texts = [prepare_sparse_text(t) for t in texts]
+        results = list(self._sparse_client.embed(prepared_texts))
         sparse_vectors: list[SparseVector] = []
         for item in results:
             indices = (
@@ -174,8 +175,43 @@ class KnowledgeEmbedder:
                 if hasattr(item.values, "tolist")
                 else list(item.values)
             )
-            sparse_vectors.append(SparseVector(indices=indices, values=values))
+            sparse_vectors.append(
+                SparseVector(
+                    indices=[int(idx) for idx in indices],
+                    values=[float(val) for val in values],
+                )
+            )
         return sparse_vectors
+
+    def embed_sparse_query(self, query: str) -> SparseVector:
+        """Generate sparse BM25 vector for a single query string.
+
+        Args:
+            query: User query text string.
+
+        Returns:
+            SparseVector with unit weights per distinct token.
+        """
+        prepared_query = prepare_sparse_text(query)
+        results = list(self._sparse_client.query_embed(prepared_query))
+        if not results:
+            return SparseVector(indices=[], values=[])
+
+        item = results[0]
+        indices = (
+            item.indices.tolist()
+            if hasattr(item.indices, "tolist")
+            else list(item.indices)
+        )
+        values = (
+            item.values.tolist()
+            if hasattr(item.values, "tolist")
+            else list(item.values)
+        )
+        return SparseVector(
+            indices=[int(idx) for idx in indices],
+            values=[float(val) for val in values],
+        )
 
     def embed_query(self, query: str) -> list[float]:
         """Generate embedding for a single user query."""

@@ -1,8 +1,10 @@
 """Tests for KnowledgeEmbedder and sparse text preparation."""
 
 import unicodedata
+from unittest.mock import MagicMock, patch
 
-from services.knowledge.embedder import prepare_sparse_text
+from services.knowledge.embedder import KnowledgeEmbedder, prepare_sparse_text
+from services.knowledge.schemas import SparseVector
 
 
 def test_prepare_sparse_text_nfc_and_lowercasing():
@@ -76,3 +78,82 @@ def test_prepare_sparse_text_without_diacritics_or_separators_unchanged():
 def test_prepare_sparse_text_empty_and_whitespace():
     assert prepare_sparse_text("") == ""
     assert prepare_sparse_text("   ") == "   "
+
+
+class RecordingSparseModel:
+    """Recording fake sparse embedding model to verify input arguments."""
+
+    def __init__(self) -> None:
+        self.embedded_texts: list[list[str]] = []
+        self.query_texts: list[str] = []
+
+    def embed(self, texts: list[str]) -> list[MagicMock]:
+        self.embedded_texts.append(list(texts))
+        return [
+            MagicMock(indices=[101], values=[1.0])
+            for _ in texts
+        ]
+
+    def query_embed(self, query: str) -> list[MagicMock]:
+        self.query_texts.append(query)
+        return [MagicMock(indices=[202], values=[1.0])]
+
+
+def test_default_encoder_constructed_with_disable_stemmer():
+    with patch("fastembed.SparseTextEmbedding") as mock_sparse_cls:
+        KnowledgeEmbedder(
+            endpoint_url="http://fake-embed:8000/v1",
+            model_name="fake-model",
+            api_key="fake-key",
+        )
+        mock_sparse_cls.assert_called_once_with("Qdrant/bm25", disable_stemmer=True)
+
+
+def test_embed_sparse_texts_passes_prepared_text():
+    recording_model = RecordingSparseModel()
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=recording_model,
+    )
+
+    embedder.embed_sparse_texts(["(SP-001).", "đổi trả"])
+
+    assert len(recording_model.embedded_texts) == 1
+    assert recording_model.embedded_texts[0] == [
+        prepare_sparse_text("(SP-001)."),
+        prepare_sparse_text("đổi trả"),
+    ]
+
+
+def test_embed_sparse_query_passes_prepared_text_and_returns_sparse_vector():
+    recording_model = RecordingSparseModel()
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=recording_model,
+    )
+
+    vec = embedder.embed_sparse_query("SP-001")
+
+    assert len(recording_model.query_texts) == 1
+    assert recording_model.query_texts[0] == prepare_sparse_text("SP-001")
+    assert isinstance(vec, SparseVector)
+    assert vec.indices == [202]
+    assert vec.values == [1.0]
+
+
+def test_sparse_encoding_doc_and_query_share_sp001_token_id():
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+    )
+    doc_vec = embedder.embed_sparse_texts(["SP-001"])[0]
+    query_vec = embedder.embed_sparse_query("SP001")
+
+    shared = set(doc_vec.indices).intersection(set(query_vec.indices))
+    assert len(shared) > 0
+
