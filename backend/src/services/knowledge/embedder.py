@@ -49,6 +49,9 @@ class EmbeddingSlotGate:
                 self.active += 1
             finally:
                 self.query_waiters -= 1
+                # If slots remain available and no more queries are waiting, notify batch waiters
+                if self.active < self.capacity and self.query_waiters == 0:
+                    self._condition.notify_all()
 
     def release_query(self) -> None:
         """Release a high-priority query slot."""

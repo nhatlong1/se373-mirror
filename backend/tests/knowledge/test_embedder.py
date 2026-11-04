@@ -361,3 +361,102 @@ def test_embedding_slot_gate_blocks_by_sleeping_not_spinlocking():
     assert cpu_elapsed < 0.05
 
 
+def test_embedding_slot_gate_three_waves_schedule():
+    capacity = 3
+    gate = EmbeddingSlotGate(capacity=capacity)
+    task_duration = 1.0
+
+    task_specs = [
+        # Wave 1: 3 batch slots
+        {"task_id": 0, "wave": 1, "type": "batch"},
+        {"task_id": 1, "wave": 1, "type": "batch"},
+        {"task_id": 2, "wave": 1, "type": "batch"},
+        # Wave 2: 1 batch slot, 2 query slots
+        {"task_id": 3, "wave": 2, "type": "batch"},
+        {"task_id": 4, "wave": 2, "type": "query"},
+        {"task_id": 5, "wave": 2, "type": "query"},
+        # Wave 3: 3 query slots
+        {"task_id": 6, "wave": 3, "type": "query"},
+        {"task_id": 7, "wave": 3, "type": "query"},
+        {"task_id": 8, "wave": 3, "type": "query"},
+    ]
+
+    records: list[dict] = []
+    records_lock = threading.Lock()
+    current_concurrent = 0
+    max_observed_concurrent = 0
+    concurrency_lock = threading.Lock()
+
+    start_wall = time.perf_counter()
+    wave1_barrier = threading.Barrier(3 + 1)
+    wave2_barrier = threading.Barrier(3 + 1)
+
+    def task_worker(spec: dict) -> None:
+        nonlocal current_concurrent, max_observed_concurrent
+        slot_cm = gate.query_slot() if spec["type"] == "query" else gate.batch_slot()
+        with slot_cm:
+            acq = time.perf_counter()
+            with concurrency_lock:
+                current_concurrent += 1
+                if current_concurrent > max_observed_concurrent:
+                    max_observed_concurrent = current_concurrent
+
+            if spec["wave"] == 1:
+                wave1_barrier.wait()
+            elif spec["wave"] == 2:
+                wave2_barrier.wait()
+
+            time.sleep(task_duration)
+
+            with concurrency_lock:
+                current_concurrent -= 1
+
+            rel = time.perf_counter()
+            with records_lock:
+                records.append(
+                    {
+                        "task_id": spec["task_id"],
+                        "wave": spec["wave"],
+                        "type": spec["type"],
+                        "acquired_at": acq - start_wall,
+                        "released_at": rel - start_wall,
+                    }
+                )
+
+    threads: list[threading.Thread] = []
+    # Wave 1
+    for spec in task_specs[0:3]:
+        t = threading.Thread(target=task_worker, args=(spec,))
+        threads.append(t)
+        t.start()
+    wave1_barrier.wait(timeout=5.0)
+
+    # Wave 2
+    for spec in task_specs[3:6]:
+        t = threading.Thread(target=task_worker, args=(spec,))
+        threads.append(t)
+        t.start()
+    wave2_barrier.wait(timeout=5.0 + task_duration)
+
+    # Wave 3
+    for spec in task_specs[6:9]:
+        t = threading.Thread(target=task_worker, args=(spec,))
+        threads.append(t)
+        t.start()
+
+    for t in threads:
+        t.join(timeout=task_duration * 3 + 5.0)
+
+    assert len(records) == 9
+    assert max_observed_concurrent <= capacity
+    assert gate.active == 0
+    assert gate.query_waiters == 0
+
+    wave1_acq = [r["acquired_at"] for r in records if r["wave"] == 1]
+    wave2_acq = [r["acquired_at"] for r in records if r["wave"] == 2]
+    wave3_acq = [r["acquired_at"] for r in records if r["wave"] == 3]
+
+    assert max(wave1_acq) < min(wave2_acq)
+    assert max(wave2_acq) < min(wave3_acq)
+
+
