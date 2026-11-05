@@ -1,68 +1,43 @@
-"""Read-only API tools for multi-tenant intent extraction workflow.
+"""Tra cứu CHỈ ĐỌC qua chuẩn Business API; địa chỉ API lấy theo workspace của từng lượt.
 
-Uses BusinessApiClient with POST /get_order and POST /get_booking to adhere
-to the unified Business API contract.
+Dùng lại BusinessApiClient (timeout + retry giới hạn) và load_workspace (workspace_id -> API) của
+UC-03. Không có "tool giả": lỗi/không tìm thấy trả nguyên mã lỗi, không bịa trạng thái.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from tools.api_client import BusinessApiClient
-from tools.workspace import workspace_urls
+from tools.workspace import load_workspace
 
 
-class MultiTenantAPI:
-    """Read-only client supporting dynamic multi-tenant lookups."""
+def _default_api_for(workspace_id: str) -> BusinessApiClient:
+    return load_workspace(workspace_id).api
 
-    def __init__(
-        self,
-        workspace_id: str = "iron-viet-fitness",
-        base_url: str | None = None,
-        timeout: float = 5.0,
-    ):
-        self.workspace_id = workspace_id
-        if base_url:
-            self.base_url = base_url.rstrip("/")
-        else:
-            urls = workspace_urls()
-            self.base_url = urls.get(workspace_id, "http://127.0.0.1:8001").rstrip("/")
-        self.client = BusinessApiClient(
-            self.base_url, timeout_seconds=timeout, max_retries=1
+
+class BusinessLookup:
+    def __init__(self, api_for: Callable[[str], BusinessApiClient] = _default_api_for):
+        self._api_for = api_for
+
+    def _read(self, workspace_id: str, path: str, body: dict) -> dict[str, Any]:
+        resp = self._api_for(workspace_id).post(path, body, idempotent=True)
+        if resp.ok:
+            return {"ok": True, "data": resp.data}
+        return {
+            "ok": False,
+            "error_code": resp.error_code,
+            "message": resp.message,
+            "unavailable": resp.unavailable,
+        }
+
+    def get_order(self, workspace_id: str, order_id: str, phone: str) -> dict:
+        return self._read(
+            workspace_id, "/get_order", {"order_code": order_id, "phone": phone}
         )
 
-    def lookup_registration(
-        self, code: str, phone: str = "", member_id: str = ""
-    ) -> dict[str, Any]:
-        resp = self.client.post("/get_order", {"order_code": code, "phone": phone})
-        if not resp.ok:
-            # Also try get_booking in case code was a booking identifier
-            b_resp = self.client.post(
-                "/get_booking", {"booking_code": code, "phone": phone}
-            )
-            if b_resp.ok:
-                return b_resp.data
-            return {"found": False, "message": resp.message}
-        return resp.data
-
-    def lookup_member(self, member_id: str) -> dict[str, Any]:
-        return {"found": True, "member_id": member_id, "status": "active"}
-
-    def lookup_subscription(self, code: str, phone: str = "") -> dict[str, Any]:
-        return self.lookup_registration(code, phone=phone)
-
-    def search_plans(self) -> dict[str, Any]:
-        resp = self.client.post("/check_stock", {"query": "gói"})
-        if resp.ok:
-            return resp.data
-        return {"items": [], "message": "Thông tin bảng giá công khai"}
-
-    def search_faq(self, query: str) -> dict[str, Any]:
-        resp = self.client.get("/meta")
-        if resp.ok:
-            return resp.data
-        return {"message": "Chính sách dịch vụ"}
-
-
-# Backward-compatibility alias
-GymAPI = MultiTenantAPI
+    def get_booking(self, workspace_id: str, booking_id: str, phone: str) -> dict:
+        return self._read(
+            workspace_id, "/get_booking", {"booking_code": booking_id, "phone": phone}
+        )

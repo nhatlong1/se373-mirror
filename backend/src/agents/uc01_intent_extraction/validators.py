@@ -1,32 +1,52 @@
-"""Deterministic validation for extracted entities."""
+"""Kiểm định xác định (không dùng LLM) cho thực thể UC-01.
+
+Ba việc, theo thứ tự: (1) chuẩn hoá, (2) kiểm tra định dạng, (3) kiểm tra "có thật trong tin nhắn"
+(chống bịa). Giá trị sai định dạng hoặc không có trong tin nhắn bị bỏ khỏi entities; trường sai
+định dạng mà intent cần thì được xem như thiếu (EV-INTENT-07) để hỏi lại thay vì làm hỏng cả phiếu.
+"""
+
+from __future__ import annotations
 
 import re
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import datetime
 
-PHONE_RE = re.compile(r"^0\d{9}$")
-ORDER_CODE_RE = re.compile(r"^(?:MS|MM)[A-Z0-9]{4,10}$", re.IGNORECASE)
-REGISTRATION_RE = ORDER_CODE_RE  # Backward compatibility alias
-MEMBER_RE = re.compile(r"^MB[A-Z0-9]{4,10}$", re.IGNORECASE)
-BOOKING_CODE_RE = re.compile(r"^(?:BKS|BK|TV)[A-Z0-9]{3,10}$", re.IGNORECASE)
+from utils.text import normalize_phone
+
+from .schemas import Entities
+from .tenant import TenantProfile
+
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+FORMAT_CHECKED = ("phone", "order_id", "booking_id", "email", "date_time")
 
 
+def strip_accents(text: str) -> str:
+    """Bỏ dấu, hạ chữ thường, GIỮ NGUYÊN độ dài (mỗi ký tự -> một ký tự) để map vị trí."""
+    out = []
+    for ch in text:
+        base = unicodedata.normalize("NFD", ch)[0]
+        out.append({"đ": "d", "Đ": "d"}.get(ch, base).lower())
+    return "".join(out)
+
+
+def _alnum_upper(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", text.upper())
+
+
+# ---- kiểm tra định dạng từng loại ---------------------------------------------------------
 def validate_phone(value: str) -> bool:
-    return not value or bool(PHONE_RE.fullmatch(value.strip()))
+    if not value:
+        return True
+    try:
+        normalize_phone(value)
+        return True
+    except ValueError:
+        return False
 
 
-def validate_order_code(value: str) -> bool:
-    return not value or bool(ORDER_CODE_RE.fullmatch(value.strip()))
-
-
-validate_registration_code = validate_order_code
-
-
-def validate_member_id(value: str) -> bool:
-    return not value or bool(MEMBER_RE.fullmatch(value.strip()))
-
-
-def validate_booking_code(value: str) -> bool:
-    return not value or bool(BOOKING_CODE_RE.fullmatch(value.strip()))
+def validate_email(value: str) -> bool:
+    return not value or bool(EMAIL_RE.fullmatch(value.strip()))
 
 
 def validate_datetime(value: str) -> bool:
@@ -36,57 +56,85 @@ def validate_datetime(value: str) -> bool:
         datetime.fromisoformat(value)
         return True
     except ValueError:
-        # Permit date-only ISO strings.
-        try:
-            datetime.strptime(value, "%Y-%m-%d")
-            return True
-        except ValueError:
-            return False
+        return False
 
 
-def entity_validation_errors(result) -> list[str]:
-    errors = []
-    candidates = [
-        ("entities.phone", result.entities.phone, validate_phone),
-        (
-            "entities.order_code",
-            result.entities.order_code,
-            validate_registration_code,
-        ),
-        (
-            "entities.member_id",
-            result.entities.member_id,
-            validate_member_id,
-        ),
-        (
-            "entities.date_time",
-            result.entities.date_time,
-            validate_datetime,
-        ),
-    ]
+def validate_code(value: str, pattern: re.Pattern[str] | None) -> bool:
+    if not value:
+        return True
+    if pattern is None:
+        return bool(re.fullmatch(r"[A-Za-z0-9]{4,14}", _alnum_upper(value)))
+    return bool(pattern.fullmatch(_alnum_upper(value)))
 
-    for item in result.intents:
-        prefix = f"intents[{item.intent.value}]"
-        candidates += [
-            (f"{prefix}.phone", item.entities.phone, validate_phone),
-            (
-                f"{prefix}.order_code",
-                item.entities.order_code,
-                validate_registration_code,
-            ),
-            (
-                f"{prefix}.member_id",
-                item.entities.member_id,
-                validate_member_id,
-            ),
-            (
-                f"{prefix}.date_time",
-                item.entities.date_time,
-                validate_datetime,
-            ),
-        ]
 
-    for name, value, validator in candidates:
-        if value and not validator(value):
-            errors.append(f"{name} has invalid format")
-    return errors
+# ---- kiểm tra "có trong tin nhắn" -----------------------------------------------------------
+def _in_message(
+    field_name: str, value: str, message: str, profile: TenantProfile
+) -> bool:
+    msg_plain = strip_accents(message)
+    if field_name == "phone":
+        digits = re.sub(r"\D", "", message)
+        local = normalize_phone(value)
+        return local in digits or ("84" + local[1:]) in digits
+    if field_name in ("order_id", "booking_id"):
+        return _alnum_upper(value) in _alnum_upper(message)
+    if field_name == "email":
+        return value.strip().lower() in message.lower()
+    if field_name == "date_time":
+        return (
+            True  # ISO do model quy đổi từ "tuần sau", "thứ Bảy"...: chỉ kiểm định dạng
+        )
+    needle = strip_accents(value).strip()
+    if field_name == "branch":
+        for loc_id, loc_name in profile.locations:
+            if needle in (strip_accents(loc_id), strip_accents(loc_name)):
+                return (
+                    strip_accents(loc_name) in msg_plain
+                    or strip_accents(loc_id) in msg_plain
+                )
+    return bool(needle) and needle in msg_plain
+
+
+@dataclass
+class EntityReport:
+    entities: Entities
+    invalid: list[str] = field(default_factory=list)  # có nhưng sai định dạng
+    ungrounded: list[str] = field(default_factory=list)  # không có trong tin nhắn (bịa)
+
+
+def clean_entities(raw: Entities, message: str, profile: TenantProfile) -> EntityReport:
+    """Trả entities đã chuẩn hoá + danh sách trường bị loại (sai định dạng / bịa)."""
+    data = raw.model_dump()
+    invalid: list[str] = []
+    ungrounded: list[str] = []
+    patterns = {
+        "order_id": profile.code_pattern("order"),
+        "booking_id": profile.code_pattern("booking"),
+    }
+    for name, value in raw.model_dump().items():
+        value = (value or "").strip()
+        data[name] = value
+        if not value:
+            continue
+        ok = True
+        if name == "phone":
+            ok = validate_phone(value)
+        elif name == "email":
+            ok = validate_email(value)
+        elif name == "date_time":
+            ok = validate_datetime(value)
+        elif name in patterns:
+            ok = validate_code(value, patterns[name])
+        if not ok:
+            data[name] = ""
+            invalid.append(name)
+            continue
+        if not _in_message(name, value, message, profile):
+            data[name] = ""
+            ungrounded.append(name)
+            continue
+        if name == "phone":
+            data[name] = normalize_phone(value)
+        elif name in patterns:
+            data[name] = _alnum_upper(value)
+    return EntityReport(Entities(**data), invalid, ungrounded)
