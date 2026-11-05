@@ -114,6 +114,40 @@ class Settings(BaseSchema):
         description="Designated text-only embedding model identifier.",
     )
 
+    # Embedding Task Prompting Configuration (defaults aligned with embeddinggemma-2-text-270m)
+    embedding_use_task_prompting: bool = Field(
+        default=True,
+        description="Whether to prepend task instruction prompt templates to embedding texts.",
+    )
+    embedding_task_indexing_prompt: str = Field(
+        default="title: {title} | text: {content}",
+        description="Template for indexing document chunks (placeholders: {content}, optional {title}).",
+    )
+    embedding_task_search_prompt: str = Field(
+        default="task: search result | query: {query}",
+        description="Template for search queries (placeholder: {query}).",
+    )
+    embedding_task_qa_prompt: str = Field(
+        default="task: question answering | query: {query}",
+        description="Template for question answering queries (placeholder: {query}).",
+    )
+    embedding_task_factchecking_prompt: str = Field(
+        default="task: fact checking | query: {query}",
+        description="Template for fact checking queries (placeholder: {query}).",
+    )
+    embedding_task_classification_prompt: str = Field(
+        default="task: classification | query: {query}",
+        description="Template for classification queries (placeholder: {query}).",
+    )
+    embedding_task_clustering_prompt: str = Field(
+        default="task: clustering | query: {query}",
+        description="Template for clustering queries (placeholder: {query}).",
+    )
+    embedding_task_similarity_prompt: str = Field(
+        default="task: sentence similarity | query: {query}",
+        description="Template for sentence similarity queries (placeholder: {query}).",
+    )
+
     # Model providers (Dual-provider architecture: Google/Vertex AI & OpenAI-compatible)
     model_provider: ModelProvider = Field(
         default=ModelProvider.OPENAI,
@@ -162,6 +196,47 @@ class Settings(BaseSchema):
             raise ValueError("EMBEDDING_ENDPOINT is required and cannot be empty.")
         if not self.embedding_model or not self.embedding_model.strip():
             raise ValueError("EMBEDDING_MODEL is required and cannot be empty.")
+
+        if self.embedding_use_task_prompting:
+            if self.embedding_task_indexing_prompt:
+                tmpl = self.embedding_task_indexing_prompt
+                if "{content}" not in tmpl:
+                    raise ValueError(
+                        "EMBEDDING_TASK_INDEXING_PROMPT must contain '{content}' placeholder."
+                    )
+                # Note: Python's str.format ignores extra unused keyword arguments.
+                # Passing both title="test" and content="test" allows {title} to remain optional
+                # while strictly verifying that no unknown placeholders exist (which would raise KeyError),
+                # and the presence of {content} was explicitly verified above.
+                try:
+                    tmpl.format(title="test", content="test")
+                except KeyError as exc:
+                    raise ValueError(
+                        f"EMBEDDING_TASK_INDEXING_PROMPT contains unexpected placeholder: {exc}"
+                    ) from exc
+                except Exception as exc:
+                    raise ValueError(
+                        f"EMBEDDING_TASK_INDEXING_PROMPT formatting validation failed: {exc}"
+                    ) from exc
+
+            query_prompts = [
+                ("EMBEDDING_TASK_SEARCH_PROMPT", self.embedding_task_search_prompt),
+                ("EMBEDDING_TASK_QA_PROMPT", self.embedding_task_qa_prompt),
+                ("EMBEDDING_TASK_FACTCHECKING_PROMPT", self.embedding_task_factchecking_prompt),
+                ("EMBEDDING_TASK_CLASSIFICATION_PROMPT", self.embedding_task_classification_prompt),
+                ("EMBEDDING_TASK_CLUSTERING_PROMPT", self.embedding_task_clustering_prompt),
+                ("EMBEDDING_TASK_SIMILARITY_PROMPT", self.embedding_task_similarity_prompt),
+            ]
+            for name, tmpl in query_prompts:
+                if tmpl:
+                    if "{query}" not in tmpl:
+                        raise ValueError(f"{name} must contain '{{query}}' placeholder.")
+                    try:
+                        tmpl.format(query="test")
+                    except KeyError as exc:
+                        raise ValueError(f"{name} contains unexpected placeholder: {exc}") from exc
+                    except Exception as exc:
+                        raise ValueError(f"{name} formatting validation failed: {exc}") from exc
 
         if not self.model_id or not self.model_id.strip():
             raise ValueError("MODEL_ID is required and cannot be empty.")
@@ -232,6 +307,30 @@ def load_settings() -> Settings:
         seaweedfs_secret_key=os.getenv("SEAWEEDFS_SECRET_KEY", ""),
         embedding_endpoint=os.getenv("EMBEDDING_ENDPOINT", ""),
         embedding_model=os.getenv("EMBEDDING_MODEL", ""),
+        embedding_use_task_prompting=_parse_bool(
+            os.getenv("EMBEDDING_USE_TASK_PROMPTING"), True
+        ),
+        embedding_task_indexing_prompt=os.getenv(
+            "EMBEDDING_TASK_INDEXING_PROMPT", "title: {title} | text: {content}"
+        ),
+        embedding_task_search_prompt=os.getenv(
+            "EMBEDDING_TASK_SEARCH_PROMPT", "task: search result | query: {query}"
+        ),
+        embedding_task_qa_prompt=os.getenv(
+            "EMBEDDING_TASK_QA_PROMPT", "task: question answering | query: {query}"
+        ),
+        embedding_task_factchecking_prompt=os.getenv(
+            "EMBEDDING_TASK_FACTCHECKING_PROMPT", "task: fact checking | query: {query}"
+        ),
+        embedding_task_classification_prompt=os.getenv(
+            "EMBEDDING_TASK_CLASSIFICATION_PROMPT", "task: classification | query: {query}"
+        ),
+        embedding_task_clustering_prompt=os.getenv(
+            "EMBEDDING_TASK_CLUSTERING_PROMPT", "task: clustering | query: {query}"
+        ),
+        embedding_task_similarity_prompt=os.getenv(
+            "EMBEDDING_TASK_SIMILARITY_PROMPT", "task: sentence similarity | query: {query}"
+        ),
         model_provider=os.getenv("MODEL_PROVIDER", "openai"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),
         openai_base_url=(os.getenv("OPENAI_BASE_URL") or os.getenv("OPENAI_API_BASE")),

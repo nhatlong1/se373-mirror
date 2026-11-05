@@ -54,6 +54,14 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 24 | GOOGLE_API_KEY | string | - | false | API key for Google Gemini provider. |
 | 25 | GOOGLE_PROJECT_ID | string (GCP project ID) | - | false | Google Cloud project ID for Vertex AI provider. |
 | 26 | GOOGLE_LOCATION | string (GCP region name) | global | false | Google Cloud region for Vertex AI provider. |
+| 27 | EMBEDDING_USE_TASK_PROMPTING | boolean string (true/1/yes or false/0/no) | true | false | Toggle prepending task instruction prompt templates to embedding texts. |
+| 28 | EMBEDDING_TASK_INDEXING_PROMPT | string with {content} and optional {title} | title: {title} \| text: {content} | false | Template prepended to document chunk content during indexing. |
+| 29 | EMBEDDING_TASK_SEARCH_PROMPT | string with {query} | task: search result \| query: {query} | false | Template prepended to general search queries. |
+| 30 | EMBEDDING_TASK_QA_PROMPT | string with {query} | task: question answering \| query: {query} | false | Template prepended to question answering queries. |
+| 31 | EMBEDDING_TASK_FACTCHECKING_PROMPT | string with {query} | task: fact checking \| query: {query} | false | Template prepended to fact checking queries. |
+| 32 | EMBEDDING_TASK_CLASSIFICATION_PROMPT | string with {query} | task: classification \| query: {query} | false | Template prepended to classification queries. |
+| 33 | EMBEDDING_TASK_CLUSTERING_PROMPT | string with {query} | task: clustering \| query: {query} | false | Template prepended to clustering queries. |
+| 34 | EMBEDDING_TASK_SIMILARITY_PROMPT | string with {query} | task: sentence similarity \| query: {query} | false | Template prepended to sentence similarity queries. |
 
 ---
 

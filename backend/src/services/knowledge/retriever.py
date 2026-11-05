@@ -80,6 +80,7 @@ class KnowledgeRetriever:
         relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
         prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
         method: Literal["hybrid", "dense", "sparse"] = "hybrid",
+        task: str = "search",
     ) -> KnowledgeQueryResult:
         """Execute a knowledge query using hybrid, dense-only, or sparse-only search.
 
@@ -136,7 +137,7 @@ class KnowledgeRetriever:
 
         dense_query_vec: list[float] | None = None
         if method in ("hybrid", "dense") or relevance_threshold > 0.0:
-            dense_query_vec = self.embedder.embed_query(query_text)
+            dense_query_vec = self.embedder.embed_query(query_text, task=task)
             if method == "dense":
                 candidates = self.vector_store.dense_query(
                     workspace_id=valid_ws,

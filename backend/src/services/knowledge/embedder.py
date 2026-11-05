@@ -1,19 +1,33 @@
 """Embedding client for OpenAI-compatible embedding services and FastEmbed BM25."""
 
+# Default task instruction prompt templates (aligned with embeddinggemma-2-text-270m in config.py).
+# When environment variables are not defined, Settings imposes the following default values:
+# - EMBEDDING_USE_TASK_PROMPTING: True
+# - EMBEDDING_TASK_INDEXING_PROMPT: "title: {title} | text: {content}"
+# - EMBEDDING_TASK_SEARCH_PROMPT: "task: search result | query: {query}"
+# - EMBEDDING_TASK_QA_PROMPT: "task: question answering | query: {query}"
+# - EMBEDDING_TASK_FACTCHECKING_PROMPT: "task: fact checking | query: {query}"
+# - EMBEDDING_TASK_CLASSIFICATION_PROMPT: "task: classification | query: {query}"
+# - EMBEDDING_TASK_CLUSTERING_PROMPT: "task: clustering | query: {query}"
+# - EMBEDDING_TASK_SIMILARITY_PROMPT: "task: sentence similarity | query: {query}"
+
 import logging
 import re
 import threading
 import unicodedata
-from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import httpx
 from langchain_openai import OpenAIEmbeddings
 
 from core.config import get_settings
-from services.knowledge.schemas import SparseVector
 from utils.text import fold
+from services.knowledge.schemas import SparseVector
+
+if TYPE_CHECKING:
+    from fastembed import SparseEmbedding
+    from collections.abc import Generator, Iterable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +102,7 @@ class EmbeddingSlotGate:
             self._condition.notify_all()
 
     @contextmanager
-    def query_slot(self) -> Generator[None, None, None]:
+    def query_slot(self) -> "Generator[None, None, None]":
         """Context manager for acquiring and releasing a query slot.
 
         Yields:
@@ -101,7 +115,7 @@ class EmbeddingSlotGate:
             self.release_query()
 
     @contextmanager
-    def batch_slot(self) -> Generator[None, None, None]:
+    def batch_slot(self) -> "Generator[None, None, None]":
         """Context manager for acquiring and releasing a batch slot.
 
         Yields:
@@ -194,6 +208,9 @@ class KnowledgeEmbedder:
         sparse_model: Any | None = None,
         slot_gate: EmbeddingSlotGate | None = None,
         embedding_limit: int = 5,
+        use_task_prompting: bool | None = None,
+        indexing_prompt: str | None = None,
+        task_prompts: dict[str, str | None] | None = None,
     ) -> None:
         settings = get_settings()
         self.endpoint_url = (endpoint_url or settings.embedding_endpoint).strip()
@@ -201,6 +218,28 @@ class KnowledgeEmbedder:
         self.api_key = (api_key or settings.openai_api_key or "none").strip()
         self.batch_size = batch_size
         self.slot_gate = slot_gate or EmbeddingSlotGate(capacity=embedding_limit)
+
+        self.use_task_prompting: bool = (
+            settings.embedding_use_task_prompting
+            if use_task_prompting is None
+            else use_task_prompting
+        )
+        self.indexing_prompt: str = (
+            indexing_prompt
+            if indexing_prompt is not None
+            else settings.embedding_task_indexing_prompt
+        )
+        if task_prompts is not None:
+            self.task_prompts = task_prompts
+        else:
+            self.task_prompts = {
+                "search": settings.embedding_task_search_prompt,
+                "qa": settings.embedding_task_qa_prompt,
+                "factchecking": settings.embedding_task_factchecking_prompt,
+                "classification": settings.embedding_task_classification_prompt,
+                "clustering": settings.embedding_task_clustering_prompt,
+                "similarity": settings.embedding_task_similarity_prompt,
+            }
 
         if not self.endpoint_url:
             raise ValueError("Embedding endpoint URL is required and cannot be empty.")
@@ -229,11 +268,85 @@ class KnowledgeEmbedder:
                 "Qdrant/bm25", disable_stemmer=True
             )
 
-    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+    def _format_indexing_texts(
+        self,
+        texts: list[str],
+        titles: "Sequence[str | None] | None" = None,
+    ) -> list[str]:
+        """Format document chunk texts with indexing prompt template if enabled.
+
+        Guarantees that the returned list has the exact same length as texts.
+
+        Args:
+            texts: List of chunk content strings.
+            titles: Optional parallel list of document titles. If omitted or shorter,
+                missing titles fall back to 'none'.
+
+        Returns:
+            List of formatted text strings, guaranteed len(result) == len(texts).
+        """
+        if not texts:
+            return []
+
+        if not self.use_task_prompting or not self.indexing_prompt:
+            return list(texts)
+
+        tmpl = self.indexing_prompt
+
+        # Fast path 1: Template does not use {title} or titles is None or empty
+        if (not titles) or ("{title}" not in tmpl):
+            try:
+                return [tmpl.format(title="none", content=t) for t in texts]
+            except Exception:
+                return list(texts)
+
+        # General path: {title} placeholder exists and titles list was provided
+        # Assumption: titles are validated and processed before entering embedder.
+        raw_titles = [t if t else "none" for t in titles]
+        raw_titles.extend(["none"] * (len(texts) - len(titles)))
+        try:
+            formatted = [
+                tmpl.format(title=title, content=text)
+                for title, text in zip(raw_titles, texts)
+            ]
+        except Exception:
+            return texts
+
+        assert len(formatted) == len(texts), (
+            "Formatted texts count must match input texts"
+        )
+        return formatted
+
+    def _format_query_text(self, query: str, task: str = "search") -> str:
+        """Format query text with task instruction prompt template if enabled.
+
+        Args:
+            query: Raw user query text.
+            task: Task type identifier ('search', 'qa', 'factchecking', etc.).
+
+        Returns:
+            Formatted query string prepended with task template or raw query.
+        """
+        if not self.use_task_prompting:
+            return query
+        template = self.task_prompts.get(task)
+        if not template:
+            return query
+        try:
+            return template.format(query=query)
+        except Exception:
+            return query
+
+    def embed_texts(
+        self,
+        texts: list[str],
+        titles: "Sequence[str | None] | None" = None,
+    ) -> list[list[float]]:
         """Generate embeddings for a list of document chunk texts in batches.
 
         Args:
             texts: List of chunk text strings.
+            titles: Optional parallel list of document titles for task prompt interpolation.
 
         Returns:
             List of embedding coordinate vectors (each length 768).
@@ -241,9 +354,11 @@ class KnowledgeEmbedder:
         if not texts:
             return []
 
+        formatted_texts = self._format_indexing_texts(texts, titles=titles)
+
         all_embeddings: list[list[float]] = []
-        for i in range(0, len(texts), self.batch_size):
-            batch = texts[i : i + self.batch_size]
+        for i in range(0, len(formatted_texts), self.batch_size):
+            batch = formatted_texts[i : i + self.batch_size]
             with self.slot_gate.batch_slot():
                 batch_vectors = self._client.embed_documents(batch)
             for vec in batch_vectors:
@@ -261,7 +376,7 @@ class KnowledgeEmbedder:
         return all_embeddings
 
     @staticmethod
-    def _to_sparse_vector(item: Any) -> SparseVector:
+    def _to_sparse_vector(item: Any) -> "SparseVector":
         """Convert FastEmbed sparse embedding result item to a SparseVector.
 
         Args:
@@ -285,7 +400,7 @@ class KnowledgeEmbedder:
             values=[float(val) for val in values],
         )
 
-    def embed_sparse_texts(self, texts: list[str]) -> list[SparseVector]:
+    def embed_sparse_texts(self, texts: "Sequence[str]") -> "list[SparseVector]":
         """Generate sparse BM25 vectors for chunk texts in batches.
 
         Args:
@@ -298,10 +413,12 @@ class KnowledgeEmbedder:
             return []
 
         prepared_texts = [prepare_sparse_text(t) for t in texts]
-        results = list(self._sparse_client.embed(prepared_texts))
-        return [self._to_sparse_vector(item) for item in results]
+        return [
+            self._to_sparse_vector(item)
+            for item in list(self._sparse_client.embed(prepared_texts))
+        ]
 
-    def embed_sparse_query(self, query: str) -> SparseVector:
+    def embed_sparse_query(self, query: str) -> "SparseVector":
         """Generate sparse BM25 vector for a single query string.
 
         Args:
@@ -310,21 +427,20 @@ class KnowledgeEmbedder:
         Returns:
             SparseVector with unit weights per distinct token.
         """
-        prepared_query = prepare_sparse_text(query)
-        results = list(self._sparse_client.query_embed(prepared_query))
-        if not results:
-            return SparseVector(indices=[], values=[])
+        results: "Iterable[SparseEmbedding]" = self._sparse_client.query_embed(
+            prepare_sparse_text(query)
+        )
+        return self._to_sparse_vector(results.__iter__().__next__())
 
-        return self._to_sparse_vector(results[0])
-
-    def embed_query(self, query: str) -> list[float]:
+    def embed_query(self, query: str, task: str = "search") -> list[float]:
         """Generate embedding for a single user query.
 
         Args:
             query: User query text string.
+            task: Task type identifier ('search', 'qa', 'factchecking', etc.).
 
         Returns:
             768-dimensional dense vector coordinates.
         """
         with self.slot_gate.query_slot():
-            return self._client.embed_query(query)
+            return self._client.embed_query(self._format_query_text(query, task=task))

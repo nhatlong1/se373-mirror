@@ -298,9 +298,10 @@ class IngestionPipeline:
         assert self.embedder is not None, "embedder cannot be empty"
         total_chunks = len(normalized_chunks)
         texts_to_embed = [c.text for c in normalized_chunks]
+        titles_to_embed = [c.metadata.title for c in normalized_chunks]
 
         try:
-            embeddings = self.embedder.embed_texts(texts_to_embed)
+            embeddings = self.embedder.embed_texts(texts_to_embed, titles=titles_to_embed)
 
             if len(embeddings) != total_chunks:
                 msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
