@@ -207,11 +207,16 @@ class KnowledgeEmbedder:
         if not self.model_name:
             raise ValueError("Embedding model name is required and cannot be empty.")
 
+        http_client = httpx.Client(
+            transport=httpx.HTTPTransport(retries=3, verify=False),
+            timeout=httpx.Timeout(timeout=30.0, connect=30.0),
+        )
         self._client = OpenAIEmbeddings(
+            base_url=self.endpoint_url,
             api_key=self.api_key,
             model=self.model_name,
+            http_client=http_client,
             check_embedding_ctx_length=False,
-            request_timeout=httpx.Timeout(timeout=30, connect=30),
             max_retries=3,
         )
 
@@ -220,7 +225,9 @@ class KnowledgeEmbedder:
         else:
             from fastembed import SparseTextEmbedding
 
-            self._sparse_client = SparseTextEmbedding("Qdrant/bm25", disable_stemmer=True)
+            self._sparse_client = SparseTextEmbedding(
+                "Qdrant/bm25", disable_stemmer=True
+            )
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Generate embeddings for a list of document chunk texts in batches.
