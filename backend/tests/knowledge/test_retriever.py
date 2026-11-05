@@ -75,8 +75,8 @@ def test_retrieval_schemas_inherit_base_schema_and_roundtrip_json():
 
 
 def test_knowledge_retriever_default_constants():
-    """DEFAULT_RELEVANCE_THRESHOLD is 0.5 and DEFAULT_PREFETCH_LIMIT is 50."""
-    assert DEFAULT_RELEVANCE_THRESHOLD == 0.5
+    """DEFAULT_RELEVANCE_THRESHOLD is 0.65 and DEFAULT_PREFETCH_LIMIT is 50."""
+    assert DEFAULT_RELEVANCE_THRESHOLD == 0.65
     assert DEFAULT_PREFETCH_LIMIT == 50
 
 

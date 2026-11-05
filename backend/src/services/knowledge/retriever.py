@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 from pydantic import ValidationError
@@ -18,7 +19,7 @@ from services.knowledge.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RELEVANCE_THRESHOLD: float = 0.5
+DEFAULT_RELEVANCE_THRESHOLD: float = 0.65
 DEFAULT_PREFETCH_LIMIT: int = 50
 
 
@@ -78,8 +79,9 @@ class KnowledgeRetriever:
         top_k: int = 5,
         relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
         prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+        method: Literal["hybrid", "dense", "sparse"] = "hybrid",
     ) -> KnowledgeQueryResult:
-        """Execute a hybrid query with dense similarity gating.
+        """Execute a knowledge query using hybrid, dense-only, or sparse-only search.
 
         Args:
             workspace_id: Tenant workspace identifier.
@@ -87,6 +89,7 @@ class KnowledgeRetriever:
             top_k: Maximum number of relevant chunks to return (>= 1).
             relevance_threshold: Minimum cosine similarity score in [0.0, 1.0].
             prefetch_limit: Number of candidates to prefetch per branch (>= top_k).
+            method: Retrieval method: 'hybrid' (dense+sparse RRF), 'dense', or 'sparse'.
 
         Returns:
             KnowledgeQueryResult containing ranked RetrievedChunk instances or INSUFFICIENT_KNOWLEDGE.
@@ -116,25 +119,45 @@ class KnowledgeRetriever:
             raise ValueError(
                 f"prefetch_limit ({prefetch_limit!r}) must be an integer >= top_k ({top_k})"
             )
+        if method not in ("hybrid", "dense", "sparse"):
+            raise ValueError(
+                f"Invalid query method '{method}', must be 'hybrid', 'dense', or 'sparse'."
+            )
 
         masked_query = mask_for_log(query_text)
         logger.info(
-            "Executing knowledge query for workspace '%s' (masked_query='%s', top_k=%d, threshold=%.2f)",
+            "Executing knowledge query for workspace '%s' (method='%s', masked_query='%s', top_k=%d, threshold=%.2f)",
             valid_ws,
+            method,
             masked_query,
             top_k,
             relevance_threshold,
         )
 
-        dense_query_vec = self.embedder.embed_query(query_text)
-        sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-
-        candidates = self.vector_store.hybrid_query(
-            workspace_id=valid_ws,
-            dense_vector=dense_query_vec,
-            sparse_vector=sparse_query_vec,
-            prefetch_limit=prefetch_limit,
-        )
+        dense_query_vec: list[float] | None = None
+        if method in ("hybrid", "dense") or relevance_threshold > 0.0:
+            dense_query_vec = self.embedder.embed_query(query_text)
+            if method == "dense":
+                candidates = self.vector_store.dense_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    limit=prefetch_limit,
+                )
+            else:  # hybrid
+                sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+                candidates = self.vector_store.hybrid_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    sparse_vector=sparse_query_vec,
+                    prefetch_limit=prefetch_limit,
+                )
+        else:  # sparse
+            sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+            candidates = self.vector_store.sparse_query(
+                workspace_id=valid_ws,
+                sparse_vector=sparse_query_vec,
+                limit=prefetch_limit,
+            )
 
         kept_chunks: list[RetrievedChunk] = []
         for fused_rank, point in enumerate(candidates):
@@ -152,6 +175,7 @@ class KnowledgeRetriever:
                     getattr(point, "id", None),
                 )
                 continue
+            assert dense_query_vec is not None  # for ty typechecker narrowing
             if not isinstance(raw_dense, (list, tuple, np.ndarray)):
                 logger.warning(
                     "Skipping candidate point '%s': dense vector has unsupported type %s",
