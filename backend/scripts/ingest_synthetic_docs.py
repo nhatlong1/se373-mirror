@@ -9,7 +9,6 @@ import argparse
 import asyncio
 import re
 import sys
-import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -212,12 +211,10 @@ async def async_main(args: argparse.Namespace) -> int:
         if not args.dry_run
         else None
     )
-    embedding_sem = threading.BoundedSemaphore(args.embed_limit)
     pipeline = IngestionPipeline(
         dry_run=args.dry_run,
         embedder=embedder,
         document_store=doc_store,
-        embedding_semaphore=embedding_sem,
         embedding_limit=args.embed_limit,
     )
 
