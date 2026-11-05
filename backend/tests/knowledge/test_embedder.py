@@ -95,10 +95,7 @@ class RecordingSparseModel:
 
     def embed(self, texts: list[str]) -> list[MagicMock]:
         self.embedded_texts.append(list(texts))
-        return [
-            MagicMock(indices=[101], values=[1.0])
-            for _ in texts
-        ]
+        return [MagicMock(indices=[101], values=[1.0]) for _ in texts]
 
     def query_embed(self, query: str) -> list[MagicMock]:
         self.query_texts.append(query)
@@ -271,7 +268,7 @@ def test_waiting_embed_query_preempts_queued_embed_texts_batches():
 
     def fake_embed_documents(batch):
         name = batch[0]
-        if name == "batch1":
+        if "batch1" in name:
             batch1_started.set()
             release_batch1.wait(timeout=2.0)
         execution_order.append(name)
@@ -308,7 +305,11 @@ def test_waiting_embed_query_preempts_queued_embed_texts_batches():
     t2.join()
 
     # Query MUST execute before batch 2!
-    assert execution_order == ["batch1", "high_priority_query", "batch2"]
+    assert execution_order == [
+        "title: none | text: batch1",
+        "task: search result | query: high_priority_query",
+        "title: none | text: batch2",
+    ]
 
 
 def test_sparse_methods_do_not_acquire_slot_gate():
@@ -459,5 +460,3 @@ def test_embedding_slot_gate_three_waves_schedule():
 
     assert max(wave1_acq) < min(wave2_acq)
     assert max(wave2_acq) < min(wave3_acq)
-
-

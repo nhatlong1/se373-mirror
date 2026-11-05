@@ -35,14 +35,14 @@ def _create_mock_embedder() -> MagicMock:
     mock_embedder.model_name = "dense-test-model"
 
     # Deterministic dense vector coordinates
-    mock_embedder.embed_texts.side_effect = lambda texts: [
+    mock_embedder.embed_texts.side_effect = lambda texts, *args, **kwargs: [
         [0.05] * TARGET_VECTOR_DIMENSION for _ in texts
     ]
-    mock_embedder.embed_sparse_texts.side_effect = lambda texts: [
+    mock_embedder.embed_sparse_texts.side_effect = lambda texts, *args, **kwargs: [
         SparseVector(indices=[100, 200], values=[0.75, 0.25]) for _ in texts
     ]
-    mock_embedder.embed_query.side_effect = lambda query: [0.05] * TARGET_VECTOR_DIMENSION
-    mock_embedder.embed_sparse_query.side_effect = lambda query: SparseVector(
+    mock_embedder.embed_query.side_effect = lambda query, *args, **kwargs: [0.05] * TARGET_VECTOR_DIMENSION
+    mock_embedder.embed_sparse_query.side_effect = lambda query, *args, **kwargs: SparseVector(
         indices=[100, 200], values=[1.0, 1.0]
     )
     return mock_embedder
@@ -271,12 +271,12 @@ def test_hybrid_retrieval_exact_identifier_and_accent_folding(
     monkeypatch.setattr(
         embedder,
         "embed_texts",
-        lambda texts: [[0.05] * TARGET_VECTOR_DIMENSION for _ in texts],
+        lambda texts, *args, **kwargs: [[0.05] * TARGET_VECTOR_DIMENSION for _ in texts],
     )
     monkeypatch.setattr(
         embedder,
         "embed_query",
-        lambda query: [0.05] * TARGET_VECTOR_DIMENSION,
+        lambda query, *args, **kwargs: [0.05] * TARGET_VECTOR_DIMENSION,
     )
 
     pipeline = IngestionPipeline(

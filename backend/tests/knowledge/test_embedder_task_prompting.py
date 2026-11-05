@@ -42,7 +42,9 @@ class TestSettingsTaskPromptingValidation:
 
     def test_indexing_prompt_missing_content_placeholder_raises(self):
         """When enabled, indexing prompt without {content} raises ValueError."""
-        with pytest.raises(ValidationError, match="must contain '{content}' placeholder"):
+        with pytest.raises(
+            ValidationError, match="must contain '{content}' placeholder"
+        ):
             _build_test_settings(
                 embedding_use_task_prompting=True,
                 embedding_task_indexing_prompt="title: {title} | missing content placeholder",
@@ -116,13 +118,34 @@ class TestSettingsTaskPromptingValidation:
         """Settings defaults embedding_use_task_prompting=True and populates EmbeddingGemma templates."""
         settings = _build_test_settings()
         assert settings.embedding_use_task_prompting is True
-        assert settings.embedding_task_indexing_prompt == "title: {title} | text: {content}"
-        assert settings.embedding_task_search_prompt == "task: search result | query: {query}"
-        assert settings.embedding_task_qa_prompt == "task: question answering | query: {query}"
-        assert settings.embedding_task_factchecking_prompt == "task: fact checking | query: {query}"
-        assert settings.embedding_task_classification_prompt == "task: classification | query: {query}"
-        assert settings.embedding_task_clustering_prompt == "task: clustering | query: {query}"
-        assert settings.embedding_task_similarity_prompt == "task: sentence similarity | query: {query}"
+        assert (
+            settings.embedding_task_indexing_prompt
+            == "title: {title} | text: {content}"
+        )
+        assert (
+            settings.embedding_task_search_prompt
+            == "task: search result | query: {query}"
+        )
+        assert (
+            settings.embedding_task_qa_prompt
+            == "task: question answering | query: {query}"
+        )
+        assert (
+            settings.embedding_task_factchecking_prompt
+            == "task: fact checking | query: {query}"
+        )
+        assert (
+            settings.embedding_task_classification_prompt
+            == "task: classification | query: {query}"
+        )
+        assert (
+            settings.embedding_task_clustering_prompt
+            == "task: clustering | query: {query}"
+        )
+        assert (
+            settings.embedding_task_similarity_prompt
+            == "task: sentence similarity | query: {query}"
+        )
 
 
 class TestKnowledgeEmbedderTaskPrompting:
@@ -157,7 +180,9 @@ class TestKnowledgeEmbedderTaskPrompting:
             sparse_model=mock_sparse,
         )
 
-        assert embedder._format_indexing_texts(["sample content"], ["My Title"]) == ["sample content"]
+        assert embedder._format_indexing_texts(["sample content"], ["My Title"]) == [
+            "sample content"
+        ]
         assert embedder._format_query_text("sample query", "search") == "sample query"
 
     def test_format_indexing_texts_batch_and_title_handling(self, mock_sparse):
@@ -190,7 +215,9 @@ class TestKnowledgeEmbedderTaskPrompting:
             indexing_prompt="passage: {content}",
             sparse_model=mock_sparse,
         )
-        res1 = embedder_no_title._format_indexing_texts(["Chunk A", "Chunk B"], titles=["Doc 1", "Doc 2"])
+        res1 = embedder_no_title._format_indexing_texts(
+            ["Chunk A", "Chunk B"], titles=["Doc 1", "Doc 2"]
+        )
         assert res1 == ["passage: Chunk A", "passage: Chunk B"]
 
         embedder_with_title = KnowledgeEmbedder(
@@ -200,7 +227,9 @@ class TestKnowledgeEmbedderTaskPrompting:
             indexing_prompt="title: {title} | text: {content}",
             sparse_model=mock_sparse,
         )
-        res2 = embedder_with_title._format_indexing_texts(["Chunk C", "Chunk D"], titles=None)
+        res2 = embedder_with_title._format_indexing_texts(
+            ["Chunk C", "Chunk D"], titles=None
+        )
         assert res2 == ["title: none | text: Chunk C", "title: none | text: Chunk D"]
 
         res3 = embedder_with_title._format_indexing_texts(["Chunk E"], titles=[])
@@ -233,7 +262,10 @@ class TestKnowledgeEmbedderTaskPrompting:
             == "task: fact checking | query: Giao hàng trễ"
         )
         # Unconfigured task falls back to raw query
-        assert embedder._format_query_text("Giao hàng trễ", task="unconfigured") == "Giao hàng trễ"
+        with pytest.raises(
+            ValueError, match="No prompt template defined for task 'unknown_task'"
+        ):
+            embedder._format_query_text("Giao hàng trễ", task="unknown_task")
 
     def test_embed_texts_applies_prompt_to_dense_only(self, mock_sparse):
         """Dense embed_texts applies template; sparse embed_sparse_texts remains raw."""

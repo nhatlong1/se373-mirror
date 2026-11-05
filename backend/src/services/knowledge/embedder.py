@@ -326,12 +326,15 @@ class KnowledgeEmbedder:
 
         Returns:
             Formatted query string prepended with task template or raw query.
+
+        Raises:
+            ValueError: If task is not supported or template formatting fails.
         """
         if not self.use_task_prompting:
             return query
         template = self.task_prompts.get(task)
         if not template:
-            return query
+            raise ValueError(f"No prompt template defined for task '{task}'")
         try:
             return template.format(query=query)
         except Exception:
