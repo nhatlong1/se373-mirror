@@ -4,8 +4,10 @@ import logging
 from unittest.mock import MagicMock
 
 import pytest
+from httpx import Headers
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from services.knowledge.embedder import TARGET_VECTOR_DIMENSION, KnowledgeEmbedder
 from services.knowledge.schemas import (
@@ -306,3 +308,183 @@ def test_get_collection_point_count_logs_info_and_propagates_error(
     # Propagate error if collection does not exist
     with pytest.raises(ValueError):
         vector_store.get_collection_point_count("non-existent-workspace")
+
+
+def test_hybrid_query_calls_query_points_with_correct_parameters():
+    """Assert direct query_points call on ws-{workspace_id} with dense and sparse prefetch and RRF fusion without collection_exists."""
+    mock_client = MagicMock()
+    fake_point = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[fake_point])
+
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.1] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[10, 20], values=[0.8, 0.2])
+
+    result = store.hybrid_query(
+        workspace_id="tenant-test",
+        dense_vector=dense_vec,
+        sparse_vector=sparse_vec,
+        prefetch_limit=50,
+    )
+
+    assert result == [fake_point]
+    mock_client.collection_exists.assert_not_called()
+    mock_client.query_points.assert_called_once()
+    kwargs = mock_client.query_points.call_args.kwargs
+
+    assert kwargs["collection_name"] == "ws-tenant-test"
+    assert kwargs["limit"] == 50
+    assert kwargs["with_payload"] is True
+    assert kwargs["with_vectors"] == ["dense"]
+    assert isinstance(kwargs["query"], models.FusionQuery)
+    assert kwargs["query"].fusion == models.Fusion.RRF
+
+    prefetch = kwargs["prefetch"]
+    assert len(prefetch) == 2
+    dense_prefetch = prefetch[0]
+    assert dense_prefetch.using == "dense"
+    assert dense_prefetch.limit == 50
+    assert dense_prefetch.query == dense_vec
+
+    sparse_prefetch = prefetch[1]
+    assert sparse_prefetch.using == "sparse"
+    assert sparse_prefetch.limit == 50
+    assert isinstance(sparse_prefetch.query, models.SparseVector)
+    assert sparse_prefetch.query.indices == [10, 20]
+    assert sparse_prefetch.query.values == [0.8, 0.2]
+
+
+def test_hybrid_query_missing_collection_404_returns_empty_candidate_list():
+    """Missing Qdrant collection (HTTP 404 UnexpectedResponse) returns an empty candidate list without error."""
+    mock_client = MagicMock()
+    err = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    mock_client.query_points.side_effect = err
+
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.1] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[10], values=[1.0])
+
+    result = store.hybrid_query(
+        workspace_id="non-existent-ws",
+        dense_vector=dense_vec,
+        sparse_vector=sparse_vec,
+        prefetch_limit=50,
+    )
+
+    assert result == []
+    mock_client.collection_exists.assert_not_called()
+    mock_client.query_points.assert_called_once()
+
+
+def test_hybrid_query_missing_collection_value_error_returns_empty_candidate_list():
+    """Missing Qdrant collection in local/in-memory mode (ValueError) returns an empty candidate list."""
+    mock_client = MagicMock()
+    mock_client.query_points.side_effect = ValueError(
+        "Collection ws-non-existent-ws not found"
+    )
+
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.1] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[10], values=[1.0])
+
+    result = store.hybrid_query(
+        workspace_id="non-existent-ws",
+        dense_vector=dense_vec,
+        sparse_vector=sparse_vec,
+        prefetch_limit=50,
+    )
+
+    assert result == []
+    mock_client.collection_exists.assert_not_called()
+    mock_client.query_points.assert_called_once()
+
+
+def test_hybrid_query_server_error_500_raises():
+    """UnexpectedResponse with non-404 status (e.g. 500) is re-raised."""
+    mock_client = MagicMock()
+    err = UnexpectedResponse(
+        status_code=500,
+        reason_phrase="Internal Error",
+        content=b"Internal Error",
+        headers=Headers(),
+    )
+    mock_client.query_points.side_effect = err
+
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.1] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[10], values=[1.0])
+
+    with pytest.raises(UnexpectedResponse):
+        store.hybrid_query(
+            workspace_id="tenant-err",
+            dense_vector=dense_vec,
+            sparse_vector=sparse_vec,
+        )
+
+
+def test_hybrid_query_in_memory_integration(in_memory_qdrant, vector_store):
+    """Integration test verifying hybrid_query executes against in-memory Qdrant and retrieves stored point."""
+    ws = "tenant-hybrid"
+    chunk = _make_chunk("c1", "doc1", "sha1", clean_text="Hybrid search target.")
+    vector_store.upsert_chunks(ws, [chunk])
+
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[100], values=[1.0])
+
+    candidates = vector_store.hybrid_query(
+        workspace_id=ws,
+        dense_vector=dense_vec,
+        sparse_vector=sparse_vec,
+        prefetch_limit=10,
+    )
+
+    assert len(candidates) == 1
+    point = candidates[0]
+    assert point.payload["doc_id"] == "doc1"
+    assert point.payload["page_content"] == "Hybrid search target."
+    assert "dense" in point.vector
+    assert len(point.vector["dense"]) == TARGET_VECTOR_DIMENSION
+
+
+@pytest.mark.parametrize("invalid_prefetch", [0, -1, 2.5, True, False])
+def test_hybrid_query_invalid_prefetch_limit_raises_value_error(invalid_prefetch):
+    """prefetch_limit < 1 or non-integer raises ValueError."""
+    store = VectorStore(client=MagicMock())
+    with pytest.raises(ValueError, match="prefetch_limit.*integer >= 1"):
+        store.hybrid_query(
+            workspace_id="test-ws",
+            dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+            sparse_vector=SparseVector(indices=[], values=[]),
+            prefetch_limit=invalid_prefetch,
+        )
+
+
+def test_hybrid_query_invalid_dense_dimension_raises_value_error():
+    """dense_vector dimension != TARGET_VECTOR_DIMENSION raises ValueError."""
+    store = VectorStore(client=MagicMock())
+    with pytest.raises(ValueError, match="dense_vector dimension must be 768"):
+        store.hybrid_query(
+            workspace_id="test-ws",
+            dense_vector=[0.1] * 10,
+            sparse_vector=SparseVector(indices=[], values=[]),
+            prefetch_limit=50,
+        )
+
+
+def test_hybrid_query_invalid_sparse_vector_raises_type_error():
+    """sparse_vector not an instance of SparseVector raises TypeError."""
+    store = VectorStore(client=MagicMock())
+    with pytest.raises(TypeError, match="sparse_vector must be a SparseVector instance"):
+        store.hybrid_query(
+            workspace_id="test-ws",
+            dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+            sparse_vector={"indices": [], "values": []},  # type: ignore
+            prefetch_limit=50,
+        )
+
+
+
+
+

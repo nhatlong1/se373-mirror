@@ -5,11 +5,12 @@ import uuid
 from typing import Any
 
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from core.config import get_settings
 from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
-from services.knowledge.schemas import ProcessedChunk
+from services.knowledge.schemas import ProcessedChunk, SparseVector
 
 logger = logging.getLogger(__name__)
 
@@ -220,3 +221,85 @@ class VectorStore:
             collection_name,
         )
         return count
+
+    def hybrid_query(
+        self,
+        workspace_id: str,
+        dense_vector: list[float],
+        sparse_vector: SparseVector,
+        prefetch_limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Perform hybrid search using dense and sparse prefetch merged with RRF fusion.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            dense_vector: Dense query vector coordinates.
+            sparse_vector: Sparse query vector with indices and values.
+            prefetch_limit: Number of candidates to prefetch per branch and overall.
+
+        Returns:
+            List of fused models.ScoredPoint candidates, or empty list if collection is missing.
+
+        Raises:
+            ValueError: If workspace_id is invalid, prefetch_limit < 1, dense_vector dimension is invalid,
+                or an unhandled ValueError occurs during search.
+            TypeError: If sparse_vector is not a SparseVector instance.
+            UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
+        """
+        if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < 1:
+            raise ValueError(f"prefetch_limit must be an integer >= 1, got {prefetch_limit!r}")
+        if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
+            raise ValueError(
+                f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {len(dense_vector) if dense_vector else 0}"
+            )
+        if not isinstance(sparse_vector, SparseVector):
+            raise TypeError("sparse_vector must be a SparseVector instance.")
+
+        valid_id = validate_workspace_id(workspace_id)
+        collection_name = self.get_workspace_collection_name(valid_id)
+
+        sparse_query_obj = models.SparseVector(
+            indices=sparse_vector.indices,
+            values=sparse_vector.values,
+        )
+
+        try:
+            response = self._client.query_points(
+                collection_name=collection_name,
+                prefetch=[
+                    models.Prefetch(
+                        query=dense_vector,
+                        using="dense",
+                        limit=prefetch_limit,
+                    ),
+                    models.Prefetch(
+                        query=sparse_query_obj,
+                        using="sparse",
+                        limit=prefetch_limit,
+                    ),
+                ],
+                query=models.FusionQuery(fusion=models.Fusion.RRF),
+                limit=prefetch_limit,
+                with_payload=True,
+                with_vectors=["dense"],
+            )
+            return list(response.points)
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                logger.info(
+                    "Collection '%s' does not exist for workspace '%s' (HTTP 404), returning empty candidate list",
+                    collection_name,
+                    valid_id,
+                )
+                return []
+            raise
+        except ValueError as exc:
+            if "not found" in str(exc).lower():
+                logger.info(
+                    "Collection '%s' not found for workspace '%s', returning empty candidate list",
+                    collection_name,
+                    valid_id,
+                )
+                return []
+            raise
+

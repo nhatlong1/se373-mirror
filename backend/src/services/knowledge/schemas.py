@@ -5,6 +5,7 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import Field
+from qdrant_client import models
 
 from schemas.base import BaseSchema
 
@@ -468,3 +469,70 @@ class OperationHandle(BaseSchema):
     submitted_at: datetime = Field(
         description="UTC timestamp when the operation was accepted.",
     )
+
+
+class QueryStatus(StrEnum):
+    """Status outcome of a knowledge query."""
+
+    RETRIEVED = "RETRIEVED"
+    INSUFFICIENT_KNOWLEDGE = "INSUFFICIENT_KNOWLEDGE"
+
+
+class RetrievedChunk(BaseSchema):
+    """Individual retrieved and gated passage chunk."""
+
+    similarity: float = Field(
+        description="Cosine similarity between query dense vector and chunk dense vector."
+    )
+    fused_rank: int = Field(
+        ge=0,
+        description="Pre-gate zero-based RRF position in Qdrant's fused response.",
+    )
+    chunk_metadata: ChunkMetadata = Field(
+        description="Structured chunk metadata payload stored in Qdrant."
+    )
+
+    @classmethod
+    def from_scored_point(
+        cls,
+        point: models.ScoredPoint,
+        similarity: float,
+        fused_rank: int,
+    ) -> "RetrievedChunk":
+        """Strictly deserialize a Qdrant ScoredPoint into a RetrievedChunk.
+
+        Args:
+            point: ScoredPoint returned by Qdrant hybrid query.
+            similarity: Cosine similarity computed against dense query vector.
+            fused_rank: Pre-gate zero-based RRF position in Qdrant response.
+
+        Returns:
+            RetrievedChunk instance containing similarity, fused_rank, and ChunkMetadata.
+
+        Raises:
+            ValueError: If point has no payload.
+            ValidationError: If payload violates ChunkMetadata schema.
+        """
+        if not point.payload:
+            raise ValueError(f"Candidate point '{point.id}' has no payload.")
+        metadata = ChunkMetadata.model_validate(point.payload)
+        return cls(
+            similarity=similarity,
+            fused_rank=fused_rank,
+            chunk_metadata=metadata,
+        )
+
+
+class KnowledgeQueryResult(BaseSchema):
+    """Typed result of a knowledge base query."""
+
+    workspace_id: str = Field(description="Owning workspace identifier.")
+    status: QueryStatus = Field(description="Query outcome status.")
+    relevance_threshold: float = Field(
+        description="Relevance threshold applied to candidate chunks."
+    )
+    chunks: list[RetrievedChunk] = Field(
+        default_factory=list,
+        description="Compact list of 0 .. top_k kept chunks, never padded with None.",
+    )
+

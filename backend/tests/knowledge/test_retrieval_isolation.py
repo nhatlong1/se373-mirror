@@ -1,0 +1,330 @@
+"""Regression tests for tenant isolation and expired/retracted document lifecycle."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
+
+import pytest
+from qdrant_client import QdrantClient
+
+from services.knowledge.document_store import DocumentStore
+from services.knowledge.embedder import (
+    TARGET_VECTOR_DIMENSION,
+    EmbeddingSlotGate,
+    KnowledgeEmbedder,
+)
+from services.knowledge.pipeline import IngestionPipeline
+from services.knowledge.retriever import KnowledgeRetriever
+from services.knowledge.schemas import (
+    IngestionStatus,
+    QueryStatus,
+    SparseVector,
+)
+from services.knowledge.vector_store import VectorStore
+
+if TYPE_CHECKING:
+    from tests.conftest import FakeS3Client
+
+
+def _create_mock_embedder() -> MagicMock:
+    """Create a mock embedder producing valid 768-d vectors and unit sparse vectors."""
+    mock_embedder = MagicMock()
+    mock_embedder.slot_gate = EmbeddingSlotGate(capacity=5)
+    mock_embedder.model_name = "dense-test-model"
+
+    # Deterministic dense vector coordinates
+    mock_embedder.embed_texts.side_effect = lambda texts: [
+        [0.05] * TARGET_VECTOR_DIMENSION for _ in texts
+    ]
+    mock_embedder.embed_sparse_texts.side_effect = lambda texts: [
+        SparseVector(indices=[100, 200], values=[0.75, 0.25]) for _ in texts
+    ]
+    mock_embedder.embed_query.side_effect = lambda query: [0.05] * TARGET_VECTOR_DIMENSION
+    mock_embedder.embed_sparse_query.side_effect = lambda query: SparseVector(
+        indices=[100, 200], values=[1.0, 1.0]
+    )
+    return mock_embedder
+
+
+@pytest.fixture
+def test_env(fake_s3: FakeS3Client):
+    """Wire up in-memory Qdrant, fake S3, and pipeline/retriever stack."""
+    qdrant = QdrantClient(":memory:")
+    vector_store = VectorStore(
+        url="http://fake-qdrant:6333",
+        api_key="fake-key",
+        client=qdrant,
+    )
+    doc_store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    doc_store._s3 = fake_s3
+
+    embedder = _create_mock_embedder()
+
+    pipeline = IngestionPipeline(
+        embedder=embedder,
+        document_store=doc_store,
+        vector_store=vector_store,
+        dry_run=False,
+    )
+    retriever = KnowledgeRetriever(vector_store=vector_store, embedder=embedder)
+
+    return {
+        "pipeline": pipeline,
+        "retriever": retriever,
+        "doc_store": doc_store,
+        "vector_store": vector_store,
+        "embedder": embedder,
+    }
+
+
+def test_tenant_isolation_two_workspaces_identical_content(tmp_path: Path, test_env):
+    """Two workspaces with identical content return only their own points."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+
+    # Ingest identical document into two distinct workspaces
+    doc_file = tmp_path / "policy.md"
+    doc_file.write_text(
+        "# General Policy\nAll customers receive 30 days return window.",
+        encoding="utf-8",
+    )
+
+    res_a = pipeline.ingest(doc_file, "ws-alpha", "admin", tmp_path)
+    res_b = pipeline.ingest(doc_file, "ws-beta", "admin", tmp_path)
+    assert res_a.status == IngestionStatus.ACTIVE
+    assert res_b.status == IngestionStatus.ACTIVE
+
+    # Query ws-alpha
+    query_res_a = retriever.query(
+        workspace_id="ws-alpha",
+        query_text="chính sách đổi trả",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert query_res_a.status == QueryStatus.RETRIEVED
+    assert len(query_res_a.chunks) > 0
+    assert query_res_a.workspace_id == "ws-alpha"
+
+    # Query ws-beta
+    query_res_b = retriever.query(
+        workspace_id="ws-beta",
+        query_text="chính sách đổi trả",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert query_res_b.status == QueryStatus.RETRIEVED
+    assert len(query_res_b.chunks) > 0
+    assert query_res_b.workspace_id == "ws-beta"
+
+    # Verify cross-isolation: query on non-existent collection
+    query_res_c = retriever.query(
+        workspace_id="ws-gamma",
+        query_text="chính sách đổi trả",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert query_res_c.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+    assert query_res_c.chunks == []
+
+
+def test_expired_document_retracted_returns_no_chunks(tmp_path: Path, test_env):
+    """After retract no chunk of the document is returned."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+
+    doc_file = tmp_path / "policies" / "refund.md"
+    doc_file.parent.mkdir(parents=True, exist_ok=True)
+    doc_file.write_text("# Refund Policy\nRefunds within 7 days.", encoding="utf-8")
+
+    # 1. Ingest
+    res = pipeline.ingest(doc_file, "ws-tenant", "admin", tmp_path)
+    assert res.status == IngestionStatus.ACTIVE
+
+    # Verify query retrieves it
+    before_retract = retriever.query(
+        workspace_id="ws-tenant",
+        query_text="refund policy",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert before_retract.status == QueryStatus.RETRIEVED
+    assert any(c.chunk_metadata.doc_id == "policies/refund.md" for c in before_retract.chunks)
+
+    # 2. Retract
+    retract_res = pipeline.retract("ws-tenant", "policies/refund.md", "admin")
+    assert retract_res.status == IngestionStatus.RETRACTED
+
+    # 3. Subsequent query must return no chunk of that document
+    after_retract = retriever.query(
+        workspace_id="ws-tenant",
+        query_text="refund policy",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert after_retract.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+    assert after_retract.chunks == []
+
+
+def test_expired_document_replaced_chunks_carry_only_new_sha256(tmp_path: Path, test_env):
+    """After a replacement is indexed, returned chunks carry only the new content_sha256."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+
+    doc_file = tmp_path / "policies" / "shipping.md"
+    doc_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Version 1
+    doc_file.write_text("# Shipping Policy v1\nStandard shipping 5 days.", encoding="utf-8")
+    res_v1 = pipeline.ingest(doc_file, "ws-tenant", "admin", tmp_path)
+    assert res_v1.status == IngestionStatus.ACTIVE
+
+    query_v1 = retriever.query(
+        workspace_id="ws-tenant",
+        query_text="shipping time",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert query_v1.status == QueryStatus.RETRIEVED
+    v1_sha = query_v1.chunks[0].chunk_metadata.content_sha256
+    assert query_v1.chunks[0].chunk_metadata.version == 1
+
+    # 2. Version 2 (replacement)
+    doc_file.write_text("# Shipping Policy v2\nExpress shipping 2 days.", encoding="utf-8")
+    res_v2 = pipeline.ingest(doc_file, "ws-tenant", "admin", tmp_path)
+    assert res_v2.status == IngestionStatus.ACTIVE
+
+    # 3. Query after replacement
+    query_v2 = retriever.query(
+        workspace_id="ws-tenant",
+        query_text="shipping time",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert query_v2.status == QueryStatus.RETRIEVED
+    assert len(query_v2.chunks) == 1
+    chunk = query_v2.chunks[0]
+    assert chunk.chunk_metadata.doc_id == "policies/shipping.md"
+    assert chunk.chunk_metadata.version == 2
+    assert chunk.chunk_metadata.content_sha256 != v1_sha
+    assert "Express shipping 2 days" in chunk.chunk_metadata.page_content
+    # Old SHA is completely absent
+    assert all(c.chunk_metadata.content_sha256 != v1_sha for c in query_v2.chunks)
+
+
+def test_tenant_isolation_cross_workspace_content_strict(tmp_path: Path, test_env):
+    """Querying workspace A for content unique to workspace B returns INSUFFICIENT_KNOWLEDGE."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+
+    doc_a = tmp_path / "ws_a_secret.md"
+    doc_a.write_text("# Secret A\nProprietary secret for Alpha only.", encoding="utf-8")
+    pipeline.ingest(doc_a, "ws-alpha", "admin", tmp_path)
+
+    doc_b = tmp_path / "ws_b_secret.md"
+    doc_b.write_text("# Secret B\nConfidential data for Beta only.", encoding="utf-8")
+    pipeline.ingest(doc_b, "ws-beta", "admin", tmp_path)
+
+    # Query ws-alpha for Beta's confidential content
+    res = retriever.query(
+        workspace_id="ws-alpha",
+        query_text="Confidential data for Beta only",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    # ws-alpha must return only its own documents, never Beta's document
+    for chunk in res.chunks:
+        assert "Beta" not in chunk.chunk_metadata.page_content
+        assert chunk.chunk_metadata.doc_id != "ws_b_secret.md"
+
+
+def test_hybrid_retrieval_exact_identifier_and_accent_folding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_s3: FakeS3Client
+):
+    """End-to-end hybrid retrieval with real FastEmbed BM25 matches exact identifier and unaccented query."""
+    qdrant = QdrantClient(":memory:")
+    vector_store = VectorStore(
+        url="http://fake-qdrant:6333",
+        api_key="fake-key",
+        client=qdrant,
+    )
+    doc_store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    doc_store._s3 = fake_s3
+
+    # Embedder with real FastEmbed BM25 and mock dense vectors
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000",
+        model_name="fake-dense-model",
+        api_key="fake-key",
+    )
+    monkeypatch.setattr(
+        embedder,
+        "embed_texts",
+        lambda texts: [[0.05] * TARGET_VECTOR_DIMENSION for _ in texts],
+    )
+    monkeypatch.setattr(
+        embedder,
+        "embed_query",
+        lambda query: [0.05] * TARGET_VECTOR_DIMENSION,
+    )
+
+    pipeline = IngestionPipeline(
+        embedder=embedder,
+        document_store=doc_store,
+        vector_store=vector_store,
+        dry_run=False,
+    )
+    retriever = KnowledgeRetriever(vector_store=vector_store, embedder=embedder)
+
+    doc_file = tmp_path / "chinh_sach.md"
+    doc_file.write_text(
+        "# Chính sách đổi trả\nMã sản phẩm: SP-001. Thời hạn đổi trả trong 30 ngày.",
+        encoding="utf-8",
+    )
+    res = pipeline.ingest(doc_file, "ws-hybrid-eval", "admin", tmp_path)
+    assert res.status == IngestionStatus.ACTIVE
+
+    # 1. Exact identifier with dash: SP-001
+    q_dash = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="SP-001",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert q_dash.status == QueryStatus.RETRIEVED
+    assert len(q_dash.chunks) > 0
+    assert "SP-001" in q_dash.chunks[0].chunk_metadata.page_content
+
+    # 2. Compacted identifier without dash: SP001
+    q_compact = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="SP001",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert q_compact.status == QueryStatus.RETRIEVED
+    assert len(q_compact.chunks) > 0
+    assert "SP-001" in q_compact.chunks[0].chunk_metadata.page_content
+
+    # 3. Unaccented query: chinh sach doi tra
+    q_unaccented = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="chinh sach doi tra",
+        top_k=5,
+        relevance_threshold=0.5,
+    )
+    assert q_unaccented.status == QueryStatus.RETRIEVED
+    assert len(q_unaccented.chunks) > 0
+    assert "Chính sách đổi trả" in q_unaccented.chunks[0].chunk_metadata.page_content
+

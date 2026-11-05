@@ -1,8 +1,9 @@
 """Unit tests for S3 Document Store architecture, lifecycle state transitions, and concurrency locking."""
 
-import io
+from __future__ import annotations
+
 import json
-from typing import Any
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
@@ -15,108 +16,8 @@ from services.knowledge.schemas import (
     IndexDocumentEntry,
 )
 
-
-class FakeS3Client:
-    """In-memory recording S3 fake supporting prefix listing, conditional writes, and byte reads."""
-
-    def __init__(self) -> None:
-        self.buckets: dict[str, dict[str, bytes]] = {}
-
-    def head_bucket(self, Bucket: str) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            err_response = {"Error": {"Code": "404", "Message": "Not Found"}}
-            raise ClientError(err_response, "HeadBucket")
-        return {}
-
-    def create_bucket(self, Bucket: str, **kwargs: Any) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            self.buckets[Bucket] = {}
-        return {}
-
-    def put_object(
-        self,
-        Bucket: str,
-        Key: str,
-        Body: bytes | str,
-        IfNoneMatch: str | None = None,
-        ContentType: str | None = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            self.buckets[Bucket] = {}
-
-        if IfNoneMatch == "*" and Key in self.buckets[Bucket]:
-            err_response = {
-                "Error": {
-                    "Code": "PreconditionFailed",
-                    "Message": "At least one precondition did not hold.",
-                }
-            }
-            raise ClientError(err_response, "PutObject")
-
-        raw_bytes = Body.encode("utf-8") if isinstance(Body, str) else Body
-        self.buckets[Bucket][Key] = raw_bytes
-        return {"ETag": '"fake-etag"'}
-
-    def get_object(self, Bucket: str, Key: str, **kwargs: Any) -> dict[str, Any]:
-        if Bucket not in self.buckets or Key not in self.buckets[Bucket]:
-            err_response = {
-                "Error": {
-                    "Code": "NoSuchKey",
-                    "Message": "The specified key does not exist.",
-                }
-            }
-            raise ClientError(err_response, "GetObject")
-        return {"Body": io.BytesIO(self.buckets[Bucket][Key])}
-
-    def delete_object(self, Bucket: str, Key: str, **kwargs: Any) -> dict[str, Any]:
-        if Bucket in self.buckets and Key in self.buckets[Bucket]:
-            del self.buckets[Bucket][Key]
-        return {}
-
-    def list_objects_v2(
-        self,
-        Bucket: str,
-        Prefix: str = "",
-        Delimiter: str = "",
-        ContinuationToken: str | None = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            return {"KeyCount": 0, "Contents": [], "CommonPrefixes": []}
-
-        keys = [k for k in self.buckets[Bucket] if k.startswith(Prefix)]
-        if not Delimiter:
-            contents = [{"Key": k} for k in sorted(keys)]
-            return {
-                "KeyCount": len(contents),
-                "Contents": contents,
-                "IsTruncated": False,
-            }
-
-        # Handle Delimiter grouping (e.g. Delimiter="/")
-        prefixes: set[str] = set()
-        matched_keys: list[dict[str, str]] = []
-        for k in sorted(keys):
-            sub = k[len(Prefix) :]
-            if Delimiter in sub:
-                first_part = sub.split(Delimiter)[0] + Delimiter
-                prefixes.add(Prefix + first_part)
-            else:
-                matched_keys.append({"Key": k})
-
-        common_prefixes = [{"Prefix": p} for p in sorted(prefixes)]
-        return {
-            "KeyCount": len(matched_keys) + len(common_prefixes),
-            "Contents": matched_keys,
-            "CommonPrefixes": common_prefixes,
-            "IsTruncated": False,
-        }
-
-
-@pytest.fixture
-def fake_s3() -> FakeS3Client:
-    return FakeS3Client()
+if TYPE_CHECKING:
+    from tests.conftest import FakeS3Client
 
 
 @pytest.fixture
@@ -243,7 +144,9 @@ def test_mutex_elimination_and_boto3_pool_tuning(fake_s3: FakeS3Client):
 
     def do_write(idx: int):
         doc_id = f"doc_{idx}.txt"
-        return store.store_document(ws, doc_id, 1, doc_id, f"content {idx}".encode("utf-8"), "user")
+        return store.store_document(
+            ws, doc_id, 1, doc_id, f"content {idx}".encode(), "user"
+        )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         futures = [pool.submit(do_write, i) for i in range(10)]
@@ -350,6 +253,7 @@ def test_rollback_lifecycle(doc_store: DocumentStore):
 
     doc_key = doc_store.get_doc_key(doc_id)
     manifest = doc_store.get_manifest(ws, doc_key)
+    assert manifest is not None
     assert manifest.active_version == 2
     assert manifest.latest_version == 2
 
@@ -420,6 +324,7 @@ def test_retract_and_delete_lifecycle_and_resurrection(doc_store: DocumentStore)
         ws, doc_id, ver, "obsolete.md", b"resurrected content", "author-2"
     )
     manifest = doc_store.get_manifest(ws, doc_key)
+    assert manifest is not None
     assert manifest.state == DocumentState.STORED
     assert manifest.latest_version == 2
     assert manifest.active_version == 2
@@ -812,6 +717,7 @@ def test_retract_clears_last_error_and_reads_do_not_create_bucket(
     doc_store.store_document(ws, doc_id, 1, "doc.md", b"Content", "tester")
     doc_store.record_index_failed(ws, doc_id, 1, "Qdrant connection error", "tester")
     m_failed = doc_store.get_manifest(ws, doc_store.get_doc_key(doc_id))
+    assert m_failed is not None
     assert m_failed.last_error is not None
 
     m_retracted = doc_store.retract(ws, doc_id, "tester", reason="Retracted")
@@ -906,7 +812,7 @@ def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore)
         time.sleep(0.01)  # Simulate network latency between GET and PUT
         return idx
 
-    doc_store.get_index = delayed_get_index  # type: ignore[assignment]
+    doc_store.get_index = delayed_get_index  # ty: ignore[invalid-assignment]
 
     def upsert_doc(i: int):
         doc_id = f"doc_{i:02d}.md"
@@ -926,11 +832,11 @@ def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore)
         for f in concurrent.futures.as_completed(futures):
             f.result()
 
-    doc_store.get_index = orig_get_index  # type: ignore[assignment]
+    doc_store.get_index = orig_get_index  # ty: ignore[invalid-assignment]
     idx = doc_store.get_index(ws)
-    assert len(idx.documents) == count, f"Expected {count} entries, got {len(idx.documents)}"
+    assert len(idx.documents) == count, (
+        f"Expected {count} entries, got {len(idx.documents)}"
+    )
     assert sorted([d.doc_id for d in idx.documents]) == sorted(
         [f"doc_{i:02d}.md" for i in range(count)]
     )
-
-
