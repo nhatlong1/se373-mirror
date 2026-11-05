@@ -22,6 +22,16 @@ def build_thread_id(workspace_id: str, conversation_id: str) -> str:
     return f"{ws}:{conv}"
 
 
+def build_write_gate_thread_id(workspace_id: str, conversation_id: str) -> str:
+    """Thread of the write confirmation graph (tools/confirmation.py), one per conversation.
+
+    Kept apart from the conversation memory thread because ConversationMemoryManager.save_state
+    writes hand-made checkpoints there, which would erase a paused graph. A workspace_id cannot
+    contain "/", so no client-supplied session_id can make a memory thread collide with this one.
+    """
+    return f"write-gate/{build_thread_id(workspace_id, conversation_id)}"
+
+
 def parse_thread_id(thread_id: str) -> tuple[str, str]:
     """Parse a thread_id back into its constituent (workspace_id, conversation_id)."""
     if not thread_id or not isinstance(thread_id, str):

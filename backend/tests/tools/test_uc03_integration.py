@@ -57,12 +57,20 @@ class Chat:
         self.message = message
         return self
 
-    def call(self, endpoint, **args):
-        ctx = TurnContext(
+    def _ctx(self):
+        return TurnContext(
             self.workspace, self.conversation, self.turn, self.message, f"r{self.turn}"
         )
+
+    def call(self, endpoint, **args):
         model = self.service.arg_models[Endpoint(endpoint)]
-        return self.service.run(ctx, Endpoint(endpoint), model.model_validate(args))
+        return self.service.run(
+            self._ctx(), Endpoint(endpoint), model.model_validate(args)
+        )
+
+    def reply(self):
+        """Khách trả lời đề xuất đang chờ: gate tự quyết định và tự chạy, LLM không tham gia."""
+        return self.service.answer_pending(self._ctx()).result
 
 
 # ============================================================================ tra cứu (P1-T4)
@@ -218,7 +226,7 @@ def test_create_booking_writes_only_after_confirmation(moc_mien):
     assert asked.status == "confirmation_required"
     assert len(state(moc_mien)["bookings"]) == before  # chưa ghi gì
 
-    done = chat.say("ok em, đặt giúp chị nha").call("create_booking", **args)
+    done = chat.say("ok em, đặt giúp chị nha").reply()
     assert done.status == "done"
     created = booking(moc_mien, done.data["booking"]["code"])
     assert created["start_at"] == slot["start_at"]
@@ -243,7 +251,7 @@ def test_reschedule_into_full_slot_then_pick_suggestion(moc_mien):
     assert chat.say("vậy giờ đó nhé").call("reschedule_booking", **pick).status == (
         "confirmation_required"
     )
-    assert chat.say("đồng ý").call("reschedule_booking", **pick).status == "done"
+    assert chat.say("đồng ý").reply().status == "done"
     assert (
         booking(moc_mien, "TV2003")["start_at"] == refused.alternatives[0]["start_at"]
     )
@@ -258,7 +266,7 @@ def test_cancel_contract_loses_deposit_and_waits_for_manager(moc_mien):
         "0%" in asked.message and "duyệt" in asked.message
     )  # còn 12 ngày -> mất toàn bộ cọc
 
-    result = chat.say("ừ huỷ đi em").call("cancel_booking", **args)
+    result = chat.say("ừ huỷ đi em").reply()
     assert result.status == "pending_approval"
     assert (
         booking(moc_mien, "TV2002")["status"] == "confirmed"
@@ -287,7 +295,7 @@ def test_gym_reschedule_into_full_class_then_pick_zumba(gym):
 
     pick = {**full, "new_slot_id": zumba["slot_id"]}
     chat.say("vậy lớp Zumba nhé").call("reschedule_booking", **pick)
-    assert chat.say("ok").call("reschedule_booking", **pick).status == "done"
+    assert chat.say("ok").reply().status == "done"
     assert booking(gym, "BKS001")["schedule_id"] == "ZUMBA01"
 
 
@@ -305,7 +313,7 @@ def test_gym_create_pt_booking(gym):
         chat.say("đặt PT giờ đó").call("create_booking", **args).status
         == "confirmation_required"
     )
-    done = chat.say("chốt").call("create_booking", **args)
+    done = chat.say("chốt").reply()
     assert done.status == "done"
     assert booking(gym, done.data["booking"]["code"])["fee_vnd"] == 400000
 
@@ -315,9 +323,7 @@ def test_gym_late_pt_cancel_has_fee_and_waits_for_approval(gym):
     args = {"booking_code": "BKS002", "phone": "0900000002"}
     asked = chat.say("huỷ buổi PT tối nay").call("cancel_booking", **args)
     assert "200.000đ" in asked.message and "duyệt" in asked.message  # 50% của 400.000đ
-    assert (
-        chat.say("đồng ý").call("cancel_booking", **args).status == "pending_approval"
-    )
+    assert chat.say("đồng ý").reply().status == "pending_approval"
     assert booking(gym, "BKS002")["status"] == "confirmed"
 
 
@@ -325,14 +331,11 @@ def test_gym_free_cancel_after_a_refusal(gym):
     chat = Chat(gym, conversation="gym-free-cancel")
     args = {"booking_code": "BKS003", "phone": "0900000003"}
     chat.say("huỷ lịch yoga BKS003").call("cancel_booking", **args)
-    assert (
-        chat.say("để mình nghĩ thêm").call("cancel_booking", **args).status
-        == "declined"
-    )
+    assert chat.say("để mình nghĩ thêm").reply().status == "declined"
     assert booking(gym, "BKS003")["status"] == "confirmed"
 
     chat.say("thôi huỷ giúp mình lịch BKS003 nhé").call("cancel_booking", **args)
-    assert chat.say("ok").call("cancel_booking", **args).status == "done"
+    assert chat.say("ok").reply().status == "done"
     assert booking(gym, "BKS003")["status"] == "cancelled"
     history = chat.service.gate.history(GYM, "gym-free-cancel")
     assert [a.status for a in history] == ["rejected", "executed"]
