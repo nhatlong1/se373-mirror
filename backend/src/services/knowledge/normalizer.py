@@ -81,10 +81,10 @@ class DocumentNormalizer:
     def normalize_xlsx(self, file_path: Path) -> list[tuple[str, str]]:
         """Extract multi-sheet XLSX file into CSV text per sheet."""
         sheets_data: list[tuple[str, str]] = []
-        wb: Workbook = openpyxl.load_workbook(file_path, data_only=True)
+        wb: "Workbook" = openpyxl.load_workbook(file_path, data_only=True)
         try:
             for sheet_name in wb.sheetnames:
-                sheet: ReadableWorksheet = wb[sheet_name]
+                sheet: "ReadableWorksheet" = wb[sheet_name]
                 buffer = io.StringIO()
                 writer = csv.writer(buffer, lineterminator="\n")
                 has_data = False
