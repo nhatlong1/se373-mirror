@@ -30,6 +30,7 @@ Detailed symbol signatures, parameter typing, and helper functions are declared 
 - [Operations registry](operations.md): In-memory lifecycle tracking, static stage progression, bounded retention, and SSE event streaming.
 - [Reporter protocol](reporter.md): Thread-safe event reporting bridging worker execution to the asyncio event loop.
 - [Ingestion pipeline](pipeline.md): End-to-end ingestion orchestrator coordinating normalization, chunking, embedding, storage, and indexing.
+- [Hybrid retriever](retriever.md): Hybrid search with RRF fusion, dense similarity relevance gate, and tenant isolation.
 - [Document store](document_store.md): S3 SeaweedFS storage adapter managing versioned blobs, directory manifests, and audit events.
 - [Vector store](vector_store.md): Qdrant vector database adapter managing collection isolation, hybrid dense/sparse vector indexing, and stale point purges.
 - [Embedder service](embedder.md): Dual dense (768d) and FastEmbed BM25 sparse vector generation service.
