@@ -110,12 +110,13 @@ def main() -> None:
     load_dotenv(ROOT / ".env")
 
     from agents.uc01_intent_extraction.workflow import UC01Workflow
+    from evals.uc01.intent_classification import _no_ticket, _NoLookup
 
-    workflow = UC01Workflow()
+    workflow = UC01Workflow(lookup=_NoLookup(), ticket_creator=_no_ticket)
     results = []
     for case in cases:
         customer_text = " ".join(m["text"] for m in case["messages"] if m["role"] == "customer")
-        output = workflow.invoke(customer_text)
+        output = workflow.invoke(customer_text, case["workspace"])
         reply = output.get("response") or ""
         graded = grade(case, reply)
         results.append(graded)
