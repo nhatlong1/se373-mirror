@@ -1,8 +1,12 @@
-"""Quyết định xác định: thiếu trường nào, route nào. Không phụ thuộc vào lời model.
+"""
+A deterministic decision: which fields are missing and which route to take. These decisions do not depend on the model's output.
 
-Mỗi ý định (tối đa 3) thành một bước (PlanStep) có route riêng. Bước đầu là primary_intent. Nhờ
-vậy tin nhiều ý được xử lý lần lượt, không bỏ sót ý nào: bước nào đủ thông tin thì chạy, bước
-nào thiếu thì chờ hỏi lại (mỗi lượt chỉ hỏi cho một bước).
+Each intent (up to 3) becomes a separate step (`PlanStep`), with its own route. The first step is the `primary_intent`.
+
+This ensures that multi-intent messages are processed sequentially without missing any requests:
+- Steps with sufficient information are executed.
+- Steps with missing information are paused until clarification is received.
+- Only one step is addressed with a clarification question per turn.
 """
 
 from __future__ import annotations

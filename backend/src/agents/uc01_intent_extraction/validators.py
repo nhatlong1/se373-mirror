@@ -1,8 +1,9 @@
-"""Kiểm định xác định (không dùng LLM) cho thực thể UC-01.
+"""
+Deterministic validation (no LLM) for UC-01 entities.
 
-Ba việc, theo thứ tự: (1) chuẩn hoá, (2) kiểm tra định dạng, (3) kiểm tra "có thật trong tin nhắn"
-(chống bịa). Giá trị sai định dạng hoặc không có trong tin nhắn bị bỏ khỏi entities; trường sai
-định dạng mà intent cần thì được xem như thiếu (EV-INTENT-07) để hỏi lại thay vì làm hỏng cả phiếu.
+Three steps, in order: (1) normalization, (2) format validation, and (3) checking whether the value actually appears in the message (to prevent hallucinations).
+
+Values with invalid formats or values that do not appear in the message are removed from `entities`; incorrectly formatted fields are marked as invalid...
 """
 
 from __future__ import annotations

@@ -1,6 +1,7 @@
-"""Test offline cho bộ eval UC-01: file kịch bản đủ chuẩn BizCare §3.3 và hàm chấm điểm đúng.
-
-(Độ chính xác thật của model được đo bằng `python -m evals.uc01.intent_classification`, cần API key.)
+"""
+Offline tests for the UC-01 evaluation suite: verify that the scenario files comply with BizCare §3.3 requirements
+and that the scoring functions work correctly.
+(The model's actual accuracy is measured using `python -m evals.uc01.intent_classification`, which requires an API key.)
 """
 
 from evals.uc01.intent_classification import (

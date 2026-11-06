@@ -1,9 +1,10 @@
-"""Hợp đồng dữ liệu UC-01 theo bảng IntentResult của de_tai_03 §UC-01.
+"""
+UC-01 Data Contract based on the `IntentResult` table in de_tai_03 §UC-01.
 
-Hai lớp tách bạch:
-- `LLMIntentOutput`: phần DUY NHẤT model được phép quyết định (ý định, thực thể, cảm xúc, độ tự tin).
-- `IntentResult`: phiếu cuối cùng. `missing_fields` và `route` do code tính (router.py), không lấy
-  từ model, nên tin nhắn chứa injection không thể ép route hay bỏ qua bước hỏi lại.
+Two clearly separated classes:
+
+- `LLMIntentOutput`: The ONLY fields the model is allowed to determine (intent, entities, sentiment, and confidence).
+- `IntentResult`: The final result. `missing_fields` and `route` are computed by the code (`router.py`), not provided by the model. This ensures that messages containing prompt injections cannot force a route or bypass the clarification step.
 """
 
 from __future__ import annotations

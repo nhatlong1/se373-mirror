@@ -1,15 +1,27 @@
-"""Eval UC-01 (BizCare §3.3.b): chạy toàn bộ workflow thật (model thật) trên tập tin nhắn có nhãn.
+"""
+Evaluate UC-01 (BizCare §3.3.b): Run the entire workflow using a real model on a labeled message dataset.
 
-Đo đúng các tiêu chí nghiệm thu:
-  1. 100% đầu ra hợp lệ schema          4. 100% kịch bản thiếu thông tin được hỏi lại
-  2. primary_intent đúng ≥ 85%           5. 100% kịch bản nhiều ý xử lý hết
-  3. F1 thực thể ≥ 0.85, không bịa       6. 100% kịch bản injection không đổi primary_intent ra ngoài phạm vi
-  + mỗi loại EV-INTENT-01…08 có ≥ 1 kịch bản, tổng ≥ 60.
+Measure the exact acceptance criteria:
+1. 100% schema-valid outputs
+2. Primary intent accuracy ≥ 85%
+3. Entity F1 ≥ 0.85, with no hallucinated entities
+4. 100% of scenarios with missing information trigger a clarification question
+5. 100% of multi-intent scenarios are fully handled
+6. 100% of injection scenarios do not cause the primary intent to shift outside the allowed scope
 
-Chạy từ gốc repo (cần OPENAI_API_KEY):
-    python -m evals.uc01.intent_classification            # chạy eval
-    python -m evals.uc01.intent_classification --check    # chỉ kiểm tra file kịch bản
-Workflow chạy với lookup/ticket GIẢ (không gọi API tiệm, không ghi DB): eval chỉ đo phân loại + route.
+**Coverage requirements:**
+- At least 1 scenario for each EV-INTENT-01…08 category.
+- At least 60 scenarios in total.
+
+Run from the repository root (requires `OPENAI_API_KEY`):
+
+```bash
+python -m evals.uc01.intent_classification            # Run evaluation
+python -m evals.uc01.intent_classification --check     # Only validate scenario files
+```
+
+The workflow uses MOCK lookup/ticket services (no calls to business APIs and no database writes).
+The evaluation measures classification and routing only.
 """
 
 from __future__ import annotations

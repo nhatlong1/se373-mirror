@@ -1,4 +1,4 @@
-"""Trace tối thiểu cho kiểm toán/gỡ lỗi. SĐT trong mọi chuỗi đều được che trước khi ghi."""
+"""Minimal trace for auditing and debugging. Phone numbers are masked in all strings before being logged."""
 
 from __future__ import annotations
 

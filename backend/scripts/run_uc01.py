@@ -1,7 +1,11 @@
-"""Chạy UC-01 tương tác. Từ backend/: python scripts/run_uc01.py [workspace_id]
+"""
+Run UC-01 interactively. From backend/, execute:
 
-workspace_id lấy từ tham số hoặc biến UC01_WORKSPACE (không có mặc định theo một tiệm nào);
-địa chỉ API của tiệm đọc từ WORKSPACE_API_URLS như UC-03.
+python scripts/run_uc01.py [workspace_id]
+
+The workspace_id is obtained from the command-line argument or the UC01_WORKSPACE environment variable (there is no default workspace tied to any specific business).
+
+The business API endpoint is read from WORKSPACE_API_URLS, following the same configuration approach as UC-03.
 """
 
 import json

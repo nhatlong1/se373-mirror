@@ -1,7 +1,9 @@
-"""Tra cứu CHỈ ĐỌC qua chuẩn Business API; địa chỉ API lấy theo workspace của từng lượt.
+"""
+READ-ONLY lookup via the Business API standard; the API endpoint is resolved using the workspace associated with each request.
 
-Dùng lại BusinessApiClient (timeout + retry giới hạn) và load_workspace (workspace_id -> API) của
-UC-03. Không có "tool giả": lỗi/không tìm thấy trả nguyên mã lỗi, không bịa trạng thái.
+Reuse `BusinessApiClient` (with timeout and bounded retries) and `load_workspace` (workspace_id → API endpoint) from UC-03.
+
+No "mock tools": errors and not-found responses return their original error codes. No statuses are fabricated.
 """
 
 from __future__ import annotations

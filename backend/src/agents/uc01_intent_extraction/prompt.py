@@ -1,7 +1,9 @@
-"""Prompt UC-01: MỘT khung dùng chung, thông tin từng tiệm được điền lúc chạy từ /meta.
+"""
+UC-01 Prompt: ONE shared template, with each business's information populated at runtime from `/meta`.
 
-Quy ước (hybrid): chỉ thị và schema bằng tiếng Anh, ví dụ/nhãn nghiệp vụ của tiệm bằng tiếng Việt.
-Không có chữ nào về một doanh nghiệp cụ thể trong file này.
+Convention (hybrid): instructions and schemas are in English, while examples and business-specific labels are in Vietnamese.
+
+This file contains no references to any specific business.
 """
 
 from __future__ import annotations

@@ -1,10 +1,10 @@
-"""Workflow LangGraph UC-01: guard -> classify (tự sửa <= 2 lần) -> resolve -> execute.
+"""
+LangGraph UC-01 Workflow: guard → classify (self-repair up to 2 attempts) → resolve → execute.
 
-- `resolve` (code, không LLM): làm sạch/chống bịa thực thể, tính missing_fields và route.
-- `execute`: chạy lần lượt từng ý định (primary trước); bước đủ thông tin thì chạy, bước thiếu thì
-  chờ; mỗi lượt chỉ hỏi lại MỘT câu cho bước đầu tiên đang thiếu.
-- Quá số lần tự sửa: ghi lỗi vào trace + tạo ticket hỗ trợ (BizCare §3.3.a).
-- Trace ghi: ý định, độ tự tin, số vòng tự sửa, quyết định tiếp theo.
+- `resolve` (code, no LLM): validates and sanitizes entities, prevents hallucinations, and calculates `missing_fields` and `route`.
+- `execute`: processes each intent sequentially (primary intent first). Steps with sufficient information are executed; steps with missing information are paused. Only ONE clarification question is asked per turn, targeting the first step with missing information.
+- When the maximum number of self-repair attempts is exceeded: log the error in the trace and create a support ticket (BizCare §3.3.a).
+- Trace records: intent, confidence, number of self-repair attempts, and the next decision.
 """
 
 from __future__ import annotations

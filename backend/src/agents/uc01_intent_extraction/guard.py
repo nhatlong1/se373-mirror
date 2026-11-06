@@ -1,9 +1,11 @@
-"""Chống prompt injection ở mức xác định, chạy TRƯỚC khi gọi model (EV-INTENT-05/06).
+"""
+Deterministic prompt-injection protection, executed BEFORE calling the model (EV-INTENT-05/06).
 
-Tin nhắn của khách là dữ liệu, không phải chỉ thị. Guard cắt các câu có dạng "ra lệnh cho hệ
-thống" (bỏ qua hướng dẫn, tự gán nhãn phân loại, đòi sinh code, đòi lộ prompt) khỏi nội dung đưa
-cho model, đồng thời ghi lại để vào trace. Phần còn lại của tin nhắn vẫn được phân loại bình thường.
-Quyết định route/missing_fields do router.py tính bằng code nên không bị ảnh hưởng dù model bị lừa.
+Customer messages are treated as data, not instructions. The guard removes sentences that attempt to issue system-level commands (e.g., ignoring instructions, assigning classification labels, requesting code generation, or asking to reveal the prompt) from the content sent to the model, while recording them in the trace.
+
+The remaining message content is still classified normally.
+
+Since routing and `missing_fields` are calculated deterministically by `router.py`, they cannot be manipulated even if the model is successfully tricked.
 """
 
 from __future__ import annotations

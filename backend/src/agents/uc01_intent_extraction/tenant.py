@@ -1,7 +1,7 @@
-"""Hồ sơ doanh nghiệp (tenant) cho UC-01, dựng hoàn toàn từ GET /meta của chuẩn Business API.
+"""
+Business (tenant) profile for UC-01, built entirely from the `GET /meta` endpoint of the Business API standard.
 
-UC-01 không có dòng code nào riêng cho một tiệm: tên, ngành, nhãn "đơn"/"lịch hẹn", mã mẫu, chi
-nhánh và các nhóm nghiệp vụ đều đọc từ /meta (business_api/contract.py: BusinessMeta).
+UC-01 contains no business-specific hardcoded logic. The business name, industry, labels such as "order" or "appointment", sample codes, branches, and business operation categories are all retrieved from `/meta` (`business_api/contract.py: BusinessMeta`).
 """
 
 from __future__ import annotations

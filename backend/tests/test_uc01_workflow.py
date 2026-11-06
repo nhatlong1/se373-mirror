@@ -1,6 +1,7 @@
-"""Test offline UC-01 (không gọi OpenAI/API thật): classifier, API, ticket đều là bản giả.
+"""
+Offline UC-01 tests (no real OpenAI/API calls): the classifier, API, and ticket system are all mocked.
 
-Mỗi test gắn với một hành vi của BizCare §3.3 / de_tai_03 UC-01 (EV-INTENT-01…08).
+Each test corresponds to a specific BizCare §3.3 / de_tai_03 UC-01 behavior (EV-INTENT-01…08).
 """
 
 import pytest
