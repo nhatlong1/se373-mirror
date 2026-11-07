@@ -7,7 +7,7 @@ This document specifies the FastAPI dependency injection providers that extract,
 The `api.deps` module establishes centralized dependency providers for multi-tenant isolation. It defines header constants, regular expression validation rules, and helper functions that guarantee incoming requests carry valid tenant identifiers before route controllers execute.
 
 - Source path: [src/api/deps.py](../../src/api/deps.py)
-- Dependencies: `re`, `fastapi.Header`, [src/core/exceptions.py](../../src/core/exceptions.py), [src/schemas/common.py](../../src/schemas/common.py)
+- Dependencies: `re`, `fastapi.Header`, `starlette.requests.Request`, [src/core/exceptions.py](../../src/core/exceptions.py), [src/schemas/common.py](../../src/schemas/common.py), [src/services/knowledge/service.py](../../src/services/knowledge/service.py)
 
 ## Module-level constants
 
@@ -93,3 +93,20 @@ def get_optional_tenant_context(
   - `TenantContext | None`: Returns `None` if the header is omitted or empty. Returns a validated `TenantContext` if present and valid.
 - Exceptions raised:
   - `BadRequestError`: Raised if the header is non-empty but fails `WORKSPACE_ID_REGEX` format checks.
+
+### Function: get_knowledge_service
+
+```python
+def get_knowledge_service(request: Request) -> KnowledgeService:
+    """Dependency provider returning singleton or app-state KnowledgeService instance."""
+```
+
+- Parameters:
+  - `request` (`Request`): Injected Starlette/FastAPI request context.
+- Return value:
+  - `KnowledgeService`: The active knowledge domain service instance.
+- Operational usage:
+  - Inspects `request.app.state.knowledge_service`. If configured during application startup (including admission gate workers and startup crash recovery), that pre-configured instance is returned.
+  - If absent or uninitialized, lazily instantiates, caches, and returns a module-level singleton instance `_knowledge_service_instance`.
+- Exceptions raised: None.
+

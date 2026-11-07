@@ -7,7 +7,7 @@ This document specifies the routing configuration for version 1 of the applicati
 The `api.v1.router` module aggregates all version 1 route definitions into a single `APIRouter` instance, `api_v1_router`. This instance is registered by the application entry point in [src/main.py](../../../src/main.py).
 
 - Source path: [src/api/v1/router.py](../../../src/api/v1/router.py)
-- Dependencies: `fastapi.APIRouter`, [src/api/v1/endpoints/chat.py](../../../src/api/v1/endpoints/chat.py)
+- Dependencies: `fastapi.APIRouter`, [src/api/v1/endpoints/chat.py](../../../src/api/v1/endpoints/chat.py), [src/api/v1/endpoints/kb.py](../../../src/api/v1/endpoints/kb.py)
 
 ## Router instance: api_v1_router
 
@@ -16,11 +16,13 @@ The module initializes and exposes the master version 1 router:
 ```python
 api_v1_router = APIRouter()
 api_v1_router.include_router(chat_router, tags=["Chat"])
+api_v1_router.include_router(kb_router, prefix="/kb", tags=["Knowledge Base"])
 ```
 
 ### Attached sub-routers
 
-- `chat_router`: Imported from [src/api/v1/endpoints/chat.py](../../../src/api/v1/endpoints/chat.py). Provides conversational messaging operations tagged under `"Chat"`.
+- `chat_router`: Imported from [src/api/v1/endpoints/chat.py](../../../src/api/v1/endpoints/chat.py). Provides conversational messaging operations tagged under `"Chat"`. Documented in [chat.md](endpoints/chat.md).
+- `kb_router`: Imported from [src/api/v1/endpoints/kb.py](../../../src/api/v1/endpoints/kb.py). Provides knowledge base document ingestion, indexing, and lifecycle operations under prefix `"/kb"`, tagged under `"Knowledge Base"`. Documented in [kb.md](endpoints/kb.md).
 
 ### Application mount points
 

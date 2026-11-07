@@ -4,7 +4,7 @@ This document catalogues the data validation schemas used across the API, depend
 
 ## Schema index by source module
 
-The schemas are defined across two primary modules:
+The schemas are partitioned across the following modules:
 
 ### 1. Base schemas (src/schemas/base.py)
 
@@ -21,7 +21,16 @@ Detailed documentation: [common.md](schemas/common.md)
 - `RFC9457Error`: Conforming RFC 9457 Problem Details object (`type`, `title`, `status`, `detail`, `instance`, `invalid_params`).
 - `ErrorEnvelope`: Standardized outer envelope wrapping `RFC9457Error` under an `error` key.
 
-### 3. Endpoint payloads (src/api/v1/endpoints/chat.py)
+### 3. Knowledge base schemas (src/schemas/kb.py)
+
+Detailed documentation: [kb.md](schemas/kb.md)
+
+- `IngestDirectoryRequest`: Inbound payload for directory batch ingestion (`dir_path`, `recursive`, `actor`).
+- `RollbackRequest`: Inbound payload for document version rollback (`target_version`, `actor`).
+- `CancelOperationResponse`: Outbound payload confirming operation cancellation signal (`op_id`, `cancelled`).
+- `ReconcileResponse`: Outbound payload returning workspace reconciliation summary statistics (`workspace_id`, `actor`, `stats`).
+
+### 4. Legacy endpoint payloads (src/api/v1/endpoints/chat.py)
 
 Detailed documentation: [chat.md](v1/endpoints/chat.md)
 
