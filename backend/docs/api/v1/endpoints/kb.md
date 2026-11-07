@@ -338,7 +338,7 @@ Subscribes to a persistent workspace-wide Server-Sent Events (SSE) stream receiv
 - Alias path: `/api/kb/operations/events`
 - Content type: `text/event-stream`
 - Connection headers: `Cache-Control: no-cache`, `Connection: keep-alive`, `X-Accel-Buffering: no`
-- Keepalive: Periodic comment ping lines (`: ping`) emitted during inactivity intervals.
+- Keepalive: Periodic comment ping lines (`: keepalive`) emitted during inactivity intervals.
 
 #### Example request
 
@@ -350,8 +350,7 @@ curl -N -X GET "http://localhost:8000/api/v1/kb/operations/events" \
 #### Example event payload
 
 ```text
-event: operation_progress
-data: {"op_id":"op-a4b3c2d1e0f9","workspace_id":"iron-viet-fitness","doc_id":"gym_rules.pdf","status":"running","stage":"chunking","progress":0.5}
+data: {"op_id":"op-a4b3c2d1e0f9","workspace_id":"iron-viet-fitness","doc_id":"gym_rules.pdf","kind":"ingest","status":"running","stage":"parsed","progress":0.5}
 
 ```
 
@@ -364,12 +363,20 @@ Subscribes to an SSE stream for a specific operation. The stream automatically c
 - Alias path: `/api/kb/operations/{op_id}/events`
 - Path parameter: `op_id` (`str`): Unique operation identifier.
 - Content type: `text/event-stream`
+- Connection headers: `Cache-Control: no-cache`, `Connection: keep-alive`, `X-Accel-Buffering: no`
 
 #### Example request
 
 ```bash
 curl -N -X GET "http://localhost:8000/api/v1/kb/operations/op-a4b3c2d1e0f9/events" \
   -H "X-Workspace-ID: iron-viet-fitness"
+```
+
+#### Example event payload
+
+```text
+data: {"op_id":"op-a4b3c2d1e0f9","workspace_id":"iron-viet-fitness","doc_id":"gym_rules.pdf","kind":"ingest","status":"succeeded","stage":"active","progress":1.0}
+
 ```
 
 ### Get operation snapshot

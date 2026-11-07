@@ -255,21 +255,18 @@ async def test_stream_workspace_operations_emits_keepalive_comments():
 
     async def consume_workspace():
         async for chunk in stream_workspace_operations(
-            registry, ws_id, keepalive_interval=0.05
+            registry, ws_id, keepalive_interval=0.03
         ):
             received_messages.append(chunk)
+            if len([m for m in received_messages if m.startswith(":")]) >= 2:
+                break
 
-    task = asyncio.create_task(consume_workspace())
-    # Wait for at least 2 keepalive intervals (0.12s)
-    await asyncio.sleep(0.12)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    await asyncio.wait_for(consume_workspace(), timeout=1.0)
 
     keepalive_messages = [m for m in received_messages if m.startswith(":")]
     assert len(keepalive_messages) >= 2
     for ping in keepalive_messages:
-        assert ping == ": ping\n\n" or ping == ": keepalive\n\n"
+        assert ping == ": keepalive\n\n"
 
 
 @pytest.mark.asyncio
@@ -320,5 +317,187 @@ async def test_stream_operation_events_thread_safe_emission():
 
     await asyncio.wait_for(stream_task, timeout=1.0)
     assert len(received) == 3  # QUEUED + PARSED + SUCCEEDED
+
+
+class _StrictWHATWGParser:
+    """Minimal WHATWG EventSource state machine parser for verifying SSE wire conformance."""
+
+    def __init__(self) -> None:
+        self.buffer = ""
+        self.data_buffer: list[str] = []
+        self.event_type = ""
+        self.dispatched: list[dict] = []
+        self.comments: list[str] = []
+
+    def feed(self, chunk: str) -> None:
+        self.buffer += chunk
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            line = line.rstrip("\r")
+            if not line:
+                if self.data_buffer:
+                    self.dispatched.append(
+                        {
+                            "event": self.event_type or "message",
+                            "data": "\n".join(self.data_buffer),
+                        }
+                    )
+                    self.data_buffer = []
+                    self.event_type = ""
+            elif line.startswith(":"):
+                comment = line[1:]
+                if comment.startswith(" "):
+                    comment = comment[1:]
+                self.comments.append(comment)
+            elif ":" in line:
+                field, _, value = line.partition(":")
+                if value.startswith(" "):
+                    value = value[1:]
+                if field == "event":
+                    self.event_type = value
+                elif field == "data":
+                    self.data_buffer.append(value)
+
+
+@pytest.mark.asyncio
+async def test_stream_operation_events_strict_whatwg_event_source_parsing():
+    """Verify single-operation stream conforms to WHATWG EventSource parser and UTF-8 specs."""
+    registry = OperationsRegistry()
+    doc_id = "hướng_dẫn_bảo_hành_2026.pdf"
+    handle = registry.register(
+        kind=OperationKind.INGEST,
+        workspace_id="ws-whatwg",
+        doc_id=doc_id,
+    )
+    op_id = handle.op_id
+
+    parser = _StrictWHATWGParser()
+    raw_chunks: list[str] = []
+
+    async def consume():
+        async for chunk in stream_operation_events(registry, op_id):
+            raw_chunks.append(chunk)
+            parser.feed(chunk)
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.01)
+
+    # Intermediate event
+    registry.record(
+        make_event(
+            op_id,
+            OperationKind.INGEST,
+            OperationStage.PARSED,
+            seq=1,
+            workspace_id="ws-whatwg",
+            doc_id=doc_id,
+        )
+    )
+    # Terminal event
+    registry.record(
+        make_event(
+            op_id,
+            OperationKind.INGEST,
+            OperationStage.ACTIVE,
+            status=OperationStatus.SUCCEEDED,
+            seq=2,
+            workspace_id="ws-whatwg",
+            doc_id=doc_id,
+        )
+    )
+
+    await asyncio.wait_for(task, timeout=1.0)
+
+    assert len(raw_chunks) == 3
+    for chunk in raw_chunks:
+        assert chunk.startswith("data: ")
+        assert chunk.endswith("\n\n")
+
+    assert len(parser.dispatched) == 3
+    for ev in parser.dispatched:
+        assert ev["event"] == "message"
+        data = json.loads(ev["data"])
+        assert data["op_id"] == op_id
+        assert data["doc_id"] == doc_id
+
+
+@pytest.mark.asyncio
+async def test_stream_workspace_operations_strict_whatwg_parsing_and_keepalive():
+    """Verify workspace stream keepalive comments produce zero dispatched events in WHATWG parser."""
+    registry = OperationsRegistry()
+    ws_id = "ws-whatwg-comments"
+    parser = _StrictWHATWGParser()
+
+    async def consume():
+        async for chunk in stream_workspace_operations(
+            registry, ws_id, keepalive_interval=0.03
+        ):
+            parser.feed(chunk)
+            if len(parser.comments) >= 2:
+                break
+
+    await asyncio.wait_for(consume(), timeout=1.0)
+    assert len(parser.comments) >= 2
+    assert parser.comments[0] == "keepalive"
+    # Strict WHATWG spec: comments must not dispatch any event
+    assert len(parser.dispatched) == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_packet_fragmentation_resilience():
+    """Verify stream frames arriving fragmented across arbitrary TCP chunk boundaries reassemble cleanly."""
+    registry = OperationsRegistry()
+    handle = registry.register(
+        kind=OperationKind.INGEST,
+        workspace_id="ws-frag",
+        doc_id="frag.md",
+    )
+    op_id = handle.op_id
+    registry.record(
+        make_event(
+            op_id,
+            OperationKind.INGEST,
+            OperationStage.ACTIVE,
+            status=OperationStatus.SUCCEEDED,
+            seq=1,
+            workspace_id="ws-frag",
+            doc_id="frag.md",
+        )
+    )
+
+    full_stream = ""
+    async for chunk in stream_operation_events(registry, op_id):
+        full_stream += chunk
+
+    parser = _StrictWHATWGParser()
+    # Feed 2 characters at a time simulating extreme packet fragmentation
+    for i in range(0, len(full_stream), 2):
+        parser.feed(full_stream[i : i + 2])
+
+    assert len(parser.dispatched) == 1
+    assert json.loads(parser.dispatched[0]["data"])["status"] == "SUCCEEDED"
+
+
+@pytest.mark.asyncio
+async def test_stream_client_disconnect_deregisters_subscriber():
+    """Verify closing consumer generator completely deregisters subscriber with zero leaks."""
+    registry = OperationsRegistry()
+    ws_id = "ws-leak-check"
+
+    assert len(registry._subscribers) == 0
+    gen = stream_workspace_operations(registry, ws_id, keepalive_interval=1.0)
+    task = asyncio.create_task(gen.__anext__())
+    await asyncio.sleep(0.01)
+
+    assert len(registry._subscribers) == 1
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    await gen.aclose()
+
+    assert len(registry._subscribers) == 0
+
 
 

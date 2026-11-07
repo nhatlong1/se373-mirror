@@ -266,7 +266,7 @@ def test_subscribe_operation_sse(mock_knowledge_service: MagicMock) -> None:
     mock_knowledge_service.get_operation.return_value = valid_op
 
     async def _mock_events(*args, **kwargs):
-        yield "event: progress\ndata: {}\n\n"
+        yield f"data: {valid_op.model_dump_json()}\n\n"
 
     mock_knowledge_service.subscribe.side_effect = _mock_events
 
@@ -279,7 +279,10 @@ def test_subscribe_operation_sse(mock_knowledge_service: MagicMock) -> None:
     )
     assert response.status_code == 200
     assert "text/event-stream" in response.headers.get("content-type", "")
-    assert "event: progress" in response.text
+    assert response.headers.get("cache-control") == "no-cache"
+    assert response.headers.get("connection") == "keep-alive"
+    assert response.headers.get("x-accel-buffering") == "no"
+    assert valid_op.op_id in response.text
 
 
 def test_subscribe_workspace_sse(mock_knowledge_service: MagicMock) -> None:
@@ -298,6 +301,9 @@ def test_subscribe_workspace_sse(mock_knowledge_service: MagicMock) -> None:
     )
     assert response.status_code == 200
     assert "text/event-stream" in response.headers.get("content-type", "")
+    assert response.headers.get("cache-control") == "no-cache"
+    assert response.headers.get("connection") == "keep-alive"
+    assert response.headers.get("x-accel-buffering") == "no"
     assert ": keepalive" in response.text
 
 
