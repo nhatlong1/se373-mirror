@@ -35,11 +35,13 @@ from tools.identity import IdentityGuard
 from tools.langchain_tools import build_ticket_tools, build_tools
 from tools.service import ToolService
 from tools.ticket_service import TicketService, default_ticket_service
+from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
 from tools.workspace import load_workspace
 
 if "PYTEST_CURRENT_TEST" not in os.environ:
     try:
         import dotenv
+
         dotenv.load_dotenv()
     except Exception:  # noqa: BLE001
         pass
@@ -123,7 +125,11 @@ class UC03Agent:
         conversation_state = self._memory.load_state(session_id)
         state = conversation_state
         is_resumed = self._memory.has_state(session_id)
-        actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
+        actual_turn_id = (
+            (state.turn_count + 1)
+            if (turn_id == 1 and state.turn_count > 0)
+            else turn_id
+        )
 
         # Observability tracer
         tracer = HelpdeskTraceCallbackHandler(
@@ -191,6 +197,8 @@ class UC03Agent:
             customer_message=message,
             run_id=run_id,
         )
+        # The customer just wrote: Messenger may answer (and notify ticket updates) for 24 hours.
+        self.tickets.record_inbound(self.workspace_id, session_id)
 
         tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
         tool_map = {tool.name: tool for tool in tools}
@@ -202,13 +210,21 @@ class UC03Agent:
         if state.verified_info:
             context_lines = []
             if "order_code" in state.verified_info:
-                context_lines.append(f"- Mã đơn hàng: {state.verified_info['order_code']}")
+                context_lines.append(
+                    f"- Mã đơn hàng: {state.verified_info['order_code']}"
+                )
             if "booking_code" in state.verified_info:
-                context_lines.append(f"- Mã lịch hẹn: {state.verified_info['booking_code']}")
+                context_lines.append(
+                    f"- Mã lịch hẹn: {state.verified_info['booking_code']}"
+                )
             if "customer_name" in state.verified_info:
-                context_lines.append(f"- Tên khách hàng: {state.verified_info['customer_name']}")
+                context_lines.append(
+                    f"- Tên khách hàng: {state.verified_info['customer_name']}"
+                )
             if "phone" in state.verified_info:
-                context_lines.append(f"- Số điện thoại: {state.verified_info['phone']} (Đã xác minh)")
+                context_lines.append(
+                    f"- Số điện thoại: {state.verified_info['phone']} (Đã xác minh)"
+                )
             for k, v in state.verified_info.items():
                 if k not in ("order_code", "booking_code", "customer_name", "phone"):
                     context_lines.append(f"- {k}: {v}")
@@ -294,7 +310,7 @@ class UC03Agent:
                 tool_fn = tool_map.get(tool_name)
                 if tool_fn is not None:
                     try:
-                        res = tool_fn.invoke(tool_args)
+                        res = tool_fn.invoke(tool_args, config={"callbacks": [tracer]})
                         res_str = (
                             json.dumps(res, ensure_ascii=False)
                             if isinstance(res, dict)
@@ -304,11 +320,18 @@ class UC03Agent:
                             tool_outputs.append(res)
 
                         # Capture verified info into state ONLY when tool execution is successful
-                        if isinstance(res, dict) and res.get("status") in ("ok", "done"):
+                        if isinstance(res, dict) and res.get("status") in (
+                            "ok",
+                            "done",
+                        ):
                             if "order_code" in tool_args:
-                                state.update_verified_info("order_code", tool_args["order_code"])
+                                state.update_verified_info(
+                                    "order_code", tool_args["order_code"]
+                                )
                             if "booking_code" in tool_args:
-                                state.update_verified_info("booking_code", tool_args["booking_code"])
+                                state.update_verified_info(
+                                    "booking_code", tool_args["booking_code"]
+                                )
                             if "phone" in tool_args:
                                 state.update_verified_info("phone", tool_args["phone"])
                             data_field = res.get("data")
@@ -322,7 +345,9 @@ class UC03Agent:
                                 if isinstance(order_or_booking, dict):
                                     cust = order_or_booking.get("customer")
                                     if isinstance(cust, dict):
-                                        customer_name = cust.get("full_name") or cust.get("name")
+                                        customer_name = cust.get(
+                                            "full_name"
+                                        ) or cust.get("name")
                                     elif isinstance(cust, str):
                                         customer_name = cust
                             if not customer_name:
@@ -332,7 +357,9 @@ class UC03Agent:
                                     or res.get("customer_name")
                                 )
                             if customer_name:
-                                state.update_verified_info("customer_name", str(customer_name))
+                                state.update_verified_info(
+                                    "customer_name", str(customer_name)
+                                )
                     except Exception as err:  # noqa: BLE001
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},
@@ -360,7 +387,19 @@ class UC03Agent:
             final_reply = final_ai.content
 
         # Enforce security reply guard: anti-repetition of sensitive numbers + customer reminder
-        final_reply = enforce_sensitive_reply_guard(str(final_reply), detected_sensitive)
+        final_reply = enforce_sensitive_reply_guard(
+            str(final_reply), detected_sensitive
+        )
+
+        # No promise of money or perks (BizCare §6): a reply that promises is replaced as a whole.
+        # The turn's tool calls are read back from the messages (ticket trace events + guard input).
+        guarded = guard_reply(final_reply, TurnTools.from_messages(tracer, messages))
+        if guarded != final_reply:
+            final_reply = guarded
+            if messages and isinstance(messages[-1], AIMessage):
+                messages[-1] = AIMessage(content=guarded)
+            else:
+                messages.append(AIMessage(content=guarded))
 
         # Grounding check if tools were invoked
         ungrounded = []

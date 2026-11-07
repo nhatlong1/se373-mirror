@@ -12,6 +12,8 @@ export const CHAT_CONSTANTS = {
   MAX_MESSAGE_LENGTH: 1000,
   /** Số tin nhắn tối đa giữ lại trong sessionStorage */
   MAX_STORED_MESSAGES: 100,
+  /** Bao lâu hỏi backend một lần xem nhân viên có cập nhật ticket của phiên này không (ms) */
+  NOTIFICATION_POLL_MS: 10000,
 };
 
 /** Tên các tin postMessage giữa widget (trong iframe) và trang nhúng (public/embed.js) */
