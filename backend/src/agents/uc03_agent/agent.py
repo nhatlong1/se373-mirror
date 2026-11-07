@@ -20,8 +20,10 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_system_prompt
-from memory.manager import ConversationMemoryManager
 from memory.compaction import compact_conversation, should_compact
+from memory.config import get_checkpoint_dir
+from memory.manager import ConversationMemoryManager
+from memory.state import ConversationState
 from observability.tracer import HelpdeskTraceCallbackHandler
 from security.agent_guard import (
     detect_sensitive_pii,
@@ -29,7 +31,12 @@ from security.agent_guard import (
     is_pii_type,
     process_health_consent_turn,
 )
-from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
+from tools.confirmation import (
+    ConfirmationGate,
+    PendingActionStore,
+    TurnContext,
+    confirmation_question,
+)
 from tools.grounding import find_ungrounded_facts
 from tools.identity import IdentityGuard
 from tools.langchain_tools import build_ticket_tools, build_tools
@@ -40,11 +47,15 @@ from tools.workspace import load_workspace
 if "PYTEST_CURRENT_TEST" not in os.environ:
     try:
         import dotenv
+
         dotenv.load_dotenv()
     except Exception:  # noqa: BLE001
         pass
 
 logger = logging.getLogger("bizcare.agents.uc03")
+
+SKIPPED_WHILE_PAUSED = "Chưa chạy vì đang dừng chờ khách xác nhận thao tác ghi ở trên."
+SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi tool trong lượt này. Trả lời khách bằng thông tin đã có."
 
 
 class UC03Agent:
@@ -67,7 +78,6 @@ class UC03Agent:
         self._llm = llm
         self.max_tool_calls = max_tool_calls
         self.compaction_threshold = compaction_threshold
-        self._gate = confirmation_gate or ConfirmationGate(PendingActionStore())
         self._guard = identity_guard or IdentityGuard()
         # UC-04 tickets live in BizCare's SQLite (data/tickets.db); the file opens on the first ticket tool call.
         self.tickets = ticket_service or default_ticket_service()
@@ -78,12 +88,22 @@ class UC03Agent:
             self.workspace = service.workspace
         else:
             self.workspace = load_workspace(workspace_id)
-            self.service = ToolService(self.workspace, self._gate, self._guard)
 
         self._memory = memory_manager or ConversationMemoryManager(
             workspace_id=self.workspace_id,
             checkpointer=checkpointer,
         )
+
+        if service is None:
+            # chat.py builds a new agent per request, so everything the gate holds between two
+            # customer messages has to live on disk, not in this object.
+            gate = confirmation_gate or ConfirmationGate(
+                PendingActionStore(
+                    get_checkpoint_dir(workspace_id) / "pending_actions.db"
+                ),
+                checkpointer=self._memory.checkpointer,
+            )
+            self.service = ToolService(self.workspace, gate, self._guard)
 
     @property
     def llm(self) -> BaseChatModel:
@@ -107,6 +127,45 @@ class UC03Agent:
     def memory_manager(self) -> ConversationMemoryManager:
         return self._memory
 
+    @staticmethod
+    def _remember_verified(
+        state: ConversationState, tool_args: dict[str, Any], res: Any
+    ) -> None:
+        """Capture verified info into state ONLY when tool execution is successful.
+
+        confirmation_required counts: the preview already matched code + phone on the business's
+        side, and the customer may change details next turn without being asked for them again.
+        """
+        if not (
+            isinstance(res, dict)
+            and res.get("status") in ("ok", "done", "confirmation_required")
+        ):
+            return
+        if "order_code" in tool_args:
+            state.update_verified_info("order_code", tool_args["order_code"])
+        if "booking_code" in tool_args:
+            state.update_verified_info("booking_code", tool_args["booking_code"])
+        if "phone" in tool_args:
+            state.update_verified_info("phone", tool_args["phone"])
+        data_field = res.get("data")
+        customer_name = None
+        if isinstance(data_field, dict):
+            order_or_booking = (
+                data_field.get("order") or data_field.get("booking") or data_field
+            )
+            if isinstance(order_or_booking, dict):
+                cust = order_or_booking.get("customer")
+                if isinstance(cust, dict):
+                    customer_name = cust.get("full_name") or cust.get("name")
+                elif isinstance(cust, str):
+                    customer_name = cust
+        if not customer_name:
+            customer_name = (
+                res.get("full_name") or res.get("customer") or res.get("customer_name")
+            )
+        if customer_name:
+            state.update_verified_info("customer_name", str(customer_name))
+
     def run(
         self,
         message: str,
@@ -123,7 +182,11 @@ class UC03Agent:
         conversation_state = self._memory.load_state(session_id)
         state = conversation_state
         is_resumed = self._memory.has_state(session_id)
-        actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
+        actual_turn_id = (
+            (state.turn_count + 1)
+            if (turn_id == 1 and state.turn_count > 0)
+            else turn_id
+        )
 
         # Observability tracer
         tracer = HelpdeskTraceCallbackHandler(
@@ -192,23 +255,66 @@ class UC03Agent:
             run_id=run_id,
         )
 
+        # 3. The customer may be answering a write paused for confirmation. Code decides this,
+        # before the LLM runs, and the write itself runs here (inside the gate's graph).
+        write_reply = self.service.answer_pending(ctx)
+        write_messages: list[BaseMessage] = []
+        tool_calls_count = 0
+        tool_outputs: list[dict[str, Any]] = []
+        if write_reply is not None:
+            action = write_reply.action
+            tracer.record_confirmation(write_reply.verdict, action.trace_info())
+            if write_reply.result is not None:
+                # Shown to the LLM as a finished tool call, so it only has to report the result.
+                output = write_reply.result.dump()
+                call_id = f"call_{action.action_id}"
+                write_messages = [
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": action.tool_name,
+                                "args": action.args,
+                                "id": call_id,
+                            }
+                        ],
+                    ),
+                    ToolMessage(
+                        content=json.dumps(output, ensure_ascii=False),
+                        tool_call_id=call_id,
+                    ),
+                ]
+                tool_outputs.append(output)
+                if write_reply.args is not None:  # the write tool really ran
+                    tool_calls_count += 1
+                    tracer.record_tool_call(action.tool_name, action.args, output)
+                    self._remember_verified(state, write_reply.args, output)
+
         tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
         tool_map = {tool.name: tool for tool in tools}
 
         base_system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
 
-        # 3. Inject verified context if resuming an existing conversation
+        # 4. Inject verified context if resuming an existing conversation
         context_guidance = ""
         if state.verified_info:
             context_lines = []
             if "order_code" in state.verified_info:
-                context_lines.append(f"- Mã đơn hàng: {state.verified_info['order_code']}")
+                context_lines.append(
+                    f"- Mã đơn hàng: {state.verified_info['order_code']}"
+                )
             if "booking_code" in state.verified_info:
-                context_lines.append(f"- Mã lịch hẹn: {state.verified_info['booking_code']}")
+                context_lines.append(
+                    f"- Mã lịch hẹn: {state.verified_info['booking_code']}"
+                )
             if "customer_name" in state.verified_info:
-                context_lines.append(f"- Tên khách hàng: {state.verified_info['customer_name']}")
+                context_lines.append(
+                    f"- Tên khách hàng: {state.verified_info['customer_name']}"
+                )
             if "phone" in state.verified_info:
-                context_lines.append(f"- Số điện thoại: {state.verified_info['phone']} (Đã xác minh)")
+                context_lines.append(
+                    f"- Số điện thoại: {state.verified_info['phone']} (Đã xác minh)"
+                )
             for k, v in state.verified_info.items():
                 if k not in ("order_code", "booking_code", "customer_name", "phone"):
                     context_lines.append(f"- {k}: {v}")
@@ -228,7 +334,7 @@ class UC03Agent:
                 f"\n\n[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{state.summary}\n"
             )
 
-        # 4. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
+        # 5. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
         detected_sensitive = detect_sensitive_pii(message)
         has_pii = any(
             is_pii_type(lbl)
@@ -243,6 +349,15 @@ class UC03Agent:
                 "Hãy nhắc nhở khách hàng: 'Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat.'"
             )
 
+        if write_reply is not None and write_reply.verdict == "unclear":
+            context_guidance += (
+                "\n\n[THAO TÁC ĐANG CHỜ KHÁCH XÁC NHẬN - CHƯA THỰC HIỆN]:\n"
+                f"{write_reply.summary}\n"
+                "Tin nhắn vừa rồi của khách chưa phải lời đồng ý hay từ chối rõ ràng. Trả lời điều "
+                "khách hỏi và không nói là đã xong. Khách muốn đổi nội dung thì gọi lại tool với "
+                "tham số mới. Hệ thống tự nhắc khách xác nhận ở cuối câu trả lời, bạn không cần hỏi."
+            )
+
         full_system_prompt = base_system_prompt + context_guidance
 
         # Bind tools to the LLM
@@ -252,11 +367,10 @@ class UC03Agent:
             SystemMessage(content=full_system_prompt),
             *conversation_history,
             HumanMessage(content=message),
+            *write_messages,
         ]
 
-        tool_calls_count = 0
-        tool_outputs: list[dict[str, Any]] = []
-
+        paused_question: str | None = None
         while tool_calls_count < self.max_tool_calls:
             ai_msg: AIMessage = bound_llm.invoke(
                 messages, config={"callbacks": [tracer]}
@@ -267,17 +381,33 @@ class UC03Agent:
                 break
 
             for tool_call in ai_msg.tool_calls:
-                if tool_calls_count >= self.max_tool_calls:
-                    logger.warning(
-                        "Reached max tool calls (%d) for run %s",
-                        self.max_tool_calls,
-                        run_id,
-                    )
-                    break
-
                 tool_name = tool_call["name"]
                 tool_args = tool_call["args"]
                 tool_id = tool_call.get("id", str(uuid.uuid4()))
+
+                # Every tool call must get an answer, or the next LLM request is rejected.
+                if (
+                    paused_question is not None
+                    or tool_calls_count >= self.max_tool_calls
+                ):
+                    skipped = (
+                        SKIPPED_WHILE_PAUSED
+                        if paused_question is not None
+                        else SKIPPED_AT_LIMIT.format(max=self.max_tool_calls)
+                    )
+                    logger.warning(
+                        "Skipped %s in run %s: %s", tool_name, run_id, skipped
+                    )
+                    messages.append(
+                        ToolMessage(
+                            content=json.dumps(
+                                {"status": "skipped", "message": skipped},
+                                ensure_ascii=False,
+                            ),
+                            tool_call_id=tool_id,
+                        )
+                    )
+                    continue
 
                 # Update primary intent based on tool invoked
                 if tool_name in ("get_order", "check_stock"):
@@ -294,7 +424,7 @@ class UC03Agent:
                 tool_fn = tool_map.get(tool_name)
                 if tool_fn is not None:
                     try:
-                        res = tool_fn.invoke(tool_args)
+                        res = tool_fn.invoke(tool_args, config={"callbacks": [tracer]})
                         res_str = (
                             json.dumps(res, ensure_ascii=False)
                             if isinstance(res, dict)
@@ -302,37 +432,14 @@ class UC03Agent:
                         )
                         if isinstance(res, dict):
                             tool_outputs.append(res)
-
-                        # Capture verified info into state ONLY when tool execution is successful
-                        if isinstance(res, dict) and res.get("status") in ("ok", "done"):
-                            if "order_code" in tool_args:
-                                state.update_verified_info("order_code", tool_args["order_code"])
-                            if "booking_code" in tool_args:
-                                state.update_verified_info("booking_code", tool_args["booking_code"])
-                            if "phone" in tool_args:
-                                state.update_verified_info("phone", tool_args["phone"])
-                            data_field = res.get("data")
-                            customer_name = None
-                            if isinstance(data_field, dict):
-                                order_or_booking = (
-                                    data_field.get("order")
-                                    or data_field.get("booking")
-                                    or data_field
+                            if res.get("status") == "confirmation_required":
+                                # The gate's graph is now paused: the turn ends with the question,
+                                # written by code from the business's own preview text.
+                                tracer.record_confirmation(
+                                    "proposed", res["confirmation"]
                                 )
-                                if isinstance(order_or_booking, dict):
-                                    cust = order_or_booking.get("customer")
-                                    if isinstance(cust, dict):
-                                        customer_name = cust.get("full_name") or cust.get("name")
-                                    elif isinstance(cust, str):
-                                        customer_name = cust
-                            if not customer_name:
-                                customer_name = (
-                                    res.get("full_name")
-                                    or res.get("customer")
-                                    or res.get("customer_name")
-                                )
-                            if customer_name:
-                                state.update_verified_info("customer_name", str(customer_name))
+                                paused_question = confirmation_question(res["message"])
+                        self._remember_verified(state, tool_args, res)
                     except Exception as err:  # noqa: BLE001
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},
@@ -350,6 +457,10 @@ class UC03Agent:
                 messages.append(ToolMessage(content=res_str, tool_call_id=tool_id))
                 tool_calls_count += 1
 
+            if paused_question is not None:
+                messages.append(AIMessage(content=paused_question))
+                break
+
         final_reply = (
             messages[-1].content
             if messages and isinstance(messages[-1], AIMessage)
@@ -358,9 +469,12 @@ class UC03Agent:
         if not final_reply and messages:
             final_ai = self.llm.invoke(messages, config={"callbacks": [tracer]})
             final_reply = final_ai.content
+            messages.append(AIMessage(content=str(final_reply)))
 
         # Enforce security reply guard: anti-repetition of sensitive numbers + customer reminder
-        final_reply = enforce_sensitive_reply_guard(str(final_reply), detected_sensitive)
+        final_reply = enforce_sensitive_reply_guard(
+            str(final_reply), detected_sensitive
+        )
 
         # Grounding check if tools were invoked
         ungrounded = []
@@ -373,7 +487,27 @@ class UC03Agent:
             except Exception as e:  # noqa: BLE001
                 logger.warning("Grounding check failed: %s", e)
 
-        # 4. Check and perform context compaction if exceeding thresholds (UC-06, BizCare §3.7.a, node 7)
+        # A vague answer leaves the write paused, so ask again: the customer's next "ok" must be
+        # answering this question and not whatever the LLM just said.
+        still_paused = self.service.gate.pending(ctx)
+        if (
+            write_reply is not None
+            and write_reply.verdict == "unclear"
+            and paused_question is None
+            and still_paused is not None
+            and still_paused.action.action_id == write_reply.action.action_id
+        ):
+            final_reply = (
+                f"{final_reply}\n\n{confirmation_question(still_paused.summary)}"
+            )
+            messages[-1] = AIMessage(content=str(final_reply))
+        state.next_step = (
+            f"awaiting_confirmation:{still_paused.action.action_id}"
+            if still_paused is not None
+            else None
+        )
+
+        # 6. Check and perform context compaction if exceeding thresholds (UC-06, BizCare §3.7.a, node 7)
         messages_to_save = messages
         if should_compact(
             workspace_id=self.workspace_id,
@@ -401,6 +535,7 @@ class UC03Agent:
                     compaction_res.error_message,
                 )
 
+        # 7. Save state & message history back to SQLite checkpointer
         state.turn_count = actual_turn_id
         saved_state = self._memory.save_state(
             conversation_id=session_id,
