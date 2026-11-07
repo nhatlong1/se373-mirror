@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -840,3 +840,38 @@ def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore)
     assert sorted([d.doc_id for d in idx.documents]) == sorted(
         [f"doc_{i:02d}.md" for i in range(count)]
     )
+
+
+def test_list_workspaces_discovers_workspace_buckets(
+    doc_store: DocumentStore, fake_s3: FakeS3Client
+):
+    """list_workspaces returns sorted valid workspace IDs from ws- prefixed buckets."""
+    fake_s3.create_bucket(
+        Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-alpha"
+    )
+    fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-beta")
+    fake_s3.create_bucket(Bucket="unrelated-bucket")
+    fake_s3.create_bucket(
+        Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}invalid__bucket"
+    )
+
+    workspaces = doc_store.list_workspaces()
+    assert workspaces == ["tenant-alpha", "tenant-beta"]
+
+
+def test_rebuild_index_acquires_workspace_index_lock(doc_store: DocumentStore):
+    """rebuild_index must acquire get_workspace_index_lock(workspace_id) around index mutation."""
+    ws = "test-lock-ws"
+    with patch(
+        "services.knowledge.document_store.get_workspace_index_lock"
+    ) as mock_lock_fn:
+        mock_lock = MagicMock()
+        mock_lock_fn.return_value = mock_lock
+
+        doc_store.rebuild_index(ws)
+
+        mock_lock_fn.assert_called_with(ws)
+        mock_lock.__enter__.assert_called_once()
+        mock_lock.__exit__.assert_called_once()
+
+

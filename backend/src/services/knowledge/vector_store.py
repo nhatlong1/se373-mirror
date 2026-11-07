@@ -222,6 +222,50 @@ class VectorStore:
         )
         return count
 
+    def count_points(
+        self,
+        workspace_id: str,
+        doc_id: str | None = None,
+        content_sha256: str | None = None,
+    ) -> int:
+        """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection."""
+        valid_id = validate_workspace_id(workspace_id)
+        collection_name = self.get_workspace_collection_name(valid_id)
+
+        must_conditions: list[models.FieldCondition] = []
+        if doc_id is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="doc_id",
+                    match=models.MatchValue(value=doc_id),
+                )
+            )
+        if content_sha256 is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="content_sha256",
+                    match=models.MatchValue(value=content_sha256),
+                )
+            )
+
+        count_filter = models.Filter(must=must_conditions) if must_conditions else None
+
+        try:
+            res = self._client.count(
+                collection_name=collection_name,
+                count_filter=count_filter,
+                exact=True,
+            )
+            return res.count
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return 0
+            raise
+        except ValueError as exc:
+            if "not found" in str(exc).lower():
+                return 0
+            raise
+
     def dense_query(
         self,
         workspace_id: str,

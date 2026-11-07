@@ -85,6 +85,9 @@ class FakeS3Client:
             self.buckets[Bucket] = {}
         return {}
 
+    def list_buckets(self) -> dict[str, Any]:
+        return {"Buckets": [{"Name": b} for b in sorted(self.buckets.keys())]}
+
     def put_object(
         self,
         Bucket: str,

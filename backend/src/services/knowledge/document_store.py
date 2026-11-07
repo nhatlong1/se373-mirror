@@ -114,6 +114,8 @@ def normalize_doc_id(doc_id: str) -> str:
 class DocumentStore:
     """Manages raw document versioning, manifests, and audit logging in S3."""
 
+    WORKSPACE_BUCKET_PREFIX: str = "ws-"
+
     def __init__(
         self,
         endpoint_url: str | None = None,
@@ -148,11 +150,11 @@ class DocumentStore:
             config=Config(max_pool_connections=self.max_pool_connections),
         )
 
-    @staticmethod
-    def get_workspace_bucket(workspace_id: str) -> str:
+    @classmethod
+    def get_workspace_bucket(cls, workspace_id: str) -> str:
         """Derive standard workspace bucket name from workspace identifier."""
         valid_id = validate_workspace_id(workspace_id)
-        return f"ws-{valid_id}"
+        return f"{cls.WORKSPACE_BUCKET_PREFIX}{valid_id}"
 
     @staticmethod
     def get_doc_key(doc_id: str) -> str:
@@ -192,6 +194,21 @@ class DocumentStore:
             if error_code in ("404", "NoSuchBucket", "NotFound") or status_code == 404:
                 return False
             raise
+
+    def list_workspaces(self) -> list[str]:
+        """Discover and return all workspace IDs from S3 bucket prefixes."""
+        resp = self._s3.list_buckets()
+        workspaces: list[str] = []
+        for b in resp.get("Buckets", []):
+            name = b.get("Name", "")
+            if name.startswith(self.WORKSPACE_BUCKET_PREFIX):
+                ws_id = name[len(self.WORKSPACE_BUCKET_PREFIX) :]
+                try:
+                    validate_workspace_id(ws_id)
+                    workspaces.append(ws_id)
+                except ValueError:
+                    continue
+        return sorted(workspaces)
 
     def ensure_bucket_exists(self, workspace_id: str) -> str:
         """Ensure the tenant-isolated bucket exists in S3-compatible storage."""
@@ -1029,11 +1046,12 @@ class DocumentStore:
             documents=entries,
         )
 
-        self._s3.put_object(
-            Bucket=bucket,
-            Key=self.get_index_key(),
-            Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
+        with get_workspace_index_lock(workspace_id):
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_index_key(),
+                Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
 
         return directory_index

@@ -148,6 +148,12 @@ class Settings(BaseSchema):
         description="Template for sentence similarity queries (placeholder: {query}).",
     )
 
+    # Knowledge Base Startup Reconciliation
+    knowledge_reconcile_on_startup: bool = Field(
+        default=True,
+        description="Whether to run crash recovery and state reconciliation pass across knowledge collections on startup.",
+    )
+
     # Model providers (Dual-provider architecture: Google/Vertex AI & OpenAI-compatible)
     model_provider: ModelProvider = Field(
         default=ModelProvider.OPENAI,
@@ -330,6 +336,9 @@ def load_settings() -> Settings:
         ),
         embedding_task_similarity_prompt=os.getenv(
             "EMBEDDING_TASK_SIMILARITY_PROMPT", "task: sentence similarity | query: {query}"
+        ),
+        knowledge_reconcile_on_startup=_parse_bool(
+            os.getenv("KNOWLEDGE_RECONCILE_ON_STARTUP"), True
         ),
         model_provider=os.getenv("MODEL_PROVIDER", "openai"),
         openai_api_key=os.getenv("OPENAI_API_KEY"),

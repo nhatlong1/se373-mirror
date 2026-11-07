@@ -4,9 +4,11 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
+from core.config import get_settings
 from services.knowledge.admission import AdmissionGate, QueueFullError
 from services.knowledge.document_store import DocumentStore, normalize_doc_id
 from services.knowledge.embedder import KnowledgeEmbedder
@@ -21,6 +23,7 @@ from services.knowledge.schemas import (
     DirectoryIndex,
     DocumentManifest,
     DocumentMetadata,
+    DocumentState,
     OperationEvent,
     OperationHandle,
     OperationKind,
@@ -607,6 +610,131 @@ class KnowledgeService:
         """Signal cooperative cancellation for an operation."""
         return self._gate.cancel_directory(op_id)
 
-    async def reconcile(self, workspace_id: str | None = None) -> dict:
-        """Stub for reconciliation pass (detailed in Phase 5 Task 2)."""
-        return {"reconciled": True, "workspace_id": workspace_id}
+    async def startup(self) -> None:
+        """Perform startup initialization and conditional crash recovery reconciliation."""
+        settings = get_settings()
+        if settings.knowledge_reconcile_on_startup:
+            await self.reconcile()
+
+    async def reconcile(
+        self,
+        workspace_id: str | None = None,
+        actor: str = "reconcile",
+    ) -> dict[str, Any]:
+        """Perform crash recovery and state reconciliation across workspaces.
+
+        Recovers stranded STORED documents by triggering indexing under admission gate
+        concurrency limits, repairs ACTIVE documents with point count desynchronization,
+        purges stale vectors, and cleans up lingering points for RETRACTED documents.
+        Yields cleanly to any documents actively executing in AdmissionGate.
+        """
+        loop = asyncio.get_running_loop()
+
+        workspaces = (
+            [workspace_id]
+            if workspace_id is not None
+            else await loop.run_in_executor(
+                self._executor, self.document_store.list_workspaces
+            )
+        )
+        documents_checked = 0
+        resumed_stored = 0
+        repaired_active = 0
+        skipped_in_flight = 0
+        purged_retracted = 0
+
+        for ws in workspaces:
+            idx = await loop.run_in_executor(
+                self._executor, self.document_store.rebuild_index, ws
+            )
+            for entry in idx.documents:
+                documents_checked += 1
+                manifest = await loop.run_in_executor(
+                    self._executor, self.document_store.get_manifest, ws, entry.doc_key
+                )
+                if manifest is None:
+                    continue
+
+                # In-flight guard: skip documents currently undergoing active processing
+                if self._gate.is_active(ws, manifest.doc_id):
+                    skipped_in_flight += 1
+                    continue
+
+                if manifest.state == DocumentState.STORED:
+                    async with self._gate.admit(ws, manifest.doc_id):
+                        await loop.run_in_executor(
+                            self._executor,
+                            partial(
+                                self._pipeline.reindex,
+                                ws,
+                                manifest.doc_id,
+                                actor=actor,
+                            ),
+                        )
+                    resumed_stored += 1
+                elif manifest.state == DocumentState.ACTIVE:
+                    if manifest.active_version is not None:
+                        meta = await loop.run_in_executor(
+                            self._executor,
+                            self.document_store.get_version_metadata,
+                            ws,
+                            entry.doc_key,
+                            manifest.active_version,
+                        )
+                        if meta is not None and meta.chunk_count is not None:
+                            pt_count = await loop.run_in_executor(
+                                self._executor,
+                                partial(
+                                    self.vector_store.count_points,
+                                    ws,
+                                    doc_id=manifest.doc_id,
+                                    content_sha256=manifest.active_sha256,
+                                ),
+                            )
+                            if pt_count != meta.chunk_count:
+                                async with self._gate.admit(ws, manifest.doc_id):
+                                    await loop.run_in_executor(
+                                        self._executor,
+                                        partial(
+                                            self._pipeline.reindex,
+                                            ws,
+                                            manifest.doc_id,
+                                            actor=actor,
+                                        ),
+                                    )
+                                repaired_active += 1
+                            else:
+                                if manifest.active_sha256 is not None:
+                                    await loop.run_in_executor(
+                                        self._executor,
+                                        self.vector_store.delete_stale_chunks,
+                                        ws,
+                                        manifest.doc_id,
+                                        manifest.active_sha256,
+                                    )
+                elif manifest.state == DocumentState.RETRACTED:
+                    pt_count = await loop.run_in_executor(
+                        self._executor,
+                        partial(
+                            self.vector_store.count_points,
+                            ws,
+                            doc_id=manifest.doc_id,
+                        ),
+                    )
+                    if pt_count > 0:
+                        await loop.run_in_executor(
+                            self._executor,
+                            self.vector_store.delete_document_chunks,
+                            ws,
+                            manifest.doc_id,
+                        )
+                        purged_retracted += 1
+
+        return {
+            "workspaces": workspaces,
+            "documents_checked": documents_checked,
+            "resumed_stored": resumed_stored,
+            "repaired_active": repaired_active,
+            "skipped_in_flight": skipped_in_flight,
+            "purged_retracted": purged_retracted,
+        }

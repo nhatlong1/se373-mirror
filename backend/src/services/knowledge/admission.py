@@ -331,6 +331,18 @@ class AdmissionGate:
         finally:
             self.release(workspace_id, doc_id)
 
+    def is_active(self, workspace_id: str, doc_id: str) -> bool:
+        """Check if a specific document is currently undergoing active processing in this workspace.
+
+        Args:
+            workspace_id: Unique identifier of the tenant workspace.
+            doc_id: Normalized path or identifier of the document.
+
+        Returns:
+            True if document is actively admitted and executing, False otherwise.
+        """
+        return self._make_key(workspace_id, doc_id) in self._active_docs
+
     def get_active_doc_count(self, workspace_id: str) -> int:
         """Return the number of currently active documents in a workspace.
 

@@ -310,6 +310,34 @@ def test_get_collection_point_count_logs_info_and_propagates_error(
         vector_store.get_collection_point_count("non-existent-workspace")
 
 
+def test_count_points_filtered(in_memory_qdrant, vector_store):
+    """Test count_points with doc_id and content_sha256 filters."""
+    workspace_id = "tenant-count"
+    c1 = _make_chunk("c1", "doc1.md", "sha_a")
+    c2 = _make_chunk("c2", "doc1.md", "sha_a")
+    c3 = _make_chunk("c3", "doc1.md", "sha_b")
+    c4 = _make_chunk("c4", "doc2.md", "sha_c")
+
+    vector_store.upsert_chunks(workspace_id, [c1, c2, c3, c4])
+
+    assert vector_store.count_points(workspace_id) == 4
+    assert vector_store.count_points(workspace_id, doc_id="doc1.md") == 3
+    assert (
+        vector_store.count_points(
+            workspace_id, doc_id="doc1.md", content_sha256="sha_a"
+        )
+        == 2
+    )
+    assert (
+        vector_store.count_points(
+            workspace_id, doc_id="doc1.md", content_sha256="sha_b"
+        )
+        == 1
+    )
+    assert vector_store.count_points("nonexistent-workspace") == 0
+
+
+
 def test_hybrid_query_calls_query_points_with_correct_parameters():
     """Assert direct query_points call on ws-{workspace_id} with dense and sparse prefetch and RRF fusion without collection_exists."""
     mock_client = MagicMock()
