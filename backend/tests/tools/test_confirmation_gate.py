@@ -27,6 +27,7 @@ from tools import (
     build_tools,
     load_workspace,
 )
+from tools.confirmation import new_action_id
 
 WS = "moc-mien-florist"
 CANCEL = {"booking_code": "TV2003", "phone": "0939111222"}  # tư vấn studio 18/10 09:00
@@ -451,6 +452,11 @@ def test_no_raw_pii_on_disk(server_env):
     assert phone.encode() not in checkpoints
     assert name.encode() not in checkpoints  # tham số thô chỉ nằm trong bản niêm phong
     assert phone.encode() not in (server_env.tmp_path / "pending.db").read_bytes()
+
+
+def test_action_ids_never_look_like_pii():
+    """Mã hex có khoảng 3% tình cờ chứa dãy số giống thẻ / CCCD, làm quét PII báo nhầm."""
+    assert scan_for_unmasked_pii([new_action_id() for _ in range(5000)]) == []
 
 
 def test_customer_reply_is_masked_before_reaching_the_checkpoint(server_env):

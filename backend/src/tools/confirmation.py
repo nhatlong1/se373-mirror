@@ -21,6 +21,7 @@ Mọi đề xuất và quyết định (kèm tin nhắn xác nhận của khách
 
 from __future__ import annotations
 
+import base64
 import json
 import operator
 import sqlite3
@@ -335,6 +336,11 @@ class PendingActionStore:
         return actions[-1] if actions else None
 
 
+def new_action_id() -> str:
+    """Mã đề xuất dạng base32: mã hex có khoảng 3% tình cờ chứa dãy số giống số thẻ / CCCD."""
+    return base64.b32encode(uuid.uuid4().bytes).decode().rstrip("=").lower()
+
+
 def _material(args: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in args.items() if k not in NON_MATERIAL_FIELDS}
 
@@ -561,7 +567,7 @@ class ConfirmationGate:
         if paused is not None:
             self.store.save(paused[0].model_copy(update={"status": "superseded"}))
         action = PendingAction(
-            action_id=uuid.uuid4().hex,
+            action_id=new_action_id(),
             workspace_id=ctx.workspace_id,
             conversation_id=ctx.conversation_id,
             tool_name=tool_name,
