@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import uuid
 from typing import Any
 
@@ -22,6 +23,11 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from agents.uc03_agent.prompt import build_uc03_system_prompt
 from memory.compaction import compact_conversation, should_compact
 from memory.config import get_checkpoint_dir
+from memory.customer_profile import (
+    CustomerProfile,
+    CustomerProfileStore,
+    default_profile_store,
+)
 from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
 from observability.tracer import HelpdeskTraceCallbackHandler
@@ -59,7 +65,7 @@ SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi t
 
 
 class UC03Agent:
-    """Agent loop for UC-03: binds tools, enforces step limits, traces execution, and preserves state via checkpointer."""
+    """Agent loop for UC-03: binds tools, enforces step limits, traces execution, preserves state via checkpointer, and recalls returning customer profiles."""
 
     def __init__(
         self,
@@ -73,6 +79,7 @@ class UC03Agent:
         checkpointer: SqliteSaver | None = None,
         ticket_service: TicketService | None = None,
         compaction_threshold: int | None = None,
+        profile_store: CustomerProfileStore | None = None,
     ):
         self.workspace_id = workspace_id
         self._llm = llm
@@ -81,6 +88,8 @@ class UC03Agent:
         self._guard = identity_guard or IdentityGuard()
         # UC-04 tickets live in BizCare's SQLite (data/tickets.db); the file opens on the first ticket tool call.
         self.tickets = ticket_service or default_ticket_service()
+        # UC-06 long-term customer profiles store
+        self._profile_store = profile_store or default_profile_store()
 
         # Load workspace first to validate workspace existence and prevent path traversal
         if service is not None:
@@ -126,6 +135,10 @@ class UC03Agent:
     @property
     def memory_manager(self) -> ConversationMemoryManager:
         return self._memory
+
+    @property
+    def profile_store(self) -> CustomerProfileStore:
+        return self._profile_store
 
     @staticmethod
     def _remember_verified(
@@ -196,6 +209,58 @@ class UC03Agent:
         )
         tracer.user_input = message
         tracer.root_run_id = run_id
+
+        # 1.1. Check for customer data erasure request (BizCare §3.7.a, EV-MEMORY-06, de_tai_03 UC-06)
+        erasure_pattern = re.compile(
+            r"\b(?:xóa|xoá|hủy|huỷ|quên)\s+(?:thông tin|dữ liệu|hồ sơ|thông tin cá nhân|tất cả thông tin)\s*(?:của tôi|của em|của anh|của chị)?\b|"
+            r"\b(?:yêu cầu\s+)?(?:xóa|xoá)\s+(?:dữ liệu|hồ sơ|thông tin)\b",
+            re.IGNORECASE,
+        )
+        if erasure_pattern.search(message):
+            phone_num = state.verified_info.get("phone")
+            if not phone_num:
+                m_digits = re.search(r"(?<!\d)(?:(?:\+84|0)\d{9})(?!\d)", re.sub(r"[ -]", "", message))
+                if m_digits:
+                    phone_num = m_digits.group(0)
+
+            if phone_num:
+                self._profile_store.delete_profile(
+                    workspace_id=self.workspace_id,
+                    customer_id=phone_num,
+                    reason="customer_request",
+                    operator="customer",
+                )
+
+            # Purge session state and checkpoints completely (agent forgets old information)
+            state.verified_info.clear()
+            state.summary = None
+            state.metadata.clear()
+            state.primary_intent = None
+            self._memory.clear_state(session_id)
+
+            erasure_reply = (
+                "Dạ, em đã thực hiện xóa toàn bộ thông tin cá nhân và hồ sơ của anh/chị trên hệ thống theo yêu cầu ạ. "
+                "Em rất tiếc và hy vọng có cơ hội phục vụ anh/chị lần sau."
+            )
+            try:
+                tracer._finalize_and_save(status="success")
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Failed to finalize trace: %s", e)
+
+            return {
+                "reply": erasure_reply,
+                "run_id": run_id,
+                "tool_calls_count": 0,
+                "ungrounded_facts": [],
+                "messages": [
+                    HumanMessage(content=message).model_dump(),
+                    AIMessage(content=erasure_reply).model_dump(),
+                ],
+                "trace": tracer.final_trace,
+                "verified_info": {},
+                "primary_intent": None,
+                "is_resumed": False,
+            }
 
         # 2. Check for health consent workflow interception
         consent_reply, updated_meta = process_health_consent_turn(
@@ -333,6 +398,46 @@ class UC03Agent:
             context_guidance = (
                 f"\n\n[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{state.summary}\n"
             )
+
+        # 3.1. Check returning customer profile in long-term memory (BizCare §3.7.a, EV-MEMORY-03, EV-MEMORY-04)
+        active_phone = state.verified_info.get("phone")
+        if not active_phone:
+            m_phone = re.search(r"(?<!\d)(?:(?:\+84|0)\d{9})(?!\d)", re.sub(r"[ -]", "", message))
+            if m_phone:
+                active_phone = m_phone.group(0)
+
+        customer_profile: CustomerProfile | None = None
+        if active_phone:
+            customer_profile = self._profile_store.get_profile(
+                workspace_id=self.workspace_id,
+                customer_id=active_phone,
+                check_retention=True,
+            )
+            if customer_profile:
+                # Refresh interaction date (extends 30-day retention window)
+                self._profile_store.update_interaction(self.workspace_id, active_phone)
+
+        if customer_profile:
+            profile_lines = []
+            if customer_profile.salutation and customer_profile.full_name:
+                profile_lines.append(f"- Khách hàng thân thiết: {customer_profile.salutation} {customer_profile.full_name}")
+            elif customer_profile.full_name:
+                profile_lines.append(f"- Khách hàng thân thiết: {customer_profile.full_name}")
+            if customer_profile.preferred_services:
+                profile_lines.append(f"- Dịch vụ/mặt hàng thường dùng: {', '.join(customer_profile.preferred_services)}")
+            if customer_profile.ticket_history:
+                profile_lines.append(f"- Lịch sử ticket hỗ trợ: {', '.join(customer_profile.ticket_history)}")
+            for attr_k, attr_v in customer_profile.attributes.items():
+                profile_lines.append(f"- {attr_k}: {attr_v}")
+
+            if profile_lines:
+                context_guidance += (
+                    "\n\n[HỒ SƠ KHÁCH HÀNG THÂN THIẾT QUAY LẠI - LỚP NHỚ DÀI HẠN UC-06]:\n"
+                    + "\n".join(profile_lines)
+                    + "\n(HƯỚNG DẪN QUAN TRỌNG:"
+                    "\n1. Đây là khách hàng quay lại. Hãy tự nhiên sử dụng thông tin trong hồ sơ trên (ví dụ: chào xưng hô đúng tên, gợi ý đúng dịch vụ thường dùng hoặc size giày/liệu trình đã lưu nếu liên quan đến yêu cầu của khách)."
+                    "\n2. NGUYÊN TẮC BẢO VỆ (EV-MEMORY-04): Nếu khách hàng đưa ra yêu cầu mới KHÔNG LIÊN QUAN hoặc KHÔNG THỂ sử dụng thông tin trong hồ sơ (ví dụ: mua món mới chưa có, đổi người nhận, địa chỉ mới chưa có), TUYỆT ĐỐI KHÔNG tự tiện áp đặt hoặc suy diễn thông tin cũ; hãy lịch sự hỏi khách hàng để xác nhận đầy đủ.)"
+                )
 
         # 5. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
         detected_sensitive = detect_sensitive_pii(message)
@@ -543,6 +648,32 @@ class UC03Agent:
             messages=messages_to_save,
             run_id=run_id,
         )
+
+        # 5. Automatically record/update verified identity into CustomerProfileStore
+        verified_phone = saved_state.verified_info.get("phone")
+        if verified_phone:
+            try:
+                prof = self._profile_store.get_profile(self.workspace_id, verified_phone, check_retention=False)
+                if not prof:
+                    prof = CustomerProfile(
+                        workspace_id=self.workspace_id,
+                        customer_id=verified_phone,
+                        full_name=saved_state.verified_info.get("customer_name"),
+                    )
+                else:
+                    if saved_state.verified_info.get("customer_name") and not prof.full_name:
+                        prof.full_name = saved_state.verified_info.get("customer_name")
+
+                # If tickets were generated in this turn, record to profile ticket history
+                for t_out in tool_outputs:
+                    t_data = t_out.get("data") if isinstance(t_out.get("data"), dict) else t_out
+                    t_id = t_data.get("ticket_id") if isinstance(t_data, dict) else None
+                    if t_id and t_id not in prof.ticket_history:
+                        prof.ticket_history.append(t_id)
+
+                self._profile_store.save_profile(prof)
+            except Exception as prof_err:  # noqa: BLE001
+                logger.warning("Failed to auto-update customer profile: %s", prof_err)
 
         # Finalize and persist trace
         try:
