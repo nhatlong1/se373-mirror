@@ -7,10 +7,11 @@
 - **Mã kịch bản kiểm thử (DoD):** **EV-MEMORY-03**, **EV-MEMORY-04**, **EV-MEMORY-06**, **EV-MEMORY-07**, **EV-MEMORY-08**.
 - **Người phụ trách:** Thuận (`ThuanTran161`).
 - **Reviewer:** Long.
-- **Phụ thuộc:** P2-T1 (`ConversationMemoryManager`), P2-T2 (`pii_mask`, `consent`).
+- **Phụ thuộc:** P2-T1 (`ConversationMemoryManager`), P2-T2 (`pii_mask`, `consent`, `PiiSecurityHook`).
 - **Tiêu chuẩn tuân thủ:**
   - **BizCare §3.7.a** (hồ sơ khách hàng chỉ lưu allowlist; dữ liệu nhạy cảm bị lọc trước khi lưu; multi-tenant phân vùng theo workspace; tự động xóa sau 30 ngày không tương tác; API xem/xóa kèm audit log).
   - **BizCare §3.7.b gạch 5** (audit log lưu trữ append-only, ghi nhận đầy đủ sự kiện xóa/hết hạn/xem hồ sơ).
+  - **BizCare §4.2** (Lớp an toàn và tuân thủ: Single centralized interceptor hook `PiiSecurityHook` áp dụng cho mọi thao tác ghi lưu trữ).
   - **de_tai_03 §UC-06** (hồ sơ khách quay lại lưu giữ 30–90 ngày tùy workspace cấu hình; agent nhận diện khách quay lại để cá nhân hóa; xóa dữ liệu khi có yêu cầu).
 
 ---
@@ -29,7 +30,7 @@ Hệ thống thiết lập cơ chế cấu hình phân tầng ưu tiên (hierarc
 
 ---
 
-## 3. Chính Sách Allowlist & Lọc Dữ Liệu Nhạy Cảm
+## 3. Chính Sách Allowlist & Tích Hợp PiiSecurityHook (P2-T2)
 
 Hồ sơ dài hạn (`CustomerProfile`) áp dụng nguyên tắc **Zero-Trust**: chỉ những trường nằm trong danh sách trắng (`PROFILE_ALLOWLIST_KEYS`) mới được lưu:
 - `full_name`: Tên khách hàng.
@@ -38,13 +39,19 @@ Hồ sơ dài hạn (`CustomerProfile`) áp dụng nguyên tắc **Zero-Trust**:
 - `ticket_history`: Lịch sử các ticket hỗ trợ (`TCK-...`).
 - `shoe_size`, `treatment_plan`, `preferred_branch`, `preferred_florist`...
 
-### Ngăn Chặn Dữ Liệu Nhạy Cảm
-Hàm `sanitize_profile_value()` tự động phát hiện và che sạch các thông tin nhạy cảm trước khi ghi xuống cơ sở dữ liệu:
-- **CCCD (12 chữ số):** `[REDACTED_CCCD]`.
-- **Thẻ ngân hàng / Visa / Master (13–19 chữ số):** `[REDACTED_CARD]`.
-- **Mật khẩu (Password):** `[REDACTED_PASSWORD]`.
-- **Mã OTP xác thực:** `[REDACTED_OTP]`.
-- **Secret Tokens (Bearer, sk-..., ghp-...):** `[REDACTED_SECRET]`.
+### 3.1. Tuyệt Đối Không Lưu Dữ Liệu Cấm
+Danh sách trường cấm kỵ (`FORBIDDEN_SENSITIVE_KEYS`) bị loại bỏ hoàn toàn nếu xuất hiện trong attributes: `cccd`, `cmnd`, `card`, `card_number`, `bank_account`, `password`, `secret`, `token`, `otp`, `cvv`, `pin`, `medical_history`.
+
+### 3.2. Lọc Dữ Liệu Nhạy Cảm Qua Centralized Hook (BizCare §4.2)
+Tuân thủ nghiêm ngặt ràng buộc *"Dữ liệu hồ sơ đi qua `pii_mask` trước khi lưu (P2-T2)"*:
+- Mở rộng `PersistenceTarget` của `PiiSecurityHook` thêm target `"profile"`.
+- Cung cấp hàm hook tập trung `mask_for_profile()`.
+- Mọi dữ liệu trước khi `CustomerProfileStore.save_profile()` ghi xuống SQLite đều đi qua `mask_for_profile()`, đảm bảo zero-bypass và che sạch các thông tin nhạy cảm:
+  - **CCCD (12 chữ số):** `[REDACTED_CCCD]`.
+  - **Thẻ ngân hàng / Visa / Master (13–19 chữ số):** `[REDACTED_CARD]`.
+  - **Mật khẩu (Password):** `[REDACTED_PASSWORD]`.
+  - **Mã OTP xác thực:** `[REDACTED_OTP]`.
+  - **Secret Tokens (Bearer, sk-..., ghp-...):** `[REDACTED_SECRET]`.
 
 ---
 
@@ -131,7 +138,7 @@ backend/tests/test_profile_endpoint.py .....                             [100%]
 evals/memory/test_ev_memory_03_04_06_07_08.py .....                      [100%]
 
 [EV-MEMORY-03] Recall Rate: 100.0% (3/3)
-============================== 16 passed in 46s ===============================
+============================== 16 passed in 52s ===============================
 ```
 
 ### Bảng Tổng Hợp Tiêu Chí Nghiệm Thu
