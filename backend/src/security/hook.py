@@ -9,13 +9,40 @@ Enforces BizCare §4.2:
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Literal
 
-from security.pii_mask import mask_sensitive_payload, mask_text_comprehensive
+from security.constants import (
+    REDACTED_CARD,
+    REDACTED_CCCD,
+    REDACTED_OTP,
+    REDACTED_PASSWORD,
+    REDACTED_SECRET,
+)
+from security.pii_mask import (
+    _SPECIAL_PATTERNS,
+    mask_sensitive_payload,
+    mask_text_comprehensive,
+)
 
-PersistenceTarget = Literal["memory", "checkpoint", "trace", "log"]
+PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile"]
 
 _logger = logging.getLogger("bizcare.security.hook")
+
+_CCCD_RE = re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)")
+_CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+
+
+def mask_profile_value(value: Any) -> Any:
+    """Mask sensitive credentials (CCCD, card, password, OTP, secrets) while keeping profile names/services intact."""
+    if not isinstance(value, str):
+        return value
+    sanitized = value
+    for pattern, rep in _SPECIAL_PATTERNS:
+        sanitized = pattern.sub(rep, sanitized)
+    sanitized = _CCCD_RE.sub(REDACTED_CCCD, sanitized)
+    sanitized = _CARD_RE.sub(REDACTED_CARD, sanitized)
+    return sanitized
 
 
 class PiiSecurityHook:
@@ -38,6 +65,23 @@ class PiiSecurityHook:
             return None
 
         self._intercept_count += 1
+
+        if target == "profile":
+            if isinstance(payload, str):
+                return mask_profile_value(payload)
+            if isinstance(payload, dict):
+                cleaned = dict(payload)
+                if "full_name" in cleaned and isinstance(cleaned["full_name"], str):
+                    cleaned["full_name"] = mask_profile_value(cleaned["full_name"])
+                if "preferred_services" in cleaned and isinstance(cleaned["preferred_services"], list):
+                    cleaned["preferred_services"] = [
+                        mask_profile_value(s) for s in cleaned["preferred_services"] if isinstance(s, str)
+                    ]
+                if "attributes" in cleaned and isinstance(cleaned["attributes"], dict):
+                    cleaned["attributes"] = {
+                        k: mask_profile_value(v) for k, v in cleaned["attributes"].items()
+                    }
+                return cleaned
 
         if isinstance(payload, str):
             return mask_text_comprehensive(payload)
@@ -75,3 +119,8 @@ def mask_for_trace(payload: Any) -> Any:
 def mask_for_log(payload: Any) -> Any:
     """Centralized sanitization for writing to application logs."""
     return get_security_hook().sanitize(payload, "log")
+
+
+def mask_for_profile(payload: Any) -> Any:
+    """Centralized sanitization for writing to customer profile store (UC-06)."""
+    return get_security_hook().sanitize(payload, "profile")

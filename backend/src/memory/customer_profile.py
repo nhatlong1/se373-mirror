@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from memory.config import get_checkpoint_base_dir
 from security.consent import get_audit_dir
+from security.hook import mask_for_profile
 
 logger = logging.getLogger("bizcare.memory.customer_profile")
 
@@ -97,12 +98,13 @@ _SENSITIVE_DATA_PATTERNS = [
 
 
 def sanitize_profile_value(value: Any) -> Any:
-    """Mask sensitive credentials (CCCD, cards, passwords, secrets) while keeping names/services intact."""
+    """Mask sensitive credentials (CCCD, cards, passwords, secrets) through pii_mask (P2-T2) while keeping names/services intact."""
     if not isinstance(value, str):
         return value
     sanitized = value
     for pattern, replacement in _SENSITIVE_DATA_PATTERNS:
         sanitized = pattern.sub(replacement, sanitized)
+    sanitized = mask_for_profile(sanitized)
     return sanitized
 
 
@@ -318,54 +320,64 @@ class CustomerProfileStore:
                 self._shared_mem_conn.row_factory = sqlite3.Row
             return self._shared_mem_conn
 
-        p = Path(self.db_path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(p), timeout=self.timeout)
+        conn = sqlite3.connect(self.db_path, timeout=self.timeout)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
         return conn
 
     def _ensure_schema(self) -> None:
-        with self._lock:
-            conn = self._get_connection()
-            try:
-                conn.executescript(SCHEMA)
-                conn.commit()
-            finally:
-                if not self._in_memory:
-                    conn.close()
+        def _init(conn: sqlite3.Connection):
+            conn.executescript(SCHEMA)
+
+        self._execute_with_retry(_init)
 
     def _execute_with_retry(self, operation: Callable[[sqlite3.Connection], Any]) -> Any:
-        last_err: Exception | None = None
-        for attempt in range(1 + self.max_retries):
-            with self._lock:
-                conn = self._get_connection()
+        attempts = 0
+        last_error: Exception | None = None
+
+        with self._lock:
+            conn = self._get_connection()
+            while attempts <= self.max_retries:
                 try:
-                    result = operation(conn)
-                    conn.commit()
-                    return result
-                except (sqlite3.OperationalError, sqlite3.DatabaseError) as err:
-                    conn.rollback()
-                    last_err = err
-                    logger.warning(
-                        "CustomerProfileStore DB error on attempt %d: %s",
-                        attempt + 1,
-                        err,
-                    )
-                finally:
+                    with conn:
+                        res = operation(conn)
                     if not self._in_memory:
                         conn.close()
-            if attempt < self.max_retries:
-                self._sleep(self.backoff_seconds * (2 ** attempt))
-        raise CustomerProfileStoreUnavailable(f"DB failed after retries: {last_err}") from last_err
+                    return res
+                except sqlite3.OperationalError as exc:
+                    last_error = exc
+                    msg = str(exc).lower()
+                    if "locked" in msg or "busy" in msg:
+                        attempts += 1
+                        if attempts <= self.max_retries:
+                            self._sleep(self.backoff_seconds * (2 ** (attempts - 1)))
+                            continue
+                    if not self._in_memory:
+                        conn.close()
+                    raise
+                except Exception as exc:
+                    if not self._in_memory:
+                        conn.close()
+                    raise exc
+
+            if not self._in_memory:
+                conn.close()
+            raise CustomerProfileStoreUnavailable(
+                f"Customer profiles database unavailable after {self.max_retries} retries"
+            ) from last_error
 
     def get_profile(
         self,
         workspace_id: str,
         customer_id: str,
+        *,
         check_retention: bool = True,
         now: datetime.datetime | None = None,
     ) -> CustomerProfile | None:
-        """Retrieve customer profile for a given workspace and customer ID."""
+        """Fetch customer profile.
+
+        If retention expired and check_retention=True, automatically deletes profile and records audit log.
+        """
         if not workspace_id or not customer_id:
             return None
 
@@ -375,7 +387,7 @@ class CustomerProfileStore:
         def _fetch(conn: sqlite3.Connection):
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT data_json, expires_at FROM customer_profiles WHERE workspace_id = ? AND customer_id = ?",
+                "SELECT data_json, last_interaction_at, expires_at FROM customer_profiles WHERE workspace_id = ? AND customer_id = ?",
                 (clean_ws, clean_cust),
             )
             return cursor.fetchone()
@@ -384,9 +396,15 @@ class CustomerProfileStore:
         if not row:
             return None
 
-        data_json, expires_at_str = row["data_json"], row["expires_at"]
-        data = json.loads(data_json)
-        profile = CustomerProfile(**data)
+        data_json = row["data_json"]
+        expires_at_str = row["expires_at"]
+
+        try:
+            profile_data = json.loads(data_json)
+            profile = CustomerProfile(**profile_data)
+        except Exception as err:
+            logger.warning("Failed to deserialize customer profile for %s: %s", clean_cust, err)
+            return None
 
         # Enforce automated 30-day retention expiration (BizCare §3.7.a, EV-MEMORY-08)
         if check_retention and profile.is_expired(now):
@@ -411,12 +429,13 @@ class CustomerProfileStore:
         profile: CustomerProfile,
         base_dir: str | Path | None = None,
     ) -> CustomerProfile:
-        """Save or update customer profile, enforcing allowlist and PII filtering."""
+        """Save or update customer profile, enforcing allowlist and PII filtering via centralized hook."""
         workspace_id = profile.workspace_id.strip()
         customer_id = profile.customer_id.strip()
 
-        # Enforce allowlist filtering and sanitize data
+        # Enforce allowlist filtering and sanitize data through pii_mask (P2-T2, BizCare §3.7.a, §4.2)
         sanitized_data = profile.filter_to_allowlist()
+        sanitized_data = mask_for_profile(sanitized_data)
         now_dt = datetime.datetime.now(datetime.timezone.utc)
         sanitized_data["updated_at"] = now_dt.isoformat()
 
