@@ -84,7 +84,7 @@ def _get_client():
 # Mã nghiệp vụ KHÔNG phải PII: mã đơn MMxxxx, đăng ký gói MSxxxx, lịch TVxxxx/BKSxxxx,
 # yêu cầu YCxxxx/RQxxxx, gói định kỳ GDxxxx, mã hội viên MBxxxx. Model đôi khi nhận nhầm
 # mã số thành account_number; che mã thì tra cứu/duyệt không còn chạy được, nên bỏ qua.
-_BUSINESS_CODE_RE = re.compile(r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB)\d{3,}\b")
+_BUSINESS_CODE_RE = re.compile(r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB|TCK|TK)(?:-[A-Za-z0-9]+)*-?\d{3,}\b", re.IGNORECASE)
 
 # Placeholders đã được che từ trước (tránh model phân loại nhầm phần chữ trong placeholder thành PII khác)
 _PLACEHOLDER_RE = re.compile(r"\[[A-ZÀ-Ỹa-z\s_]+\]")

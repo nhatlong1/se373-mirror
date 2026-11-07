@@ -21,6 +21,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_system_prompt
 from memory.manager import ConversationMemoryManager
+from memory.compaction import compact_conversation, should_compact
 from observability.tracer import HelpdeskTraceCallbackHandler
 from security.agent_guard import (
     detect_sensitive_pii,
@@ -60,10 +61,12 @@ class UC03Agent:
         memory_manager: ConversationMemoryManager | None = None,
         checkpointer: SqliteSaver | None = None,
         ticket_service: TicketService | None = None,
+        compaction_threshold: int | None = None,
     ):
         self.workspace_id = workspace_id
         self._llm = llm
         self.max_tool_calls = max_tool_calls
+        self.compaction_threshold = compaction_threshold
         self._gate = confirmation_gate or ConfirmationGate(PendingActionStore())
         self._guard = identity_guard or IdentityGuard()
         # UC-04 tickets live in BizCare's SQLite (data/tickets.db); the file opens on the first ticket tool call.
@@ -215,6 +218,15 @@ class UC03Agent:
                     + "\n".join(context_lines)
                     + "\nTUYỆT ĐỐI KHÔNG hỏi lại khách hàng những thông tin đã xác minh ở trên. Hãy sử dụng trực tiếp để xử lý yêu cầu tiếp theo của khách."
                 )
+            if state.summary:
+                context_guidance = (
+                    f"\n\n[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{state.summary}\n"
+                    + context_guidance
+                )
+        elif state.summary:
+            context_guidance = (
+                f"\n\n[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{state.summary}\n"
+            )
 
         # 4. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
         detected_sensitive = detect_sensitive_pii(message)
@@ -361,12 +373,39 @@ class UC03Agent:
             except Exception as e:  # noqa: BLE001
                 logger.warning("Grounding check failed: %s", e)
 
-        # 4. Save state & message history back to SQLite checkpointer
+        # 4. Check and perform context compaction if exceeding thresholds (UC-06, BizCare §3.7.a, node 7)
+        messages_to_save = messages
+        if should_compact(
+            workspace_id=self.workspace_id,
+            turn_count=actual_turn_id,
+            message_count=len(messages),
+            custom_threshold=self.compaction_threshold,
+        ):
+            compaction_res = compact_conversation(
+                messages=messages,
+                verified_info=state.verified_info,
+                llm=self.llm,
+            )
+            if compaction_res.compacted and compaction_res.summary:
+                state.summary = compaction_res.summary
+                messages_to_save = compaction_res.pruned_messages
+                logger.info(
+                    "Conversation compacted successfully for session %s (pruned message count: %d)",
+                    session_id,
+                    len(messages_to_save),
+                )
+            else:
+                logger.warning(
+                    "Compaction rejected by validator or failed for session %s: %s. Keeping full history.",
+                    session_id,
+                    compaction_res.error_message,
+                )
+
         state.turn_count = actual_turn_id
         saved_state = self._memory.save_state(
             conversation_id=session_id,
             state=state,
-            messages=messages,
+            messages=messages_to_save,
             run_id=run_id,
         )
 
@@ -391,5 +430,7 @@ class UC03Agent:
             "trace": tracer.final_trace,
             "verified_info": dict(saved_state.verified_info),
             "primary_intent": saved_state.primary_intent,
+            "summary": saved_state.summary,
+            "compacted": bool(saved_state.summary),
             "is_resumed": is_resumed,
         }

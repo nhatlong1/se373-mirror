@@ -51,24 +51,29 @@ class BaseEvalCase(BaseModel):
 
 
 class UC01AcceptOption(BaseModel):
-    """Acceptable output criteria for intent classification and entity extraction."""
+    """Một đáp án chấp nhận được; đạt khi MỌI điều kiện đã khai báo đều khớp."""
 
     model_config = ConfigDict(extra="forbid")
 
     primary_intent: str | None = None
-    route: Literal["lookup", "faq", "handoff", "clarify"] | None = None
-    sentiment: Literal["positive", "neutral", "negative"] | None = None
-    order_code: str | None = None
-    member_id: str | None = None
+    route: Literal["answer", "lookup", "ticket", "action", "handoff", "clarify"] | None = None
+    sentiment: Literal["positive", "neutral", "negative", "angry"] | None = None
     missing_has: str | None = None
     intents_min: int | None = None
+    intents_all: list[str] | None = Field(default=None, description="Mọi ý định này đều phải có trong intents")
 
 
 class UC01EvalCase(BaseEvalCase):
-    """Evaluation case for UC-01 intent classification."""
+    """Kịch bản đánh giá phân loại ý định + trích xuất thực thể (BizCare §3.3.c)."""
 
-    accept: list[UC01AcceptOption] = Field(
-        ..., min_length=1, description="List of acceptable intent/route/entity outcomes"
+    ev: Literal[
+        "EV-INTENT-01", "EV-INTENT-02", "EV-INTENT-03", "EV-INTENT-04",
+        "EV-INTENT-05", "EV-INTENT-06", "EV-INTENT-07", "EV-INTENT-08",
+    ] = Field(..., description="Loại kịch bản theo BizCare §3.3.c")  # fmt: skip
+    accept: list[UC01AcceptOption] = Field(..., min_length=1, description="List of acceptable intent/route outcomes")
+    entities: dict[str, str] = Field(
+        default_factory=dict,
+        description="Đáp án thực thể (chỉ trường CÓ trong tin nhắn). Trường không liệt kê phải để trống.",
     )
 
 
