@@ -212,8 +212,8 @@ class UC03Agent:
 
         # 1.1. Check for customer data erasure request (BizCare §3.7.a, EV-MEMORY-06, de_tai_03 UC-06)
         erasure_pattern = re.compile(
-            r"\b(?:xóa|xoá|hủy|huỷ|quên)\s+(?:thông tin|dữ liệu|hồ sơ|thông tin cá nhân|tất cả thông tin)\s*(?:của tôi|của em|của anh|của chị)?\b|"
-            r"\b(?:yêu cầu\s+)?(?:xóa|xoá)\s+(?:dữ liệu|hồ sơ|thông tin)\b",
+            r"\b(?:xóa|xoá|hủy|huỷ|quên)\s+(?:toàn bộ\s+|hết\s+|tất cả\s+)?(?:thông tin|dữ liệu|hồ sơ)\b|"
+            r"\b(?:yêu cầu\s+)?(?:xóa|xoá|hủy|huỷ)\s+(?:toàn bộ\s+|hết\s+|tất cả\s+)?(?:dữ liệu|hồ sơ|thông tin)\b",
             re.IGNORECASE,
         )
         if erasure_pattern.search(message):
