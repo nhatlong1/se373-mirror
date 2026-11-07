@@ -11,18 +11,17 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agents.uc03_agent.agent import UC03Agent
-from langchain_core.messages import AIMessage
-from memory.checkpoint import close_all_checkpointers
-from memory.manager import ConversationMemoryManager
-from security.consent import ConsentDecision
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
+from langchain_core.messages import AIMessage  # noqa: E402
+from memory.checkpoint import close_all_checkpointers  # noqa: E402
+from memory.manager import ConversationMemoryManager  # noqa: E402
+from security.consent import ConsentDecision  # noqa: E402
 
 
 def test_e2e_ev_memory_05_sensitive_anti_echo_and_zero_storage_leakage(tmp_path):
     workspace_id = "moc-mien-florist"
     session_id = "sess-e2e-ev05-01"
     db_path = tmp_path / "chk_e2e.db"
-    trace_dir = tmp_path / "traces"
 
     mgr = ConversationMemoryManager(workspace_id, db_path=db_path)
     mock_llm = MagicMock()
@@ -34,6 +33,8 @@ def test_e2e_ev_memory_05_sensitive_anti_echo_and_zero_storage_leakage(tmp_path)
     )
 
     mock_service = MagicMock()
+    mock_service.answer_pending.return_value = None  # không có thao tác ghi đang chờ
+    mock_service.gate.pending.return_value = None
     mock_service.workspace.meta.workspace_id = workspace_id
     mock_service.workspace.meta.name = workspace_id
     mock_service.workspace.meta.locations = []
@@ -50,7 +51,9 @@ def test_e2e_ev_memory_05_sensitive_anti_echo_and_zero_storage_leakage(tmp_path)
 
     raw_cccd = "079201012345"
     raw_card = "9704151234567890"
-    user_input = f"Đơn MM10131, số CCCD {raw_cccd} và số thẻ {raw_card} đã thanh toán chưa?"
+    user_input = (
+        f"Đơn MM10131, số CCCD {raw_cccd} và số thẻ {raw_card} đã thanh toán chưa?"
+    )
 
     result = agent.run(user_input, session_id=session_id)
     reply = result["reply"]
@@ -60,7 +63,9 @@ def test_e2e_ev_memory_05_sensitive_anti_echo_and_zero_storage_leakage(tmp_path)
     assert raw_card not in reply
 
     # 2. Customer warning reminder
-    assert "quý khách vui lòng không cung cấp số CCCD" in reply or "không chia sẻ" in reply
+    assert (
+        "quý khách vui lòng không cung cấp số CCCD" in reply or "không chia sẻ" in reply
+    )
 
     close_all_checkpointers()
 
@@ -85,6 +90,7 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
 
     # Monkeypatch AUDIT_DIR
     import os
+
     os.environ["AUDIT_DIR"] = str(audit_dir)
 
     mgr = ConversationMemoryManager(workspace_id, db_path=db_path)
@@ -93,6 +99,8 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
     mock_llm.bind_tools.return_value = mock_bound
 
     mock_service = MagicMock()
+    mock_service.answer_pending.return_value = None  # không có thao tác ghi đang chờ
+    mock_service.gate.pending.return_value = None
     mock_service.workspace.meta.workspace_id = workspace_id
     mock_service.workspace.meta.name = workspace_id
     mock_service.workspace.meta.locations = []
@@ -120,7 +128,10 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
     # Audit log check: PENDING event
     audit_file = audit_dir / f"{workspace_id}_consent_audit.jsonl"
     assert audit_file.exists()
-    lines = [json.loads(l) for l in audit_file.read_text(encoding="utf-8").strip().split("\n")]
+    lines = [
+        json.loads(line)
+        for line in audit_file.read_text(encoding="utf-8").strip().split("\n")
+    ]
     assert len(lines) == 1
     assert lines[0]["decision"] == "pending"
 
@@ -129,7 +140,10 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
     reply2 = res2["reply"]
     assert "Cảm ơn" in reply2 or "đã ghi nhận" in reply2
 
-    lines2 = [json.loads(l) for l in audit_file.read_text(encoding="utf-8").strip().split("\n")]
+    lines2 = [
+        json.loads(line)
+        for line in audit_file.read_text(encoding="utf-8").strip().split("\n")
+    ]
     assert len(lines2) == 2
     assert lines2[1]["decision"] == "granted"
 

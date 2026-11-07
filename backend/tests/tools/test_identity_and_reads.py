@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from business_api.contract import BusinessMeta, Endpoint
+from business_api.contract import BusinessMeta
 from tools import (
     ConfirmationGate,
     IdentityGuard,
@@ -288,13 +288,9 @@ def test_real_write_is_not_resent_after_timeout(mock_api):
     api, calls = fake_api(handler)
     svc = service(api)
     cancel = {"booking_code": "TV2003", "phone": "0939111222"}
-    tool(svc, "cancel_booking", cancel, turn=1)
-    result = tool(
-        svc, "cancel_booking", cancel, turn=2
-    )  # tin nhắn khách lượt 2 không phải "ok"
+    result = tool(svc, "cancel_booking", cancel, turn=1)
     assert result["status"] == "confirmation_required"
-    gate_ctx = TurnContext(MM, "conv-1", 3, "ok", "run-3")
-    args = svc.arg_models[Endpoint.CANCEL_BOOKING](**cancel)
-    assert svc.run(gate_ctx, Endpoint.CANCEL_BOOKING, args).status == "api_unavailable"
+    gate_ctx = TurnContext(MM, "conv-1", 2, "ok", "run-2")
+    assert svc.answer_pending(gate_ctx).result.status == "api_unavailable"
     real_writes = [c for c in calls if "dry_run" not in json.loads(c.content)]
     assert len(real_writes) == 1

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
+
 from mock_apis.app import create_app
 from mock_apis.store import Store
 
@@ -16,10 +17,11 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 
 from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
-from memory.checkpoint import close_all_checkpointers, close_checkpointer  # noqa: E402
+from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
 from memory.sanitizer import scan_for_unmasked_pii  # noqa: E402
 from memory.state import ConversationState  # noqa: E402
+
 from tools.api_client import BusinessApiClient  # noqa: E402
 from tools.confirmation import ConfirmationGate, PendingActionStore  # noqa: E402
 from tools.identity import IdentityGuard  # noqa: E402
@@ -42,9 +44,7 @@ def load_eval_cases() -> list[dict]:
 def _make_agent_with_inprocess_service(workspace_id: str, mock_llm, memory_manager):
     store = Store(workspace_id, ":memory:")
     http = TestClient(create_app(workspace_id, store))
-    api_client = BusinessApiClient(
-        "http://testserver", http_client=http, sleep=lambda _: None
-    )
+    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
     ws = load_workspace(workspace_id, api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()
@@ -89,6 +89,8 @@ def run_single_eval_case(case: dict, base_dir: Path) -> dict:
 
     # Mock tool service workspace meta
     mock_service = MagicMock()
+    mock_service.answer_pending.return_value = None  # không có thao tác ghi đang chờ
+    mock_service.gate.pending.return_value = None
     mock_service.workspace.meta.workspace_id = workspace_id
     mock_service.workspace.meta.name = workspace_id
     mock_service.workspace.meta.locations = []
@@ -218,9 +220,7 @@ def test_ev_memory_02_end_to_end_two_turn_tool_call_without_reasking(tmp_path):
     ]
 
     agent1 = _make_agent_with_inprocess_service("moc-mien-florist", mock_llm1, mgr1)
-    res1 = agent1.run(
-        "Cho mình tra cứu đơn MM10131, số 0393826437", session_id=session_id
-    )
+    res1 = agent1.run("Cho mình tra cứu đơn MM10131, số 0393826437", session_id=session_id)
 
     assert res1["verified_info"]["order_code"] == "MM10131"
     assert res1["verified_info"]["phone"] == "0393826437"
