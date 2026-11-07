@@ -1,11 +1,17 @@
 """Centralized FastAPI dependency injection providers."""
 
-import re
+from __future__ import annotations
 
-from fastapi import Header
+import re
+from typing import TYPE_CHECKING
+
+from fastapi import Header, Request
 
 from core.exceptions import BadRequestError
 from schemas.common import TenantContext
+
+if TYPE_CHECKING:
+    from services.knowledge.service import KnowledgeService
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
@@ -86,3 +92,20 @@ def get_optional_tenant_context(
     if not x_workspace_id or not x_workspace_id.strip():
         return None
     return TenantContext(workspace_id=_validate_workspace_id(x_workspace_id))
+
+
+_knowledge_service_instance: KnowledgeService | None = None
+
+
+def get_knowledge_service(request: Request) -> KnowledgeService:
+    """Dependency provider returning singleton or app-state KnowledgeService instance."""
+    global _knowledge_service_instance
+    if hasattr(request.app.state, "knowledge_service"):
+        svc = request.app.state.knowledge_service
+        if svc is not None:
+            return svc
+    if _knowledge_service_instance is None:
+        from services.knowledge.service import KnowledgeService
+
+        _knowledge_service_instance = KnowledgeService()
+    return _knowledge_service_instance
