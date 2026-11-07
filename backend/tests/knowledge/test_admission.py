@@ -92,6 +92,46 @@ async def test_document_queue_depth_limit_fast_fails_with_queue_full_error() -> 
 
 
 @pytest.mark.asyncio
+async def test_can_admit_boolean_query() -> None:
+    """Verify can_admit returns True when capacity exists and False when saturated."""
+    gate = AdmissionGate(global_limit=10, ws_limit=2, queue_limit=1)
+    workspace_id = "ws-can-admit"
+    doc_id = "doc.md"
+
+    # Initially capacity is open
+    assert gate.can_admit(workspace_id, doc_id) is True
+
+    # Occupy active document
+    active_entered = asyncio.Event()
+    release_active = asyncio.Event()
+
+    async def active_worker() -> None:
+        async with gate.admit(workspace_id, doc_id):
+            active_entered.set()
+            await release_active.wait()
+
+    t_active = asyncio.create_task(active_worker())
+    await active_entered.wait()
+
+    # Still open because queue_limit is 1 and queue has 0 waiters
+    assert gate.can_admit(workspace_id, doc_id) is True
+
+    # Enqueue 1 waiter (reaching queue limit 1)
+    t_waiter = asyncio.create_task(gate.acquire(workspace_id, doc_id))
+    await asyncio.sleep(0.01)
+
+    # Now document queue is saturated
+    assert gate.can_admit(workspace_id, doc_id) is False
+    # Another document in the same workspace is still admissible (workspace limit 2)
+    assert gate.can_admit(workspace_id, "other.md") is True
+
+    # Clean up
+    t_waiter.cancel()
+    release_active.set()
+    await t_active
+
+
+@pytest.mark.asyncio
 async def test_document_fifo_ordering() -> None:
     """Waiters for a document gate are admitted in strict FIFO order."""
     gate = AdmissionGate(global_limit=10, ws_limit=5, queue_limit=5)

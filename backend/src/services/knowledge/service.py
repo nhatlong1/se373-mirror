@@ -1,0 +1,612 @@
+"""Unified KnowledgeService facade orchestrating thread pool execution, admission control, and lifecycle operations."""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Self
+
+from services.knowledge.admission import AdmissionGate, QueueFullError
+from services.knowledge.document_store import DocumentStore, normalize_doc_id
+from services.knowledge.embedder import KnowledgeEmbedder
+from services.knowledge.operations import (
+    OperationsRegistry,
+    stream_operation_events,
+    stream_workspace_operations,
+)
+from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
+from services.knowledge.reporter import ThreadSafeReporter
+from services.knowledge.schemas import (
+    DirectoryIndex,
+    DocumentManifest,
+    DocumentMetadata,
+    OperationEvent,
+    OperationHandle,
+    OperationKind,
+    OperationStage,
+    OperationStatus,
+)
+from services.knowledge.vector_store import VectorStore
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["KnowledgeService"]
+
+
+class KnowledgeService:
+    """Unified domain facade managing document lifecycles, background worker execution, and admission control."""
+
+    def __init__(
+        self,
+        pipeline: IngestionPipeline | None = None,
+        gate: AdmissionGate | None = None,
+        operations: OperationsRegistry | None = None,
+        max_workers: int | None = None,
+        thread_name_prefix: str = "kb-worker",
+    ) -> None:
+        """Initialize KnowledgeService facade, dedicated worker thread pool, and concurrency gates.
+
+        Args:
+            pipeline: Optional IngestionPipeline instance. If None, default pipeline is created.
+            gate: Optional AdmissionGate instance. If None, default gate is created.
+            operations: Optional OperationsRegistry instance. If None, default registry is created.
+            max_workers: ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
+            thread_name_prefix: Thread name prefix for worker threads.
+        """
+        self._gate = gate or AdmissionGate()
+        self._pipeline = pipeline or IngestionPipeline(
+            embedding_limit=self._gate.embed_limit
+        )
+        if self._pipeline.dry_run:
+            raise ValueError(
+                "KnowledgeService requires an active IngestionPipeline (dry_run mode is not supported)."
+            )
+        # Document store, vector store, and embedder cannot be None if the pipeline is active
+        # Assert is used to narrow typing inference for static type checkers.
+        assert self._pipeline.document_store is not None
+        assert self._pipeline.vector_store is not None
+        assert self._pipeline.embedder is not None
+        self._document_store = self._pipeline.document_store
+        self._vector_store = self._pipeline.vector_store
+        self._embedder = self._pipeline.embedder
+
+        self._operations = operations or OperationsRegistry()
+
+        pool_workers = max_workers or max(self._gate.global_limit, 10)
+        self._executor = ThreadPoolExecutor(
+            max_workers=pool_workers,
+            thread_name_prefix=thread_name_prefix,
+        )
+        self._background_tasks: set[asyncio.Task] = set()
+
+    @property
+    def executor(self) -> ThreadPoolExecutor:
+        """Expose internal worker thread pool."""
+        return self._executor
+
+    @property
+    def gate(self) -> AdmissionGate:
+        """Expose admission concurrency gate."""
+        return self._gate
+
+    @property
+    def operations(self) -> OperationsRegistry:
+        """Expose operations registry."""
+        return self._operations
+
+    @property
+    def pipeline(self) -> IngestionPipeline:
+        """Expose underlying ingestion pipeline."""
+        return self._pipeline
+
+    @property
+    def document_store(self) -> DocumentStore:
+        """Expose underlying document store."""
+        return self._document_store
+
+    @property
+    def vector_store(self) -> VectorStore:
+        """Expose underlying vector store."""
+        return self._vector_store
+
+    @property
+    def embedder(self) -> KnowledgeEmbedder:
+        """Expose underlying embedder."""
+        return self._embedder
+
+    async def __aenter__(self) -> Self:
+        """Support async context manager entry."""
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        """Support async context manager exit with clean shutdown."""
+        await self.close()
+
+    async def close(self) -> None:
+        """Cleanly close service, cancelling active tasks and shutting down thread pool."""
+        for task in list(self._background_tasks):
+            if not task.done():
+                task.cancel()
+        if self._background_tasks:
+            await asyncio.gather(*self._background_tasks, return_exceptions=True)
+            self._background_tasks.clear()
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def _track_task(self, task: asyncio.Task) -> None:
+        """Track background task to avoid premature garbage collection."""
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    def _assert_admissible(self, workspace_id: str, doc_id: str | None = None) -> None:
+        """Validate admission capacity using boolean check, raising QueueFullError if saturated."""
+        if not self._gate.can_admit(workspace_id, doc_id):
+            limit = (
+                self._gate._ws_limit
+                if self._gate.get_workspace_queue_depth(workspace_id)
+                >= self._gate._ws_limit
+                else self._gate._queue_limit
+            )
+            raise QueueFullError(
+                workspace_id=workspace_id,
+                doc_id=doc_id or "",
+                limit=limit,
+            )
+
+    # -------------------------------------------------------------------------
+    # Mutating Lifecycle Operations
+    # -------------------------------------------------------------------------
+
+    async def ingest_file(
+        self,
+        workspace_id: str,
+        file_path: Path | str,
+        actor: str = "system",
+        ingestion_root: Path | str | None = None,
+    ) -> OperationHandle:
+        """Schedule a single file ingestion through admission and worker pool.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            file_path: Path to target document file.
+            actor: Identity of actor initiating ingestion.
+            ingestion_root: Optional root directory to derive doc_id.
+
+        Returns:
+            OperationHandle recording initial QUEUED state.
+
+        Raises:
+            QueueFullError: If admission wait queue is saturated.
+        """
+        path = Path(file_path)
+        root = Path(ingestion_root) if ingestion_root is not None else path.parent
+        rel_path = path.resolve().relative_to(root.resolve()).as_posix()
+        doc_id = normalize_doc_id(rel_path)
+
+        self._assert_admissible(workspace_id, doc_id)
+
+        handle = self._operations.register(
+            kind=OperationKind.INGEST,
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+        )
+
+        async def _run() -> None:
+            try:
+                async with self._gate.admit(workspace_id, doc_id):
+                    loop = asyncio.get_running_loop()
+                    reporter = ThreadSafeReporter(
+                        op_id=handle.op_id,
+                        kind=OperationKind.INGEST,
+                        workspace_id=workspace_id,
+                        doc_id=doc_id,
+                        loop=loop,
+                        on_event=self._operations.record,
+                    )
+                    await loop.run_in_executor(
+                        self._executor,
+                        self._pipeline.ingest,
+                        path,
+                        workspace_id,
+                        actor,
+                        root,
+                        reporter,
+                    )
+            except asyncio.CancelledError:
+                logger.info("Ingest file operation %s cancelled", handle.op_id)
+            except Exception:
+                logger.exception("Ingest file operation %s failed", handle.op_id)
+
+        task = asyncio.create_task(_run())
+        self._track_task(task)
+        return handle
+
+    async def ingest_directory(
+        self,
+        workspace_id: str,
+        dir_path: Path | str,
+        actor: str = "system",
+        recursive: bool = True,
+    ) -> OperationHandle:
+        """Schedule a directory batch ingestion using shadow slot admission.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            dir_path: Directory path to scan and ingest.
+            actor: Identity of actor initiating ingestion.
+            recursive: Whether to scan subdirectories recursively.
+
+        Returns:
+            OperationHandle recording parent directory operation in QUEUED state.
+
+        Raises:
+            QueueFullError: If workspace admission capacity is saturated.
+        """
+        path = Path(dir_path)
+        doc_id = path.name
+        self._assert_admissible(workspace_id, doc_id)
+
+        parent_handle = self._operations.register(
+            kind=OperationKind.INGEST,
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+        )
+
+        async def _run_dir() -> None:
+            try:
+                async with self._gate.admit_directory(
+                    workspace_id, parent_handle.op_id
+                ) as session:
+                    loop = asyncio.get_running_loop()
+                    reporter = ThreadSafeReporter(
+                        op_id=parent_handle.op_id,
+                        kind=OperationKind.INGEST,
+                        workspace_id=workspace_id,
+                        doc_id=doc_id,
+                        loop=loop,
+                        on_event=self._operations.record,
+                    )
+
+                    pattern = "**/*" if recursive else "*"
+                    all_files = [
+                        p
+                        for p in path.glob(pattern)
+                        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+                    ]
+
+                    if not all_files:
+                        reporter.report_terminal(
+                            OperationStatus.SUCCEEDED,
+                            stage=OperationStage.ACCEPTED,
+                        )
+                        return
+
+                    child_tasks = []
+                    for file in all_files:
+                        if session.is_cancelled:
+                            break
+                        rel = file.relative_to(path).as_posix()
+                        child_doc_id = normalize_doc_id(rel)
+
+                        async def _process_child(
+                            f: Path = file, c_id: str = child_doc_id
+                        ) -> None:
+                            c_handle = self._operations.register(
+                                kind=OperationKind.INGEST,
+                                workspace_id=workspace_id,
+                                doc_id=c_id,
+                                parent_id=parent_handle.op_id,
+                            )
+                            async with session.admit_child(c_id):
+                                c_reporter = ThreadSafeReporter(
+                                    op_id=c_handle.op_id,
+                                    kind=OperationKind.INGEST,
+                                    workspace_id=workspace_id,
+                                    doc_id=c_id,
+                                    loop=loop,
+                                    on_event=self._operations.record,
+                                    parent_id=parent_handle.op_id,
+                                )
+                                await loop.run_in_executor(
+                                    self._executor,
+                                    self._pipeline.ingest,
+                                    f,
+                                    workspace_id,
+                                    actor,
+                                    path,
+                                    c_reporter,
+                                )
+
+                        child_tasks.append(asyncio.create_task(_process_child()))
+
+                    if child_tasks:
+                        await asyncio.gather(*child_tasks, return_exceptions=True)
+
+                    reporter.report_terminal(
+                        OperationStatus.SUCCEEDED,
+                        stage=OperationStage.ACTIVE,
+                    )
+            except asyncio.CancelledError:
+                logger.info("Directory ingest %s cancelled", parent_handle.op_id)
+            except Exception:
+                logger.exception("Directory ingest %s failed", parent_handle.op_id)
+
+        task = asyncio.create_task(_run_dir())
+        self._track_task(task)
+        return parent_handle
+
+    async def reindex(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str = "system",
+    ) -> OperationHandle:
+        """Schedule discrete reindex operation through admission and worker pool."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        self._assert_admissible(workspace_id, norm_doc_id)
+
+        handle = self._operations.register(
+            kind=OperationKind.INDEX,
+            workspace_id=workspace_id,
+            doc_id=norm_doc_id,
+        )
+
+        async def _run() -> None:
+            try:
+                async with self._gate.admit(workspace_id, norm_doc_id):
+                    loop = asyncio.get_running_loop()
+                    reporter = ThreadSafeReporter(
+                        op_id=handle.op_id,
+                        kind=OperationKind.INDEX,
+                        workspace_id=workspace_id,
+                        doc_id=norm_doc_id,
+                        loop=loop,
+                        on_event=self._operations.record,
+                    )
+                    await loop.run_in_executor(
+                        self._executor,
+                        self._pipeline.reindex,
+                        workspace_id,
+                        norm_doc_id,
+                        reporter,
+                    )
+            except asyncio.CancelledError:
+                logger.info("Reindex operation %s cancelled", handle.op_id)
+            except Exception:
+                logger.exception("Reindex operation %s failed", handle.op_id)
+
+        task = asyncio.create_task(_run())
+        self._track_task(task)
+        return handle
+
+    async def rollback(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        target_version: int,
+        actor: str = "system",
+    ) -> OperationHandle:
+        """Schedule discrete rollback operation through admission and worker pool."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        self._assert_admissible(workspace_id, norm_doc_id)
+
+        handle = self._operations.register(
+            kind=OperationKind.ROLLBACK,
+            workspace_id=workspace_id,
+            doc_id=norm_doc_id,
+        )
+
+        async def _run() -> None:
+            try:
+                async with self._gate.admit(workspace_id, norm_doc_id):
+                    loop = asyncio.get_running_loop()
+                    reporter = ThreadSafeReporter(
+                        op_id=handle.op_id,
+                        kind=OperationKind.ROLLBACK,
+                        workspace_id=workspace_id,
+                        doc_id=norm_doc_id,
+                        loop=loop,
+                        on_event=self._operations.record,
+                    )
+                    await loop.run_in_executor(
+                        self._executor,
+                        self._pipeline.rollback,
+                        workspace_id,
+                        norm_doc_id,
+                        target_version,
+                        reporter,
+                    )
+            except asyncio.CancelledError:
+                logger.info("Rollback operation %s cancelled", handle.op_id)
+            except Exception:
+                logger.exception("Rollback operation %s failed", handle.op_id)
+
+        task = asyncio.create_task(_run())
+        self._track_task(task)
+        return handle
+
+    async def retract(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str = "system",
+    ) -> OperationHandle:
+        """Schedule discrete retract operation through admission and worker pool."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        self._assert_admissible(workspace_id, norm_doc_id)
+
+        handle = self._operations.register(
+            kind=OperationKind.RETRACT,
+            workspace_id=workspace_id,
+            doc_id=norm_doc_id,
+        )
+
+        async def _run() -> None:
+            try:
+                async with self._gate.admit(workspace_id, norm_doc_id):
+                    loop = asyncio.get_running_loop()
+                    reporter = ThreadSafeReporter(
+                        op_id=handle.op_id,
+                        kind=OperationKind.RETRACT,
+                        workspace_id=workspace_id,
+                        doc_id=norm_doc_id,
+                        loop=loop,
+                        on_event=self._operations.record,
+                    )
+                    await loop.run_in_executor(
+                        self._executor,
+                        self._pipeline.retract,
+                        workspace_id,
+                        norm_doc_id,
+                        reporter,
+                    )
+            except asyncio.CancelledError:
+                logger.info("Retract operation %s cancelled", handle.op_id)
+            except Exception:
+                logger.exception("Retract operation %s failed", handle.op_id)
+
+        task = asyncio.create_task(_run())
+        self._track_task(task)
+        return handle
+
+    async def delete(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str = "system",
+    ) -> OperationHandle:
+        """Schedule discrete delete operation through admission and worker pool."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        self._assert_admissible(workspace_id, norm_doc_id)
+
+        handle = self._operations.register(
+            kind=OperationKind.DELETE,
+            workspace_id=workspace_id,
+            doc_id=norm_doc_id,
+        )
+
+        async def _run() -> None:
+            try:
+                async with self._gate.admit(workspace_id, norm_doc_id):
+                    loop = asyncio.get_running_loop()
+                    reporter = ThreadSafeReporter(
+                        op_id=handle.op_id,
+                        kind=OperationKind.DELETE,
+                        workspace_id=workspace_id,
+                        doc_id=norm_doc_id,
+                        loop=loop,
+                        on_event=self._operations.record,
+                    )
+                    await loop.run_in_executor(
+                        self._executor,
+                        self._pipeline.delete,
+                        workspace_id,
+                        norm_doc_id,
+                        reporter,
+                    )
+            except asyncio.CancelledError:
+                logger.info("Delete operation %s cancelled", handle.op_id)
+            except Exception:
+                logger.exception("Delete operation %s failed", handle.op_id)
+
+        task = asyncio.create_task(_run())
+        self._track_task(task)
+        return handle
+
+    # -------------------------------------------------------------------------
+    # Read Operations (Direct; Bypass AdmissionGate)
+    # -------------------------------------------------------------------------
+
+    async def list_documents(self, workspace_id: str) -> DirectoryIndex:
+        """Fetch fast directory index cache directly from S3, bypassing admission gate."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor,
+            self.document_store.get_index,
+            workspace_id,
+        )
+
+    async def get_document(
+        self, workspace_id: str, doc_id: str
+    ) -> DocumentManifest | None:
+        """Fetch document manifest directly, bypassing admission gate."""
+        doc_key = self.document_store.get_doc_key(doc_id)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor,
+            self.document_store.get_manifest,
+            workspace_id,
+            doc_key,
+        )
+
+    async def list_versions(
+        self, workspace_id: str, doc_id: str
+    ) -> list[DocumentMetadata]:
+        """Fetch version history and metadata directly, bypassing admission gate."""
+        manifest = await self.get_document(workspace_id, doc_id)
+        if manifest is None or manifest.latest_version <= 0:
+            return []
+
+        doc_key = self.document_store.get_doc_key(doc_id)
+        loop = asyncio.get_running_loop()
+
+        def _fetch() -> list[DocumentMetadata]:
+            results = []
+            for v in range(1, manifest.latest_version + 1):
+                meta = self.document_store.get_version_metadata(
+                    workspace_id, doc_key, v
+                )
+                if meta:
+                    results.append(meta)
+            return results
+
+        return await loop.run_in_executor(self._executor, _fetch)
+
+    async def read_version(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        version: int,
+    ) -> bytes | None:
+        """Stream raw stored content bytes directly, bypassing admission gate."""
+        doc_key = self.document_store.get_doc_key(doc_id)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor,
+            self.document_store.read_version_content,
+            workspace_id,
+            doc_key,
+            version,
+        )
+
+    # -------------------------------------------------------------------------
+    # Observability & Administration
+    # -------------------------------------------------------------------------
+
+    def get_operation(self, op_id: str) -> OperationEvent | None:
+        """Retrieve latest snapshot of an operation from memory registry."""
+        return self._operations.get(op_id)
+
+    async def subscribe(self, op_id: str) -> AsyncIterator[str]:
+        """Subscribe to SSE stream for a single operation until it terminates."""
+        async for chunk in stream_operation_events(self._operations, op_id):
+            yield chunk
+
+    async def subscribe_workspace(
+        self,
+        workspace_id: str,
+        keepalive_interval: float = 15.0,
+    ) -> AsyncIterator[str]:
+        """Subscribe to persistent workspace-wide SSE stream."""
+        async for chunk in stream_workspace_operations(
+            self._operations, workspace_id, keepalive_interval=keepalive_interval
+        ):
+            yield chunk
+
+    async def cancel(self, op_id: str) -> bool:
+        """Signal cooperative cancellation for an operation."""
+        return self._gate.cancel_directory(op_id)
+
+    async def reconcile(self, workspace_id: str | None = None) -> dict:
+        """Stub for reconciliation pass (detailed in Phase 5 Task 2)."""
+        return {"reconciled": True, "workspace_id": workspace_id}

@@ -308,9 +308,7 @@ class OperationsRegistry:
 
         return unsubscribe
 
-    def list_operations(
-        self, workspace_id: str | None = None
-    ) -> list[OperationEvent]:
+    def list_operations(self, workspace_id: str | None = None) -> list[OperationEvent]:
         """List current snapshots, optionally filtered by workspace_id.
 
         Args:
@@ -347,7 +345,9 @@ class CoalescingQueue:
                     and existing.status not in TERMINAL_STATUSES
                     and (
                         existing.stage == event.stage
-                        or (existing.progress is not None and event.progress is not None)
+                        or (
+                            existing.progress is not None and event.progress is not None
+                        )
                     )
                 ):
                     self._events[idx] = event
@@ -450,5 +450,3 @@ async def stream_workspace_operations(
                 yield ": keepalive\n\n"
     finally:
         unsubscribe()
-
-

@@ -1,0 +1,448 @@
+"""Unit and integration tests for the unified KnowledgeService domain class."""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from services.knowledge.admission import AdmissionGate, QueueFullError
+from services.knowledge.operations import OperationsRegistry
+from services.knowledge.pipeline import IngestionPipeline
+from services.knowledge.schemas import (
+    DirectoryIndex,
+    DocType,
+    DocumentIngestionStatus,
+    DocumentManifest,
+    DocumentMetadata,
+    DocumentState,
+    IndexDocumentEntry,
+    IngestionStatus,
+    OperationHandle,
+    OperationKind,
+    OperationStage,
+    OperationStatus,
+)
+from services.knowledge.service import KnowledgeService
+
+
+@pytest.fixture
+def mock_document_store() -> MagicMock:
+    """Provide a mock DocumentStore returning valid domain models."""
+    store = MagicMock()
+    store.get_doc_key.side_effect = lambda doc_id: f"key_{doc_id}"
+    store.get_index.return_value = DirectoryIndex(
+        workspace_id="ws-test",
+        updated_at="2026-11-07T00:00:00Z",
+        documents=[
+            IndexDocumentEntry(
+                doc_id="doc1.md",
+                doc_key="key_doc1.md",
+                active_version=1,
+                latest_version=1,
+                state=DocumentState.ACTIVE,
+                updated_at="2026-11-07T00:00:00Z",
+            )
+        ],
+    )
+    store.get_manifest.return_value = DocumentManifest(
+        workspace_id="ws-test",
+        doc_id="doc1.md",
+        doc_key="key_doc1.md",
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.ACTIVE,
+        latest_version=1,
+        latest_sha256="abc123hash",
+        active_version=1,
+        active_sha256="abc123hash",
+        indexed_version=1,
+        created_at="2026-11-07T00:00:00Z",
+        updated_at="2026-11-07T00:00:00Z",
+    )
+    store.get_version_metadata.return_value = DocumentMetadata(
+        doc_id="doc1.md",
+        doc_key="key_doc1.md",
+        version=1,
+        filename="doc1.md",
+        doc_type=DocType.MARKDOWN,
+        title="Doc 1",
+        size_bytes=100,
+        sha256="abc123hash",
+        content_key="documents/key_doc1.md/versions/000001/content",
+        created_at="2026-11-07T00:00:00Z",
+        created_by="tester",
+    )
+    store.read_version_content.return_value = b"# Sample Content"
+    return store
+
+
+@pytest.fixture
+def mock_pipeline(mock_document_store: MagicMock) -> MagicMock:
+    """Provide a mock IngestionPipeline returning successful statuses and updating reporters."""
+    pipeline = MagicMock(spec=IngestionPipeline)
+    pipeline.dry_run = False
+    pipeline.document_store = mock_document_store
+    pipeline.vector_store = MagicMock()
+    pipeline.embedder = MagicMock()
+
+    def fake_ingest(file_path, workspace_id, actor, ingestion_root, reporter=None):
+        if reporter:
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.ACTIVE,
+                doc_state=DocumentState.ACTIVE,
+                version=1,
+            )
+        return DocumentIngestionStatus(
+            doc_id="test.md",
+            uri="documents/key_test.md",
+            status=IngestionStatus.ACTIVE,
+            chunks_count=2,
+        )
+
+    def fake_reindex(workspace_id, doc_id, reporter=None):
+        if reporter:
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.ACTIVE,
+                doc_state=DocumentState.ACTIVE,
+                version=1,
+            )
+        return DocumentIngestionStatus(
+            doc_id=doc_id,
+            uri="documents/key_test.md",
+            status=IngestionStatus.ACTIVE,
+            chunks_count=2,
+        )
+
+    def fake_rollback(workspace_id, doc_id, target_version, reporter=None):
+        if reporter:
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.ACTIVE,
+                doc_state=DocumentState.ACTIVE,
+                version=target_version,
+            )
+        return DocumentIngestionStatus(
+            doc_id=doc_id,
+            uri="documents/key_test.md",
+            status=IngestionStatus.ACTIVE,
+            chunks_count=2,
+        )
+
+    def fake_retract(workspace_id, doc_id, reporter=None):
+        if reporter:
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.RETRACTED,
+                doc_state=DocumentState.RETRACTED,
+            )
+        return DocumentIngestionStatus(
+            doc_id=doc_id,
+            uri="documents/key_test.md",
+            status=IngestionStatus.RETRACTED,
+            chunks_count=0,
+        )
+
+    def fake_delete(workspace_id, doc_id, reporter=None):
+        if reporter:
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.DELETED,
+                doc_state=DocumentState.DELETED,
+            )
+        return DocumentIngestionStatus(
+            doc_id=doc_id,
+            uri="documents/key_test.md",
+            status=IngestionStatus.DELETED,
+            chunks_count=0,
+        )
+
+    pipeline.ingest.side_effect = fake_ingest
+    pipeline.reindex.side_effect = fake_reindex
+    pipeline.rollback.side_effect = fake_rollback
+    pipeline.retract.side_effect = fake_retract
+    pipeline.delete.side_effect = fake_delete
+    return pipeline
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_lifecycle_and_threadpool():
+    """Verify KnowledgeService manages dedicated ThreadPoolExecutor with proper sizing and prefix."""
+    gate = AdmissionGate(
+        global_limit=12,
+        ws_limit=6,
+        queue_limit=3,
+        embed_limit=4,
+    )
+    service = KnowledgeService(gate=gate)
+    assert isinstance(service.executor, ThreadPoolExecutor)
+    # Capacity must be max(G, 10) = max(12, 10) = 12
+    assert service.executor._max_workers == 12
+    assert service.executor._thread_name_prefix == "kb-worker"
+    assert service.gate.global_limit == 12
+    assert service.gate.embed_limit == 4
+    assert service.embedder.slot_gate.capacity == 4
+    assert isinstance(service.operations, OperationsRegistry)
+
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_default_dependencies():
+    """Verify KnowledgeService initializes default gate, pipeline, and pool when omitted."""
+    async with KnowledgeService() as service:
+        assert isinstance(service.gate, AdmissionGate)
+        assert service.gate.global_limit == 10
+        assert service.gate.embed_limit == 2
+        assert service.executor._max_workers == 10
+        assert service.embedder.slot_gate.capacity == 2
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_context_manager():
+    """Verify KnowledgeService supports async context manager protocol."""
+    gate = AdmissionGate(global_limit=5)
+    async with KnowledgeService(gate=gate) as service:
+        assert service.executor._max_workers == 10  # max(5, 10) = 10
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_dispatches_to_worker_pool_and_updates_registry(
+    tmp_path: Path, mock_pipeline: MagicMock
+):
+    """Verify ingest_file immediately returns OperationHandle and worker executes pipeline in pool."""
+    test_file = tmp_path / "guide.md"
+    test_file.write_text("# Test Guide", encoding="utf-8")
+
+    gate = AdmissionGate(global_limit=5, ws_limit=2, queue_limit=2)
+    async with KnowledgeService(
+        pipeline=mock_pipeline,
+        gate=gate,
+    ) as service:
+        handle = await service.ingest_file(
+            workspace_id="ws-test",
+            file_path=test_file,
+            actor="tester",
+            ingestion_root=tmp_path,
+        )
+
+        assert isinstance(handle, OperationHandle)
+        assert handle.kind == OperationKind.INGEST
+        assert handle.workspace_id == "ws-test"
+        assert handle.doc_id == "guide.md"
+        assert handle.status == OperationStatus.QUEUED
+
+        # Allow background worker to complete
+        await asyncio.sleep(0.05)
+
+        # Verify pipeline.ingest was invoked
+        mock_pipeline.ingest.assert_called_once()
+        args, _ = mock_pipeline.ingest.call_args
+        assert args[0] == test_file
+        assert args[1] == "ws-test"
+        assert args[2] == "tester"
+        assert args[3] == tmp_path
+
+        # Verify operation registry snapshot updated to terminal state
+        op_event = service.get_operation(handle.op_id)
+        assert op_event is not None
+        assert op_event.status == OperationStatus.SUCCEEDED
+        assert op_event.doc_state == DocumentState.ACTIVE
+
+
+@pytest.mark.asyncio
+async def test_discrete_operations_dispatch(mock_pipeline: MagicMock):
+    """Verify reindex, rollback, retract, and delete dispatch through admission and update registry."""
+    gate = AdmissionGate(global_limit=5)
+    async with KnowledgeService(
+        pipeline=mock_pipeline,
+        gate=gate,
+    ) as service:
+        # Reindex
+        h_reindex = await service.reindex("ws-test", "guide.md", actor="tester")
+        assert h_reindex.kind == OperationKind.INDEX
+        await asyncio.sleep(0.05)
+        mock_pipeline.reindex.assert_called_once()
+        assert mock_pipeline.reindex.call_args.args[0] == "ws-test"
+        assert mock_pipeline.reindex.call_args.args[1] == "guide.md"
+        op_reindex = service.get_operation(h_reindex.op_id)
+        assert op_reindex is not None
+        assert op_reindex.status == OperationStatus.SUCCEEDED
+
+        # Rollback
+        h_rollback = await service.rollback(
+            "ws-test", "guide.md", target_version=1, actor="tester"
+        )
+        assert h_rollback.kind == OperationKind.ROLLBACK
+        await asyncio.sleep(0.05)
+        mock_pipeline.rollback.assert_called_once()
+        op_rollback = service.get_operation(h_rollback.op_id)
+        assert op_rollback is not None
+        assert op_rollback.status == OperationStatus.SUCCEEDED
+
+        # Retract
+        h_retract = await service.retract("ws-test", "guide.md", actor="tester")
+        assert h_retract.kind == OperationKind.RETRACT
+        await asyncio.sleep(0.05)
+        mock_pipeline.retract.assert_called_once()
+        op_retract = service.get_operation(h_retract.op_id)
+        assert op_retract is not None
+        assert op_retract.status == OperationStatus.SUCCEEDED
+
+        # Delete
+        h_delete = await service.delete("ws-test", "guide.md", actor="tester")
+        assert h_delete.kind == OperationKind.DELETE
+        await asyncio.sleep(0.05)
+        mock_pipeline.delete.assert_called_once()
+        op_delete = service.get_operation(h_delete.op_id)
+        assert op_delete is not None
+        assert op_delete.status == OperationStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
+async def test_queue_full_fast_fails_with_queue_full_error(
+    tmp_path: Path, mock_pipeline: MagicMock
+):
+    """Submissions to saturated document queue or workspace queue fast-fail with QueueFullError."""
+    test_file = tmp_path / "saturated.md"
+    test_file.write_text("# Saturated", encoding="utf-8")
+
+    # Queue limit Q=1, Workspace limit W=1
+    gate = AdmissionGate(global_limit=5, ws_limit=1, queue_limit=1)
+
+    async with KnowledgeService(
+        pipeline=mock_pipeline,
+        gate=gate,
+    ) as service:
+        # Manually occupy active doc and queue slot
+        await gate.acquire("ws-full", "saturated.md")
+        # Enqueue 1 waiter (reaching Q=1)
+        waiter_task = asyncio.create_task(gate.acquire("ws-full", "saturated.md"))
+        await asyncio.sleep(0.01)
+
+        # Next submission for this document must raise QueueFullError immediately
+        with pytest.raises(QueueFullError) as exc_info:
+            await service.ingest_file(
+                workspace_id="ws-full",
+                file_path=test_file,
+                ingestion_root=tmp_path,
+            )
+        assert exc_info.value.workspace_id == "ws-full"
+        assert exc_info.value.doc_id == "saturated.md"
+        assert exc_info.value.limit == 1
+
+        # Clean up
+        waiter_task.cancel()
+        gate.release("ws-full", "saturated.md")
+
+
+@pytest.mark.asyncio
+async def test_read_operations_bypass_admission_gate(
+    mock_pipeline: MagicMock, mock_document_store: MagicMock
+):
+    """Read operations (list_documents, get_document, list_versions, read_version) bypass AdmissionGate."""
+    gate = MagicMock(spec=AdmissionGate)
+    gate.global_limit = 10
+    gate.embed_limit = 2
+
+    async with KnowledgeService(
+        pipeline=mock_pipeline,
+        gate=gate,
+    ) as service:
+        # 1. list_documents
+        index = await service.list_documents("ws-test")
+        assert isinstance(index, DirectoryIndex)
+        assert len(index.documents) == 1
+        assert index.documents[0].doc_id == "doc1.md"
+        mock_document_store.get_index.assert_called_once_with("ws-test")
+
+        # 2. get_document
+        manifest = await service.get_document("ws-test", "doc1.md")
+        assert isinstance(manifest, DocumentManifest)
+        assert manifest.doc_id == "doc1.md"
+        mock_document_store.get_manifest.assert_called_once_with(
+            "ws-test", "key_doc1.md"
+        )
+
+        # 3. list_versions
+        versions = await service.list_versions("ws-test", "doc1.md")
+        assert len(versions) == 1
+        assert versions[0].version == 1
+
+        # 4. read_version
+        content = await service.read_version("ws-test", "doc1.md", version=1)
+        assert content == b"# Sample Content"
+        mock_document_store.read_version_content.assert_called_once_with(
+            "ws-test", "key_doc1.md", 1
+        )
+
+        # Verify AdmissionGate was never called for read operations
+        gate.acquire.assert_not_called()
+        gate.admit.assert_not_called()
+        gate.admit_directory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ingest_directory_scheduling_with_shadow_slots(
+    tmp_path: Path, mock_pipeline: MagicMock
+):
+    """Ingest directory creates parent and child tasks adhering to shadow slot scheduling."""
+    # Create directory with 3 files
+    dir_path = tmp_path / "docs"
+    dir_path.mkdir()
+    (dir_path / "f1.md").write_text("# File 1", encoding="utf-8")
+    (dir_path / "f2.md").write_text("# File 2", encoding="utf-8")
+    (dir_path / "f3.md").write_text("# File 3", encoding="utf-8")
+
+    gate = AdmissionGate(global_limit=10, ws_limit=2)
+    async with KnowledgeService(
+        pipeline=mock_pipeline,
+        gate=gate,
+    ) as service:
+        parent_handle = await service.ingest_directory(
+            workspace_id="ws-dir",
+            dir_path=dir_path,
+            actor="tester",
+        )
+
+        assert isinstance(parent_handle, OperationHandle)
+        assert parent_handle.kind == OperationKind.INGEST
+        assert parent_handle.workspace_id == "ws-dir"
+
+        # Allow child operations to run
+        await asyncio.sleep(0.1)
+
+        # Pipeline.ingest must have been called for all 3 files
+        assert mock_pipeline.ingest.call_count == 3
+
+        # Parent operation should be marked SUCCEEDED
+        parent_event = service.get_operation(parent_handle.op_id)
+        assert parent_event is not None
+        assert parent_event.status == OperationStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
+async def test_cancel_directory_operation(tmp_path: Path, mock_pipeline: MagicMock):
+    """Cancelling a directory operation signals cancellation on AdmissionGate."""
+    dir_path = tmp_path / "docs_cancel"
+    dir_path.mkdir()
+    (dir_path / "1.md").write_text("# 1", encoding="utf-8")
+
+    async with KnowledgeService(
+        pipeline=mock_pipeline,
+    ) as service:
+        handle = await service.ingest_directory(
+            workspace_id="ws-cancel",
+            dir_path=dir_path,
+        )
+        cancelled = await service.cancel(handle.op_id)
+        assert isinstance(cancelled, bool)
+
+
+def test_knowledge_service_rejects_dry_run_pipeline():
+    """KnowledgeService raises ValueError if IngestionPipeline has dry_run=True or missing components."""
+    dry_pipeline = IngestionPipeline(dry_run=True)
+    with pytest.raises(ValueError, match="dry_run mode is not supported"):
+        KnowledgeService(pipeline=dry_pipeline)

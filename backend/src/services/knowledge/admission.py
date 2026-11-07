@@ -222,6 +222,27 @@ class AdmissionGate:
 
         self._active_global = max(0, self._active_global - 1)
 
+    def can_admit(self, workspace_id: str, doc_id: str | None = None) -> bool:
+        """Return True if workspace and document queues have available capacity without acquiring permits.
+
+        Args:
+            workspace_id: Unique identifier of the tenant workspace.
+            doc_id: Optional normalized path or identifier of the document.
+
+        Returns:
+            True if both workspace and document wait queues have capacity, False otherwise.
+        """
+        ws_waiters = self._ws_waiters.get(workspace_id, [])
+        if len(ws_waiters) >= self._ws_limit:
+            return False
+        if doc_id:
+            key = self._make_key(workspace_id, doc_id)
+            if key in self._active_docs:
+                doc_waiters = self._doc_waiters.get(key, [])
+                if len(doc_waiters) >= self._queue_limit:
+                    return False
+        return True
+
     async def acquire(self, workspace_id: str, doc_id: str) -> None:
         """Acquire document gate, workspace slot, and global slot in strict order.
 

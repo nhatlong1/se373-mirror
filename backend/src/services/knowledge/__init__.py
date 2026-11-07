@@ -17,6 +17,7 @@ from services.knowledge.schemas import (
     ProcessedChunk,
     SparseVector,
 )
+from services.knowledge.service import KnowledgeService
 
 __all__ = [
     "AuditEvent",
@@ -32,6 +33,7 @@ __all__ = [
     "IndexDocumentEntry",
     "IngestionReport",
     "IngestionStatus",
+    "KnowledgeService",
     "ProcessedChunk",
     "SparseVector",
 ]
