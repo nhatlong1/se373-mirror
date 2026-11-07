@@ -391,3 +391,37 @@ def test_kb_schemas_inherit_base_schema() -> None:
 
     with pytest.raises(ValidationError):
         RollbackRequest(target_version=0)  # ge=1 violated
+
+
+def test_ingest_file_rejects_path_traversal(
+    mock_knowledge_service: MagicMock,
+    tmp_path,
+) -> None:
+    """Verify POST /documents/ingest rejects doc_id or filename attempting path traversal."""
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    file_content = b"# Traversal Test"
+    files = {"file": ("normal.md", file_content, "text/markdown")}
+    headers = {HEADER_WORKSPACE_ID: "test-workspace"}
+
+    # Relative path traversal
+    res = client.post(
+        "/api/v1/kb/documents/ingest",
+        headers=headers,
+        files=files,
+        data={"doc_id": "../../etc/evil.md"},
+    )
+    assert res.status_code == 400
+    assert "Path traversal" in res.json()["error"]["detail"]
+
+    # Absolute path traversal
+    files2 = {"file": ("normal.md", file_content, "text/markdown")}
+    res2 = client.post(
+        "/api/v1/kb/documents/ingest",
+        headers=headers,
+        files=files2,
+        data={"doc_id": "/root/secret.md"},
+    )
+    assert res2.status_code == 400
+    assert "Path traversal" in res2.json()["error"]["detail"]

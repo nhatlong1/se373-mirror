@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import shutil
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -24,6 +25,8 @@ from services.knowledge.schemas import (
     DocumentManifest,
     DocumentMetadata,
     DocumentState,
+    ErrorInfo,
+    OperationErrorCode,
     OperationEvent,
     OperationHandle,
     OperationKind,
@@ -145,10 +148,10 @@ class KnowledgeService:
         """Validate admission capacity using boolean check, raising QueueFullError if saturated."""
         if not self._gate.can_admit(workspace_id, doc_id):
             limit = (
-                self._gate._ws_limit
+                self._gate.workspace_limit
                 if self._gate.get_workspace_queue_depth(workspace_id)
-                >= self._gate._ws_limit
-                else self._gate._queue_limit
+                >= self._gate.workspace_limit
+                else self._gate.queue_limit
             )
             raise QueueFullError(
                 workspace_id=workspace_id,
@@ -166,6 +169,7 @@ class KnowledgeService:
         file_path: Path | str,
         actor: str = "system",
         ingestion_root: Path | str | None = None,
+        cleanup_on_completion: bool = False,
     ) -> OperationHandle:
         """Schedule a single file ingestion through admission and worker pool.
 
@@ -174,6 +178,7 @@ class KnowledgeService:
             file_path: Path to target document file.
             actor: Identity of actor initiating ingestion.
             ingestion_root: Optional root directory to derive doc_id.
+            cleanup_on_completion: Whether to delete the ingestion root staging dir after completion.
 
         Returns:
             OperationHandle recording initial QUEUED state.
@@ -219,6 +224,9 @@ class KnowledgeService:
                 logger.info("Ingest file operation %s cancelled", handle.op_id)
             except Exception:
                 logger.exception("Ingest file operation %s failed", handle.op_id)
+            finally:
+                if cleanup_on_completion:
+                    shutil.rmtree(root, ignore_errors=True)
 
         task = asyncio.create_task(_run())
         self._track_task(task)
@@ -269,6 +277,17 @@ class KnowledgeService:
                         loop=loop,
                         on_event=self._operations.record,
                     )
+
+                    if not path.is_dir():
+                        reporter.report_terminal(
+                            OperationStatus.FAILED,
+                            stage=OperationStage.ACCEPTED,
+                            error=ErrorInfo(
+                                code=OperationErrorCode.NOT_FOUND,
+                                message=f"Directory '{path}' does not exist or is not a directory.",
+                            ),
+                        )
+                        return
 
                     pattern = "**/*" if recursive else "*"
                     all_files = [
@@ -614,7 +633,13 @@ class KnowledgeService:
         """Perform startup initialization and conditional crash recovery reconciliation."""
         settings = get_settings()
         if settings.knowledge_reconcile_on_startup:
-            await self.reconcile()
+            try:
+                await self.reconcile()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Startup knowledge reconciliation pass skipped or failed: %s",
+                    exc,
+                )
 
     async def reconcile(
         self,

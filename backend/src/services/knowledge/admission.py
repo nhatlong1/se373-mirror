@@ -70,6 +70,24 @@ class AdmissionGate:
         return self._embed_limit
 
     @property
+    def workspace_limit(self) -> int:
+        """Expose workspace concurrency limit for inspection.
+
+        Returns:
+            Maximum active operations permitted per workspace.
+        """
+        return self._ws_limit
+
+    @property
+    def queue_limit(self) -> int:
+        """Expose per-document wait queue depth limit for inspection.
+
+        Returns:
+            Maximum waiting operations permitted per document.
+        """
+        return self._queue_limit
+
+    @property
     def global_limit(self) -> int:
         """Expose global capacity limit for inspection.
 

@@ -22,7 +22,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 
 from api.deps import get_knowledge_service, get_tenant_context
-from core.exceptions import NotFoundError
+from core.exceptions import BadRequestError, NotFoundError
 from schemas.common import TenantContext
 from schemas.kb import (
     CancelOperationResponse,
@@ -74,7 +74,14 @@ async def ingest_document(
     upload_staging_dir.mkdir(parents=True, exist_ok=True)
 
     filename = doc_id or file.filename or "uploaded_document"
-    dest_path = upload_staging_dir / filename
+    clean_path = Path(filename)
+    if clean_path.is_absolute() or ".." in clean_path.parts:
+        raise BadRequestError(detail="Path traversal or absolute doc_id not permitted")
+
+    dest_path = (upload_staging_dir / clean_path).resolve()
+    if not dest_path.is_relative_to(upload_staging_dir.resolve()):
+        raise BadRequestError(detail="Path traversal outside staging directory not permitted")
+
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
     with dest_path.open("wb") as buffer:
@@ -85,12 +92,17 @@ async def ingest_document(
         filename,
         tenant.workspace_id,
     )
-    handle = await service.ingest_file(
-        workspace_id=tenant.workspace_id,
-        file_path=dest_path,
-        actor=actor,
-        ingestion_root=upload_staging_dir,
-    )
+    try:
+        handle = await service.ingest_file(
+            workspace_id=tenant.workspace_id,
+            file_path=dest_path,
+            actor=actor,
+            ingestion_root=upload_staging_dir,
+            cleanup_on_completion=True,
+        )
+    except Exception:
+        shutil.rmtree(upload_staging_dir, ignore_errors=True)
+        raise
     return handle
 
 
