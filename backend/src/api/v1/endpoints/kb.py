@@ -15,18 +15,45 @@ from fastapi import (
     File,
     Form,
     Query,
+    Response,
     UploadFile,
     status,
 )
+from fastapi.responses import StreamingResponse
 
 from api.deps import get_knowledge_service, get_tenant_context
+from core.exceptions import NotFoundError
 from schemas.common import TenantContext
-from schemas.kb import IngestDirectoryRequest, RollbackRequest
-from services.knowledge.schemas import OperationHandle
+from schemas.kb import (
+    CancelOperationResponse,
+    IngestDirectoryRequest,
+    ReconcileResponse,
+    RollbackRequest,
+)
+from services.knowledge.schemas import (
+    DirectoryIndex,
+    DocumentManifest,
+    DocumentMetadata,
+    OperationEvent,
+    OperationHandle,
+)
 from services.knowledge.service import KnowledgeService
 
 logger = logging.getLogger("bizcare.api.kb")
 router = APIRouter()
+
+
+@router.get(
+    "/documents",
+    response_model=DirectoryIndex,
+    summary="List all documents in workspace index",
+)
+async def list_documents(
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> DirectoryIndex:
+    """Fetch directory index listing for workspace directly from storage."""
+    return await service.list_documents(tenant.workspace_id)
 
 
 @router.post(
@@ -91,6 +118,57 @@ async def ingest_directory(
         recursive=payload.recursive,
     )
     return handle
+
+
+@router.get(
+    "/documents/{doc_id:path}/versions/{v}/content",
+    summary="Stream raw content bytes for a specific document version",
+)
+async def read_version_content(
+    doc_id: str,
+    v: int,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> Response:
+    """Stream raw content bytes for a document version directly from object storage."""
+    content = await service.read_version(tenant.workspace_id, doc_id, v)
+    if content is None:
+        raise NotFoundError(detail=f"Version {v} of document '{doc_id}' not found")
+    return Response(content=content, media_type="application/octet-stream")
+
+
+@router.get(
+    "/documents/{doc_id:path}/versions",
+    response_model=list[DocumentMetadata],
+    summary="List all version metadata for a document",
+)
+async def list_document_versions(
+    doc_id: str,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> list[DocumentMetadata]:
+    """Fetch complete version metadata history for a document."""
+    manifest = await service.get_document(tenant.workspace_id, doc_id)
+    if manifest is None:
+        raise NotFoundError(detail=f"Document '{doc_id}' not found")
+    return await service.list_versions(tenant.workspace_id, doc_id)
+
+
+@router.get(
+    "/documents/{doc_id:path}",
+    response_model=DocumentManifest,
+    summary="Get document manifest",
+)
+async def get_document(
+    doc_id: str,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> DocumentManifest:
+    """Fetch document manifest for workspace directly from storage."""
+    manifest = await service.get_document(tenant.workspace_id, doc_id)
+    if manifest is None:
+        raise NotFoundError(detail=f"Document '{doc_id}' not found")
+    return manifest
 
 
 @router.post(
@@ -204,3 +282,104 @@ async def delete_document(
         actor=actor,
     )
     return handle
+
+
+# -----------------------------------------------------------------------------
+# Observability, Event Streaming & Administration
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/operations/events",
+    summary="Persistent workspace-wide Server-Sent Events stream",
+)
+async def subscribe_workspace_events(
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> StreamingResponse:
+    """Subscribe to persistent workspace-wide operation event stream with keepalive pings."""
+    return StreamingResponse(
+        service.subscribe_workspace(tenant.workspace_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get(
+    "/operations/{op_id}/events",
+    summary="Subscribe to SSE stream for a single operation until auto-closure",
+)
+async def subscribe_operation_events(
+    op_id: str,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> StreamingResponse:
+    """Subscribe to SSE stream for a single operation until terminal event is emitted."""
+    op = service.get_operation(op_id)
+    if op is None or op.workspace_id != tenant.workspace_id:
+        raise NotFoundError(detail=f"Operation '{op_id}' not found")
+
+    return StreamingResponse(
+        service.subscribe(op_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post(
+    "/operations/{op_id}/cancel",
+    response_model=CancelOperationResponse,
+    summary="Cancel a directory batch operation",
+)
+async def cancel_operation(
+    op_id: str,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> CancelOperationResponse:
+    """Signal cooperative cancellation for a running directory task."""
+    op = service.get_operation(op_id)
+    if op is None or op.workspace_id != tenant.workspace_id:
+        raise NotFoundError(detail=f"Operation '{op_id}' not found")
+
+    cancelled = await service.cancel(op_id)
+    return CancelOperationResponse(op_id=op_id, cancelled=cancelled)
+
+
+@router.get(
+    "/operations/{op_id}",
+    response_model=OperationEvent,
+    summary="Get operation event snapshot",
+)
+async def get_operation_snapshot(
+    op_id: str,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> OperationEvent:
+    """Fetch the latest status snapshot of an operation."""
+    op = service.get_operation(op_id)
+    if op is None or op.workspace_id != tenant.workspace_id:
+        raise NotFoundError(detail=f"Operation '{op_id}' not found")
+    return op
+
+
+@router.post(
+    "/reconcile",
+    response_model=ReconcileResponse,
+    summary="Trigger administrative state reconciliation for workspace",
+)
+async def reconcile_workspace(
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    actor: Annotated[str, Query(description="Identity of actor initiating reconciliation")] = "reconcile",
+) -> ReconcileResponse:
+    """Trigger administrative crash recovery and state reconciliation pass."""
+    stats = await service.reconcile(workspace_id=tenant.workspace_id, actor=actor)
+    return ReconcileResponse(workspace_id=tenant.workspace_id, actor=actor, stats=stats)
