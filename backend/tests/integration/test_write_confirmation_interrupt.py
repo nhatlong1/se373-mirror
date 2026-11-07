@@ -24,6 +24,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 import agents.uc03_agent.agent as agent_module
 from agents.uc03_agent.agent import UC03Agent
 from memory.checkpoint import close_all_checkpointers
+from memory.compaction import ContextSummary
 from tools.workspace import load_workspace
 
 WS = "moc-mien-florist"
@@ -412,6 +413,35 @@ def test_session_id_cannot_reach_the_gate_thread_of_another_conversation(world):
     assert agent.memory.has_state(forged)
     run(world, "ok", says("Dạ đã huỷ."), session="abc")
     assert len(world.writes) == 1
+
+
+def test_compaction_while_waiting_keeps_the_pause_and_writes_once(world, monkeypatch):
+    """Nén hội thoại (P2-T3) chỉ đụng lịch sử chat; đề xuất đang chờ nằm ở thread riêng của graph."""
+    monkeypatch.setenv("COMPACTION_TURN_THRESHOLD", "1")  # lượt nào cũng nén
+    summary = ContextSummary(
+        customer_need="Huỷ lịch TV2003",
+        verified_info={"booking_code": "TV2003", "phone": CANCEL["phone"]},
+        completed_actions=["Xem trước việc huỷ lịch"],
+        pending_actions=["Chờ khách xác nhận"],
+        in_progress_actions=[],
+        next_step="Chờ khách trả lời",
+    ).to_formatted_text()
+
+    asked, _ = run(
+        world,
+        "Huỷ lịch TV2003 sđt 0939111222",
+        calls(("cancel_booking", CANCEL)),
+        says(summary),
+    )
+    assert asked["compacted"] is True
+    assert "đồng ý" in asked["reply"]  # khách vẫn nhận câu hỏi, không phải bản tóm tắt
+    assert world.writes == []
+    restart()
+
+    done, _ = run(world, "đồng ý", says("Dạ đã huỷ."), says(summary))
+    assert done["reply"] == "Dạ đã huỷ."
+    assert len(world.writes) == 1
+    assert world.store.booking("TV2003").status == "cancelled"
 
 
 # ======================================================================= giới hạn 6 tool / lượt

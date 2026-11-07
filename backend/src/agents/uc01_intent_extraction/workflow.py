@@ -1,319 +1,575 @@
-"""LangGraph workflow for UC-01."""
+"""
+LangGraph UC-01 Workflow: guard → classify (self-repair up to 2 attempts) → resolve → execute.
 
-import os
+- `resolve` (code, no LLM): validates and sanitizes entities, prevents hallucinations, and calculates `missing_fields` and `route`.
+- `execute`: processes each intent sequentially (primary intent first). Steps with sufficient information are executed; steps with missing information are paused. Only ONE clarification question is asked per turn, targeting the first step with missing information.
+- When the maximum number of self-repair attempts is exceeded: log the error in the trace and create a support ticket (BizCare §3.3.a).
+- Trace records: intent, confidence, number of self-repair attempts, and the next decision.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from schemas.ticket import Category, Priority, TicketDraft
+from utils.text import mask_phones, normalize_phone
 
-from .classifier import IntentClassifier
-from .schemas import Intent, IntentResult, Route
-from .tools import GymAPI
+from .classifier import ClassificationFailure, IntentClassifier
+from .guard import sanitize
+from .router import PlanStep, build_plan, decide, question_target
+from .schemas import Entities, Intent, IntentResult, Route, Sentiment, validate_result
+from .tenant import ProfileLoader, TenantProfile, load_profile
+from .tools import BusinessLookup
 from .trace import trace_event
+from .validators import clean_entities
+
+TicketCreator = Callable[[str, str, TicketDraft, str, str], dict]
+
+INTENT_VI = {
+    Intent.ORDER_STATUS: "tra cứu đơn",
+    Intent.BOOKING: "đặt lịch",
+    Intent.RESCHEDULE_CANCEL: "đổi/hủy lịch",
+    Intent.REFUND_RETURN: "hoàn tiền/đổi trả",
+    Intent.COMPLAINT: "ghi nhận phản ánh",
+    Intent.OUT_OF_SCOPE: "ghi nhận yêu cầu",
+    Intent.DISCOUNT_REQUEST: "ưu đãi",
+}
+_PHONE_IN_TEXT = re.compile(r"(?:\+?84|0)[\d .\-]{8,12}\d")
+
+
+def default_ticket_creator(
+    workspace_id: str,
+    phone: str,
+    draft: TicketDraft,
+    conversation_id: str,
+    message: str,
+) -> dict:
+    from tools.confirmation import TurnContext
+    from tools.ticket_service import default_ticket_service
+
+    ctx = TurnContext(workspace_id, conversation_id, 0, message)
+    res = default_ticket_service().create_ticket(ctx, phone, draft)
+    data = getattr(res, "data", None) or {}
+    ticket = data.get("ticket", {}) if isinstance(data, dict) else {}
+    return {
+        "ok": getattr(res, "status", "") == "done",
+        "ticket_id": ticket.get("ticket_id"),
+        "status": getattr(res, "status", ""),
+    }
 
 
 class UC01State(TypedDict, total=False):
     message: str
     workspace: str
-    result: dict[str, Any]
-    parsed: dict[str, Any]
+    history: list[str]
+    conversation_id: str
+    profile: TenantProfile
+    safe_message: str
+    guard_flagged: bool
+    llm: dict[str, Any]
     attempts: int
     max_repairs: int
-    tool_calls: int
-    max_tool_calls: int
-    tool_results: list[dict[str, Any]]
-    response: str
-    trace: list[dict[str, Any]]
     last_error: str
     previous_output: Any
+    result: dict[str, Any] | None
+    route: str
+    plan: list[dict[str, Any]]
+    invalid_fields: list[str]
+    dropped_fields: list[str]
+    tool_results: list[dict[str, Any]]
+    ticket: dict[str, Any]
+    response: str
+    trace: list[dict[str, Any]]
 
 
 class UC01Workflow:
     def __init__(
         self,
-        classifier=None,
-        api=None,
+        classifier: IntentClassifier | None = None,
+        lookup: BusinessLookup | None = None,
+        profile_loader: ProfileLoader = load_profile,
+        ticket_creator: TicketCreator = default_ticket_creator,
         max_repairs: int = 2,
-        max_tool_calls: int | None = None,
     ):
         self.classifier = classifier or IntentClassifier()
-        self.api = api or GymAPI()
+        self.lookup = lookup or BusinessLookup()
+        self.profile_loader = profile_loader
+        self.ticket_creator = ticket_creator
         self.max_repairs = max_repairs
-        self.max_tool_calls = max_tool_calls or int(
-            os.getenv("UC01_MAX_TOOL_CALLS", "6")
-        )
 
-        graph = StateGraph(UC01State)
-        graph.add_node("classify", self._classify)
-        graph.add_node("handoff", self._handoff)
-        graph.add_node("clarify", self._clarify)
-        graph.add_node("lookup", self._lookup)
-        graph.add_node("faq", self._faq)
-        graph.add_node("synthesis", self._synthesis)
-        graph.add_edge(START, "classify")
-        graph.add_conditional_edges(
+        g = StateGraph(UC01State)
+        g.add_node("prepare", self._prepare)
+        g.add_node("classify", self._classify)
+        g.add_node("resolve", self._resolve)
+        g.add_node("execute", self._execute)
+        g.add_node("failure", self._failure)
+        g.add_node("blocked_input", self._blocked_input)
+        g.add_edge(START, "prepare")
+        g.add_conditional_edges(
+            "prepare",
+            self._after_prepare,
+            {"classify": "classify", "blocked": "blocked_input", "failure": "failure"},
+        )
+        g.add_conditional_edges(
             "classify",
             self._after_classify,
-            {
-                "retry": "classify",
-                "clarify": "clarify",
-                "lookup": "lookup",
-                "faq": "faq",
-                "handoff": "handoff",
-            },
+            {"retry": "classify", "resolve": "resolve", "failure": "failure"},
         )
-        for node in ("clarify", "lookup", "faq", "handoff"):
-            graph.add_edge(node, "synthesis")
-        graph.add_edge("synthesis", END)
-        self.graph = graph.compile()
+        for node in ("resolve",):
+            g.add_edge(node, "execute")
+        for node in ("execute", "failure", "blocked_input"):
+            g.add_edge(node, END)
+        self.graph = g.compile()
 
-    def invoke(self, message: str, workspace: str | None = None) -> dict[str, Any]:
+    # ------------------------------------------------------------------ public
+    def invoke(
+        self,
+        message: str,
+        workspace: str,
+        *,
+        history: list[str] | None = None,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """`workspace` bắt buộc: lấy từ phiên chat, không có mặc định theo một tiệm nào."""
+        if not workspace:
+            raise ValueError("workspace is required (multi-tenant)")
         return self.graph.invoke(
             {
                 "message": message,
-                "workspace": workspace or "iron-viet-fitness",
+                "workspace": workspace,
+                "history": history or [],
+                "conversation_id": conversation_id or f"uc01-{uuid.uuid4().hex[:8]}",
                 "attempts": 0,
                 "max_repairs": self.max_repairs,
-                "tool_calls": 0,
-                "max_tool_calls": self.max_tool_calls,
                 "tool_results": [],
                 "trace": [],
             }
         )
 
+    # ------------------------------------------------------------------ nodes
+    def _prepare(self, state: UC01State):
+        trace = list(state["trace"])
+        try:
+            profile = self.profile_loader(state["workspace"])
+        except Exception as exc:  # noqa: BLE001 - tiệm chưa cấu hình / /meta lỗi
+            trace_event(trace, "prepare_error", error=str(exc))
+            return {"trace": trace, "last_error": f"workspace unavailable: {exc}"}
+        guard = sanitize(state["message"])
+        if guard.flagged:
+            trace_event(trace, "guard", injection=True, removed=guard.removed)
+        return {
+            "profile": profile,
+            "safe_message": guard.text,
+            "guard_flagged": guard.flagged,
+            "invalid_fields": [],
+            "dropped_fields": [],
+            "trace": trace,
+            "last_error": "" if not guard.empty else "__empty__",
+        }
+
+    def _after_prepare(self, state: UC01State):
+        if "profile" not in state:
+            return "failure"
+        return "blocked" if state.get("last_error") == "__empty__" else "classify"
+
+    def _blocked_input(self, state: UC01State):
+        """Toàn bộ tin nhắn là mệnh lệnh injection: không gọi model, xếp out_of_scope."""
+        trace = list(state["trace"])
+        result = IntentResult(
+            intents=[Intent.OUT_OF_SCOPE],
+            primary_intent=Intent.OUT_OF_SCOPE,
+            sentiment=Sentiment.NEUTRAL,
+            confidence=1.0,
+            route=Route.ANSWER,
+            rationale="message consisted only of instruction-override content",
+        )
+        trace_event(
+            trace,
+            "route",
+            primary_intent="out_of_scope",
+            confidence=1.0,
+            repair_rounds=0,
+            route="answer",
+            next="decline",
+        )
+        return {
+            "result": result.model_dump(mode="json"),
+            "route": Route.ANSWER.value,
+            "plan": [],
+            "response": (
+                "Mình chỉ hỗ trợ các câu hỏi về dịch vụ của cửa hàng. "
+                "Bạn cần hỏi gì về đơn hàng, lịch hẹn hay sản phẩm không ạ?"
+            ),
+            "trace": trace,
+        }
+
     def _classify(self, state: UC01State):
         attempts = state.get("attempts", 0)
-        ws = state.get("workspace")
+        trace = list(state["trace"])
         try:
-            if attempts:
-                result = self.classifier.classify(
-                    state["message"],
-                    previous=state.get("previous_output"),
-                    errors=[state.get("last_error", "")],
-                    workspace=ws,
-                )
-            else:
-                result = self.classifier.classify(state["message"], workspace=ws)
-
-            data = result.model_dump(mode="json")
-            trace = list(state.get("trace", []))
-            trace_event(
-                trace,
-                "classify",
-                attempt=attempts + 1,
-                confidence=result.confidence,
-                primary_intent=result.primary_intent.value,
+            out = self.classifier.classify(
+                state["safe_message"],
+                state["profile"],
+                history=state.get("history"),
+                previous=state.get("previous_output"),
+                errors=[state["last_error"]]
+                if attempts and state.get("last_error")
+                else None,
             )
-            return {
-                "parsed": data,
-                "result": data,
-                "attempts": attempts + 1,
-                "trace": trace,
-                "last_error": "",
-            }
-        except Exception as exc:  # noqa: BLE001
-            trace = list(state.get("trace", []))
+        except ClassificationFailure as exc:
             trace_event(
                 trace,
                 "classify_error",
                 attempt=attempts + 1,
+                repair_round=attempts,
                 error=str(exc),
             )
             return {
                 "attempts": attempts + 1,
                 "last_error": str(exc),
-                "previous_output": state.get("previous_output"),
+                "previous_output": exc.raw,
+                "llm": None,
                 "trace": trace,
             }
+        except Exception as exc:  # noqa: BLE001 - lỗi hạ tầng của model cũng đi vòng retry
+            trace_event(trace, "classify_error", attempt=attempts + 1, error=str(exc))
+            return {
+                "attempts": attempts + 1,
+                "last_error": str(exc),
+                "llm": None,
+                "trace": trace,
+            }
+        trace_event(
+            trace,
+            "classify",
+            attempt=attempts + 1,
+            repair_rounds=attempts,
+            primary_intent=out.primary_intent.value,
+            intents=[i.value for i in out.intents],
+            confidence=out.confidence,
+        )
+        return {
+            "attempts": attempts + 1,
+            "llm": out.model_dump(mode="json"),
+            "last_error": "",
+            "trace": trace,
+        }
 
     def _after_classify(self, state: UC01State):
-        if not state.get("parsed"):
-            if state.get("attempts", 0) <= state.get("max_repairs", 2):
-                return "retry"
-            return "handoff"
+        if state.get("llm"):
+            return "resolve"
+        # attempts = 1 lần đầu + tối đa max_repairs lần tự sửa
+        if state.get("attempts", 0) <= state.get("max_repairs", 2):
+            return "retry"
+        return "failure"
 
-        result = IntentResult.model_validate(state["parsed"])
-        if result.route == Route.HANDOFF or any(
-            item.intent == Intent.HUMAN_SUPPORT for item in result.intents
-        ):
-            return "handoff"
-        if (
-            result.missing_fields
-            or any(item.missing_fields for item in result.intents)
-            or result.route == Route.CLARIFY
-        ):
-            return "clarify"
-        if result.route == Route.LOOKUP:
-            return "lookup"
-        return "faq"
+    def _resolve(self, state: UC01State):
+        from .schemas import LLMIntentOutput
 
-    def _clarify(self, state: UC01State):
-        result = IntentResult.model_validate(state["parsed"])
-        fields = list(
-            dict.fromkeys(
-                result.missing_fields
-                + [field for item in result.intents for field in item.missing_fields]
+        out = LLMIntentOutput.model_validate(state["llm"])
+        profile = state["profile"]
+        trace = list(state["trace"])
+        report = clean_entities(out.entities, state["safe_message"], profile)
+        history_text = " ".join(state.get("history") or [])
+        if report.ungrounded and history_text:
+            # Trường có thể nằm ở lượt trước: kiểm lại trên lịch sử trước khi coi là bịa.
+            recheck = clean_entities(
+                Entities(**{f: getattr(out.entities, f) for f in report.ungrounded}),
+                history_text,
+                profile,
+            )
+            merged = report.entities.model_dump()
+            for name, value in recheck.entities.filled().items():
+                merged[name] = value
+            report.entities = Entities(**merged)
+            report.ungrounded = [
+                f for f in report.ungrounded if f not in recheck.entities.filled()
+            ]
+
+        plan = build_plan(out.intents, out.primary_intent, report.entities, profile)
+        route, missing = decide(plan)
+        result = validate_result(
+            IntentResult(
+                intents=out.intents,
+                primary_intent=out.primary_intent,
+                entities=report.entities,
+                sentiment=out.sentiment,
+                confidence=out.confidence,
+                missing_fields=missing,
+                route=route,
+                rationale=out.rationale,
             )
         )
-        ws = state.get("workspace")
-        if ws == "moc-mien-florist":
-            labels = {
-                "order_code": "mã đơn hoa (ví dụ MM10001)",
-                "booking_code": "mã lịch tư vấn (ví dụ TV2001)",
-                "phone": "số điện thoại người đặt",
-                "date_time": "ngày/giờ mong muốn tư vấn hoặc nhận hoa",
-                "branch": "chi nhánh tiệm hoa mong muốn",
-                "plan_id": "loại hoa hoặc gói dịch vụ",
-            }
-        else:
-            labels = {
-                "order_code": "mã đăng ký gói / đơn hàng (ví dụ MSXXXXXXXX)",
-                "booking_code": "mã lịch tập (ví dụ BKXXXXXXXX)",
-                "member_id": "mã hội viên (ví dụ MBXXXXXXXX)",
-                "phone": "số điện thoại đã đăng ký",
-                "date_time": "ngày/giờ mong muốn",
-                "branch": "chi nhánh mong muốn",
-                "plan_id": "mã gói tập",
-            }
-        question = (
-            "Để mình kiểm tra chính xác, bạn vui lòng cung cấp: "
-            + ", ".join(labels.get(field, field) for field in fields)
-            + "."
+        if report.invalid or report.ungrounded:
+            trace_event(
+                trace,
+                "entity_check",
+                invalid_format=report.invalid,
+                dropped_not_in_message=report.ungrounded,
+            )
+        trace_event(
+            trace,
+            "route",
+            primary_intent=result.primary_intent.value,
+            confidence=result.confidence,
+            repair_rounds=state.get("attempts", 1) - 1,
+            route=route.value,
+            missing_fields=missing,
+            next="clarify" if route == Route.CLARIFY else route.value,
         )
-        trace = list(state.get("trace", []))
-        trace_event(trace, "clarify", missing_fields=fields)
-        return {"response": question, "trace": trace}
+        return {
+            "result": result.model_dump(mode="json"),
+            "route": route.value,
+            "plan": [
+                {
+                    "intent": s.intent.value,
+                    "route": s.route.value,
+                    "missing_fields": s.missing_fields,
+                    "reason": s.reason,
+                }
+                for s in plan
+            ],
+            "invalid_fields": report.invalid,
+            "dropped_fields": report.ungrounded,
+            "trace": trace,
+        }
 
-    def _lookup(self, state: UC01State):
-        result = IntentResult.model_validate(state["parsed"])
-        results = []
-        calls = state.get("tool_calls", 0)
-        trace = list(state.get("trace", []))
-        entities = result.entities
+    def _execute(self, state: UC01State):
+        profile: TenantProfile = state["profile"]
+        result = IntentResult.model_validate(state["result"])
+        ent = result.entities
+        trace = list(state["trace"])
+        tool_results: list[dict[str, Any]] = []
+        ticket: dict[str, Any] = {}
+        statuses: list[str] = []
+        plan = [
+            PlanStep(
+                Intent(p["intent"]),
+                Route(p["route"]),
+                list(p["missing_fields"]),
+                p.get("reason", ""),
+            )
+            for p in state["plan"]
+        ]
 
-        # Process intents sequentially and only call read-only tools.
-        for item in result.intents:
-            if calls >= state.get("max_tool_calls", 6):
-                results.append(
-                    {
-                        "intent": item.intent.value,
-                        "error": "tool_call_limit_reached",
-                    }
-                )
-                break
-
-            entities_for_intent = item.entities
-            member = entities_for_intent.member_id or entities.member_id
-            code = entities_for_intent.order_code or entities.order_code
-
-            try:
-                if item.intent == Intent.ORDER_STATUS and code:
-                    data = self.api.lookup_registration(code, member)
-                    calls += 1
-                elif item.intent == Intent.MEMBERSHIP and member:
-                    data = self.api.lookup_member(member)
-                    calls += 1
-                elif item.intent == Intent.MEMBERSHIP and code:
-                    data = self.api.lookup_subscription(code)
-                    calls += 1
-                elif item.intent == Intent.PRICING:
-                    data = self.api.search_plans()
-                    calls += 1
-                else:
-                    data = {
-                        "message": (
-                            "Ý định này cần tra cứu bổ sung hoặc xử lý bởi nhân viên."
-                        ),
-                        "lookup_performed": False,
-                    }
-
-                results.append({"intent": item.intent.value, "data": data})
+        for step in plan:
+            if step.blocked:
                 trace_event(
                     trace,
-                    "tool_call",
-                    intent=item.intent.value,
-                    tool_calls=calls,
-                    ok=True,
+                    "step",
+                    intent=step.intent.value,
+                    status="waiting_clarification",
+                    missing_fields=step.missing_fields,
+                )
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "pending_clarification"}
+                )
+                continue
+            if step.reason == "unsupported_by_tenant":
+                statuses.append(
+                    f"Tiệm hiện chưa hỗ trợ {INTENT_VI.get(step.intent, step.intent.value)} qua kênh này."
+                )
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "unsupported"}
+                )
+                trace_event(
+                    trace,
+                    "step",
+                    intent=step.intent.value,
+                    branch="answer",
+                    status="unsupported_by_tenant",
+                )
+                continue
+
+            if step.route == Route.LOOKUP:
+                res = self.lookup.get_order(state["workspace"], ent.order_id, ent.phone)
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "looked_up", **res}
+                )
+                trace_event(
+                    trace,
+                    "step",
+                    intent=step.intent.value,
+                    branch="lookup",
+                    ok=res["ok"],
+                    error_code=res.get("error_code"),
+                )
+                statuses.append(
+                    "Mình đã tra cứu đơn của bạn."
+                    if res["ok"]
+                    else "Mình chưa tìm thấy đơn khớp với mã và số điện thoại này."
+                )
+            elif step.route == Route.TICKET:
+                ticket = self._open_ticket(state, result, step)
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "ticket", **ticket}
+                )
+                trace_event(
+                    trace,
+                    "step",
+                    intent=step.intent.value,
+                    branch="ticket",
+                    ok=ticket.get("ok"),
+                    ticket_id=ticket.get("ticket_id"),
+                )
+                statuses.append(
+                    f"Mình đã ghi nhận yêu cầu của bạn cho nhân viên (mã {ticket['ticket_id']})."
+                    if ticket.get("ticket_id")
+                    else "Mình đã ghi nhận yêu cầu của bạn cho nhân viên."
+                )
+            elif step.route == Route.HANDOFF:
+                tool_results.append({"intent": step.intent.value, "status": "handoff"})
+                trace_event(trace, "step", intent=step.intent.value, branch="handoff")
+                statuses.append("Mình sẽ chuyển bạn cho nhân viên hỗ trợ.")
+            elif step.route == Route.ACTION:
+                # UC-01 chỉ phân loại: thao tác ghi (đặt/đổi/hủy/hoàn) do UC-03 thực hiện qua cổng xác nhận.
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "action_queued"}
+                )
+                trace_event(
+                    trace,
+                    "step",
+                    intent=step.intent.value,
+                    branch="action",
+                    status="queued_for_confirmation_gate",
+                )
+            else:  # ANSWER
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "answer_queued"}
+                )
+                trace_event(
+                    trace,
+                    "step",
+                    intent=step.intent.value,
+                    branch="answer",
+                    status="queued_for_kb",
+                )
+
+        target = question_target(plan)
+        if target is not None:
+            q = self._question(profile, target, state.get("invalid_fields", []))
+            statuses.append(q)
+            trace_event(
+                trace,
+                "clarify",
+                intent=target.intent.value,
+                missing_fields=target.missing_fields,
+            )
+        return {
+            "tool_results": tool_results,
+            "ticket": ticket,
+            "response": " ".join(statuses),
+            "trace": trace,
+        }
+
+    def _failure(self, state: UC01State):
+        """Hết lượt tự sửa (hoặc không đọc được /meta): ghi lỗi + tạo ticket cho nhân viên."""
+        trace = list(state["trace"])
+        error = state.get("last_error", "")
+        trace_event(
+            trace,
+            "classification_failed",
+            repair_rounds=max(state.get("attempts", 1) - 1, 0),
+            error=error,
+        )
+        phone = ""
+        m = _PHONE_IN_TEXT.search(state["message"])
+        if m:
+            try:
+                phone = normalize_phone(m.group())
+            except ValueError:
+                phone = ""
+        ticket: dict[str, Any] = {"status": "pending_phone", "ok": False}
+        if phone:
+            draft = TicketDraft(
+                category=Category.OTHER,
+                priority=Priority.NORMAL,
+                priority_reason="Hệ thống không phân loại được tin nhắn sau các lần tự sửa",
+                summary="Hệ thống tự phân loại tin nhắn của khách thất bại sau các lần tự sửa; cần nhân viên đọc và xử lý.",
+                details=f"Tin nhắn: {mask_phones(state['message'])[:500]} | Lỗi: {mask_phones(error)[:300]}",
+            )
+            try:
+                ticket = self.ticket_creator(
+                    state["workspace"],
+                    phone,
+                    draft,
+                    state["conversation_id"],
+                    state["message"],
                 )
             except Exception as exc:  # noqa: BLE001
-                results.append(
-                    {"intent": item.intent.value, "error": "API lookup failed"}
-                )
-                trace_event(
-                    trace,
-                    "tool_error",
-                    intent=item.intent.value,
-                    tool_calls=calls,
-                    error=str(exc),
-                )
-
-        return {
-            "tool_calls": calls,
-            "tool_results": results,
-            "trace": trace,
-        }
-
-    def _faq(self, state: UC01State):
-        # Classification does not answer factual FAQ from model memory;
-        # leave retrieval to downstream KB integration.
-        trace = list(state.get("trace", []))
+                ticket = {"ok": False, "status": "ticket_error", "error": str(exc)}
         trace_event(
             trace,
-            "faq_route",
-            note=("classification_complete; connect KB retriever for grounded answer"),
+            "ticket",
+            ok=ticket.get("ok"),
+            ticket_id=ticket.get("ticket_id"),
+            status=ticket.get("status"),
         )
-        return {
-            "tool_results": [
-                {
-                    "message": (
-                        "Đã phân loại câu hỏi. Cần truy xuất knowledge base "
-                        "để trả lời chính sách/bảng giá chính xác."
-                    )
-                }
-            ],
-            "trace": trace,
-        }
-
-    def _handoff(self, state: UC01State):
-        trace = list(state.get("trace", []))
-        trace_event(
-            trace,
-            "handoff",
-            reason=state.get("last_error")
-            or "human support requested or sensitive case",
-        )
-        return {
-            "response": (
-                "Mình sẽ chuyển yêu cầu này cho nhân viên hỗ trợ để kiểm tra "
-                "và xử lý chính xác."
-            ),
-            "trace": trace,
-        }
-
-    def _synthesis(self, state: UC01State):
-        if state.get("response"):
-            return {}
-
-        results = state.get("tool_results", [])
-        if results and all("data" in item for item in results):
-            response = (
-                "Kết quả tra cứu đã được ghi nhận. Vui lòng đối chiếu "
-                "thông tin bên dưới trước khi xác nhận với hội viên."
-            )
-        elif results:
-            response = (
-                "Mình đã phân loại yêu cầu. Để trả lời chính xác, cần "
-                "tra cứu knowledge base hoặc nhân viên kiểm tra thêm."
-            )
+        trace_event(trace, "route", route="ticket", next="handoff_staff")
+        if ticket.get("ticket_id"):
+            response = f"Mình chưa xử lý tự động được yêu cầu này, đã chuyển nhân viên hỗ trợ (mã {ticket['ticket_id']})."
         else:
-            response = (
-                "Mình chưa thể xử lý tự động yêu cầu này; vui lòng liên hệ "
-                "nhân viên hỗ trợ."
-            )
+            response = "Mình chưa xử lý tự động được yêu cầu này. Bạn cho mình xin số điện thoại để nhân viên liên hệ hỗ trợ nhé?"
+        return {
+            "result": None,
+            "route": Route.TICKET.value,
+            "plan": [],
+            "ticket": ticket,
+            "response": response,
+            "trace": trace,
+        }
 
-        trace = list(state.get("trace", []))
-        trace_event(
-            trace,
-            "synthesis",
-            tool_calls=state.get("tool_calls", 0),
+    # ------------------------------------------------------------------ helpers
+    def _question(
+        self, profile: TenantProfile, step: PlanStep, invalid: list[str]
+    ) -> str:
+        what = INTENT_VI.get(step.intent, "yêu cầu của bạn")
+        fields = " và ".join(profile.field_label(f) for f in step.missing_fields)
+        bad = [f for f in step.missing_fields if f in invalid]
+        note = " (thông tin trước đó chưa đúng định dạng)" if bad else ""
+        return f"Để {what}, bạn vui lòng cho mình {fields}{note} nhé?"
+
+    def _open_ticket(
+        self, state: UC01State, result: IntentResult, step: PlanStep
+    ) -> dict:
+        ent = result.entities
+        excerpt = mask_phones(state["safe_message"]).strip().replace("\n", " ")[:180]
+        code = ent.order_id or ent.booking_id
+        angry = result.sentiment in (Sentiment.ANGRY, Sentiment.NEGATIVE)
+        out_of_scope = step.intent == Intent.OUT_OF_SCOPE
+        lead = "Yêu cầu ngoài phạm vi hỗ trợ" if out_of_scope else "Khách phản ánh"
+        summary = (f"[{code}] " if code else "") + f"{lead}: {excerpt}"
+        if out_of_scope:
+            category = Category.OTHER
+        else:
+            category = (
+                Category.ORDER_PROBLEM if ent.order_id else Category.SERVICE_PROBLEM
+            )
+        draft = TicketDraft(
+            category=category,
+            priority=Priority.HIGH
+            if result.sentiment == Sentiment.ANGRY
+            else Priority.NORMAL,
+            priority_reason="Khách đang rất bức xúc, cần phản hồi sớm"
+            if angry
+            else "Yêu cầu thông thường, khách không nêu hạn gấp",
+            summary=summary
+            if len(summary) >= 30
+            else summary + " (cần nhân viên liên hệ lại)",
+            details=mask_phones(state["message"])[:500],
+            related_order_or_booking=code or None,
         )
-        return {"response": response, "trace": trace}
+        try:
+            return self.ticket_creator(
+                state["workspace"],
+                ent.phone,
+                draft,
+                state["conversation_id"],
+                state["message"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "status": "ticket_error", "error": str(exc)}
