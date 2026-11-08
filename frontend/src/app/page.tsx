@@ -1,4 +1,5 @@
 import React from "react";
+import Link from "next/link";
 import { ChatWidget } from "@/components/widget/ChatWidget";
 
 interface PageProps {
@@ -17,7 +18,16 @@ export default async function WidgetRootPage({ searchParams }: PageProps) {
   const { workspace_id, session_id } = await searchParams;
 
   return (
-    <main className="w-full h-screen bg-transparent overflow-hidden">
+    <main className="w-full h-screen bg-transparent overflow-hidden relative">
+      <div className="absolute top-3 right-4 z-50">
+        <Link
+          href="/staff/inbox"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white/90 dark:bg-zinc-800/90 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 shadow-sm hover:bg-zinc-100 dark:hover:bg-zinc-750 transition-all backdrop-blur-sm"
+        >
+          <span>📥 Hộp thư nhân viên (Staff Inbox)</span>
+          <span className="text-blue-600 dark:text-blue-400 font-bold">→</span>
+        </Link>
+      </div>
       <ChatWidget workspaceId={workspace_id} initialSessionId={session_id} />
     </main>
   );
