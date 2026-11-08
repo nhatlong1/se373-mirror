@@ -513,6 +513,17 @@ def test_hybrid_query_invalid_sparse_vector_raises_type_error():
         )
 
 
+def test_vector_store_client_property_and_close():
+    """VectorStore exposes client property and closes client session cleanly."""
+    mock_qdrant_client = MagicMock()
+    store = VectorStore(client=mock_qdrant_client)
+
+    assert store.client is mock_qdrant_client
+    store.close()
+    mock_qdrant_client.close.assert_called_once()
+
+
+
 
 
 

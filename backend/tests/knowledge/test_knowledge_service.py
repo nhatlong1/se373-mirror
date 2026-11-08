@@ -446,3 +446,94 @@ def test_knowledge_service_rejects_dry_run_pipeline():
     dry_pipeline = IngestionPipeline(dry_run=True)
     with pytest.raises(ValueError, match="dry_run mode is not supported"):
         KnowledgeService(pipeline=dry_pipeline)
+
+
+def test_knowledge_service_shared_client_singletons():
+    """KnowledgeService injects shared QdrantClient, VectorStore, and KnowledgeEmbedder into pipeline and retriever."""
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_client = MagicMock()
+    mock_vector_store = MagicMock()
+    mock_vector_store.client = mock_client
+    mock_embedder = MagicMock()
+    mock_doc_store = MagicMock()
+
+    mock_pipeline.document_store = mock_doc_store
+    mock_pipeline.vector_store = mock_vector_store
+    mock_pipeline.embedder = mock_embedder
+
+    service = KnowledgeService(pipeline=mock_pipeline)
+
+    assert service.retriever is not None
+    assert service.vector_store is mock_vector_store
+    assert service.embedder is mock_embedder
+    assert service.pipeline.vector_store is service.retriever.vector_store
+    assert service.pipeline.embedder is service.retriever.embedder
+    assert service.qdrant_client is mock_client
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_close_shuts_down_qdrant_client():
+    """Closing KnowledgeService closes the shared QdrantClient and vector store on shutdown."""
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_vector_store = MagicMock()
+    mock_pipeline.vector_store = mock_vector_store
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    service = KnowledgeService(pipeline=mock_pipeline)
+
+    await service.close()
+    mock_vector_store.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_query_bypasses_admission_gate():
+    """KnowledgeService.query executes on worker pool without acquiring AdmissionGate."""
+    from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
+
+    mock_retriever = MagicMock()
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-test",
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.65,
+        chunks=[],
+    )
+    mock_retriever.query.return_value = expected_result
+
+    mock_gate = MagicMock()
+    mock_gate.global_limit = 10
+    mock_pipeline = MagicMock()
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    service = KnowledgeService(
+        pipeline=mock_pipeline,
+        gate=mock_gate,
+        retriever=mock_retriever,
+    )
+
+    result = await service.query(
+        workspace_id="ws-test",
+        query_text="chính sách đổi trả",
+        top_k=3,
+        relevance_threshold=0.65,
+    )
+
+    assert result == expected_result
+    mock_retriever.query.assert_called_once_with(
+        workspace_id="ws-test",
+        query_text="chính sách đổi trả",
+        top_k=3,
+        relevance_threshold=0.65,
+        prefetch_limit=50,
+        method="hybrid",
+        task="search",
+    )
+    mock_gate.admit.assert_not_called()
+    mock_gate.can_admit.assert_not_called()
+    await service.close()
+

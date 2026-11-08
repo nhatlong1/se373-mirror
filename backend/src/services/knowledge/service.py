@@ -7,7 +7,9 @@ from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
+
+from qdrant_client import QdrantClient
 
 from core.config import get_settings
 from services.knowledge.admission import AdmissionGate, QueueFullError
@@ -20,12 +22,18 @@ from services.knowledge.operations import (
 )
 from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
 from services.knowledge.reporter import ThreadSafeReporter
+from services.knowledge.retriever import (
+    DEFAULT_PREFETCH_LIMIT,
+    DEFAULT_RELEVANCE_THRESHOLD,
+    KnowledgeRetriever,
+)
 from services.knowledge.schemas import (
     DirectoryIndex,
     DocumentManifest,
     DocumentMetadata,
     DocumentState,
     ErrorInfo,
+    KnowledgeQueryResult,
     OperationErrorCode,
     OperationEvent,
     OperationHandle,
@@ -46,6 +54,7 @@ class KnowledgeService:
     def __init__(
         self,
         pipeline: IngestionPipeline | None = None,
+        retriever: KnowledgeRetriever | None = None,
         gate: AdmissionGate | None = None,
         operations: OperationsRegistry | None = None,
         max_workers: int | None = None,
@@ -55,6 +64,7 @@ class KnowledgeService:
 
         Args:
             pipeline: Optional IngestionPipeline instance. If None, default pipeline is created.
+            retriever: Optional KnowledgeRetriever instance. If None, default retriever is created.
             gate: Optional AdmissionGate instance. If None, default gate is created.
             operations: Optional OperationsRegistry instance. If None, default registry is created.
             max_workers: ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
@@ -76,6 +86,11 @@ class KnowledgeService:
         self._document_store = self._pipeline.document_store
         self._vector_store = self._pipeline.vector_store
         self._embedder = self._pipeline.embedder
+
+        self._retriever = retriever or KnowledgeRetriever(
+            vector_store=self._vector_store,
+            embedder=self._embedder,
+        )
 
         self._operations = operations or OperationsRegistry()
 
@@ -121,6 +136,16 @@ class KnowledgeService:
         """Expose underlying embedder."""
         return self._embedder
 
+    @property
+    def retriever(self) -> KnowledgeRetriever:
+        """Expose underlying knowledge retriever."""
+        return self._retriever
+
+    @property
+    def qdrant_client(self) -> QdrantClient:
+        """Expose underlying shared Qdrant client."""
+        return self._vector_store.client
+
     async def __aenter__(self) -> Self:
         """Support async context manager entry."""
         return self
@@ -138,6 +163,7 @@ class KnowledgeService:
             await asyncio.gather(*self._background_tasks, return_exceptions=True)
             self._background_tasks.clear()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._vector_store.close()
 
     def _track_task(self, task: asyncio.Task) -> None:
         """Track background task to avoid premature garbage collection."""
@@ -599,6 +625,45 @@ class KnowledgeService:
             workspace_id,
             doc_key,
             version,
+        )
+
+    async def query(
+        self,
+        workspace_id: str,
+        query_text: str,
+        top_k: int = 5,
+        relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
+        prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+        method: Literal["hybrid", "dense", "sparse"] = "hybrid",
+        task: str = "search",
+    ) -> KnowledgeQueryResult:
+        """Execute knowledge retrieval query on the service worker pool without acquiring AdmissionGate.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            query_text: Raw user question/query text.
+            top_k: Maximum number of relevant chunks to return (>= 1).
+            relevance_threshold: Minimum cosine similarity score in [0.0, 1.0].
+            prefetch_limit: Number of candidates to prefetch per branch (>= top_k).
+            method: Retrieval method: 'hybrid', 'dense', or 'sparse'.
+            task: Task prompting prefix identifier.
+
+        Returns:
+            KnowledgeQueryResult containing ranked RetrievedChunk instances or INSUFFICIENT_KNOWLEDGE.
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor,
+            partial(
+                self._retriever.query,
+                workspace_id=workspace_id,
+                query_text=query_text,
+                top_k=top_k,
+                relevance_threshold=relevance_threshold,
+                prefetch_limit=prefetch_limit,
+                method=method,
+                task=task,
+            ),
         )
 
     # -------------------------------------------------------------------------

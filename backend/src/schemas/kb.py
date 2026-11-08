@@ -2,11 +2,63 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from schemas.base import BaseSchema
+from services.knowledge.retriever import (
+    DEFAULT_PREFETCH_LIMIT,
+    DEFAULT_RELEVANCE_THRESHOLD,
+)
+
+
+class KnowledgeQueryRequest(BaseSchema):
+    """Payload contract for knowledge base retrieval query."""
+
+    query_text: str = Field(
+        ...,
+        description="Raw search query or question text.",
+    )
+    top_k: int = Field(
+        default=5,
+        ge=1,
+        description="Maximum number of relevant chunks to return.",
+    )
+    relevance_threshold: float = Field(
+        default=DEFAULT_RELEVANCE_THRESHOLD,
+        ge=0.0,
+        le=1.0,
+        description="Minimum cosine similarity threshold score.",
+    )
+    prefetch_limit: int = Field(
+        default=DEFAULT_PREFETCH_LIMIT,
+        ge=1,
+        description="Number of candidate points to prefetch per branch.",
+    )
+    method: Literal["hybrid", "dense", "sparse"] = Field(
+        default="hybrid",
+        description="Retrieval search strategy.",
+    )
+    task: str = Field(
+        default="search",
+        description="Task instruction prompt template identifier.",
+    )
+
+    @field_validator("query_text")
+    @classmethod
+    def validate_query_text_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("query_text must be a non-empty string.")
+        return v.strip()
+
+    @model_validator(mode="after")
+    def validate_prefetch_limit_ge_top_k(self) -> Self:
+        if self.prefetch_limit < self.top_k:
+            raise ValueError(
+                f"prefetch_limit ({self.prefetch_limit}) must be greater than or equal to top_k ({self.top_k})."
+            )
+        return self
 
 
 class IngestDirectoryRequest(BaseSchema):

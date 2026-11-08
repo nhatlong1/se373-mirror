@@ -35,6 +35,15 @@ class VectorStore:
                 raise ValueError("Qdrant URL and API key must be provided.")
             self._client = QdrantClient(url=self.url, api_key=self.api_key)
 
+    @property
+    def client(self) -> QdrantClient:
+        """Expose underlying Qdrant client instance."""
+        return self._client
+
+    def close(self) -> None:
+        """Close underlying Qdrant client session."""
+        self._client.close()
+
     @staticmethod
     def get_workspace_collection_name(workspace_id: str) -> str:
         """Derive standard Qdrant collection name for a tenant workspace matching ws- prefix."""

@@ -27,6 +27,7 @@ from schemas.common import TenantContext
 from schemas.kb import (
     CancelOperationResponse,
     IngestDirectoryRequest,
+    KnowledgeQueryRequest,
     ReconcileResponse,
     RollbackRequest,
 )
@@ -34,6 +35,7 @@ from services.knowledge.schemas import (
     DirectoryIndex,
     DocumentManifest,
     DocumentMetadata,
+    KnowledgeQueryResult,
     OperationEvent,
     OperationHandle,
 )
@@ -395,3 +397,41 @@ async def reconcile_workspace(
     """Trigger administrative crash recovery and state reconciliation pass."""
     stats = await service.reconcile(workspace_id=tenant.workspace_id, actor=actor)
     return ReconcileResponse(workspace_id=tenant.workspace_id, actor=actor, stats=stats)
+
+
+# -----------------------------------------------------------------------------
+# Knowledge Query & Retrieval
+# -----------------------------------------------------------------------------
+
+
+@router.post(
+    "/query",
+    response_model=KnowledgeQueryResult,
+    status_code=status.HTTP_200_OK,
+    summary="Query workspace knowledge base using hybrid search and relevance gate",
+)
+async def query_knowledge_base(
+    payload: KnowledgeQueryRequest,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> KnowledgeQueryResult:
+    """Execute knowledge retrieval query using hybrid search and relevance gate.
+
+    Args:
+        payload: KnowledgeQueryRequest containing query text and search parameters.
+        tenant: Validated tenant context extracted from X-Workspace-ID header.
+        service: Injected KnowledgeService domain facade.
+
+    Returns:
+        KnowledgeQueryResult with ranked retrieved chunks or INSUFFICIENT_KNOWLEDGE.
+    """
+    return await service.query(
+        workspace_id=tenant.workspace_id,
+        query_text=payload.query_text,
+        top_k=payload.top_k,
+        relevance_threshold=payload.relevance_threshold,
+        prefetch_limit=payload.prefetch_limit,
+        method=payload.method,
+        task=payload.task,
+    )
+
