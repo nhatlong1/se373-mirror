@@ -1,4 +1,4 @@
-"""UC-06 Long-term Customer Memory: Returning Customer Profiles, Allowlist Policy, Retention, and Storage.
+"""UC-06 Long-term Customer Memory: Returning Customer Profile Storage, Retention, and Multi-tenant Partitioning.
 
 Fulfills:
 - BizCare §3.7.a:
@@ -6,7 +6,7 @@ Fulfills:
     (full_name, preferred salutation, frequently used services, ticket history...).
   * Multi-tenant isolation: profiles partitioned strictly by workspace_id; same phone across two workspaces = two separate profiles.
   * Retention: profiles automatically expire and are deleted after a configurable period of inactivity (default 30 days).
-  * Purging: sensitive data (CCCD, cards, passwords, secrets, unauthorized health data) is filtered out prior to storage.
+  * Purging: sensitive data (CCCD, cards, passwords, secrets, unauthorized health data) is filtered out prior to storage via PII-Tracer.
   * Audit Trail: customer request for profile inspection or deletion is executed and logged to an append-only audit log.
   * Authorization: workspace owner can only access traces and profiles belonging to their own workspace.
 - de_tai_03 §UC-06:
@@ -20,7 +20,6 @@ import datetime
 import json
 import logging
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -28,176 +27,31 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
-
 from memory.config import get_checkpoint_base_dir
+from schemas.customer_profile import (
+    DEFAULT_DB_TIMEOUT,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_PROFILE_RETENTION_DAYS,
+    FORBIDDEN_SENSITIVE_KEYS,
+    PROFILE_ALLOWLIST_KEYS,
+    CustomerProfile,
+    sanitize_profile_value,
+)
+from schemas.db_schema import (
+    CUSTOMER_PROFILES_SCHEMA,
+    CUSTOMER_PROFILES_TABLE,
+    SCHEMA,
+)
 from security.consent import get_audit_dir
 from security.hook import mask_for_profile
 
 logger = logging.getLogger("bizcare.memory.customer_profile")
 
-# -----------------------------------------------------------------------------
-# 1. Allowlist & Retention Constants (BizCare §3.7.a, de_tai_03 §UC-06)
-# -----------------------------------------------------------------------------
-
-DEFAULT_PROFILE_RETENTION_DAYS = 30  # Default 30 days of inactivity (BizCare §3.7.a)
-DEFAULT_DB_TIMEOUT = 5.0
-DEFAULT_MAX_RETRIES = 2
-
-# Explicit allowlist of allowed profile attributes (BizCare §3.7.a, de_tai_03 §UC-06)
-PROFILE_ALLOWLIST_KEYS = frozenset({
-    "full_name",
-    "salutation",
-    "preferred_services",
-    "ticket_history",
-    "shoe_size",
-    "treatment_plan",
-    "preferred_branch",
-    "preferred_florist",
-    "delivery_notes",
-    "dietary_preferences",
-    "notes",
-})
-
-# Forbidden sensitive keys that must NEVER be persisted in customer profiles
-FORBIDDEN_SENSITIVE_KEYS = frozenset({
-    "cccd",
-    "cmnd",
-    "card",
-    "card_number",
-    "bank_account",
-    "password",
-    "secret",
-    "token",
-    "otp",
-    "cvv",
-    "pin",
-    "medical_history",
-})
-
-# Regexes to purge sensitive credentials (CCCD, Card, Password, OTP, Secret tokens) from profile values
-_SENSITIVE_DATA_PATTERNS = [
-    # 1. Bearer / Secret Keys
-    (re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE), "[REDACTED_SECRET]"),
-    (re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|ghp_[a-zA-Z0-9]{15,}|EAAG[a-zA-Z0-9]{10,})\b"), "[REDACTED_SECRET]"),
-    # 2. OTP Codes
-    (
-        re.compile(r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|mã otp)\b["\']?)[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'),
-        r"\1: [REDACTED_OTP]",
-    ),
-    # 3. Passwords
-    (
-        re.compile(r'(?i)(?:(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?)[:\s="]*(?:của tôi là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'),
-        r"\1: [REDACTED_PASSWORD]",
-    ),
-    # 4. Citizen ID (CCCD - 12 digits)
-    (re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"), "[REDACTED_CCCD]"),
-    # 5. Bank Account / Credit Cards (13 to 19 digits)
-    (re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"), "[REDACTED_CARD]"),
-]
-
-
-def sanitize_profile_value(value: Any) -> Any:
-    """Mask sensitive credentials (CCCD, cards, passwords, secrets) through pii_mask (P2-T2) while keeping names/services intact."""
-    if not isinstance(value, str):
-        return value
-    sanitized = value
-    for pattern, replacement in _SENSITIVE_DATA_PATTERNS:
-        sanitized = pattern.sub(replacement, sanitized)
-    sanitized = mask_for_profile(sanitized)
-    return sanitized
-
-
 _audit_lock = threading.Lock()
 
 
 # -----------------------------------------------------------------------------
-# 2. Customer Profile Model
-# -----------------------------------------------------------------------------
-
-class CustomerProfile(BaseModel):
-    """Structured representation of a long-term returning customer profile (UC-06)."""
-
-    workspace_id: str = Field(..., description="Tenant workspace identifier")
-    customer_id: str = Field(..., description="Customer identifier (phone number or verified visitor ID)")
-    full_name: str | None = Field(default=None, description="Customer full name")
-    salutation: str | None = Field(default=None, description="Preferred salutation (anh, chị, em, cô, chú...)")
-    preferred_services: list[str] = Field(
-        default_factory=list,
-        description="List of frequently used services / favorite items",
-    )
-    ticket_history: list[str] = Field(
-        default_factory=list,
-        description="List of historical support ticket IDs (e.g. TCK-MM-10131)",
-    )
-    attributes: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Additional allowlisted attributes (e.g., shoe_size, treatment_plan, preferred_branch)",
-    )
-    created_at: str = Field(
-        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        description="ISO 8601 UTC creation timestamp",
-    )
-    updated_at: str = Field(
-        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        description="ISO 8601 UTC last update timestamp",
-    )
-    last_interaction_at: str = Field(
-        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        description="ISO 8601 UTC timestamp of most recent interaction",
-    )
-    retention_days: int = Field(
-        default=DEFAULT_PROFILE_RETENTION_DAYS,
-        description="Configured retention period in days (default 30 days)",
-    )
-
-    def calculate_expires_at(self) -> datetime.datetime:
-        """Compute expiration datetime based on last interaction + retention days."""
-        try:
-            last_dt = datetime.datetime.fromisoformat(self.last_interaction_at)
-        except Exception:
-            last_dt = datetime.datetime.now(datetime.timezone.utc)
-        if last_dt.tzinfo is None:
-            last_dt = last_dt.replace(tzinfo=datetime.timezone.utc)
-        return last_dt + datetime.timedelta(days=self.retention_days)
-
-    def is_expired(self, now: datetime.datetime | None = None) -> bool:
-        """Check whether the profile has exceeded the retention threshold."""
-        current_time = now or datetime.datetime.now(datetime.timezone.utc)
-        if current_time.tzinfo is None:
-            current_time = current_time.replace(tzinfo=datetime.timezone.utc)
-        return current_time >= self.calculate_expires_at()
-
-    def filter_to_allowlist(self) -> dict[str, Any]:
-        """Return a sanitized dictionary containing only allowed, non-sensitive keys."""
-        cleaned_attributes: dict[str, Any] = {}
-        for k, v in self.attributes.items():
-            k_lower = k.lower().strip()
-            if k_lower in FORBIDDEN_SENSITIVE_KEYS:
-                continue
-            if k_lower in PROFILE_ALLOWLIST_KEYS or k in PROFILE_ALLOWLIST_KEYS:
-                cleaned_attributes[k] = sanitize_profile_value(v)
-
-        cleaned_preferred = [sanitize_profile_value(s) for s in self.preferred_services if isinstance(s, str)]
-        cleaned_tickets = [t.strip().upper() for t in self.ticket_history if isinstance(t, str)]
-
-        return {
-            "workspace_id": self.workspace_id,
-            "customer_id": self.customer_id,
-            "full_name": sanitize_profile_value(self.full_name) if self.full_name else None,
-            "salutation": self.salutation,
-            "preferred_services": cleaned_preferred,
-            "ticket_history": cleaned_tickets,
-            "attributes": cleaned_attributes,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "last_interaction_at": self.last_interaction_at,
-            "retention_days": self.retention_days,
-        }
-
-
-# -----------------------------------------------------------------------------
-# 3. Audit Trail Logging (BizCare §3.7.a, §3.7.b gạch 5)
+# 1. Audit Trail Logging (BizCare §3.7.a, §3.7.b gạch 5)
 # -----------------------------------------------------------------------------
 
 def log_profile_audit_event(
@@ -232,22 +86,8 @@ def log_profile_audit_event(
 
 
 # -----------------------------------------------------------------------------
-# 4. SQLite Customer Profile Store
+# 2. SQLite Customer Profile Store
 # -----------------------------------------------------------------------------
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS customer_profiles (
-    workspace_id TEXT NOT NULL,
-    customer_id TEXT NOT NULL,
-    data_json TEXT NOT NULL,
-    last_interaction_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    PRIMARY KEY (workspace_id, customer_id)
-);
-CREATE INDEX IF NOT EXISTS idx_customer_profiles_expires ON customer_profiles(expires_at);
-CREATE INDEX IF NOT EXISTS idx_customer_profiles_lookup ON customer_profiles(workspace_id, customer_id);
-"""
-
 
 class CustomerProfileStoreUnavailable(Exception):
     """Database still unavailable after retries."""
@@ -327,7 +167,7 @@ class CustomerProfileStore:
 
     def _ensure_schema(self) -> None:
         def _init(conn: sqlite3.Connection):
-            conn.executescript(SCHEMA)
+            conn.executescript(CUSTOMER_PROFILES_SCHEMA)
 
         self._execute_with_retry(_init)
 
@@ -387,7 +227,7 @@ class CustomerProfileStore:
         def _fetch(conn: sqlite3.Connection):
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT data_json, last_interaction_at, expires_at FROM customer_profiles WHERE workspace_id = ? AND customer_id = ?",
+                f"SELECT data_json, last_interaction_at, expires_at FROM {CUSTOMER_PROFILES_TABLE} WHERE workspace_id = ? AND customer_id = ?",
                 (clean_ws, clean_cust),
             )
             return cursor.fetchone()
@@ -453,8 +293,8 @@ class CustomerProfileStore:
         def _upsert(conn: sqlite3.Connection):
             cursor = conn.cursor()
             cursor.execute(
-                """
-                INSERT INTO customer_profiles (workspace_id, customer_id, data_json, last_interaction_at, expires_at)
+                f"""
+                INSERT INTO {CUSTOMER_PROFILES_TABLE} (workspace_id, customer_id, data_json, last_interaction_at, expires_at)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(workspace_id, customer_id) DO UPDATE SET
                     data_json = excluded.data_json,
@@ -511,7 +351,7 @@ class CustomerProfileStore:
         def _delete(conn: sqlite3.Connection) -> int:
             cursor = conn.cursor()
             cursor.execute(
-                "DELETE FROM customer_profiles WHERE workspace_id = ? AND customer_id = ?",
+                f"DELETE FROM {CUSTOMER_PROFILES_TABLE} WHERE workspace_id = ? AND customer_id = ?",
                 (clean_ws, clean_cust),
             )
             return cursor.rowcount
@@ -551,12 +391,12 @@ class CustomerProfileStore:
             cursor = conn.cursor()
             if workspace_id:
                 cursor.execute(
-                    "SELECT workspace_id, customer_id FROM customer_profiles WHERE workspace_id = ? AND expires_at <= ?",
+                    f"SELECT workspace_id, customer_id FROM {CUSTOMER_PROFILES_TABLE} WHERE workspace_id = ? AND expires_at <= ?",
                     (workspace_id.strip(), current_iso),
                 )
             else:
                 cursor.execute(
-                    "SELECT workspace_id, customer_id FROM customer_profiles WHERE expires_at <= ?",
+                    f"SELECT workspace_id, customer_id FROM {CUSTOMER_PROFILES_TABLE} WHERE expires_at <= ?",
                     (current_iso,),
                 )
             return cursor.fetchall()
@@ -595,3 +435,24 @@ def default_profile_store(db_path: str | Path | None = None) -> CustomerProfileS
         if _global_profile_store is None or db_path is not None:
             _global_profile_store = CustomerProfileStore(db_path=db_path)
         return _global_profile_store
+
+
+# Re-exports for backward compatibility
+__all__ = [
+    "CUSTOMER_PROFILES_SCHEMA",
+    "CUSTOMER_PROFILES_TABLE",
+    "CustomerProfile",
+    "CustomerProfileStore",
+    "CustomerProfileStoreUnavailable",
+    "DEFAULT_DB_TIMEOUT",
+    "DEFAULT_MAX_RETRIES",
+    "DEFAULT_PROFILE_RETENTION_DAYS",
+    "FORBIDDEN_SENSITIVE_KEYS",
+    "PROFILE_ALLOWLIST_KEYS",
+    "SCHEMA",
+    "default_profile_store",
+    "get_default_profile_db_path",
+    "get_workspace_profile_retention_days",
+    "log_profile_audit_event",
+    "sanitize_profile_value",
+]
