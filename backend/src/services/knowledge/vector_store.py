@@ -18,22 +18,30 @@ logger = logging.getLogger(__name__)
 class VectorStore:
     """Manages workspace-isolated Qdrant vector collections and chunk upserts."""
 
+    DEFAULT_TIMEOUT: int = 30
+
     def __init__(
         self,
         url: str | None = None,
         api_key: str | None = None,
         client: QdrantClient | None = None,
+        timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
         settings = get_settings()
         self.url = url or settings.qdrant_url
         self.api_key = api_key or settings.qdrant_api_key
+        self.timeout = timeout
 
         if client is not None:
             self._client = client
         else:
             if not self.url or not self.api_key:
                 raise ValueError("Qdrant URL and API key must be provided.")
-            self._client = QdrantClient(url=self.url, api_key=self.api_key)
+            self._client = QdrantClient(
+                url=self.url,
+                api_key=self.api_key,
+                timeout=self.timeout,
+            )
 
     @property
     def client(self) -> QdrantClient:
@@ -392,8 +400,14 @@ class VectorStore:
             TypeError: If sparse_vector is not a SparseVector instance.
             UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
         """
-        if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < 1:
-            raise ValueError(f"prefetch_limit must be an integer >= 1, got {prefetch_limit!r}")
+        if (
+            isinstance(prefetch_limit, bool)
+            or not isinstance(prefetch_limit, int)
+            or prefetch_limit < 1
+        ):
+            raise ValueError(
+                f"prefetch_limit must be an integer >= 1, got {prefetch_limit!r}"
+            )
         if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
             raise ValueError(
                 f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {len(dense_vector) if dense_vector else 0}"
@@ -448,4 +462,3 @@ class VectorStore:
                 )
                 return []
             raise
-

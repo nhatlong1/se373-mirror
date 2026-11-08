@@ -13,6 +13,10 @@ def query(
     top_k: int = 5,
     relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
     prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+    method: Literal["hybrid", "dense", "sparse"] = "hybrid",
+    task: str = "search",
+    coalesce: bool = True,
+    max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
 ) -> KnowledgeQueryResult
 ```
 
@@ -23,6 +27,8 @@ def query(
   - `top_k` must be an integer greater than or equal to 1.
   - `relevance_threshold` must be a float bounded in [0.0, 1.0].
   - `prefetch_limit` must be greater than or equal to `top_k`.
+  - `method` must be one of `"hybrid"`, `"dense"`, or `"sparse"`.
+  - `max_chunks_per_doc` must be an integer greater than or equal to 1.
   - `workspace_id` must conform to standard workspace identifier constraints via `validate_workspace_id`.
 - Tenant isolation: The target Qdrant collection is derived exclusively as `ws-{workspace_id}`. No cross-workspace queries are permitted. If a collection does not exist, `INSUFFICIENT_KNOWLEDGE` is returned with zero chunks without raising an error.
 
@@ -45,6 +51,24 @@ The retriever separates ranking from admission:
 2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (default 0.5, calibrated by the evaluation runner).
 3. Order preservation and truncation: Retained candidates maintain their pre-gate RRF ordering and are truncated to `top_k`.
 4. Typed outcome: If at least one candidate passes the gate, status `RETRIEVED` is returned with the compact list of `RetrievedChunk` models. If no candidate satisfies the threshold, status `INSUFFICIENT_KNOWLEDGE` is returned with an empty chunk list.
+
+## Chunk coalescing and document diversification
+
+When querying dense and hybrid indexes across diverse policy or catalogue documents, multiple chunks originating from the same verbose or granular document often achieve high similarity scores. In high-prefetch retrieval pipelines, this causes "document overcrowding", where redundant adjacent chunks from a single document exhaust the available `top_k` slots and crowd out other highly relevant documents.
+
+To resolve overcrowding without introducing slow rerankers (such as cross-encoders which add significant CPU/GPU inference latency), `KnowledgeRetriever` incorporates deterministic in-memory chunk coalescing (`coalesce_retrieved_chunks`):
+
+1. **Document grouping and rank preservation**: Gated candidate chunks that pass the relevance threshold are grouped by `doc_id`. The order of distinct documents is determined strictly by the first-seen rank of any chunk from that document, preserving RRF fusion priority.
+2. **Capped accumulation and diversification**: For each document, at most `max_chunks_per_doc` (default 2) candidate chunks are retained. Any excess chunks ($> \text{max\_chunks\_per\_doc}$) are dropped from the result set. Dropping redundant chunks naturally promotes subsequent, distinct documents up the ranking queue into the final `top_k` window.
+3. **Seam-delimited text merging**: Within each retained document group, chunks are sorted by their original `chunk_index`. Their textual contents are concatenated using explicit seam delimiters designed for clear distinction by downstream RAG LLM readers:
+   ```text
+   === CHUNK {chunk_index} RELEVANCY SCORE {similarity:.2f} ===
+   {location breadcrumb if available}
+
+   {chunk page_content}
+   ```
+4. **Metadata propagation**: The resulting synthesized chunk adopts the highest similarity score in the document group, the best fused rank, and inherits all metadata fields from the primary (highest-ranked) chunk.
+5. **Configurable toggle**: Coalescing is enabled by default (`coalesce=True`). Callers may bypass coalescing (`coalesce=False`) to receive raw, unmerged individual chunks up to `top_k`.
 
 ## Stale window and expired documents
 

@@ -21,6 +21,88 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_RELEVANCE_THRESHOLD: float = 0.65
 DEFAULT_PREFETCH_LIMIT: int = 50
+DEFAULT_MAX_CHUNKS_PER_DOC: int = 2
+
+
+def coalesce_retrieved_chunks(
+    chunks: Sequence[RetrievedChunk],
+    max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
+) -> list[RetrievedChunk]:
+    """Coalesce chunks of the same document, capping at max_chunks_per_doc and dropping excess.
+
+    Maintains document rank by first occurrence of any chunk from that document.
+    Chunks within each document are ordered by chunk_index, and their text is merged
+    with visible seam delimiters for RAG LLM comprehension.
+
+    Args:
+        chunks: Gated candidate chunks ordered by retrieval rank.
+        max_chunks_per_doc: Maximum number of chunks to keep per document (>= 1).
+
+    Returns:
+        List of coalesced RetrievedChunk instances (one per distinct document).
+    """
+    if not chunks:
+        return []
+
+    doc_chunks: dict[str, list[RetrievedChunk]] = {}
+    doc_order: list[str] = []
+
+    for chunk in chunks:
+        doc_id = chunk.chunk_metadata.doc_id
+        if doc_id not in doc_chunks:
+            doc_chunks[doc_id] = []
+            doc_order.append(doc_id)
+        if len(doc_chunks[doc_id]) < max_chunks_per_doc:
+            doc_chunks[doc_id].append(chunk)
+
+    coalesced: list[RetrievedChunk] = []
+    for doc_id in doc_order:
+        group = doc_chunks[doc_id]
+        if not group:
+            continue
+
+        sorted_group = sorted(
+            group,
+            key=lambda c: (
+                c.chunk_metadata.chunk_index
+                if c.chunk_metadata.chunk_index is not None
+                else 0
+            ),
+        )
+
+        seams: list[str] = []
+        for ch in sorted_group:
+            idx = ch.chunk_metadata.chunk_index
+            score = ch.similarity
+            loc = ch.chunk_metadata.location or ""
+            content = ch.chunk_metadata.page_content
+            header = f"=== CHUNK {idx} RELEVANCY SCORE {score:.2f} ==="
+            if loc:
+                seams.append(f"{header}\n{loc}\n\n{content}")
+            else:
+                seams.append(f"{header}\n{content}")
+
+        merged_content = "\n\n".join(seams)
+
+        best_similarity = max(c.similarity for c in group)
+        best_fused_rank = min(c.fused_rank for c in group)
+        primary_chunk = min(group, key=lambda c: c.fused_rank)
+
+        merged_meta = primary_chunk.chunk_metadata.model_copy(
+            update={
+                "page_content": merged_content,
+            }
+        )
+
+        coalesced.append(
+            RetrievedChunk(
+                similarity=best_similarity,
+                fused_rank=best_fused_rank,
+                chunk_metadata=merged_meta,
+            )
+        )
+
+    return coalesced
 
 
 def compute_cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
@@ -81,6 +163,8 @@ class KnowledgeRetriever:
         prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
         method: Literal["hybrid", "dense", "sparse"] = "hybrid",
         task: str = "search",
+        coalesce: bool = True,
+        max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
     ) -> KnowledgeQueryResult:
         """Execute a knowledge query using hybrid, dense-only, or sparse-only search.
 
@@ -91,6 +175,9 @@ class KnowledgeRetriever:
             relevance_threshold: Minimum cosine similarity score in [0.0, 1.0].
             prefetch_limit: Number of candidates to prefetch per branch (>= top_k).
             method: Retrieval method: 'hybrid' (dense+sparse RRF), 'dense', or 'sparse'.
+            task: Task instruction prefix type identifier.
+            coalesce: Whether to coalesce chunks of the same document to prevent overcrowding.
+            max_chunks_per_doc: Max chunks to merge per document when coalescing (>= 1).
 
         Returns:
             KnowledgeQueryResult containing ranked RetrievedChunk instances or INSUFFICIENT_KNOWLEDGE.
@@ -123,6 +210,10 @@ class KnowledgeRetriever:
         if method not in ("hybrid", "dense", "sparse"):
             raise ValueError(
                 f"Invalid query method '{method}', must be 'hybrid', 'dense', or 'sparse'."
+            )
+        if max_chunks_per_doc < 1:
+            raise ValueError(
+                f"max_chunks_per_doc must be an integer >= 1, got {max_chunks_per_doc!r}"
             )
 
         masked_query = mask_for_log(query_text)
@@ -225,7 +316,14 @@ class KnowledgeRetriever:
                     )
                     continue
 
-        final_chunks = kept_chunks[:top_k]
+        if coalesce:
+            coalesced = coalesce_retrieved_chunks(
+                kept_chunks, max_chunks_per_doc=max_chunks_per_doc
+            )
+            final_chunks = coalesced[:top_k]
+        else:
+            final_chunks = kept_chunks[:top_k]
+
         status = (
             QueryStatus.RETRIEVED
             if final_chunks

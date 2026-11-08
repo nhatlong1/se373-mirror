@@ -532,6 +532,8 @@ async def test_knowledge_service_query_bypasses_admission_gate():
         prefetch_limit=50,
         method="hybrid",
         task="search",
+        coalesce=True,
+        max_chunks_per_doc=2,
     )
     mock_gate.admit.assert_not_called()
     mock_gate.can_admit.assert_not_called()

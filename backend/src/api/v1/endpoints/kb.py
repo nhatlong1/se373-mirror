@@ -68,11 +68,20 @@ async def ingest_document(
     file: Annotated[UploadFile, File(description="Document file to upload and ingest")],
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    actor: Annotated[str, Form(description="Identity of actor initiating ingestion")] = "system",
-    doc_id: Annotated[str | None, Form(description="Optional custom document path identifier")] = None,
+    actor: Annotated[
+        str, Form(description="Identity of actor initiating ingestion")
+    ] = "system",
+    doc_id: Annotated[
+        str | None, Form(description="Optional custom document path identifier")
+    ] = None,
 ) -> OperationHandle:
     """Upload and schedule ingestion of a single document file."""
-    upload_staging_dir = Path(tempfile.gettempdir()) / "bizcare_uploads" / tenant.workspace_id / uuid4().hex
+    upload_staging_dir = (
+        Path(tempfile.gettempdir())
+        / "bizcare_uploads"
+        / tenant.workspace_id
+        / uuid4().hex
+    )
     upload_staging_dir.mkdir(parents=True, exist_ok=True)
 
     filename = doc_id or file.filename or "uploaded_document"
@@ -82,7 +91,9 @@ async def ingest_document(
 
     dest_path = (upload_staging_dir / clean_path).resolve()
     if not dest_path.is_relative_to(upload_staging_dir.resolve()):
-        raise BadRequestError(detail="Path traversal outside staging directory not permitted")
+        raise BadRequestError(
+            detail="Path traversal outside staging directory not permitted"
+        )
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -195,7 +206,9 @@ async def reindex_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    actor: Annotated[str, Query(description="Identity of actor initiating reindexing")] = "system",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating reindexing")
+    ] = "system",
 ) -> OperationHandle:
     """Schedule discrete reindex operation for a stored document."""
     logger.info(
@@ -249,7 +262,9 @@ async def retract_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    actor: Annotated[str, Query(description="Identity of actor initiating retraction")] = "system",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating retraction")
+    ] = "system",
 ) -> OperationHandle:
     """Schedule discrete retract operation for a document."""
     logger.info(
@@ -282,7 +297,9 @@ async def delete_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    actor: Annotated[str, Query(description="Identity of actor initiating deletion")] = "system",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating deletion")
+    ] = "system",
 ) -> OperationHandle:
     """Schedule discrete delete operation for a document."""
     logger.info(
@@ -392,7 +409,9 @@ async def get_operation_snapshot(
 async def reconcile_workspace(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    actor: Annotated[str, Query(description="Identity of actor initiating reconciliation")] = "reconcile",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating reconciliation")
+    ] = "reconcile",
 ) -> ReconcileResponse:
     """Trigger administrative crash recovery and state reconciliation pass."""
     stats = await service.reconcile(workspace_id=tenant.workspace_id, actor=actor)
@@ -433,5 +452,6 @@ async def query_knowledge_base(
         prefetch_limit=payload.prefetch_limit,
         method=payload.method,
         task=payload.task,
+        coalesce=payload.coalesce,
+        max_chunks_per_doc=payload.max_chunks_per_doc,
     )
-

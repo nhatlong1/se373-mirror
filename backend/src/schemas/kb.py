@@ -8,6 +8,7 @@ from pydantic import Field, field_validator, model_validator
 
 from schemas.base import BaseSchema
 from services.knowledge.retriever import (
+    DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
     DEFAULT_RELEVANCE_THRESHOLD,
 )
@@ -43,6 +44,15 @@ class KnowledgeQueryRequest(BaseSchema):
     task: str = Field(
         default="search",
         description="Task instruction prompt template identifier.",
+    )
+    coalesce: bool = Field(
+        default=True,
+        description="Whether to coalesce chunks of the same document to prevent overcrowding.",
+    )
+    max_chunks_per_doc: int = Field(
+        default=DEFAULT_MAX_CHUNKS_PER_DOC,
+        ge=1,
+        description="Maximum chunks to merge per document when coalescing.",
     )
 
     @field_validator("query_text")

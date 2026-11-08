@@ -23,6 +23,7 @@ from services.knowledge.operations import (
 from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
 from services.knowledge.reporter import ThreadSafeReporter
 from services.knowledge.retriever import (
+    DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
     DEFAULT_RELEVANCE_THRESHOLD,
     KnowledgeRetriever,
@@ -636,6 +637,8 @@ class KnowledgeService:
         prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
         method: Literal["hybrid", "dense", "sparse"] = "hybrid",
         task: str = "search",
+        coalesce: bool = True,
+        max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
     ) -> KnowledgeQueryResult:
         """Execute knowledge retrieval query on the service worker pool without acquiring AdmissionGate.
 
@@ -647,6 +650,8 @@ class KnowledgeService:
             prefetch_limit: Number of candidates to prefetch per branch (>= top_k).
             method: Retrieval method: 'hybrid', 'dense', or 'sparse'.
             task: Task prompting prefix identifier.
+            coalesce: Whether to coalesce chunks of the same document to prevent overcrowding.
+            max_chunks_per_doc: Maximum chunks to merge per document when coalescing.
 
         Returns:
             KnowledgeQueryResult containing ranked RetrievedChunk instances or INSUFFICIENT_KNOWLEDGE.
@@ -663,6 +668,8 @@ class KnowledgeService:
                 prefetch_limit=prefetch_limit,
                 method=method,
                 task=task,
+                coalesce=coalesce,
+                max_chunks_per_doc=max_chunks_per_doc,
             ),
         )
 

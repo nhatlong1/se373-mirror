@@ -134,8 +134,10 @@ def test_mutex_elimination_and_boto3_pool_tuning(fake_s3: FakeS3Client):
     for attr, val in store.__dict__.items():
         assert not isinstance(val, lock_type), f"Found threading.Lock at store.{attr}"
 
-    # 2. boto3 client has max_pool_connections >= 20
+    # 2. boto3 client has max_pool_connections >= 20 and 30s default timeouts
     assert store._s3._client_config.max_pool_connections >= 20
+    assert store._s3._client_config.connect_timeout == 30.0
+    assert store._s3._client_config.read_timeout == 30.0
 
     # 3. Concurrent operations execute without acquiring threading locks
     store._s3 = fake_s3  # type: ignore[assignment]
@@ -846,9 +848,7 @@ def test_list_workspaces_discovers_workspace_buckets(
     doc_store: DocumentStore, fake_s3: FakeS3Client
 ):
     """list_workspaces returns sorted valid workspace IDs from ws- prefixed buckets."""
-    fake_s3.create_bucket(
-        Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-alpha"
-    )
+    fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-alpha")
     fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-beta")
     fake_s3.create_bucket(Bucket="unrelated-bucket")
     fake_s3.create_bucket(
@@ -873,5 +873,3 @@ def test_rebuild_index_acquires_workspace_index_lock(doc_store: DocumentStore):
         mock_lock_fn.assert_called_with(ws)
         mock_lock.__enter__.assert_called_once()
         mock_lock.__exit__.assert_called_once()
-
-

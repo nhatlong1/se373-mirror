@@ -479,13 +479,13 @@ curl -X POST "http://localhost:8000/api/v1/kb/reconcile?actor=recovery-daemon" \
 
 ### Query workspace knowledge base
 
-Executes a knowledge retrieval query across the workspace collection using hybrid search (dense semantic similarity + sparse BM25 keyword matching) and applies the dense relevance gate to drop low-similarity candidates.
+Executes a knowledge retrieval query across the workspace collection using hybrid search (dense semantic similarity + sparse BM25 keyword matching), applies the dense relevance gate to drop low-similarity candidates, and coalesces retained chunks per document to diversify top results and prevent document overcrowding.
 
 - Method: `POST`
 - Canonical path: `/api/v1/kb/query`
 - Alias path: `/api/kb/query`
 - Authentication: Mandatory `X-Workspace-ID` tenant header
-- Request body: [KnowledgeQueryRequest](../../schemas/kb.md#class-specification-knowledgequeryrequest) (`query_text`, `top_k`, `relevance_threshold`, `prefetch_limit`, `method`, `task`)
+- Request body: [KnowledgeQueryRequest](../../schemas/kb.md#class-specification-knowledgequeryrequest) (`query_text`, `top_k`, `relevance_threshold`, `prefetch_limit`, `method`, `task`, `coalesce`, `max_chunks_per_doc`)
 - Response status: `200 OK` (for both `RETRIEVED` and `INSUFFICIENT_KNOWLEDGE`)
 - Response model: [KnowledgeQueryResult](../../../../src/services/knowledge/schemas.py)
 
@@ -498,7 +498,9 @@ curl -X POST "http://localhost:8000/api/v1/kb/query" \
   -d '{
     "query_text": "chính sách đổi trả khóa học",
     "top_k": 5,
-    "relevance_threshold": 0.65
+    "relevance_threshold": 0.65,
+    "coalesce": true,
+    "max_chunks_per_doc": 2
   }'
 ```
 

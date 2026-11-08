@@ -90,6 +90,8 @@ def test_query_knowledge_base_retrieved_200(mock_knowledge_service: MagicMock) -
         prefetch_limit=50,
         method="hybrid",
         task="search",
+        coalesce=True,
+        max_chunks_per_doc=2,
     )
 
 
@@ -181,6 +183,7 @@ def test_query_knowledge_base_invalid_workspace_header_returns_rfc9457_400(
         ({"query_text": "test", "relevance_threshold": 1.5}, "relevance_threshold"),
         ({"query_text": "test", "relevance_threshold": -0.1}, "relevance_threshold"),
         ({"query_text": "test", "top_k": 10, "prefetch_limit": 5}, "prefetch_limit"),
+        ({"query_text": "test", "max_chunks_per_doc": 0}, "max_chunks_per_doc"),
         ({}, "query_text"),
     ],
 )
@@ -230,6 +233,8 @@ def test_query_knowledge_base_custom_parameters_passed_to_service(
             "prefetch_limit": 100,
             "method": "dense",
             "task": "qa",
+            "coalesce": False,
+            "max_chunks_per_doc": 4,
         },
     )
 
@@ -242,6 +247,8 @@ def test_query_knowledge_base_custom_parameters_passed_to_service(
         prefetch_limit=100,
         method="dense",
         task="qa",
+        coalesce=False,
+        max_chunks_per_doc=4,
     )
 
 

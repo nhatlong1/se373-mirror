@@ -523,6 +523,23 @@ def test_vector_store_client_property_and_close():
     mock_qdrant_client.close.assert_called_once()
 
 
+def test_vector_store_default_timeout_passes_to_qdrant_client(monkeypatch):
+    """VectorStore passes default 30s timeout to QdrantClient."""
+    captured_kwargs = {}
+
+    def mock_qdrant_init(self, *args, **kwargs):
+        captured_kwargs.update(kwargs)
+
+    monkeypatch.setattr(QdrantClient, "__init__", mock_qdrant_init)
+    store = VectorStore(
+        url="http://fake-qdrant:6333",
+        api_key="fake-key",
+    )
+    assert store.timeout == 30.0
+    assert captured_kwargs.get("timeout") == 30.0
+
+
+
 
 
 

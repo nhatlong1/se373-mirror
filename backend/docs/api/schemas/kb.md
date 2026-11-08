@@ -219,6 +219,8 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
 - `prefetch_limit` (`int`): Number of candidate points to prefetch per branch. Constrained with `ge=1` and validated to be `>= top_k`. Defaults to `50`.
 - `method` (`Literal["hybrid", "dense", "sparse"]`): Retrieval search strategy. Defaults to `"hybrid"`.
 - `task` (`str`): Task instruction prompt template identifier. Defaults to `"search"`.
+- `coalesce` (`bool`): Flag controlling whether to coalesce chunks of the same document to prevent overcrowding and promote distinct documents into top results. Defaults to `True`.
+- `max_chunks_per_doc` (`int`): Maximum number of chunks to merge per document when coalescing. Constrained with `ge=1`. Defaults to `2`.
 
 ### Schema in JSON format
 
@@ -262,6 +264,17 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
       "type": "string",
       "default": "search",
       "description": "Task instruction prompt template identifier."
+    },
+    "coalesce": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether to coalesce chunks of the same document to prevent overcrowding."
+    },
+    "max_chunks_per_doc": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 2,
+      "description": "Maximum chunks to merge per document when coalescing."
     }
   },
   "required": [
@@ -280,7 +293,9 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
   "relevance_threshold": 0.65,
   "prefetch_limit": 50,
   "method": "hybrid",
-  "task": "search"
+  "task": "search",
+  "coalesce": true,
+  "max_chunks_per_doc": 2
 }
 ```
 

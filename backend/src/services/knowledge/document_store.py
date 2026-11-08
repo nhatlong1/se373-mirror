@@ -115,6 +115,7 @@ class DocumentStore:
     """Manages raw document versioning, manifests, and audit logging in S3."""
 
     WORKSPACE_BUCKET_PREFIX: str = "ws-"
+    DEFAULT_TIMEOUT: float = 30.0
 
     def __init__(
         self,
@@ -123,6 +124,7 @@ class DocumentStore:
         secret_key: str | None = None,
         region_name: str | None = None,
         max_pool_connections: int = 10,
+        timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
         settings = get_settings()
         self.endpoint_url = endpoint_url or settings.fs_s3_endpoint
@@ -130,6 +132,7 @@ class DocumentStore:
         self.secret_key = secret_key or settings.seaweedfs_secret_key
         self.region_name = region_name or settings.fs_s3_region
         self.max_pool_connections = max(max_pool_connections, 10)
+        self.timeout = timeout
 
         if (
             not self.endpoint_url
@@ -147,7 +150,11 @@ class DocumentStore:
             aws_access_key_id=self.access_key,
             aws_secret_access_key=self.secret_key,
             region_name=self.region_name,
-            config=Config(max_pool_connections=self.max_pool_connections),
+            config=Config(
+                max_pool_connections=self.max_pool_connections,
+                connect_timeout=self.timeout,
+                read_timeout=self.timeout,
+            ),
         )
 
     @classmethod
