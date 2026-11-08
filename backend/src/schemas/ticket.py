@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -118,6 +119,9 @@ class Ticket(TicketDraft):
     created_at: datetime
     updated_at: datetime
     history: list[HistoryEntry] = Field(default_factory=list)
+    conversation_id: str | None = None
+    run_id: str | None = None
+    verified_customer_info: dict[str, Any] = Field(default_factory=dict)
 
 
 class BlockedTransition(BaseModel):
