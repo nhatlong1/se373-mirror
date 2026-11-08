@@ -3,20 +3,17 @@
 Enforces BizCare §4.2:
 - Single centralized interceptor hook for EVERY write into memory, log, trace, and checkpoint.
 - Zero bypass: all persistence functions must route through this hook.
-- Deterministic auditing and PII masking.
+- Deterministic auditing and PII masking via PII-Tracer model.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Literal
 
 from security.constants import (
     REDACTED_CARD,
     REDACTED_CCCD,
-    REDACTED_OTP,
-    REDACTED_PASSWORD,
     REDACTED_SECRET,
 )
 from security.pii_mask import (
@@ -29,20 +26,51 @@ PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile"]
 
 _logger = logging.getLogger("bizcare.security.hook")
 
-_CCCD_RE = re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)")
-_CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
-
 
 def mask_profile_value(value: Any) -> Any:
-    """Mask sensitive credentials (CCCD, card, password, OTP, secrets) while keeping profile names/services intact."""
+    """Mask sensitive credentials (CCCD, card, password, OTP, secrets) using PII-Tracer model while keeping profile names/services intact."""
     if not isinstance(value, str):
         return value
-    sanitized = value
+
+    # 1. Detect sensitive credential spans using PII-Tracer model
+    from utils.pii_mask import detect_pii
+
+    spans = detect_pii(value)
+    credential_spans = [
+        s
+        for s in spans
+        if s.get("label") in {"cccd", "account_number", "secret", "private_phone", "private_email"}
+    ]
+
+    masked = value
+    if credential_spans:
+        for s in sorted(credential_spans, key=lambda x: -x["start"]):
+            lbl = s.get("label", "")
+            rep = (
+                REDACTED_CCCD
+                if lbl == "cccd"
+                else (REDACTED_CARD if lbl == "account_number" else REDACTED_SECRET)
+            )
+            masked = masked[: s["start"]] + rep + masked[s["end"] :]
+    else:
+        # Check raw CCCD / card token using postprocess from pii_tracer_client
+        try:
+            from pii_tracer_client.postprocess import is_vietnamese_cccd
+
+            stripped = value.strip()
+            if is_vietnamese_cccd(stripped):
+                return REDACTED_CCCD
+            digits = "".join(ch for ch in stripped if ch.isdigit())
+            if len(digits) in range(13, 20) and not stripped.startswith("0"):
+                return REDACTED_CARD
+        except Exception:
+            pass
+
+    # Developer tokens / secret keys that supplement the NLP entity model
     for pattern, rep in _SPECIAL_PATTERNS:
-        sanitized = pattern.sub(rep, sanitized)
-    sanitized = _CCCD_RE.sub(REDACTED_CCCD, sanitized)
-    sanitized = _CARD_RE.sub(REDACTED_CARD, sanitized)
-    return sanitized
+        masked = pattern.sub(rep, masked)
+
+    return masked
 
 
 class PiiSecurityHook:
