@@ -16,6 +16,7 @@ báo một lần vào stderr để không lỡ log trần.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import sys
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from utils.text import mask_phones as regex_mask_phones
+
+_ISO_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}")
 
 DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")
 
@@ -38,7 +41,7 @@ if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
 
 # Context patterns for passwords, OTPs, and developer tokens
 _SECRET_KEYWORD_RE = re.compile(
-    r'(?i)\b(?:mật\s+khẩu|mat\s+khau|password|pass|mã\s+xác\s+thực|ma\s+xac\s+thuc|mã\s+otp|otp|token|api[_\s-]?key)\b'
+    r"(?i)\b(?:mật\s+khẩu|mat\s+khau|password|pass|mã\s+xác\s+thực|ma\s+xac\s+thuc|mã\s+otp|otp|token|api[_\s-]?key)\b"
 )
 _SECRET_EXPLICIT_RE = re.compile(
     r'(?i)(?:["\']?\b(?:mật\s+khẩu|mat\s+khau|password|pass|mã\s+xác\s+thực|ma\s+xac\s+thuc|mã\s+otp|otp|token|api[_\s-]?key)\b["\']?[\s:="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý\s+khách)\s+là|là)?[\s:="]*|\bpass[:=]\s*)([^\s,;"\']+)'
@@ -63,7 +66,7 @@ LABEL_VI = {
     "private_person": "TÊN",
     "private_address": "ĐỊA CHỈ",
     "account_number": "TÀI KHOẢN",
-    "secret": "BÍ MẬT",
+    "secret": "BÍ MẬT",  # pragma: allowlist secret
 }
 
 _client = None  # nạp lười: đọc heads.safetensors + tokenizer một lần duy nhất
@@ -77,14 +80,17 @@ def _placeholder(label: str) -> str:
 def _get_client():
     global _client
     if _client is None:
-        _client = _import_client()(endpoint=DEFAULT_ENDPOINT)
+        timeout = float(os.getenv("PII_TRACER_TIMEOUT", "15.0"))
+        _client = _import_client()(endpoint=DEFAULT_ENDPOINT, timeout=timeout)
     return _client
 
 
 # Mã nghiệp vụ KHÔNG phải PII: mã đơn MMxxxx, đăng ký gói MSxxxx, lịch TVxxxx/BKSxxxx,
 # yêu cầu YCxxxx/RQxxxx, gói định kỳ GDxxxx, mã hội viên MBxxxx. Model đôi khi nhận nhầm
 # mã số thành account_number; che mã thì tra cứu/duyệt không còn chạy được, nên bỏ qua.
-_BUSINESS_CODE_RE = re.compile(r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB|TCK|TK)(?:-[A-Za-z0-9]+)*-?\d{3,}\b", re.IGNORECASE)
+_BUSINESS_CODE_RE = re.compile(
+    r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB|TCK|TK)(?:-[A-Za-z0-9]+)*-?\d{3,}\b", re.IGNORECASE
+)
 
 # Placeholders đã được che từ trước (tránh model phân loại nhầm phần chữ trong placeholder thành PII khác)
 _PLACEHOLDER_RE = re.compile(r"\[[A-ZÀ-Ỹa-z\s_]+\]")
@@ -100,7 +106,10 @@ def _drop_existing_placeholder_spans(text: str, spans):
         return spans
     out = []
     for s in spans:
-        if any(not (s.end <= p_start or s.start >= p_end) for p_start, p_end in placeholders):
+        if any(
+            not (s.end <= p_start or s.start >= p_end)
+            for p_start, p_end in placeholders
+        ):
             continue
         out.append(s)
     return out
@@ -147,7 +156,9 @@ def _complete_digit_boundary(text: str, spans):
             end -= 1
 
         span_text = text[start:end]
-        if span_text and sum(ch.isdigit() for ch in span_text) > sum(ch.isdigit() for ch in original):
+        if span_text and sum(ch.isdigit() for ch in span_text) > sum(
+            ch.isdigit() for ch in original
+        ):
             new_label = "cccd" if is_vietnamese_cccd(span_text) else s.label
             s = PredictedSpan(start, end, new_label, s.score)
         elif is_vietnamese_cccd(span_text):
@@ -184,10 +195,16 @@ def _clean_and_resolve_spans(text: str, spans):
                 continue
             start, end = s.start, s.end
             # Trim ký tự chữ / từ hội thoại không phải số ở đầu
-            while start < end and not (text[start].isdigit() or (s.label == "private_phone" and text[start] in "+(")):
+            while start < end and not (
+                text[start].isdigit()
+                or (s.label == "private_phone" and text[start] in "+(")
+            ):
                 start += 1
             # Trim ký tự chữ / từ hội thoại thừa ở cuối
-            while end > start and not (text[end - 1].isdigit() or (s.label == "private_phone" and text[end - 1] == ")")):
+            while end > start and not (
+                text[end - 1].isdigit()
+                or (s.label == "private_phone" and text[end - 1] == ")")
+            ):
                 end -= 1
             if start >= end:
                 continue
@@ -199,7 +216,9 @@ def _clean_and_resolve_spans(text: str, spans):
             clean_digits = re.sub(r"[ .\-]", "", trimmed_text)
             if is_vietnamese_cccd(trimmed_text):
                 lbl = "cccd"
-            elif is_vietnamese_phone(trimmed_text) or _VN_PHONE_10_RE.fullmatch(clean_digits):
+            elif is_vietnamese_phone(trimmed_text) or _VN_PHONE_10_RE.fullmatch(
+                clean_digits
+            ):
                 lbl = "private_phone"
             cleaned.append(PredictedSpan(start, end, lbl, s.score))
         else:
@@ -222,6 +241,7 @@ def _prepare_spans(text: str, spans):
     spans = _complete_digit_boundary(text, spans)
     # Bổ sung các secret/password/token theo ngữ cảnh nếu model bị bỏ sót
     from pii_tracer_client.decoder import PredictedSpan
+
     for m in _SECRET_EXPLICIT_RE.finditer(text):
         val = m.group(1).strip()
         if val and not val.startswith("["):
@@ -280,10 +300,30 @@ def detect_pii(text: str) -> list[dict]:
     ]
 
 
+@functools.lru_cache(maxsize=2048)
 def mask_text(text: str) -> str:
     """Che MỌI dữ liệu nhạy cảm phát hiện được — chạy trước khi ghi memory / log / trace."""
     if not text or not text.strip():
         return text or ""
+    # Fast path: already redacted token or timestamp
+    if (
+        text.startswith("[REDACTED_")
+        or text.startswith("[CCCD]")
+        or text.startswith("[SĐT]")
+        or text.startswith("[TÀI KHOẢN]")
+        or text.startswith("[BÍ MẬT]")
+        or _ISO_TIMESTAMP_RE.match(text)
+    ):
+        return text
+    # Fast path: short single ASCII token without spaces and without digits cannot contain PII
+    if (
+        len(text) <= 30
+        and text.isascii()
+        and " " not in text
+        and not any(ch.isdigit() for ch in text)
+    ):
+        return text
+
     try:
         spans, _ = _get_client().predict(text)
         spans = _prepare_spans(text, spans)
@@ -292,10 +332,28 @@ def mask_text(text: str) -> str:
         return _regex_mask(text)
 
 
+@functools.lru_cache(maxsize=2048)
 def redact_text(text: str) -> str:
     """Che một phần (giữ vài ký tự đầu/cuối) — khi cần đọc dạng dữ liệu trong trace."""
     if not text or not text.strip():
         return text or ""
+    if (
+        text.startswith("[REDACTED_")
+        or text.startswith("[CCCD]")
+        or text.startswith("[SĐT]")
+        or text.startswith("[TÀI KHOẢN]")
+        or text.startswith("[BÍ MẬT]")
+        or _ISO_TIMESTAMP_RE.match(text)
+    ):
+        return text
+    if (
+        len(text) <= 30
+        and text.isascii()
+        and " " not in text
+        and not any(ch.isdigit() for ch in text)
+    ):
+        return text
+
     try:
         spans, _ = _get_client().predict(text)
         spans = _prepare_spans(text, spans)
