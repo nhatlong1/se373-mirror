@@ -76,78 +76,123 @@ demo/                    2 trang web mẫu nhúng widget
 tools/view_trace.py      Xem trace agent theo thời gian thực
 ```
 
-## 5. Cài đặt (một lần)
+## 5. Cài đặt (làm một lần)
 
-Cần: **Python 3.12+**, [**uv**](https://docs.astral.sh/uv/), **Node 20+** và **pnpm** (`npm i -g pnpm`).
-Lệnh dưới đây dùng PowerShell trên Windows, đứng ở thư mục gốc repo.
+Mọi lệnh dưới đây dùng **PowerShell trên Windows** (hoặc terminal trong VS Code).
+
+### 5.1. Kiểm tra công cụ
 
 ```powershell
-# 1. Thư viện Python (tạo backend\.venv)
+python --version   # cần 3.12 trở lên (uv tự tải 3.12 nếu máy chưa có)
+uv --version       # chưa có: pip install uv
+node -v            # cần 20 trở lên
+pnpm -v            # chưa có: npm install -g pnpm
+```
+
+### 5.2. Cài thư viện
+
+```powershell
+cd <đường-dẫn-tới>\BizCare-Phase2      # thư mục gốc repo (có README.md này)
+
 cd backend
-uv sync --python 3.12
+uv sync --python 3.12                   # tạo backend\.venv
+cd ..\frontend
+pnpm install                            # tạo frontend\node_modules
 cd ..
+```
 
-# 2. Biến môi trường: chép mẫu rồi điền khoá thật (KHÔNG commit .env)
-copy .env.example .env
-#    Tối thiểu: OPENAI_API_KEY (+ OPENAI_BASE_URL / OPENAI_MODEL nếu dùng endpoint khác), MODEL_ID.
-#    Nhóm biến QDRANT_*/FS_*/EMBEDDING_* để nguyên giá trị mẫu là backend khởi động được.
+### 5.3. Biến môi trường
 
-# 3. Frontend
-cd frontend
-copy .env.example .env.local
-pnpm install
-cd ..
+Chỉ cần **một file: `.env` ở thư mục gốc repo**.
 
-# 4. (Khi code) hook kiểm tra trước commit
+```powershell
+copy .env.example .env      # bỏ qua nếu đã có .env
+notepad .env
+```
+
+Trong `.env`, cần sửa:
+
+| Biến | Điền gì |
+|---|---|
+| `OPENAI_API_KEY` | Khoá LLM |
+| `OPENAI_BASE_URL`, `OPENAI_MODEL` | Bỏ trống nếu dùng thẳng OpenAI; dùng proxy / endpoint khác thì điền địa chỉ và tên model |
+| `MODEL_ID` | Cùng giá trị với `OPENAI_MODEL` (hoặc `gpt-4o-mini`) |
+| `WORKSPACE_API_URLS` | Giữ nguyên: `moc-mien-florist=http://127.0.0.1:8010,iron-viet-fitness=http://127.0.0.1:8001` |
+
+Các biến còn lại để nguyên giá trị mẫu. Nhóm `QDRANT_*`, `FS_S3_*`, `EMBEDDING_*` phải có giá trị thì backend mới khởi động,
+nhưng chưa cần bật Qdrant / SeaweedFS cho tới khi có UC-02.
+
+> **Không tạo** `backend\.env` hay `frontend\.env.local`. Nếu có `backend\.env`, backend sẽ đọc file đó và **bỏ qua**
+> `.env` ở gốc (mất khoá LLM). Frontend không cần file env vì mặc định đã gọi backend ở `http://localhost:8000`.
+
+### 5.4. (Chỉ khi viết code) bật hook kiểm tra trước commit
+
+```powershell
 pip install pre-commit
 pre-commit install
 ```
 
 ## 6. Chạy toàn bộ hệ thống
 
-Mở **5 terminal**, đều đứng ở thư mục gốc repo:
+### 6.1. Bật 5 terminal
 
-```powershell
-# T1 — API giả lập tiệm hoa
-backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010
+Mở **5 terminal**, terminal nào cũng `cd` về **thư mục gốc repo** trước, rồi chạy **theo đúng thứ tự**.
+Chạy xong thì để nguyên cửa sổ đó (đừng tắt).
 
-# T2 — API giả lập phòng gym
-backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001
+| # | Việc | Lệnh | Thấy gì là chạy được |
+|---|---|---|---|
+| T1 | API giả lập tiệm hoa (cổng 8010) | `backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010` | Terminal đứng yên, không báo lỗi. Mở http://127.0.0.1:8010/docs thấy Swagger |
+| T2 | API giả lập phòng gym (cổng 8001) | `backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001` | Như trên, với http://127.0.0.1:8001/docs |
+| T3 | Backend (cổng 8000) | `cd backend` rồi `.venv\Scripts\python src\main.py` | Dòng `Uvicorn running on http://0.0.0.0:8000`. Mở http://localhost:8000/health thấy `"status":"ok"` |
+| T4 | Frontend: widget + trang nhân viên (cổng 3000) | `cd frontend` rồi `pnpm dev` | Dòng `Ready in ...` |
+| T5 | Website mẫu của 2 tiệm, có nhúng widget (cổng 5500) | `node demo/serve.mjs` | Dòng `Demo đang chạy: http://localhost:5500/` |
 
-# T3 — Backend (http://localhost:8000/docs để thử API)
-cd backend
-.venv\Scripts\python src\main.py
+Thêm `--reset` vào lệnh T1 / T2 để đưa dữ liệu mẫu (đơn, lịch hẹn) về ban đầu. Nên làm trước mỗi lần quay demo.
 
-# T4 — Frontend (widget + trang nhân viên)
-cd frontend
-pnpm dev
+Muốn xem agent gọi tool gì theo thời gian thực, mở thêm terminal thứ 6: `backend\.venv\Scripts\python tools\view_trace.py -f`
 
-# T5 — Website mẫu của 2 doanh nghiệp, có nhúng widget (dùng để demo / quay video)
-node demo/serve.mjs
-```
+### 6.2. Mở trình duyệt
+
+Khi demo chỉ cần **2 tab**:
+
+| Tab | Địa chỉ | Vai |
+|---|---|---|
+| Khách | **http://localhost:5500/moc-mien/** (tiệm hoa) hoặc **http://localhost:5500/iron-viet/** (phòng gym) | Bấm nút chat tròn ở **góc phải dưới** để mở khung chat |
+| Nhân viên | **http://localhost:3000/staff/reviews** | Duyệt / sửa / từ chối câu trả lời đang chờ |
+
+Các địa chỉ khác:
 
 | Địa chỉ | Dùng để |
 |---|---|
-| **http://localhost:5500/moc-mien/** · **http://localhost:5500/iron-viet/** | **Website mẫu có nhúng widget — dùng trang này để demo** |
-| http://localhost:3000/?workspace_id=moc-mien-florist | Widget trần để lập trình (đổi thành `iron-viet-fitness` cho phòng gym) |
-| http://localhost:3000/staff/reviews | **Nhân viên duyệt câu trả lời** |
-| http://localhost:3000/staff/inbox | Hộp ticket của nhân viên (UC-04) |
-| http://localhost:8000/docs | Swagger của backend |
-| http://127.0.0.1:8010/docs | Swagger API giả lập tiệm hoa |
+| http://localhost:3000/staff/inbox | Ticket của khách (UC-04) |
+| http://localhost:3000/?workspace_id=moc-mien-florist | Widget trần, chỉ để lập trình viên thử nhanh (không dùng khi demo) |
+| http://localhost:8000/docs | Swagger của backend: gọi thử API chat, API duyệt |
+| http://127.0.0.1:8010/_admin/state | Dữ liệu hiện tại của tiệm hoa: xem đơn / lịch hẹn đã đổi chưa |
 
-Xem agent đang làm gì (terminal thứ 5): `backend\.venv\Scripts\python tools\view_trace.py -f`
+> Mỗi lượt trả lời gọi LLM 2 lần (UC-01 phân loại rồi UC-03 trả lời), có thể mất vài chục giây. Trong lúc chờ,
+> ô nhập bị khoá: chờ câu trả lời hiện ra rồi mới gõ tin tiếp theo.
 
-Muốn làm lại dữ liệu mẫu từ đầu: thêm `--reset` vào lệnh T1/T2. Xoá thư mục `backend\data\` để xoá bộ nhớ hội thoại, ticket và hàng đợi duyệt.
-
-### Thử nhanh (không cần frontend)
+### 6.3. Thử nhanh không cần trình duyệt
 
 ```powershell
 $body = @{ workspace_id = "moc-mien-florist"; session_id = "demo1"; message = "Đơn MM10131 sđt 0393826437 tới đâu rồi?" } | ConvertTo-Json
 Invoke-RestMethod -Uri http://localhost:8000/api/chat/message -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
 ```
 
-Phản hồi có `reply`, `handler` (use case nào trả lời), `intent` (kết quả UC-01), `review_status` (`pending` nếu đang chờ duyệt).
-Kịch bản demo đầy đủ cho từng use case: [`docs/PHASE2.md` §5](docs/PHASE2.md#5-kịch-bản-demo).
+Phản hồi có `reply` (câu trả lời), `handler` (use case nào trả lời), `intent` (kết quả UC-01) và `review_status`
+(`pending` nếu đang chờ nhân viên duyệt).
+
+### 6.4. Kịch bản demo
+
+Danh sách tin nhắn mẫu cho từng use case, kèm kết quả mong đợi: [`docs/PHASE2.md` §5](docs/PHASE2.md#5-kịch-bản-demo).
+
+### 6.5. Tắt và làm lại từ đầu
+
+- Tắt: bấm `Ctrl + C` trong từng terminal.
+- Xoá lịch sử chat và hàng đợi duyệt: tắt backend, xoá thư mục `backend\data\checkpoints\`, rồi bật lại.
+- Xoá ticket: xoá file `data\tickets.db` ở gốc repo.
+- Xoá lịch sử chat phía trình duyệt: mở trang 5500 bằng tab ẩn danh, hoặc F12 → Application → Session Storage → Clear.
+- Đưa dữ liệu tiệm về ban đầu: chạy lại T1 / T2 với `--reset`.
 
 ## 7. Kiểm thử
 
@@ -185,7 +230,7 @@ Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết:
 | `WORKSPACE_API_URLS` | Địa chỉ API của từng doanh nghiệp: `moc-mien-florist=http://127.0.0.1:8010,iron-viet-fitness=http://127.0.0.1:8001` |
 | `HUMAN_REVIEW_ENABLED` | `true` (mặc định) bật bước nhân viên duyệt; `false` để gửi thẳng |
 | `UC02_AGENT` | Agent UC-02 dạng `module:factory`; trống thì nhánh FAQ trả câu "chưa có thông tin" |
-| `CHECKPOINT_DIR` | Nơi lưu checkpoint + hàng đợi duyệt (mặc định `data/checkpoints`) |
+| `CHECKPOINT_DIR` | Nơi lưu checkpoint + hàng đợi duyệt (mặc định `data/checkpoints` tính từ thư mục chạy backend, tức `backend\data\checkpoints`) |
 | `TICKETS_DB_PATH` | File SQLite ticket (mặc định `data/tickets.db`) |
 | `PII_TRACER_URL` | Server model che PII; không tới được thì tự hạ cấp về regex |
 | `QDRANT_*`, `FS_S3_*`, `SEAWEEDFS_*`, `EMBEDDING_*` | Kho tri thức UC-02; backend kiểm tra có giá trị lúc khởi động |
@@ -210,6 +255,9 @@ git push -u origin <ten-nhanh>       # rồi mở Pull Request, chờ CI xanh m�
 | Backend báo `QDRANT_URL is required` (hoặc `MODEL_ID`...) | Thiếu biến trong `.env`; chép nhóm biến tương ứng từ `.env.example` |
 | Mọi câu trả lời là "Mình chưa xử lý tự động được yêu cầu này..." | UC-01 không gọi được LLM (sai khoá / endpoint / proxy chưa chạy). Xem log backend |
 | Agent báo không kết nối được hệ thống của tiệm | Chưa chạy T1/T2, hoặc `WORKSPACE_API_URLS` sai cổng |
-| Widget trả lời câu mẫu cố định | `frontend/.env.local` đang để `NEXT_PUBLIC_USE_MOCK=true` |
+| Widget trả lời câu mẫu cố định | Có file `frontend\.env.local` để `NEXT_PUBLIC_USE_MOCK=true`: xoá file đó rồi chạy lại T4 |
+| Trang 5500 không có nút chat | T4 (`pnpm dev`) chưa chạy: nút chat được tải từ cổng 3000 |
+| Trang 5500 không mở được | T5 chưa chạy, hoặc cổng 5500 bị chiếm: `$env:PORT=5600; node demo/serve.mjs` rồi mở cổng 5600 |
+| Widget báo "Chưa gửi được tin nhắn" | Backend (T3) chưa chạy hoặc đã tắt; xem lỗi ở cửa sổ T3 |
 | Khách nhận "đang chờ nhân viên xem lại" mà không thấy gì thêm | Mở `/staff/reviews` để duyệt; widget tự nhận câu trả lời sau vài giây |
 | `uv sync` báo lỗi wheel `onnxruntime` | Dùng đúng Python 3.12: `uv sync --python 3.12` |

@@ -10,9 +10,9 @@ interface PageProps {
 }
 
 /**
- * Root entry point for BizCare Core Chat Widget (Next.js 16+ App Router).
- * Website doanh nghiệp không tự viết iframe mà dán thẻ <script src="https://<widget-domain>/embed.js">;
- * embed.js tạo <iframe src="https://<widget-domain>/widget?workspace_id=<TENANT_ID>">.
+ * Trang thử widget cho lập trình viên: khung chat trên nền trống + lối tắt sang trang nhân viên.
+ * Website doanh nghiệp KHÔNG dùng trang này: họ dán <script src="https://<widget-domain>/embed.js">,
+ * embed.js tạo iframe tới /widget (app/widget/page.tsx, chỉ có khung chat). Demo: node demo/serve.mjs.
  */
 export default async function WidgetRootPage({ searchParams }: PageProps) {
   const { workspace_id, session_id } = await searchParams;

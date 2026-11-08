@@ -87,7 +87,7 @@ Mọi route có ở cả `/api/...` và `/api/v1/...`.
 
 ## 5. Kịch bản demo
 
-Chạy đủ 5 terminal như README §6, mở website mẫu `http://localhost:5500/moc-mien/` (bấm nút chat góc phải dưới) và trang
+Chạy đủ 5 terminal như README §6.1 (nhớ T5 `node demo/serve.mjs`), mở website mẫu `http://localhost:5500/moc-mien/` (bấm nút chat góc phải dưới) và trang
 `http://localhost:3000/staff/reviews` cạnh nhau. Dữ liệu mẫu nằm trong bảng ở [`mock_apis/README.md`](../mock_apis/README.md).
 Giờ "hiện tại" của tiệm hoa là 08:00 Thứ Sáu 16/10/2026.
 
