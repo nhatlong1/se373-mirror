@@ -105,7 +105,7 @@ pre-commit install
 
 ## 6. Chạy toàn bộ hệ thống
 
-Mở **4 terminal**, đều đứng ở thư mục gốc repo:
+Mở **5 terminal**, đều đứng ở thư mục gốc repo:
 
 ```powershell
 # T1 — API giả lập tiệm hoa
@@ -118,14 +118,18 @@ backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001
 cd backend
 .venv\Scripts\python src\main.py
 
-# T4 — Frontend
+# T4 — Frontend (widget + trang nhân viên)
 cd frontend
 pnpm dev
+
+# T5 — Website mẫu của 2 doanh nghiệp, có nhúng widget (dùng để demo / quay video)
+node demo/serve.mjs
 ```
 
 | Địa chỉ | Dùng để |
 |---|---|
-| http://localhost:3000/?workspace_id=moc-mien-florist | Widget chat của tiệm hoa (đổi thành `iron-viet-fitness` cho phòng gym) |
+| **http://localhost:5500/moc-mien/** · **http://localhost:5500/iron-viet/** | **Website mẫu có nhúng widget — dùng trang này để demo** |
+| http://localhost:3000/?workspace_id=moc-mien-florist | Widget trần để lập trình (đổi thành `iron-viet-fitness` cho phòng gym) |
 | http://localhost:3000/staff/reviews | **Nhân viên duyệt câu trả lời** |
 | http://localhost:3000/staff/inbox | Hộp ticket của nhân viên (UC-04) |
 | http://localhost:8000/docs | Swagger của backend |

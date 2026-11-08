@@ -19,7 +19,7 @@ export default async function WidgetRootPage({ searchParams }: PageProps) {
 
   return (
     <main className="w-full h-screen bg-transparent overflow-hidden relative">
-      <div className="absolute top-3 right-4 z-50 flex gap-2">
+      <div className="absolute bottom-4 left-4 z-50 flex gap-2">
         <Link
           href="/staff/reviews"
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white/90 dark:bg-zinc-800/90 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 shadow-sm hover:bg-zinc-100 transition-all backdrop-blur-sm"
