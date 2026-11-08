@@ -245,11 +245,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
                 continue
             if words and not set(words) <= set(fold(f"{p.name} {p.search_terms}").split()):
                 continue
-            levels = [
-                StockLevel(location_id=loc, status=_stock_status(store, qty), quantity=qty)
-                for loc, qty in p.stock.items()
-                if body.location_id in (None, loc)
-            ]
+            levels = [StockLevel(location_id=loc, status=_stock_status(store, qty), quantity=qty) for loc, qty in p.stock.items() if body.location_id in (None, loc)]
             found.append(StockItem(**p.model_dump(exclude={"stock", "search_terms"}), stock=levels))
         return CheckStockOut(items=found[:MAX_STOCK_ITEMS], note=store.meta.stock.note)
 
@@ -335,8 +331,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
                 response.status_code = 202
                 return WriteResult(
                     outcome=WriteOutcome.PENDING_APPROVAL,
-                    summary=f"Đã gửi yêu cầu đổi lịch {booking.code} ({request.code}), "
-                    "lịch giữ nguyên cho tới khi nhân viên duyệt.",
+                    summary=f"Đã gửi yêu cầu đổi lịch {booking.code} ({request.code}), lịch giữ nguyên cho tới khi nhân viên duyệt.",
                     request=summary_of(request),
                     requires_approval=True,
                     approval_reason=approval,
@@ -379,8 +374,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
                 response.status_code = 202
                 return WriteResult(
                     outcome=WriteOutcome.PENDING_APPROVAL,
-                    summary=f"Đã gửi yêu cầu huỷ {booking.code} ({request.code}), lịch giữ "
-                    "nguyên cho tới khi nhân viên duyệt.",
+                    summary=f"Đã gửi yêu cầu huỷ {booking.code} ({request.code}), lịch giữ nguyên cho tới khi nhân viên duyệt.",
                     request=summary_of(request),
                     requires_approval=True,
                     approval_reason=approval,
@@ -404,9 +398,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
                 _mismatch()
             needs = rules.request_needs_approval(store, body.type, body.amount_vnd)
             amount = f" {vnd(body.amount_vnd)}" if body.amount_vnd else ""
-            summary = f"Ghi nhận yêu cầu {REQUEST_TYPE_VI[body.type]}{amount} cho {ref.code}" + (
-                ", cần nhân viên duyệt." if needs else ", được duyệt tự động theo chính sách."
-            )
+            summary = f"Ghi nhận yêu cầu {REQUEST_TYPE_VI[body.type]}{amount} cho {ref.code}" + (", cần nhân viên duyệt." if needs else ", được duyệt tự động theo chính sách.")
             if body.dry_run:
                 return WriteResult(outcome=WriteOutcome.PREVIEW, summary=summary, requires_approval=needs)
             request = new_request(

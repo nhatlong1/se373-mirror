@@ -10,7 +10,6 @@ Endpoints:
 from __future__ import annotations
 
 # ruff: noqa: B008
-
 import logging
 from datetime import datetime
 from typing import Any

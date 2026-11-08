@@ -10,7 +10,7 @@ Verifies:
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from mock_apis.app import create_app
 from mock_apis.store import Store
 
@@ -18,12 +18,8 @@ from agents.uc03_agent.agent import UC03Agent
 from memory.checkpoint import close_all_checkpointers
 from memory.compaction import (
     MANDATORY_SUMMARY_SECTIONS,
-    SECTION_COMPLETED_ACTIONS,
-    SECTION_CUSTOMER_NEED,
     SECTION_IN_PROGRESS_ACTIONS,
     SECTION_NEXT_STEP,
-    SECTION_PENDING_ACTIONS,
-    SECTION_VERIFIED_INFO,
     ContextSummary,
     assert_summary_valid,
     compact_conversation,
@@ -166,9 +162,18 @@ def test_workspace_compaction_thresholds_configuration(monkeypatch):
 
 def test_should_compact_logic():
     """Verify should_compact returns True when turn or message count exceeds limit."""
-    assert should_compact("test-ws", turn_count=10, message_count=10, custom_threshold=20) is False
-    assert should_compact("test-ws", turn_count=20, message_count=10, custom_threshold=20) is True
-    assert should_compact("test-ws", turn_count=5, message_count=45, custom_threshold=30) is True
+    assert (
+        should_compact("test-ws", turn_count=10, message_count=10, custom_threshold=20)
+        is False
+    )
+    assert (
+        should_compact("test-ws", turn_count=20, message_count=10, custom_threshold=20)
+        is True
+    )
+    assert (
+        should_compact("test-ws", turn_count=5, message_count=45, custom_threshold=30)
+        is True
+    )
 
 
 def test_compact_conversation_zero_fault_replacement():
@@ -199,7 +204,9 @@ def test_uc03_agent_compaction_preserves_context_and_tickets(tmp_path):
 
     store = Store("moc-mien-florist", ":memory:")
     http = TestClient(create_app("moc-mien-florist", store))
-    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
+    api_client = BusinessApiClient(
+        "http://testserver", http_client=http, sleep=lambda _: None
+    )
     ws = load_workspace("moc-mien-florist", api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()
@@ -211,7 +218,11 @@ def test_uc03_agent_compaction_preserves_context_and_tickets(tmp_path):
 
     valid_summary_text = ContextSummary(
         customer_need="Kiểm tra đơn hàng và khiếu nại hoa héo",
-        verified_info={"order_code": "MM10131", "phone": "0393826437", "customer_name": "Quách Yến Thảo"},
+        verified_info={
+            "order_code": "MM10131",
+            "phone": "0393826437",
+            "customer_name": "Quách Yến Thảo",
+        },
         completed_actions=["Tra cứu đơn hàng", "Ghi nhận khiếu nại hoa héo"],
         pending_actions=["Ticket đang chờ CSKH xử lý: TCK-MM-1234"],
         in_progress_actions=["Bộ phận CSKH đang liên hệ tiệm"],
@@ -226,18 +237,29 @@ def test_uc03_agent_compaction_preserves_context_and_tickets(tmp_path):
         # Turn 1: tool call
         AIMessage(
             content="",
-            tool_calls=[{
-                "name": "get_order",
-                "args": {"order_code": "MM10131", "phone": "0393826437"},
-                "id": "c1",
-            }],
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "id": "c1",
+                }
+            ],
         ),
         # Turn 1: final reply
-        AIMessage(content="Dạ đơn hàng MM10131 của chị Quách Yến Thảo đang được giao ạ.", tool_calls=[]),
+        AIMessage(
+            content="Dạ đơn hàng MM10131 của chị Quách Yến Thảo đang được giao ạ.",
+            tool_calls=[],
+        ),
         # Turn 2: LLM direct reply mentioning ticket
-        AIMessage(content="Dạ em đã tạo ticket TCK-MM-1234 để bộ phận CSKH hỗ trợ chị ạ.", tool_calls=[]),
+        AIMessage(
+            content="Dạ em đã tạo ticket TCK-MM-1234 để bộ phận CSKH hỗ trợ chị ạ.",
+            tool_calls=[],
+        ),
         # Turn 3: LLM direct reply after compaction
-        AIMessage(content="Dạ em vẫn đang theo dõi ticket TCK-MM-1234 cho đơn MM10131 của chị ạ.", tool_calls=[]),
+        AIMessage(
+            content="Dạ em vẫn đang theo dõi ticket TCK-MM-1234 cho đơn MM10131 của chị ạ.",
+            tool_calls=[],
+        ),
     ]
 
     agent = UC03Agent(
@@ -256,7 +278,11 @@ def test_uc03_agent_compaction_preserves_context_and_tickets(tmp_path):
     assert res1["compacted"] is False
 
     # Turn 2: reaches threshold -> triggers compaction
-    res2 = agent.run("Hoa nhận được bị héo rồi em ơi, tạo khiếu nại giúp chị", session_id=sid, turn_id=2)
+    res2 = agent.run(
+        "Hoa nhận được bị héo rồi em ơi, tạo khiếu nại giúp chị",
+        session_id=sid,
+        turn_id=2,
+    )
     assert res2["compacted"] is True
     assert res2["summary"] is not None
 

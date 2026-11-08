@@ -105,10 +105,7 @@ def slots_for_day(
     slots = [
         _slot(store, entry, _start(store, day, hhmm), exclude)
         for entry in store.all("schedule")
-        if day.weekday() in entry.weekdays
-        and service_id in (None, entry.service_id)
-        and location_id in (None, entry.location_id)
-        and resource_id in (None, entry.resource_id)
+        if day.weekday() in entry.weekdays and service_id in (None, entry.service_id) and location_id in (None, entry.location_id) and resource_id in (None, entry.resource_id)
         for hhmm in entry.times
     ]
     return sorted(slots, key=lambda s: (s.start_at, s.slot_id))
@@ -167,12 +164,11 @@ def reschedule_check(store: Store, booking: BookingRecord) -> PolicyCheck:
         return PolicyCheck(
             allowed=True,
             requires_approval=True,
-            reason=f"Còn {hours:.0f} giờ (dưới {rule.reschedule_min_hours:g} giờ) nên yêu cầu đổi "
-            "lịch phải chờ nhân viên duyệt.",
+            reason=f"Còn {hours:.0f} giờ (dưới {rule.reschedule_min_hours:g} giờ) nên yêu cầu đổi lịch phải chờ nhân viên duyệt.",
         )
     return PolicyCheck(
         allowed=False,
-        reason=f"Cần đổi lịch trước ít nhất {rule.reschedule_min_hours:g} giờ " f"(hiện còn {hours:.0f} giờ).",
+        reason=f"Cần đổi lịch trước ít nhất {rule.reschedule_min_hours:g} giờ (hiện còn {hours:.0f} giờ).",
     )
 
 
@@ -191,8 +187,7 @@ def cancel_check(store: Store, booking: BookingRecord) -> PolicyCheck:
             requires_approval=deposit.requires_approval,
             refund_vnd=refund,
             reason=f"Còn {days} ngày tới sự kiện nên hoàn {tier.refund_percent}% tiền cọc "
-            f"{vnd(booking.deposit_vnd)} = {vnd(refund)}{rule_note}."
-            + (" Yêu cầu huỷ phải chờ quản lý duyệt." if deposit.requires_approval else ""),
+            f"{vnd(booking.deposit_vnd)} = {vnd(refund)}{rule_note}." + (" Yêu cầu huỷ phải chờ quản lý duyệt." if deposit.requires_approval else ""),
         )
     hours = hours_until(store, booking.start_at)
     if hours <= 0:
@@ -205,8 +200,7 @@ def cancel_check(store: Store, booking: BookingRecord) -> PolicyCheck:
         allowed=True,
         requires_approval=fee > 0 and rule.late_cancel_requires_approval,
         fee_vnd=fee,
-        reason=f"Còn {hours:.1f} giờ (dưới {rule.cancel_free_hours:g} giờ) nên phí huỷ là "
-        f"{vnd(fee)}." + (" Yêu cầu huỷ phải chờ nhân viên duyệt." if fee else ""),
+        reason=f"Còn {hours:.1f} giờ (dưới {rule.cancel_free_hours:g} giờ) nên phí huỷ là {vnd(fee)}." + (" Yêu cầu huỷ phải chờ nhân viên duyệt." if fee else ""),
     )
 
 

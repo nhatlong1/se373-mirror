@@ -82,9 +82,7 @@ class ScheduleEntry(BaseModel):
     times: list[str] = Field(description="Giờ bắt đầu, vd ['09:00', '14:00']")
     duration_minutes: int = 60
     capacity: int = 1
-    capacity_group: str | None = Field(
-        None, description="Các khung cùng nhóm dùng chung sức chứa, vd chung 2 tư vấn viên"
-    )
+    capacity_group: str | None = Field(None, description="Các khung cùng nhóm dùng chung sức chứa, vd chung 2 tư vấn viên")
     location_id: str | None = None
     resource_id: str | None = None
     resource_name: str | None = None
@@ -262,19 +260,8 @@ class Store:
 
     def booked(self, entry: ScheduleEntry, start: datetime, exclude: str | None = None) -> list:
         """Lịch đang chiếm chỗ ở khung này (tính cả các khung cùng capacity_group)."""
-        same_group = {
-            e.id
-            for e in self.all("schedule")
-            if e.id == entry.id or (entry.capacity_group and e.capacity_group == entry.capacity_group)
-        }
-        return [
-            b
-            for b in self.all("bookings")
-            if b.schedule_id in same_group
-            and b.start_at == start
-            and b.status == BookingStatus.CONFIRMED
-            and b.code != exclude
-        ]
+        same_group = {e.id for e in self.all("schedule") if e.id == entry.id or (entry.capacity_group and e.capacity_group == entry.capacity_group)}
+        return [b for b in self.all("bookings") if b.schedule_id in same_group and b.start_at == start and b.status == BookingStatus.CONFIRMED and b.code != exclude]
 
     def rule(self, service_id: str) -> BookingRule:
         rules = self.policy.booking_rules

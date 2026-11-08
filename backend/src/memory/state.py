@@ -21,7 +21,9 @@ class ConversationState(BaseModel):
     """
 
     workspace_id: str = Field(default="", description="Tenant workspace identifier")
-    conversation_id: str = Field(default="", description="Session/conversation identifier")
+    conversation_id: str = Field(
+        default="", description="Session/conversation identifier"
+    )
     primary_intent: str | None = Field(
         default=None, description="Active intent detected in conversation"
     )
@@ -32,7 +34,9 @@ class ConversationState(BaseModel):
     next_step: str | None = Field(
         default=None, description="Next expected step or pending action"
     )
-    turn_count: int = Field(default=0, description="Number of completed conversation turns")
+    turn_count: int = Field(
+        default=0, description="Number of completed conversation turns"
+    )
     summary: str | None = Field(
         default=None, description="Context summary after compaction"
     )

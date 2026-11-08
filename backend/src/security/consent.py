@@ -53,15 +53,9 @@ REFUSAL_RE = re.compile(
 )
 
 # Standardized BizCare §3.7.a Privacy Policy Notices
-POLICY_DISCLOSURE_STORAGE = (
-    "Thông tin sức khỏe chỉ dùng để điều chỉnh bài tập hoặc tư vấn chọn sản phẩm an toàn phù hợp với thể trạng của bạn."
-)
-POLICY_DISCLOSURE_PROTECTION = (
-    "Dữ liệu được mã hóa phân vùng cách ly theo từng doanh nghiệp và tự động xóa sau 30 ngày không tương tác."
-)
-POLICY_DISCLOSURE_LIMITS = (
-    "BizCare tuyệt đối không chia sẻ thông tin cho bên thứ ba, ngoại trừ trường hợp cấp cứu y tế khẩn cấp hoặc theo quy định pháp luật."
-)
+POLICY_DISCLOSURE_STORAGE = "Thông tin sức khỏe chỉ dùng để điều chỉnh bài tập hoặc tư vấn chọn sản phẩm an toàn phù hợp với thể trạng của bạn."
+POLICY_DISCLOSURE_PROTECTION = "Dữ liệu được mã hóa phân vùng cách ly theo từng doanh nghiệp và tự động xóa sau 30 ngày không tương tác."
+POLICY_DISCLOSURE_LIMITS = "BizCare tuyệt đối không chia sẻ thông tin cho bên thứ ba, ngoại trừ trường hợp cấp cứu y tế khẩn cấp hoặc theo quy định pháp luật."
 
 
 def detect_health_terms(text: str) -> list[str]:
@@ -135,7 +129,7 @@ def log_consent_event(
     audit_file = audit_dir / f"{clean_ws}_consent_audit.jsonl"
 
     record = {
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
         "workspace_id": clean_ws,
         "conversation_id": conversation_id,
         "event_type": "HEALTH_DATA_CONSENT",
@@ -163,6 +157,9 @@ def filter_health_data_by_consent(
     # If NOT granted, purge all health keys
     filtered = dict(verified_info)
     for k in list(filtered.keys()):
-        if any(h in k.lower() for h in ("health", "suc_khoe", "benh_ly", "di_ung", "chan_thuong")):
+        if any(
+            h in k.lower()
+            for h in ("health", "suc_khoe", "benh_ly", "di_ung", "chan_thuong")
+        ):
             filtered.pop(k, None)
     return filtered

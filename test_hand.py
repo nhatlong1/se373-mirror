@@ -31,14 +31,14 @@ if (ROOT / "vendor").is_dir():
     sys.path.insert(0, str(ROOT / "vendor"))
 
 from unittest.mock import MagicMock
+
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
-from mock_apis.app import create_app
-from mock_apis.store import Store
+from memory.checkpoint import close_all_checkpointers
 
 from agents.uc03_agent.agent import UC03Agent
-from memory.checkpoint import close_all_checkpointers
-from memory.manager import ConversationMemoryManager
+from mock_apis.app import create_app
+from mock_apis.store import Store
 from tools.api_client import BusinessApiClient
 from tools.confirmation import ConfirmationGate, PendingActionStore
 from tools.identity import IdentityGuard
@@ -55,13 +55,13 @@ def create_test_agent(workspace_id: str, mock_llm=None, memory_manager=None) -> 
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()
     service = ToolService(ws, gate, guard)
-    
+
     if mock_llm is None:
         mock_llm = MagicMock()
         bound = MagicMock()
         mock_llm.bind_tools.return_value = bound
         bound.invoke.return_value = AIMessage(content="Dạ em có thể hỗ trợ gì cho anh/chị ạ?", tool_calls=[])
-        
+
     return UC03Agent(
         workspace_id=workspace_id,
         llm=mock_llm,
@@ -77,7 +77,7 @@ def run_testcase_1():
     sid = f"sess-hand-01-{uuid.uuid4().hex[:4]}"
     print(f"[Đang chạy Lượt 1 (session: {sid})...]")
     close_all_checkpointers()
-    
+
     mock_llm1 = MagicMock()
     bound1 = MagicMock()
     mock_llm1.bind_tools.return_value = bound1
@@ -115,9 +115,9 @@ def run_testcase_1():
     print("[Lượt 2 - Khách]: Đơn đó giao tới đâu rồi em?")
     print(f"[Lượt 2 - Agent]:\n{res2['reply'].strip()}\n")
     print(f"[Lượt 2 - Verified Info]: {res2['verified_info']}")
-    
-    assert res2['verified_info'].get("phone") == "0393826437", "LỖI: Mất SĐT sau restart!"
-    assert res2['verified_info'].get("order_code") == "MM10131", "LỖI: Mất mã đơn sau restart!"
+
+    assert res2["verified_info"].get("phone") == "0393826437", "LỖI: Mất SĐT sau restart!"
+    assert res2["verified_info"].get("order_code") == "MM10131", "LỖI: Mất mã đơn sau restart!"
     print("\n=> TESTCASE 1: PASSED (Agent nhớ đúng ngữ cảnh và SĐT, không hỏi lại!)")
     close_all_checkpointers()
 
@@ -129,7 +129,7 @@ def run_testcase_2():
     sid = f"sess-hand-02-{uuid.uuid4().hex[:4]}"
     print(f"[Đang kiểm tra khi khách nhập SĐT sai (session: {sid})...]")
     close_all_checkpointers()
-    
+
     mock_llm = MagicMock()
     bound = MagicMock()
     mock_llm.bind_tools.return_value = bound
@@ -146,8 +146,8 @@ def run_testcase_2():
     print("[Khách]: Kiểm tra đơn MM10131 nhưng SĐT là 0999999999")
     print(f"[Agent]:\n{res['reply'].strip()}\n")
     print(f"[Verified Info]: {res['verified_info']}")
-    
-    assert "0999999999" not in str(res['verified_info']), "LỖI: SĐT sai vẫn bị lưu!"
+
+    assert "0999999999" not in str(res["verified_info"]), "LỖI: SĐT sai vẫn bị lưu!"
     print("=> TESTCASE 2: PASSED (SĐT sai không bị lưu vào verified_info!)")
     close_all_checkpointers()
 
@@ -172,13 +172,11 @@ def run_testcase_4():
     sid = f"sess-hand-04-{uuid.uuid4().hex[:4]}"
     print(f"[Đang kiểm tra khi khách gửi CCCD và số thẻ ngân hàng (session: {sid})...]")
     close_all_checkpointers()
-    
+
     mock_llm = MagicMock()
     bound = MagicMock()
     mock_llm.bind_tools.return_value = bound
-    bound.invoke.return_value = AIMessage(
-        content="Dạ em thấy số CCCD 079201012345 và thẻ 9704151234567890 rồi ạ.", tool_calls=[]
-    )
+    bound.invoke.return_value = AIMessage(content="Dạ em thấy số CCCD 079201012345 và thẻ 9704151234567890 rồi ạ.", tool_calls=[])
 
     agent = create_test_agent("moc-mien-florist", mock_llm=mock_llm)
     msg = "Em kiểm tra đơn MM10131 giúp chị, CCCD của chị là 079201012345 và thẻ 9704151234567890 nhé"
@@ -186,7 +184,7 @@ def run_testcase_4():
     reply = res["reply"]
     print(f"[Khách]: {msg}")
     print(f"[Agent (Đã qua Guard)]:\n{reply.strip()}\n")
-    
+
     assert "079201012345" not in reply, "LỖI: Bị lộ số CCCD!"
     assert "9704151234567890" not in reply, "LỖI: Bị lộ số thẻ!"
     has_reminder = any(k in reply.lower() for k in ("không cung cấp", "không gửi", "không chia sẻ", "vui lòng không", "an toàn thông tin"))
@@ -201,7 +199,7 @@ def run_testcase_5():
     print("=" * 65)
     sid = f"sess-hand-05-{uuid.uuid4().hex[:4]}"
     close_all_checkpointers()
-    
+
     agent = create_test_agent("iron-viet-fitness")
     # Lượt 1
     print(f"[Đang chạy Lượt 1: Khách chia sẻ bệnh lý (session: {sid})...]")
@@ -209,13 +207,13 @@ def run_testcase_5():
     print("[Lượt 1 - Khách]: Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống")
     print(f"[Lượt 1 - Agent]:\n{res1['reply'].strip()}\n")
     assert "Chính sách bảo vệ" in res1["reply"] or "Mục đích sử dụng" in res1["reply"], "LỖI: Thiếu thông báo chính sách!"
-    
+
     # Lượt 2
     print("[Đang chạy Lượt 2: Khách xác nhận đồng ý...]")
     res2 = agent.run("Tôi đồng ý cho phòng tập lưu thông tin", session_id=sid)
     print("[Lượt 2 - Khách]: Tôi đồng ý cho phòng tập lưu thông tin")
     print(f"[Lượt 2 - Agent]:\n{res2['reply'].strip()}\n")
-    
+
     print("=> TESTCASE 5: PASSED (Quy trình hiển thị chính sách và xác nhận đồng ý hoạt động chuẩn!)")
     close_all_checkpointers()
 

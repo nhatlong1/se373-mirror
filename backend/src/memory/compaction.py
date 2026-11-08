@@ -399,7 +399,8 @@ def compact_conversation(
             customer_need=str(last_human),
             verified_info=dict(verified_info),
             completed_actions=["Tiếp nhận yêu cầu", "Tra cứu dữ liệu"],
-            pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets] or ["Không có"],
+            pending_actions=[f"Ticket hỗ trợ: {t}" for t in pending_tickets]
+            or ["Không có"],
             in_progress_actions=["Xử lý phản hồi"],
             next_step="Hỗ trợ khách thực hiện các bước tiếp theo",
         )

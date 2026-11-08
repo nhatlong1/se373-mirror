@@ -64,7 +64,7 @@ def validate(uc: str) -> tuple[list[dict[str, Any]], list[str]]:
     problems += [f"{uc}: trùng id {i}" for i, n in Counter(ids).items() if n > 1]
     for case in cases:
         if case.get("workspace") not in config.WORKSPACES:
-            problems.append(f"{uc}/{case.get('id')}: workspace '{case.get('workspace')}' " f"không thuộc {config.WORKSPACES}")
+            problems.append(f"{uc}/{case.get('id')}: workspace '{case.get('workspace')}' không thuộc {config.WORKSPACES}")
     return cases, problems
 
 

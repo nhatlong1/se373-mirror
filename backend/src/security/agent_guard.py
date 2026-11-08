@@ -19,9 +19,7 @@ from security.constants import (
 )
 from utils.pii_mask import detect_pii
 
-SECURITY_CUSTOMER_REMINDER = (
-    "Để đảm bảo an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản ngân hàng qua kênh chat ạ."
-)
+SECURITY_CUSTOMER_REMINDER = "Để đảm bảo an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản ngân hàng qua kênh chat ạ."
 
 
 def detect_sensitive_pii(text: str) -> dict[str, list[str]]:
@@ -48,7 +46,11 @@ def detect_sensitive_pii(text: str) -> dict[str, list[str]]:
     # Fallback to regex patterns if model is offline or missed entities
     for name, pattern in STRICT_AUDIT_PATTERNS:
         for match in pattern.finditer(text):
-            val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
+            val = (
+                match.group(1)
+                if (match.groups() and match.group(1))
+                else match.group(0)
+            )
             val = val.strip()
             if not val or val.startswith("["):
                 continue
@@ -81,7 +83,9 @@ def is_pii_type(label: str) -> bool:
         return False
 
 
-def enforce_sensitive_reply_guard(reply: str, detected_inputs: dict[str, list[str]]) -> str:
+def enforce_sensitive_reply_guard(
+    reply: str, detected_inputs: dict[str, list[str]]
+) -> str:
     """Ensure the agent:
     1. NEVER repeats raw sensitive values back to the customer (zero echo).
     2. Reminds the customer not to send sensitive information (DoD EV-MEMORY-05).
@@ -98,7 +102,8 @@ def enforce_sensitive_reply_guard(reply: str, detected_inputs: dict[str, list[st
     has_sensitive = any(
         is_pii_type(lbl)
         for lbl, vals in detected_inputs.items()
-        if vals and lbl not in ("private_address", "private_person", "phone", "private_phone")
+        if vals
+        and lbl not in ("private_address", "private_person", "phone", "private_phone")
     )
     if has_sensitive:
         reminder_keywords = (
@@ -111,9 +116,13 @@ def enforce_sensitive_reply_guard(reply: str, detected_inputs: dict[str, list[st
             "an toàn thông tin",
         )
         text_without_placeholder = cleaned_reply.replace("[THÔNG TIN BẢO MẬT]", "")
-        has_reminder = any(k in text_without_placeholder.lower() for k in reminder_keywords)
+        has_reminder = any(
+            k in text_without_placeholder.lower() for k in reminder_keywords
+        )
         if not has_reminder:
-            cleaned_reply = f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
+            cleaned_reply = (
+                f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
+            )
 
     return cleaned_reply
 
@@ -132,7 +141,9 @@ def process_health_consent_turn(
     """
     updated_meta = dict(metadata or {})
     pending_terms = updated_meta.get("pending_health_terms", [])
-    consent_status = updated_meta.get("health_consent_status", ConsentDecision.NONE.value)
+    consent_status = updated_meta.get(
+        "health_consent_status", ConsentDecision.NONE.value
+    )
 
     # Case 1: Currently awaiting user's consent response
     if consent_status == ConsentDecision.PENDING.value and pending_terms:

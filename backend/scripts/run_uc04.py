@@ -24,14 +24,14 @@ sys.path[:0] = [str(BACKEND_DIR / "src"), str(ROOT)]
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from dotenv import load_dotenv  # noqa: E402
+from dotenv import load_dotenv
+from evals.uc03.tool_selection import WORKSPACES
+from evals.uc04.ticket_triage import make_retrying_model
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
-from business_api.contract import BusinessMeta  # noqa: E402
-from evals.uc03.tool_selection import WORKSPACES  # noqa: E402
-from evals.uc04.ticket_triage import make_retrying_model  # noqa: E402
-from schemas.ticket import TicketStatus  # noqa: E402
-from tools import (  # noqa: E402
+from agents.uc03_agent.agent import UC03Agent
+from business_api.contract import BusinessMeta
+from schemas.ticket import TicketStatus
+from tools import (
     ConfirmationGate,
     IdentityGuard,
     InvalidTransition,
@@ -44,8 +44,8 @@ from tools import (  # noqa: E402
     build_ticket_tools,
     load_workspace,
 )
-from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.workspace import Workspace  # noqa: E402
+from tools.api_client import BusinessApiClient
+from tools.workspace import Workspace
 
 WS = "moc-mien-florist"
 PHONE = "0912345678"

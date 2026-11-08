@@ -15,13 +15,13 @@ from mock_apis.store import Store
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
 from memory.sanitizer import scan_for_unmasked_pii  # noqa: E402
 from memory.state import ConversationState  # noqa: E402
 
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from tools.api_client import BusinessApiClient  # noqa: E402
 from tools.confirmation import ConfirmationGate, PendingActionStore  # noqa: E402
 from tools.identity import IdentityGuard  # noqa: E402
@@ -279,10 +279,7 @@ if __name__ == "__main__":
         for c in cases:
             r = run_single_eval_case(c, test_dir)
             status = "PASS" if r["passed"] else "FAIL"
-            print(
-                f"[{status}] {r['id']}: resumed={r['is_resumed']}, "
-                f"verified={r['verified_ok']}, zero_pii={r['zero_pii_ok']}"
-            )
+            print(f"[{status}] {r['id']}: resumed={r['is_resumed']}, verified={r['verified_ok']}, zero_pii={r['zero_pii_ok']}")
             if not r["passed"]:
                 all_passed = False
         print(f"\nFinal Result: {'100% PASSED' if all_passed else 'FAILED'}")

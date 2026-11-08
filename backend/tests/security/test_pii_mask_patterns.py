@@ -20,7 +20,6 @@ from security.constants import (
 )
 from security.pii_mask import mask_text_comprehensive, scan_for_unmasked_sensitive_data
 
-
 # 1. CCCD Samples (>= 10 samples)
 CCCD_SAMPLES = [
     ("Số CCCD của tôi là 079201012345 ạ", "079201012345"),
@@ -66,7 +65,9 @@ def test_mask_card_pattern_at_least_10_samples():
     for raw, secret in CARD_SAMPLES:
         masked = mask_text_comprehensive(raw)
         digits_only = "".join(ch for ch in secret if ch.isdigit())
-        assert digits_only not in masked.replace(" ", "").replace("-", ""), f"Card {secret} leaked in: {masked}"
+        assert digits_only not in masked.replace(" ", "").replace(
+            "-", ""
+        ), f"Card {secret} leaked in: {masked}"
         assert REDACTED_CARD in masked
 
 
@@ -138,16 +139,24 @@ def test_mask_address_pattern_at_least_10_samples():
     assert len(ADDRESS_SAMPLES) >= 10
     for raw, secret_sub in ADDRESS_SAMPLES:
         masked = mask_text_comprehensive(raw)
-        assert REDACTED_ADDRESS in masked, f"Address was not masked in: {raw} -> {masked}"
+        assert (
+            REDACTED_ADDRESS in masked
+        ), f"Address was not masked in: {raw} -> {masked}"
 
 
 # 6. Secret Tokens & API Keys (>= 10 samples)
 SECRET_SAMPLES = [
     ("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.token12345", "token12345"),
     ("Token: sk-proj-1234567890abcdefghijk12345", "sk-proj-1234567890abcdefghijk12345"),
-    ("GitHub token: ghp_1234567890abcdefghij1234567890", "ghp_1234567890abcdefghij1234567890"),
+    (
+        "GitHub token: ghp_1234567890abcdefghij1234567890",
+        "ghp_1234567890abcdefghij1234567890",
+    ),
     ("FB Page Token: EAAGm0PX4ZCpsABCD1234567890", "EAAGm0PX4ZCpsABCD1234567890"),
-    ("LangSmith key: lsv2_pt_1234567890abcdefghij_12345", "lsv2_pt_1234567890abcdefghij_12345"),
+    (
+        "LangSmith key: lsv2_pt_1234567890abcdefghij_12345",
+        "lsv2_pt_1234567890abcdefghij_12345",
+    ),
     ("Bearer supersecrettokenstring12345678", "supersecrettokenstring12345678"),
     ("sk-test-abcdef1234567890xyz", "sk-test-abcdef1234567890xyz"),
     ("ghp_ABCDEFGHIJKLMN1234567890", "ghp_ABCDEFGHIJKLMN1234567890"),
