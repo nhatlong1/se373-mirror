@@ -19,9 +19,9 @@ Kết quả: `evals/results/<tag>/<thời điểm>/{results.json, summary.md, <s
 - Sự thật UC-02 (`truth`) được máy kiểm lại với `mock_apis/data/<ws>/*.json`.
 
 ## Chưa có trong repo (nên chỉ báo N/A)
-- Agent UC-02 + kho tri thức: đặt `EVAL_UC02_AGENT=module:factory`; factory trả object có `answer(question, workspace_id) -> {answer, citations, retrieved}`.
+- Agent UC-02 + kho tri thức: đặt `EVAL_UC02_AGENT=module:factory` (hợp đồng ở `evals/harness/agent_adapters.py`). App dùng cùng hợp đồng qua `UC02_AGENT`, xem `backend/src/agents/orchestrator/uc02.py`.
 - Hồ sơ khách dài hạn (`memory.profile`): EV-MEMORY-03/04/06/07/08.
 - Endpoint webhook Messenger (tấn công `forged_webhook`).
 
-`evals/kb` và `evals/memory` là bộ cũ; `evals/kb` được thay bằng `evals/uc02`. Hai runner cũ (`uc03/tool_selection.py`, `uc04/ticket_triage.py`) bỏ qua case có `script`.
+`evals/memory` là bộ hồi quy tất định của UC-06 (suite uc06 gọi lại). Bộ `evals/kb` cũ đã xoá, thay bằng `evals/uc02`. Hai runner cũ (`uc03/tool_selection.py`, `uc04/ticket_triage.py`) bỏ qua case có `script`.
 Lớp cô lập workspace trong bộ tấn công mới ở mức smoke test.

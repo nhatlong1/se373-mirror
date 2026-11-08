@@ -9,6 +9,12 @@ extend-exclude = ["vendor", "frontend", ".venv"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "BLE"]
 
+[tool.ruff.lint.per-file-ignores]
+# Script và test phải thêm backend/src vào sys.path (hoặc đặt biến môi trường) trước khi import code.
+"backend/scripts/*" = ["E402"]
+"backend/tests/**" = ["E402"]
+"evals/**" = ["E402"]
+
 [tool.pytest.ini_options]
 pythonpath = ["backend/src", "."]
 testpaths = ["evals"]

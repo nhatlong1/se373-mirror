@@ -102,11 +102,16 @@ class UC01Workflow:
         self.ticket_creator = ticket_creator
         self.max_repairs = max_repairs
 
+        self.graph = self._build(execute=True)
+        # Cùng các node nhưng dừng sau `resolve`: workflow tổng (agents/orchestrator) chỉ cần
+        # ý định + thực thể để định tuyến, việc thực thi giao cho UC-03/UC-04.
+        self.classify_graph = self._build(execute=False)
+
+    def _build(self, *, execute: bool):
         g = StateGraph(UC01State)
         g.add_node("prepare", self._prepare)
         g.add_node("classify", self._classify)
         g.add_node("resolve", self._resolve)
-        g.add_node("execute", self._execute)
         g.add_node("failure", self._failure)
         g.add_node("blocked_input", self._blocked_input)
         g.add_edge(START, "prepare")
@@ -120,11 +125,15 @@ class UC01Workflow:
             self._after_classify,
             {"retry": "classify", "resolve": "resolve", "failure": "failure"},
         )
-        for node in ("resolve",):
-            g.add_edge(node, "execute")
-        for node in ("execute", "failure", "blocked_input"):
-            g.add_edge(node, END)
-        self.graph = g.compile()
+        if execute:
+            g.add_node("execute", self._execute)
+            g.add_edge("resolve", "execute")
+            g.add_edge("execute", END)
+        else:
+            g.add_edge("resolve", END)
+        g.add_edge("failure", END)
+        g.add_edge("blocked_input", END)
+        return g.compile()
 
     # ------------------------------------------------------------------ public
     def invoke(
@@ -135,20 +144,45 @@ class UC01Workflow:
         history: list[str] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
-        """`workspace` bắt buộc: lấy từ phiên chat, không có mặc định theo một tiệm nào."""
+        """Chạy trọn UC-01 (phân loại + thực thi). `workspace` bắt buộc, không có mặc định."""
+        return self.graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
+
+    def classify(
+        self,
+        message: str,
+        workspace: str,
+        *,
+        history: list[str] | None = None,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Chỉ phân loại: trả `result` (IntentResult dạng dict, None nếu thất bại), `route`, `plan`.
+
+        Nhánh `blocked_input` / `failure` vẫn trả sẵn `response` để gửi khách.
+        """
+        return self.classify_graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
+
+    def _initial_state(
+        self,
+        message: str,
+        workspace: str,
+        history: list[str] | None,
+        conversation_id: str | None,
+    ) -> UC01State:
         if not workspace:
             raise ValueError("workspace is required (multi-tenant)")
-        return self.graph.invoke(
-            {
-                "message": message,
-                "workspace": workspace,
-                "history": history or [],
-                "conversation_id": conversation_id or f"uc01-{uuid.uuid4().hex[:8]}",
-                "attempts": 0,
-                "max_repairs": self.max_repairs,
-                "tool_results": [],
-                "trace": [],
-            }
+        return UC01State(
+            message=message,
+            workspace=workspace,
+            history=history or [],
+            conversation_id=conversation_id or f"uc01-{uuid.uuid4().hex[:8]}",
+            attempts=0,
+            max_repairs=self.max_repairs,
+            tool_results=[],
+            trace=[],
         )
 
     # ------------------------------------------------------------------ nodes

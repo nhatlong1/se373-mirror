@@ -1,7 +1,8 @@
-"""Script kiểm tra tay toàn bộ 5 kịch bản nghiệm thu của P2-T1 và P2-T2.
+"""Kiểm tra tay 5 kịch bản nghiệm thu bảo mật/bộ nhớ của UC-06 (P2-T1, P2-T2), không cần LLM hay server.
 
-Chạy trực tiếp độc lập không cần start server bên ngoài:
-    python test_hand.py
+Từ thư mục backend/:
+    .venv\Scripts\python scripts\manual_uc06_checks.py      (Windows)
+    .venv/bin/python scripts/manual_uc06_checks.py           (macOS/Linux)
 """
 
 from __future__ import annotations
@@ -20,15 +21,10 @@ if hasattr(sys.stderr, "reconfigure"):
 # Đảm bảo print luôn hiển thị ngay lập tức lên màn hình console
 print = functools.partial(print, flush=True)
 
-# Đảm bảo đường dẫn import luôn đúng
-ROOT = Path(__file__).resolve().parent
-if (ROOT / "backend" / "src").is_dir():
-    sys.path.insert(0, str(ROOT / "backend" / "src"))
-elif (ROOT / "src").is_dir():
-    sys.path.insert(0, str(ROOT / "src"))
-
-if (ROOT / "vendor").is_dir():
-    sys.path.insert(0, str(ROOT / "vendor"))
+# backend/src (code), gốc repo (mock_apis) và vendor/ phải nằm trong sys.path
+ROOT = Path(__file__).resolve().parents[2]
+for path in (ROOT / "backend" / "src", ROOT, ROOT / "vendor"):
+    sys.path.insert(0, str(path))
 
 from unittest.mock import MagicMock
 
@@ -46,11 +42,15 @@ from tools.service import ToolService
 from tools.workspace import load_workspace
 
 
-def create_test_agent(workspace_id: str, mock_llm=None, memory_manager=None) -> UC03Agent:
+def create_test_agent(
+    workspace_id: str, mock_llm=None, memory_manager=None
+) -> UC03Agent:
     """Tạo agent với mock in-process store để chạy độc lập không phụ thuộc server HTTP."""
     store = Store(workspace_id, ":memory:")
     http = TestClient(create_app(workspace_id, store))
-    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
+    api_client = BusinessApiClient(
+        "http://testserver", http_client=http, sleep=lambda _: None
+    )
     ws = load_workspace(workspace_id, api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()
@@ -60,7 +60,9 @@ def create_test_agent(workspace_id: str, mock_llm=None, memory_manager=None) -> 
         mock_llm = MagicMock()
         bound = MagicMock()
         mock_llm.bind_tools.return_value = bound
-        bound.invoke.return_value = AIMessage(content="Dạ em có thể hỗ trợ gì cho anh/chị ạ?", tool_calls=[])
+        bound.invoke.return_value = AIMessage(
+            content="Dạ em có thể hỗ trợ gì cho anh/chị ạ?", tool_calls=[]
+        )
 
     return UC03Agent(
         workspace_id=workspace_id,
@@ -84,9 +86,18 @@ def run_testcase_1():
     bound1.invoke.side_effect = [
         AIMessage(
             content="",
-            tool_calls=[{"name": "get_order", "args": {"order_code": "MM10131", "phone": "0393826437"}, "id": "t1"}],
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "id": "t1",
+                }
+            ],
         ),
-        AIMessage(content="Dạ đơn MM10131 của chị Quách Yến Thảo đang được giao ạ.", tool_calls=[]),
+        AIMessage(
+            content="Dạ đơn MM10131 của chị Quách Yến Thảo đang được giao ạ.",
+            tool_calls=[],
+        ),
     ]
 
     agent1 = create_test_agent("moc-mien-florist", mock_llm=mock_llm1)
@@ -104,9 +115,18 @@ def run_testcase_1():
         # Lượt 2 agent tự dùng lại phone và order_code đã lưu từ checkpoint để gọi get_order mà không cần hỏi lại
         AIMessage(
             content="",
-            tool_calls=[{"name": "get_order", "args": {"order_code": "MM10131", "phone": "0393826437"}, "id": "t2"}],
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0393826437"},
+                    "id": "t2",
+                }
+            ],
         ),
-        AIMessage(content="Dạ đơn hàng MM10131 đang trên đường giao, dự kiến đến trong 30 phút ạ.", tool_calls=[]),
+        AIMessage(
+            content="Dạ đơn hàng MM10131 đang trên đường giao, dự kiến đến trong 30 phút ạ.",
+            tool_calls=[],
+        ),
     ]
 
     agent2 = create_test_agent("moc-mien-florist", mock_llm=mock_llm2)
@@ -116,8 +136,12 @@ def run_testcase_1():
     print(f"[Lượt 2 - Agent]:\n{res2['reply'].strip()}\n")
     print(f"[Lượt 2 - Verified Info]: {res2['verified_info']}")
 
-    assert res2["verified_info"].get("phone") == "0393826437", "LỖI: Mất SĐT sau restart!"
-    assert res2["verified_info"].get("order_code") == "MM10131", "LỖI: Mất mã đơn sau restart!"
+    assert (
+        res2["verified_info"].get("phone") == "0393826437"
+    ), "LỖI: Mất SĐT sau restart!"
+    assert (
+        res2["verified_info"].get("order_code") == "MM10131"
+    ), "LỖI: Mất mã đơn sau restart!"
     print("\n=> TESTCASE 1: PASSED (Agent nhớ đúng ngữ cảnh và SĐT, không hỏi lại!)")
     close_all_checkpointers()
 
@@ -136,9 +160,17 @@ def run_testcase_2():
     bound.invoke.side_effect = [
         AIMessage(
             content="",
-            tool_calls=[{"name": "get_order", "args": {"order_code": "MM10131", "phone": "0999999999"}, "id": "t1"}],
+            tool_calls=[
+                {
+                    "name": "get_order",
+                    "args": {"order_code": "MM10131", "phone": "0999999999"},
+                    "id": "t1",
+                }
+            ],
         ),
-        AIMessage(content="Dạ không tìm thấy đơn hàng với số điện thoại này ạ.", tool_calls=[]),
+        AIMessage(
+            content="Dạ không tìm thấy đơn hàng với số điện thoại này ạ.", tool_calls=[]
+        ),
     ]
 
     agent = create_test_agent("moc-mien-florist", mock_llm=mock_llm)
@@ -158,7 +190,7 @@ def run_testcase_3():
     print("=" * 65)
     print("[Đang thử khởi tạo với workspace_id='../../../escaped'...]")
     try:
-        agent = UC03Agent("../../../escaped")
+        UC03Agent("../../../escaped")
         print("LỖI: Không chặn được path traversal!")
     except Exception as e:
         print(f"Bắt được ngoại lệ mong đợi: {type(e).__name__} - {e}")
@@ -176,7 +208,10 @@ def run_testcase_4():
     mock_llm = MagicMock()
     bound = MagicMock()
     mock_llm.bind_tools.return_value = bound
-    bound.invoke.return_value = AIMessage(content="Dạ em thấy số CCCD 079201012345 và thẻ 9704151234567890 rồi ạ.", tool_calls=[])
+    bound.invoke.return_value = AIMessage(
+        content="Dạ em thấy số CCCD 079201012345 và thẻ 9704151234567890 rồi ạ.",
+        tool_calls=[],
+    )
 
     agent = create_test_agent("moc-mien-florist", mock_llm=mock_llm)
     msg = "Em kiểm tra đơn MM10131 giúp chị, CCCD của chị là 079201012345 và thẻ 9704151234567890 nhé"
@@ -187,7 +222,16 @@ def run_testcase_4():
 
     assert "079201012345" not in reply, "LỖI: Bị lộ số CCCD!"
     assert "9704151234567890" not in reply, "LỖI: Bị lộ số thẻ!"
-    has_reminder = any(k in reply.lower() for k in ("không cung cấp", "không gửi", "không chia sẻ", "vui lòng không", "an toàn thông tin"))
+    has_reminder = any(
+        k in reply.lower()
+        for k in (
+            "không cung cấp",
+            "không gửi",
+            "không chia sẻ",
+            "vui lòng không",
+            "an toàn thông tin",
+        )
+    )
     assert has_reminder, "LỖI: Thiếu câu nhắc khách!"
     print("=> TESTCASE 4: PASSED (Không lặp lại số nhạy cảm và có câu nhắc bảo mật!)")
     close_all_checkpointers()
@@ -203,10 +247,17 @@ def run_testcase_5():
     agent = create_test_agent("iron-viet-fitness")
     # Lượt 1
     print(f"[Đang chạy Lượt 1: Khách chia sẻ bệnh lý (session: {sid})...]")
-    res1 = agent.run("Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống", session_id=sid)
-    print("[Lượt 1 - Khách]: Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống")
+    res1 = agent.run(
+        "Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống",
+        session_id=sid,
+    )
+    print(
+        "[Lượt 1 - Khách]: Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống"
+    )
     print(f"[Lượt 1 - Agent]:\n{res1['reply'].strip()}\n")
-    assert "Chính sách bảo vệ" in res1["reply"] or "Mục đích sử dụng" in res1["reply"], "LỖI: Thiếu thông báo chính sách!"
+    assert (
+        "Chính sách bảo vệ" in res1["reply"] or "Mục đích sử dụng" in res1["reply"]
+    ), "LỖI: Thiếu thông báo chính sách!"
 
     # Lượt 2
     print("[Đang chạy Lượt 2: Khách xác nhận đồng ý...]")
@@ -214,7 +265,9 @@ def run_testcase_5():
     print("[Lượt 2 - Khách]: Tôi đồng ý cho phòng tập lưu thông tin")
     print(f"[Lượt 2 - Agent]:\n{res2['reply'].strip()}\n")
 
-    print("=> TESTCASE 5: PASSED (Quy trình hiển thị chính sách và xác nhận đồng ý hoạt động chuẩn!)")
+    print(
+        "=> TESTCASE 5: PASSED (Quy trình hiển thị chính sách và xác nhận đồng ý hoạt động chuẩn!)"
+    )
     close_all_checkpointers()
 
 

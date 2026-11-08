@@ -1,10 +1,11 @@
-import { ChatRequestPayload, ChatResponsePayload } from "@/types";
+import { ChatRequestPayload, ChatResponsePayload, ChatUpdate } from "@/types";
 import { ENV } from "@/config/env";
 import { sendMockChatMessage } from "./mockChatClient";
-import { sendApiChatMessage } from "./apiChatClient";
+import { fetchApiChatUpdates, sendApiChatMessage } from "./apiChatClient";
 
 export interface IChatService {
   sendMessage(payload: ChatRequestPayload): Promise<ChatResponsePayload>;
+  fetchUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]>;
 }
 
 /**
@@ -18,5 +19,10 @@ export const chatService: IChatService = {
       return sendMockChatMessage(payload);
     }
     return sendApiChatMessage(payload);
+  },
+  async fetchUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]> {
+    // Mock không có bước nhân viên duyệt
+    if (ENV.USE_MOCK) return [];
+    return fetchApiChatUpdates(workspaceId, sessionId);
   },
 };
