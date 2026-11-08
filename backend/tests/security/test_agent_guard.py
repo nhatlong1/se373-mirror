@@ -9,16 +9,15 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agents.uc03_agent.agent import UC03Agent
-from langchain_core.messages import AIMessage
-from memory.checkpoint import close_all_checkpointers
-from memory.manager import ConversationMemoryManager
-from security.agent_guard import (
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
+from langchain_core.messages import AIMessage  # noqa: E402
+from memory.checkpoint import close_all_checkpointers  # noqa: E402
+from memory.manager import ConversationMemoryManager  # noqa: E402
+from security.agent_guard import (  # noqa: E402
     detect_sensitive_numbers,
     enforce_sensitive_reply_guard,
-    process_health_consent_turn,
 )
-from security.consent import ConsentDecision
+from security.consent import ConsentDecision  # noqa: E402
 
 
 def test_detect_sensitive_numbers():
@@ -52,6 +51,8 @@ def test_uc03_agent_anti_echo_and_customer_reminder(tmp_path):
     )
 
     mock_service = MagicMock()
+    mock_service.answer_pending.return_value = None  # không có thao tác ghi đang chờ
+    mock_service.gate.pending.return_value = None
     mock_service.workspace.meta.workspace_id = workspace_id
     mock_service.workspace.meta.name = workspace_id
     mock_service.workspace.meta.locations = []
@@ -66,7 +67,9 @@ def test_uc03_agent_anti_echo_and_customer_reminder(tmp_path):
         memory_manager=mgr,
     )
 
-    result = agent.run("Em gửi CCCD 079201012345 và thẻ 9704151234567890", session_id=session_id)
+    result = agent.run(
+        "Em gửi CCCD 079201012345 và thẻ 9704151234567890", session_id=session_id
+    )
     reply = result["reply"]
 
     # Must NOT echo sensitive numbers
@@ -88,6 +91,8 @@ def test_uc03_agent_health_consent_workflow(tmp_path):
     mock_bound = MagicMock()
     mock_llm.bind_tools.return_value = mock_bound
     mock_service = MagicMock()
+    mock_service.answer_pending.return_value = None  # không có thao tác ghi đang chờ
+    mock_service.gate.pending.return_value = None
     mock_service.workspace.meta.workspace_id = workspace_id
     mock_service.workspace.meta.name = workspace_id
     mock_service.workspace.meta.locations = []
@@ -103,7 +108,9 @@ def test_uc03_agent_health_consent_workflow(tmp_path):
     )
 
     # Turn 1: Customer mentions health condition for the first time
-    res1 = agent.run("Mình muốn tập nhưng đang bị đau khớp gối và đau lưng", session_id=session_id)
+    res1 = agent.run(
+        "Mình muốn tập nhưng đang bị đau khớp gối và đau lưng", session_id=session_id
+    )
     reply1 = res1["reply"]
 
     # Agent must present policy disclosure & ask for consent

@@ -17,6 +17,7 @@ ToolStatus = Literal[
     "done",  # tool ghi đã chạy thật
     "pending_approval",  # tiệm đã ghi nhận nhưng cần nhân viên duyệt (vd huỷ mất cọc)
     "declined",  # khách từ chối đề xuất
+    "expired",  # đề xuất chờ quá hạn, chưa thực hiện gì
     "slot_unavailable",  # khung giờ đã kín, kèm alternatives
     "not_found",  # sai mã hoặc sai SĐT: không tiết lộ gì thêm
     "verification_locked",  # sai mã/SĐT quá số lần cho phép trong hội thoại
@@ -31,8 +32,8 @@ NEXT_STEP = {
         "nào không có trong data; thiếu thì nói là chưa có thông tin."
     ),
     "confirmation_required": (
-        "CHƯA thực hiện gì. Đọc phần message cho khách và hỏi khách có đồng ý không. Nếu ở tin "
-        "nhắn kế tiếp khách đồng ý rõ ràng, gọi lại đúng tool này với đúng các tham số cũ."
+        "CHƯA thực hiện gì. Hệ thống đã dừng lại để hỏi khách và sẽ tự thực hiện khi khách đồng ý "
+        "rõ ràng, rồi đưa kết quả cho bạn. KHÔNG gọi lại tool để chốt, không nói là đã xong."
     ),
     "done": "Báo khách kết quả theo message, không thêm thông tin ngoài kết quả tool.",
     "pending_approval": (
@@ -40,9 +41,13 @@ NEXT_STEP = {
         "không nói là đã huỷ/đổi xong."
     ),
     "declined": "Khách không đồng ý nên không thực hiện. Hỏi khách cần hỗ trợ gì thêm.",
+    "expired": (
+        "Đề xuất đã quá hạn nên CHƯA thực hiện gì. Báo khách biết. Nếu khách vẫn muốn làm thì gọi "
+        "lại tool để kiểm tra lại, vì tình trạng có thể đã thay đổi."
+    ),
     "slot_unavailable": (
-        "Báo khách khung giờ này đã kín và gợi ý các khung trong alternatives. Khi khách chọn "
-        "khung mới thì gọi lại tool với giờ mới."
+        "CHƯA thực hiện gì. Báo khách khung giờ này đã kín và gợi ý các khung trong alternatives. "
+        "Khi khách chọn khung mới thì gọi lại tool với giờ mới."
     ),
     "not_found": (
         "Thông tin chưa khớp. Không tiết lộ đơn/lịch có tồn tại hay không, không đoán trạng thái; "

@@ -46,6 +46,15 @@ def format_trace(trace: dict) -> str:
     else:
         lines.append("🛠  Tool Calls:   None (Direct LLM or Knowledge Answer)")
 
+    confirmations = trace.get("confirmations", [])
+    if confirmations:
+        lines.append(f"✋ Confirmations ({len(confirmations)}):")
+        for c in confirmations:
+            lines.append(
+                f"   - {c.get('event')}: {c.get('tool_name')} [{c.get('status')}] "
+                f"action={c.get('action_id')} customer={c.get('customer_message')!r}"
+            )
+
     retrieval = trace.get("retrieval")
     if retrieval:
         docs = retrieval.get("documents", [])

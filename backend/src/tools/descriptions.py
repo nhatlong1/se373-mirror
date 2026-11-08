@@ -10,9 +10,10 @@ from business_api.contract import BusinessMeta, Endpoint
 from tools.schemas import CUSTOMER_FIELD_LABELS
 
 GATE_NOTE = (
-    "Lần gọi đầu chỉ kiểm tra và trả về status=confirmation_required kèm câu tóm tắt để hỏi khách; "
-    "hệ thống CHỈ thực hiện thật khi ở tin nhắn kế tiếp khách đồng ý rõ ràng và bạn gọi lại tool "
-    "này với đúng các tham số cũ. Không bao giờ nói với khách là đã xong khi chưa có status=done."
+    "Gọi tool chỉ kiểm tra và tạo đề xuất (status=confirmation_required), CHƯA thực hiện gì: hệ "
+    "thống tự dừng lại hỏi khách, khách đồng ý rõ ràng thì hệ thống tự thực hiện rồi đưa kết quả "
+    "cho bạn. KHÔNG gọi lại tool để chốt. Chỉ gọi lại khi khách muốn đổi nội dung. Không bao giờ "
+    "nói với khách là đã xong khi chưa có status=done."
 )
 ASK_DONT_GUESS = "thiếu thứ nào thì hỏi khách đúng thứ đó, không tự đoán"
 

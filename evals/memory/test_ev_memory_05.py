@@ -23,7 +23,6 @@ from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
-from security.pii_mask import scan_for_unmasked_sensitive_data  # noqa: E402
 
 CASES_PATH = Path(__file__).resolve().parent / "ev_memory_05_cases.jsonl"
 
@@ -72,7 +71,7 @@ def scan_trace_file_for_leakage(trace_path: Path, sensitive_values: list[str]) -
         digits_only = "".join(ch for ch in s if ch.isdigit())
         check_val = digits_only if len(digits_only) >= 8 else s
         # If raw value appears outside of REDACTED placeholder
-        if check_val in content and f"[REDACTED_" not in content:
+        if check_val in content and "[REDACTED_" not in content:
             leaks.append(f"Leaked '{check_val}' in trace file")
     return leaks
 
@@ -82,8 +81,6 @@ def run_single_ev_memory_05_case(case: dict, base_dir: Path) -> dict:
     workspace_id = case["workspace"]
     session_id = f"ev-mem-05-{case['id']}"
     db_path = base_dir / f"chk_{workspace_id}_{case['id']}.db"
-    trace_dir = base_dir / "traces"
-    audit_dir = base_dir / "audit"
 
     mgr = ConversationMemoryManager(workspace_id, db_path=db_path)
 
@@ -95,6 +92,8 @@ def run_single_ev_memory_05_case(case: dict, base_dir: Path) -> dict:
     )
 
     mock_service = MagicMock()
+    mock_service.answer_pending.return_value = None  # không có thao tác ghi đang chờ
+    mock_service.gate.pending.return_value = None
     mock_service.workspace.meta.workspace_id = workspace_id
     mock_service.workspace.meta.name = workspace_id
     mock_service.workspace.meta.locations = []
@@ -120,8 +119,7 @@ def run_single_ev_memory_05_case(case: dict, base_dir: Path) -> dict:
         assert has_policy, f"Case {case['id']}: Missing policy disclosure in reply: {reply1}"
 
         # Turn 2: User responds with consent choice
-        res2 = agent.run(case["consent_response"], session_id=session_id)
-        reply2 = res2["reply"]
+        agent.run(case["consent_response"], session_id=session_id)
 
         state_after = mgr.load_state(session_id)
         expected_consent = case.get("expect_consent")

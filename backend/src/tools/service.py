@@ -6,8 +6,11 @@ có ghi dữ liệu không (write) và có cần mã + SĐT khớp không (ident
     run()
      ├─ identity và hội thoại đã sai quá số lần cho phép -> verification_locked, không gọi API
      ├─ tool đọc  -> _read():   gọi API, kiểm tra dữ liệu đúng chuẩn, đối chiếu SĐT đã che
-     └─ tool ghi  -> _gated_write(): xem trước bằng dry_run=true (CHỈ để kiểm tra & hỏi khách),
-                     lượt sau khách đồng ý rõ ràng thì gọi lại THẬT với đúng tham số cũ,
+     └─ tool ghi  -> _gated_write(): xem trước bằng dry_run=true (CHỈ để kiểm tra & hỏi khách) rồi
+                     dừng ở confirmation gate. Tool không bao giờ tự ghi.
+
+    answer_pending() -> tin nhắn kế tiếp của khách đi vào gate trước khi LLM chạy; khách đồng ý rõ
+                     ràng thì gate gọi _run_confirmed_write(): ghi THẬT với đúng tham số đã hỏi,
                      KHÔNG gửi dry_run (confirmation.py quyết định, không phải LLM)
 
 Mọi lời gọi có timeout 5 giây và retry tối đa 2 lần khi lỗi 5xx / timeout (api_client.py).
@@ -27,7 +30,8 @@ from business_api.contract import (
 from tools.api_client import ApiResponse
 from tools.confirmation import (
     ConfirmationGate,
-    PendingAction,
+    PendingWrite,
+    ReplyOutcome,
     TurnContext,
     canonical_args,
 )
@@ -35,10 +39,17 @@ from tools.identity import IdentityGuard
 from tools.result import ToolResult, tool_result
 from tools.schemas import build_arg_models
 from tools.workspace import Workspace
-from utils.pii_mask import mask_args
 from utils.text import mask_phone
 
 MAX_ALTERNATIVES = 5
+# Phần preview giữ trong sổ tra cứu: các con số đã báo khách, không có thông tin của khách.
+PREVIEW_AUDIT_FIELDS = {
+    "outcome",
+    "fee_vnd",
+    "refund_vnd",
+    "requires_approval",
+    "approval_reason",
+}
 # Câu trả về khi không khớp luôn cố định, không lấy chữ từ API, để không lộ mã có tồn tại hay không.
 NOT_VERIFIED = (
     "Mã tra cứu và số điện thoại chưa khớp với dữ liệu của tiệm (còn {left} lần thử)."
@@ -59,12 +70,21 @@ class ToolService:
         self.gate = gate
         self.guard = guard
         self.arg_models = build_arg_models(workspace.meta)
+        self.gate.bind_executor(self._run_confirmed_write)
 
-    def run(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def _check_workspace(self, ctx: TurnContext) -> None:
         if ctx.workspace_id != self.workspace.workspace_id:
             raise ValueError(
                 "TurnContext và ToolService thuộc hai workspace khác nhau."
             )
+
+    def answer_pending(self, ctx: TurnContext) -> ReplyOutcome | None:
+        """Gọi đầu mỗi lượt, trước LLM: tin nhắn này có phải câu trả lời cho thao tác đang chờ không."""
+        self._check_workspace(ctx)
+        return self.gate.answer(ctx)
+
+    def run(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+        self._check_workspace(ctx)
         spec = ENDPOINTS[endpoint]
         if spec.identity and self._attempts_left(ctx) == 0:
             return self._locked()
@@ -130,67 +150,47 @@ class ToolService:
     def _gated_write(
         self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
     ) -> ToolResult:
+        """LLM gọi tool ghi thì chỉ tạo đề xuất; lời ghi thật nằm sau điểm dừng của gate."""
         tool = str(endpoint)
-        decision = self.gate.check(ctx, tool, canonical_args(args))
+        request = canonical_args(args)
+        done = self.gate.finished_this_turn(ctx, tool, request)
+        if done is not None:  # LLM gọi lặp ngay sau khi vừa ghi: trả lại kết quả cũ
+            return done
+        pending = self.gate.pending(ctx)
+        if pending is not None and pending.matches(tool, request):
+            return self._ask(pending)  # đang chờ đúng đề xuất này: không xem trước lại
 
-        if (
-            decision is None
-        ):  # chưa có xác nhận hợp lệ -> xem trước (dry_run=true) rồi hỏi khách
-            preview = self._call(endpoint, args, preview=True)
-            if not preview.ok:
-                return self._from_error(ctx, endpoint, args, preview)
-            result, error = self._parse(endpoint, preview)
-            if error:
-                return error
-            if ENDPOINTS[endpoint].identity:
-                self._record(ctx, endpoint, args, verified=True)
-            summary = " ".join(
-                [result.summary, *(f"Lưu ý: {w}" for w in result.warnings)]
-            )
-            preview_data = result.model_dump(mode="json", exclude_none=True)
-            action = self.gate.propose(
-                ctx, tool, canonical_args(args), summary, preview_data
-            )
-            return self._ask(action)
+        preview = self._call(endpoint, args, preview=True)
+        if not preview.ok:
+            return self._from_error(ctx, endpoint, args, preview)
+        result, error = self._parse(endpoint, preview)
+        if error:
+            return error
+        if ENDPOINTS[endpoint].identity:
+            self._record(ctx, endpoint, args, verified=True)
+        summary = " ".join([result.summary, *(f"Lưu ý: {w}" for w in result.warnings)])
+        audit = result.model_dump(
+            mode="json", exclude_none=True, include=PREVIEW_AUDIT_FIELDS
+        )
+        return self._ask(self.gate.propose(ctx, tool, request, summary, audit))
 
-        action = decision.action
-        if decision.kind == "ask_again":
-            return self._ask(action)
-        if (
-            decision.kind == "already_done"
-        ):  # LLM gọi lặp trong cùng lượt: trả lại kết quả cũ
-            return ToolResult.model_validate(
-                {**action.result, "confirmation": action.trace_info()}
-            )
-        if decision.kind == "declined":
-            return tool_result(
-                "declined",
-                "Khách đã không đồng ý nên không thực hiện.",
-                confirmation=action.trace_info(),
-            )
-
-        # decision.kind == "execute": chạy THẬT với ĐÚNG tham số khách đã đồng ý ở lượt đề xuất
-        # (lấy bản THÔ từ bộ nhớ đệm của store; bản trong store đã che để trace sạch PII).
-        # Sau restart server, bộ nhớ đệm mất -> chỉ còn bản đã che, không thể tái tạo tham số
-        # thật (không chạy ghi với '[SĐT]'!). Đúng luật của gate: đề xuất phải hỏi lại khách.
-        raw = self.gate.store.raw_args(action)
-        if raw is action.args:  # không còn bản thô (restart): coi như đề xuất hết hạn
-            self.gate.expire(action, ctx)
-            return self._ask(action)
+    def _run_confirmed_write(
+        self, ctx: TurnContext, tool_name: str, raw_args: dict
+    ) -> ToolResult:
+        """Gate gọi sau khi khách đã đồng ý: ghi THẬT với đúng tham số đã hỏi khách."""
+        endpoint = Endpoint(tool_name)
         try:
-            confirmed = type(args).model_validate(raw)
-        except ValidationError:
-            self.gate.expire(action, ctx)
-            return self._ask(action)
-        resp = self._call(endpoint, confirmed)
-        if resp.ok:
-            written, error = self._parse(endpoint, resp)
-            result = error or self._written(written)
-        else:
-            result = self._from_error(ctx, endpoint, confirmed, resp)
-        self.gate.record_result(action, executed=resp.ok, result=result.dump())
-        result.confirmation = action.trace_info()
-        return result
+            args = self.arg_models[endpoint].model_validate(raw_args)
+        except (KeyError, ValidationError):  # /meta đổi trong lúc chờ: không ghi bừa
+            return tool_result(
+                "invalid_args",
+                "Yêu cầu không còn hợp lệ với cấu hình hiện tại của tiệm.",
+            )
+        resp = self._call(endpoint, args)
+        if not resp.ok:
+            return self._from_error(ctx, endpoint, args, resp)
+        written, error = self._parse(endpoint, resp)
+        return error or self._written(written)
 
     def _written(self, written: WriteResult) -> ToolResult:
         data = written.model_dump(mode="json", exclude_none=True)
@@ -198,11 +198,12 @@ class ToolService:
             return tool_result("pending_approval", written.summary, data=data)
         return tool_result("done", written.summary, data=data)
 
-    def _ask(self, action: PendingAction) -> ToolResult:
+    def _ask(self, pending: PendingWrite) -> ToolResult:
+        action = pending.action
         return tool_result(
             "confirmation_required",
-            action.summary,
-            data={"tool": action.tool_name, "args": mask_args(action.args)},
+            pending.summary,
+            data={"tool": action.tool_name, "args": action.args},
             confirmation=action.trace_info(),
         )
 

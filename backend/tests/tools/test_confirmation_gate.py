@@ -1,17 +1,23 @@
 """Confirmation Gate: tool ghi KHÔNG BAO GIỜ chạy thật nếu khách chưa xác nhận rõ ràng.
 
 Chạy với API giả lập Mộc Miên trong cùng tiến trình; đếm chính xác số lần ghi thật (body không có
-dry_run — lời xem trước thì có dry_run=true).
+dry_run — lời xem trước thì có dry_run=true). Luồng ở tầng agent nằm trong
+tests/integration/test_write_confirmation_interrupt.py.
 """
 
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from cryptography.fernet import Fernet
 from langchain_core.callbacks import BaseCallbackHandler
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 from business_api.contract import Endpoint
+from memory.sanitizer import scan_for_unmasked_pii
+from security.sealed import KEY_ENV
 from tools import (
     ConfirmationGate,
     IdentityGuard,
@@ -21,11 +27,18 @@ from tools import (
     build_tools,
     load_workspace,
 )
+from tools.confirmation import new_action_id
 
 WS = "moc-mien-florist"
 CANCEL = {"booking_code": "TV2003", "phone": "0939111222"}  # tư vấn studio 18/10 09:00
 RESCHEDULE = {**CANCEL, "new_slot_id": "studio@2026-10-20T14:00"}
 FULL_SLOT = "studio@2026-10-22T14:00"  # 2 tư vấn viên đều bận
+WRITE_PATHS = {
+    "/create_booking",
+    "/reschedule_booking",
+    "/cancel_booking",
+    "/create_request",
+}
 
 
 class Clock:
@@ -36,32 +49,48 @@ class Clock:
         return self.now
 
 
+@pytest.fixture(autouse=True)
+def pii_tracer_offline(monkeypatch):
+    """Không chờ server PII-Tracer ở mỗi chuỗi: dùng đường hạ cấp bằng regex, chạy tức thì."""
+
+    def unreachable():
+        raise ConnectionError("PII-Tracer offline")
+
+    monkeypatch.setattr("utils.pii_mask._get_client", unreachable)
+
+
 @pytest.fixture()
-def env(tmp_path, mock_api):
+def real_writes():
+    """Ghi lại lời ghi thật gửi tới API; lời xem trước có dry_run nên không tính."""
+
+    def attach(api):
+        writes = []
+
+        def record(request):
+            if request.url.path in WRITE_PATHS:
+                body = json.loads(request.content or b"{}")
+                if "dry_run" not in body:
+                    writes.append((request.url.path, body))
+
+        api._http.event_hooks["request"].append(record)
+        return writes
+
+    return attach
+
+
+@pytest.fixture()
+def env(tmp_path, mock_api, real_writes):
     api, store = mock_api(WS)
-    writes = []
-
-    WRITE_PATHS = {
-        "/create_booking",
-        "/reschedule_booking",
-        "/cancel_booking",
-        "/create_request",
-    }
-
-    def record(request):
-        if request.url.path in WRITE_PATHS:
-            body = json.loads(request.content or b"{}")
-            if (
-                "dry_run" not in body
-            ):  # lời ghi thật: không có dry_run (preview thì dry_run=true)
-                writes.append((request.url.path, body))
-
-    api._http.event_hooks["request"].append(record)
     clock = Clock()
     gate = ConfirmationGate(PendingActionStore(tmp_path / "pending.db"), clock=clock)
     service = ToolService(load_workspace(WS, api=api), gate, IdentityGuard())
     return SimpleNamespace(
-        api=api, store=store, writes=writes, gate=gate, service=service, clock=clock
+        api=api,
+        store=store,
+        writes=real_writes(api),
+        gate=gate,
+        service=service,
+        clock=clock,
     )
 
 
@@ -83,7 +112,11 @@ def reschedule(env, turn_ctx, args=RESCHEDULE):
     return call(env, Endpoint.RESCHEDULE_BOOKING, turn_ctx, args)
 
 
-# ------------------------------------------------------------------ luồng chuẩn hai lượt
+def reply(env, turn_ctx):
+    return env.service.answer_pending(turn_ctx)
+
+
+# ------------------------------------------------------------------ luồng chuẩn: dừng rồi resume
 
 
 def test_first_call_only_proposes(env):
@@ -95,28 +128,55 @@ def test_first_call_only_proposes(env):
 
 def test_runs_after_explicit_confirmation_next_turn(env):
     cancel(env, ctx(1, "Huỷ giúp mình lịch TV2003"))
-    result = cancel(env, ctx(2, "ừ huỷ đi em"))
-    assert result.status == "done"
+    outcome = reply(env, ctx(2, "ừ huỷ đi em"))
+    assert outcome.verdict == "confirm"
+    assert outcome.result.status == "done"
     assert len(env.writes) == 1
-    assert result.confirmation["customer_message"] == "ừ huỷ đi em"
-    assert result.confirmation["decided_turn"] == 2
+    assert outcome.result.confirmation["customer_message"] == "ừ huỷ đi em"
+    assert outcome.result.confirmation["decided_turn"] == 2
     assert env.store.booking("TV2003").status == "cancelled"
+
+
+def test_write_uses_exactly_the_args_the_customer_was_asked_about(env):
+    args = {**RESCHEDULE, "reason": "bận"}
+    reschedule(env, ctx(1, "đổi lịch"), args)
+    reply(env, ctx(2, "ok"))
+    assert env.writes == [
+        (
+            "/reschedule_booking",
+            {
+                "booking_code": "TV2003",
+                "phone": "0939111222",
+                "new_slot_id": RESCHEDULE["new_slot_id"],
+                "reason": "bận",
+            },
+        )
+    ]
 
 
 def test_confirmation_turn_is_saved_for_trace(env):
     cancel(env, ctx(1, "Huỷ lịch TV2003, số 0939111222"))
-    cancel(env, ctx(2, "ok, sđt mình 0939111222"))  # có thêm ý -> chưa rõ -> hỏi lại
-    cancel(env, ctx(3, "đồng ý"))
+    reply(env, ctx(2, "ok, sđt mình 0939111222"))  # có thêm ý -> chưa rõ -> hỏi lại
+    reply(env, ctx(3, "đồng ý"))
     history = env.gate.history(WS, "conv-1")
-    assert [a.status for a in history] == ["superseded", "executed"]
+    assert [a.status for a in history] == ["executed"]
     executed = history[-1]
-    assert (executed.proposed_turn, executed.decided_turn) == (2, 3)
+    assert (executed.proposed_turn, executed.decided_turn) == (1, 3)
     assert executed.customer_message == "đồng ý"
     assert executed.decided_run_id == "run-3"
     assert executed.result["status"] == "done"
 
 
 # ------------------------------------------------------------------ 100% bị chặn khi chưa xác nhận
+
+
+def test_llm_cannot_commit_by_calling_the_tool_again(env):
+    """Tool không bao giờ tự ghi: kể cả lượt khách nói ok, gọi lại tool vẫn chỉ là đề xuất."""
+    first = cancel(env, ctx(1, "huỷ lịch TV2003"))
+    again = cancel(env, ctx(2, "ok"))
+    assert again.status == "confirmation_required"
+    assert again.confirmation["action_id"] == first.confirmation["action_id"]
+    assert env.writes == []
 
 
 def test_llm_repeating_call_in_same_turn_does_not_run(env):
@@ -127,51 +187,61 @@ def test_llm_repeating_call_in_same_turn_does_not_run(env):
 
 
 def test_ok_without_any_proposal_does_not_run(env):
-    assert cancel(env, ctx(1, "ok")).status == "confirmation_required"
+    assert reply(env, ctx(1, "ok")) is None
     assert env.writes == []
 
 
-def test_changed_args_need_new_confirmation(env):
+def test_changed_args_replace_the_waiting_proposal(env):
     reschedule(env, ctx(1, "đổi lịch"))
     other = {**RESCHEDULE, "new_slot_id": "studio@2026-10-20T15:30"}
-    result = reschedule(env, ctx(2, "ok"), other)
+    result = reschedule(env, ctx(2, "đổi sang 15h30 đi"), other)
     assert result.status == "confirmation_required"
     assert "15:30" in result.message
     assert env.writes == []
+    assert [a.status for a in env.gate.history(WS, "conv-1")] == [
+        "superseded",
+        "pending",
+    ]
+
+    assert reply(env, ctx(3, "ok")).result.status == "done"
+    assert [body["new_slot_id"] for _, body in env.writes] == [other["new_slot_id"]]
 
 
-def test_confirmation_must_come_in_the_very_next_turn(env):
+def test_different_phone_is_a_different_proposal(env):
+    """So khớp trên tham số THÔ: hai SĐT che ra giống nhau vẫn không được coi là một."""
     cancel(env, ctx(1, "huỷ lịch TV2003"))
-    # lượt 2 khách hỏi chuyện khác, LLM không gọi tool
-    assert cancel(env, ctx(3, "ok")).status == "confirmation_required"
+    other = cancel(env, ctx(2, "số khác"), {**CANCEL, "phone": "0939111223"})
+    assert other.status != "confirmation_required"
     assert env.writes == []
 
 
 def test_other_conversation_cannot_confirm(env):
     cancel(env, ctx(1, "huỷ lịch TV2003", conversation="conv-A"))
-    assert (
-        cancel(env, ctx(2, "ok", conversation="conv-B")).status
-        == "confirmation_required"
-    )
+    assert reply(env, ctx(2, "ok", conversation="conv-B")) is None
     assert env.writes == []
+    assert env.gate.pending(ctx(2, "ok", conversation="conv-A")) is not None
 
 
 def test_refusal_declines_and_later_ok_does_not_revive_it(env):
     cancel(env, ctx(1, "huỷ lịch TV2003"))
-    assert cancel(env, ctx(2, "thôi không huỷ nữa")).status == "declined"
-    assert cancel(env, ctx(3, "ok")).status == "confirmation_required"
+    outcome = reply(env, ctx(2, "thôi không huỷ nữa"))
+    assert (outcome.verdict, outcome.result.status) == ("reject", "declined")
+    assert reply(env, ctx(3, "ok")) is None
     assert env.writes == []
+    assert [a.status for a in env.gate.history(WS, "conv-1")] == ["rejected"]
 
 
 def test_expired_proposal_does_not_run(env):
     cancel(env, ctx(1, "huỷ lịch TV2003"))
     env.clock.now += timedelta(minutes=31)
-    assert cancel(env, ctx(2, "ok")).status == "confirmation_required"
+    outcome = reply(env, ctx(2, "ok"))
+    assert (outcome.verdict, outcome.result.status) == ("expired", "expired")
+    assert reply(env, ctx(3, "ok")) is None
     assert env.writes == []
 
 
 @pytest.mark.parametrize(
-    "reply",
+    "message",
     [
         "ok nhưng mà có mất phí không?",
         "khoan đã",
@@ -182,10 +252,24 @@ def test_expired_proposal_does_not_run(env):
         "dung huy",
     ],
 )
-def test_unclear_or_negative_reply_never_runs(env, reply):
+def test_unclear_or_negative_reply_never_runs(env, message):
     cancel(env, ctx(1, "huỷ lịch TV2003"))
-    assert cancel(env, ctx(2, reply)).status in ("confirmation_required", "declined")
+    assert reply(env, ctx(2, message)).verdict in ("unclear", "reject")
     assert env.writes == []
+
+
+def test_vague_reply_keeps_the_write_paused_at_the_same_action(env):
+    first = cancel(env, ctx(1, "huỷ lịch TV2003"))
+    outcome = reply(env, ctx(2, "ok nhưng mà có mất phí không?"))
+    assert outcome.verdict == "unclear"
+    assert outcome.result is None
+    assert "TV2003" in outcome.summary
+    still = env.gate.pending(ctx(2, "ok nhưng mà có mất phí không?"))
+    assert still.action.action_id == first.confirmation["action_id"]
+    assert env.writes == []
+
+    assert reply(env, ctx(3, "đồng ý")).result.status == "done"
+    assert len(env.writes) == 1
 
 
 def test_llm_cannot_self_confirm_through_tool_arguments(env):
@@ -197,69 +281,200 @@ def test_llm_cannot_self_confirm_through_tool_arguments(env):
     assert env.writes == []
 
 
-# ------------------------------------------------------------------ các trường hợp khác
+# ------------------------------------------------------------------ đúng MỘT lần ghi
 
 
-def test_repeated_call_in_confirming_turn_runs_only_once(env):
+def test_resume_runs_the_write_only_once(env):
     cancel(env, ctx(1, "huỷ lịch TV2003"))
-    first = cancel(env, ctx(2, "ok"))
+    assert reply(env, ctx(2, "ok")).result.status == "done"
+    assert reply(env, ctx(2, "ok")) is None  # gửi lại cùng lượt
+    assert reply(env, ctx(3, "ok")) is None
+    assert len(env.writes) == 1
+
+
+def test_llm_calling_again_after_the_write_gets_the_old_result(env):
+    cancel(env, ctx(1, "huỷ lịch TV2003"))
+    first = reply(env, ctx(2, "ok")).result
     second = cancel(env, ctx(2, "ok"))
     assert first.status == second.status == "done"
+    assert second.data == first.data
     assert len(env.writes) == 1
+
+
+def test_state_guard_skips_an_action_already_in_state(env):
+    """Chốt 1: action_id đã nằm trong executed_action_ids thì node không gọi API."""
+    action_id = cancel(env, ctx(1, "huỷ")).confirmation["action_id"]
+    state = {"action_id": action_id, "executed_action_ids": [action_id]}
+    assert env.gate._execute_write(state) == {}
+    assert env.writes == []
+
+
+def test_only_one_caller_wins_the_claim(env):
+    action_id = cancel(env, ctx(1, "huỷ")).confirmation["action_id"]
+    action = env.gate.store.get(action_id)
+    confirmed = action.model_copy(update={"status": "confirmed"})
+    assert env.gate.store.transition(confirmed, expected="pending") is True
+    assert env.gate.store.transition(confirmed, expected="pending") is False
+    claimed = action.model_copy(update={"status": "executing"})
+    assert env.gate.store.transition(claimed, expected="confirmed") is True
+    assert env.gate.store.transition(claimed, expected="confirmed") is False
 
 
 def test_free_text_reason_may_change_between_turns(env):
     cancel(env, ctx(1, "huỷ lịch"), {**CANCEL, "reason": "bận"})
-    result = cancel(env, ctx(2, "ok"), {**CANCEL, "reason": "Khách bận việc đột xuất"})
-    assert result.status == "done"
+    again = cancel(env, ctx(2, "ừm"), {**CANCEL, "reason": "Khách bận việc đột xuất"})
+    assert again.status == "confirmation_required"
+    assert reply(env, ctx(3, "ok")).result.status == "done"
     assert env.writes[0][1]["reason"] == "bận"  # chạy đúng nội dung đã hỏi khách
 
 
-def test_pending_action_after_restart_asks_again_never_writes_masked_args(
-    tmp_path, mock_api
-):
-    """Restart server: bản tham số THÔ mất (chỉ nằm trong bộ nhớ đệm), store còn bản ĐÃ CHE.
+# ------------------------------------------------------------------ restart server
 
-    Đúng luật an toàn: KHÔNG chạy ghi với tham số đã che (SĐT -> '[SĐT]'), mà đóng đề xuất cũ
-    và yêu cầu khách xác nhận lại. Trạng thái đề xuất trong store vẫn còn để tra cứu (UC-06).
-    """
+
+class Server:
+    """Một "lần chạy" server: kết nối SQLite và gate mới trên cùng các file."""
+
+    def __init__(self, tmp_path, api):
+        self.conn = sqlite3.connect(
+            tmp_path / "checkpoints.db", check_same_thread=False
+        )
+        saver = SqliteSaver(self.conn)
+        saver.setup()
+        self.gate = ConfirmationGate(
+            PendingActionStore(tmp_path / "pending.db"), checkpointer=saver
+        )
+        self.service = ToolService(
+            load_workspace(WS, api=api), self.gate, IdentityGuard()
+        )
+
+    def stop(self):
+        self.conn.close()
+
+
+@pytest.fixture()
+def server_env(tmp_path, mock_api, real_writes):
     api, store = mock_api(WS)
-    path = tmp_path / "pending.db"
-    workspace = load_workspace(WS, api=api)
-    first = ToolService(
-        workspace, ConfirmationGate(PendingActionStore(path)), IdentityGuard()
+    return SimpleNamespace(
+        api=api, store=store, writes=real_writes(api), tmp_path=tmp_path
     )
-    first.run(
-        ctx(1, "huỷ lịch TV2003"),
-        Endpoint.CANCEL_BOOKING,
-        first.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
-    )
-    restarted = ToolService(
-        workspace, ConfirmationGate(PendingActionStore(path)), IdentityGuard()
-    )
-    result = restarted.run(
-        ctx(2, "ok"),
-        Endpoint.CANCEL_BOOKING,
-        restarted.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
-    )
-    assert (
-        result.status == "confirmation_required"
-    )  # hỏi lại, không ghi với tham số che
-    assert store.booking("TV2003").status == "confirmed"  # chưa ghi gì
 
-    # Xác nhận lại từ đầu: đề xuất mới (lượt 2) -> đồng ý ở lượt 3 -> chạy được.
-    restarted.run(
-        ctx(3, "ừ huỷ đi em"),
-        Endpoint.CANCEL_BOOKING,
-        restarted.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
-    )
-    done = restarted.run(
-        ctx(4, "ok"),
-        Endpoint.CANCEL_BOOKING,
-        restarted.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL),
-    )
-    assert done.status == "done"
-    assert store.booking("TV2003").status == "cancelled"
+
+def propose_cancel(server):
+    args = server.service.arg_models[Endpoint.CANCEL_BOOKING](**CANCEL)
+    return server.service.run(ctx(1, "huỷ lịch TV2003"), Endpoint.CANCEL_BOOKING, args)
+
+
+def test_pending_write_survives_restart_and_runs_once(server_env):
+    first = Server(server_env.tmp_path, server_env.api)
+    proposal = propose_cancel(first)
+    first.stop()
+
+    second = Server(server_env.tmp_path, server_env.api)
+    outcome = second.service.answer_pending(ctx(2, "ok"))
+    assert outcome.verdict == "confirm"
+    assert outcome.result.status == "done"
+    assert outcome.action.action_id == proposal.confirmation["action_id"]
+    assert (
+        server_env.writes[0][1]["phone"] == "0939111222"
+    )  # SĐT thật, không phải bản đã che
+    second.stop()
+
+    third = Server(server_env.tmp_path, server_env.api)
+    assert third.service.answer_pending(ctx(3, "ok")) is None
+    assert len(server_env.writes) == 1
+    assert server_env.store.booking("TV2003").status == "cancelled"
+    third.stop()
+
+
+class SimulatedCrash(BaseException):
+    """Server chết ngay sau khi API đã ghi, trước khi checkpoint kịp lưu kết quả."""
+
+
+def test_crash_after_the_api_write_is_never_written_twice(server_env):
+    first = Server(server_env.tmp_path, server_env.api)
+    propose_cancel(first)
+    real_write = first.service._run_confirmed_write
+
+    def write_then_die(*args):
+        real_write(*args)
+        raise SimulatedCrash
+
+    first.gate.bind_executor(write_then_die)
+    with pytest.raises(SimulatedCrash):
+        first.service.answer_pending(ctx(2, "ok"))
+    assert len(server_env.writes) == 1
+    first.stop()
+
+    second = Server(server_env.tmp_path, server_env.api)
+    outcome = second.service.answer_pending(ctx(3, "ok"))
+    assert outcome.verdict == "recovered"
+    assert outcome.result.status == "api_unavailable"
+    assert outcome.result.error_code == "WRITE_OUTCOME_UNKNOWN"
+    assert len(server_env.writes) == 1  # 0 double-write
+    assert second.service.answer_pending(ctx(4, "ok")) is None
+    assert len(server_env.writes) == 1
+    second.stop()
+
+
+def test_lost_key_asks_again_instead_of_guessing(server_env, monkeypatch):
+    monkeypatch.setenv(KEY_ENV, Fernet.generate_key().decode())
+    first = Server(server_env.tmp_path, server_env.api)
+    propose_cancel(first)
+    first.stop()
+
+    monkeypatch.setenv(KEY_ENV, Fernet.generate_key().decode())  # khoá khác sau restart
+    second = Server(server_env.tmp_path, server_env.api)
+    assert second.service.answer_pending(ctx(2, "ok")).verdict == "expired"
+    assert server_env.writes == []
+    second.stop()
+
+
+def test_no_raw_pii_on_disk(server_env):
+    name, phone = "Đỗ Thị Kiều Oanh", "0909888777"
+    server = Server(server_env.tmp_path, server_env.api)
+    args = {
+        "slot_id": "studio@2026-10-21T09:00",
+        "customer": {"phone": phone, "full_name": name},
+        "extra": {"event_type": "wedding", "event_date": "2026-12-20"},
+    }
+    model = server.service.arg_models[Endpoint.CREATE_BOOKING].model_validate(args)
+    asked = server.service.run(ctx(1, "đặt lịch"), Endpoint.CREATE_BOOKING, model)
+    assert asked.status == "confirmation_required", asked
+    done = server.service.answer_pending(ctx(2, "ok, đặt đi"))
+    assert done.result.status == "done"
+    assert server_env.writes[0][1]["customer"]["phone"] == phone
+    state = server.gate._graph.get_state(server.gate._config(ctx(2, "ok"))).values
+    assert scan_for_unmasked_pii(state) == []
+    server.conn.commit()
+    server.stop()
+
+    checkpoints = (server_env.tmp_path / "checkpoints.db").read_bytes()
+    assert phone.encode() not in checkpoints
+    assert name.encode() not in checkpoints  # tham số thô chỉ nằm trong bản niêm phong
+    assert phone.encode() not in (server_env.tmp_path / "pending.db").read_bytes()
+
+
+def test_action_ids_never_look_like_pii():
+    """Mã hex có khoảng 3% tình cờ chứa dãy số giống thẻ / CCCD, làm quét PII báo nhầm."""
+    assert scan_for_unmasked_pii([new_action_id() for _ in range(5000)]) == []
+
+
+def test_customer_reply_is_masked_before_reaching_the_checkpoint(server_env):
+    """Giá trị resume được LangGraph lưu nguyên, nên tin nhắn của khách phải che trước."""
+    cccd = "012345678901"
+    server = Server(server_env.tmp_path, server_env.api)
+    propose_cancel(server)
+    outcome = server.service.answer_pending(ctx(2, f"không, cccd của mình là {cccd}"))
+    assert outcome.verdict == "reject"
+    assert cccd not in outcome.action.customer_message
+    server.conn.commit()
+    server.stop()
+
+    assert cccd.encode() not in (server_env.tmp_path / "checkpoints.db").read_bytes()
+    assert cccd.encode() not in (server_env.tmp_path / "pending.db").read_bytes()
+
+
+# ------------------------------------------------------------------ các trường hợp khác
 
 
 def test_full_slot_is_refused_with_suggestions(env):
@@ -272,12 +487,15 @@ def test_full_slot_is_refused_with_suggestions(env):
         alt["slot_id"] != FULL_SLOT and alt["available"] for alt in result.alternatives
     )
     assert env.gate.history(WS, "conv-1") == []  # không tạo đề xuất cho khung đã kín
+    assert reply(env, ctx(2, "ok")) is None
     assert env.writes == []
 
 
 def test_service_refuses_context_of_another_workspace(env):
     with pytest.raises(ValueError):
         cancel(env, ctx(1, "huỷ lịch", workspace="iron-viet-fitness"))
+    with pytest.raises(ValueError):
+        reply(env, ctx(1, "ok", workspace="iron-viet-fitness"))
 
 
 def test_tool_output_with_confirmation_reaches_trace_callbacks(env):
@@ -291,16 +509,14 @@ def test_tool_output_with_confirmation_reaches_trace_callbacks(env):
             self.outputs.append(output)
 
     capture = Capture()
-    {t.name: t for t in build_tools(ctx(1, "huỷ lịch"), env.service)}[
-        "cancel_booking"
-    ].invoke(CANCEL)
-    tool = {t.name: t for t in build_tools(ctx(2, "ok em"), env.service)}[
+    tool = {t.name: t for t in build_tools(ctx(1, "huỷ lịch"), env.service)}[
         "cancel_booking"
     ]
     tool.invoke(CANCEL, config={"callbacks": [capture]})
-    traced = str(capture.outputs[-1])
-    assert "ok em" in traced
-    assert "executed" in traced
+    traced = capture.outputs[-1]
+    assert traced["status"] == "confirmation_required"
+    assert traced["confirmation"]["status"] == "pending"
+    assert traced["confirmation"]["action_id"]
 
 
 def test_write_tools_keep_confirmation_fields_out_of_schema(env):
