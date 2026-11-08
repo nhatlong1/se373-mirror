@@ -25,6 +25,7 @@ The service exposes the following HTTP endpoints across root and versioned prefi
 | POST | /api/v1/kb/operations/{op_id}/cancel | /api/kb/operations/{op_id}/cancel | Signal cooperative cancellation for batch operation | [kb.md](v1/endpoints/kb.md#cancel-running-operation) | None | [CancelOperationResponse](schemas/kb.md#class-specification-canceloperationresponse) |
 | GET | /api/v1/kb/operations/{op_id} | /api/kb/operations/{op_id} | Fetch current status snapshot of an operation | [kb.md](v1/endpoints/kb.md#get-operation-snapshot) | None | [OperationEvent](../../src/services/knowledge/schemas.py) |
 | POST | /api/v1/kb/reconcile | /api/kb/reconcile | Trigger administrative crash recovery pass | [kb.md](v1/endpoints/kb.md#reconcile-workspace-state) | None | [ReconcileResponse](schemas/kb.md#class-specification-reconcileresponse) |
+| POST | /api/v1/kb/query | /api/kb/query | Execute knowledge retrieval query with hybrid search and relevance gate | [kb.md](v1/endpoints/kb.md#query-workspace-knowledge-base) | [KnowledgeQueryRequest](schemas/kb.md#class-specification-knowledgequeryrequest) | [KnowledgeQueryResult](../../src/services/knowledge/schemas.py) |
 
 ## Source structure mapping
 

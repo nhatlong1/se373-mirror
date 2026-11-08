@@ -53,3 +53,12 @@ The retriever does not apply version filters at query time; lifecycle consistenc
 - Retraction: Retracting a document executes `VectorStore.delete_document_chunks`, immediately purging all points for that `doc_id` from Qdrant.
 - Replacement: Indexing a new document version executes `VectorStore.delete_stale_chunks`, purging previous vector points whose `content_sha256` differs from the active version.
 - Stale window: During an in-flight re-index, new points are upserted before stale points are purged. A knowledge query executing precisely inside this window may see both versions. Once indexing finishes, only the active version with the latest `content_sha256` remains visible.
+
+## KnowledgeService integration and HTTP route
+
+The synchronous `KnowledgeRetriever.query` is wrapped and exposed asynchronously by the domain facade:
+
+- `KnowledgeService.query`: An async method that dispatches `KnowledgeRetriever.query` to the service-owned worker pool (`ThreadPoolExecutor`) without acquiring `AdmissionGate` slots ($G, W, Q$).
+- Singletons: `KnowledgeService` manages shared instances of `QdrantClient`, `VectorStore`, and `KnowledgeEmbedder` (with `EmbeddingSlotGate(capacity=E)`), injecting them into both `IngestionPipeline` and `KnowledgeRetriever`. On service shutdown, `KnowledgeService.close` gracefully cancels tasks, shuts down the thread pool, and closes the shared `QdrantClient`.
+- HTTP route: `POST /api/v1/kb/query` (canonical; `/api/kb/query` mounted as alias), requiring `X-Workspace-ID` tenant header, accepting `KnowledgeQueryRequest` and returning `KnowledgeQueryResult` with HTTP 200 for both `RETRIEVED` and `INSUFFICIENT_KNOWLEDGE`. Invalid request body fields return RFC 9457 HTTP 422, and missing or invalid `X-Workspace-ID` headers return RFC 9457 HTTP 400.
+

@@ -474,3 +474,72 @@ curl -X POST "http://localhost:8000/api/v1/kb/reconcile?actor=recovery-daemon" \
   }
 }
 ```
+
+## Knowledge query endpoints
+
+### Query workspace knowledge base
+
+Executes a knowledge retrieval query across the workspace collection using hybrid search (dense semantic similarity + sparse BM25 keyword matching) and applies the dense relevance gate to drop low-similarity candidates.
+
+- Method: `POST`
+- Canonical path: `/api/v1/kb/query`
+- Alias path: `/api/kb/query`
+- Authentication: Mandatory `X-Workspace-ID` tenant header
+- Request body: [KnowledgeQueryRequest](../../schemas/kb.md#class-specification-knowledgequeryrequest) (`query_text`, `top_k`, `relevance_threshold`, `prefetch_limit`, `method`, `task`)
+- Response status: `200 OK` (for both `RETRIEVED` and `INSUFFICIENT_KNOWLEDGE`)
+- Response model: [KnowledgeQueryResult](../../../../src/services/knowledge/schemas.py)
+
+#### Example request
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/kb/query" \
+  -H "X-Workspace-ID: iron-viet-fitness" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query_text": "chính sách đổi trả khóa học",
+    "top_k": 5,
+    "relevance_threshold": 0.65
+  }'
+```
+
+#### Example response (RETRIEVED)
+
+```json
+{
+  "workspace_id": "iron-viet-fitness",
+  "status": "RETRIEVED",
+  "relevance_threshold": 0.65,
+  "chunks": [
+    {
+      "similarity": 0.82,
+      "fused_rank": 0,
+      "chunk_metadata": {
+        "doc_id": "policies/refund.md",
+        "title": "Chính sách đổi trả",
+        "doc_type": "markdown",
+        "location": "Khóa học > Hoàn tiền",
+        "heading_path": ["Khóa học", "Hoàn tiền"],
+        "version": 1,
+        "content_sha256": "3a4b5c6d...",
+        "chunk_index": 0,
+        "chunk_count": 2,
+        "embedding_model": "text-embedding-3-small",
+        "indexed_at": "2026-11-08T00:00:00Z",
+        "page_content": "Học viên được hoàn trả 100% học phí trong vòng 7 ngày đầu tiên."
+      }
+    }
+  ]
+}
+```
+
+#### Example response (INSUFFICIENT_KNOWLEDGE)
+
+```json
+{
+  "workspace_id": "iron-viet-fitness",
+  "status": "INSUFFICIENT_KNOWLEDGE",
+  "relevance_threshold": 0.65,
+  "chunks": []
+}
+```
+

@@ -206,3 +206,81 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
   }
 }
 ```
+
+## Class specification: KnowledgeQueryRequest
+
+`KnowledgeQueryRequest` defines the inbound JSON payload submitted to query the workspace vector index using hybrid search and relevance gating.
+
+### Class attributes and fields
+
+- `query_text` (`str`): Raw question or search query. Must be non-empty and cannot consist of whitespace only. Required.
+- `top_k` (`int`): Maximum number of relevant chunks to return. Constrained with `ge=1`. Defaults to `5`.
+- `relevance_threshold` (`float`): Minimum cosine similarity threshold. Constrained with `ge=0.0, le=1.0`. Defaults to `0.65`.
+- `prefetch_limit` (`int`): Number of candidate points to prefetch per branch. Constrained with `ge=1` and validated to be `>= top_k`. Defaults to `50`.
+- `method` (`Literal["hybrid", "dense", "sparse"]`): Retrieval search strategy. Defaults to `"hybrid"`.
+- `task` (`str`): Task instruction prompt template identifier. Defaults to `"search"`.
+
+### Schema in JSON format
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KnowledgeQueryRequest",
+  "type": "object",
+  "description": "Payload contract for knowledge base retrieval query.",
+  "properties": {
+    "query_text": {
+      "type": "string",
+      "description": "Raw search query or question text."
+    },
+    "top_k": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 5,
+      "description": "Maximum number of relevant chunks to return."
+    },
+    "relevance_threshold": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "default": 0.65,
+      "description": "Minimum cosine similarity threshold score."
+    },
+    "prefetch_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 50,
+      "description": "Number of candidate points to prefetch per branch."
+    },
+    "method": {
+      "type": "string",
+      "enum": ["hybrid", "dense", "sparse"],
+      "default": "hybrid",
+      "description": "Retrieval search strategy."
+    },
+    "task": {
+      "type": "string",
+      "default": "search",
+      "description": "Task instruction prompt template identifier."
+    }
+  },
+  "required": [
+    "query_text"
+  ],
+  "additionalProperties": false
+}
+```
+
+### Example payload
+
+```json
+{
+  "query_text": "chính sách đổi trả hàng",
+  "top_k": 5,
+  "relevance_threshold": 0.65,
+  "prefetch_limit": 50,
+  "method": "hybrid",
+  "task": "search"
+}
+```
+
