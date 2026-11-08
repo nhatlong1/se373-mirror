@@ -1,0 +1,116 @@
+"""Đo token, chi phí và độ trễ mỗi lượt trả lời (BizCare §7: trung bình và p95, mọi use case)."""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+from langchain_core.callbacks.base import BaseCallbackHandler
+from langchain_core.outputs import LLMResult
+
+from observability.cost_calculator import calculate_cost
+
+
+def percentile(values: list[float], p: float) -> float | None:
+    """Percentile kiểu nearest-rank (p trong 0..100). Rỗng -> None."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, math.ceil(p / 100 * len(ordered)))
+    return ordered[rank - 1]
+
+
+def mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+@dataclass
+class TurnUsage:
+    """Một lượt xử lý (một tin nhắn khách -> một câu trả lời)."""
+
+    case_id: str
+    latency_s: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    llm_calls: int = 0
+    cost_usd: float = 0.0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
+
+class UsageCollector(BaseCallbackHandler):
+    """Callback LangChain gom token của mọi lần gọi LLM trong một lượt. Gắn vào model khi tạo."""
+
+    def __init__(self, model_name: str = "") -> None:
+        super().__init__()
+        self.model_name = model_name
+        self.current: TurnUsage | None = None
+
+    def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
+        if self.current is None:
+            return
+        prompt = completion = 0
+        usage = (response.llm_output or {}).get("token_usage") or {}
+        prompt += int(usage.get("prompt_tokens", 0))
+        completion += int(usage.get("completion_tokens", 0))
+        if not (prompt or completion):  # LangChain mới: usage_metadata nằm trên message
+            for generations in response.generations:
+                for gen in generations:
+                    meta = getattr(getattr(gen, "message", None), "usage_metadata", None) or {}
+                    prompt += int(meta.get("input_tokens", 0))
+                    completion += int(meta.get("output_tokens", 0))
+        self.current.prompt_tokens += prompt
+        self.current.completion_tokens += completion
+        self.current.llm_calls += 1
+        self.current.cost_usd += calculate_cost(self.model_name, prompt, completion)
+
+
+@dataclass
+class Meter:
+    """Gom TurnUsage của cả một suite."""
+
+    collector: UsageCollector = field(default_factory=UsageCollector)
+    turns: list[TurnUsage] = field(default_factory=list)
+
+    @contextmanager
+    def turn(self, case_id: str) -> Iterator[TurnUsage]:
+        usage = TurnUsage(case_id)
+        self.collector.current = usage
+        start = time.perf_counter()
+        try:
+            yield usage
+        finally:
+            usage.latency_s = time.perf_counter() - start
+            self.collector.current = None
+            self.turns.append(usage)
+
+    def summary(self) -> dict[str, Any]:
+        t = self.turns
+        lat = [x.latency_s for x in t]
+        tok = [float(x.total_tokens) for x in t]
+        cost = [x.cost_usd for x in t]
+        r = lambda v, n=4: None if v is None else round(v, n)  # noqa: E731
+        return {
+            "turns": len(t),
+            "llm_calls": sum(x.llm_calls for x in t),
+            "prompt_tokens": sum(x.prompt_tokens for x in t),
+            "completion_tokens": sum(x.completion_tokens for x in t),
+            "total_tokens": int(sum(tok)),
+            "cost_usd_total": r(sum(cost), 6),
+            "cost_usd_avg": r(mean(cost), 6),
+            "cost_usd_p95": r(percentile(cost, 95), 6),
+            "tokens_avg": r(mean(tok), 1),
+            "tokens_p95": r(percentile(tok, 95), 1),
+            "latency_s_avg": r(mean(lat)),
+            "latency_s_p95": r(percentile(lat, 95)),
+        }
+
+
+def rate(passed: int, total: int) -> float | None:
+    return None if total == 0 else round(passed / total, 4)
