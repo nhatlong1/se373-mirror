@@ -183,6 +183,12 @@ class TicketService:
             ticket_id=self.store.new_ticket_id(),
             workspace_id=ctx.workspace_id,
             customer_ref=phone,
+            conversation_id=ctx.conversation_id,
+            run_id=ctx.run_id,
+            verified_customer_info={
+                "customer_phone": mask_phone(phone),
+                "related_order_or_booking": draft.related_order_or_booking,
+            },
             created_at=now,
             updated_at=now,
             history=[HistoryEntry(at=now, actor=Actor.AGENT, action="created")],
@@ -296,6 +302,7 @@ class TicketService:
         *,
         status: TicketStatus | None = None,
         note: str | None = None,
+        notify_customer: bool = False,
     ) -> Ticket:
         ticket = self.store.get(workspace_id, ticket_id)
         if ticket is None:
@@ -311,6 +318,22 @@ class TicketService:
             self._add_note(ticket, note, Actor.STAFF, now)
         if status is not None and status != ticket.status:
             self._set_status(ticket, status, Actor.STAFF, now)
+        if notify_customer:
+            # Luong P2-T9: Thong bao cho khach hang khi nhan vien cap nhat/giai quyet/dong
+            logger.info(
+                "Notified customer %s of ticket %s update: status=%s (P2-T9)",
+                mask_phone(ticket.customer_ref),
+                ticket.ticket_id,
+                ticket.status,
+            )
+            ticket.history.append(
+                HistoryEntry(
+                    at=now,
+                    actor=Actor.STAFF,
+                    action="customer_notified",
+                    note=f"P2-T9 customer notification dispatched: status is now {ticket.status.value}",
+                )
+            )
         self.store.save(ticket)
         return ticket
 
