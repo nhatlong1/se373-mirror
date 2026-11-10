@@ -14,8 +14,8 @@ import logging
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
-
 from observability.tracer import HelpdeskTraceCallbackHandler
+
 from tools.langchain_tools import TICKET_TOOLS
 from tools.money_guard import guard_money_reply
 

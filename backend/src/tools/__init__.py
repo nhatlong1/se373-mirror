@@ -12,10 +12,13 @@ Hàm xử lý chữ dùng chung nằm ở utils/text.py; che PII (pii_mask) nằ
 
 Cách dùng trong graph (mỗi lượt khách nhắn):
 
-    gate = ConfirmationGate(PendingActionStore("data/pending_actions.db"))   # tạo 1 lần
+    gate = ConfirmationGate(                                                 # tạo 1 lần
+        PendingActionStore("data/pending_actions.db"), checkpointer=checkpointer
+    )
     guard = IdentityGuard("data/identity_attempts.db")                       # tạo 1 lần
     service = ToolService(load_workspace(workspace_id), gate, guard)
     ctx = TurnContext(workspace_id, conversation_id, turn_id, customer_message, run_id)
+    outcome = service.answer_pending(ctx)   # trước LLM: khách đang trả lời đề xuất ghi nào không
     tools = build_tools(ctx, service) + build_ticket_tools(ctx, default_ticket_service())
 
 Sau khi LLM soạn câu trả lời: find_ungrounded_facts(reply, tool_outputs) chặn thông tin bịa.
@@ -25,8 +28,11 @@ from tools.confirmation import (
     ConfirmationGate,
     PendingAction,
     PendingActionStore,
+    PendingWrite,
+    ReplyOutcome,
     TurnContext,
     classify_confirmation,
+    confirmation_question,
 )
 from tools.grounding import find_ungrounded_facts
 from tools.identity import IdentityGuard, VerificationAttempt
@@ -54,6 +60,8 @@ __all__ = [
     "InvalidTransition",
     "PendingAction",
     "PendingActionStore",
+    "PendingWrite",
+    "ReplyOutcome",
     "TicketService",
     "TicketStore",
     "TicketStoreUnavailable",
@@ -66,6 +74,7 @@ __all__ = [
     "build_ticket_tools",
     "build_tools",
     "classify_confirmation",
+    "confirmation_question",
     "default_ticket_service",
     "find_ungrounded_facts",
     "load_workspace",

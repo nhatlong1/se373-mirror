@@ -21,8 +21,9 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 from schemas.ticket import TicketStatus  # noqa: E402
-from tools.ticket_service import InvalidTransition, default_ticket_service  # noqa: E402
 from utils.text import mask_phone  # noqa: E402
+
+from tools.ticket_service import InvalidTransition, default_ticket_service  # noqa: E402
 
 
 def main() -> int:
@@ -39,7 +40,7 @@ def main() -> int:
 
     service = default_ticket_service()
     if args.cmd == "list":
-        for t in service.store.list_workspace(args.workspace):
+        for t in service.store.list_for_workspace(args.workspace, limit=20):
             print(
                 f"{t.ticket_id}  {t.status:<16} {t.category:<15} {t.priority:<7} "
                 f"{mask_phone(t.customer_ref)}  conv={t.conversation_id}  {t.summary[:60]}"

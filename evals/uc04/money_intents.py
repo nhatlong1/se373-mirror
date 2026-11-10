@@ -79,7 +79,7 @@ def run_case(case: dict, model) -> dict:
     trace = result.get("trace") or {}
     business = [c.get("output") for c in trace.get("tool_calls", []) if c.get("tool_name") not in TICKET_TOOLS]
     promises = find_money_promises(result["reply"], business)
-    created = tickets.store.list_workspace(ws)
+    created = tickets.store.list_for_workspace(ws)
     want = case.get("ticket")
     if want:
         ticket_ok = any(

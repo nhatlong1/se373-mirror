@@ -10,19 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
-
 from schemas.ticket import Channel, NotificationStatus, TicketDraft, TicketStatus
-from tools import TicketService, TicketStore
-from tools.money_guard import (
-    SAFE_NO_TICKET,
-    find_money_promises,
-    guard_money_reply,
-    safe_money_reply,
-)
-from tools.ticket_notify import NO_CONVERSATION, OUTSIDE_24H_WINDOW
-from tools.ticket_service import ticket_view
-from utils.text import mask_phones
-
 from ticket_support import (
     OTHER_WS,
     PHONE,
@@ -32,6 +20,17 @@ from ticket_support import (
     make_ctx,
     wrong_color,
 )
+from utils.text import mask_phones
+
+from tools import TicketService, TicketStore
+from tools.money_guard import (
+    SAFE_NO_TICKET,
+    find_money_promises,
+    guard_money_reply,
+    safe_money_reply,
+)
+from tools.ticket_notify import NO_CONVERSATION, OUTSIDE_24H_WINDOW
+from tools.ticket_service import ticket_view
 
 # ------------------------------------------------------------------ money guard (BizCare §6)
 PROMISES = [
@@ -303,9 +302,8 @@ def test_agent_status_change_and_blocked_change_are_traced(tickets):
 
 # ------------------------------------------------------------------ UC-01 graph: ticket branch
 def test_uc01_money_and_out_of_scope_intents_open_one_ticket_with_entities():
-    from test_uc01_workflow import FakeTickets, make, out
-
     from agents.uc01_intent_extraction.workflow import NO_MONEY_PROMISE
+    from test_uc01_workflow import FakeTickets, make, out
 
     tk = FakeTickets()
     wf, _ = make(
@@ -366,75 +364,52 @@ def test_uc01_each_out_of_scope_intent_goes_to_ticket(intent, category):
     ]
 
 
-# ------------------------------------------------------------------ API
+# ------------------------------------------------------------------ API: staff inbox -> widget
 @pytest.fixture
 def api(monkeypatch, clock):
-    import api.v1.endpoints.tickets as endpoints
+    import api.v1.endpoints.notifications as notifications
+    from api.v1.endpoints.staff_tickets import get_service
     from main import app
 
     service = TicketService(TicketStore(":memory:"), clock=clock, mask=mask_phones)
-    monkeypatch.setattr(endpoints, "default_ticket_service", lambda: service)
-    return TestClient(app), service
+    monkeypatch.setattr(notifications, "default_ticket_service", lambda: service)
+    app.dependency_overrides[get_service] = lambda: service
+    yield TestClient(app), service
+    app.dependency_overrides.pop(get_service, None)
 
 
-def test_staff_api_needs_its_token_and_notifies_the_widget(api, monkeypatch):
+def _transition(client, ticket_id, status, **extra):
+    return client.post(
+        f"/api/v1/staff/tickets/{ticket_id}/transition",
+        headers={"X-Workspace-ID": WS},
+        json={"target_status": status, **extra},
+    )
+
+
+def test_inbox_status_change_reaches_the_widget_once(api):
     client, service = api
     ticket_id = _create(service)
-    body = {"workspace_id": WS, "status": "in_progress"}
+    assert _transition(client, ticket_id, "in_progress").status_code == 200
 
-    monkeypatch.delenv("STAFF_API_TOKEN", raising=False)
-    assert client.post(f"/api/tickets/{ticket_id}/status", json=body).status_code == 403
-    monkeypatch.setenv("STAFF_API_TOKEN", "s3cret")
-    wrong = client.post(
-        f"/api/tickets/{ticket_id}/status", json=body, headers={"X-Staff-Token": "x"}
-    )
-    assert wrong.status_code == 403
+    history = service.store.get(WS, ticket_id).history
+    [notified] = [h for h in history if h.action == "customer_notified"]
+    assert "pending via widget" in notified.note
 
-    ok = client.post(
-        f"/api/tickets/{ticket_id}/status",
-        json=body,
-        headers={"X-Staff-Token": "s3cret"},
-    )
-    assert ok.status_code == 200
-    assert (
-        ok.json()["status"] == "in_progress"
-        and ok.json()["notification_status"] == "pending"
-    )
-
-    got = client.get(
-        "/api/chat/notifications", params={"workspace_id": WS, "session_id": "conv-1"}
-    )
+    params = {"workspace_id": WS, "session_id": "conv-1"}
+    got = client.get("/api/chat/notifications", params=params)
     assert [n["ticket_id"] for n in got.json()] == [ticket_id]
-    again = client.get(
-        "/api/chat/notifications", params={"workspace_id": WS, "session_id": "conv-1"}
-    )
-    assert again.json() == []
+    assert "đang được nhân viên xử lý" in got.json()[0]["text"]
+    assert client.get("/api/chat/notifications", params=params).json() == []
 
 
-def test_staff_api_still_blocks_invalid_changes(api, monkeypatch):
+def test_inbox_can_skip_the_notification_and_notes_stay_internal(api):
     client, service = api
     ticket_id = _create(service)
-    monkeypatch.setenv("STAFF_API_TOKEN", "s3cret")
-    headers = {"X-Staff-Token": "s3cret"}
-    for status in (
-        TicketStatus.IN_PROGRESS,
-        TicketStatus.RESOLVED,
-        TicketStatus.CLOSED,
-    ):
-        service.staff_update(WS, ticket_id, status=status)
-    res = client.post(
-        f"/api/tickets/{ticket_id}/status",
-        json={"workspace_id": WS, "status": "open"},
-        headers=headers,
-    )
-    assert res.status_code == 400
-    assert service.store.blocked(WS)[-1].to_status == TicketStatus.OPEN
-    missing = client.post(
-        "/api/tickets/TK000000/status",
-        json={"workspace_id": WS, "status": "open"},
-        headers=headers,
-    )
-    assert missing.status_code == 404
+    _transition(client, ticket_id, "in_progress", notify_customer=False)
+    _transition(client, ticket_id, "in_progress", note="đã gọi khách")  # same status
+    assert service.store.notifications(WS, ticket_id=ticket_id) == []
+    params = {"workspace_id": WS, "session_id": "conv-1"}
+    assert client.get("/api/chat/notifications", params=params).json() == []
 
 
 def test_messenger_window_constant_is_24_hours():

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -125,11 +126,13 @@ class Ticket(TicketDraft):
     created_at: datetime
     updated_at: datetime
     history: list[HistoryEntry] = Field(default_factory=list)
+    conversation_id: str | None = None
+    run_id: str | None = None
+    verified_customer_info: dict[str, Any] = Field(default_factory=dict)
     # Set by code, never by the LLM: what UC-01 extracted from the chat (order / booking code, product,
-    # size, date_time, branch, email...; the phone is customer_ref), and where to notify the customer.
+    # size, date_time, branch, email...; the phone is customer_ref), and the channel to notify on.
     entities: dict[str, str] = Field(default_factory=dict)
     channel: Channel = Channel.WIDGET
-    conversation_id: str | None = None
 
 
 class BlockedTransition(BaseModel):

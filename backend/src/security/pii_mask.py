@@ -32,7 +32,6 @@ from security.constants import (
     SENSITIVE_DICT_KEYS,
     STRICT_AUDIT_PATTERNS,
 )
-from utils.pii_mask import mask_args as pii_tracer_mask_args
 from utils.pii_mask import mask_text as pii_tracer_mask_text
 
 # Additional regexes for developer secrets/tokens, OTPs, and passwords that supplement the NLP entity model
@@ -43,7 +42,9 @@ _SPECIAL_PATTERNS = [
         "Bearer " + REDACTED_SECRET,
     ),
     (
-        re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{10,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{10,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"),
+        re.compile(
+            r"\b(?:sk-[a-zA-Z0-9_\-]{10,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{10,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"
+        ),
         REDACTED_SECRET,
     ),
     # 2. OTP Codes (4 to 6 digits accompanied by keywords)
@@ -106,7 +107,10 @@ def mask_sensitive_payload(data: Any) -> Any:
             return data
 
         content_str = str(data.content) if data.content else ""
-        if any(tag in content_str for tag in ("[REDACTED_", "[CCCD]", "[SĐT]", "[TÀI KHOẢN]", "[BÍ MẬT]")):
+        if any(
+            tag in content_str
+            for tag in ("[REDACTED_", "[CCCD]", "[SĐT]", "[TÀI KHOẢN]", "[BÍ MẬT]")
+        ):
             # Already sanitized in a prior turn, avoid redundant remote model overhead
             masked_content = content_str
         else:
@@ -149,8 +153,38 @@ def mask_sensitive_payload(data: Any) -> Any:
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
-            # Verified business entity fields must NOT be masked
-            if key_lower in ("customer_name", "customer", "order_code", "booking_code"):
+            # Verified business entity fields and machine metadata must NOT be scanned with remote PII model
+            if key_lower in (
+                "customer_name",
+                "customer",
+                "order_code",
+                "booking_code",
+                "ticket_id",
+                "id",
+                "tool_call_id",
+                "run_id",
+                "conversation_id",
+                "workspace_id",
+                "status",
+                "category",
+                "priority",
+                "status_label",
+                "action",
+                "actor",
+                "timestamp",
+                "created_at",
+                "updated_at",
+                "at",
+                "endpoint",
+                "type",
+                "label",
+                "route",
+                "start_time",
+                "end_time",
+                "total_latency_ms",
+                "latency_ms",
+                "token_usage",
+            ):
                 cleaned[k] = v
                 continue
             if key_lower == "verified_info" and isinstance(v, dict):
@@ -159,7 +193,12 @@ def mask_sensitive_payload(data: Any) -> Any:
                     vi_k_lower = str(vi_k).lower().strip()
                     if "phone" in vi_k_lower and vi_k_lower != "phone_masked":
                         cleaned_vi[vi_k] = str(vi_v)
-                    elif vi_k_lower in ("customer_name", "customer", "order_code", "booking_code"):
+                    elif vi_k_lower in (
+                        "customer_name",
+                        "customer",
+                        "order_code",
+                        "booking_code",
+                    ):
                         cleaned_vi[vi_k] = vi_v
                     else:
                         cleaned_vi[vi_k] = mask_sensitive_payload(vi_v)
@@ -167,7 +206,13 @@ def mask_sensitive_payload(data: Any) -> Any:
                 continue
             if key_lower in ("cccd", "so_cccd", "citizen_id"):
                 cleaned[k] = REDACTED_CCCD
-            elif key_lower in ("card", "card_number", "so_the", "bank_account", "so_tai_khoan"):
+            elif key_lower in (
+                "card",
+                "card_number",
+                "so_the",
+                "bank_account",
+                "so_tai_khoan",
+            ):
                 cleaned[k] = REDACTED_CARD
             elif "otp" in key_lower or key_lower in ("ma_otp", "verification_code"):
                 cleaned[k] = REDACTED_OTP
@@ -177,9 +222,20 @@ def mask_sensitive_payload(data: Any) -> Any:
                 key_lower in SENSITIVE_DICT_KEYS
                 or any(
                     s in key_lower
-                    for s in ("access_token", "api_key", "client_secret", "app_secret", "private_key", "secret")
+                    for s in (
+                        "access_token",
+                        "api_key",
+                        "client_secret",
+                        "app_secret",
+                        "private_key",
+                        "secret",
+                    )
                 )
-                or (key_lower == "key" and isinstance(v, str) and (v.startswith("sk-") or "secret" in v.lower()))
+                or (
+                    key_lower == "key"
+                    and isinstance(v, str)
+                    and (v.startswith("sk-") or "secret" in v.lower())
+                )
             ):
                 cleaned[k] = REDACTED_SECRET
             elif (
@@ -212,7 +268,11 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     def _check_text(text: str) -> None:
         for name, pattern in STRICT_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
-                val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
+                val = (
+                    match.group(1)
+                    if (match.groups() and match.group(1))
+                    else match.group(0)
+                )
                 if not val.startswith("[") and val not in (
                     REDACTED_OTP,
                     REDACTED_PASSWORD,
@@ -227,7 +287,10 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     elif isinstance(data, dict):
         for k, v in data.items():
             key_lower = str(k).lower()
-            if any(s in key_lower for s in ("access_token", "api_key", "secret", "private_key")):
+            if any(
+                s in key_lower
+                for s in ("access_token", "api_key", "secret", "private_key")
+            ):
                 if isinstance(v, str) and not v.startswith("["):
                     violations.append(f"Unmasked SECRET in key '{k}': '{v[:10]}...'")
             if isinstance(v, str):

@@ -28,7 +28,6 @@ from datetime import UTC, datetime, timedelta
 from functools import cache, wraps
 
 from pydantic import ValidationError
-
 from schemas.ticket import (
     PRIORITY_RANK,
     STATUS_LABELS,
@@ -40,13 +39,14 @@ from schemas.ticket import (
     TicketDraft,
     TicketStatus,
 )
+from utils.pii_mask import mask_text
+from utils.text import mask_phone
+
 from tools.confirmation import TurnContext
 from tools.result import ToolResult, ToolStatus
 from tools.ticket_notify import TicketNotifier
 from tools.ticket_rules import STAFF_ONLY, blocked_reason, check_ticket
 from tools.ticket_store import TicketStore, TicketStoreUnavailable
-from utils.pii_mask import mask_text
-from utils.text import mask_phone
 
 logger = logging.getLogger("bizcare.tickets")
 
@@ -118,7 +118,14 @@ def same_issue(old: TicketDraft, new: TicketDraft) -> bool:
 
 
 # Code-only fields the LLM never needs (entities may hold an email; channel data is for notifications).
-LLM_HIDDEN = {"customer_ref", "entities", "channel", "conversation_id"}
+LLM_HIDDEN = {
+    "customer_ref",
+    "entities",
+    "channel",
+    "conversation_id",
+    "run_id",
+    "verified_customer_info",
+}
 
 
 def ticket_view(ticket: Ticket, *, full: bool = False) -> dict:
@@ -202,12 +209,17 @@ class TicketService:
             ticket_id=self.store.new_ticket_id(),
             workspace_id=ctx.workspace_id,
             customer_ref=phone,
+            conversation_id=ctx.conversation_id,
+            run_id=ctx.run_id,
+            verified_customer_info={
+                "customer_phone": mask_phone(phone),
+                "related_order_or_booking": draft.related_order_or_booking,
+            },
             created_at=now,
             updated_at=now,
             history=[HistoryEntry(at=now, actor=Actor.AGENT, action="created")],
             entities=entities,
             channel=channel,
-            conversation_id=ctx.conversation_id or None,
         )
         self.store.save(ticket)
         logger.info(
@@ -322,7 +334,10 @@ class TicketService:
         *,
         status: TicketStatus | None = None,
         note: str | None = None,
+        notify_customer: bool = True,
     ) -> Ticket:
+        """Staff change a ticket (inbox). A real status change tells the customer on their channel
+        unless staff untick notify_customer; notes alone are internal and never sent."""
         ticket = self.store.get(workspace_id, ticket_id)
         if ticket is None:
             raise KeyError(ticket_id)
@@ -338,14 +353,31 @@ class TicketService:
             self._add_note(ticket, note, Actor.STAFF, now)
         if status is not None and status != ticket.status:
             self._set_status(ticket, status, Actor.STAFF, now)
+        if notify_customer and ticket.status != before:
+            self._notify_status_change(ticket, before, now)
         self.store.save(ticket)
-        # Only status changes reach the customer: staff notes are internal.
-        if ticket.status != before:
-            try:
-                self.notifier.status_changed(ticket, before)
-            except TicketStoreUnavailable as err:  # the status change itself is saved
-                logger.error("Could not queue the customer notification: %s", err)
         return ticket
+
+    def _notify_status_change(
+        self, ticket: Ticket, before: TicketStatus, now: datetime
+    ) -> None:
+        """Queue the customer notification (ticket_notify.py) and note the outcome in the history."""
+        try:
+            sent = self.notifier.status_changed(ticket, before)
+        except TicketStoreUnavailable as err:  # the status change itself is still saved
+            logger.error("Could not queue the customer notification: %s", err)
+            return
+        outcome = f"{sent.status} via {sent.channel}" + (
+            f" ({sent.reason})" if sent.reason else ""
+        )
+        ticket.history.append(
+            HistoryEntry(
+                at=now,
+                actor=Actor.STAFF,
+                action="customer_notified",
+                note=f"{before} -> {ticket.status}: notification {outcome}",
+            )
+        )
 
     def record_inbound(
         self, workspace_id: str, conversation_id: str, channel: Channel = Channel.WIDGET

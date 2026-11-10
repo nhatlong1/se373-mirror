@@ -31,7 +31,9 @@ from schemas.ticket import (
     Channel,
     Notification,
     NotificationStatus,
+    Priority,
     Ticket,
+    TicketStatus,
 )
 
 DEFAULT_DB = Path(__file__).resolve().parents[3] / "data" / "tickets.db"
@@ -151,15 +153,43 @@ class TicketStore:
         )
         return [Ticket.model_validate_json(body) for (body,) in rows]
 
-    def list_workspace(self, workspace_id: str, limit: int = 20) -> list[Ticket]:
-        """Newest tickets of one workspace (staff view)."""
-        rows = self._run(
-            lambda db: db.execute(
-                "SELECT body FROM tickets WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
-                (workspace_id, limit),
-            ).fetchall()
-        )
-        return [Ticket.model_validate_json(body) for (body,) in rows]
+    def list_for_workspace(
+        self,
+        workspace_id: str,
+        *,
+        status: TicketStatus | str | None = None,
+        priority: Priority | str | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[Ticket]:
+        """All tickets of one workspace for staff inbox with filtering and pagination."""
+        query = "SELECT body FROM tickets WHERE workspace_id = ?"
+        params: list[Any] = [workspace_id]
+        if status:
+            st = status.value if isinstance(status, TicketStatus) else str(status)
+            query += " AND status = ?"
+            params.append(st)
+        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        rows = self._run(lambda db: db.execute(query, tuple(params)).fetchall())
+        tickets = [Ticket.model_validate_json(body) for (body,) in rows]
+
+        if priority:
+            pr = priority.value if isinstance(priority, Priority) else str(priority)
+            tickets = [t for t in tickets if t.priority == pr]
+        if search and search.strip():
+            s = search.strip().lower()
+            tickets = [
+                t
+                for t in tickets
+                if s in t.ticket_id.lower()
+                or s in t.summary.lower()
+                or s in (t.related_order_or_booking or "").lower()
+                or s in t.customer_ref.lower()
+            ]
+        return tickets
 
     # ------------------------------------------------------------------ blocked status changes
     def log_blocked(self, record: BlockedTransition) -> None:

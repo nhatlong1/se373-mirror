@@ -96,10 +96,21 @@ def inprocess_api(workspace: str) -> tuple[BusinessApiClient, Store]:
     ), store
 
 
+@pytest.fixture()
+def mock_api():
+    return inprocess_api
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("", 0))
         return s.getsockname()[1]
+
+
+@pytest.fixture()
+def unused_url():
+    """Địa chỉ không có server nào nghe: giả lập API sập hẳn."""
+    return f"http://127.0.0.1:{_free_port()}"
 
 
 def _serve(workspace: str, db: Path):

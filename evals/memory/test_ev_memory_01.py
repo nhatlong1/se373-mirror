@@ -24,14 +24,8 @@ from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.compaction import (  # noqa: E402
-    ContextSummary,
     MANDATORY_SUMMARY_SECTIONS,
-    SECTION_COMPLETED_ACTIONS,
-    SECTION_CUSTOMER_NEED,
-    SECTION_IN_PROGRESS_ACTIONS,
-    SECTION_NEXT_STEP,
-    SECTION_PENDING_ACTIONS,
-    SECTION_VERIFIED_INFO,
+    ContextSummary,
     assert_summary_valid,
     compact_conversation,
     validate_summary,
@@ -53,6 +47,8 @@ def load_eval_cases() -> list[dict]:
 
 def _build_mock_service(workspace_id: str):
     mock_service = MagicMock()
+    mock_service.answer_pending.return_value = None  # không có thao tác ghi đang chờ
+    mock_service.gate.pending.return_value = None
     mock_service.workspace.meta.workspace_id = workspace_id
     mock_service.workspace.meta.name = workspace_id
     mock_service.workspace.meta.locations = []
@@ -80,7 +76,11 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
     # Handler for compaction LLM invocation
     def mock_compaction_llm_invoke(prompt_messages, **kwargs):
         first_msg = prompt_messages[0].content if prompt_messages else ""
-        if "Bạn là trợ lý tóm tắt" in first_msg or "BẢN TÓM TẮT NGỮ CẢNH" in first_msg or "ĐÚNG VÀ ĐỦ 6 MỤC" in first_msg:
+        if (
+            "Bạn là trợ lý tóm tắt" in first_msg
+            or "BẢN TÓM TẮT NGỮ CẢNH" in first_msg
+            or "ĐÚNG VÀ ĐỦ 6 MỤC" in first_msg
+        ):
             return AIMessage(
                 content=ContextSummary(
                     customer_need="Tra cứu đơn hàng MM10131 và khiếu nại hoa dập cánh tạo ticket TCK-MM-10131",
@@ -159,9 +159,9 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
     post_reply = post_res["reply"]
 
     for expected in case["expected_mentions"]:
-        assert expected in post_reply, (
-            f"Agent failed to retain context '{expected}' in post-compaction response: {post_reply}"
-        )
+        assert (
+            expected in post_reply
+        ), f"Agent failed to retain context '{expected}' in post-compaction response: {post_reply}"
 
     close_all_checkpointers()
 
@@ -169,7 +169,6 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
 def test_ev_memory_01_validator_defense_zero_fault_replacement():
     """Test DoD 3: 0 history replacements when summary is invalid or corrupt (BizCare §3.7.a gạch 4)."""
     case = next(c for c in load_eval_cases() if c.get("id") == "ev_mem_01_validator_corruption_safety")
-    workspace_id = case["workspace"]
     verified_info = case["verified_info"]
     pending_tickets = case["pending_tickets"]
 

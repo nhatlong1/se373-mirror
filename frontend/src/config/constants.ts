@@ -7,7 +7,7 @@ export const CHAT_CONSTANTS = {
   /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
   WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
-  API_TIMEOUT_MS: 15000,
+  API_TIMEOUT_MS: 120000,
   /** Số ký tự tối đa của một tin khách gửi */
   MAX_MESSAGE_LENGTH: 1000,
   /** Số tin nhắn tối đa giữ lại trong sessionStorage */

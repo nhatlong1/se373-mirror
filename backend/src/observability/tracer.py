@@ -45,6 +45,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.tool_calls: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
         self.coordination_trace: list[dict[str, Any]] = []
+        self.confirmations: list[dict[str, Any]] = []
         self.token_usage: dict[str, Any] = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -137,6 +138,24 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             event["revised_message"] = mask_sensitive_data(revised_message)
 
         self.coordination_trace.append(event)
+
+    def record_confirmation(self, event: str, info: dict[str, Any]) -> None:
+        """Record a step of the write confirmation (BizCare §3.5.a: customer's consent in trace)."""
+        self.confirmations.append(mask_sensitive_data({"event": event, **info}))
+
+    def record_tool_call(
+        self, tool_name: str, arguments: dict[str, Any], output: Any
+    ) -> None:
+        """Record a tool the confirmation gate ran itself, so no callback fires for it."""
+        self.tool_calls.append(
+            {
+                "tool_name": tool_name,
+                "arguments": mask_sensitive_data(arguments),
+                "output": mask_sensitive_data(output),
+                "latency_ms": 0.0,
+                "status": "success",
+            }
+        )
 
     def on_chain_start(
         self,
@@ -517,6 +536,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         if self.rag_retrieval is not None:
             trace_record["retrieval"] = self.rag_retrieval
+
+        if self.confirmations:
+            trace_record["confirmations"] = self.confirmations
 
         if self.coordination_trace:
             reviewer_overhead = sum(
