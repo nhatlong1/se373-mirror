@@ -20,19 +20,27 @@ HANDLER_LABEL = {
 
 
 def format_workflow(trace: dict) -> list[str]:
-    """Dòng trace của workflow tổng (agents/orchestrator): nhánh xử lý, kết quả UC-01, trạng thái duyệt."""
+    """Trace line of the main workflow (agents/orchestrator): handling branch, UC-01 result, review status."""
     out = []
     handler = trace.get("handler") or ""
     out.append(f"🧭 Workflow:    {HANDLER_LABEL.get(handler, handler)}")
     intent = trace.get("intent") or {}
     if intent:
-        out.append(f"🧠 UC-01:       intent={intent.get('primary_intent')} route={intent.get('route')} " f"sentiment={intent.get('sentiment')} confidence={intent.get('confidence')}")
+        out.append(f"🧠 UC-01:       intent={intent.get('primary_intent')} route={intent.get('route')} sentiment={intent.get('sentiment')} confidence={intent.get('confidence')}")
         if intent.get("intents") and len(intent["intents"]) > 1:
             out.append(f"               intents={intent['intents']}")
         if intent.get("entities"):
             out.append(f"               entities={json.dumps(intent['entities'], ensure_ascii=False)}")
         if intent.get("missing_fields"):
             out.append(f"               missing_fields={intent['missing_fields']}")
+    compaction = trace.get("compaction") or {}
+    if compaction.get("compacted"):
+        out.append(f"🗜️  UC-06 nén context ở lượt {compaction.get('turn')}: {compaction.get('messages_before')} -> {compaction.get('messages_after')} tin nhắn")
+        for line in (compaction.get("summary") or "").splitlines():
+            if line.strip():
+                out.append(f"               {line}")
+    elif compaction.get("rejected"):
+        out.append(f"🗜️  UC-06 nén context BỊ TỪ CHỐI (giữ nguyên lịch sử): {compaction['rejected']}")
     review = trace.get("review") or {}
     if review.get("status"):
         reason = f" — {review.get('reason')}" if review.get("reason") else ""
@@ -99,7 +107,7 @@ def format_trace(trace: dict) -> str:
             lines.append(f"   => Không trả lời từ kho: {retrieval.get('reason')}")
         for i, c in enumerate(retrieval.get("citations") or [], 1):
             where = " · ".join(x for x in (c.get("title") or c.get("doc_id"), c.get("section")) if x)
-            lines.append(f"   📎 Nguồn [{i}] {where}: \"{(c.get('quote') or '')[:120]}\"")
+            lines.append(f'   📎 Nguồn [{i}] {where}: "{(c.get("quote") or "")[:120]}"')
         if retrieval.get("flagged_injection"):
             lines.append(f"   ⚠ Đoạn chỉ dẫn ẩn bị loại khỏi ngữ cảnh: {retrieval.get('flagged_injection')}")
 

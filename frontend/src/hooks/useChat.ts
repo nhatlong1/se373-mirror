@@ -34,7 +34,7 @@ function createMessage(sender: MessageSender, text: string, timestamp?: string):
  * Toàn bộ trạng thái của widget: phiên chat, tin nhắn, đóng/mở.
  * Trạng thái gửi tin nhắn (loading, success, error) được quản lý hoàn toàn
  * bởi TanStack Query mutation hook (`useSendMessage`).
- * Phiên được lưu vào sessionStorage theo workspace nên tải lại trang vẫn còn.
+ * The session is saved in localStorage per workspace, so it survives reloads and closing the tab.
  */
 export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) {
   // Thiếu hoặc rỗng workspace_id → dùng workspace mặc định trong biến môi trường
@@ -71,7 +71,7 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
 
   // Khôi phục phiên cũ, hoặc tạo phiên mới kèm lời chào đầu.
   // Phải làm trong useEffect (chạy sau khi trình duyệt "tiếp quản" trang): server không có
-  // sessionStorage, nếu đọc ngay lúc render thì HTML của server và của trình duyệt sẽ khác nhau.
+  // localStorage, nếu đọc ngay lúc render thì HTML của server và của trình duyệt sẽ khác nhau.
   useEffect(() => {
     const saved = loadChatSession(resolvedWorkspaceId);
     if (saved && (!initialSessionId || saved.sessionId === initialSessionId)) {

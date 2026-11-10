@@ -1,19 +1,19 @@
-"""Workflow tổng của BizCare (Phase 2): một LangGraph nối các use case thành một luồng chat.
+"""BizCare main workflow (Phase 2): one LangGraph that chains the use cases into a single chat flow.
 
-    START -> load_context -> classify (UC-01) ─┬─> uc01_reply  (tin nhắn bị chặn / phân loại thất bại)
-                                               ├─> uc02        (FAQ, giá: kho tri thức có trích dẫn)
-                                               └─> uc03        (tra cứu, đặt/đổi/huỷ lịch qua tool + ticket UC-04)
-          (khách đang trả lời câu hỏi xác nhận -> bỏ qua classify, đi thẳng uc03)
+    START -> load_context -> classify (UC-01) ─┬─> uc01_reply  (blocked message / classification failed)
+                                               ├─> uc02        (FAQ, pricing: knowledge base with citations)
+                                               └─> uc03        (lookups, create/reschedule/cancel bookings via tools + UC-04 tickets)
+          (customer is answering a confirmation question -> skip classify, go straight to uc03)
     -> check_review ─┬─> deliver -> END
-                     └─> open_review -> await_review (interrupt: chờ nhân viên) -> deliver -> END
+                     └─> open_review -> await_review (interrupt: wait for staff) -> deliver -> END
 
-- UC-06: lịch sử hội thoại, thông tin đã xác minh, nén context nằm trong ConversationMemoryManager;
-  UC-03 tự đọc/ghi, các nhánh còn lại ghi qua `_remember_turn`.
-- Bước người duyệt: `await_review` gọi `interrupt()`. Graph dừng, trạng thái lưu trong checkpointer SQLite
-  (sống qua restart server). Nhân viên duyệt qua API /api/staff/reviews -> `decide()` gửi
-  `Command(resume=...)` -> graph chạy tiếp từ đúng chỗ dừng.
-- Mỗi lượt chat là một thread riêng của checkpointer (`orchestrator/<ws>:<session>/<run_id>`), nên một lượt
-  đang chờ duyệt không chặn các tin nhắn tiếp theo của khách.
+- UC-06: conversation history, verified details and context compaction live in ConversationMemoryManager;
+  UC-03 reads/writes it itself, the other branches write through `_remember_turn`.
+- Human review step: `await_review` calls `interrupt()`. The graph stops and its state is stored in the SQLite
+  checkpointer (survives server restarts). Staff review via the /api/staff/reviews API -> `decide()` sends
+  `Command(resume=...)` -> the graph resumes exactly where it stopped.
+- Each chat turn is its own checkpointer thread (`orchestrator/<ws>:<session>/<run_id>`), so a turn
+  waiting for review does not block the customer's next messages.
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ def workflow_trace(
     reply: str,
     latency_ms: int,
 ) -> dict[str, Any]:
-    """Một dòng trace cho lượt chat, cùng định dạng với trace UC-03 (tools/view_trace.py đọc được)."""
+    """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
     details = state.get("details") or {}
     intent = dict(state.get("intent") or {})
     intent["entities"] = {
@@ -155,6 +155,11 @@ def workflow_trace(
         },
         "final_response": reply,
     }
+    compaction = details.get("compaction") or {}
+    if compaction.get("compacted") or compaction.get("rejected"):
+        record["compaction"] = (
+            compaction  # UC-06: context compaction happened (or was rejected) this turn
+        )
     rag = details.get("rag")
     if rag:
         titles = {
@@ -191,7 +196,7 @@ def workflow_trace(
 
 
 def intent_hint(intent: dict[str, Any] | None) -> str | None:
-    """Tóm tắt kết quả UC-01 để đưa vào prompt của UC-03."""
+    """Summarise the UC-01 result for the UC-03 prompt."""
     if not intent:
         return None
     entities = {k: v for k, v in (intent.get("entities") or {}).items() if v}
@@ -211,7 +216,7 @@ def intent_hint(intent: dict[str, Any] | None) -> str | None:
 
 
 class BizCareOrchestrator:
-    """Điểm vào duy nhất cho mỗi tin nhắn của khách (API chat dùng lớp này)."""
+    """Single entry point for every customer message (used by the chat API)."""
 
     def __init__(
         self,
@@ -346,7 +351,7 @@ class BizCareOrchestrator:
     def decide(
         self, review_id: str, decision: str, reply: str | None = None, note: str = ""
     ) -> Review:
-        """Nhân viên chốt một lượt đang chờ: approve | edit | reject. Graph chạy tiếp từ node await_review."""
+        """Staff settle a pending turn: approve | edit | reject. The graph resumes from the await_review node."""
         review = self.reviews.get(review_id)
         if review is None or review.workspace_id != self.workspace_id:
             raise LookupError(f"Không có yêu cầu duyệt {review_id} trong workspace này")
@@ -400,7 +405,7 @@ class BizCareOrchestrator:
             )
 
     def take_updates(self, session_id: str) -> list[Review]:
-        """Câu trả lời nhân viên đã duyệt mà widget của khách chưa nhận."""
+        """Staff-approved replies that the customer's widget has not received yet."""
         return self.reviews.take_undelivered(self.workspace_id, session_id)
 
     def _is_paused(self, config: dict[str, Any]) -> bool:
@@ -488,6 +493,7 @@ class BizCareOrchestrator:
                 "tool_calls_count": out.get("tool_calls_count", 0),
                 "ungrounded_facts": out.get("ungrounded_facts") or [],
                 "awaiting_confirmation": awaiting,
+                "compaction": out.get("compaction") or {},
             },
         }
 
@@ -558,7 +564,7 @@ class BizCareOrchestrator:
 
     # ------------------------------------------------------------------ memory helpers (UC-06)
     def _remember_turn(self, state: TurnState, reply: str) -> None:
-        """Nhánh không qua UC-03 vẫn phải vào bộ nhớ hội thoại để lượt sau có ngữ cảnh."""
+        """Branches that skip UC-03 must still go into conversation memory so the next turn has context."""
         session = state["session_id"]
         conv = self.memory.load_state(session)
         messages = self.memory.load_messages(session)

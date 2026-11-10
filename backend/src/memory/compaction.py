@@ -1,10 +1,10 @@
 """Compaction schema, automated summary validator, and context models for UC-06.
 
 Fulfills:
-- BizCare §3.7.a (gạch 2-4: tóm tắt khi vượt ngưỡng; đủ 5 mục BizCare; validator trước khi thay thế)
-- BizCare §3.7.b gạch 2 (100% bản tóm tắt sau compaction giữ đủ năm mục theo hàm kiểm tra tự động)
-- de_tai_03 §UC-06 (kết thúc bằng mục 'bước tiếp theo')
-- Mâu thuẫn A: tích hợp 5 mục BizCare + mục 6 'bước tiếp theo' để thỏa mãn cả 2 tài liệu.
+- BizCare §3.7.a (items 2-4: summarise when over the threshold; all 5 BizCare sections; validate before replacing)
+- BizCare §3.7.b item 2 (100% of post-compaction summaries keep all five sections per the automated check)
+- de_tai_03 §UC-06 (ends with a 'next step' section)
+- Conflict A: combine the 5 BizCare sections + section 6 'next step' to satisfy both documents.
 """
 
 from __future__ import annotations
@@ -151,7 +151,7 @@ def validate_summary(
 ) -> ValidationResult:
     """Automated validator ensuring summary retains all 5 BizCare sections + next_step.
 
-    Rules (BizCare §3.7.a gạch 4 & §3.7.b gạch 2):
+    Rules (BizCare §3.7.a item 4 & §3.7.b item 2):
     1. Must contain all 6 mandatory section headers.
     2. Crucial verified customer info (phone, order_code, booking_code) must not be lost.
     3. Any pending support tickets / approvals must be mentioned in the summary.
@@ -315,6 +315,7 @@ def build_compaction_prompt(
     messages: list[BaseMessage],
     verified_info: dict[str, Any],
     pending_tickets: list[str],
+    previous_summary: str | None = None,
 ) -> str:
     """Build the prompt instructing LLM to generate the 6-section context summary."""
     convo_lines = []
@@ -334,6 +335,14 @@ def build_compaction_prompt(
         else "Chưa có thông tin đối soát"
     )
     tickets_str = ", ".join(pending_tickets) if pending_tickets else "Không có"
+    # Re-compaction: the older turns now live only in the previous summary, so it must be merged in,
+    # otherwise everything said before the last compaction would be lost.
+    previous_block = (
+        "BẢN TÓM TẮT CỦA LẦN NÉN TRƯỚC (gộp vào, giữ mọi ý vẫn còn đúng):\n"
+        f"{previous_summary}\n\n"
+        if previous_summary
+        else ""
+    )
 
     return f"""Bạn là trợ lý tóm tắt hội thoại của BizCare. Hãy tóm tắt lại hội thoại dài bên dưới thành một bản tóm tắt ngữ cảnh chuẩn gồm ĐÚNG VÀ ĐỦ 6 MỤC sau đây.
 
@@ -345,7 +354,7 @@ BẮT BUỘC PHẢI CÓ ĐỦ 6 TIÊU ĐỀ:
 5. **Việc đang làm**: (thao tác hoặc nhiệm vụ đang tiến hành dở dang)
 6. **Bước tiếp theo**: (hành động tiếp theo dự kiến mà agent hoặc khách cần thực hiện)
 
-DỮ LIỆU HỘI THOẠI CẦN TÓM TẮT:
+{previous_block}DỮ LIỆU HỘI THOẠI CẦN TÓM TẮT:
 {convo_text}
 
 HÃY XUẤT RA ĐÚNG ĐỊNH DẠNG 6 MỤC TRÊN:"""
@@ -357,6 +366,7 @@ def compact_conversation(
     llm: BaseChatModel | None = None,
     keep_recent: int = DEFAULT_KEEP_RECENT_MESSAGES,
     force_invalid_test: bool = False,
+    previous_summary: str | None = None,
 ) -> CompactionResult:
     """Perform conversation compaction with LLM and enforce zero-bypass validator.
 
@@ -365,6 +375,14 @@ def compact_conversation(
     - Runs validator BEFORE replacing old conversation.
     - If validation fails, preserves 100% of the old history and records trace error.
     """
+    if not messages:
+        return CompactionResult(
+            compacted=False,
+            error_message="Danh sách tin nhắn rỗng, không thể tóm tắt",
+        )
+
+    # The system prompt (and any old summary message) is not conversation: never summarise or keep it.
+    messages = [m for m in messages if not isinstance(m, SystemMessage)]
     if not messages:
         return CompactionResult(
             compacted=False,
@@ -383,7 +401,9 @@ def compact_conversation(
     elif llm is not None:
         try:
             # Try structured output first if supported by model
-            prompt = build_compaction_prompt(messages, verified_info, pending_tickets)
+            prompt = build_compaction_prompt(
+                messages, verified_info, pending_tickets, previous_summary
+            )
             ai_msg = llm.invoke([SystemMessage(content=prompt)])
             summary_text = str(ai_msg.content).strip()
         except Exception as e:
@@ -427,7 +447,12 @@ def compact_conversation(
         )
 
     # VALIDATOR PASSED: Prune messages and retain recent turns
-    recent_msgs = messages[-keep_recent:] if len(messages) > keep_recent else messages
+    # Keep the recent window starting at a customer message: cutting between an AI tool call and its
+    # ToolMessage leaves an orphan tool result, which the chat API rejects on the next turn.
+    start = max(len(messages) - keep_recent, 0)
+    while start > 0 and not isinstance(messages[start], HumanMessage):
+        start -= 1
+    recent_msgs = messages[start:]
     summary_message = SystemMessage(
         content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}"
     )
