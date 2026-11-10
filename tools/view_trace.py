@@ -11,6 +11,35 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8")
 
 
+HANDLER_LABEL = {
+    "uc01": "UC-01 (trả lời trực tiếp: chặn injection / phân loại thất bại)",
+    "uc02": "UC-02 (FAQ / chính sách, RAG có trích dẫn)",
+    "uc03": "UC-03 + UC-04 (tool tra cứu / lịch / ticket)",
+    "staff_review": "Nhân viên duyệt",
+}
+
+
+def format_workflow(trace: dict) -> list[str]:
+    """Dòng trace của workflow tổng (agents/orchestrator): nhánh xử lý, kết quả UC-01, trạng thái duyệt."""
+    out = []
+    handler = trace.get("handler") or ""
+    out.append(f"🧭 Workflow:    {HANDLER_LABEL.get(handler, handler)}")
+    intent = trace.get("intent") or {}
+    if intent:
+        out.append(f"🧠 UC-01:       intent={intent.get('primary_intent')} route={intent.get('route')} " f"sentiment={intent.get('sentiment')} confidence={intent.get('confidence')}")
+        if intent.get("intents") and len(intent["intents"]) > 1:
+            out.append(f"               intents={intent['intents']}")
+        if intent.get("entities"):
+            out.append(f"               entities={json.dumps(intent['entities'], ensure_ascii=False)}")
+        if intent.get("missing_fields"):
+            out.append(f"               missing_fields={intent['missing_fields']}")
+    review = trace.get("review") or {}
+    if review.get("status"):
+        reason = f" — {review.get('reason')}" if review.get("reason") else ""
+        out.append(f"✋ Staff review: {review['status']} ({review.get('review_id')}){reason}")
+    return out
+
+
 def format_trace(trace: dict) -> str:
     lines = []
     lines.append("=" * 70)
@@ -20,14 +49,25 @@ def format_trace(trace: dict) -> str:
     lines.append(f"📅 Timestamp:   {trace.get('timestamp')}")
     lines.append(f"⚡ Latency:     {trace.get('total_latency_ms')} ms")
 
-    tokens = trace.get("token_usage", {})
-    cost = tokens.get("estimated_cost_usd", 0)
-    lines.append(f"💰 Tokens:      {tokens.get('total_tokens', 0)} total ({tokens.get('prompt_tokens', 0)} prompt + {tokens.get('completion_tokens', 0)} completion) ~ ${cost:.6f}")
+    tokens = trace.get("token_usage")
+    if tokens:
+        cost = tokens.get("estimated_cost_usd", 0)
+        lines.append(f"💰 Tokens:      {tokens.get('total_tokens', 0)} total ({tokens.get('prompt_tokens', 0)} prompt + {tokens.get('completion_tokens', 0)} completion) ~ ${cost:.6f}")
     lines.append("-" * 70)
-    lines.append(f"👤 Customer:    {trace.get('input_message', '')}")
+    node = trace.get("node")
+    if trace.get("input_message"):
+        lines.append(f"👤 Customer:    {trace.get('input_message', '')}")
+    if node in ("workflow", "review_decision"):
+        lines.extend(format_workflow(trace))
 
     tool_calls = trace.get("tool_calls", [])
-    if tool_calls:
+    if node == "review_decision":
+        pass
+    elif node == "workflow" and trace.get("handler") == "uc03":
+        lines.append(f"🛠  Tool Calls:   {trace.get('tool_calls_count', 0)} (chi tiết ở trace UC-03 cùng Run ID ngay trên)")
+    elif node == "workflow" and not tool_calls:
+        pass
+    elif tool_calls:
         lines.append(f"🛠  Tool Calls ({len(tool_calls)}):")
         for i, tc in enumerate(tool_calls, 1):
             name = tc.get("tool_name", "unknown")
@@ -55,6 +95,16 @@ def format_trace(trace: dict) -> str:
         lines.append(f"📚 RAG Retrieval: {len(docs)} documents found")
         for doc in docs:
             lines.append(f"   - [{doc.get('doc_id')}] {doc.get('title')} (score: {doc.get('score')})")
+        if retrieval.get("no_info"):
+            lines.append(f"   => Không trả lời từ kho: {retrieval.get('reason')}")
+        for i, c in enumerate(retrieval.get("citations") or [], 1):
+            where = " · ".join(x for x in (c.get("title") or c.get("doc_id"), c.get("section")) if x)
+            lines.append(f"   📎 Nguồn [{i}] {where}: \"{(c.get('quote') or '')[:120]}\"")
+        if retrieval.get("flagged_injection"):
+            lines.append(f"   ⚠ Đoạn chỉ dẫn ẩn bị loại khỏi ngữ cảnh: {retrieval.get('flagged_injection')}")
+
+    if trace.get("final_response"):
+        lines.append(f"🤖 Reply:       {trace['final_response']}")
 
     lines.append("=" * 70)
     return "\n".join(lines)
