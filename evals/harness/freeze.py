@@ -17,7 +17,9 @@ from evals.harness.loader import dataset_report
 
 
 def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # Chuẩn hoá xuống dòng: Git trên Windows (core.autocrlf) checkout LF thành CRLF, nội dung không đổi
+    # nhưng byte đổi -> trước đây mọi file đều bị báo "đã sửa sau khi đóng băng". File LF cho cùng mã băm như cũ.
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def frozen_files() -> list[Path]:
