@@ -322,7 +322,11 @@ class BizCareOrchestrator:
         return {
             "handler": "uc02",
             "draft": ans.reply,
-            "details": {"citations": ans.citations, "uc02_available": ans.available},
+            "details": {
+                "citations": ans.citations,
+                "uc02_available": ans.available,
+                "rag": ans.meta,
+            },
         }
 
     def _uc03(self, state: TurnState) -> dict[str, Any]:

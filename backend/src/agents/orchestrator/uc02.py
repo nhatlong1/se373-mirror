@@ -1,4 +1,4 @@
-"""Chỗ cắm UC-02 (FAQ / chính sách có trích dẫn). Agent UC-02 do bạn Long hiện thực sau.
+"""Chỗ cắm UC-02 (FAQ / chính sách có trích dẫn). Agent mặc định: agents.uc02_faq.agent:create.
 
 Dùng chung hợp đồng với bộ eval (evals/harness/agent_adapters.py), nên agent viết xong là chạy được
 cả trong app lẫn trong eval. Đặt biến môi trường UC02_AGENT (hoặc EVAL_UC02_AGENT) = "module:factory":
@@ -36,6 +36,7 @@ class FaqAnswer:
     reply: str
     citations: list[dict[str, Any]] = field(default_factory=list)
     available: bool = False  # False = chưa cắm agent UC-02
+    meta: dict[str, Any] = field(default_factory=dict)  # cho trace: no_info, reason, retrieved (không kèm text)
 
 
 def load_uc02_factory() -> Callable[..., Any] | None:
@@ -47,12 +48,17 @@ def load_uc02_factory() -> Callable[..., Any] | None:
 
 
 def format_citations(citations: list[dict[str, Any]]) -> str:
-    lines = []
-    for i, c in enumerate(citations, 1):
-        where = " · ".join(x for x in (c.get("doc_id"), c.get("section")) if x)
-        if where:
-            lines.append(f"[{i}] {where}")
-    return ("\n\nNguồn:\n" + "\n".join(lines)) if lines else ""
+    """Danh sách nguồn gắn cuối câu trả lời: "[1] Tên tài liệu · Mục". Trùng tài liệu + mục thì gộp."""
+    lines: list[str] = []
+    for c in citations:
+        name = c.get("title") or c.get("doc_id")
+        section = c.get("section")
+        if section == name:
+            section = None
+        where = " · ".join(x for x in (name, section) if x)
+        if where and where not in lines:
+            lines.append(where)
+    return ("\n\nNguồn:\n" + "\n".join(f"[{i}] {w}" for i, w in enumerate(lines, 1))) if lines else ""
 
 
 class FaqAnswerer:
@@ -77,4 +83,14 @@ class FaqAnswerer:
             return FaqAnswer(NO_INFO_REPLY, available=True)
         citations = list(out.get("citations") or [])
         reply = str(out.get("reply") or NO_INFO_REPLY)
-        return FaqAnswer(reply + format_citations(citations), citations, available=True)
+        meta = {
+            "no_info": bool(out.get("no_info", not citations)),
+            "reason": out.get("reason"),
+            "attempts": out.get("attempts"),
+            "flagged_injection": len(out.get("flagged") or []),
+            "retrieved": [
+                {k: r.get(k) for k in ("doc_id", "section", "chunk_index", "score", "dense_score", "sparse_score")}
+                for r in out.get("retrieved") or []
+            ],
+        }
+        return FaqAnswer(reply + format_citations(citations), citations, available=True, meta=meta)
