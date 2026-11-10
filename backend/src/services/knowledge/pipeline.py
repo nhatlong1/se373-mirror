@@ -43,6 +43,23 @@ SUPPORTED_EXTENSIONS = {
 }
 
 
+# Tài liệu đánh dấu hết hiệu lực trong frontmatter (status: superseded / valid_until: 2026-01-31) không được
+# index; vector cũ của nó bị xoá để agent không truy xuất được (BizCare §2.3, UC-02 "tài liệu hết hiệu lực").
+INACTIVE_STATUSES = {"superseded", "expired", "retracted", "inactive", "archived", "het-hieu-luc"}
+
+
+def frontmatter_inactive_reason(frontmatter: dict[str, str], today: str | None = None) -> str | None:
+    status = (frontmatter.get("status") or "").strip().lower()
+    if status in INACTIVE_STATUSES:
+        return f"status={status}"
+    valid_until = (frontmatter.get("valid_until") or "").strip()
+    if valid_until:
+        today = today or datetime.now(UTC).date().isoformat()
+        if valid_until[:10] < today:
+            return f"valid_until={valid_until[:10]}"
+    return None
+
+
 class IngestionPipeline:
     """Coordinates end-to-end ingestion of documents into S3 document store and Qdrant."""
 
@@ -229,6 +246,16 @@ class IngestionPipeline:
             elif doc_type == DocType.MARKDOWN:
                 raw_text = self.normalizer.normalize_markdown(file_path)
                 clean_text, frontmatter = extract_and_strip_frontmatter(raw_text)
+                inactive = frontmatter_inactive_reason(frontmatter)
+                if inactive:
+                    self._purge_inactive(workspace_id, doc_id, actor, inactive)
+                    return DocumentIngestionStatus(
+                        doc_id=doc_id,
+                        uri=doc_id,
+                        chunks_count=0,
+                        status=IngestionStatus.SKIPPED,
+                        error=f"Document is no longer in effect ({inactive}); not indexed",
+                    )
                 if frontmatter and "title" in frontmatter and frontmatter["title"]:
                     title = str(frontmatter["title"])
                     doc_meta = doc_meta.model_copy(update={"title": title})
@@ -380,6 +407,34 @@ class IngestionPipeline:
                 status=IngestionStatus.FAILED,
                 error=str(exc),
             )
+
+    def _purge_inactive(self, workspace_id: str, doc_id: str, actor: str, reason: str) -> None:
+        """Xoá vector của tài liệu hết hiệu lực và chuyển nó sang RETRACTED nếu đã có trong kho."""
+        if self.dry_run:
+            return
+        assert self.vector_store is not None and self.document_store is not None
+        try:
+            self.vector_store.delete_document_chunks(workspace_id, doc_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to purge vectors of inactive doc '%s': %s", doc_id, exc)
+        try:
+            self.document_store.retract(workspace_id, doc_id, actor=actor, reason=reason)
+        except ValueError:
+            pass  # chưa từng được nạp (hoặc đã xoá): không có gì để rút
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to retract inactive doc '%s': %s", doc_id, exc)
+
+    def retract_document(self, workspace_id: str, doc_id: str, actor: str, reason: str = "") -> None:
+        """Rút một tài liệu khỏi kho: trạng thái RETRACTED trong S3 và xoá toàn bộ vector trong Qdrant.
+
+        Sau lệnh này câu hỏi liên quan không còn truy xuất được nội dung cũ (không cần index lại).
+        """
+        if self.dry_run:
+            return
+        assert self.vector_store is not None and self.document_store is not None
+        norm = normalize_doc_id(doc_id)
+        self.document_store.retract(workspace_id, norm, actor=actor, reason=reason)
+        self.vector_store.delete_document_chunks(workspace_id, norm)
 
     def ingest_directory(
         self,
