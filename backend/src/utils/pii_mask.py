@@ -1,17 +1,17 @@
-"""Che thông tin nhạy cảm của khách (pii_mask) bằng model PII-Tracer — mục 4.4 và UC-06 của đề tài.
+"""Mask customers' sensitive information (pii_mask) with the PII-Tracer model — section 4.4 and UC-06 of the project brief.
 
-Đề tài yêu cầu: mọi dữ liệu lưu vào bộ nhớ / log / trace phải qua `pii_mask` TRƯỚC, che số CCCD,
-số thẻ/tài khoản ngân hàng, mật khẩu, OTP, địa chỉ chi tiết (policy.yaml `pii_masking.fields`).
-Thay vì chỉ khớp regex từng loại, adapter này gọi model PII-Tracer chạy trên llama-server
-(pii_tracer_client/, phân loại token BIOES + Viterbi) để nhận diện cả tên người, email, địa chỉ.
+The brief requires: all data stored in memory / logs / traces must go through `pii_mask` FIRST, masking national ID
+numbers, bank card/account numbers, passwords, OTPs and detailed addresses (policy.yaml `pii_masking.fields`).
+Instead of only matching a regex per type, this adapter calls the PII-Tracer model running on llama-server
+(pii_tracer_client/, BIOES token classification + Viterbi) so it also recognises person names, emails and addresses.
 
-Hai mức:
-    mask_text(text)   che nguyên vẹn bằng placeholder [TÊN_LOẠI] — dùng cho memory / log / trace.
-    redact_text(text) che một phần giữ lại vài ký tự — dùng khi vẫn cần đọc được dạng dữ liệu.
+Two levels:
+    mask_text(text)   fully masks with a [TYPE_NAME] placeholder — for memory / logs / traces.
+    redact_text(text) partially masks, keeping a few characters — when the shape of the data must stay readable.
 
-Khi server PII-Tracer không tới được (offline demo, server chết), tự hạ cấp về bộ che SĐT bằng
-regex (utils.text.mask_phones) để pii_mask KHÔNG BAO GIỜ làm hỏng luồng chat — và ghi một cảnh
-báo một lần vào stderr để không lỡ log trần.
+When the PII-Tracer server is unreachable (offline demo, server down), it falls back to regex phone masking
+(utils.text.mask_phones) so pii_mask NEVER breaks the chat flow — and writes a one-time warning to stderr so
+unmasked logs are not missed.
 """
 
 from __future__ import annotations
@@ -100,7 +100,7 @@ _VN_PHONE_10_RE = re.compile(r"^0\d{9}$")
 
 
 def _drop_existing_placeholder_spans(text: str, spans):
-    """Bỏ qua mọi span bị trùng/lồng trong placeholder [TÊN_LOẠI] đã có từ trước."""
+    """Skip any span that overlaps / is nested inside an existing [TYPE_NAME] placeholder."""
     placeholders = [(m.start(), m.end()) for m in _PLACEHOLDER_RE.finditer(text)]
     if not placeholders:
         return spans
@@ -116,7 +116,7 @@ def _drop_existing_placeholder_spans(text: str, spans):
 
 
 def _complete_digit_boundary(text: str, spans):
-    """Mở rộng span số sang trái/phải để phủ đủ chuỗi số liền kề (nếu model bị hụt số đầu/cuối)."""
+    """Extend a numeric span left/right to cover the whole run of adjacent digits (if the model missed the first/last digits)."""
     from pii_tracer_client.decoder import PredictedSpan
     from pii_tracer_client.postprocess import is_vietnamese_cccd
 
@@ -168,7 +168,7 @@ def _complete_digit_boundary(text: str, spans):
 
 
 def _clean_and_resolve_spans(text: str, spans):
-    """Lọc bỏ nhãn giả, trim mép thừa trên các span số và giải quyết xung đột span lồng nhau."""
+    """Drop false labels, trim stray edges on numeric spans and resolve nested span conflicts."""
     from pii_tracer_client.decoder import PredictedSpan
     from pii_tracer_client.postprocess import is_vietnamese_cccd, is_vietnamese_phone
 
@@ -235,7 +235,7 @@ def _clean_and_resolve_spans(text: str, spans):
 
 
 def _prepare_spans(text: str, spans):
-    """Chuẩn hóa toàn bộ danh sách span trước khi thay thế."""
+    """Normalise the whole span list before replacing."""
     spans = _drop_existing_placeholder_spans(text, spans)
     spans = _clean_and_resolve_spans(text, spans)
     spans = _complete_digit_boundary(text, spans)
@@ -253,7 +253,7 @@ def _prepare_spans(text: str, spans):
 
 
 def _apply_spans(text: str, spans, *, partial: bool) -> str:
-    """Che từng span, từ phải sang trái để offset của span trước không dịch chuyển."""
+    """Mask each span from right to left so earlier spans' offsets do not shift."""
     if partial:
         from pii_tracer_client.postprocess import partial_redact_span
 
@@ -268,7 +268,7 @@ def _apply_spans(text: str, spans, *, partial: bool) -> str:
 
 
 def _regex_mask(text: str) -> str:
-    """Hạ cấp khi không gọi được model: chỉ che SĐT bằng regex (đủ yêu cầu tối thiểu)."""
+    """Fallback when the model cannot be called: mask only phone numbers with a regex (meets the minimum requirement)."""
     global _degraded
     if not _degraded:
         _degraded = True
@@ -280,7 +280,7 @@ def _regex_mask(text: str) -> str:
 
 
 def detect_pii(text: str) -> list[dict]:
-    """Nhận diện span nhạy cảm trong text bằng model PII-Tracer; server lỗi thì trả rỗng."""
+    """Detect sensitive spans in the text with the PII-Tracer model; returns nothing if the server fails."""
     if not text or not text.strip():
         return []
     try:
@@ -302,7 +302,7 @@ def detect_pii(text: str) -> list[dict]:
 
 @functools.lru_cache(maxsize=2048)
 def mask_text(text: str) -> str:
-    """Che MỌI dữ liệu nhạy cảm phát hiện được — chạy trước khi ghi memory / log / trace."""
+    """Mask ALL detected sensitive data — run before writing to memory / logs / traces."""
     if not text or not text.strip():
         return text or ""
     # Fast path: already redacted token or timestamp
@@ -334,7 +334,7 @@ def mask_text(text: str) -> str:
 
 @functools.lru_cache(maxsize=2048)
 def redact_text(text: str) -> str:
-    """Che một phần (giữ vài ký tự đầu/cuối) — khi cần đọc dạng dữ liệu trong trace."""
+    """Partially mask (keep a few leading/trailing characters) — when the shape of the data must be readable in the trace."""
     if not text or not text.strip():
         return text or ""
     if (
@@ -363,7 +363,7 @@ def redact_text(text: str) -> str:
 
 
 def mask_args(value: Any) -> Any:
-    """Đệ quy che SĐT/thẻ/OTP/CCCD trong tham số tool (dict/list/str) trước khi lưu trace."""
+    """Recursively mask phone/card/OTP/national ID values in tool parameters (dict/list/str) before storing the trace."""
     if isinstance(value, dict):
         return {k: mask_args(v) for k, v in value.items()}
     if isinstance(value, list):

@@ -1,19 +1,19 @@
-"""ToolService: MỘT đường xử lý cho mọi tool UC-03 của mọi doanh nghiệp.
+"""ToolService: ONE processing path for every UC-03 tool of every business.
 
-Mỗi tool = một endpoint cùng tên trong chuẩn API. Bảng ENDPOINTS của chuẩn cho biết endpoint đó
-có ghi dữ liệu không (write) và có cần mã + SĐT khớp không (identity); service rẽ nhánh theo đó:
+Each tool = an endpoint of the same name in the API standard. The standard's ENDPOINTS table says whether the
+endpoint writes data (write) and whether it needs a matching code + phone (identity); the service branches on that:
 
     run()
-     ├─ identity và hội thoại đã sai quá số lần cho phép -> verification_locked, không gọi API
-     ├─ tool đọc  -> _read():   gọi API, kiểm tra dữ liệu đúng chuẩn, đối chiếu SĐT đã che
-     └─ tool ghi  -> _gated_write(): xem trước bằng dry_run=true (CHỈ để kiểm tra & hỏi khách) rồi
-                     dừng ở confirmation gate. Tool không bao giờ tự ghi.
+     ├─ identity check and the conversation exceeded the allowed failures -> verification_locked, API not called
+     ├─ read tool  -> _read():   call the API, validate the data against the standard, check the masked phone
+     └─ write tool -> _gated_write(): preview with dry_run=true (ONLY to validate & ask the customer), then
+                      stop at the confirmation gate. The tool never writes by itself.
 
-    answer_pending() -> tin nhắn kế tiếp của khách đi vào gate trước khi LLM chạy; khách đồng ý rõ
-                     ràng thì gate gọi _run_confirmed_write(): ghi THẬT với đúng tham số đã hỏi,
-                     KHÔNG gửi dry_run (confirmation.py quyết định, không phải LLM)
+    answer_pending() -> the customer's next message goes to the gate before the LLM runs; on clear agreement
+                     the gate calls _run_confirmed_write(): a REAL write with exactly the parameters asked about,
+                     WITHOUT dry_run (decided by confirmation.py, not by the LLM)
 
-Mọi lời gọi có timeout 5 giây và retry tối đa 2 lần khi lỗi 5xx / timeout (api_client.py).
+Every call has a 5-second timeout and at most 2 retries on 5xx errors / timeouts (api_client.py).
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ class ToolService:
             )
 
     def answer_pending(self, ctx: TurnContext) -> ReplyOutcome | None:
-        """Gọi đầu mỗi lượt, trước LLM: tin nhắn này có phải câu trả lời cho thao tác đang chờ không."""
+        """Called at the start of every turn, before the LLM: is this message an answer to a pending write?"""
         self._check_workspace(ctx)
         return self.gate.answer(ctx)
 
@@ -106,7 +106,7 @@ class ToolService:
         )
 
     def _parse(self, endpoint: Endpoint, resp: ApiResponse):
-        """Dữ liệu tiệm trả về phải đúng chuẩn; sai thì coi như API lỗi, không đưa cho LLM."""
+        """Data returned by the business must follow the standard; otherwise treat it as an API error and do not pass it to the LLM."""
         try:
             return ENDPOINTS[endpoint].response.model_validate(resp.data), None
         except ValidationError:
@@ -150,7 +150,7 @@ class ToolService:
     def _gated_write(
         self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
     ) -> ToolResult:
-        """LLM gọi tool ghi thì chỉ tạo đề xuất; lời ghi thật nằm sau điểm dừng của gate."""
+        """When the LLM calls a write tool it only creates a proposal; the real write sits behind the gate's stop point."""
         tool = str(endpoint)
         request = canonical_args(args)
         done = self.gate.finished_this_turn(ctx, tool, request)
@@ -177,7 +177,7 @@ class ToolService:
     def _run_confirmed_write(
         self, ctx: TurnContext, tool_name: str, raw_args: dict
     ) -> ToolResult:
-        """Gate gọi sau khi khách đã đồng ý: ghi THẬT với đúng tham số đã hỏi khách."""
+        """Called by the gate once the customer has agreed: a REAL write with exactly the parameters the customer was asked about."""
         endpoint = Endpoint(tool_name)
         try:
             args = self.arg_models[endpoint].model_validate(raw_args)

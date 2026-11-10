@@ -1,11 +1,11 @@
-"""Validator chống bịa (UC-03 tiêu chí 3): số tiền, ngày, giờ, trạng thái trong câu trả lời của
-agent phải có trong kết quả tool của lượt đó. Luật cố định, không dùng LLM, để kiểm thử được.
+"""Anti-hallucination validator (UC-03 criterion 3): amounts, dates, times and statuses in the agent's reply
+must appear in that turn's tool results. Fixed rules, no LLM, so it is testable.
 
     problems = find_ungrounded_facts(reply, [tool_output_1, tool_output_2])
-    if problems: ...  # vd ["số tiền 450.000đ", "trạng thái 'đang giao'"] -> cho LLM soạn lại
+    if problems: ...  # e.g. ["số tiền 450.000đ", "trạng thái 'đang giao'"] -> let the LLM redraft
 
-Cách làm: gom "sự thật" từ kết quả tool (số, ngày giờ ISO, giá trị enum trạng thái, chữ trong nhãn),
-rồi kiểm từng thông tin trong câu trả lời. Trạng thái so bằng enum của chuẩn API.
+How: collect the "facts" from the tool results (numbers, ISO dates/times, status enum values, words in labels),
+then check every piece of information in the reply. Statuses are compared using the API standard's enum.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def _times(text: str) -> set[tuple[int, int]]:
 
 
 class _Facts:
-    """Những gì kết quả tool thật sự nói."""
+    """What the tool results actually say."""
 
     def __init__(self, outputs: Iterable[Any]) -> None:
         self.amounts: set[int] = set()
@@ -127,7 +127,7 @@ class _Facts:
 
 
 def find_ungrounded_facts(reply: str, tool_outputs: Iterable[Any]) -> list[str]:
-    """Thông tin trong `reply` không có trong `tool_outputs` (dict / chuỗi JSON). Rỗng = ổn."""
+    """Information in `reply` that is not in `tool_outputs` (dicts / JSON strings). Empty = fine."""
     facts = _Facts(tool_outputs)
     day_months = {(d, m) for d, m, _ in facts.dates}
     problems = [

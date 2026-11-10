@@ -1,4 +1,4 @@
-"""Xuất kết quả có cấu trúc (de_tai_03 §6.1) + bảng chỉ số từng UC (BizCare §7)."""
+"""Export structured results (de_tai_03 §6.1) + the per-UC metrics table (BizCare §7)."""
 
 from __future__ import annotations
 

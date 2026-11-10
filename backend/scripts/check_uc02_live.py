@@ -1,18 +1,18 @@
-"""Kiểm tra UC-02 với hạ tầng thật (Qdrant + SeaweedFS + embedding + LLM). CHỈ ĐỌC, không ghi gì lên server.
+"""Check UC-02 against the real infrastructure (Qdrant + SeaweedFS + embedding + LLM). READ-ONLY: writes nothing to the servers.
 
-Chạy trong thư mục backend:   uv run python scripts/check_uc02_live.py
-Tuỳ chọn: --no-llm  (chỉ kiểm truy xuất, không tốn token)
+Run from the backend folder:   uv run python scripts/check_uc02_live.py
+Option: --no-llm  (retrieval only, no tokens spent)
 
-In ra: số tài liệu / vector mỗi workspace, top-5 kết quả truy xuất (điểm dense / BM25) cho vài câu hỏi mẫu,
-câu trả lời + trích dẫn của agent. Dán toàn bộ output cho người review để chỉnh ngưỡng KB_MIN_*.
+Prints: number of documents / vectors per workspace, top-5 retrieval results (dense / BM25 scores) for a few
+sample questions, and the agent's answer + citations. Paste the whole output to the reviewer to tune KB_MIN_*.
 """
 
 import argparse
 import socket
 import sys
-from urllib.parse import urlparse
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -25,7 +25,10 @@ WORKSPACES = ("moc-mien-florist", "iron-viet-fitness")
 QUESTIONS = {
     "moc-mien-florist": [
         ("trong kho", "Bó Nắng Sớm bên shop giá bao nhiêu vậy ạ?"),
-        ("trong kho", "Còn 20 ngày nữa là tới sự kiện, huỷ hợp đồng thì được hoàn bao nhiêu phần trăm cọc?"),
+        (
+            "trong kho",
+            "Còn 20 ngày nữa là tới sự kiện, huỷ hợp đồng thì được hoàn bao nhiêu phần trăm cọc?",
+        ),
         ("trong kho", "Cửa hàng chính của Mộc Miên ở đâu vậy shop?"),
         ("ngoài kho", "Mộc Miên có chi nhánh ở Hà Nội không?"),
         ("ngoài kho", "Hôm nay giá vàng SJC bao nhiêu vậy bạn?"),
@@ -49,15 +52,20 @@ def main() -> None:
     ap.add_argument("--no-llm", action="store_true")
     args = ap.parse_args()
 
+    import os
+
     from agents.uc02_faq.agent import FaqAgent, _shared_kb_clients
     from services.knowledge.document_store import DocumentStore
     from services.knowledge.retriever import KnowledgeRetriever
 
-    import os
-
     print("=" * 30, "0. KẾT NỐI", "=" * 30)
     down = []
-    for var in ("QDRANT_URL", "FS_S3_ENDPOINT", "EMBEDDING_ENDPOINT", "OPENAI_BASE_URL"):
+    for var in (
+        "QDRANT_URL",
+        "FS_S3_ENDPOINT",
+        "EMBEDDING_ENDPOINT",
+        "OPENAI_BASE_URL",
+    ):
         u = urlparse(os.getenv(var, ""))
         try:
             socket.create_connection((u.hostname, u.port or 80), timeout=3).close()
@@ -66,7 +74,9 @@ def main() -> None:
             down.append(var)
             print(f"  LỖI   {var} -> {u.hostname}:{u.port} ({type(e).__name__})")
     if {"QDRANT_URL", "EMBEDDING_ENDPOINT"} & set(down):
-        print("\nChưa kết nối được Qdrant / embedding: mở tunnel hoặc sửa URL trong .env rồi chạy lại.")
+        print(
+            "\nChưa kết nối được Qdrant / embedding: mở tunnel hoặc sửa URL trong .env rồi chạy lại."
+        )
         return
 
     vs, emb = _shared_kb_clients()
@@ -102,7 +112,9 @@ def main() -> None:
             steps[name] = out
             return out
         except Exception as e:  # noqa: BLE001
-            print(f"  {name:<28} {1000 * (time.perf_counter() - t):7.0f} ms  LỖI {type(e).__name__}: {str(e)[:200]}")
+            print(
+                f"  {name:<28} {1000 * (time.perf_counter() - t):7.0f} ms  LỖI {type(e).__name__}: {str(e)[:200]}"
+            )
             return None
 
     dense = step("embed dense (8980)", lambda: emb.embed_query(q))
@@ -110,16 +122,34 @@ def main() -> None:
     step("collection_exists", lambda: vs._client.collection_exists(col))
     info = step("get_collection", lambda: vs._client.get_collection(col))
     if info is not None:
-        print(f"     status={info.status} indexed_vectors={info.indexed_vectors_count} config.vectors={list((info.config.params.vectors or {}).keys())}"
-              f" sparse={list((info.config.params.sparse_vectors or {}).keys())}")
+        print(
+            f"     status={info.status} indexed_vectors={info.indexed_vectors_count} config.vectors={list((info.config.params.vectors or {}).keys())}"
+            f" sparse={list((info.config.params.sparse_vectors or {}).keys())}"
+        )
     if dense is not None:
         print(f"     dense dim={len(dense)}")
-        step("query dense", lambda: vs._client.query_points(col, query=dense, using="dense", limit=5, with_payload=False))
-        step("search cũ (/search) dense", lambda: vs._client.search(col, query_vector=("dense", dense), limit=5))
+        step(
+            "query dense",
+            lambda: vs._client.query_points(
+                col, query=dense, using="dense", limit=5, with_payload=False
+            ),
+        )
+        step(
+            "search cũ (/search) dense",
+            lambda: vs._client.search(col, query_vector=("dense", dense), limit=5),
+        )
     if sparse is not None:
         print(f"     sparse nnz={len(sparse.indices)}")
-        step("query sparse", lambda: vs._client.query_points(
-            col, query=models.SparseVector(indices=sparse.indices, values=sparse.values), using="sparse", limit=5, with_payload=False))
+        step(
+            "query sparse",
+            lambda: vs._client.query_points(
+                col,
+                query=models.SparseVector(indices=sparse.indices, values=sparse.values),
+                using="sparse",
+                limit=5,
+                with_payload=False,
+            ),
+        )
     step("đọc index S3 (blocked docs)", lambda: DocumentStore().get_index(ws))
 
     print("\n" + "=" * 30, "2. TRUY XUẤT + TRẢ LỜI", "=" * 30)
@@ -134,16 +164,24 @@ def main() -> None:
             except Exception as e:  # noqa: BLE001
                 print(f"  TRUY XUẤT LỖI: {type(e).__name__}: {str(e)[:150]}")
                 continue
-            print(f"  truy xuất {1000 * (time.perf_counter() - t):.0f} ms | relevant={r.is_relevant(hits)}"
-                  f" (ngưỡng dense {r.min_dense_score}, bm25 {r.min_sparse_score})")
+            print(
+                f"  truy xuất {1000 * (time.perf_counter() - t):.0f} ms | relevant={r.is_relevant(hits)}"
+                f" (ngưỡng dense {r.min_dense_score}, bm25 {r.min_sparse_score})"
+            )
             for h in hits:
-                print(f"   dense {fmt(h.dense_score)} bm25 {fmt(h.sparse_score)}  {h.doc_id} :: {h.location[:60]}")
+                print(
+                    f"   dense {fmt(h.dense_score)} bm25 {fmt(h.sparse_score)}  {h.doc_id} :: {h.location[:60]}"
+                )
             if args.no_llm:
                 continue
             out = agent.answer(q, [])
-            print(f"  -> [{out.get('reason') or 'answered'}, {out.get('latency_ms')} ms, lần {out.get('attempts')}] {out['reply']}")
+            print(
+                f"  -> [{out.get('reason') or 'answered'}, {out.get('latency_ms')} ms, lần {out.get('attempts')}] {out['reply']}"
+            )
             for c in out["citations"]:
-                print(f"     trích: {c['doc_id']} · {c['section'][:50]} | \"{c['quote'][:100]}\"")
+                print(
+                    f'     trích: {c["doc_id"]} · {c["section"][:50]} | "{c["quote"][:100]}"'
+                )
             if out.get("flagged"):
                 print(f"     gắn cờ injection: {len(out['flagged'])} đoạn")
 

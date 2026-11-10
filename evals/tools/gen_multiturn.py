@@ -1,4 +1,4 @@
-"""Sinh 12 hội thoại nhiều lượt (10–40 lượt), mỗi hội thoại có khách quay lại ở phiên sau (de_tai_03 §2.2)."""
+"""Generate 12 multi-turn conversations (10–40 turns), each with the customer returning in a later session (de_tai_03 §2.2)."""
 
 from __future__ import annotations
 

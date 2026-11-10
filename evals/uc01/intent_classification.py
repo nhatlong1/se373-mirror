@@ -60,7 +60,7 @@ def load_cases(path: Path = CASES) -> list[dict]:
 
 
 def split_turns(case: dict) -> tuple[str, list[str]]:
-    """(tin nhắn khách mới nhất, các lượt trước dạng 'customer: ...' / 'agent: ...')."""
+    """(latest customer message, previous turns as 'customer: ...' / 'agent: ...')."""
     msgs = case["messages"]
     last = max(i for i, m in enumerate(msgs) if m["role"] == "customer")
     return msgs[last]["text"], [f"{m['role']}: {m['text']}" for m in msgs[:last]]
@@ -81,7 +81,7 @@ def _option_ok(option: dict, result: dict) -> bool:
 
 
 def entity_counts(gold: dict, predicted: dict) -> dict:
-    """TP/FP/FN theo trường (bỏ date_time). Giá trị bịa hoặc sai đều tính FP."""
+    """Per-field TP/FP/FN (date_time excluded). Made-up or wrong values both count as FP."""
     tp = fp = fn = 0
     fabricated: list[str] = []
     for f in ENTITY_FIELDS:

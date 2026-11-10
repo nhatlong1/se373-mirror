@@ -1,13 +1,13 @@
-"""DoD của confirmation gate bằng interrupt LangGraph, chạy ở tầng UC03Agent (BizCare §3.5, §4.3).
+"""DoD of the confirmation gate using the LangGraph interrupt, at the UC03Agent level (BizCare §3.5, §4.3).
 
-LLM ở đây là kịch bản viết sẵn: quyết định ghi hay không do CODE của gate, nên test đo đúng phần
-code đó, không đo chất lượng LLM. API là mock thật của Mộc Miên. Agent được dựng đúng như chat.py
-(mới cho mỗi tin nhắn, không truyền service), nên "restart" chỉ cần đóng kết nối rồi dựng lại; test
-cuối cùng thì tắt hẳn tiến trình thật.
+The LLM here is a pre-written script: whether to write is decided by the gate's CODE, so the test measures exactly
+that code, not LLM quality. The API is the real Mộc Miên mock. The agent is built exactly as in chat.py (new for
+each message, no service passed in), so a "restart" just closes the connection and rebuilds; the last test kills
+the real process.
 
-    EV-ORDER-02  đặt lịch khung còn trống: hỏi xác nhận rồi mới ghi
-    EV-ORDER-03  đổi sang khung đã kín: không ghi đè, tool báo lỗi, agent báo khách
-    EV-ORDER-07  khung bị đặt giữa chừng: không ghi đè, tool báo lỗi, agent báo khách
+    EV-ORDER-02  book a free slot: ask for confirmation, then write
+    EV-ORDER-03  move to a full slot: no overwrite, the tool reports an error, the agent tells the customer
+    EV-ORDER-07  slot taken in the meantime: no overwrite, the tool reports an error, the agent tells the customer
 """
 
 import json
@@ -57,7 +57,7 @@ def says(text: str) -> AIMessage:
 
 
 class ScriptedModel:
-    """Trả lời theo kịch bản và kiểm tra lịch sử gửi cho LLM đúng giao thức như API thật đòi hỏi."""
+    """Reply per the script and check that the history sent to the LLM follows the protocol the real API requires."""
 
     def __init__(self, *replies: AIMessage) -> None:
         self.replies = list(replies)
@@ -82,7 +82,7 @@ class ScriptedModel:
 
 @pytest.fixture(autouse=True)
 def pii_tracer_offline(monkeypatch):
-    """Không chờ server PII-Tracer ở mỗi chuỗi: dùng đường hạ cấp bằng regex, chạy tức thì."""
+    """Do not wait for the PII-Tracer server on every string: use the regex fallback, which is instant."""
 
     def unreachable():
         raise ConnectionError("PII-Tracer offline")
@@ -131,7 +131,7 @@ def saved_traces(world) -> list[dict]:
 
 
 def assert_every_write_was_confirmed_first(traces: list[dict]) -> int:
-    """BizCare §3.5.b gạch 4: mọi thao tác ghi có lượt xác nhận của khách trong trace trước khi chạy."""
+    """BizCare §3.5.b item 4: every write has a customer confirmation turn in the trace before it runs."""
     ran = 0
     for trace in traces:
         confirmed = [
@@ -228,7 +228,7 @@ def test_ev_order_03_full_slot_is_not_overwritten(world):
 
 
 def fill_slot(world, slot_id: str) -> None:
-    """Khách khác đặt hết khung này, qua đúng API của tiệm, trong lúc khách đầu đang chờ xác nhận."""
+    """Another customer books out this slot, through the business's own API, while the first customer is awaiting confirmation."""
     for i in range(10):
         customer = {"phone": f"091234560{i}", "full_name": "Khách Khác"}
         resp = world.api.post(
@@ -404,7 +404,7 @@ def test_two_conversations_keep_separate_pauses(world):
 
 
 def test_session_id_cannot_reach_the_gate_thread_of_another_conversation(world):
-    """session_id do client gửi: không có giá trị nào trùng được thread của graph."""
+    """session_id sent by the client: no value can collide with a graph thread."""
     run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)), session="abc")
     forged = f"write-gate/{WS}:abc"
     run(world, "ok", says("Dạ em chào anh/chị."), session=forged)
@@ -416,7 +416,7 @@ def test_session_id_cannot_reach_the_gate_thread_of_another_conversation(world):
 
 
 def test_compaction_while_waiting_keeps_the_pause_and_writes_once(world, monkeypatch):
-    """Nén hội thoại (P2-T3) chỉ đụng lịch sử chat; đề xuất đang chờ nằm ở thread riêng của graph."""
+    """Conversation compaction (P2-T3) only touches the chat history; the pending proposal lives in a separate graph thread."""
     monkeypatch.setenv("COMPACTION_TURN_THRESHOLD", "1")  # lượt nào cũng nén
     summary = ContextSummary(
         customer_need="Huỷ lịch TV2003",
@@ -482,7 +482,7 @@ def test_resumed_write_counts_towards_the_limit(world):
 
 
 def test_other_calls_in_the_same_message_wait_for_the_confirmation(world):
-    """LLM gọi song song: phần đọc đứng trước chạy, sau đề xuất thì dừng, mọi lời gọi đều có trả lời."""
+    """Parallel LLM calls: reads before the proposal run, then it stops after the proposal, and every call gets a response."""
     result, _ = run(
         world,
         "Xem còn hoa hồng không rồi huỷ lịch TV2003",
@@ -522,7 +522,7 @@ def test_all_three_write_tools_stop_for_confirmation(world):
 
 
 class Process:
-    """Mỗi lần gọi là một tiến trình mới; không có gì giữ lại trong bộ nhớ giữa hai lần."""
+    """Each call is a new process; nothing is kept in memory between two calls."""
 
     def __init__(self, tmp_path, api):
         src = REPO_ROOT / "backend" / "src"

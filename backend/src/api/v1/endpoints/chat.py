@@ -1,7 +1,7 @@
-"""API chat của widget: mỗi tin nhắn đi qua workflow tổng (agents/orchestrator).
+"""Widget chat API: every message goes through the main workflow (agents/orchestrator).
 
-- POST /chat/message : khách gửi tin nhắn, nhận câu trả lời (hoặc câu "đang chờ nhân viên duyệt").
-- GET  /chat/updates : widget hỏi định kỳ các câu trả lời nhân viên vừa duyệt xong.
+- POST /chat/message : the customer sends a message and gets a reply (or a "waiting for staff review" message).
+- GET  /chat/updates : the widget polls for replies staff have just approved.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ _lock = threading.Lock()
 
 
 def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
-    """Một orchestrator cho mỗi workspace (graph biên dịch một lần). Test có thể patch hàm này."""
+    """One orchestrator per workspace (graph compiled once). Tests can patch this function."""
     with _lock:
         if workspace_id not in _orchestrators:
             _orchestrators[workspace_id] = BizCareOrchestrator(workspace_id)

@@ -1,4 +1,4 @@
-"""UC-02: FAQ/chính sách có trích dẫn (BizCare §3.4.b). Agent: agents/uc02_faq, bật bằng EVAL_UC02_AGENT=agents.uc02_faq.agent:create."""
+"""UC-02: FAQ/policy with citations (BizCare §3.4.b). Agent: agents/uc02_faq, enabled with EVAL_UC02_AGENT=agents.uc02_faq.agent:create."""
 
 from __future__ import annotations
 

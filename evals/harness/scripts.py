@@ -1,7 +1,8 @@
-"""Chạy kịch bản tất định (không LLM) của UC-03 và UC-04 thẳng trên tool + API giả lập.
+"""Run the deterministic (no LLM) UC-03 and UC-04 scenarios directly against the tools + simulated API.
 
-Các tiêu chí về RÀNG BUỘC CỦA CODE (không lộ khi sai SĐT, ghi chỉ sau xác nhận, retry đúng số lần, chống trùng ticket,
-chặn chuyển trạng thái) đo ở đây, độc lập với model nên lặp lại được 100%.
+Criteria about CODE CONSTRAINTS (no data leak on a wrong phone, writes only after confirmation, the right number
+of retries, ticket deduplication, blocked status transitions) are measured here, independent of the model, so
+they are 100% repeatable.
 """
 
 from __future__ import annotations

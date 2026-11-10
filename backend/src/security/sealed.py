@@ -1,12 +1,12 @@
-"""Niêm phong (mã hoá) dữ liệu thô phải còn nguyên sau restart nhưng không được nằm trần trên đĩa.
+"""Seal (encrypt) raw data that must survive a restart but must not sit in plain text on disk.
 
-Thao tác ghi đang chờ xác nhận cần đúng tham số khách đã đồng ý (SĐT, tên...) để chạy sau khi
-server khởi động lại, nên không thể chỉ lưu bản đã che. Checkpoint chỉ giữ bản mã; quét PII trên
-file SQLite vẫn sạch (BizCare §3.7).
+A write awaiting confirmation needs the exact parameters the customer agreed to (phone, name...) to run after
+a server restart, so storing only the masked version is not enough. The checkpoint keeps only the ciphertext;
+a PII scan of the SQLite file still comes back clean (BizCare §3.7).
 
-Khoá lấy từ biến môi trường PENDING_ACTION_KEY (Fernet key). Không đặt thì tự sinh một file khoá
-trong thư mục checkpoint để demo chạy được ngay; môi trường thật nên đặt biến môi trường để khoá
-không nằm cùng chỗ với dữ liệu.
+The key comes from the PENDING_ACTION_KEY environment variable (a Fernet key). If unset, a key file is generated
+in the checkpoint folder so the demo works out of the box; real deployments should set the environment variable
+so the key does not live next to the data.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ KEY_FILE = ".pending_action.key"
 
 
 class SealBroken(Exception):
-    """Không mở được bản mã (đổi khoá, dữ liệu hỏng). Bên gọi phải coi như đã mất dữ liệu."""
+    """The ciphertext cannot be opened (key changed, data corrupted). The caller must treat the data as lost."""
 
 
 def _fernet() -> Fernet:

@@ -1,1 +1,1 @@
-"""Chuẩn API nghiệp vụ dùng chung cho mọi doanh nghiệp (xem contract.py)."""
+"""Business API standard shared by every business (see contract.py)."""

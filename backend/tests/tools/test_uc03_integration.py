@@ -1,9 +1,9 @@
-"""UC-03 chạy thật: tool của platform <-> API giả lập của 2 tiệm, mỗi API là một service riêng
-(python -m mock_apis, dữ liệu SQLite), reset về data.json trước mỗi test.
+"""UC-03 for real: platform tools <-> the simulated APIs of the 2 businesses, each API a separate service
+(python -m mock_apis, SQLite data), reset to data.json before each test.
 
-Gồm eval case tối thiểu của UC-03 và DoD của P1-T4 / P1-T5:
-tra đơn đang giao · mã đúng SĐT sai · đơn của "vợ tôi" · đặt lịch khung trống · đổi sang khung đã
-kín (có gợi ý) · huỷ mất cọc phải duyệt · API lỗi 500 / quá giờ (retry rồi báo, không bịa).
+Covers the minimum UC-03 eval cases and the DoD of P1-T4 / P1-T5:
+order in delivery · right code wrong phone · "my wife's" order · book a free slot · move to a full slot
+(with suggestions) · cancel with lost deposit needs approval · API 500 error / timeout (retry then report, no making things up).
 """
 
 import json
@@ -41,7 +41,7 @@ def booking(api, code) -> dict:
 
 
 class Chat:
-    """Một hội thoại với agent của một tiệm: mỗi lần khách nhắn thì turn_id tăng 1."""
+    """A conversation with one business's agent: turn_id increases by 1 on every customer message."""
 
     def __init__(self, api, conversation="chat", **client_options):
         client = BusinessApiClient(api.url, backoff_seconds=0, **client_options)
@@ -69,7 +69,7 @@ class Chat:
         )
 
     def reply(self):
-        """Khách trả lời đề xuất đang chờ: gate tự quyết định và tự chạy, LLM không tham gia."""
+        """The customer answers a pending proposal: the gate decides and runs it on its own, without the LLM."""
         return self.service.answer_pending(self._ctx()).result
 
 

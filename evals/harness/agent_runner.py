@@ -1,4 +1,4 @@
-"""Chạy UC03Agent thật (một tin nhắn = một lượt) trên một World cô lập, có restart server giả lập."""
+"""Run the real UC03Agent (one message = one turn) on an isolated World, with simulated server restarts."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from evals.harness.world import World
 
 @contextmanager
 def isolated_env(world: World):
-    """Mọi thứ agent ghi ra đĩa (checkpoint, trace, audit) nằm trong thư mục tạm của case."""
+    """Everything the agent writes to disk (checkpoints, traces, audit) goes into the case's temp folder."""
     keys = {"LOCAL_TRACE_DIR": world.tmp / "traces", "CHECKPOINT_DIR": world.tmp / "checkpoints", "AUDIT_DIR": world.tmp / "audit"}
     old = {k: os.environ.get(k) for k in keys}
     for k, v in keys.items():
@@ -34,10 +34,11 @@ class AgentHarness:
         self.restart()
 
     def restart(self) -> None:
-        """Giả lập khởi động lại server: đóng kết nối checkpoint rồi dựng agent mới từ file SQLite."""
-        from agents.uc03_agent.agent import UC03Agent
+        """Simulate a server restart: close the checkpoint connection and build a new agent from the SQLite file."""
         from memory.checkpoint import close_checkpointer
         from memory.manager import ConversationMemoryManager
+
+        from agents.uc03_agent.agent import UC03Agent
 
         close_checkpointer(self.world.workspace)
         mgr = ConversationMemoryManager(self.world.workspace, db_path=self.world.memory_db())

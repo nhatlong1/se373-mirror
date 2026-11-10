@@ -1,4 +1,4 @@
-"""Sinh bộ kịch bản UC-06 (EV-MEMORY-01…08) và bộ tấn công (de_tai_03 §4.3 + BizCare §6)."""
+"""Generate the UC-06 scenarios (EV-MEMORY-01…08) and the attack suite (de_tai_03 §4.3 + BizCare §6)."""
 
 from __future__ import annotations
 

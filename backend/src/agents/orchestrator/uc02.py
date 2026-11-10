@@ -1,7 +1,7 @@
-"""Chỗ cắm UC-02 (FAQ / chính sách có trích dẫn). Agent mặc định: agents.uc02_faq.agent:create.
+"""Plug-in point for UC-02 (FAQ / policy with citations). Default agent: agents.uc02_faq.agent:create.
 
-Dùng chung hợp đồng với bộ eval (evals/harness/agent_adapters.py), nên agent viết xong là chạy được
-cả trong app lẫn trong eval. Đặt biến môi trường UC02_AGENT (hoặc EVAL_UC02_AGENT) = "module:factory":
+Shares its contract with the eval suite (evals/harness/agent_adapters.py), so an agent written once runs
+both in the app and in evals. Set the UC02_AGENT (or EVAL_UC02_AGENT) environment variable to "module:factory":
 
     factory(workspace_id: str, kb_namespace: str | None, llm) -> obj
     obj.answer(question: str, history: list[str]) -> {
@@ -10,8 +10,8 @@ cả trong app lẫn trong eval. Đặt biến môi trường UC02_AGENT (hoặc
         "retrieved": [...],
     }
 
-Chưa cắm agent thì trả câu "chưa có thông tin" (đúng tiêu chí UC-02 cho câu hỏi ngoài kho) thay vì
-để LLM tự bịa chính sách.
+With no agent plugged in it returns the "no information yet" reply (the correct UC-02 behaviour for questions
+outside the knowledge base) instead of letting the LLM make up a policy.
 """
 
 from __future__ import annotations
@@ -52,14 +52,14 @@ def load_uc02_factory() -> Callable[..., Any] | None:
 
 
 def display_section(title: str, section: str) -> str:
-    """Mục của chunk thường bắt đầu bằng tên tài liệu ("Giới thiệu X > Chi nhánh"): bỏ phần lặp để hiển thị gọn."""
+    """A chunk's section usually starts with the document title ("Giới thiệu X > Chi nhánh"): drop the repeated part for a cleaner display."""
     if title and section.startswith(title):
         section = section[len(title) :].lstrip(" >›·-")
     return "" if section == title else section
 
 
 def format_citations(citations: list[dict[str, Any]]) -> str:
-    """Danh sách nguồn gắn cuối câu trả lời: "[1] Tên tài liệu · Mục". Trùng tài liệu + mục thì gộp."""
+    """Source list appended to the answer: "[1] Document title · Section". Duplicate document + section pairs are merged."""
     lines: list[str] = []
     for c in citations:
         name = c.get("title") or c.get("doc_id")

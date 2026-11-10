@@ -1,4 +1,4 @@
-"""Tiện ích chung của các suite."""
+"""Shared suite utilities."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from evals.harness.results import Check, SuiteResult
 
 
 class Ctx:
-    """Ngữ cảnh một lần chạy: model dùng chung + bộ đo."""
+    """Context of one run: the shared model + metrics collector."""
 
     def __init__(self, offline: bool = False, only: str | None = None, tmp_root: Path | None = None):
         self.offline = offline
@@ -42,7 +42,7 @@ class Ctx:
 
 
 def llm_checks_na(result: SuiteResult, ctx: Ctx, names: list[tuple[str, str, str]]) -> None:
-    """Thêm các tiêu chí 'chưa đo' vì thiếu LLM."""
+    """Add the criteria that are 'not measured' because the LLM is missing."""
     result.blocked_reason = result.blocked_reason or f"Thiếu LLM: {ctx.llm_error}"
     for name, target, source in names:
         result.checks.append(Check(name, target, None, None, detail=ctx.llm_error, source=source))

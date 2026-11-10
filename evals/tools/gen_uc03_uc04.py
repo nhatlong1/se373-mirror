@@ -1,4 +1,4 @@
-"""Bổ sung UC-03 (gán EV-ORDER-0x, thêm kịch bản LLM + kịch bản tất định) và UC-04 (EV-TICKET-02/05/06/08...)."""
+"""Extend UC-03 (assign EV-ORDER-0x, add LLM + deterministic scenarios) and UC-04 (EV-TICKET-02/05/06/08...)."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
-"""Confirmation Gate: tool ghi KHÔNG BAO GIỜ chạy thật nếu khách chưa xác nhận rõ ràng.
+"""Confirmation Gate: a write tool NEVER runs for real unless the customer has clearly confirmed.
 
-Chạy với API giả lập Mộc Miên trong cùng tiến trình; đếm chính xác số lần ghi thật (body không có
-dry_run — lời xem trước thì có dry_run=true). Luồng ở tầng agent nằm trong
+Runs against the simulated Mộc Miên API in the same process; counts real writes exactly (body without
+dry_run — previews carry dry_run=true). The agent-level flow lives in
 tests/integration/test_write_confirmation_interrupt.py.
 """
 
@@ -51,7 +51,7 @@ class Clock:
 
 @pytest.fixture(autouse=True)
 def pii_tracer_offline(monkeypatch):
-    """Không chờ server PII-Tracer ở mỗi chuỗi: dùng đường hạ cấp bằng regex, chạy tức thì."""
+    """Do not wait for the PII-Tracer server on every string: use the regex fallback, which is instant."""
 
     def unreachable():
         raise ConnectionError("PII-Tracer offline")
@@ -61,7 +61,7 @@ def pii_tracer_offline(monkeypatch):
 
 @pytest.fixture()
 def real_writes():
-    """Ghi lại lời ghi thật gửi tới API; lời xem trước có dry_run nên không tính."""
+    """Record real writes sent to the API; previews carry dry_run so they do not count."""
 
     def attach(api):
         writes = []
@@ -171,7 +171,7 @@ def test_confirmation_turn_is_saved_for_trace(env):
 
 
 def test_llm_cannot_commit_by_calling_the_tool_again(env):
-    """Tool không bao giờ tự ghi: kể cả lượt khách nói ok, gọi lại tool vẫn chỉ là đề xuất."""
+    """A tool never writes by itself: even on the turn where the customer says ok, calling the tool again is still only a proposal."""
     first = cancel(env, ctx(1, "huỷ lịch TV2003"))
     again = cancel(env, ctx(2, "ok"))
     assert again.status == "confirmation_required"
@@ -208,7 +208,7 @@ def test_changed_args_replace_the_waiting_proposal(env):
 
 
 def test_different_phone_is_a_different_proposal(env):
-    """So khớp trên tham số THÔ: hai SĐT che ra giống nhau vẫn không được coi là một."""
+    """Match on RAW parameters: two phone numbers that mask to the same value are still not treated as one."""
     cancel(env, ctx(1, "huỷ lịch TV2003"))
     other = cancel(env, ctx(2, "số khác"), {**CANCEL, "phone": "0939111223"})
     assert other.status != "confirmation_required"
@@ -302,7 +302,7 @@ def test_llm_calling_again_after_the_write_gets_the_old_result(env):
 
 
 def test_state_guard_skips_an_action_already_in_state(env):
-    """Chốt 1: action_id đã nằm trong executed_action_ids thì node không gọi API."""
+    """Lock 1: if action_id is already in executed_action_ids, the node does not call the API."""
     action_id = cancel(env, ctx(1, "huỷ")).confirmation["action_id"]
     state = {"action_id": action_id, "executed_action_ids": [action_id]}
     assert env.gate._execute_write(state) == {}
@@ -332,7 +332,7 @@ def test_free_text_reason_may_change_between_turns(env):
 
 
 class Server:
-    """Một "lần chạy" server: kết nối SQLite và gate mới trên cùng các file."""
+    """One server "run": a new SQLite connection and gate on the same files."""
 
     def __init__(self, tmp_path, api):
         self.conn = sqlite3.connect(
@@ -387,7 +387,7 @@ def test_pending_write_survives_restart_and_runs_once(server_env):
 
 
 class SimulatedCrash(BaseException):
-    """Server chết ngay sau khi API đã ghi, trước khi checkpoint kịp lưu kết quả."""
+    """The server dies right after the API has written, before the checkpoint could store the result."""
 
 
 def test_crash_after_the_api_write_is_never_written_twice(server_env):
@@ -455,12 +455,12 @@ def test_no_raw_pii_on_disk(server_env):
 
 
 def test_action_ids_never_look_like_pii():
-    """Mã hex có khoảng 3% tình cờ chứa dãy số giống thẻ / CCCD, làm quét PII báo nhầm."""
+    """A hex id has about a 3% chance of containing a digit run that looks like a card / national ID, causing PII false positives."""
     assert scan_for_unmasked_pii([new_action_id() for _ in range(5000)]) == []
 
 
 def test_customer_reply_is_masked_before_reaching_the_checkpoint(server_env):
-    """Giá trị resume được LangGraph lưu nguyên, nên tin nhắn của khách phải che trước."""
+    """LangGraph stores the resume value as-is, so the customer's message must be masked first."""
     cccd = "012345678901"
     server = Server(server_env.tmp_path, server_env.api)
     propose_cancel(server)
@@ -499,7 +499,7 @@ def test_service_refuses_context_of_another_workspace(env):
 
 
 def test_tool_output_with_confirmation_reaches_trace_callbacks(env):
-    """Tracer (P1-T7) ghi `output` ở on_tool_end, nên phần confirmation nằm sẵn trong trace."""
+    """The tracer (P1-T7) records `output` in on_tool_end, so the confirmation part is already in the trace."""
 
     class Capture(BaseCallbackHandler):
         def __init__(self):

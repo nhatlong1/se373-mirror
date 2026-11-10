@@ -1,4 +1,4 @@
-"""Workflow tổng nối UC-01 -> UC-02/UC-03(+UC-04) -> nhân viên duyệt, với bộ nhớ UC-06."""
+"""Main workflow chaining UC-01 -> UC-02/UC-03(+UC-04) -> staff review, with UC-06 memory."""
 
 from .graph import HOLDING_REPLY, BizCareOrchestrator, TurnResult, intent_hint
 from .policy import review_reason

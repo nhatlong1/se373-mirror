@@ -1,6 +1,7 @@
-"""Luật quyết định lượt nào phải qua nhân viên duyệt trước khi gửi khách (bước người duyệt).
+"""Rules deciding which turns need staff review before being sent to the customer (human review step).
 
-Luật cố định trong code, không do LLM quyết, để kiểm thử được và khách không "nói khéo" để né duyệt.
+The rules are fixed in code, not decided by the LLM, so they are testable and a customer cannot "talk their
+way" around the review.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ REVIEW_INTENTS: dict[str, str] = {
 
 
 def review_enabled() -> bool:
-    """Tắt bằng HUMAN_REVIEW_ENABLED=false (vd khi chạy eval tự động)."""
+    """Disable with HUMAN_REVIEW_ENABLED=false (e.g. when running automated evals)."""
     return os.getenv("HUMAN_REVIEW_ENABLED", "true").strip().lower() not in (
         "0",
         "false",
@@ -34,12 +35,12 @@ def review_reason(
     ungrounded_facts: list[str] | None = None,
     awaiting_confirmation: bool = False,
 ) -> str | None:
-    """Lý do cần nhân viên duyệt, hoặc None nếu gửi thẳng cho khách.
+    """Reason the turn needs staff review, or None if it goes straight to the customer.
 
-    - Câu trả lời có số liệu không khớp kết quả tool (grounding check của UC-03) -> luôn duyệt.
-    - Agent đang hỏi khách xác nhận thao tác ghi, hoặc đang hỏi thêm thông tin còn thiếu -> không duyệt
-      (đó là câu hỏi, chưa phải câu trả lời; bắt duyệt chỉ làm khách chờ vô ích).
-    - Khách rất bức xúc, hoặc ý định nằm trong REVIEW_INTENTS -> duyệt.
+    - The answer has figures that do not match the tool results (UC-03 grounding check) -> always review.
+    - The agent is asking the customer to confirm a write, or asking for missing details -> no review
+      (that is a question, not an answer yet; forcing review would only make the customer wait).
+    - The customer is very upset, or the intent is in REVIEW_INTENTS -> review.
     """
     if not review_enabled():
         return None

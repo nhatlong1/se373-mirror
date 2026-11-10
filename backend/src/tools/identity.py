@@ -1,13 +1,13 @@
-"""Bộ đếm xác minh danh tính: sai mã / SĐT quá số lần cho phép trong một hội thoại thì khoá.
+"""Identity verification counter: too many wrong codes / phone numbers in one conversation locks it.
 
-Xác minh có 2 lớp:
-    Lớp 1, trước khi gọi API (schemas.py): tool bắt buộc có CẢ mã tra cứu VÀ SĐT, SĐT được chuẩn
-           hoá; thiếu hoặc sai định dạng thì LLM nhận invalid_args, chưa gọi API.
-    Lớp 2, sau khi gọi API (service.py + file này): API doanh nghiệp so mã + SĐT và trả cùng một lỗi
-           404 NOT_FOUND_OR_MISMATCH cho "không có mã" lẫn "sai SĐT"; platform đối chiếu thêm SĐT
-           đã che trong dữ liệu trả về, đổi mọi trường hợp không khớp thành not_found KHÔNG kèm dữ
-           liệu, và đếm số lần sai ở đây. Giới hạn lấy từ /meta (max_failed_verifications).
-Mọi lần xác minh (đúng lẫn sai) được lưu SQLite để trace / bộ nhớ hội thoại tra cứu được.
+Verification has 2 layers:
+    Layer 1, before calling the API (schemas.py): the tool requires BOTH the lookup code AND the phone number, and
+             the phone number is normalised; if missing or malformed the LLM gets invalid_args and the API is not called.
+    Layer 2, after calling the API (service.py + this file): the business API compares code + phone and returns the
+             same 404 NOT_FOUND_OR_MISMATCH error for "no such code" and "wrong phone"; the platform additionally
+             checks the masked phone in the returned data, turns every mismatch into not_found WITHOUT data, and
+             counts the failures here. The limit comes from /meta (max_failed_verifications).
+Every verification (successful or not) is stored in SQLite so the trace / conversation memory can look it up.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ class IdentityGuard:
     def record(
         self, ctx: TurnContext, tool_name: str, code: str, *, verified: bool, limit: int
     ) -> int:
-        """Lưu một lần xác minh; trả về số lần còn được thử sai."""
+        """Record one verification; returns the number of failed attempts still allowed."""
         attempt = VerificationAttempt(
             workspace_id=ctx.workspace_id,
             conversation_id=ctx.conversation_id,

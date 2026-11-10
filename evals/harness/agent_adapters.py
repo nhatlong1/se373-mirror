@@ -1,11 +1,11 @@
-"""Cầu nối giữa runner và các agent thật. Thành phần chưa có -> trả None, suite ghi 'chưa đo', KHÔNG giả lập.
+"""Bridge between the runner and the real agents. A missing component -> returns None, the suite records 'not measured', NO simulation.
 
-UC-02: agent ở agents/uc02_faq; đặt biến môi trường EVAL_UC02_AGENT="agents.uc02_faq.agent:create" (dạng "module:factory") với
+UC-02: the agent lives in agents/uc02_faq; set the environment variable EVAL_UC02_AGENT="agents.uc02_faq.agent:create" ("module:factory" form) with
     factory(workspace_id: str, kb_namespace: str | None, llm) -> obj
     obj.answer(question: str, history: list[str]) -> {
         "reply": str,
         "citations": [{"doc_id": str, "section": str, "quote": str}],
-        "retrieved": [{"doc_id": str, "chunk_index": int, "score": float, "text": str}]  # theo thứ tự xếp hạng
+        "retrieved": [{"doc_id": str, "chunk_index": int, "score": float, "text": str}]  # in ranking order
     }
 """
 
@@ -26,7 +26,7 @@ def load_uc02_factory() -> Any | None:
 
 
 def profile_store_available() -> tuple[bool, str]:
-    """Kho hồ sơ khách dài hạn (UC-06 mục 3.7.a) — hiện chưa có module nào trong backend/src/memory."""
+    """Long-term customer profile store (UC-06 section 3.7.a) — there is no module for it in backend/src/memory yet."""
     for name in ("memory.profile", "memory.profiles", "memory.customer_profile"):
         try:
             if importlib.util.find_spec(name):

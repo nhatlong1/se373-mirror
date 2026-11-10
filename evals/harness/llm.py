@@ -1,6 +1,6 @@
-"""Tạo model cho eval: cùng cách chọn provider như evals/uc03/tool_selection.py (EVAL_PROVIDER / EVAL_MODEL).
+"""Create the model for evals: same provider selection as evals/uc03/tool_selection.py (EVAL_PROVIDER / EVAL_MODEL).
 
-Không có API key -> LLMUnavailable. Runner khi đó đánh dấu suite cần LLM là `blocked`, KHÔNG bịa số liệu.
+No API key -> LLMUnavailable. The runner then marks LLM-dependent suites as `blocked` and does NOT make up numbers.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def provider_name() -> str:
 
 
 def make_model(collector: UsageCollector | None = None):
-    """Trả (model, tên). `collector` gắn vào model để đo token từng lượt."""
+    """Return (model, name). `collector` is attached to the model to measure tokens per turn."""
     provider = provider_name()
     callbacks = [collector] if collector else None
     try:

@@ -1,4 +1,4 @@
-"""Thành phần giả dùng chung cho test workflow tổng (không gọi LLM, không gọi API thật)."""
+"""Shared fakes for the main workflow tests (no LLM calls, no real API calls)."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class FakeClassifier:
 
 
 class FakeUC03:
-    """Giống UC03Agent ở những gì orchestrator dựa vào: ghi lượt chat vào bộ nhớ, trả dict kết quả."""
+    """Like UC03Agent in everything the orchestrator relies on: writes the chat turn to memory, returns a result dict."""
 
     def __init__(
         self, reply="Dạ đơn MM10131 đang giao ạ.", ungrounded=None, awaiting=False

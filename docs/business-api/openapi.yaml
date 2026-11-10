@@ -779,7 +779,7 @@ components:
       - member_code
       - email
       title: CustomerField
-      description: Thông tin khách cần thêm (ngoài SĐT) khi đặt lịch.
+      description: Extra customer details (besides the phone number) needed to make a booking.
     CustomerIn:
       properties:
         phone:
@@ -883,7 +883,8 @@ components:
       - label
       - type
       title: ExtraField
-      description: Trường riêng của tiệm khi đặt lịch; platform thêm vào tham số của tool create_booking.
+      description: Business-specific booking fields; the platform adds them to the create_booking tool
+        parameters.
     FieldType:
       type: string
       enum:
@@ -1222,7 +1223,7 @@ components:
       - start_date
       - end_date
       title: Period
-      description: Thời hạn của gói / thẻ (đơn dạng đăng ký dịch vụ).
+      description: Validity period of a package / card (subscription-type orders).
     PolicyCheck:
       properties:
         allowed:
@@ -1254,7 +1255,7 @@ components:
       - allowed
       - reason
       title: PolicyCheck
-      description: Điều kiện đổi / huỷ tính theo policy.yaml TẠI THỜI ĐIỂM tra cứu.
+      description: Reschedule / cancel conditions computed from policy.yaml AT THE TIME of the lookup.
     RequestStatus:
       type: string
       enum:
@@ -1557,7 +1558,7 @@ components:
       - outcome
       - summary
       title: WriteResult
-      description: Kết quả chung của mọi endpoint ghi.
+      description: Common result of every write endpoint.
   securitySchemes:
     APIKeyHeader:
       type: apiKey

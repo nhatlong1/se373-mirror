@@ -1,4 +1,4 @@
-"""UC-01: ý định + thực thể (BizCare §3.3.b). Dùng lại hàm chấm của evals/uc01/intent_classification.py."""
+"""UC-01: intents + entities (BizCare §3.3.b). Reuses the graders of evals/uc01/intent_classification.py."""
 
 from __future__ import annotations
 

@@ -55,7 +55,7 @@ class TenantProfile:
         return self.booking_example is not None
 
     def supports(self, intent: Intent) -> bool:
-        """Tiệm có nghiệp vụ tương ứng để xử lý ý định này không."""
+        """Whether the business has the operations needed to handle this intent."""
         if intent == Intent.ORDER_STATUS:
             return self.has_order
         if intent in (Intent.BOOKING, Intent.RESCHEDULE_CANCEL):
@@ -66,10 +66,10 @@ class TenantProfile:
 
     # ---- định dạng mã: suy ra từ mã mẫu trong /meta ------------------------------------------
     def code_pattern(self, kind: str) -> re.Pattern[str] | None:
-        """Mã đơn/lịch hợp lệ = cùng tiền tố chữ (2 ký tự đầu của mã mẫu) + 2-12 chữ/số.
+        """A valid order/booking code = the same letter prefix (first 2 characters of the sample code) + 2-12 letters/digits.
 
-        Ví dụ mã mẫu MM10001 -> ^MM[A-Z0-9]{2,12}$; BKS001 -> ^BK[A-Z0-9]{2,12}$ (nhận BK/BKS/BKF).
-        Không suy được thì trả None (không kiểm, để API quyết định).
+        E.g. sample code MM10001 -> ^MM[A-Z0-9]{2,12}$; BKS001 -> ^BK[A-Z0-9]{2,12}$ (accepts BK/BKS/BKF).
+        If nothing can be inferred, return None (no check; let the API decide).
         """
         example = self.order_example if kind == "order" else self.booking_example
         if not example:
@@ -110,5 +110,5 @@ ProfileLoader = Callable[[str], TenantProfile]
 
 
 def load_profile(workspace_id: str) -> TenantProfile:
-    """Mặc định: đọc /meta của doanh nghiệp (cache trong tools.workspace)."""
+    """Default: read the business's /meta (cached in tools.workspace)."""
     return TenantProfile.from_meta(load_workspace(workspace_id).meta)

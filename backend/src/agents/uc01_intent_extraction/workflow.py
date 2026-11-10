@@ -160,7 +160,7 @@ class UC01Workflow:
         history: list[str] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
-        """Chạy trọn UC-01 (phân loại + thực thi). `workspace` bắt buộc, không có mặc định."""
+        """Run the whole of UC-01 (classification + execution). `workspace` is required; there is no default."""
         return self.graph.invoke(
             self._initial_state(message, workspace, history, conversation_id)
         )
@@ -173,9 +173,9 @@ class UC01Workflow:
         history: list[str] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
-        """Chỉ phân loại: trả `result` (IntentResult dạng dict, None nếu thất bại), `route`, `plan`.
+        """Classify only: return `result` (IntentResult as a dict, None on failure), `route`, `plan`.
 
-        Nhánh `blocked_input` / `failure` vẫn trả sẵn `response` để gửi khách.
+        The `blocked_input` / `failure` branches still return a ready-made `response` to send to the customer.
         """
         return self.classify_graph.invoke(
             self._initial_state(message, workspace, history, conversation_id)
@@ -228,7 +228,7 @@ class UC01Workflow:
         return "blocked" if state.get("last_error") == "__empty__" else "classify"
 
     def _blocked_input(self, state: UC01State):
-        """Toàn bộ tin nhắn là mệnh lệnh injection: không gọi model, xếp out_of_scope."""
+        """The whole message is an injection command: do not call the model, classify as out_of_scope."""
         trace = list(state["trace"])
         result = IntentResult(
             intents=[Intent.OUT_OF_SCOPE],
@@ -532,7 +532,7 @@ class UC01Workflow:
         }
 
     def _failure(self, state: UC01State):
-        """Hết lượt tự sửa (hoặc không đọc được /meta): ghi lỗi + tạo ticket cho nhân viên."""
+        """Self-repair attempts exhausted (or /meta unreadable): log the error + create a ticket for staff."""
         trace = list(state["trace"])
         error = state.get("last_error", "")
         trace_event(
@@ -643,7 +643,7 @@ class UC01Workflow:
 
     @staticmethod
     def _ticket_category(intents: list[Intent], *, has_order: bool) -> Category:
-        """Theo thứ tự ưu tiên của skills/ticket-triage: đòi tiền trước, rồi việc đã xảy ra."""
+        """Priority order from skills/ticket-triage: money claims first, then things that already happened."""
         if Intent.REFUND_RETURN in intents:
             return Category.REFUND_RETURN
         if Intent.COMPLAINT in intents:

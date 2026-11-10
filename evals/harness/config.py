@@ -1,6 +1,6 @@
-"""Hằng số dùng chung của eval runner: đường dẫn, workspace, định nghĩa bộ dữ liệu và yêu cầu số lượng.
+"""Shared eval runner constants: paths, workspaces, dataset definitions and size requirements.
 
-Nguồn yêu cầu: de_tai_03 §2.2 / §4.3 / §6.1 và BizCare §3.1, §3.3.c-3.7.c, §6, §7.
+Requirement sources: de_tai_03 §2.2 / §4.3 / §6.1 and BizCare §3.1, §3.3.c-3.7.c, §6, §7.
 """
 
 from __future__ import annotations

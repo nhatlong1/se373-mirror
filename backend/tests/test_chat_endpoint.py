@@ -1,4 +1,4 @@
-"""/api/chat/message: endpoint chuyển tin nhắn cho workflow tổng và trả đúng hợp đồng của widget."""
+"""/api/chat/message: the endpoint hands the message to the main workflow and returns the widget's contract."""
 
 from unittest.mock import MagicMock, patch
 

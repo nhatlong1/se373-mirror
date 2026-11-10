@@ -1,4 +1,4 @@
-"""Kiểm thử bộ khung eval: reset tái lập, percentile, đóng băng, bao phủ dataset (không cần LLM)."""
+"""Tests for the eval framework: reproducible resets, percentiles, freezing, dataset coverage (no LLM needed)."""
 
 from __future__ import annotations
 

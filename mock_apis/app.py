@@ -1,8 +1,8 @@
 # ruff: noqa: E402  (import đặt sau sys.path bootstrap phía dưới)
-"""FastAPI app của một doanh nghiệp giả lập: 9 endpoint theo chuẩn + /_admin/* cho test và eval.
+"""FastAPI app of one simulated business: the 9 standard endpoints + /_admin/* for tests and evals.
 
-Endpoint chuẩn dùng thẳng model request / response trong business_api.contract, nên mock luôn
-trả đúng định dạng mà tool của platform chờ.
+The standard endpoints use the request / response models from business_api.contract directly, so the mock always
+returns exactly the format the platform's tools expect.
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
         )
 
     def new_request(kind: RequestType, ref_code: str, phone: str, *, needs_approval: bool, **extra) -> RequestRecord:
-        """Tạo yêu cầu; có yêu cầu cùng loại đang chờ duyệt thì trả lại cái cũ, không tạo trùng."""
+        """Create a request; if a request of the same type is already pending approval, return the existing one instead of creating a duplicate."""
         for r in store.all("requests"):
             same = r.ref_code == ref_code and r.type == kind
             if same and r.status == RequestStatus.PENDING_APPROVAL:
@@ -186,7 +186,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
         return Customer(phone=customer.phone, full_name=name, member_code=customer.member_code)
 
     def check_extra(extra: dict) -> dict[str, str]:
-        """Kiểm tra extra theo meta.booking.extra_fields; trả về bảng hiển thị nhãn -> giá trị."""
+        """Validate extra against meta.booking.extra_fields; returns a display table of label -> value."""
         fields = {f.name: f for f in store.meta.booking.extra_fields}
         unknown = set(extra) - set(fields)
         if unknown:
@@ -421,13 +421,13 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
     # ------------------------------------------------------------ admin: test, eval, nhân viên
     @app.post("/_admin/reset", tags=["admin"])
     def admin_reset():
-        """Quay về đúng dữ liệu trong data.json, xoá sự cố giả lập."""
+        """Go back to exactly the data in data.json and clear simulated faults."""
         store.reset()
         return {"now": store.now}
 
     @app.post("/_admin/load", tags=["admin"])
     def admin_load(patch: Annotated[dict, Body()]):
-        """Nạp kịch bản: {"now": ..., "bookings": [...], ...}; bản ghi trùng mã thì thay thế."""
+        """Load a scenario: {"now": ..., "bookings": [...], ...}; records with the same code are replaced."""
         return {"loaded": store.load(patch), "now": store.now}
 
     @app.get("/_admin/state", tags=["admin"])
@@ -446,7 +446,7 @@ def create_app(workspace: str, store: Store | None = None) -> FastAPI:
 
     @app.post("/_admin/requests/{code}/decision", tags=["admin"])
     def admin_decide(code: str, body: Decision):
-        """Nhân viên duyệt / từ chối yêu cầu; duyệt huỷ / đổi lịch thì thực hiện luôn."""
+        """Staff approve / reject a request; approving a cancellation / reschedule carries it out immediately."""
         with store.lock:
             request = store.request(code)
             if request is None or request.status != RequestStatus.PENDING_APPROVAL:

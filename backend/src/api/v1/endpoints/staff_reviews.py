@@ -1,8 +1,8 @@
-"""Hàng đợi nhân viên duyệt câu trả lời (bước người duyệt của workflow tổng).
+"""Queue of replies awaiting staff review (the human review step of the main workflow).
 
-- GET  /staff/reviews                       : danh sách (lọc theo status, mặc định pending)
-- GET  /staff/reviews/{review_id}           : chi tiết một yêu cầu
-- POST /staff/reviews/{review_id}/decision  : approve | edit | reject -> graph chạy tiếp, khách nhận câu trả lời
+- GET  /staff/reviews                       : list (filter by status, pending by default)
+- GET  /staff/reviews/{review_id}           : details of one request
+- POST /staff/reviews/{review_id}/decision  : approve | edit | reject -> the graph resumes, the customer gets the reply
 """
 
 from __future__ import annotations

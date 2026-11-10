@@ -1,4 +1,4 @@
-"""Validator chống bịa: trạng thái, ngày, giờ, số tiền trả lời khách phải có trong kết quả tool."""
+"""Anti-hallucination validator: statuses, dates, times and amounts in replies must appear in the tool results."""
 
 import json
 

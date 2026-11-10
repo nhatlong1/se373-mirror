@@ -1,4 +1,4 @@
-"""Bộ phân loại dùng structured output; không biết gì về từng tiệm (hồ sơ tiệm đưa vào mỗi lần gọi)."""
+"""Classifier using structured output; it knows nothing about individual businesses (the business profile is passed in on every call)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .tenant import TenantProfile
 
 
 class ClassificationFailure(RuntimeError):
-    """Output của model sai schema/nhất quán. `raw` là output sai (nếu có) để đưa vào vòng tự sửa."""
+    """The model output violates the schema / consistency rules. `raw` is the invalid output (if any), fed into the self-repair loop."""
 
     def __init__(self, message: str, raw: Any = None):
         super().__init__(message)

@@ -1,13 +1,13 @@
-"""API nghiệp vụ giả lập của các doanh nghiệp mẫu, cài đúng chuẩn trong docs/business-api/.
+"""Simulated business APIs of the sample businesses, implementing exactly the standard in docs/business-api/.
 
-Một chương trình, mỗi doanh nghiệp chạy một tiến trình riêng với dữ liệu riêng (data/<workspace>/):
+One program; each business runs as its own process with its own data (data/<workspace>/):
 
     python -m mock_apis moc-mien-florist --port 8010
     python -m mock_apis iron-viet-fitness --port 8001
 
-Dữ liệu gốc là file JSON; lần đầu chạy được nạp vào file SQLite (mock_apis/.state/), sau đó mọi
-lệnh đọc / ghi đi vào SQLite. Các endpoint /_admin/* dùng để reset, nạp kịch bản, xem dữ liệu, duyệt
-yêu cầu và giả lập lỗi (xem mock_apis/README.md).
+The source data is JSON; on first run it is loaded into a SQLite file (mock_apis/.state/), after which every read /
+write goes to SQLite. The /_admin/* endpoints are used to reset, load scenarios, inspect data, approve requests and
+inject faults (see mock_apis/README.md).
 """
 
 import sys

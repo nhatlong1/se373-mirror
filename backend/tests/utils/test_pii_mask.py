@@ -1,7 +1,7 @@
-"""utils/pii_mask.py: che dữ liệu nhạy cảm bằng model PII-Tracer (mục 4.4 + UC-06 của đề tài).
+"""utils/pii_mask.py: masking sensitive data with the PII-Tracer model (section 4.4 + UC-06 of the brief).
 
-Chạy với server PII-Tracer thật (llama-server, cấu hình qua PII_TRACER_URL). Server chết thì
-mask_text tự hạ cấp về che SĐT bằng regex — pii_mask không bao giờ làm hỏng luồng chat.
+Runs against a real PII-Tracer server (llama-server, configured via PII_TRACER_URL). If the server is down,
+mask_text falls back to regex phone masking — pii_mask never breaks the chat flow.
 """
 
 import os
@@ -17,7 +17,7 @@ NAME_MSG = "Tôi là Nguyễn Văn Bình, sđt 0912345678, cần đổi lịch."
 
 @pytest.fixture(scope="module")
 def pii_tracer():
-    """Server PII-Tracer phải chạy trước (PII_TRACER_URL); không có thì skip phần model."""
+    """The PII-Tracer server must be running first (PII_TRACER_URL); otherwise the model part is skipped."""
     endpoint = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")
     import urllib.error
     import urllib.request
@@ -93,7 +93,7 @@ def test_mask_args_recursive(pii_tracer):
 
 
 def test_degraded_fallback_masks_phone_without_server(monkeypatch):
-    """Server chết: mask_text không raise, vẫn che được SĐT bằng regex (hạ cấp)."""
+    """Server down: mask_text does not raise and still masks phone numbers with a regex (fallback)."""
     import utils.pii_mask as pm
 
     monkeypatch.setattr(

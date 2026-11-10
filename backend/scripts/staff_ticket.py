@@ -1,7 +1,7 @@
 """Act as staff on the ticket DB the backend uses (stand-in for the staff inbox, BizCare §5.3).
 
     python scripts/staff_ticket.py list moc-mien-florist
-    python scripts/staff_ticket.py set moc-mien-florist TK123456 in_progress [--note "đã gọi khách"]
+    python scripts/staff_ticket.py set moc-mien-florist TK123456 in_progress [--note "called the customer"]
 
 `set` goes through TicketService.staff_update, so invalid changes are blocked and logged, and a real
 change queues a notification for the customer's chat (the widget shows it within a few seconds).
@@ -20,10 +20,9 @@ sys.path[:0] = [str(BACKEND_DIR / "src"), str(BACKEND_DIR.parent)]
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from schemas.ticket import TicketStatus  # noqa: E402
-from utils.text import mask_phone  # noqa: E402
-
-from tools.ticket_service import InvalidTransition, default_ticket_service  # noqa: E402
+from schemas.ticket import TicketStatus
+from tools.ticket_service import InvalidTransition, default_ticket_service
+from utils.text import mask_phone
 
 
 def main() -> int:

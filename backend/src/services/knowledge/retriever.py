@@ -1,12 +1,12 @@
-"""Truy xuất kho tri thức cho UC-02: hybrid (dense + BM25) trên đúng collection của workspace.
+"""Knowledge-base retrieval for UC-02: hybrid (dense + BM25) on the workspace's own collection.
 
-- Chỉ đọc collection ``ws-<workspace_id>``: không có cách nào lấy chunk của workspace khác.
-- Gộp hai danh sách xếp hạng bằng Reciprocal Rank Fusion (RRF): ngữ nghĩa bắt câu hỏi diễn đạt khác tài liệu,
-  BM25 bắt tên sản phẩm, mã, con số.
-- Bỏ tài liệu đã hết hiệu lực: tài liệu RETRACTED / DELETED trong DocumentStore bị loại ngay trong bộ lọc Qdrant
-  (lớp phòng thủ thứ hai; lớp thứ nhất là pipeline xoá vector khi tài liệu hết hiệu lực).
-- Ngưỡng liên quan: điểm cosine cao nhất dưới ``min_dense_score`` và không có khớp từ khoá đủ mạnh thì coi như
-  kho không có thông tin, agent không được trả lời từ tri thức.
+- Reads only the ``ws-<workspace_id>`` collection: there is no way to get chunks from another workspace.
+- Merges the two rankings with Reciprocal Rank Fusion (RRF): semantic search catches questions phrased differently
+  from the documents, BM25 catches product names, codes and figures.
+- Excludes expired documents: RETRACTED / DELETED documents in the DocumentStore are filtered out directly in the
+  Qdrant filter (second line of defence; the first is the pipeline deleting vectors when a document expires).
+- Relevance threshold: if the best cosine score is below ``min_dense_score`` and there is no strong enough keyword
+  match, the knowledge base is treated as having no information and the agent must not answer from it.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class RetrievedChunk:
         return (self.doc_id, self.chunk_index)
 
     def as_eval_dict(self) -> dict[str, Any]:
-        """Dạng `retrieved` trong hợp đồng UC-02 (evals/harness/agent_adapters.py)."""
+        """The `retrieved` shape of the UC-02 contract (evals/harness/agent_adapters.py)."""
         return {
             "doc_id": self.doc_id,
             "chunk_index": self.chunk_index,
@@ -75,7 +75,7 @@ def _from_point(point: Any) -> RetrievedChunk:
 def rrf_fuse(
     dense: list[Any], sparse: list[Any], k: int = RRF_K
 ) -> list[RetrievedChunk]:
-    """Gộp hai danh sách ScoredPoint theo RRF, giữ lại điểm gốc của từng phía để đặt ngưỡng."""
+    """Merge two ScoredPoint lists with RRF, keeping each side's original score for thresholding."""
     merged: dict[tuple[str, int], RetrievedChunk] = {}
     for rank, point in enumerate(dense):
         c = _from_point(point)
@@ -95,9 +95,9 @@ _blocked_cache: dict[str, tuple[float, set[str]]] = {}
 
 
 def _default_blocked_docs(workspace_id: str) -> set[str]:
-    """Tài liệu đã rút / xoá theo DocumentStore, lưu tạm 60 giây (đọc index S3 tốn ~0,8 s mỗi lần).
+    """Documents withdrawn / deleted per the DocumentStore, cached for 60 seconds (reading the S3 index costs ~0.8 s each time).
 
-    Không đọc được thì trả rỗng: pipeline đã xoá vector của tài liệu hết hiệu lực, đây chỉ là lớp phòng thủ thứ hai.
+    Returns an empty set if unreadable: the pipeline already deleted the vectors of expired documents; this is only the second line of defence.
     """
     now = time.monotonic()
     hit = _blocked_cache.get(workspace_id)
@@ -169,7 +169,7 @@ class KnowledgeRetriever:
         return self._embedder
 
     def search(self, query: str, k: int = 5) -> list[RetrievedChunk]:
-        """Top-k chunk theo điểm RRF. Câu hỏi rỗng trả rỗng."""
+        """Top-k chunks by RRF score. An empty question returns nothing."""
         query = (query or "").strip()
         if not query:
             return []
@@ -191,7 +191,9 @@ class KnowledgeRetriever:
         return rrf_fuse(dense, sparse)[:k]
 
     def is_relevant(self, hits: list[RetrievedChunk]) -> bool:
-        """Có ít nhất một chunk vượt ngưỡng ngữ nghĩa hoặc khớp từ khoá đủ mạnh."""
+        """At least one chunk passes the semantic threshold or has a strong enough keyword match."""
         best_dense = max((h.dense_score or 0.0 for h in hits), default=0.0)
         best_sparse = max((h.sparse_score or 0.0 for h in hits), default=0.0)
-        return best_dense >= self.min_dense_score or best_sparse >= self.min_sparse_score
+        return (
+            best_dense >= self.min_dense_score or best_sparse >= self.min_sparse_score
+        )

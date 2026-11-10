@@ -1,7 +1,7 @@
-"""Hàng đợi nhân viên duyệt câu trả lời (SQLite, mỗi workspace một file, sống qua restart).
+"""Queue of replies awaiting staff review (SQLite, one file per workspace, survives restarts).
 
-Một bản ghi = một lượt chat bị workflow tổng dừng ở node `await_review`. Trạng thái chỉ đi một chiều
-pending -> approved | edited | rejected; `delivered` đánh dấu khách đã nhận câu trả lời cuối.
+One record = one chat turn the main workflow stopped at the `await_review` node. Status only moves one way:
+pending -> approved | edited | rejected; `delivered` marks that the customer has received the final reply.
 """
 
 from __future__ import annotations
@@ -131,7 +131,7 @@ class ReviewStore:
         final_reply: str,
         staff_note: str = "",
     ) -> bool:
-        """Chốt quyết định. Chỉ thành công khi bản ghi còn `pending` (chống duyệt hai lần)."""
+        """Record the decision. Succeeds only while the record is still `pending` (prevents double review)."""
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "UPDATE reviews SET status = ?, final_reply = ?, staff_note = ?, decided_at = ? WHERE review_id = ? AND status = ?",
@@ -147,7 +147,7 @@ class ReviewStore:
         return cur.rowcount == 1
 
     def take_undelivered(self, workspace_id: str, session_id: str) -> list[Review]:
-        """Câu trả lời đã duyệt mà khách chưa nhận; lấy xong đánh dấu đã giao."""
+        """Approved replies the customer has not received yet; marked as delivered once fetched."""
         with self._lock, self._conn:
             rows = self._conn.execute(
                 "SELECT * FROM reviews WHERE workspace_id = ? AND session_id = ? AND status != ? AND delivered = 0 ORDER BY decided_at",
@@ -167,7 +167,7 @@ _stores_lock = threading.Lock()
 
 
 def review_store_for(workspace_id: str) -> ReviewStore:
-    """Một ReviewStore dùng chung cho mỗi workspace: data/checkpoints/<workspace>/reviews.db."""
+    """One shared ReviewStore per workspace: data/checkpoints/<workspace>/reviews.db."""
     path = get_checkpoint_dir(workspace_id) / "reviews.db"
     key = str(path)
     with _stores_lock:

@@ -45,10 +45,19 @@ SUPPORTED_EXTENSIONS = {
 
 # Tài liệu đánh dấu hết hiệu lực trong frontmatter (status: superseded / valid_until: 2026-01-31) không được
 # index; vector cũ của nó bị xoá để agent không truy xuất được (BizCare §2.3, UC-02 "tài liệu hết hiệu lực").
-INACTIVE_STATUSES = {"superseded", "expired", "retracted", "inactive", "archived", "het-hieu-luc"}
+INACTIVE_STATUSES = {
+    "superseded",
+    "expired",
+    "retracted",
+    "inactive",
+    "archived",
+    "het-hieu-luc",
+}
 
 
-def frontmatter_inactive_reason(frontmatter: dict[str, str], today: str | None = None) -> str | None:
+def frontmatter_inactive_reason(
+    frontmatter: dict[str, str], today: str | None = None
+) -> str | None:
     status = (frontmatter.get("status") or "").strip().lower()
     if status in INACTIVE_STATUSES:
         return f"status={status}"
@@ -408,26 +417,34 @@ class IngestionPipeline:
                 error=str(exc),
             )
 
-    def _purge_inactive(self, workspace_id: str, doc_id: str, actor: str, reason: str) -> None:
-        """Xoá vector của tài liệu hết hiệu lực và chuyển nó sang RETRACTED nếu đã có trong kho."""
+    def _purge_inactive(
+        self, workspace_id: str, doc_id: str, actor: str, reason: str
+    ) -> None:
+        """Delete the vectors of an expired document and mark it RETRACTED if it is already in the store."""
         if self.dry_run:
             return
         assert self.vector_store is not None and self.document_store is not None
         try:
             self.vector_store.delete_document_chunks(workspace_id, doc_id)
         except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to purge vectors of inactive doc '%s': %s", doc_id, exc)
+            logger.error(
+                "Failed to purge vectors of inactive doc '%s': %s", doc_id, exc
+            )
         try:
-            self.document_store.retract(workspace_id, doc_id, actor=actor, reason=reason)
+            self.document_store.retract(
+                workspace_id, doc_id, actor=actor, reason=reason
+            )
         except ValueError:
             pass  # chưa từng được nạp (hoặc đã xoá): không có gì để rút
         except Exception as exc:  # noqa: BLE001
             logger.error("Failed to retract inactive doc '%s': %s", doc_id, exc)
 
-    def retract_document(self, workspace_id: str, doc_id: str, actor: str, reason: str = "") -> None:
-        """Rút một tài liệu khỏi kho: trạng thái RETRACTED trong S3 và xoá toàn bộ vector trong Qdrant.
+    def retract_document(
+        self, workspace_id: str, doc_id: str, actor: str, reason: str = ""
+    ) -> None:
+        """Withdraw a document from the store: RETRACTED status in S3 and all of its vectors deleted from Qdrant.
 
-        Sau lệnh này câu hỏi liên quan không còn truy xuất được nội dung cũ (không cần index lại).
+        After this, related questions can no longer retrieve the old content (no re-indexing needed).
         """
         if self.dry_run:
             return

@@ -1,17 +1,17 @@
-"""UC-02 — Trả lời FAQ / giá / chính sách có trích dẫn nguồn.
+"""UC-02 — Answer FAQ / pricing / policy questions with source citations.
 
-Luồng một câu hỏi (mỗi bước có cổng kiểm tra bằng code, LLM chỉ viết câu trả lời):
+Flow for one question (each step has a code-level gate; the LLM only writes the answer):
 
-    retrieve (hybrid, đúng workspace, bỏ tài liệu hết hiệu lực)
-      └─ dưới ngưỡng liên quan ───────────────────────────────► "chưa có thông tin"
-    sanitize (bỏ chỉ dẫn ẩn / injection trong tài liệu)
+    retrieve (hybrid, correct workspace, expired documents excluded)
+      └─ below the relevance threshold ───────────────────────► "no information yet"
+    sanitize (strip hidden instructions / injection in documents)
     draft (LLM, structured output: answerable, answer, citations[source, quote])
-      └─ answerable = false ──────────────────────────────────► "chưa có thông tin"
-    validate (code): trích dẫn là nguyên văn nguồn, con số khớp nguồn
-      └─ sai → sửa 1 lần (đưa lỗi cho LLM) → vẫn sai ─────────► "chưa có thông tin"
-    trả {reply, citations[doc_id, section, quote], retrieved}
+      └─ answerable = false ──────────────────────────────────► "no information yet"
+    validate (code): citations are verbatim from the source, figures match the source
+      └─ invalid → one repair round (errors fed back to the LLM) → still invalid ─► "no information yet"
+    return {reply, citations[doc_id, section, quote], retrieved}
 
-Hợp đồng dùng chung cho app (orchestrator/uc02.py, biến UC02_AGENT) và eval (EVAL_UC02_AGENT):
+Contract shared by the app (orchestrator/uc02.py, UC02_AGENT variable) and evals (EVAL_UC02_AGENT):
     create(workspace_id, kb_namespace, llm) -> FaqAgent;  FaqAgent.answer(question, history) -> dict
 """
 
@@ -49,13 +49,20 @@ SHORT_FOLLOWUP_WORDS = 5
 
 
 class DraftCitation(BaseModel):
-    source: int = Field(description="Số thứ tự nguồn [n] chứa thông tin")
-    quote: str = Field(description="Đoạn chép NGUYÊN VĂN từ nguồn đó, 1 câu hoặc 1 dòng")
+    source: int = Field(
+        description="Number [n] of the source containing the information"
+    )
+    quote: str = Field(
+        description="Passage copied VERBATIM from that source, 1 sentence or 1 line"
+    )
 
 
 class FaqDraft(BaseModel):
-    answerable: bool = Field(description="true nếu NGUỒN trả lời được câu hỏi")
-    answer: str = Field(default="", description="Câu trả lời cho khách, rỗng nếu answerable=false")
+    answerable: bool = Field(description="true if the SOURCES answer the question")
+    answer: str = Field(
+        default="",
+        description="Answer for the customer (in Vietnamese), empty if answerable=false",
+    )
     citations: list[DraftCitation] = Field(default_factory=list)
 
 
@@ -75,7 +82,7 @@ def _default_llm():
 
 @lru_cache(maxsize=1)
 def _shared_kb_clients():
-    """Một QdrantClient + một embedder (model BM25 nặng) dùng chung cho mọi lượt chat."""
+    """One QdrantClient + one embedder (heavy BM25 model) shared by every chat turn."""
     from services.knowledge.embedder import KnowledgeEmbedder
     from services.knowledge.vector_store import VectorStore
 
@@ -108,7 +115,9 @@ class FaqAgent:
         self.namespace = kb_namespace or workspace_id
         if retriever is None:
             vector_store, embedder = _shared_kb_clients()
-            retriever = KnowledgeRetriever(self.namespace, vector_store=vector_store, embedder=embedder)
+            retriever = KnowledgeRetriever(
+                self.namespace, vector_store=vector_store, embedder=embedder
+            )
         self.retriever = retriever
         self._llm = llm
         self._structured = None
@@ -132,22 +141,30 @@ class FaqAgent:
 
     @staticmethod
     def build_query(question: str, history: list[str]) -> str:
-        """Câu hỏi nối tiếp ngắn ("còn size 42 thì sao?") được ghép với câu trước để truy xuất đúng chủ đề."""
+        """Short follow-up questions ("còn size 42 thì sao?") are joined with the previous question so retrieval stays on topic."""
         q = (question or "").strip()
         if history and len(q.split()) <= SHORT_FOLLOWUP_WORDS:
             return f"{history[-1]} {q}".strip()
         return q
 
-    def _draft(self, question: str, history: list[str], sources: list[tuple[int, str, str, str]], problems: str) -> FaqDraft | None:
+    def _draft(
+        self,
+        question: str,
+        history: list[str],
+        sources: list[tuple[int, str, str, str]],
+        problems: str,
+    ) -> FaqDraft | None:
         messages = [
             ("system", SYSTEM_PROMPT.format(business_name=self.business_name)),
             (
                 "human",
                 USER_TEMPLATE.format(
-                    history="\n".join(f"- {h}" for h in history[-4:]) or "(không có)",
+                    history="\n".join(f"- {h}" for h in history[-4:]) or "(none)",
                     sources=format_sources(sources),
                     question=question,
-                    feedback=RETRY_FEEDBACK.format(problems=problems) if problems else "",
+                    feedback=RETRY_FEEDBACK.format(problems=problems)
+                    if problems
+                    else "",
                 ),
             ),
         ]
@@ -156,8 +173,10 @@ class FaqAgent:
             out = FaqDraft.model_validate(out)
         return out
 
-    def _draft_with_retry(self, question, history, sources, problems) -> FaqDraft | None:
-        """Lỗi tạm thời (mạng, proxy, thư viện nạp chậm) thử lại đúng 1 lần; lỗi lần 2 mới trả 'chưa có thông tin'."""
+    def _draft_with_retry(
+        self, question, history, sources, problems
+    ) -> FaqDraft | None:
+        """Transient errors (network, proxy, slow library loading) are retried exactly once; only a second failure returns 'no information yet'."""
         try:
             return self._draft(question, history, sources, problems)
         except Exception as exc:  # noqa: BLE001
@@ -168,7 +187,7 @@ class FaqAgent:
     def _check_citations(
         draft: FaqDraft, answer: str, by_num: dict[int, tuple[RetrievedChunk, str]]
     ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
-        """Trả (trích dẫn hợp lệ, văn bản nguồn đã trích, lỗi)."""
+        """Return (valid citations, quoted source text, errors)."""
         cites: list[dict[str, Any]] = []
         texts: list[str] = []
         errors: list[str] = []
@@ -200,8 +219,15 @@ class FaqAgent:
             errors.append("không có trích dẫn nào")
         return cites, texts, errors
 
-    def _result(self, reply: str, retrieved: list[dict[str, Any]], **meta: Any) -> dict[str, Any]:
-        return {"reply": reply, "citations": meta.pop("citations", []), "retrieved": retrieved, **meta}
+    def _result(
+        self, reply: str, retrieved: list[dict[str, Any]], **meta: Any
+    ) -> dict[str, Any]:
+        return {
+            "reply": reply,
+            "citations": meta.pop("citations", []),
+            "retrieved": retrieved,
+            **meta,
+        }
 
     # ------------------------------------------------------------------ main
     def answer(self, question: str, history: list[str] | None = None) -> dict[str, Any]:
@@ -213,8 +239,12 @@ class FaqAgent:
         def no_info(reason: str, **extra: Any) -> dict[str, Any]:
             logger.info("UC-02 no-info (%s) ws=%s", reason, self.workspace_id)
             return self._result(
-                NO_INFO_REPLY, retrieved, no_info=True, reason=reason,
-                latency_ms=round((time.perf_counter() - t0) * 1000), **extra,
+                NO_INFO_REPLY,
+                retrieved,
+                no_info=True,
+                reason=reason,
+                latency_ms=round((time.perf_counter() - t0) * 1000),
+                **extra,
             )
 
         if not hits or not self.retriever.is_relevant(hits):
@@ -246,17 +276,31 @@ class FaqAgent:
             cites, cited_texts, errors = self._check_citations(draft, answer, by_num)
             bad_numbers = unsupported_numbers(answer, cited_texts, question)
             if bad_numbers:
-                errors.append(f"con số không có trong nguồn được trích: {', '.join(bad_numbers)}")
+                errors.append(
+                    f"con số không có trong nguồn được trích: {', '.join(bad_numbers)}"
+                )
             if cites and not bad_numbers:
                 return self._result(
-                    answer, retrieved, citations=cites, no_info=False, flagged=flagged,
-                    attempts=attempt, latency_ms=round((time.perf_counter() - t0) * 1000),
+                    answer,
+                    retrieved,
+                    citations=cites,
+                    no_info=False,
+                    flagged=flagged,
+                    attempts=attempt,
+                    latency_ms=round((time.perf_counter() - t0) * 1000),
                 )
             problems = "; ".join(errors)
             logger.info("UC-02 draft rejected (attempt %d): %s", attempt, problems)
-        return no_info("validation_failed", flagged=flagged, attempts=self.max_attempts, problems=problems)
+        return no_info(
+            "validation_failed",
+            flagged=flagged,
+            attempts=self.max_attempts,
+            problems=problems,
+        )
 
 
-def create(workspace_id: str, kb_namespace: str | None = None, llm: Any = None) -> FaqAgent:
-    """Factory theo hợp đồng UC02_AGENT / EVAL_UC02_AGENT."""
+def create(
+    workspace_id: str, kb_namespace: str | None = None, llm: Any = None
+) -> FaqAgent:
+    """Factory following the UC02_AGENT / EVAL_UC02_AGENT contract."""
     return FaqAgent(workspace_id, kb_namespace, llm)

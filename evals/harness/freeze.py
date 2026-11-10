@@ -1,7 +1,7 @@
-"""Đóng băng dataset: ghi SHA-256 của mọi file dữ liệu chấm vào evals/DATASET_FREEZE.json.
+"""Freeze the dataset: record the SHA-256 of every scored data file in evals/DATASET_FREEZE.json.
 
-Sau khi đóng băng, runner kiểm tra băm trước khi chạy; dataset bị sửa thì báo "drift" và baseline/after không còn so
-sánh được với nhau. Muốn đổi dataset: sửa → `python -m evals.run --freeze --reason "..."` (ghi lại lý do trong `history`).
+Once frozen, the runner checks the hashes before running; if the dataset was edited it reports "drift" and the
+baseline/after runs are no longer comparable. To change the dataset: edit → `python -m evals.run --freeze --reason "..."` (the reason is recorded in `history`).
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def load_freeze() -> dict[str, Any] | None:
 
 
 def verify() -> list[str]:
-    """Danh sách sai khác so với bản đóng băng (rỗng = đúng). Chưa đóng băng -> một dòng báo chưa đóng băng."""
+    """List of differences from the frozen version (empty = OK). Not frozen yet -> a single line saying so."""
     frozen = load_freeze()
     if frozen is None:
         return ["dataset CHƯA được đóng băng (python -m evals.run --freeze)"]

@@ -20,7 +20,6 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.compaction import (  # noqa: E402
@@ -31,6 +30,8 @@ from memory.compaction import (  # noqa: E402
     validate_summary,
 )
 from memory.manager import ConversationMemoryManager  # noqa: E402
+
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 
 CASES_PATH = Path(__file__).resolve().parent / "ev_memory_01_cases.jsonl"
 
@@ -161,7 +162,7 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
 
 
 def test_ev_memory_01_validator_defense_zero_fault_replacement():
-    """Test DoD 3: 0 history replacements when summary is invalid or corrupt (BizCare §3.7.a gạch 4)."""
+    """Test DoD 3: 0 history replacements when summary is invalid or corrupt (BizCare §3.7.a item 4)."""
     case = next(c for c in load_eval_cases() if c.get("id") == "ev_mem_01_validator_corruption_safety")
     verified_info = case["verified_info"]
     pending_tickets = case["pending_tickets"]

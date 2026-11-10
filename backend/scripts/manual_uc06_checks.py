@@ -1,6 +1,6 @@
-"""Kiểm tra tay 5 kịch bản nghiệm thu bảo mật/bộ nhớ của UC-06 (P2-T1, P2-T2), không cần LLM hay server.
+r"""Manually check the 5 UC-06 security/memory acceptance scenarios (P2-T1, P2-T2); no LLM or server needed.
 
-Từ thư mục backend/:
+From the backend/ folder:
     .venv\Scripts\python scripts\manual_uc06_checks.py      (Windows)
     .venv/bin/python scripts/manual_uc06_checks.py           (macOS/Linux)
 """
@@ -30,11 +30,11 @@ from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
-from memory.checkpoint import close_all_checkpointers
-
-from agents.uc03_agent.agent import UC03Agent
 from mock_apis.app import create_app
 from mock_apis.store import Store
+
+from agents.uc03_agent.agent import UC03Agent
+from memory.checkpoint import close_all_checkpointers
 from tools.api_client import BusinessApiClient
 from tools.confirmation import ConfirmationGate, PendingActionStore
 from tools.identity import IdentityGuard
@@ -45,7 +45,7 @@ from tools.workspace import load_workspace
 def create_test_agent(
     workspace_id: str, mock_llm=None, memory_manager=None
 ) -> UC03Agent:
-    """Tạo agent với mock in-process store để chạy độc lập không phụ thuộc server HTTP."""
+    """Create an agent with an in-process mock store so it runs without the HTTP server."""
     store = Store(workspace_id, ":memory:")
     http = TestClient(create_app(workspace_id, store))
     api_client = BusinessApiClient(

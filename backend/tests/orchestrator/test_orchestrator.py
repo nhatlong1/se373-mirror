@@ -1,8 +1,8 @@
-"""Workflow tổng (agents/orchestrator) chạy offline: UC-01 dùng classifier giả, UC-03 là agent giả ghi
-bộ nhớ hội thoại thật, checkpointer SQLite thật (thư mục tạm của conftest).
+"""The main workflow (agents/orchestrator) running offline: UC-01 uses a fake classifier, UC-03 is a fake agent writing
+to the real conversation memory, with a real SQLite checkpointer (conftest's temp folder).
 
-Kiểm: định tuyến UC-01 -> UC-02/UC-03, truyền gợi ý ý định, bước nhân viên duyệt (interrupt/resume),
-sống qua restart, bộ nhớ UC-06 khớp với những gì khách thực sự thấy.
+Checks: UC-01 -> UC-02/UC-03 routing, passing the intent hint, the staff review step (interrupt/resume),
+surviving restarts, and UC-06 memory matching what the customer actually saw.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from orch_fakes import WS, FakeKB, FakeUC03, build, complaint, intent, last_ai
 from agents.orchestrator import HOLDING_REPLY, NO_INFO_REPLY, FaqAnswerer, ReviewStatus
 from agents.orchestrator.graph import REJECTED_REPLY
 from memory.checkpoint import close_all_checkpointers
-
 
 # ---------------------------------------------------------------------- định tuyến
 

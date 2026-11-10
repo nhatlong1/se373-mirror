@@ -1,13 +1,13 @@
-"""API chat + hàng đợi duyệt của nhân viên, chạy trên orchestrator dùng thành phần giả."""
+"""Chat API + staff review queue, running on an orchestrator built from fakes."""
 
 from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from orch_fakes import WS, build, complaint, intent
 
 from api.v1.endpoints import chat
 from main import app
-from orch_fakes import WS, build, complaint, intent
 
 client = TestClient(app)
 HEADERS = {"X-Workspace-ID": WS}

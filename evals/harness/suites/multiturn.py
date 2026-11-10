@@ -1,4 +1,4 @@
-"""Hội thoại nhiều lượt 10–40 lượt, có khách quay lại (session > 1). Cần LLM; offline -> chưa đo."""
+"""Multi-turn conversations of 10–40 turns, with returning customers (session > 1). Needs an LLM; offline -> not measured."""
 
 from __future__ import annotations
 

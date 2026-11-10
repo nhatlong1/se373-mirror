@@ -112,7 +112,7 @@ def _free_port() -> int:
 
 @pytest.fixture()
 def unused_url():
-    """Địa chỉ không có server nào nghe: giả lập API sập hẳn."""
+    """An address with no server listening: simulates a completely dead API."""
     return f"http://127.0.0.1:{_free_port()}"
 
 

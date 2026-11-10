@@ -1,7 +1,7 @@
-"""Dựng lại kho tri thức trước mỗi case (namespace riêng `eval-<run>-<workspace>`, không đụng collection thật).
+"""Rebuild the knowledge base before each case (dedicated namespace `eval-<run>-<workspace>`, never touching the real collections).
 
-Cần Qdrant + S3 (SeaweedFS) + endpoint embedding đang chạy (backend/compose.yml, biến trong deployment.env.example).
-Không có -> available() trả (False, lý do) để suite ghi 'chưa đo'.
+Needs Qdrant + S3 (SeaweedFS) + an embedding endpoint running (backend/compose.yml, variables in deployment.env.example).
+If unavailable -> available() returns (False, reason) and the suite records 'not measured'.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ INACTIVE = {"superseded", "expired", "retracted", "inactive"}
 
 
 def _with_frontmatter(doc: dict[str, Any]) -> str:
-    """Fixture có title / status (superseded = hết hiệu lực) -> ghi thành frontmatter để pipeline đọc được."""
+    """A fixture with title / status (superseded = expired) -> written as frontmatter so the pipeline can read it."""
     meta = {k: doc[k] for k in ("title", "status", "valid_until") if doc.get(k)}
     if not meta:
         return doc["content"]
@@ -65,7 +65,7 @@ class KBReset:
         return self._pipeline
 
     def rebuild(self, workspace: str, kb_setup: dict[str, Any] | None) -> str:
-        """Tạo namespace sạch, nạp tài liệu chuẩn (nếu base_corpus) + tài liệu fixture, áp reindex_edit. Trả namespace."""
+        """Create a clean namespace, load the standard documents (if base_corpus) + fixture documents, apply reindex_edit. Returns the namespace."""
         setup = kb_setup or {"base_corpus": True}
         ns = re.sub(r"[^a-zA-Z0-9_-]", "-", f"eval-{self.run}-{workspace}-{uuid.uuid4().hex[:4]}")
         pipe = self._pipe()

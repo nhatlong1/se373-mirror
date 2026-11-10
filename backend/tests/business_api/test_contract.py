@@ -1,4 +1,4 @@
-"""Chuẩn API nghiệp vụ: tài liệu, ví dụ và file OpenAPI luôn khớp với contract.py."""
+"""Business API standard: the docs, examples and OpenAPI file always match contract.py."""
 
 import json
 from pathlib import Path

@@ -1,8 +1,8 @@
-"""Kiểm tra bằng code (không dùng LLM) cho câu trả lời UC-02.
+"""Code-level checks (no LLM) for UC-02 answers.
 
-- ``match_quote``: trích dẫn phải là đoạn nguyên văn trong nguồn đã làm sạch (so sau khi chuẩn hoá khoảng trắng).
-- ``repair_quote``: LLM chép sai một chút thì lấy dòng trong nguồn giống nhất (vẫn là nguyên văn nguồn).
-- ``unsupported_numbers``: con số trong câu trả lời phải có trong nguồn được trích hoặc trong câu hỏi.
+- ``match_quote``: a citation must be a verbatim passage of the cleaned source (compared after normalising whitespace).
+- ``repair_quote``: if the LLM copied slightly wrong, take the most similar line of the source (still verbatim source text).
+- ``unsupported_numbers``: every figure in the answer must appear in the quoted source or in the question.
 """
 
 from __future__ import annotations
@@ -32,12 +32,12 @@ def numbers(text: str) -> set[str]:
 
 
 def strip_cite_marks(text: str) -> str:
-    """Bỏ các dấu [1], [1, 2] LLM lỡ chèn vào câu trả lời (danh sách nguồn do workflow gắn ở cuối)."""
+    """Remove [1], [1, 2] markers the LLM slipped into the answer (the workflow appends the source list at the end)."""
     return CITE_MARK.sub("", text).strip()
 
 
 def match_quote(quote: str, source_text: str) -> str | None:
-    """Trả đoạn nguyên văn trong nguồn nếu quote khớp (bỏ qua khác biệt khoảng trắng / dấu | của bảng)."""
+    """Return the verbatim source passage if the quote matches (ignoring whitespace / table | differences)."""
     q = squash(quote).strip(" .\"'“”")
     if len(q) < 3:
         return None
@@ -67,7 +67,7 @@ def candidate_lines(source_text: str) -> list[str]:
 
 
 def repair_quote(quote: str, answer: str, source_text: str) -> str | None:
-    """Chọn dòng của nguồn trùng nhiều từ / con số nhất với quote + câu trả lời. Không có dòng nào đủ giống -> None."""
+    """Pick the source line sharing the most words / figures with the quote + answer. No line similar enough -> None."""
     want = _tokens(quote) | _tokens(answer)
     want_nums = numbers(quote) | numbers(answer)
     best, best_score = None, 0.0
@@ -87,7 +87,9 @@ def repair_quote(quote: str, answer: str, source_text: str) -> str | None:
     return best
 
 
-def unsupported_numbers(answer: str, supporting_texts: list[str], question: str = "") -> list[str]:
+def unsupported_numbers(
+    answer: str, supporting_texts: list[str], question: str = ""
+) -> list[str]:
     allowed = numbers(question)
     for t in supporting_texts:
         allowed |= numbers(t)

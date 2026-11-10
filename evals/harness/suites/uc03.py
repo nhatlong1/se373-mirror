@@ -1,4 +1,4 @@
-"""UC-03: tra cứu đơn/lịch qua tool (BizCare §3.5.b). Phần tất định (ràng buộc của code) + phần LLM chọn tool/tham số."""
+"""UC-03: order/booking lookups through tools (BizCare §3.5.b). A deterministic part (code constraints) + an LLM part (tool/parameter selection)."""
 
 from __future__ import annotations
 

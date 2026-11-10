@@ -53,7 +53,7 @@ PROFILES = {
 
 
 class FakeClassifier:
-    """Trả lần lượt các output đã định sẵn; ghi lại các lời gọi."""
+    """Return the predefined outputs in order; record the calls."""
 
     def __init__(self, *outs):
         self.outs, self.calls = list(outs), []

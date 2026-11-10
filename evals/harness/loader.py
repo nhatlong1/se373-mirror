@@ -1,4 +1,4 @@
-"""Nạp, kiểm tra hợp lệ và kiểm tra ĐỦ SỐ LƯỢNG / ĐỦ LOẠI của các bộ dữ liệu (DoD: "dataset đạt số lượng")."""
+"""Load, validate and check the SIZE / COVERAGE of the datasets (DoD: "the dataset meets the required size")."""
 
 from __future__ import annotations
 
@@ -225,7 +225,7 @@ def coverage_checks(uc: str, cases: list[dict[str, Any]]) -> list[Check]:
 
 
 def dataset_report() -> tuple[list[Check], list[str]]:
-    """Kiểm tra toàn bộ bộ dữ liệu: hợp lệ + đủ số lượng + sự thật khớp dữ liệu mẫu. Trả (checks, problems)."""
+    """Check every dataset: valid + large enough + facts matching the sample data. Returns (checks, problems)."""
     checks: list[Check] = []
     problems: list[str] = []
     for uc in config.DATASETS:

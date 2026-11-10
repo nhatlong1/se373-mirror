@@ -1,4 +1,4 @@
-"""Trace của workflow tổng (đề §4.4: mỗi tin nhắn một trace): nhánh xử lý, kết quả UC-01, nguồn RAG, trạng thái duyệt."""
+"""Main workflow trace (brief §4.4: one trace per message): handling branch, UC-01 result, RAG sources, review status."""
 
 from __future__ import annotations
 

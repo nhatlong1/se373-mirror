@@ -1,10 +1,10 @@
-"""Đầu-cuối không cần LLM thật: HTTP API -> workflow tổng -> UC-01 (classifier giả) -> UC03Agent THẬT
-(LLM giả theo kịch bản gọi tool) -> tool -> API giả lập Mộc Miên (process riêng, SQLite) -> bộ nhớ UC-06.
+"""End-to-end without a real LLM: HTTP API -> main workflow -> UC-01 (fake classifier) -> REAL UC03Agent
+(scripted fake LLM calling tools) -> tools -> simulated Mộc Miên API (separate process, SQLite) -> UC-06 memory.
 
-Ba lượt kiểm tra cách các use case nối với nhau:
-1. Tra đơn: UC-01 phân loại -> UC-03 gọi get_order trên API thật -> trả lời khớp dữ liệu.
-2. Đổi lịch: UC-03 đề xuất ghi -> dừng chờ khách xác nhận; lượt "đồng ý" bỏ qua UC-01, ghi thật đúng một lần.
-3. Khiếu nại: câu trả lời bị giữ lại -> nhân viên duyệt qua API -> widget nhận qua /chat/updates.
+Three turns check how the use cases connect:
+1. Order lookup: UC-01 classifies -> UC-03 calls get_order on the real API -> the reply matches the data.
+2. Reschedule: UC-03 proposes a write -> stops waiting for customer confirmation; the "đồng ý" turn skips UC-01 and writes exactly once.
+3. Complaint: the reply is held back -> staff approve via the API -> the widget receives it via /chat/updates.
 """
 
 from __future__ import annotations

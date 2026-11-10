@@ -129,7 +129,7 @@ def list_staff_tickets(
     workspace_id: str = Depends(get_current_workspace_id),
     service: TicketService = Depends(get_service),
 ) -> StaffTicketListResponse:
-    """List and filter tickets for the staff queue (BizCare §5.3 gạch 1)."""
+    """List and filter tickets for the staff queue (BizCare §5.3, item 1)."""
     # 1. Fetch matching tickets for this isolated workspace
     all_matching = service.store.list_for_workspace(
         workspace_id=workspace_id,
@@ -175,7 +175,7 @@ def get_staff_ticket_detail(
     workspace_id: str = Depends(get_current_workspace_id),
     service: TicketService = Depends(get_service),
 ) -> StaffTicketDetailResponse:
-    """Get single ticket detail with verified customer info and agent trace (BizCare §5.3 gạch 2)."""
+    """Get single ticket detail with verified customer info and agent trace (BizCare §5.3, item 2)."""
     ticket: Ticket | None = service.store.get(workspace_id, ticket_id)
     if ticket is None or ticket.workspace_id != workspace_id:
         raise NotFoundError(
@@ -237,7 +237,7 @@ def transition_staff_ticket(
     workspace_id: str = Depends(get_current_workspace_id),
     service: TicketService = Depends(get_service),
 ) -> StaffTransitionResponse:
-    """Transition ticket status, add staff notes, and notify customer (BizCare §5.3 gạch 3; de_tai_03 UC-04)."""
+    """Transition ticket status, add staff notes, and notify customer (BizCare §5.3, item 3; de_tai_03 UC-04)."""
     try:
         updated = service.staff_update(
             workspace_id=workspace_id,
