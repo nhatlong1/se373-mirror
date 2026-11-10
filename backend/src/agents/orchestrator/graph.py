@@ -19,9 +19,11 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -46,7 +48,7 @@ from .review_store import (
     new_review_id,
     review_store_for,
 )
-from .uc02 import FaqAnswerer
+from .uc02 import FaqAnswerer, display_section
 
 logger = logging.getLogger("bizcare.orchestrator")
 
@@ -92,6 +94,100 @@ class TurnResult:
 
 
 Uc03Factory = Callable[[str], UC03Agent]
+TraceWriter = Callable[[str, dict[str, Any]], Any]
+
+
+def default_trace_writer(workspace_id: str, record: dict[str, Any]) -> None:
+    # save_run_trace che PII trước khi ghi (security.hook)
+    from observability.storage import save_run_trace
+
+    save_run_trace(workspace_id, record)
+
+
+INTENT_TRACE_KEYS = (
+    "primary_intent",
+    "intents",
+    "sentiment",
+    "confidence",
+    "route",
+    "missing_fields",
+    "entities",
+)
+
+
+def workflow_trace(
+    workspace_id: str,
+    session_id: str,
+    run_id: str,
+    message: str,
+    state: dict[str, Any],
+    *,
+    paused: bool,
+    reply: str,
+    latency_ms: int,
+) -> dict[str, Any]:
+    """Một dòng trace cho lượt chat, cùng định dạng với trace UC-03 (tools/view_trace.py đọc được)."""
+    details = state.get("details") or {}
+    intent = dict(state.get("intent") or {})
+    intent["entities"] = {
+        k: v for k, v in (intent.get("entities") or {}).items() if v
+    }  # bỏ trường rỗng
+    record: dict[str, Any] = {
+        "run_id": run_id,
+        "node": "workflow",
+        "workspace_id": workspace_id,
+        "conversation_id": session_id,
+        "timestamp": datetime.now(UTC).isoformat(),
+        "total_latency_ms": latency_ms,
+        "input_message": message,
+        "handler": state.get("handler", ""),
+        "intent": {
+            k: intent.get(k)
+            for k in INTENT_TRACE_KEYS
+            if intent.get(k) not in (None, [], {})
+        },
+        "tool_calls": [],
+        "tool_calls_count": int(details.get("tool_calls_count", 0)),
+        "review": {
+            "status": ReviewStatus.PENDING.value if paused else None,
+            "review_id": state.get("review_id"),
+            "reason": state.get("review_reason"),
+        },
+        "final_response": reply,
+    }
+    rag = details.get("rag")
+    if rag:
+        titles = {
+            c.get("doc_id"): c.get("title") for c in details.get("citations") or []
+        }
+        record["retrieval"] = {
+            "no_info": rag.get("no_info"),
+            "reason": rag.get("reason"),
+            "attempts": rag.get("attempts"),
+            "flagged_injection": rag.get("flagged_injection"),
+            "documents": [
+                {
+                    "doc_id": d.get("doc_id"),
+                    "title": titles.get(d.get("doc_id")) or d.get("section"),
+                    "score": round(float(d["dense_score"]), 3)
+                    if d.get("dense_score") is not None
+                    else d.get("score"),
+                }
+                for d in rag.get("retrieved") or []
+            ],
+            "citations": [
+                {
+                    "doc_id": c.get("doc_id"),
+                    "title": c.get("title"),
+                    "section": display_section(
+                        c.get("title") or "", c.get("section") or ""
+                    ),
+                    "quote": c.get("quote"),
+                }
+                for c in details.get("citations") or []
+            ],
+        }
+    return record
 
 
 def intent_hint(intent: dict[str, Any] | None) -> str | None:
@@ -127,8 +223,12 @@ class BizCareOrchestrator:
         memory: ConversationMemoryManager | None = None,
         reviews: ReviewStore | None = None,
         checkpointer: BaseCheckpointSaver | None = None,
+        trace_writer: TraceWriter | None = None,
     ) -> None:
         self.workspace_id = workspace_id
+        # Mỗi lượt chat ghi một dòng trace của workflow tổng (đề §4.4): nhánh nào trả lời, kết quả UC-01,
+        # nguồn RAG của UC-02, trạng thái duyệt. Lượt UC-03 còn có trace chi tiết tool của chính UC-03.
+        self._trace_writer = trace_writer or default_trace_writer
         self._uc01 = uc01
         self._uc03_factory = uc03_factory or (lambda ws: UC03Agent(workspace_id=ws))
         self._faq = faq
@@ -200,6 +300,7 @@ class BizCareOrchestrator:
         self, message: str, session_id: str, run_id: str | None = None
     ) -> TurnResult:
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        started = time.perf_counter()
         config = self._config(session_id, run_id)
         is_resumed = self.memory.has_state(session_id)
         self._inputs[run_id] = {"message": message, "history": []}
@@ -218,8 +319,21 @@ class BizCareOrchestrator:
             self._inputs.pop(run_id, None)
         paused = self._is_paused(config)
         details = state.get("details") or {}
+        reply = HOLDING_REPLY if paused else state.get("reply", "")
+        self._write_trace(
+            workflow_trace(
+                self.workspace_id,
+                session_id,
+                run_id,
+                message,
+                state,
+                paused=paused,
+                reply=reply,
+                latency_ms=round((time.perf_counter() - started) * 1000),
+            )
+        )
         return TurnResult(
-            reply=HOLDING_REPLY if paused else state.get("reply", ""),
+            reply=reply,
             run_id=run_id,
             handler=state.get("handler", ""),
             intent=state.get("intent"),
@@ -258,7 +372,32 @@ class BizCareOrchestrator:
             config,
             durability="sync",
         )
+        self._write_trace(
+            {
+                "run_id": review.run_id,
+                "node": "review_decision",
+                "workspace_id": self.workspace_id,
+                "conversation_id": review.session_id,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "handler": "staff_review",
+                "review": {
+                    "review_id": review_id,
+                    "status": decision,
+                    "reason": review.reason,
+                },
+                "tool_calls": [],
+                "final_response": (reply or "").strip() if decision == "edit" else None,
+            }
+        )
         return self.reviews.get(review_id) or review
+
+    def _write_trace(self, record: dict[str, Any]) -> None:
+        try:
+            self._trace_writer(self.workspace_id, record)
+        except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
+            logger.warning(
+                "Cannot write workflow trace %s: %s", record.get("run_id"), exc
+            )
 
     def take_updates(self, session_id: str) -> list[Review]:
         """Câu trả lời nhân viên đã duyệt mà widget của khách chưa nhận."""

@@ -114,9 +114,17 @@ def build(*outs, uc03=None, faq=None):
         ticket_creator=lambda *a: {"ok": True, "ticket_id": "TK1"},
     )
     uc03 = uc03 or FakeUC03()
+    traces: list[
+        dict
+    ] = []  # trace của workflow tổng ghi vào đây thay vì thư mục traces/ thật
     orch = BizCareOrchestrator(
-        WS, uc01=uc01, uc03_factory=uc03, faq=faq or FaqAnswerer(factory=None)
+        WS,
+        uc01=uc01,
+        uc03_factory=uc03,
+        faq=faq or FaqAnswerer(factory=None),
+        trace_writer=lambda ws, record: traces.append(record),
     )
+    orch.traces = traces
     return orch, clf, uc03
 
 
