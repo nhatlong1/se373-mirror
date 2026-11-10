@@ -20,13 +20,14 @@ from .tenant import TenantProfile
 # có nghiệp vụ tương ứng (theo /meta) thì ý định đó không đi nhánh này (xem TenantProfile.supports).
 REQUIRED_FIELDS: dict[Intent, tuple[str, ...]] = {
     Intent.ORDER_STATUS: ("order_id", "phone"),
-    Intent.REFUND_RETURN: ("order_id",),
     Intent.BOOKING: ("date_time",),
     Intent.RESCHEDULE_CANCEL: ("booking_id", "phone"),
-    Intent.COMPLAINT: ("phone",),  # cần SĐT để lập ticket và liên hệ lại
-    Intent.OUT_OF_SCOPE: (
-        "phone",
-    ),  # ngoài phạm vi -> ticket (BizCare §3.3.a), cần SĐT
+    # Nhánh ticket: chỉ cần SĐT để nhân viên liên hệ lại; mã đơn / lịch nếu có thì đi theo entities.
+    Intent.COMPLAINT: ("phone",),
+    Intent.OUT_OF_SCOPE: ("phone",),  # BizCare §3.3.a
+    Intent.REFUND_RETURN: ("phone",),  # BizCare §1.4.3: tiền / đổi trả -> ticket
+    Intent.DISCOUNT_REQUEST: ("phone",),
+    Intent.HUMAN_REQUEST: ("phone",),
 }
 
 INTENT_ROUTE: dict[Intent, Route] = {
@@ -36,12 +37,16 @@ INTENT_ROUTE: dict[Intent, Route] = {
     Intent.OUT_OF_SCOPE: Route.TICKET,  # BizCare §3.3.a: yêu cầu ngoài phạm vi xử lý bằng ticket
     Intent.ORDER_STATUS: Route.LOOKUP,
     Intent.COMPLAINT: Route.TICKET,
-    Intent.REFUND_RETURN: Route.ACTION,
-    Intent.DISCOUNT_REQUEST: Route.ACTION,
+    # BizCare §1.4.2/§1.4.3: hoàn tiền, đổi trả, giảm giá, gặp nhân viên là ngoài phạm vi của trợ lý:
+    # không cam kết gì, tạo ticket kèm thông tin đã trích xuất cho nhân viên.
+    Intent.REFUND_RETURN: Route.TICKET,
+    Intent.DISCOUNT_REQUEST: Route.TICKET,
+    Intent.HUMAN_REQUEST: Route.TICKET,
     Intent.BOOKING: Route.ACTION,
     Intent.RESCHEDULE_CANCEL: Route.ACTION,
-    Intent.HUMAN_REQUEST: Route.HANDOFF,
 }
+# Ý định liên quan tiền / ưu đãi: câu trả lời phải nói rõ là chưa cam kết gì (BizCare §6).
+MONEY_INTENTS = frozenset({Intent.REFUND_RETURN, Intent.DISCOUNT_REQUEST})
 
 
 @dataclass

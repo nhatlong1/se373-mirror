@@ -60,10 +60,8 @@ class TenantProfile:
             return self.has_order
         if intent in (Intent.BOOKING, Intent.RESCHEDULE_CANCEL):
             return self.has_booking
-        if intent == Intent.REFUND_RETURN:
-            return "refund" in self.request_types or "exchange" in self.request_types
-        if intent == Intent.DISCOUNT_REQUEST:
-            return "discount" in self.request_types
+        # Hoàn tiền / giảm giá luôn đi nhánh ticket (BizCare §1.4.3): ticket thuộc BizCare, nhân viên
+        # của tiệm quyết định, nên không phụ thuộc request_types trong /meta.
         return True
 
     # ---- định dạng mã: suy ra từ mã mẫu trong /meta ------------------------------------------

@@ -9,6 +9,14 @@ export interface ChatRequestPayload {
   message: string;
 }
 
+/** Cập nhật ticket do nhân viên đổi trạng thái (GET /api/chat/notifications), backend viết sẵn câu */
+export interface TicketNotificationPayload {
+  notification_id: string;
+  ticket_id: string;
+  text: string;
+  created_at: string;
+}
+
 export interface ChatResponsePayload {
   reply: string;
   timestamp: string;

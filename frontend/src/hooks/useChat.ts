@@ -10,6 +10,7 @@ import {
   buildWelcomeMessage,
 } from "@/config/constants";
 import { getWorkspaceProfile } from "@/config/workspaces";
+import { chatService } from "@/services/chatService";
 import { loadChatSession, saveChatSession } from "@/services/chatStorage";
 import { createId } from "@/utils";
 import { useSendMessage } from "./useSendMessage";
@@ -78,6 +79,27 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     }
     setIsReady(true);
   }, [resolvedWorkspaceId, initialSessionId, workspace]);
+
+  // UC-04: nhân viên đổi trạng thái ticket → backend xếp sẵn một câu thông báo cho phiên này.
+  // Widget hỏi định kỳ và hiện câu đó như tin của trợ lý (bản mock không hỏi).
+  useEffect(() => {
+    if (!isReady || !sessionId || ENV.USE_MOCK) return;
+    let cancelled = false;
+    const poll = async () => {
+      const notes = await chatService.fetchNotifications(resolvedWorkspaceId, sessionId);
+      if (cancelled || notes.length === 0) return;
+      setMessages((prev) => [
+        ...prev,
+        ...notes.map((n) => createMessage("agent", n.text, n.created_at)),
+      ]);
+    };
+    poll();
+    const timer = setInterval(poll, CHAT_CONSTANTS.NOTIFICATION_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isReady, sessionId, resolvedWorkspaceId]);
 
   // Lưu lại mỗi khi phiên thay đổi — chỉ sau khi khôi phục xong, để không ghi đè phiên cũ bằng mảng rỗng
   useEffect(() => {

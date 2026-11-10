@@ -1,4 +1,4 @@
-import { ChatRequestPayload, ChatResponsePayload } from "@/types";
+import { ChatRequestPayload, ChatResponsePayload, TicketNotificationPayload } from "@/types";
 import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
 
@@ -48,5 +48,29 @@ export async function sendApiChatMessage(
     throw err;
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Lấy các cập nhật ticket chưa hiện của phiên (mỗi cập nhật backend chỉ trả một lần).
+ * Lỗi mạng thì trả mảng rỗng: lần hỏi sau sẽ lấy lại.
+ */
+export async function fetchTicketNotifications(
+  workspaceId: string,
+  sessionId: string
+): Promise<TicketNotificationPayload[]> {
+  const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sessionId });
+  try {
+    const response = await fetch(`${ENV.API_BASE_URL}/api/chat/notifications?${query}`);
+    if (!response.ok) return [];
+    const data: unknown = await response.json();
+    return Array.isArray(data)
+      ? data.filter(
+          (n): n is TicketNotificationPayload =>
+            typeof n === "object" && n !== null && typeof (n as { text?: unknown }).text === "string"
+        )
+      : [];
+  } catch {
+    return [];
   }
 }

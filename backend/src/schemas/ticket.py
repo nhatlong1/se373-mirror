@@ -82,6 +82,13 @@ STATUS_LABELS = {
 }
 
 
+class Channel(StrEnum):
+    """Where the customer talks to the assistant; decides how staff updates can reach them."""
+
+    WIDGET = "widget"
+    MESSENGER = "messenger"
+
+
 class Actor(StrEnum):
     """Who performs an action. Agent tools always act as AGENT (set by code, never by the LLM)."""
 
@@ -122,6 +129,10 @@ class Ticket(TicketDraft):
     conversation_id: str | None = None
     run_id: str | None = None
     verified_customer_info: dict[str, Any] = Field(default_factory=dict)
+    # Set by code, never by the LLM: what UC-01 extracted from the chat (order / booking code, product,
+    # size, date_time, branch, email...; the phone is customer_ref), and the channel to notify on.
+    entities: dict[str, str] = Field(default_factory=dict)
+    channel: Channel = Channel.WIDGET
 
 
 class BlockedTransition(BaseModel):
@@ -136,3 +147,30 @@ class BlockedTransition(BaseModel):
     reason: str
     conversation_id: str | None = None
     run_id: str | None = None
+
+
+class NotificationStatus(StrEnum):
+    PENDING = (
+        "pending"  # waiting in the outbox for the customer's channel to pick it up
+    )
+    DELIVERED = "delivered"  # the channel took it (the widget fetched it)
+    SKIPPED = (
+        "skipped"  # not allowed on this channel (e.g. Messenger outside the 24h window)
+    )
+
+
+class Notification(BaseModel):
+    """A message to the customer about their ticket, written by code (never by the LLM)."""
+
+    notification_id: str
+    workspace_id: str
+    ticket_id: str
+    conversation_id: str | None = None
+    channel: Channel
+    status: NotificationStatus
+    text: str
+    reason: str | None = None  # why it was skipped
+    from_status: TicketStatus | None = None
+    to_status: TicketStatus | None = None
+    created_at: datetime
+    delivered_at: datetime | None = None

@@ -185,7 +185,7 @@ class _NoLookup:
     get_booking = get_order
 
 
-def _no_ticket(ws, phone, draft, conv, msg):
+def _no_ticket(ws, phone, draft, conv, msg, entities=None):
     return {"ok": True, "ticket_id": "EVAL-TICKET", "status": "done"}
 
 

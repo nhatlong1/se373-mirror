@@ -55,6 +55,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.model_name: str = "gpt-4o-mini"
         self.has_finished: bool = False
         self.final_trace: dict[str, Any] | None = None
+        # UC-04 ticket branch (BizCare §4.2 Observability): branch, ticket_id, status changes
+        self.ticket_events: list[dict[str, Any]] = []
+        self.money_guard: dict[str, Any] | None = None
 
     def record_retrieval(
         self,
@@ -457,6 +460,20 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         )
         self.token_usage["estimated_cost_usd"] = cost
 
+    def record_ticket_event(self, event: str, info: dict[str, Any]) -> None:
+        """One step of the ticket branch: created / deduplicated / looked_up / status_changed / blocked."""
+        self.ticket_events.append(
+            mask_sensitive_data({"branch": "ticket", "event": event, **info})
+        )
+
+    def record_money_guard(
+        self, findings: list[dict[str, Any]], replaced: bool
+    ) -> None:
+        """The reply promised money or a perk (BizCare §6) and was replaced before sending."""
+        self.money_guard = mask_sensitive_data(
+            {"findings": findings, "reply_replaced": replaced}
+        )
+
     def _finalize_and_save(
         self,
         status: str = "success",
@@ -542,6 +559,11 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         if error_message:
             trace_record["error"] = error_message
+
+        if self.ticket_events:
+            trace_record["ticket_branch"] = self.ticket_events
+        if self.money_guard is not None:
+            trace_record["money_guard"] = self.money_guard
 
         # Persist to workspace-isolated storage
         try:

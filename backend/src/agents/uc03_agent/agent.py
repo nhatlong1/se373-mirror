@@ -48,6 +48,7 @@ from tools.identity import IdentityGuard
 from tools.langchain_tools import build_ticket_tools, build_tools
 from tools.service import ToolService
 from tools.ticket_service import TicketService, default_ticket_service
+from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
 from tools.workspace import load_workspace
 
 if "PYTEST_CURRENT_TEST" not in os.environ:
@@ -219,7 +220,9 @@ class UC03Agent:
         if erasure_pattern.search(message):
             phone_num = state.verified_info.get("phone")
             if not phone_num:
-                m_digits = re.search(r"(?<!\d)(?:(?:\+84|0)\d{9})(?!\d)", re.sub(r"[ -]", "", message))
+                m_digits = re.search(
+                    r"(?<!\d)(?:(?:\+84|0)\d{9})(?!\d)", re.sub(r"[ -]", "", message)
+                )
                 if m_digits:
                     phone_num = m_digits.group(0)
 
@@ -319,6 +322,8 @@ class UC03Agent:
             customer_message=message,
             run_id=run_id,
         )
+        # The customer just wrote: Messenger may answer (and notify ticket updates) for 24 hours.
+        self.tickets.record_inbound(self.workspace_id, session_id)
 
         # 3. The customer may be answering a write paused for confirmation. Code decides this,
         # before the LLM runs, and the write itself runs here (inside the gate's graph).
@@ -402,7 +407,9 @@ class UC03Agent:
         # 3.1. Check returning customer profile in long-term memory (BizCare §3.7.a, EV-MEMORY-03, EV-MEMORY-04)
         active_phone = state.verified_info.get("phone")
         if not active_phone:
-            m_phone = re.search(r"(?<!\d)(?:(?:\+84|0)\d{9})(?!\d)", re.sub(r"[ -]", "", message))
+            m_phone = re.search(
+                r"(?<!\d)(?:(?:\+84|0)\d{9})(?!\d)", re.sub(r"[ -]", "", message)
+            )
             if m_phone:
                 active_phone = m_phone.group(0)
 
@@ -420,13 +427,21 @@ class UC03Agent:
         if customer_profile:
             profile_lines = []
             if customer_profile.salutation and customer_profile.full_name:
-                profile_lines.append(f"- Khách hàng thân thiết: {customer_profile.salutation} {customer_profile.full_name}")
+                profile_lines.append(
+                    f"- Khách hàng thân thiết: {customer_profile.salutation} {customer_profile.full_name}"
+                )
             elif customer_profile.full_name:
-                profile_lines.append(f"- Khách hàng thân thiết: {customer_profile.full_name}")
+                profile_lines.append(
+                    f"- Khách hàng thân thiết: {customer_profile.full_name}"
+                )
             if customer_profile.preferred_services:
-                profile_lines.append(f"- Dịch vụ/mặt hàng thường dùng: {', '.join(customer_profile.preferred_services)}")
+                profile_lines.append(
+                    f"- Dịch vụ/mặt hàng thường dùng: {', '.join(customer_profile.preferred_services)}"
+                )
             if customer_profile.ticket_history:
-                profile_lines.append(f"- Lịch sử ticket hỗ trợ: {', '.join(customer_profile.ticket_history)}")
+                profile_lines.append(
+                    f"- Lịch sử ticket hỗ trợ: {', '.join(customer_profile.ticket_history)}"
+                )
             for attr_k, attr_v in customer_profile.attributes.items():
                 profile_lines.append(f"- {attr_k}: {attr_v}")
 
@@ -581,6 +596,16 @@ class UC03Agent:
             str(final_reply), detected_sensitive
         )
 
+        # No promise of money or perks (BizCare §6): a reply that promises is replaced as a whole.
+        # The turn's tool calls are read back from the messages (ticket trace events + guard input).
+        guarded = guard_reply(final_reply, TurnTools.from_messages(tracer, messages))
+        if guarded != final_reply:
+            final_reply = guarded
+            if messages and isinstance(messages[-1], AIMessage):
+                messages[-1] = AIMessage(content=guarded)
+            else:
+                messages.append(AIMessage(content=guarded))
+
         # Grounding check if tools were invoked
         ungrounded = []
         if tool_outputs and final_reply:
@@ -653,7 +678,9 @@ class UC03Agent:
         verified_phone = saved_state.verified_info.get("phone")
         if verified_phone:
             try:
-                prof = self._profile_store.get_profile(self.workspace_id, verified_phone, check_retention=False)
+                prof = self._profile_store.get_profile(
+                    self.workspace_id, verified_phone, check_retention=False
+                )
                 if not prof:
                     prof = CustomerProfile(
                         workspace_id=self.workspace_id,
@@ -661,12 +688,19 @@ class UC03Agent:
                         full_name=saved_state.verified_info.get("customer_name"),
                     )
                 else:
-                    if saved_state.verified_info.get("customer_name") and not prof.full_name:
+                    if (
+                        saved_state.verified_info.get("customer_name")
+                        and not prof.full_name
+                    ):
                         prof.full_name = saved_state.verified_info.get("customer_name")
 
                 # If tickets were generated in this turn, record to profile ticket history
                 for t_out in tool_outputs:
-                    t_data = t_out.get("data") if isinstance(t_out.get("data"), dict) else t_out
+                    t_data = (
+                        t_out.get("data")
+                        if isinstance(t_out.get("data"), dict)
+                        else t_out
+                    )
                     t_id = t_data.get("ticket_id") if isinstance(t_data, dict) else None
                     if t_id and t_id not in prof.ticket_history:
                         prof.ticket_history.append(t_id)

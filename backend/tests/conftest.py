@@ -23,16 +23,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 TEST_MOCK_ENV = {
     "QDRANT_URL": "http://127.0.0.1:6333",
-    "QDRANT_API_KEY": "test-mock-qdrant-key",
+    "QDRANT_API_KEY": "test-mock-qdrant-key",  # pragma: allowlist secret
     "FS_S3_ENDPOINT": "http://127.0.0.1:8333",
     "FS_S3_REGION": "us-east-1",
     "SEAWEEDFS_ACCESS_KEY": "test-mock-access-key",
-    "SEAWEEDFS_SECRET_KEY": "test-mock-secret-key",
+    "SEAWEEDFS_SECRET_KEY": "test-mock-secret-key",  # pragma: allowlist secret
     "EMBEDDING_ENDPOINT": "http://127.0.0.1:9379/v1",
     "EMBEDDING_MODEL": "test-mock-embed-model",
     "MODEL_PROVIDER": "openai",
     "MODEL_ID": "test-mock-model",
-    "OPENAI_API_KEY": "test-mock-openai-key",
+    "OPENAI_API_KEY": "test-mock-openai-key",  # pragma: allowlist secret
     "OPENAI_BASE_URL": "http://127.0.0.1:11434/v1",
     "WORKSPACE_API_URLS": "",
 }
@@ -63,6 +63,17 @@ def isolate_checkpoints_dir(tmp_path, monkeypatch):
         from memory.checkpoint import close_all_checkpointers
 
         close_all_checkpointers()
+
+
+@pytest.fixture(autouse=True)
+def isolate_ticket_db(monkeypatch):
+    """The agent records every customer message in the ticket DB: keep tests off data/tickets.db."""
+    from tools.ticket_service import default_ticket_service
+
+    monkeypatch.setenv("TICKETS_DB_PATH", ":memory:")
+    default_ticket_service.cache_clear()
+    yield
+    default_ticket_service.cache_clear()
 
 
 @pytest.fixture
