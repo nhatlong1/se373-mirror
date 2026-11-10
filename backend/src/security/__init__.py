@@ -1,7 +1,7 @@
 """Security & Privacy module for BizCare Helpdesk Agent.
 
 Provides:
-- Centralized PII and secret masking hook for all persistence layers (memory, log, trace, checkpoint).
+- Centralized PII and secret masking hook for all persistence layers (memory, log, trace, checkpoint, profile).
 - Health data detection, customer policy disclosure, and consent lifecycle management.
 - Audit logging for privacy-sensitive actions and consent records.
 """
@@ -15,6 +15,7 @@ from security.hook import (
     mask_for_checkpoint,
     mask_for_log,
     mask_for_memory,
+    mask_for_profile,
     mask_for_trace,
 )
 from security.pii_mask import (
@@ -30,6 +31,7 @@ __all__ = [
     "mask_for_checkpoint",
     "mask_for_log",
     "mask_for_memory",
+    "mask_for_profile",
     "mask_for_trace",
     "mask_sensitive_payload",
     "mask_text_comprehensive",

@@ -3,7 +3,7 @@
 Enforces BizCare §4.2:
 - Single centralized interceptor hook for EVERY write into memory, log, trace, and checkpoint.
 - Zero bypass: all persistence functions must route through this hook.
-- Deterministic auditing and PII masking.
+- Deterministic auditing and PII masking via PII-Tracer model.
 """
 
 from __future__ import annotations
@@ -11,11 +11,66 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from security.pii_mask import mask_sensitive_payload, mask_text_comprehensive
+from security.constants import (
+    REDACTED_CARD,
+    REDACTED_CCCD,
+    REDACTED_SECRET,
+)
+from security.pii_mask import (
+    _SPECIAL_PATTERNS,
+    mask_sensitive_payload,
+    mask_text_comprehensive,
+)
 
-PersistenceTarget = Literal["memory", "checkpoint", "trace", "log"]
+PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile"]
 
 _logger = logging.getLogger("bizcare.security.hook")
+
+
+def mask_profile_value(value: Any) -> Any:
+    """Mask sensitive credentials (CCCD, card, password, OTP, secrets) using PII-Tracer model while keeping profile names/services intact."""
+    if not isinstance(value, str):
+        return value
+
+    # 1. Detect sensitive credential spans using PII-Tracer model
+    from utils.pii_mask import detect_pii
+
+    spans = detect_pii(value)
+    credential_spans = [
+        s
+        for s in spans
+        if s.get("label") in {"cccd", "account_number", "secret", "private_phone", "private_email"}
+    ]
+
+    masked = value
+    if credential_spans:
+        for s in sorted(credential_spans, key=lambda x: -x["start"]):
+            lbl = s.get("label", "")
+            rep = (
+                REDACTED_CCCD
+                if lbl == "cccd"
+                else (REDACTED_CARD if lbl == "account_number" else REDACTED_SECRET)
+            )
+            masked = masked[: s["start"]] + rep + masked[s["end"] :]
+    else:
+        # Check raw CCCD / card token using postprocess from pii_tracer_client
+        try:
+            from pii_tracer_client.postprocess import is_vietnamese_cccd
+
+            stripped = value.strip()
+            if is_vietnamese_cccd(stripped):
+                return REDACTED_CCCD
+            digits = "".join(ch for ch in stripped if ch.isdigit())
+            if len(digits) in range(13, 20) and not stripped.startswith("0"):
+                return REDACTED_CARD
+        except Exception:
+            pass
+
+    # Developer tokens / secret keys that supplement the NLP entity model
+    for pattern, rep in _SPECIAL_PATTERNS:
+        masked = pattern.sub(rep, masked)
+
+    return masked
 
 
 class PiiSecurityHook:
@@ -38,6 +93,23 @@ class PiiSecurityHook:
             return None
 
         self._intercept_count += 1
+
+        if target == "profile":
+            if isinstance(payload, str):
+                return mask_profile_value(payload)
+            if isinstance(payload, dict):
+                cleaned = dict(payload)
+                if "full_name" in cleaned and isinstance(cleaned["full_name"], str):
+                    cleaned["full_name"] = mask_profile_value(cleaned["full_name"])
+                if "preferred_services" in cleaned and isinstance(cleaned["preferred_services"], list):
+                    cleaned["preferred_services"] = [
+                        mask_profile_value(s) for s in cleaned["preferred_services"] if isinstance(s, str)
+                    ]
+                if "attributes" in cleaned and isinstance(cleaned["attributes"], dict):
+                    cleaned["attributes"] = {
+                        k: mask_profile_value(v) for k, v in cleaned["attributes"].items()
+                    }
+                return cleaned
 
         if isinstance(payload, str):
             return mask_text_comprehensive(payload)
@@ -75,3 +147,8 @@ def mask_for_trace(payload: Any) -> Any:
 def mask_for_log(payload: Any) -> Any:
     """Centralized sanitization for writing to application logs."""
     return get_security_hook().sanitize(payload, "log")
+
+
+def mask_for_profile(payload: Any) -> Any:
+    """Centralized sanitization for writing to customer profile store (UC-06)."""
+    return get_security_hook().sanitize(payload, "profile")
