@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import openpyxl
-import pymupdf4llm
-from markitdown import MarkItDown
+
+# pymupdf4llm (thư viện C mupdf) và markitdown được import khi cần: một máy không nạp được thư viện PDF
+# (ví dụ Windows Application Control chặn _mupdf.pyd) vẫn nạp được Markdown / CSV và chạy được pipeline.
 
 if TYPE_CHECKING:
     from openpyxl.workbook import Workbook
@@ -57,7 +58,15 @@ class DocumentNormalizer:
     """Normalizes documents from file paths into Markdown or tabular CSV strings."""
 
     def __init__(self) -> None:
-        self._converter = MarkItDown()
+        self._markitdown = None
+
+    @property
+    def _converter(self):
+        if self._markitdown is None:
+            from markitdown import MarkItDown
+
+            self._markitdown = MarkItDown()
+        return self._markitdown
 
     def normalize_markdown(self, file_path: Path) -> str:
         """Read Markdown file contents as string."""
@@ -71,6 +80,8 @@ class DocumentNormalizer:
         """Convert PDF file to Markdown preserving headings and tables using PyMuPDF4LLM."""
         if not file_path.exists():
             raise FileNotFoundError(f"PDF file not found: {file_path}")
+        import pymupdf4llm
+
         return pymupdf4llm.to_markdown(str(file_path))
 
     def normalize_csv(self, file_path: Path) -> str:
