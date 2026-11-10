@@ -35,8 +35,12 @@ NO_INFO_REPLY = (
 class FaqAnswer:
     reply: str
     citations: list[dict[str, Any]] = field(default_factory=list)
-    available: bool = False  # False = chưa đặt UC02_AGENT (nhánh FAQ trả "chưa có thông tin")
-    meta: dict[str, Any] = field(default_factory=dict)  # cho trace: no_info, reason, retrieved (không kèm text)
+    available: bool = (
+        False  # False = chưa đặt UC02_AGENT (nhánh FAQ trả "chưa có thông tin")
+    )
+    meta: dict[str, Any] = field(
+        default_factory=dict
+    )  # cho trace: no_info, reason, retrieved (không kèm text)
 
 
 def load_uc02_factory() -> Callable[..., Any] | None:
@@ -47,18 +51,27 @@ def load_uc02_factory() -> Callable[..., Any] | None:
     return getattr(importlib.import_module(module), attr)
 
 
+def display_section(title: str, section: str) -> str:
+    """Mục của chunk thường bắt đầu bằng tên tài liệu ("Giới thiệu X > Chi nhánh"): bỏ phần lặp để hiển thị gọn."""
+    if title and section.startswith(title):
+        section = section[len(title) :].lstrip(" >›·-")
+    return "" if section == title else section
+
+
 def format_citations(citations: list[dict[str, Any]]) -> str:
     """Danh sách nguồn gắn cuối câu trả lời: "[1] Tên tài liệu · Mục". Trùng tài liệu + mục thì gộp."""
     lines: list[str] = []
     for c in citations:
         name = c.get("title") or c.get("doc_id")
-        section = c.get("section")
-        if section == name:
-            section = None
+        section = display_section(name or "", c.get("section") or "")
         where = " · ".join(x for x in (name, section) if x)
         if where and where not in lines:
             lines.append(where)
-    return ("\n\nNguồn:\n" + "\n".join(f"[{i}] {w}" for i, w in enumerate(lines, 1))) if lines else ""
+    return (
+        ("\n\nNguồn:\n" + "\n".join(f"[{i}] {w}" for i, w in enumerate(lines, 1)))
+        if lines
+        else ""
+    )
 
 
 class FaqAnswerer:
@@ -89,8 +102,20 @@ class FaqAnswerer:
             "attempts": out.get("attempts"),
             "flagged_injection": len(out.get("flagged") or []),
             "retrieved": [
-                {k: r.get(k) for k in ("doc_id", "section", "chunk_index", "score", "dense_score", "sparse_score")}
+                {
+                    k: r.get(k)
+                    for k in (
+                        "doc_id",
+                        "section",
+                        "chunk_index",
+                        "score",
+                        "dense_score",
+                        "sparse_score",
+                    )
+                }
                 for r in out.get("retrieved") or []
             ],
         }
-        return FaqAnswer(reply + format_citations(citations), citations, available=True, meta=meta)
+        return FaqAnswer(
+            reply + format_citations(citations), citations, available=True, meta=meta
+        )
