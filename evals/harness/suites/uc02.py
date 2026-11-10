@@ -1,4 +1,4 @@
-"""UC-02: FAQ/chính sách có trích dẫn (BizCare §3.4.b). Agent UC-02 chưa có trong repo -> chỉ đo được khi có EVAL_UC02_AGENT."""
+"""UC-02: FAQ/chính sách có trích dẫn (BizCare §3.4.b). Agent: agents/uc02_faq, bật bằng EVAL_UC02_AGENT=agents.uc02_faq.agent:create."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def run(ctx: Ctx) -> SuiteResult:
         ("100% câu hỏi về workspace khác không lấy nội dung từ kho này", "100%", "§3.4.b #6"),
     ]
     if factory is None or ctx.model is None:
-        why = "agent UC-02 chưa có trong repo (đặt EVAL_UC02_AGENT=module:factory khi có)" if factory is None else ctx.llm_error
+        why = "chưa đặt EVAL_UC02_AGENT (vd agents.uc02_faq.agent:create)" if factory is None else ctx.llm_error
         res.blocked_reason = f"Phần agent chưa đo: {why}"
         for n, t, s in todo:
             res.checks.append(Check(n, t, None, None, why, "BizCare " + s))

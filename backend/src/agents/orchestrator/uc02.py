@@ -35,7 +35,7 @@ NO_INFO_REPLY = (
 class FaqAnswer:
     reply: str
     citations: list[dict[str, Any]] = field(default_factory=list)
-    available: bool = False  # False = chưa cắm agent UC-02
+    available: bool = False  # False = chưa đặt UC02_AGENT (nhánh FAQ trả "chưa có thông tin")
     meta: dict[str, Any] = field(default_factory=dict)  # cho trace: no_info, reason, retrieved (không kèm text)
 
 

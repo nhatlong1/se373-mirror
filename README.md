@@ -25,10 +25,10 @@ Repo có sẵn 2 doanh nghiệp mẫu: **Mộc Miên Florist** (tiệm hoa) và 
 
 | Yêu cầu Phase 2 | Đáp ứng ở đâu |
 |---|---|
-| RAG có trích dẫn nguồn | ⏳ UC-02 (Long). Pipeline nạp tài liệu đã có (`backend/src/services/knowledge/`); workflow tổng đã có nhánh `uc02` và tự gắn mục **Nguồn** khi agent UC-02 trả `citations`. |
-| Lưu state, dừng rồi chạy tiếp, nén context | `backend/src/memory/` (checkpoint SQLite theo workspace + phiên, sống qua restart, compaction). Workflow tổng cũng lưu checkpoint nên lượt đang chờ duyệt vẫn còn sau khi tắt server. |
-| Workflow LangGraph có bước người duyệt | `backend/src/agents/orchestrator/graph.py`: `StateGraph` + `interrupt()` ở node `await_review`; nhân viên duyệt ở trang `/staff/reviews` hoặc API `/api/staff/reviews`. Thêm nữa: mọi thao tác ghi (đặt / đổi / huỷ lịch) dừng chờ **khách** xác nhận (`tools/confirmation.py`). |
-| ≥ 3 use case chạy được | UC-01, UC-03, UC-04, UC-06 chạy trong cùng một luồng chat (UC-02 có chỗ cắm). |
+| RAG có trích dẫn nguồn | ✅ UC-02 (`backend/src/agents/uc02_faq/`): truy xuất hybrid dense + BM25 trên kho tri thức riêng của từng workspace, câu trả lời có mục **Nguồn: [n] Tên tài liệu · Mục**, trích dẫn và con số được kiểm bằng code, câu ngoài kho trả "chưa có thông tin". Chạy với kho thật: [`docs/UC02.md`](docs/UC02.md) §4.2 |
+| Lưu state, dừng rồi chạy tiếp, nén context | ✅ `backend/src/memory/` (checkpoint SQLite theo workspace + phiên, sống qua restart, compaction). Workflow tổng cũng lưu checkpoint nên lượt đang chờ duyệt vẫn còn sau khi tắt server. |
+| Workflow LangGraph có bước người duyệt | ✅ `backend/src/agents/orchestrator/graph.py`: `StateGraph` + `interrupt()` ở node `await_review`; nhân viên duyệt ở trang `/staff/reviews` hoặc API `/api/staff/reviews`. Thêm nữa: mọi thao tác ghi (đặt / đổi / huỷ lịch) dừng chờ **khách** xác nhận (`tools/confirmation.py`). |
+| ≥ 3 use case chạy được | ✅ **5 use case** UC-01, UC-02, UC-03, UC-04, UC-06 chạy trong cùng một luồng chat qua workflow tổng. Kịch bản chứng minh từng UC: [`docs/PHASE2_DEMO_SCRIPT.md`](docs/PHASE2_DEMO_SCRIPT.md) |
 
 ## 3. Kiến trúc trong một hình
 

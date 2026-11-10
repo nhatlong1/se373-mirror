@@ -1,6 +1,6 @@
 """Cầu nối giữa runner và các agent thật. Thành phần chưa có -> trả None, suite ghi 'chưa đo', KHÔNG giả lập.
 
-UC-02 (Long, Phase 2) chưa có trong repo. Khi có, đặt biến môi trường EVAL_UC02_AGENT="module:factory" với
+UC-02: agent ở agents/uc02_faq; đặt biến môi trường EVAL_UC02_AGENT="agents.uc02_faq.agent:create" (dạng "module:factory") với
     factory(workspace_id: str, kb_namespace: str | None, llm) -> obj
     obj.answer(question: str, history: list[str]) -> {
         "reply": str,
