@@ -49,6 +49,9 @@ def setup_test_env(monkeypatch):
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)
     for key, val in TEST_MOCK_ENV.items():
         monkeypatch.setenv(key, val)
+    # .env của máy có thể bật agent UC-02 thật (gọi Qdrant / LLM qua mạng); test chỉ dùng agent giả truyền vào
+    for key in ("UC02_AGENT", "EVAL_UC02_AGENT"):
+        monkeypatch.delenv(key, raising=False)
 
 
 @pytest.fixture(autouse=True)
