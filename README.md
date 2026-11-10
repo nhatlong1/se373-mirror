@@ -16,7 +16,7 @@ Repo có sẵn 2 doanh nghiệp mẫu: **Mộc Miên Florist** (tiệm hoa) và 
 | Thành viên | Use case | Trạng thái |
 |---|---|---|
 | Hoàng | **UC-01** Phân loại ý định & trích xuất thực thể | ✅ Nối vào workflow tổng (bước `classify`) |
-| Long | **UC-02** FAQ & chính sách có trích dẫn (RAG) | ⏳ Đang làm — đã có chỗ cắm sẵn (`UC02_AGENT`) |
+| Long | **UC-02** FAQ & chính sách có trích dẫn (RAG) | ✅ Phase 2 — `agents/uc02_faq`, xem [`docs/UC02.md`](docs/UC02.md) |
 | Thọ | **UC-03** Tra cứu đơn / lịch hẹn qua tool · **UC-04** Ticket | ✅ Nối vào workflow tổng (bước `uc03`) |
 | Thuận | **UC-06** Bộ nhớ hội thoại, checkpoint, nén context | ✅ Dùng chung cho mọi nhánh |
 | Hưng (trưởng nhóm) | **UC-08** Reviewer agent | ⏳ Hiện thay bằng bước **nhân viên duyệt** |
@@ -119,8 +119,17 @@ Trong `.env`, cần sửa:
 | `MODEL_ID` | Cùng giá trị với `OPENAI_MODEL` (hoặc `gpt-4o-mini`) |
 | `WORKSPACE_API_URLS` | Giữ nguyên: `moc-mien-florist=http://127.0.0.1:8010,iron-viet-fitness=http://127.0.0.1:8001` |
 
-Các biến còn lại để nguyên giá trị mẫu. Nhóm `QDRANT_*`, `FS_S3_*`, `EMBEDDING_*` phải có giá trị thì backend mới khởi động,
-nhưng chưa cần bật Qdrant / SeaweedFS cho tới khi có UC-02.
+Các biến còn lại để nguyên giá trị mẫu. Nhóm `QDRANT_*`, `FS_S3_*`, `EMBEDDING_*` phải có giá trị thì backend mới khởi động.
+Muốn UC-02 trả lời từ kho tri thức thật (đã nạp sẵn trên máy chung của nhóm), bật VPN Tailscale rồi điền:
+
+| Biến | Giá trị |
+|---|---|
+| `QDRANT_URL` / `QDRANT_API_KEY` | `http://oracle-vps-arm-1:6333` / khoá nhóm gửi trong chat |
+| `FS_S3_ENDPOINT` / `SEAWEEDFS_ACCESS_KEY` / `SEAWEEDFS_SECRET_KEY` | `http://oracle-vps-arm-1:8333` / cặp khoá S3 nhóm gửi |
+| `EMBEDDING_ENDPOINT` / `EMBEDDING_MODEL` | `http://oracle-vps-arm-1:8980/v1` / `embeddinggemma-2-text-270m` |
+
+Kiểm tra kết nối và thử truy xuất: `cd backend && uv run python scripts/check_uc02_live.py --no-llm`.
+Không bật VPN thì nhánh FAQ vẫn chạy, chỉ trả câu "chưa có thông tin".
 
 > **Không tạo** `backend\.env` hay `frontend\.env.local`. Nếu có `backend\.env`, backend sẽ đọc file đó và **bỏ qua**
 > `.env` ở gốc (mất khoá LLM). Frontend không cần file env vì mặc định đã gọi backend ở `http://localhost:8000`.
@@ -229,7 +238,9 @@ Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết:
 | `MODEL_ID` | Model chính, backend bắt buộc có lúc khởi động |
 | `WORKSPACE_API_URLS` | Địa chỉ API của từng doanh nghiệp: `moc-mien-florist=http://127.0.0.1:8010,iron-viet-fitness=http://127.0.0.1:8001` |
 | `HUMAN_REVIEW_ENABLED` | `true` (mặc định) bật bước nhân viên duyệt; `false` để gửi thẳng |
-| `UC02_AGENT` | Agent UC-02 dạng `module:factory`; trống thì nhánh FAQ trả câu "chưa có thông tin" |
+| `UC02_AGENT` | Agent UC-02 dạng `module:factory` (mặc định `agents.uc02_faq.agent:create`); trống thì nhánh FAQ trả câu "chưa có thông tin" |
+| `KB_MIN_DENSE_SCORE` / `KB_MIN_SPARSE_SCORE` | Ngưỡng liên quan của truy xuất UC-02 (cosine / BM25), mặc định 0,68 / 15 |
+| `QDRANT_TIMEOUT` | Thời gian chờ mỗi lệnh Qdrant (giây), mặc định 30 |
 | `CHECKPOINT_DIR` | Nơi lưu checkpoint + hàng đợi duyệt (mặc định `data/checkpoints` tính từ thư mục chạy backend, tức `backend\data\checkpoints`) |
 | `TICKETS_DB_PATH` | File SQLite ticket (mặc định `data/tickets.db`) |
 | `PII_TRACER_URL` | Server model che PII; không tới được thì tự hạ cấp về regex |
