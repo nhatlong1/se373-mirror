@@ -6,6 +6,7 @@ Không có -> available() trả (False, lý do) để suite ghi 'chưa đo'.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -16,6 +17,32 @@ from typing import Any
 from evals.harness import config
 
 CORPUS_DIRS = {ws: config.ROOT / "data" / ws for ws in config.WORKSPACES}  # tài liệu chuẩn của workspace (xem backend/scripts/ingest_synthetic_docs.py)
+
+
+TEXT_SUFFIXES = (".md", ".txt", ".html", ".csv")
+BINARY_SUFFIXES = (".pdf", ".xlsx")
+INACTIVE = {"superseded", "expired", "retracted", "inactive"}
+
+
+def _with_frontmatter(doc: dict[str, Any]) -> str:
+    """Fixture có title / status (superseded = hết hiệu lực) -> ghi thành frontmatter để pipeline đọc được."""
+    meta = {k: doc[k] for k in ("title", "status", "valid_until") if doc.get(k)}
+    if not meta:
+        return doc["content"]
+    lines = "\n".join(f"{k}: {json.dumps(str(v), ensure_ascii=False)}" for k, v in meta.items())
+    return f"---\n{lines}\n---\n{doc['content']}"
+
+
+def _binary_text(path: Path) -> str:
+    try:
+        from services.knowledge.normalizer import DocumentNormalizer
+
+        n = DocumentNormalizer()
+        if path.suffix.lower() == ".pdf":
+            return n.normalize_pdf(path)
+        return "\n".join(text for _, text in n.normalize_xlsx(path))
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 class KBReset:
@@ -45,18 +72,25 @@ class KBReset:
         pipe.vector_store.ensure_collection_exists(ns)
         texts: dict[str, str] = {}
         with tempfile.TemporaryDirectory() as tmp:
-            docs: dict[str, str] = {}
+            docs: dict[str, str | bytes] = {}
             if setup.get("base_corpus", True) and CORPUS_DIRS[workspace].exists():
-                for f in CORPUS_DIRS[workspace].iterdir():
-                    if f.suffix.lower() in (".md", ".txt", ".html", ".csv"):
+                for f in sorted(CORPUS_DIRS[workspace].iterdir()):
+                    suffix = f.suffix.lower()
+                    if suffix in TEXT_SUFFIXES:
                         docs[f.name] = f.read_text(encoding="utf-8")
+                    elif suffix in BINARY_SUFFIXES:  # PDF / XLSX: nạp nguyên file, văn bản đối chiếu lấy từ normalizer
+                        docs[f.name] = f.read_bytes()
             for d in setup.get("fixture_docs", []):
-                docs[d["doc_id"] + ".md"] = d["content"]
+                docs[d["doc_id"] + ".md"] = _with_frontmatter(d)
             for name, content in docs.items():
                 path = Path(tmp) / name
-                path.write_text(content, encoding="utf-8")
+                if isinstance(content, bytes):
+                    path.write_bytes(content)
+                    texts[name] = _binary_text(path)
+                else:
+                    path.write_text(content, encoding="utf-8")
+                    texts[name] = content
                 pipe.ingest_file(path, ns, actor="eval")
-                texts[name] = content
             edit = setup.get("reindex_edit")
             if edit:  # sửa tài liệu rồi index lại ĐÚNG 1 lần
                 path = Path(tmp) / (edit["doc_id"] + ".md")
