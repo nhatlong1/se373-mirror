@@ -194,6 +194,7 @@ Phản hồi có `reply` (câu trả lời), `handler` (use case nào trả lờ
 ### 6.4. Kịch bản demo
 
 Danh sách tin nhắn mẫu cho từng use case, kèm kết quả mong đợi: [`docs/PHASE2.md` §5](docs/PHASE2.md#5-kịch-bản-demo).
+Kịch bản quay video đầy đủ (chuẩn bị, lời thoại, bằng chứng cho từng UC): [`docs/PHASE2_DEMO_SCRIPT.md`](docs/PHASE2_DEMO_SCRIPT.md).
 
 ### 6.5. Tắt và làm lại từ đầu
 
