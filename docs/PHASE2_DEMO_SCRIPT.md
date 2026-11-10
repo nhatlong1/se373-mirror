@@ -39,7 +39,7 @@
   uv run python scripts/check_uc02_live.py --no-llm
   ```
 
-### 2.2. Bật 6 terminal (mọi terminal `cd D:\Downloads\BizCare-Phase2` trước)
+### 2.2. Bật 6 terminal 
 
 | # | Việc | Lệnh |
 |---|---|---|
