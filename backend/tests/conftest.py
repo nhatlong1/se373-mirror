@@ -49,6 +49,9 @@ def setup_test_env(monkeypatch):
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)
     for key, val in TEST_MOCK_ENV.items():
         monkeypatch.setenv(key, val)
+    # .env của máy có thể bật agent UC-02 thật (gọi Qdrant / LLM qua mạng); test chỉ dùng agent giả truyền vào
+    for key in ("UC02_AGENT", "EVAL_UC02_AGENT"):
+        monkeypatch.delenv(key, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -109,7 +112,7 @@ def _free_port() -> int:
 
 @pytest.fixture()
 def unused_url():
-    """Địa chỉ không có server nào nghe: giả lập API sập hẳn."""
+    """An address with no server listening: simulates a completely dead API."""
     return f"http://127.0.0.1:{_free_port()}"
 
 

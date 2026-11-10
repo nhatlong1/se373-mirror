@@ -1,1 +1,1 @@
-"""Eval UC-03: tra cứu đơn / lịch qua tool."""
+"""UC-03 eval: order / booking lookups through tools."""

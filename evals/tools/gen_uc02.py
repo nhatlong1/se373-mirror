@@ -1,6 +1,6 @@
-"""Sinh bộ kịch bản UC-02 (EV-POLICY-01…08). Sự thật (`truth`) lấy THẲNG từ policy/meta/data.json nên kiểm chứng bằng máy.
+"""Generate the UC-02 scenarios (EV-POLICY-01…08). The facts (`truth`) are taken DIRECTLY from policy/meta/data.json so they are machine-verifiable.
 
-Chạy: python -m evals.tools.gen_datasets   (sinh lại toàn bộ dataset; idempotent)
+Run: python -m evals.tools.gen_datasets   (regenerates every dataset; idempotent)
 """
 
 from __future__ import annotations

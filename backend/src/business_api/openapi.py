@@ -1,7 +1,7 @@
-"""Sinh file OpenAPI của chuẩn API nghiệp vụ từ contract.py (nguồn duy nhất, không viết tay).
+"""Generate the Business API OpenAPI file from contract.py (single source of truth, never hand-written).
 
-Chạy từ backend/src:  python -m business_api.openapi  (ghi đè docs/business-api/openapi.yaml)
-Doanh nghiệp mở file này bằng Swagger Editor / Postman để xem schema và sinh code server.
+Run from backend/src:  python -m business_api.openapi  (overwrites docs/business-api/openapi.yaml)
+Businesses open this file in Swagger Editor / Postman to read the schema and generate server code.
 """
 
 from pathlib import Path
@@ -48,7 +48,7 @@ def _errors(spec: EndpointSpec) -> dict[int, dict]:
 
 
 def _stub(model: type[BaseModel]):
-    """Hàm rỗng mang đúng kiểu body, để FastAPI sinh schema (không bao giờ được gọi)."""
+    """Empty function carrying the body type so FastAPI generates the schema (never called)."""
 
     def endpoint(body: model, api_key: str | None = Security(API_KEY)): ...
 

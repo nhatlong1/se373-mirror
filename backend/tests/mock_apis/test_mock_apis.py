@@ -1,4 +1,4 @@
-"""API giả lập (mock_apis/): dữ liệu SQLite, nạp kịch bản, giả lập lỗi, luật từ policy.json."""
+"""Simulated API (mock_apis/): SQLite data, scenario loading, fault injection, rules from policy.json."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,7 +25,7 @@ def client(workspace, db=":memory:"):
 
 @pytest.mark.parametrize("workspace", [MM, GYM])
 def test_seed_data_meets_the_brief(workspace):
-    """Đề bài 2.1: ≥ 50 khách, ≥ 100 đơn hàng hoặc lịch hẹn, ở nhiều trạng thái."""
+    """Brief 2.1: >= 50 customers, >= 100 orders or bookings, across many statuses."""
     _, store = client(workspace)
     assert len(store.all("customers")) >= 50
     records = store.all("orders") + store.all("bookings")
@@ -72,7 +72,7 @@ def test_simulated_fault_then_back_to_normal():
 
 
 def test_dry_run_true_writes_nothing_but_real_write_defaults_to_done():
-    """dry_run=true chỉ xem trước (không ghi); bỏ dry_run = ghi thật luôn."""
+    """dry_run=true only previews (nothing written); omitting dry_run writes for real."""
     api, store = client(MM)
     before = len(store.all("bookings"))
     preview = api.post("/create_booking", json={**CREATE, "dry_run": True}).json()
@@ -82,7 +82,7 @@ def test_dry_run_true_writes_nothing_but_real_write_defaults_to_done():
 
 
 def test_consultants_are_shared_across_services():
-    """Studio và online dùng chung 2 tư vấn viên (capacity_group): online 09:00 làm studio còn 1."""
+    """Studio and online share 2 consultants (capacity_group): online at 09:00 leaves studio with 1."""
     api, _ = client(MM)
     slots = api.post("/list_available_slots", json={"date": "2026-10-22"}).json()[
         "slots"

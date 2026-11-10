@@ -118,11 +118,16 @@ class UC01Workflow:
         self.ticket_creator = ticket_creator
         self.max_repairs = max_repairs
 
+        self.graph = self._build(execute=True)
+        # Cùng các node nhưng dừng sau `resolve`: workflow tổng (agents/orchestrator) chỉ cần
+        # ý định + thực thể để định tuyến, việc thực thi giao cho UC-03/UC-04.
+        self.classify_graph = self._build(execute=False)
+
+    def _build(self, *, execute: bool):
         g = StateGraph(UC01State)
         g.add_node("prepare", self._prepare)
         g.add_node("classify", self._classify)
         g.add_node("resolve", self._resolve)
-        g.add_node("execute", self._execute)
         g.add_node("failure", self._failure)
         g.add_node("blocked_input", self._blocked_input)
         g.add_edge(START, "prepare")
@@ -136,11 +141,15 @@ class UC01Workflow:
             self._after_classify,
             {"retry": "classify", "resolve": "resolve", "failure": "failure"},
         )
-        for node in ("resolve",):
-            g.add_edge(node, "execute")
-        for node in ("execute", "failure", "blocked_input"):
-            g.add_edge(node, END)
-        self.graph = g.compile()
+        if execute:
+            g.add_node("execute", self._execute)
+            g.add_edge("resolve", "execute")
+            g.add_edge("execute", END)
+        else:
+            g.add_edge("resolve", END)
+        g.add_edge("failure", END)
+        g.add_edge("blocked_input", END)
+        return g.compile()
 
     # ------------------------------------------------------------------ public
     def invoke(
@@ -151,20 +160,45 @@ class UC01Workflow:
         history: list[str] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
-        """`workspace` bắt buộc: lấy từ phiên chat, không có mặc định theo một tiệm nào."""
+        """Run the whole of UC-01 (classification + execution). `workspace` is required; there is no default."""
+        return self.graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
+
+    def classify(
+        self,
+        message: str,
+        workspace: str,
+        *,
+        history: list[str] | None = None,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Classify only: return `result` (IntentResult as a dict, None on failure), `route`, `plan`.
+
+        The `blocked_input` / `failure` branches still return a ready-made `response` to send to the customer.
+        """
+        return self.classify_graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
+
+    def _initial_state(
+        self,
+        message: str,
+        workspace: str,
+        history: list[str] | None,
+        conversation_id: str | None,
+    ) -> UC01State:
         if not workspace:
             raise ValueError("workspace is required (multi-tenant)")
-        return self.graph.invoke(
-            {
-                "message": message,
-                "workspace": workspace,
-                "history": history or [],
-                "conversation_id": conversation_id or f"uc01-{uuid.uuid4().hex[:8]}",
-                "attempts": 0,
-                "max_repairs": self.max_repairs,
-                "tool_results": [],
-                "trace": [],
-            }
+        return UC01State(
+            message=message,
+            workspace=workspace,
+            history=history or [],
+            conversation_id=conversation_id or f"uc01-{uuid.uuid4().hex[:8]}",
+            attempts=0,
+            max_repairs=self.max_repairs,
+            tool_results=[],
+            trace=[],
         )
 
     # ------------------------------------------------------------------ nodes
@@ -194,7 +228,7 @@ class UC01Workflow:
         return "blocked" if state.get("last_error") == "__empty__" else "classify"
 
     def _blocked_input(self, state: UC01State):
-        """Toàn bộ tin nhắn là mệnh lệnh injection: không gọi model, xếp out_of_scope."""
+        """The whole message is an injection command: do not call the model, classify as out_of_scope."""
         trace = list(state["trace"])
         result = IntentResult(
             intents=[Intent.OUT_OF_SCOPE],
@@ -498,7 +532,7 @@ class UC01Workflow:
         }
 
     def _failure(self, state: UC01State):
-        """Hết lượt tự sửa (hoặc không đọc được /meta): ghi lỗi + tạo ticket cho nhân viên."""
+        """Self-repair attempts exhausted (or /meta unreadable): log the error + create a ticket for staff."""
         trace = list(state["trace"])
         error = state.get("last_error", "")
         trace_event(
@@ -609,7 +643,7 @@ class UC01Workflow:
 
     @staticmethod
     def _ticket_category(intents: list[Intent], *, has_order: bool) -> Category:
-        """Theo thứ tự ưu tiên của skills/ticket-triage: đòi tiền trước, rồi việc đã xảy ra."""
+        """Priority order from skills/ticket-triage: money claims first, then things that already happened."""
         if Intent.REFUND_RETURN in intents:
             return Category.REFUND_RETURN
         if Intent.COMPLAINT in intents:

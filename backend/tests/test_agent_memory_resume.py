@@ -178,7 +178,7 @@ def test_uc03_agent_simulated_restart_resumes_without_reasking(tmp_path):
 
 
 def test_uc03_agent_wrong_phone_not_verified(tmp_path):
-    """Lỗi 1 check: calling get_order with wrong phone returns not_found and MUST NOT be saved to verified_info."""
+    """Bug 1 check: calling get_order with wrong phone returns not_found and MUST NOT be saved to verified_info."""
     db_file = tmp_path / "wrong_phone.db"
     mgr = ConversationMemoryManager("moc-mien-florist", db_path=db_file)
 

@@ -1,7 +1,7 @@
-"""Tool, schema và mô tả dựng từ /meta: không có dòng code nào riêng cho một doanh nghiệp.
+"""Tools, schemas and descriptions built from /meta: not a single line of code specific to one business.
 
-Có cả một doanh nghiệp thứ ba (Sen Mây Spa trong đề bài) chưa từng có trong code: chỉ cần /meta là
-agent có đủ tool, mô tả đúng cách tiệm gọi tên, tham số riêng của tiệm.
+Includes a third business (Sen Mây Spa from the brief) that never existed in the code: /meta alone gives the agent
+the full tool set, descriptions using the business's own terminology, and the business's custom parameters.
 """
 
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""Kiểu dữ liệu kết quả chung của mọi suite."""
+"""Common result data types for every suite."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ from typing import Any
 
 @dataclass
 class Check:
-    """Một tiêu chí nghiệm thu. passed=None nghĩa là CHƯA ĐO ĐƯỢC
-    (thiếu LLM key, thiếu thành phần...) — không phải đạt."""
+    """One acceptance criterion. passed=None means NOT MEASURED YET
+    (missing LLM key, missing component...) — not a pass.
+    """
 
     name: str
     target: str

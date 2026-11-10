@@ -19,11 +19,10 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
-
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 
 CASES_PATH = Path(__file__).resolve().parent / "ev_memory_05_cases.jsonl"
 

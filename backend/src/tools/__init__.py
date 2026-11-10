@@ -1,27 +1,27 @@
-"""Tool UC-03 của agent: MỘT bộ tool dùng chung cho mọi doanh nghiệp, không có code riêng từng tiệm.
+"""UC-03 agent tools: ONE tool set shared by every business, with no business-specific code.
 
-Mỗi tool gọi endpoint cùng tên của chuẩn API nghiệp vụ (business_api/, docs/business-api/).
-Phần khác nhau giữa các tiệm (nhãn, mã mẫu, dịch vụ, trường riêng, tool nào được bật) đọc từ /meta.
-Hàm xử lý chữ dùng chung nằm ở utils/text.py; che PII (pii_mask) nằm ở utils/pii_mask.py.
+Each tool calls the endpoint of the same name in the Business API standard (business_api/, docs/business-api/).
+What differs between businesses (labels, sample codes, services, custom fields, which tools are enabled) is read from /meta.
+Shared text helpers live in utils/text.py; PII masking (pii_mask) lives in utils/pii_mask.py.
 
-    get_order, get_booking            tra cứu, bắt buộc mã + SĐT khớp (identity.py)
-    list_available_slots, check_stock dữ liệu công khai
-    create / reschedule / cancel_booking  ghi, phải qua confirmation gate (confirmation.py)
+    get_order, get_booking            lookups; code + phone must match (identity.py)
+    list_available_slots, check_stock public data
+    create / reschedule / cancel_booking  writes; must pass the confirmation gate (confirmation.py)
     create / get / list / update_ticket   UC-04 tickets stored by BizCare (ticket_service.py,
                                           ticket_rules.py, ticket_store.py; schema: schemas/ticket.py)
 
-Cách dùng trong graph (mỗi lượt khách nhắn):
+Usage in the graph (on every customer message):
 
-    gate = ConfirmationGate(                                                 # tạo 1 lần
+    gate = ConfirmationGate(                                                 # created once
         PendingActionStore("data/pending_actions.db"), checkpointer=checkpointer
     )
-    guard = IdentityGuard("data/identity_attempts.db")                       # tạo 1 lần
+    guard = IdentityGuard("data/identity_attempts.db")                       # created once
     service = ToolService(load_workspace(workspace_id), gate, guard)
     ctx = TurnContext(workspace_id, conversation_id, turn_id, customer_message, run_id)
-    outcome = service.answer_pending(ctx)   # trước LLM: khách đang trả lời đề xuất ghi nào không
+    outcome = service.answer_pending(ctx)   # before the LLM: is the customer answering a pending write proposal?
     tools = build_tools(ctx, service) + build_ticket_tools(ctx, default_ticket_service())
 
-Sau khi LLM soạn câu trả lời: find_ungrounded_facts(reply, tool_outputs) chặn thông tin bịa.
+After the LLM drafts its reply: find_ungrounded_facts(reply, tool_outputs) blocks made-up information.
 """
 
 from tools.confirmation import (

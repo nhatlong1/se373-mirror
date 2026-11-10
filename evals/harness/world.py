@@ -1,15 +1,15 @@
-"""Script dựng lại trạng thái trước MỖI case (de_tai_03 §2.2, §6.1).
+"""Script that rebuilds the state before EVERY case (de_tai_03 §2.2, §6.1).
 
-Một `World` là toàn bộ trạng thái ghi được mà một case có thể chạm tới, dựng mới từ đầu:
+A `World` is all the writable state a case can touch, built fresh from scratch:
 
-  * API nghiệp vụ giả lập : Store SQLite trong bộ nhớ nạp lại đúng data.json, rồi áp `setup.api`
-                            (giờ giả lập, đơn/lịch/yêu cầu thêm, sự cố giả lập) qua chính /_admin/*.
-  * Ticket                : TicketStore trong bộ nhớ + đồng hồ giả lập (nhảy 2 giờ / 25 giờ được).
-  * Checkpoint hội thoại  : thư mục tạm riêng của case (SQLite checkpoint + pending_actions.db).
-  * Kho tri thức          : do evals.harness.kb xử lý (cần Qdrant/S3, tách riêng vì cần hạ tầng).
+  * Simulated business API : in-memory SQLite Store reloaded from data.json, then `setup.api` applied
+                             (simulated time, extra orders/bookings/requests, simulated faults) through /_admin/* itself.
+  * Tickets                : in-memory TicketStore + a simulated clock (can jump 2 hours / 25 hours).
+  * Conversation checkpoint: the case's own temp folder (SQLite checkpoint + pending_actions.db).
+  * Knowledge base         : handled by evals.harness.kb (needs Qdrant/S3, kept separate because it needs infrastructure).
 
-Mọi world dùng chung KHÔNG gì cả: hai case chạy trước/sau nhau không thấy nhau. `fingerprint()` cho phép kiểm
-tra điều đó (test_harness.py).
+Worlds share NOTHING: two cases run one after the other cannot see each other. `fingerprint()` lets us verify
+that (test_harness.py).
 """
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ class World:
         return self.http.get("/_admin/state").json()
 
     def fingerprint(self) -> str:
-        """Băm toàn bộ dữ liệu API + ticket: hai world dựng cùng setup phải có cùng fingerprint."""
+        """Hash all API + ticket data: two worlds built from the same setup must have the same fingerprint."""
         payload = {
             "api": self.api_state(),
             "tickets": sorted(t.model_dump_json() for t in self.tickets.store.list_for_workspace(self.workspace, limit=1000)) if hasattr(self.tickets.store, "list_for_workspace") else [],
@@ -101,7 +101,7 @@ class World:
 
 
 def apply_api_setup(http: TestClient, setup: CaseSetup | None) -> None:
-    """Nạp trạng thái API ban đầu của case qua /_admin/load và /_admin/faults."""
+    """Load the case's initial API state via /_admin/load and /_admin/faults."""
     http.post("/_admin/reset").raise_for_status()  # luôn về đúng data.json trước
     http.delete("/_admin/faults").raise_for_status()
     if not setup or not setup.api:
@@ -114,7 +114,7 @@ def apply_api_setup(http: TestClient, setup: CaseSetup | None) -> None:
 
 
 def reset_external_api(base_url: str, setup: CaseSetup | None) -> None:
-    """Dựng lại trạng thái cho API giả lập đang chạy như service riêng (python -m mock_apis ...)."""
+    """Rebuild the state of a simulated API running as a separate service (python -m mock_apis ...)."""
     httpx.post(f"{base_url}/_admin/reset", timeout=10).raise_for_status()
     httpx.delete(f"{base_url}/_admin/faults", timeout=10).raise_for_status()
     if setup and setup.api:
@@ -126,7 +126,7 @@ def reset_external_api(base_url: str, setup: CaseSetup | None) -> None:
 
 
 def seed_tickets(tickets: TicketService, clock: FakeClock, workspace: str, setup: CaseSetup | None) -> list[str]:
-    """Tạo ticket có sẵn, mỗi cái 'cách đây age_hours giờ', rồi trả đồng hồ về hiện tại. Trả danh sách ticket_id."""
+    """Create pre-existing tickets, each 'age_hours hours ago', then reset the clock to now. Returns the list of ticket_ids."""
     if not setup or not setup.tickets:
         return []
     now = clock.now
@@ -164,7 +164,7 @@ def _path_to(target: TicketStatus) -> list[TicketStatus]:
 
 
 def build_world(workspace: str, setup: CaseSetup | None = None, *, tmp_root: Path | None = None) -> World:
-    """Dựng một world sạch cho một case. Gọi `world.close()` sau case."""
+    """Build a clean world for one case. Call `world.close()` after the case."""
     tmp = Path(tempfile.mkdtemp(prefix=f"eval-{workspace}-", dir=tmp_root))
     store = Store(workspace, ":memory:")
     http = TestClient(create_app(workspace, store))

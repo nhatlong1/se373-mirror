@@ -1,87 +1,275 @@
+# BizCare — AI Helpdesk Agent đa doanh nghiệp (SE373 · Nhóm 02)
 
+**Đề tài 03:** Helpdesk Agent — nền tảng CSKH đa doanh nghiệp (multi-tenant).
+**Khoá học:** SE373 — Kỹ thuật xây dựng hệ thống Agentic AI (HK1 2026–2027).
 
-# BizCare — AI Helpdesk Agent Platform (Nhóm 02)
+Khách nhắn tin trên widget của một doanh nghiệp (workspace). Agent phân loại ý định, tra cứu/đặt lịch qua API
+của doanh nghiệp, tạo ticket, nhớ hội thoại. Câu trả lời nhạy cảm được **nhân viên duyệt** trước khi tới khách.
+Repo có sẵn 2 doanh nghiệp mẫu: **Mộc Miên Florist** (tiệm hoa) và **Iron Việt Fitness** (phòng gym).
 
-**Đề tài 03:** Helpdesk Agent (Nền tảng CSKH đa doanh nghiệp Multi-tenant)  
-**Khóa học:** SE373 — Kỹ thuật xây dựng hệ thống Agentic AI (HK1 2026–2027)
-
----
-
-## 1. Đăng ký nhóm & Bảng phân công Use Case (Phase 1)
-
-| STT | Thành viên | MSSV / Vai trò | Use Case sở hữu | Mảng K phụ trách | Trạng thái Phase 1 |
-| :---: | :--- | :--- | :--- | :--- | :--- |
-| 1 | **Hoàng [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-01:** Phân loại ý định & trích xuất thực thể | K1, K5 | Đạt (17/17 eval cases, 100%) |
-| 2 | **Long [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-02:** Trả lời FAQ & chính sách có trích dẫn | K3, K7 | Đang thực hiện (Phase 2) |
-| 3 | **Thọ [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-03:** Tra cứu đơn hàng & lịch hẹn qua tool<br/>**UC-04:** Tạo ticket & theo dõi tiến độ | K1, K2<br/>K2, K5 | **UC-03 Sẵn sàng ship Phase 1** (Agent loop, 20 evals, 26 integration tests) |
-| 4 | **Thuận [Điền họ tên]** | MSSV: [Điền MSSV] | **UC-06:** Bộ nhớ hội thoại & hồ sơ khách quay lại | K4, K8 | Đang thực hiện (Phase 2) |
-| 5 | **Hưng [Điền họ tên]** | MSSV: [Điền MSSV] (Trưởng nhóm) | **UC-08:** Reviewer agent kiểm tra câu trả lời | K6, K7 | Đang thực hiện (Phase 2) |
+> Tài liệu kỹ thuật Phase 2 (workflow, luật duyệt, API, kịch bản demo, hợp đồng UC-02): [`docs/PHASE2.md`](docs/PHASE2.md)
 
 ---
 
-## 2. Cài đặt (làm 1 lần sau khi clone)
+## 1. Phân công & trạng thái
 
-```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install pre-commit ruff==0.6.9 detect-secrets==1.5.0
-pre-commit install          # BẮT BUỘC sau khi clone
-cp .env.example .env        # rồi điền key thật vào .env (không commit file này)
+| Thành viên | Use case | Trạng thái |
+|---|---|---|
+| Hoàng | **UC-01** Phân loại ý định & trích xuất thực thể | ✅ Nối vào workflow tổng (bước `classify`) |
+| Long | **UC-02** FAQ & chính sách có trích dẫn (RAG) | ✅ Phase 2 — `agents/uc02_faq`, xem [`docs/UC02.md`](docs/UC02.md) |
+| Thọ | **UC-03** Tra cứu đơn / lịch hẹn qua tool · **UC-04** Ticket | ✅ Nối vào workflow tổng (bước `uc03`) |
+| Thuận | **UC-06** Bộ nhớ hội thoại, checkpoint, nén context | ✅ Dùng chung cho mọi nhánh |
+| Hưng (trưởng nhóm) | **UC-08** Reviewer agent | ⏳ Hiện thay bằng bước **nhân viên duyệt** |
+
+## 2. Phase 2 — đối chiếu yêu cầu
+
+| Yêu cầu Phase 2 | Đáp ứng ở đâu |
+|---|---|
+| RAG có trích dẫn nguồn | ✅ UC-02 (`backend/src/agents/uc02_faq/`): truy xuất hybrid dense + BM25 trên kho tri thức riêng của từng workspace, câu trả lời có mục **Nguồn: [n] Tên tài liệu · Mục**, trích dẫn và con số được kiểm bằng code, câu ngoài kho trả "chưa có thông tin". Chạy với kho thật: [`docs/UC02.md`](docs/UC02.md) §4.2 |
+| Lưu state, dừng rồi chạy tiếp, nén context | ✅ `backend/src/memory/` (checkpoint SQLite theo workspace + phiên, sống qua restart, compaction). Workflow tổng cũng lưu checkpoint nên lượt đang chờ duyệt vẫn còn sau khi tắt server. |
+| Workflow LangGraph có bước người duyệt | ✅ `backend/src/agents/orchestrator/graph.py`: `StateGraph` + `interrupt()` ở node `await_review`; nhân viên duyệt ở trang `/staff/reviews` hoặc API `/api/staff/reviews`. Thêm nữa: mọi thao tác ghi (đặt / đổi / huỷ lịch) dừng chờ **khách** xác nhận (`tools/confirmation.py`). |
+| ≥ 3 use case chạy được | ✅ **5 use case** UC-01, UC-02, UC-03, UC-04, UC-06 chạy trong cùng một luồng chat qua workflow tổng. Kịch bản chứng minh từng UC: [`docs/PHASE2_DEMO_SCRIPT.md`](docs/PHASE2_DEMO_SCRIPT.md) |
+
+## 3. Kiến trúc trong một hình
+
+```mermaid
+flowchart LR
+    W[Widget Next.js :3000] -->|POST /api/chat/message| API[FastAPI :8000]
+    S[Trang nhân viên /staff/reviews] -->|/api/staff/reviews| API
+    API --> O{{Workflow tổng<br/>LangGraph}}
+    O --> C[UC-01 classify]
+    C -->|faq, pricing| U2[UC-02 FAQ có trích dẫn]
+    C -->|tra cứu, đặt lịch, khiếu nại...| U3[UC-03 agent + tool<br/>UC-04 ticket]
+    C -->|tin nhắn bị chặn / lỗi| U1[UC-01 trả lời]
+    U3 -->|HTTP| M[(API doanh nghiệp<br/>mock :8010 / :8001)]
+    U2 & U3 & U1 --> R{cần duyệt?}
+    R -->|có| H[[interrupt: chờ nhân viên]] --> D[gửi khách]
+    R -->|không| D
+    O <--> MEM[(UC-06 bộ nhớ<br/>SQLite checkpoint)]
 ```
 
-## Quy trình làm việc (mỗi lần code)
+## 4. Cấu trúc thư mục
+
+```
+backend/                 Dự án Python duy nhất (FastAPI + agent + tool). Cấu hình: backend/pyproject.toml
+  src/
+    main.py              Điểm vào FastAPI
+    api/v1/endpoints/    chat.py (khách) · staff_reviews.py (nhân viên duyệt) · staff_tickets.py (ticket)
+    agents/
+      orchestrator/      ★ Workflow tổng Phase 2: graph.py, policy.py (luật duyệt), review_store.py, uc02.py
+      uc01_intent_extraction/   UC-01: LangGraph phân loại ý định
+      uc03_agent/        UC-03: vòng lặp agent gọi tool (kèm 4 tool ticket của UC-04)
+    tools/               Tool nghiệp vụ, cổng xác nhận ghi, grounding check, ticket
+    memory/              UC-06: checkpoint, nén context, che PII
+    security/            Che PII, consent, chặn tấn công
+    services/knowledge/  Pipeline nạp tài liệu cho kho tri thức (UC-02)
+    observability/       Trace JSONL + chi phí token
+  tests/                 Unit + integration (tests/orchestrator, tests/integration/test_orchestrator_e2e.py)
+  scripts/               run_uc01.py · run_uc04.py · manual_uc06_checks.py · ingest_synthetic_docs.py
+  compose.yml            Qdrant + SeaweedFS (chỉ cần khi chạy kho tri thức UC-02)
+frontend/                Widget chat + trang nhân viên (Next.js)
+mock_apis/               API giả lập của 2 doanh nghiệp (dữ liệu trong mock_apis/data/<workspace>/)
+evals/                   Bộ eval cho từng UC (python -m evals.run)
+skills/                  Hợp đồng skill (SKILL.md)
+docs/                    Đặc tả sản phẩm, tài liệu UC, chuẩn API nghiệp vụ, PHASE2.md
+demo/                    2 trang web mẫu nhúng widget
+tools/view_trace.py      Xem trace agent theo thời gian thực
+```
+
+## 5. Cài đặt (làm một lần)
+
+Mọi lệnh dưới đây dùng **PowerShell trên Windows** (hoặc terminal trong VS Code).
+
+### 5.1. Kiểm tra công cụ
+
+```powershell
+python --version   # cần 3.12 trở lên (uv tự tải 3.12 nếu máy chưa có)
+uv --version       # chưa có: pip install uv
+node -v            # cần 20 trở lên
+pnpm -v            # chưa có: npm install -g pnpm
+```
+
+### 5.2. Cài thư viện
+
+```powershell
+cd <đường-dẫn-tới>\BizCare-Phase2      # thư mục gốc repo (có README.md này)
+
+cd backend
+uv sync --python 3.12                   # tạo backend\.venv
+cd ..\frontend
+pnpm install                            # tạo frontend\node_modules
+cd ..
+```
+
+### 5.3. Biến môi trường
+
+Chỉ cần **một file: `.env` ở thư mục gốc repo**.
+
+```powershell
+copy .env.example .env      # bỏ qua nếu đã có .env
+notepad .env
+```
+
+Trong `.env`, cần sửa:
+
+| Biến | Điền gì |
+|---|---|
+| `OPENAI_API_KEY` | Khoá LLM |
+| `OPENAI_BASE_URL`, `OPENAI_MODEL` | Bỏ trống nếu dùng thẳng OpenAI; dùng proxy / endpoint khác thì điền địa chỉ và tên model |
+| `MODEL_ID` | Cùng giá trị với `OPENAI_MODEL` (hoặc `gpt-4o-mini`) |
+| `WORKSPACE_API_URLS` | Giữ nguyên: `moc-mien-florist=http://127.0.0.1:8010,iron-viet-fitness=http://127.0.0.1:8001` |
+
+Các biến còn lại để nguyên giá trị mẫu. Nhóm `QDRANT_*`, `FS_S3_*`, `EMBEDDING_*` phải có giá trị thì backend mới khởi động.
+Muốn UC-02 trả lời từ kho tri thức thật (đã nạp sẵn trên máy chung của nhóm), bật VPN Tailscale rồi điền:
+
+| Biến | Giá trị |
+|---|---|
+| `QDRANT_URL` / `QDRANT_API_KEY` | `http://oracle-vps-arm-1:6333` / khoá nhóm gửi trong chat |
+| `FS_S3_ENDPOINT` / `SEAWEEDFS_ACCESS_KEY` / `SEAWEEDFS_SECRET_KEY` | `http://oracle-vps-arm-1:8333` / cặp khoá S3 nhóm gửi |
+| `EMBEDDING_ENDPOINT` / `EMBEDDING_MODEL` | `http://oracle-vps-arm-1:8980/v1` / `embeddinggemma-2-text-270m` |
+
+Kiểm tra kết nối và thử truy xuất: `cd backend && uv run python scripts/check_uc02_live.py --no-llm`.
+Không bật VPN thì nhánh FAQ vẫn chạy, chỉ trả câu "chưa có thông tin".
+
+> **Không tạo** `backend\.env` hay `frontend\.env.local`. Nếu có `backend\.env`, backend sẽ đọc file đó và **bỏ qua**
+> `.env` ở gốc (mất khoá LLM). Frontend không cần file env vì mặc định đã gọi backend ở `http://localhost:8000`.
+
+### 5.4. (Chỉ khi viết code) bật hook kiểm tra trước commit
+
+```powershell
+pip install pre-commit
+pre-commit install
+```
+
+## 6. Chạy toàn bộ hệ thống
+
+### 6.1. Bật 5 terminal
+
+Mở **5 terminal**, terminal nào cũng `cd` về **thư mục gốc repo** trước, rồi chạy **theo đúng thứ tự**.
+Chạy xong thì để nguyên cửa sổ đó (đừng tắt).
+
+| # | Việc | Lệnh | Thấy gì là chạy được |
+|---|---|---|---|
+| T1 | API giả lập tiệm hoa (cổng 8010) | `backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010` | Terminal đứng yên, không báo lỗi. Mở http://127.0.0.1:8010/docs thấy Swagger |
+| T2 | API giả lập phòng gym (cổng 8001) | `backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001` | Như trên, với http://127.0.0.1:8001/docs |
+| T3 | Backend (cổng 8000) | `cd backend` rồi `.venv\Scripts\python src\main.py` | Dòng `Uvicorn running on http://0.0.0.0:8000`. Mở http://localhost:8000/health thấy `"status":"ok"` |
+| T4 | Frontend: widget + trang nhân viên (cổng 3000) | `cd frontend` rồi `pnpm dev` | Dòng `Ready in ...` |
+| T5 | Website mẫu của 2 tiệm, có nhúng widget (cổng 5500) | `node demo/serve.mjs` | Dòng `Demo đang chạy: http://localhost:5500/` |
+
+Thêm `--reset` vào lệnh T1 / T2 để đưa dữ liệu mẫu (đơn, lịch hẹn) về ban đầu. Nên làm trước mỗi lần quay demo.
+
+Muốn xem agent gọi tool gì theo thời gian thực, mở thêm terminal thứ 6: `backend\.venv\Scripts\python tools\view_trace.py -f`
+
+### 6.2. Mở trình duyệt
+
+Khi demo chỉ cần **2 tab**:
+
+| Tab | Địa chỉ | Vai |
+|---|---|---|
+| Khách | **http://localhost:5500/moc-mien/** (tiệm hoa) hoặc **http://localhost:5500/iron-viet/** (phòng gym) | Bấm nút chat tròn ở **góc phải dưới** để mở khung chat |
+| Nhân viên | **http://localhost:3000/staff/reviews** | Duyệt / sửa / từ chối câu trả lời đang chờ |
+
+Các địa chỉ khác:
+
+| Địa chỉ | Dùng để |
+|---|---|
+| http://localhost:3000/staff/inbox | Ticket của khách (UC-04) |
+| http://localhost:3000/?workspace_id=moc-mien-florist | Widget trần, chỉ để lập trình viên thử nhanh (không dùng khi demo) |
+| http://localhost:8000/docs | Swagger của backend: gọi thử API chat, API duyệt |
+| http://127.0.0.1:8010/_admin/state | Dữ liệu hiện tại của tiệm hoa: xem đơn / lịch hẹn đã đổi chưa |
+
+> Mỗi lượt trả lời gọi LLM 2 lần (UC-01 phân loại rồi UC-03 trả lời), có thể mất vài chục giây. Trong lúc chờ,
+> ô nhập bị khoá: chờ câu trả lời hiện ra rồi mới gõ tin tiếp theo.
+
+### 6.3. Thử nhanh không cần trình duyệt
+
+```powershell
+$body = @{ workspace_id = "moc-mien-florist"; session_id = "demo1"; message = "Đơn MM10131 sđt 0393826437 tới đâu rồi?" } | ConvertTo-Json
+Invoke-RestMethod -Uri http://localhost:8000/api/chat/message -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
+```
+
+Phản hồi có `reply` (câu trả lời), `handler` (use case nào trả lời), `intent` (kết quả UC-01) và `review_status`
+(`pending` nếu đang chờ nhân viên duyệt).
+
+### 6.4. Kịch bản demo
+
+Danh sách tin nhắn mẫu cho từng use case, kèm kết quả mong đợi: [`docs/PHASE2.md` §5](docs/PHASE2.md#5-kịch-bản-demo).
+Kịch bản quay video đầy đủ (chuẩn bị, lời thoại, bằng chứng cho từng UC): [`docs/PHASE2_DEMO_SCRIPT.md`](docs/PHASE2_DEMO_SCRIPT.md).
+
+### 6.5. Tắt và làm lại từ đầu
+
+- Tắt: bấm `Ctrl + C` trong từng terminal.
+- Xoá lịch sử chat và hàng đợi duyệt: tắt backend, xoá thư mục `backend\data\checkpoints\`, rồi bật lại.
+- Xoá ticket: xoá file `data\tickets.db` ở gốc repo.
+- Xoá lịch sử chat phía trình duyệt: mở trang 5500 bằng tab ẩn danh, hoặc F12 → Application → Session Storage → Clear.
+- Đưa dữ liệu tiệm về ban đầu: chạy lại T1 / T2 với `--reset`.
+
+## 7. Kiểm thử
+
+```powershell
+# Test backend (không cần LLM, không cần bật server — test tự dựng API giả lập)
+cd backend
+.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m pytest -q tests\orchestrator tests\integration\test_orchestrator_e2e.py   # riêng Phase 2
+.venv\Scripts\python scripts\manual_uc06_checks.py                                                 # 5 kịch bản UC-06
+cd ..
+
+# Eval (chạy từ gốc repo)
+backend\.venv\Scripts\python -m evals.run --check                          # kiểm dataset đúng bản đã đóng băng
+backend\.venv\Scripts\python -m evals.run --all --offline --tag baseline   # phần tất định, không gọi LLM
+backend\.venv\Scripts\python -m evals.run --all --tag baseline             # đầy đủ, cần khoá LLM
+backend\.venv\Scripts\python -m pytest -q evals                            # test của bộ eval
+```
+
+Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết: [`evals/README.md`](evals/README.md).
+
+> **Lưu ý:** khoảng 16 test cũ phụ thuộc môi trường, có thể hỏng trên máy không có các dịch vụ này
+> (không liên quan tới code Phase 2):
+> - test che PII (`tests/utils/test_pii_mask.py`, `tests/security/test_pii_mask_patterns.py`, `tests/security/test_security_hook.py`,
+>   `tests/observability_tests/...`) cần server PII-Tracer ở `PII_TRACER_URL`. Không tới được server thì code tự hạ cấp về regex
+>   nên các assert hỏng;
+> - `tests/test_vector_store.py`, `tests/test_schema_guards.py` cần tải model embedding từ HuggingFace;
+> - `test_client_from_config_uses_5s_timeout_and_2_retries` hỏng nếu máy đi qua proxy HTTP.
+
+## 8. Biến môi trường chính (`.env` ở gốc repo)
+
+| Biến | Ý nghĩa |
+|---|---|
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | LLM dùng cho UC-01 và UC-03 (endpoint OpenAI-compatible) |
+| `MODEL_ID` | Model chính, backend bắt buộc có lúc khởi động |
+| `WORKSPACE_API_URLS` | Địa chỉ API của từng doanh nghiệp: `moc-mien-florist=http://127.0.0.1:8010,iron-viet-fitness=http://127.0.0.1:8001` |
+| `HUMAN_REVIEW_ENABLED` | `true` (mặc định) bật bước nhân viên duyệt; `false` để gửi thẳng |
+| `UC02_AGENT` | Agent UC-02 dạng `module:factory` (mặc định `agents.uc02_faq.agent:create`); trống thì nhánh FAQ trả câu "chưa có thông tin" |
+| `KB_MIN_DENSE_SCORE` / `KB_MIN_SPARSE_SCORE` | Ngưỡng liên quan của truy xuất UC-02 (cosine / BM25), mặc định 0,68 / 15 |
+| `QDRANT_TIMEOUT` | Thời gian chờ mỗi lệnh Qdrant (giây), mặc định 30 |
+| `CHECKPOINT_DIR` | Nơi lưu checkpoint + hàng đợi duyệt (mặc định `data/checkpoints` tính từ thư mục chạy backend, tức `backend\data\checkpoints`) |
+| `TICKETS_DB_PATH` | File SQLite ticket (mặc định `data/tickets.db`) |
+| `PII_TRACER_URL` | Server model che PII; không tới được thì tự hạ cấp về regex |
+| `QDRANT_*`, `FS_S3_*`, `SEAWEEDFS_*`, `EMBEDDING_*` | Kho tri thức UC-02; backend kiểm tra có giá trị lúc khởi động |
+
+## 9. Quy trình làm việc nhóm
 
 ```bash
 git checkout main && git pull
 git checkout -b <ten-nhanh>          # không code trực tiếp trên main
-# ... code ...
-git add .
-git commit -m "feat: mô tả ngắn"     # hook tự chạy ruff + detect-secrets
-git push -u origin <ten-nhanh>
-# rồi mở Pull Request trên GitHub, chờ CI xanh mới merge
+git add . && git commit -m "feat: mô tả ngắn"   # hook tự chạy ruff + detect-secrets
+git push -u origin <ten-nhanh>       # rồi mở Pull Request, chờ CI xanh mới merge
 ```
 
-Nếu commit bị chặn:
-- `ruff`/`ruff-format` Failed: hook đã tự sửa file, chạy `git add .` rồi commit lại.
-- `detect-secrets` Failed: có key/token trong file. Xóa nó đi, đưa vào `.env`, rồi commit lại.
+- `ruff`/`ruff-format` báo Failed: hook đã tự sửa file, `git add .` rồi commit lại.
+- `detect-secrets` báo Failed: có key/token trong file, chuyển vào `.env`.
+- **Tuyệt đối không commit `.env`, API key, token** (vi phạm bị trừ 1,0 điểm đồ án).
 
-**Tuyệt đối không commit file `.env`, API key, token.** Vi phạm bị trừ 1,0 điểm đồ án.
+## 10. Gỡ lỗi thường gặp
 
-## Cấu trúc
-
-- `backend/` — dự án Python duy nhất (FastAPI + agent + tools + knowledge base). Cấu hình: `backend/pyproject.toml`.
-  - `backend/src/agents/` — agent code (UC-01: `uc01_intent_extraction/`).
-  - `backend/src/tools/` — UC-03 tools (read/write, identity, confirmation gate).
-  - `backend/src/observability/` — tracing harness (JSONL trace, PII masking, cost).
-  - `backend/src/services/knowledge/` — ingestion pipeline (S3 + Qdrant).
-  - `backend/scripts/` — CLI (chạy UC-01: `python scripts/run_uc01.py`).
-  - `backend/tests/` — unit + integration tests.
-- `frontend/` — widget chat (Next.js).
-- `evals/` — eval cases (chạy từ gốc repo: `pytest evals`).
-- `skills/` — hợp đồng skill (SKILL.md).
-- `mock_apis/`, `demo/`, `docs/`, `data/`, `traces/`.
-
-## UC-01 — Phân loại ý định hội viên
-
-UC-01 nằm trong backend:
-- `backend/src/agents/uc01_intent_extraction/`: schema, classifier, validator và LangGraph workflow.
-- `skills/order-lookup/SKILL.md`: hợp đồng tra cứu thông tin hội viên/đăng ký chỉ đọc.
-- `evals/test_uc01.py`: kiểm thử offline.
-- `docs/UC01.md`: hướng dẫn và giới hạn của UC-01.
-- `backend/scripts/run_uc01.py`: chạy thử UC-01 từ terminal (`cd backend && python scripts/run_uc01.py`).
-
-Cài dependency:
-```powershell
-cd backend
-uv sync
-& .venv\Scripts\python.exe -m pytest -q
-```
-
-## UC-04 — Ticket hỗ trợ
-
-UC-04 nằm theo đúng khuôn UC-03, agent UC-03 đã gắn sẵn 4 tool ticket `create_ticket`, `get_ticket`, `list_tickets`, `update_ticket`:
-- `backend/src/schemas/ticket.py`: schema Ticket + enum category / priority / status.
-- `backend/src/tools/ticket_rules.py` (máy trạng thái, validator), `ticket_service.py` (chống trùng 24 giờ, chặn + ghi log), `ticket_store.py` (SQLite `data/tickets.db`, đổi bằng `TICKETS_DB_PATH`); tham số / mô tả / tool LangChain nằm trong `tools/schemas.py`, `tools/descriptions.py`, `tools/langchain_tools.py`.
-- `skills/ticket-triage/`: hợp đồng skill (SKILL.md + references/ + assets/ + scripts/validate_ticket.py).
-- `backend/tests/tools/test_ticket_*.py`: EV-TICKET-01…08 không cần LLM.
-- Chạy tay với LLM thật: `cd backend && .venv\Scripts\python.exe scripts/run_uc04.py` (cần key trong `.env`).
-- Eval category / priority: `backend/.venv/Scripts/python -m evals.uc04.ticket_triage` (cần key).
+| Hiện tượng | Cách xử lý |
+|---|---|
+| Backend báo `QDRANT_URL is required` (hoặc `MODEL_ID`...) | Thiếu biến trong `.env`; chép nhóm biến tương ứng từ `.env.example` |
+| Mọi câu trả lời là "Mình chưa xử lý tự động được yêu cầu này..." | UC-01 không gọi được LLM (sai khoá / endpoint / proxy chưa chạy). Xem log backend |
+| Agent báo không kết nối được hệ thống của tiệm | Chưa chạy T1/T2, hoặc `WORKSPACE_API_URLS` sai cổng |
+| Widget trả lời câu mẫu cố định | Có file `frontend\.env.local` để `NEXT_PUBLIC_USE_MOCK=true`: xoá file đó rồi chạy lại T4 |
+| Trang 5500 không có nút chat | T4 (`pnpm dev`) chưa chạy: nút chat được tải từ cổng 3000 |
+| Trang 5500 không mở được | T5 chưa chạy, hoặc cổng 5500 bị chiếm: `$env:PORT=5600; node demo/serve.mjs` rồi mở cổng 5600 |
+| Widget báo "Chưa gửi được tin nhắn" | Backend (T3) chưa chạy hoặc đã tắt; xem lỗi ở cửa sổ T3 |
+| Khách nhận "đang chờ nhân viên xem lại" mà không thấy gì thêm | Mở `/staff/reviews` để duyệt; widget tự nhận câu trả lời sau vài giây |
+| `uv sync` báo lỗi wheel `onnxruntime` | Dùng đúng Python 3.12: `uv sync --python 3.12` |

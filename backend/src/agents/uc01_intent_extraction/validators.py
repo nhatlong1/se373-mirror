@@ -23,7 +23,7 @@ FORMAT_CHECKED = ("phone", "order_id", "booking_id", "email", "date_time")
 
 
 def strip_accents(text: str) -> str:
-    """Bỏ dấu, hạ chữ thường, GIỮ NGUYÊN độ dài (mỗi ký tự -> một ký tự) để map vị trí."""
+    """Strip diacritics and lowercase while KEEPING the length (one character -> one character) so positions can be mapped."""
     out = []
     for ch in text:
         base = unicodedata.normalize("NFD", ch)[0]
@@ -104,7 +104,7 @@ class EntityReport:
 
 
 def clean_entities(raw: Entities, message: str, profile: TenantProfile) -> EntityReport:
-    """Trả entities đã chuẩn hoá + danh sách trường bị loại (sai định dạng / bịa)."""
+    """Return the normalised entities + the list of fields that were dropped (wrong format / made up)."""
     data = raw.model_dump()
     invalid: list[str] = []
     ungrounded: list[str] = []

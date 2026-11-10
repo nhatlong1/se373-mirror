@@ -1,10 +1,10 @@
-"""Một "lần chạy server" thật cho test restart: chạy MỘT lượt chat rồi thoát hẳn tiến trình.
+"""One real "server run" for the restart test: runs ONE chat turn and then exits the process completely.
 
     python write_gate_worker.py <session> <message> <llm_replies_json> [--die-after-write]
 
-Trạng thái chỉ còn lại trên đĩa (CHECKPOINT_DIR, API giả lập chạy tiến trình riêng). Với
---die-after-write tiến trình chết bằng os._exit ngay sau khi API đã ghi, không dọn dẹp gì, đúng như
-server bị tắt nguồn giữa chừng. Dùng bởi test_write_confirmation_interrupt.py.
+Only the on-disk state remains (CHECKPOINT_DIR; the simulated API runs in a separate process). With
+--die-after-write the process dies via os._exit right after the API has written, with no cleanup, exactly like
+a server losing power mid-way. Used by test_write_confirmation_interrupt.py.
 """
 
 import json
@@ -21,7 +21,7 @@ DIED_AFTER_WRITE = 42
 
 
 def _pii_tracer_offline():
-    """Không chờ server PII-Tracer ở mỗi chuỗi: dùng đường hạ cấp bằng regex, chạy tức thì."""
+    """Do not wait for the PII-Tracer server on every string: use the regex fallback, which is instant."""
     raise ConnectionError("PII-Tracer offline")
 
 

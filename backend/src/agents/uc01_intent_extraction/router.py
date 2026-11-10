@@ -80,7 +80,7 @@ def build_plan(
 
 
 def decide(plan: list[PlanStep]) -> tuple[Route, list[str]]:
-    """(route, missing_fields) của cả phiếu: dựa trên bước primary (bước đầu)."""
+    """(route, missing_fields) for the whole ticket, based on the primary (first) step."""
     primary = plan[0]
     if primary.blocked:
         return Route.CLARIFY, list(primary.missing_fields)
@@ -88,5 +88,5 @@ def decide(plan: list[PlanStep]) -> tuple[Route, list[str]]:
 
 
 def question_target(plan: list[PlanStep]) -> PlanStep | None:
-    """Bước đầu tiên đang thiếu thông tin: mỗi lượt chỉ hỏi cho bước này (1 câu hỏi)."""
+    """First step that is missing information: each turn asks only for this step (one question)."""
     return next((s for s in plan if s.blocked), None)

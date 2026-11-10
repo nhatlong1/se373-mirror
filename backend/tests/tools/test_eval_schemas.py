@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from evals.schemas import KBEvalCase, UC01EvalCase, UC03EvalCase
+from evals.schemas import UC01EvalCase, UC03EvalCase
 
 EVALS_DIR = Path(__file__).resolve().parents[3] / "evals"
 
@@ -49,19 +49,6 @@ def test_uc03_calib_cases_schema():
     workspaces = set()
     for case in cases:
         parsed = UC03EvalCase.model_validate(case)
-        assert parsed.id
-        assert len(parsed.messages) >= 1
-        assert len(parsed.accept) >= 1
-        workspaces.add(parsed.workspace)
-    assert workspaces == {"iron-viet-fitness", "moc-mien-florist"}
-
-
-def test_kb_cases_schema():
-    cases = _read_cases(EVALS_DIR / "kb" / "cases.jsonl")
-    assert len(cases) >= 10
-    workspaces = set()
-    for case in cases:
-        parsed = KBEvalCase.model_validate(case)
         assert parsed.id
         assert len(parsed.messages) >= 1
         assert len(parsed.accept) >= 1

@@ -1,4 +1,4 @@
-"""Chạy API giả lập của một doanh nghiệp: python -m mock_apis <workspace> [--port N] [--reset]."""
+"""Run one business's simulated API: python -m mock_apis <workspace> [--port N] [--reset]."""
 
 import argparse
 

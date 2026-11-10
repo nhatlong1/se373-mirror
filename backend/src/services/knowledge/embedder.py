@@ -110,3 +110,13 @@ class KnowledgeEmbedder:
     def embed_query(self, query: str) -> list[float]:
         """Generate embedding for a single user query."""
         return self._client.embed_query(query)
+
+    def embed_sparse_query(self, query: str) -> SparseVector:
+        """BM25 vector for a search query (query side of BM25: no term-frequency weighting)."""
+        if hasattr(self._sparse_client, "query_embed"):
+            item = next(iter(self._sparse_client.query_embed(query)))
+        else:
+            item = next(iter(self._sparse_client.embed([query])))
+        indices = item.indices.tolist() if hasattr(item.indices, "tolist") else list(item.indices)
+        values = item.values.tolist() if hasattr(item.values, "tolist") else list(item.values)
+        return SparseVector(indices=indices, values=values)

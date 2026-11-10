@@ -1,9 +1,9 @@
-"""Luật nghiệp vụ của doanh nghiệp giả lập. Mọi con số đọc từ policy.json, không riêng tiệm nào.
+"""Business rules of the simulated business. Every number is read from policy.json; nothing is business-specific.
 
-slots_for_day      khung giờ trong một ngày, từ lịch làm việc hằng tuần (schedule)
-find_slot          đọc slot_id do chính API này đặt: "<id lịch làm việc>@<YYYY-MM-DDTHH:MM>"
-reschedule_check   có đổi được không, có cần duyệt không
-cancel_check       huỷ mất phí bao nhiêu, hoàn cọc bao nhiêu, có cần duyệt không
+slots_for_day      time slots on one day, from the weekly working schedule (schedule)
+find_slot          parse a slot_id issued by this API: "<schedule id>@<YYYY-MM-DDTHH:MM>"
+reschedule_check   whether it can be rescheduled, and whether approval is needed
+cancel_check       cancellation fee, deposit refund, and whether approval is needed
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ ALTERNATIVE_DAYS = 3  # gợi ý trong ngày khách chọn và 2 ngày sau
 
 
 class ContractError(Exception):
-    """Lỗi trả về theo chuẩn: {"error": {"code", "message", "details"}}."""
+    """Errors returned per the standard: {"error": {"code", "message", "details"}}."""
 
     def __init__(self, code: ErrorCode, message: str, details: dict | None = None) -> None:
         super().__init__(message)
@@ -126,7 +126,7 @@ def find_slot(store: Store, slot_id: str, exclude: str | None = None) -> tuple[S
 
 
 def require_available(store: Store, slot: Slot, exclude: str | None = None) -> None:
-    """Khung không đặt được: 409 SLOT_UNAVAILABLE kèm tối đa 5 khung còn trống gần nhất."""
+    """Slot cannot be booked: 409 SLOT_UNAVAILABLE with up to 5 of the nearest free slots."""
     if slot.available:
         return
     nearby = [

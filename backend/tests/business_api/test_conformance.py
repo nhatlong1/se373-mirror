@@ -1,10 +1,9 @@
-"""Bộ kiểm tra tuân chuẩn API nghiệp vụ: chạy được với API của BẤT KỲ doanh nghiệp nào.
+"""Business API conformance suite: runs against the API of ANY business.
 
-Doanh nghiệp tự kiểm tra trước khi nối vào BizCare:
-    BUSINESS_API_URL=https://api.tiem-cua-ban.vn/bizcare \
-        pytest backend/tests/business_api/test_conformance.py
-Không đặt BUSINESS_API_URL thì chạy với API giả lập của 2 doanh nghiệp mẫu (mock_apis/).
-Chỉ dựa vào /meta và các luật chung của chuẩn, không cần biết dữ liệu riêng của tiệm.
+Businesses check themselves before connecting to BizCare:
+    BUSINESS_API_URL=https://api.tiem-cua-ban.vn/bizcare         pytest backend/tests/business_api/test_conformance.py
+Without BUSINESS_API_URL it runs against the simulated APIs of the 2 sample businesses (mock_apis/).
+Relies only on /meta and the standard's common rules; no knowledge of the business's own data is needed.
 """
 
 import os
@@ -80,7 +79,7 @@ def test_declared_endpoints_exist_and_reject_bad_input(api, meta):
 
 
 def test_identity_mismatch_is_one_generic_error(api, meta):
-    """Mã bịa + SĐT bất kỳ: 404 NOT_FOUND_OR_MISMATCH, và hai mã bịa khác nhau trả y hệt nhau."""
+    """Made-up code + any phone: 404 NOT_FOUND_OR_MISMATCH, and two different made-up codes return identical responses."""
     for endpoint, spec in ENDPOINTS.items():
         if not (spec.identity and spec.capability in declared(meta)):
             continue
@@ -147,7 +146,7 @@ def test_slots_follow_contract(api, meta):
 
 
 def test_write_defaults_to_real_and_dry_run_true_writes_nothing(api, meta):
-    """Mặc định ghi thật (done/pending_approval); dry_run=true chỉ preview, không giữ chỗ."""
+    """Writes are real by default (done/pending_approval); dry_run=true only previews and holds nothing."""
     slots = [
         s for s in _week_of_slots(api, meta) if s.available and (s.capacity or 0) > 1
     ]

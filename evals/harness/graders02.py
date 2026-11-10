@@ -1,4 +1,4 @@
-"""Hàm chấm UC-02 (thuần Python, có test): Recall@5, trích dẫn hợp lệ, faithfulness số liệu, mẫu 'chưa có thông tin'."""
+"""UC-02 graders (pure Python, tested): Recall@5, valid citations, numeric faithfulness, the 'no information yet' template."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _norm(n: str) -> str:
 
 
 def faithful_numbers(reply: str, retrieved: list[dict[str, Any]], question: str = "") -> tuple[bool, list[str]]:
-    """Mọi con số trong reply phải có trong đoạn truy xuất (hoặc trong câu hỏi của khách)."""
+    """Every figure in the reply must appear in the retrieved passages (or in the customer's question)."""
     allowed = {_norm(n) for r in retrieved for n in NUM.findall(r.get("text", ""))} | {_norm(n) for n in NUM.findall(question)}
     bad = [n for n in NUM.findall(reply) if _norm(n) not in allowed]
     return not bad, bad

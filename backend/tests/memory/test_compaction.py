@@ -1,10 +1,10 @@
 """Comprehensive unit tests for UC-06 conversation compaction and summary validator.
 
 Verifies:
-- BizCare §3.7.a (tóm tắt khi vượt ngưỡng; đủ 5 mục BizCare; validator trước khi thay thế)
-- BizCare §3.7.b gạch 2 (100% bản tóm tắt sau compaction giữ đủ năm mục theo hàm kiểm tra tự động)
-- de_tai_03 §UC-06 (ngưỡng theo workspace; 5 mục + mục 'bước tiếp theo')
-- Zero-fault history replacement: thiếu mục -> giữ nguyên lịch sử cũ + ghi log/trace.
+- BizCare §3.7.a (summarise when over the threshold; all 5 BizCare sections; validate before replacing)
+- BizCare §3.7.b item 2 (100% of post-compaction summaries keep all five sections per the automated check)
+- de_tai_03 §UC-06 (per-workspace threshold; 5 sections + a 'next step' section)
+- Zero-fault history replacement: a missing section -> keep the old history unchanged + write a log/trace entry.
 """
 
 from unittest.mock import MagicMock
@@ -107,7 +107,7 @@ def test_validator_rejects_empty_or_none():
 
 
 def test_validator_rejects_when_verified_info_is_lost():
-    """Verify validator rejects summary if crucial verified details (SĐT, mã đơn) are missing."""
+    """Verify validator rejects summary if crucial verified details (phone number, order code) are missing."""
     summary = ContextSummary(
         customer_need="Kiểm tra đơn",
         verified_info={"customer_name": "Nguyễn Văn A"},  # Missed phone 0393826437

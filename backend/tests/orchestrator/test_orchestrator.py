@@ -1,0 +1,180 @@
+"""The main workflow (agents/orchestrator) running offline: UC-01 uses a fake classifier, UC-03 is a fake agent writing
+to the real conversation memory, with a real SQLite checkpointer (conftest's temp folder).
+
+Checks: UC-01 -> UC-02/UC-03 routing, passing the intent hint, the staff review step (interrupt/resume),
+surviving restarts, and UC-06 memory matching what the customer actually saw.
+"""
+
+from __future__ import annotations
+
+import pytest
+from langchain_core.messages import HumanMessage
+from orch_fakes import WS, FakeKB, FakeUC03, build, complaint, intent, last_ai
+
+from agents.orchestrator import HOLDING_REPLY, NO_INFO_REPLY, FaqAnswerer, ReviewStatus
+from agents.orchestrator.graph import REJECTED_REPLY
+from memory.checkpoint import close_all_checkpointers
+
+# ---------------------------------------------------------------------- định tuyến
+
+
+def test_order_status_goes_to_uc03_with_intent_hint():
+    orch, clf, uc03 = build(
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"})
+    )
+    res = orch.handle("Đơn MM10131 sđt 0393826437 tới đâu rồi", "s1")
+    assert res.handler == "uc03" and res.review_status is None
+    assert res.reply == uc03.reply and res.tool_calls_count == 1
+    assert (
+        res.intent["primary_intent"] == "order_status"
+        and res.intent["route"] == "lookup"
+    )
+    assert "primary_intent=order_status" in uc03.calls[0]["intent_hint"]
+    assert uc03.calls[0]["message"].startswith(
+        "Đơn MM10131"
+    )  # UC-03 nhận tin nhắn gốc, không phải bản đã che
+
+
+def test_faq_without_uc02_agent_says_no_info_and_is_remembered():
+    orch, _, uc03 = build(intent(["faq"]))
+    res = orch.handle("Shop mở cửa mấy giờ?", "s2")
+    assert (res.handler, res.reply) == ("uc02", NO_INFO_REPLY)
+    assert not uc03.calls
+    msgs = orch.memory.load_messages("s2")
+    assert isinstance(msgs[-2], HumanMessage) and msgs[-1].content == NO_INFO_REPLY
+    assert orch.memory.load_state("s2").primary_intent == "faq"
+
+
+def test_faq_with_uc02_agent_appends_citations():
+    orch, _, _ = build(intent(["pricing"]), faq=FaqAnswerer(factory=FakeKB))
+    res = orch.handle("Phí ship nội thành bao nhiêu?", "s3")
+    assert res.handler == "uc02"
+    assert (
+        "30.000đ" in res.reply
+        and "Nguồn:" in res.reply
+        and "chinh-sach-giao-hang.md" in res.reply
+    )
+
+
+def test_classification_failure_answers_from_uc01():
+    boom = RuntimeError("model down")
+    orch, _, uc03 = build(boom, boom, boom)
+    res = orch.handle("ádfgh", "s4")
+    assert res.handler == "uc01" and res.intent is None and res.reply
+    assert not uc03.calls
+
+
+def test_pending_write_confirmation_skips_classification():
+    uc03 = FakeUC03(reply="Anh/chị xác nhận đổi lịch sang 14:00 nhé?", awaiting=True)
+    orch, clf, _ = build(
+        intent(["reschedule_cancel"], {"booking_id": "TV2003", "phone": "0939111222"}),
+        uc03=uc03,
+    )
+    orch.handle("Đổi lịch TV2003 sđt 0939111222 sang 14h", "s5")
+    uc03.reply, uc03.awaiting = "Dạ đã đổi lịch xong ạ.", False
+    res = orch.handle("ok em", "s5")
+    assert len(clf.calls) == 1  # lượt "ok em" không qua UC-01
+    assert res.handler == "uc03" and res.reply == "Dạ đã đổi lịch xong ạ."
+
+
+def test_history_is_passed_to_uc01():
+    orch, clf, _ = build(
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
+        intent(["chitchat"]),
+    )
+    orch.handle("Đơn MM10131 sđt 0393826437", "s6")
+    orch.handle("cảm ơn em", "s6")
+    history = clf.calls[1]["history"]
+    assert len(history) == 1 and history[0].startswith("Đơn MM10131")
+    assert "0393826437" not in history[0]  # bộ nhớ UC-06 đã che SĐT trước khi lưu
+
+
+# ---------------------------------------------------------------------- bước nhân viên duyệt
+
+
+def test_complaint_pauses_for_review_then_approve_delivers_draft():
+    uc03 = FakeUC03(reply="Dạ em xin lỗi, em đã tạo ticket TK-1 cho anh/chị ạ.")
+    orch, _, _ = build(complaint(), uc03=uc03)
+    res = orch.handle("Hoa MM10131 giao tới bị héo, sđt 0393826437", "r1")
+    assert res.review_status == "pending" and res.reply == HOLDING_REPLY
+    pending = orch.reviews.list(WS, "pending")
+    assert [r.review_id for r in pending] == [res.review_id]
+    assert (
+        pending[0].draft_reply == uc03.reply
+        and "0393826437" not in pending[0].customer_message
+    )
+    assert last_ai(orch, "r1") == HOLDING_REPLY  # khách chưa thấy bản nháp
+    assert orch.take_updates("r1") == []
+
+    review = orch.decide(res.review_id, "approve")
+    assert review.status == ReviewStatus.APPROVED and review.final_reply == uc03.reply
+    assert last_ai(orch, "r1") == uc03.reply
+    updates = orch.take_updates("r1")
+    assert [u.final_reply for u in updates] == [uc03.reply]
+    assert orch.take_updates("r1") == []  # chỉ giao một lần
+
+
+def test_edit_and_reject():
+    orch, _, _ = build(complaint(), complaint())
+    a = orch.handle("Hoa MM10131 héo hết rồi, sđt 0393826437", "r2")
+    assert (
+        orch.decide(
+            a.review_id, "edit", "Dạ tiệm sẽ đổi bó mới trong hôm nay ạ."
+        ).final_reply
+        == "Dạ tiệm sẽ đổi bó mới trong hôm nay ạ."
+    )
+    b = orch.handle("Hoa MM10131 héo hết rồi, sđt 0393826437", "r3")
+    assert orch.decide(b.review_id, "reject").final_reply == REJECTED_REPLY
+
+
+def test_decide_rules():
+    orch, _, _ = build(complaint())
+    res = orch.handle("Hoa MM10131 héo, sđt 0393826437", "r4")
+    with pytest.raises(ValueError):
+        orch.decide(res.review_id, "edit")  # sửa mà không có nội dung
+    with pytest.raises(ValueError):
+        orch.decide(res.review_id, "maybe")
+    with pytest.raises(LookupError):
+        orch.decide("rv-khong-co", "approve")
+    orch.decide(res.review_id, "approve")
+    with pytest.raises(ValueError):
+        orch.decide(res.review_id, "approve")  # không duyệt hai lần
+
+
+def test_pending_review_survives_restart():
+    orch, _, uc03 = build(complaint())
+    res = orch.handle("Hoa MM10131 héo, sđt 0393826437", "r5")
+    close_all_checkpointers()  # giả lập tắt server: đóng mọi kết nối SQLite
+
+    fresh, _, _ = build(uc03=uc03)
+    assert [r.review_id for r in fresh.reviews.list(WS, "pending")] == [res.review_id]
+    assert fresh.decide(res.review_id, "approve").final_reply == uc03.reply
+
+
+def test_ungrounded_reply_is_reviewed_even_for_lookup():
+    uc03 = FakeUC03(
+        reply="Đơn của anh/chị giá 999.000đ ạ.", ungrounded=["số tiền 999.000đ"]
+    )
+    orch, _, _ = build(
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
+        uc03=uc03,
+    )
+    res = orch.handle("Đơn MM10131 sđt 0393826437 bao nhiêu tiền", "r6")
+    assert res.review_status == "pending"
+    assert "999.000đ" in orch.reviews.get(res.review_id).reason
+
+
+def test_clarify_and_confirmation_questions_are_not_reviewed():
+    orch, _, _ = build(
+        intent(["complaint"], sentiment="angry")
+    )  # thiếu SĐT -> route clarify
+    assert orch.handle("Dịch vụ tệ quá", "r7").review_status is None
+    uc03 = FakeUC03(reply="Anh/chị xác nhận huỷ lịch nhé?", awaiting=True)
+    orch2, _, _ = build(intent(["refund_return"], {"order_id": "MM10131"}), uc03=uc03)
+    assert orch2.handle("Huỷ đơn MM10131 hoàn tiền cho tôi", "r8").review_status is None
+
+
+def test_review_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("HUMAN_REVIEW_ENABLED", "false")
+    orch, _, _ = build(complaint())
+    assert orch.handle("Hoa MM10131 héo, sđt 0393826437", "r9").review_status is None

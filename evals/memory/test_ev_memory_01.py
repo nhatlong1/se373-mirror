@@ -162,7 +162,7 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
 
 
 def test_ev_memory_01_validator_defense_zero_fault_replacement():
-    """Test DoD 3: 0 history replacements when summary is invalid or corrupt (BizCare §3.7.a gạch 4)."""
+    """Test DoD 3: 0 history replacements when summary is invalid or corrupt (BizCare §3.7.a item 4)."""
     case = next(c for c in load_eval_cases() if c.get("id") == "ev_mem_01_validator_corruption_safety")
     verified_info = case["verified_info"]
     pending_tickets = case["pending_tickets"]

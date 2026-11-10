@@ -1,21 +1,21 @@
-"""Eval UC-03 (P1-T4): LLM có TỰ chọn đúng tool tra cứu và điền đúng tham số không. Mục tiêu ≥ 90%.
+"""UC-03 eval (P1-T4): does the LLM choose the right lookup tool ON ITS OWN and fill in the right parameters? Target >= 90%.
 
-LLM được gắn đủ 7 tool UC-03 (4 tool đọc + 3 tool ghi) và tự quyết định có gọi tool nào không:
-KHÔNG ép tool_choice, chỉ dựa vào mô tả của tool. Mỗi kịch bản là một đoạn hội thoại kèm các đáp
-án chấp nhận được; chấm lời gọi tool ĐẦU TIÊN của LLM, hoặc việc KHÔNG gọi tool khi đúng ra phải
-hỏi lại khách (thiếu SĐT, thiếu mã...). Tool không chạy thật trong eval.
+The LLM is given all 7 UC-03 tools (4 read + 3 write) and decides by itself whether to call any of them:
+tool_choice is NOT forced, it relies only on the tool descriptions. Each scenario is a conversation snippet with the
+acceptable answers; we score the LLM's FIRST tool call, or the absence of a tool call when it should have asked the
+customer again (missing phone, missing code...). Tools do not actually run in the eval.
 
-lookup_calib.jsonl là bộ CALIB: dùng để chỉnh mô tả tool, viết cùng lúc với mô tả nên điểm trên bộ
-này lạc quan hơn thực tế, KHÔNG dùng làm số liệu báo cáo. Số liệu báo cáo lấy từ bộ eval chính
-thức của nhóm (đề bài mục 2.2), chạy bằng --cases; không sửa mô tả tool cho khớp từng case của bộ
-đó, trượt case nào thì thêm case tương tự vào bộ calib rồi chỉnh theo bộ calib.
+lookup_calib.jsonl is the CALIBRATION set: used to tune the tool descriptions and written alongside them, so its
+score is more optimistic than reality and must NOT be used as a reported figure. Reported figures come from the
+team's official eval set (brief section 2.2), run with --cases; do not tweak tool descriptions to fit individual
+cases of that set — when a case fails, add a similar case to the calibration set and tune against that.
 
-Chạy từ gốc repo bằng Python của backend:
-    backend/.venv/Scripts/python -m pip install langchain-openai   # hoặc langchain-google-genai
-    backend/.venv/Scripts/python -m evals.uc03.tool_selection           # bộ calib, cần API key
+Run from the repo root with the backend's Python:
+    backend/.venv/Scripts/python -m pip install langchain-openai   # or langchain-google-genai
+    backend/.venv/Scripts/python -m evals.uc03.tool_selection           # calibration set, needs an API key
     backend/.venv/Scripts/python -m evals.uc03.tool_selection --cases <file.jsonl>
-    backend/.venv/Scripts/python -m evals.uc03.tool_selection --check   # chỉ kiểm tra kịch bản
-Chọn model: EVAL_PROVIDER=openai|google, EVAL_MODEL=<tên model>. Kết quả ghi vào evals/results/.
+    backend/.venv/Scripts/python -m evals.uc03.tool_selection --check   # only validate the scenarios
+Model choice: EVAL_PROVIDER=openai|google, EVAL_MODEL=<model name>. Results go to evals/results/.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def load_cases(path: Path = CALIB) -> list[dict]:
 
 
 def build_tools(workspace_id: str) -> dict[str, BaseTool]:
-    """Đúng bộ tool agent thật có (dựng từ /meta), nhưng không gọi API: eval chỉ chấm lựa chọn."""
+    """Exactly the tool set the real agent has (built from /meta), but without calling the API: the eval only scores the choice."""
     meta_json = (META_DIR / workspace_id / "meta.json").read_text(encoding="utf-8")
     meta = BusinessMeta.model_validate_json(meta_json)
     offline = BusinessApiClient("http://127.0.0.1:9", max_retries=0)
@@ -84,7 +84,7 @@ def day_label(d: date) -> str:
 
 
 def normalized(tool: BaseTool, args: dict) -> dict | None:
-    """Chuẩn hoá tham số qua chính schema của tool (SĐT, mã, ngày...); điền giá trị mặc định."""
+    """Normalise parameters through the tool's own schema (phone, code, date...); fill in defaults."""
     try:
         return json.loads(tool.args_schema.model_validate(args).model_dump_json())
     except ValidationError:
@@ -137,7 +137,7 @@ def to_messages(case: dict) -> list:
 
 
 def check_cases(cases: list[dict]) -> list[str]:
-    """Đáp án phải gọi tool có thật của workspace và tham số phải qua được schema của tool."""
+    """An expected answer must call a tool the workspace really has, and its parameters must pass the tool's schema."""
     from pydantic import ValidationError
 
     from evals.schemas import UC03EvalCase

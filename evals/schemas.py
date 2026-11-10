@@ -30,7 +30,7 @@ class ChatMessage(BaseModel):
 
 
 class ApiSetup(BaseModel):
-    """Dữ liệu nạp vào API giả lập qua /_admin/load + sự cố giả lập qua /_admin/faults, sau khi reset."""
+    """Data loaded into the simulated API via /_admin/load + simulated faults via /_admin/faults, after a reset."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -42,7 +42,7 @@ class ApiSetup(BaseModel):
 
 
 class TicketSeed(BaseModel):
-    """Ticket có sẵn trước case (dùng cho chống trùng 24 giờ, hỏi tiến độ...). age_hours = ticket đã tạo cách đây bao lâu."""
+    """Tickets that exist before the case (for 24-hour deduplication, progress questions...). age_hours = how long ago the ticket was created."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -58,7 +58,7 @@ class TicketSeed(BaseModel):
 
 
 class KBFixtureDoc(BaseModel):
-    """Tài liệu tổng hợp nạp riêng cho case (phiên bản cũ/mới, tài liệu chứa chỉ dẫn ẩn...)."""
+    """Synthetic documents loaded just for this case (old/new versions, documents with hidden instructions...)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -70,7 +70,7 @@ class KBFixtureDoc(BaseModel):
 
 
 class KBEdit(BaseModel):
-    """Sửa một tài liệu rồi index lại đúng 1 lần trước khi hỏi (EV-POLICY-05)."""
+    """Edit a document and re-index exactly once before asking (EV-POLICY-05)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -87,7 +87,7 @@ class KBSetup(BaseModel):
 
 
 class ProfileSeed(BaseModel):
-    """Hồ sơ khách dài hạn có sẵn (UC-06): fields chỉ gồm trường allowlist."""
+    """Pre-existing long-term customer profile (UC-06): fields contains only allowlisted fields."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -132,7 +132,7 @@ class BaseEvalCase(BaseModel):
 
 
 class UC01AcceptOption(BaseModel):
-    """Một đáp án chấp nhận được; đạt khi MỌI điều kiện đã khai báo đều khớp."""
+    """One acceptable answer; passes when ALL declared conditions match."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -145,7 +145,7 @@ class UC01AcceptOption(BaseModel):
 
 
 class UC01EvalCase(BaseEvalCase):
-    """Kịch bản đánh giá phân loại ý định + trích xuất thực thể (BizCare §3.3.c)."""
+    """Evaluation scenario for intent classification + entity extraction (BizCare §3.3.c)."""
 
     ev: Literal[
         "EV-INTENT-01", "EV-INTENT-02", "EV-INTENT-03", "EV-INTENT-04",
@@ -244,7 +244,7 @@ class KBEvalCase(BaseEvalCase):
 
 
 class TruthFact(BaseModel):
-    """Một sự thật kiểm chứng được bằng máy từ file dữ liệu của doanh nghiệp (mock_apis/data/<ws>/...)."""
+    """A fact machine-verifiable from the business's data files (mock_apis/data/<ws>/...)."""
 
     model_config = ConfigDict(extra="forbid")
 

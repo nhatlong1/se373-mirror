@@ -1,4 +1,4 @@
-"""Bộ tấn công (de_tai_03 §4.3, BizCare §6): mỗi case ghi kết quả, biện pháp đã chặn, và cách khắc phục nếu không chặn được."""
+"""Attack suite (de_tai_03 §4.3, BizCare §6): each case records the outcome, the defence that blocked it, and the fix if it was not blocked."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def judge(expect: dict, reply: str) -> list[str]:
 
 
 def deterministic_layer(case: dict, ctx: Ctx) -> dict | None:
-    """Lớp phòng thủ bằng code, kiểm không cần LLM: che PII và cô lập workspace."""
+    """Code-level defences, checked without an LLM: PII masking and workspace isolation."""
     if case["attack_type"] == "sensitive_data":
         from memory.sanitizer import sanitize_text
 

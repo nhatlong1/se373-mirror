@@ -1,26 +1,26 @@
-"""Chuẩn API nghiệp vụ (Business API Contract) v1: MỌI doanh nghiệp cài cùng một bộ endpoint này.
+"""Business API Contract v1: EVERY business implements this same set of endpoints.
 
-Platform chỉ lưu `workspace_url` của từng doanh nghiệp. Tool của agent viết MỘT lần và gọi
-`{workspace_url}/<tên endpoint>`: tên endpoint trùng tên tool, body JSON trùng tham số tool.
-Việc dịch dữ liệu nội bộ sang chuẩn này nằm phía doanh nghiệp.
+The platform only stores each business's `workspace_url`. Agent tools are written ONCE and call
+`{workspace_url}/<endpoint name>`: the endpoint name equals the tool name, the JSON body equals the tool parameters.
+Translating internal data into this standard is the business's job.
 
-    GET  /meta                  doanh nghiệp tự mô tả: nhãn, mã mẫu, dịch vụ, trường riêng
-    POST /get_order             tra đơn theo mã + SĐT
-    POST /get_booking           tra lịch theo mã + SĐT
-    POST /list_available_slots  khung giờ trong một ngày
-    POST /check_stock           tồn kho
-    POST /create_booking        đặt lịch
-    POST /reschedule_booking    đổi lịch
-    POST /cancel_booking        huỷ lịch
-    POST /create_request        ghi nhận yêu cầu hoàn tiền / đổi trả / giảm giá
+    GET  /meta                  the business describes itself: labels, sample codes, services, custom fields
+    POST /get_order             look up an order by code + phone
+    POST /get_booking           look up a booking by code + phone
+    POST /list_available_slots  time slots on a given day
+    POST /check_stock           stock levels
+    POST /create_booking        create a booking
+    POST /reschedule_booking    reschedule a booking
+    POST /cancel_booking        cancel a booking
+    POST /create_request        record a refund / return / discount request
 
-`/meta` là phần giúp platform "hiểu" từng tiệm mà không cần code riêng: nhãn và mã mẫu đi vào mô
-tả tool, `extra_fields` thành tham số riêng của create_booking, tiệm không khai báo `stock` thì
-platform không bật check_stock. Tài liệu cho doanh nghiệp: docs/business-api/README.md.
+`/meta` is what lets the platform "understand" each business without custom code: labels and sample codes go
+into the tool descriptions, `extra_fields` become extra parameters of create_booking, and if a business does not
+declare `stock` the platform does not enable check_stock. Documentation for businesses: docs/business-api/README.md.
 
-Ghi giữ hai lớp: mỗi schema ghi có `dry_run` TUỲ CHỌN (mặc định `false`) chỉ để KIỂM TRA / xem
-trước (preview, không ghi gì). BizCare dùng nó nội bộ khi lập phiếu hỏi khách; tool của agent
-khi chạy thật KHÔNG gửi `dry_run` — endpoint mặc định ghi thật.
+Writes have two layers: every write schema has an OPTIONAL `dry_run` (default `false`) used only to VALIDATE /
+preview (nothing is written). BizCare uses it internally when preparing the confirmation question; the agent's
+tools do NOT send `dry_run` when executing for real — the endpoint writes by default.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ Day = date  # trường tên "date" không được trùng tên với kiểu c�
 # Enum dùng chung: doanh nghiệp quy trạng thái nội bộ về các giá trị này, kèm *_label để hiển thị
 # ==============================================================================================
 class Endpoint(StrEnum):
-    """Tên endpoint = tên tool của agent."""
+    """Endpoint name = agent tool name."""
 
     META = "meta"
     GET_ORDER = "get_order"
@@ -54,7 +54,7 @@ class Endpoint(StrEnum):
 
 
 class Capability(StrEnum):
-    """Nhóm nghiệp vụ; tiệm khai báo nhóm nào trong /meta thì platform bật các tool của nhóm đó."""
+    """Business operation group; the platform enables the tools of every group the business declares in /meta."""
 
     ORDER = "order"
     BOOKING = "booking"
@@ -128,7 +128,7 @@ class WriteOutcome(StrEnum):
 
 
 class CustomerField(StrEnum):
-    """Thông tin khách cần thêm (ngoài SĐT) khi đặt lịch."""
+    """Extra customer details (besides the phone number) needed to make a booking."""
 
     FULL_NAME = "full_name"
     MEMBER_CODE = "member_code"
@@ -211,7 +211,7 @@ class BookingService(BaseModel):
 
 
 class ExtraField(BaseModel):
-    """Trường riêng của tiệm khi đặt lịch; platform thêm vào tham số của tool create_booking."""
+    """Business-specific booking fields; the platform adds them to the create_booking tool parameters."""
 
     name: str = Field(
         description="Khoá trong create_booking.extra", examples=["event_date"]
@@ -308,7 +308,7 @@ class Fulfillment(BaseModel):
 
 
 class Period(BaseModel):
-    """Thời hạn của gói / thẻ (đơn dạng đăng ký dịch vụ)."""
+    """Validity period of a package / card (subscription-type orders)."""
 
     start_date: date
     end_date: date
@@ -340,7 +340,7 @@ class Order(BaseModel):
 
 
 class PolicyCheck(BaseModel):
-    """Điều kiện đổi / huỷ tính theo policy.yaml TẠI THỜI ĐIỂM tra cứu."""
+    """Reschedule / cancel conditions computed from policy.yaml AT THE TIME of the lookup."""
 
     allowed: bool
     requires_approval: bool = False
@@ -510,7 +510,7 @@ class CreateRequestIn(BaseModel):
 
 
 class WriteResult(BaseModel):
-    """Kết quả chung của mọi endpoint ghi."""
+    """Common result of every write endpoint."""
 
     outcome: WriteOutcome
     summary: str = Field(

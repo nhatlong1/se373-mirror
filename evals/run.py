@@ -1,7 +1,7 @@
-"""Chạy trọn bộ eval bằng một lệnh:  python -m evals.run --all [--offline] [--tag baseline]
+"""Run the whole eval suite with one command:  python -m evals.run --all [--offline] [--tag baseline]
 
-Không cần Messenger. Kết quả: evals/results/<tag>/<thời điểm>/{results.json,summary.md,<uc>_cases.jsonl}.
-Mã thoát 0 chỉ khi mọi tiêu chí đã đo đều đạt và không suite nào bị chặn (trừ --offline).
+No Messenger needed. Output: evals/results/<tag>/<timestamp>/{results.json,summary.md,<uc>_cases.jsonl}.
+Exit code 0 only when every measured criterion passes and no suite is blocked (except with --offline).
 """
 
 from __future__ import annotations

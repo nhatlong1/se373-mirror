@@ -1,1 +1,1 @@
-"""Bộ eval của dự án; mỗi UC một package con."""
+"""The project's eval suite; one sub-package per UC."""

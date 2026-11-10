@@ -1,7 +1,8 @@
-"""Mô tả tool cho LLM: một khuôn chung cho mọi tiệm, điền nhãn + mã mẫu lấy từ /meta.
+"""Tool descriptions for the LLM: one shared template for every business, filled with labels + sample codes from /meta.
 
-LLM TỰ chọn tool (graph không ép tool_choice) chỉ dựa vào mô tả, nên mỗi mô tả nói rõ: dùng khi nào,
-KHÔNG dùng khi nào (thì dùng tool nào), cần hỏi khách thông tin gì, mã có dạng thế nào.
+The LLM chooses tools ON ITS OWN (the graph does not force tool_choice) based only on the descriptions, so each
+description states: when to use it, when NOT to use it (and which tool to use instead), what to ask the customer,
+and what the codes look like.
 """
 
 from __future__ import annotations

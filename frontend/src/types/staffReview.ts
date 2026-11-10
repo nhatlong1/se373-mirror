@@ -1,0 +1,20 @@
+/** Hàng đợi nhân viên duyệt câu trả lời (backend: /api/staff/reviews) */
+
+export type ReviewStatus = "pending" | "approved" | "edited" | "rejected";
+export type ReviewDecision = "approve" | "edit" | "reject";
+
+export interface StaffReview {
+  review_id: string;
+  session_id: string;
+  run_id: string;
+  customer_message: string;
+  draft_reply: string;
+  reason: string;
+  intent: string;
+  status: ReviewStatus;
+  final_reply: string;
+  staff_note: string;
+  created_at: string;
+  decided_at: string;
+  delivered: boolean;
+}

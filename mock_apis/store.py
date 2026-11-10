@@ -1,13 +1,13 @@
-"""Dữ liệu của MỘT doanh nghiệp giả lập, lưu bằng SQLite.
+"""Data of ONE simulated business, stored in SQLite.
 
-Mỗi doanh nghiệp có 3 file trong data/<workspace>/:
-    meta.json    trả nguyên văn cho GET /meta (chuẩn BusinessMeta)
-    policy.json  luật nghiệp vụ dạng số liệu: hạn đặt / đổi / huỷ, phí, việc cần duyệt (Policy)
-    data.json    dữ liệu ban đầu: khách, đơn, lịch, sản phẩm, lịch làm việc, giờ "hiện tại" giả lập
+Each business has 3 files in data/<workspace>/:
+    meta.json    returned verbatim by GET /meta (BusinessMeta standard)
+    policy.json  numeric business rules: booking / reschedule / cancel deadlines, fees, what needs approval (Policy)
+    data.json    initial data: customers, orders, bookings, products, working schedule, the simulated "current" time
 
-Lần đầu chạy (hoặc khi gọi /_admin/reset), data.json được nạp vào file SQLite. Sau đó mọi lệnh đọc /
-ghi đi vào SQLite, nên tắt server mở lại vẫn còn dữ liệu đã ghi. Mỗi bản ghi là một dòng của bảng
-`records` (collection, key, body JSON); reset là quay về đúng data.json để kịch bản lặp lại được.
+On first run (or when /_admin/reset is called), data.json is loaded into the SQLite file. After that every read /
+write goes to SQLite, so written data survives a server restart. Each record is a row of the `records` table
+(collection, key, JSON body); reset goes back to exactly data.json so scenarios are repeatable.
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ class Product(BaseModel):
 
 
 class ScheduleEntry(BaseModel):
-    """Một khung lịch lặp lại hằng tuần: lớp Zumba tối Thứ Hai, giờ nhận PT của một HLV..."""
+    """A weekly recurring schedule slot: the Monday evening Zumba class, a coach's PT hours..."""
 
     id: str
     service_id: str
@@ -102,7 +102,7 @@ COLLECTIONS: dict[str, tuple[type[BaseModel], str]] = {
 
 # ---------------------------------------------------------------- luật nghiệp vụ dạng số liệu
 class LateChange(StrEnum):
-    """Đổi lịch sát giờ (dưới reschedule_min_hours) thì làm gì."""
+    """What to do when rescheduling close to the appointment (under reschedule_min_hours)."""
 
     DENY = "deny"  # từ chối
     APPROVAL = "approval"  # cho gửi yêu cầu, chờ nhân viên duyệt
@@ -126,7 +126,7 @@ class DepositTier(BaseModel):
 
 
 class DepositRule(BaseModel):
-    """Lịch có tiền cọc: hoàn cọc theo số ngày còn lại tới ngày ghi trong extra[date_field]."""
+    """Bookings with a deposit: the deposit refund depends on the days left until the date in extra[date_field]."""
 
     date_field: str
     tiers: list[DepositTier] = Field(description="Xếp từ min_days lớn tới nhỏ")
@@ -150,7 +150,7 @@ class Policy(BaseModel):
 
 
 class Fault(BaseModel):
-    """Giả lập sự cố cho một endpoint, để kiểm tra timeout / retry của platform."""
+    """Simulate a fault on an endpoint, to test the platform's timeout / retry handling."""
 
     endpoint: str
     status: int | None = Field(500, description="Trả mã lỗi này; null = không lỗi, chỉ chậm")
@@ -188,7 +188,7 @@ class Store:
 
     # -------------------------------------------------------- nạp / reset
     def reset(self) -> None:
-        """Xoá hết, nạp lại đúng data.json, xoá sự cố giả lập."""
+        """Clear everything, reload exactly data.json, clear simulated faults."""
         with self.lock, self._db:
             self._db.execute("DELETE FROM records")
             self._db.execute("DELETE FROM settings")
@@ -196,7 +196,7 @@ class Store:
         self.load(json.loads(self._read("data.json")))
 
     def load(self, patch: dict) -> dict[str, int]:
-        """Nạp kịch bản: đặt giờ hiện tại, thêm / thay bản ghi theo khoá (code, sku, id, phone)."""
+        """Load a scenario: set the current time, add / replace records by key (code, sku, id, phone)."""
         counts = {}
         with self.lock, self._db:
             if "now" in patch:
@@ -259,7 +259,7 @@ class Store:
         return next((loc.name for loc in self.meta.locations if loc.id == location_id), None)
 
     def booked(self, entry: ScheduleEntry, start: datetime, exclude: str | None = None) -> list:
-        """Lịch đang chiếm chỗ ở khung này (tính cả các khung cùng capacity_group)."""
+        """Bookings occupying this slot (including slots in the same capacity_group)."""
         same_group = {e.id for e in self.all("schedule") if e.id == entry.id or (entry.capacity_group and e.capacity_group == entry.capacity_group)}
         return [b for b in self.all("bookings") if b.schedule_id in same_group and b.start_at == start and b.status == BookingStatus.CONFIRMED and b.code != exclude]
 
@@ -268,7 +268,7 @@ class Store:
         return rules.get(service_id) or rules.get("default") or BookingRule()
 
     def next_code(self, prefix: str, collection: str) -> str:
-        """Mã kế tiếp cùng tiền tố, giữ độ dài phần số: TV2005 -> TV2006, BKS003 -> BKS004."""
+        """Next code with the same prefix, keeping the length of the numeric part: TV2005 -> TV2006, BKS003 -> BKS004."""
         numbers = [r.code[len(prefix) :] for r in self.all(collection) if r.code.startswith(prefix)]
         numbers = [n for n in numbers if n.isdigit()]
         width = max((len(n) for n in numbers), default=3)
@@ -276,7 +276,7 @@ class Store:
 
 
 def _match(records: list, code: str, phone: str | None):
-    """Tìm theo mã; có phone thì SĐT người đặt cũng phải khớp (sai mã hay sai SĐT đều là None)."""
+    """Find by code; if phone is given, the booker's phone must match too (a wrong code or wrong phone both give None)."""
     code = code.strip().upper()
     return next(
         (r for r in records if r.code == code and (phone is None or r.customer.phone == phone)),

@@ -1,26 +1,27 @@
-"""Integration tests for the /api/chat/message endpoint."""
+"""/api/chat/message: the endpoint hands the message to the main workflow and returns the widget's contract."""
 
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+from agents.orchestrator import TurnResult
 from main import app
 
 client = TestClient(app)
 
 
 def test_chat_message_success():
-    """Verify that valid chat payload invokes UC03Agent and returns standard envelope."""
-    mock_agent = MagicMock()
-    mock_agent.run.return_value = {
-        "reply": "Dạ em chào anh/chị, em kiểm tra đơn hoa MM10001 đang được giao ạ.",
-        "run_id": "run-test-123",
-        "tool_calls_count": 1,
-    }
-
+    orchestrator = MagicMock()
+    orchestrator.handle.return_value = TurnResult(
+        reply="Dạ em kiểm tra đơn hoa MM10001 đang được giao ạ.",
+        run_id="run-test-123",
+        handler="uc03",
+        intent={"primary_intent": "order_status"},
+        tool_calls_count=1,
+    )
     with patch(
-        "api.v1.endpoints.chat.get_agent", return_value=mock_agent
-    ) as mock_get_agent:
+        "api.v1.endpoints.chat.get_orchestrator", return_value=orchestrator
+    ) as factory:
         response = client.post(
             "/api/chat/message",
             json={
@@ -30,26 +31,27 @@ def test_chat_message_success():
             },
         )
 
-        assert response.status_code == 200
-        data = response.json()
-        assert "reply" in data
-        assert "timestamp" in data
-        assert "run_id" in data
-        assert "tool_calls_count" in data
-        assert data["reply"] == mock_agent.run.return_value["reply"]
-        assert data["tool_calls_count"] == 1
-
-        mock_get_agent.assert_called_once_with("moc-mien-florist")
-        mock_agent.run.assert_called_once()
-        call_kwargs = mock_agent.run.call_args[1]
-        assert call_kwargs["message"] == "Cho mình kiểm tra đơn hoa MM10001"
-        assert call_kwargs["session_id"] == "sess-abc"
+    assert response.status_code == 200
+    data = response.json()
+    assert data["reply"] == orchestrator.handle.return_value.reply
+    assert data["tool_calls_count"] == 1 and data["handler"] == "uc03"
+    assert {
+        "timestamp",
+        "run_id",
+        "thread_id",
+        "intent",
+        "review_status",
+    } <= data.keys()
+    factory.assert_called_once_with("moc-mien-florist")
+    kwargs = orchestrator.handle.call_args.kwargs
+    assert (
+        kwargs["message"] == "Cho mình kiểm tra đơn hoa MM10001"
+        and kwargs["session_id"] == "sess-abc"
+    )
 
 
 def test_chat_message_validation_error():
-    """Verify that missing required fields return 422."""
     response = client.post(
-        "/api/chat/message",
-        json={"workspace_id": "moc-mien-florist"},
+        "/api/chat/message", json={"workspace_id": "moc-mien-florist"}
     )
     assert response.status_code == 422

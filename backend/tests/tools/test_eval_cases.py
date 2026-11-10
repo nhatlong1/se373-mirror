@@ -1,4 +1,4 @@
-"""Bộ kịch bản calib UC-03 và cách chấm điểm (không gọi LLM): chấm sai thì con số 90% vô nghĩa."""
+"""UC-03 calibration scenarios and scoring (no LLM calls): if the scoring is wrong, the 90% figure is meaningless."""
 
 import sys
 from pathlib import Path

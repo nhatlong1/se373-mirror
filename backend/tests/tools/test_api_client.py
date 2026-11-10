@@ -1,4 +1,4 @@
-"""BusinessApiClient: timeout, retry có giới hạn, không gửi lại lời gọi ghi đã có thể tới server."""
+"""BusinessApiClient: timeout, bounded retries, never resends a write that may have reached the server."""
 
 import httpx
 import pytest
@@ -58,7 +58,7 @@ def read_timeout(req):
 
 @pytest.mark.parametrize("failure", [server_error, read_timeout])
 def test_real_write_is_not_resent_when_server_may_have_received_it(failure):
-    """Lời ghi thật (không có dry_run) không gửi lại khi có thể đã tới server."""
+    """A real write (no dry_run) is not resent when it may have reached the server."""
     api, calls = client_with(lambda req, n: failure(req))
     resp = api.post("/consultations", {}, idempotent=False)
     assert not resp.ok and resp.unavailable

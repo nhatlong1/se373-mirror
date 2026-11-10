@@ -18,7 +18,7 @@ from observability.storage import get_workspace_traces
 
 @tool
 def get_order(order_id: str, phone: str = "") -> dict[str, Any]:
-    """Tra cứu đơn hàng hoa hoặc dụng cụ thể hình."""
+    """Look up a flower order or a fitness equipment order."""
     if "MM" in order_id:
         return {
             "order_id": order_id,
@@ -36,7 +36,7 @@ def get_order(order_id: str, phone: str = "") -> dict[str, Any]:
 
 @tool
 def get_booking(booking_id: str, phone: str = "") -> dict[str, Any]:
-    """Tra cứu lịch hẹn cắm hoa hoặc lịch tập gym."""
+    """Look up a flower-arranging appointment or a gym session booking."""
     return {
         "booking_id": booking_id,
         "status": "confirmed",
@@ -47,7 +47,7 @@ def get_booking(booking_id: str, phone: str = "") -> dict[str, Any]:
 
 @tool
 def list_available_slots(date: str, service_type: str = "pt_session") -> list[str]:
-    """Tra cứu các khung giờ còn trống."""
+    """Look up the available time slots."""
     return ["08:00 - 09:00", "09:30 - 10:30", "14:00 - 15:00", "16:00 - 17:00"]
 
 
@@ -55,7 +55,7 @@ def list_available_slots(date: str, service_type: str = "pt_session") -> list[st
 def create_booking(
     customer_name: str, phone: str, slot: str, service_type: str
 ) -> dict[str, Any]:
-    """Đặt lịch hẹn dịch vụ mới."""
+    """Create a new service booking."""
     return {
         "booking_id": "BK-NEW-99",
         "status": "created",
@@ -66,19 +66,19 @@ def create_booking(
 
 @tool
 def reschedule_booking(booking_id: str, new_slot: str) -> dict[str, Any]:
-    """Đổi giờ hẹn sang khung giờ khác."""
+    """Move a booking to another time slot."""
     return {"booking_id": booking_id, "status": "rescheduled", "new_slot": new_slot}
 
 
 @tool
 def cancel_booking(booking_id: str, reason: str = "") -> dict[str, Any]:
-    """Hủy lịch hẹn đã đặt."""
+    """Cancel an existing booking."""
     return {"booking_id": booking_id, "status": "cancelled", "reason": reason}
 
 
 @tool
 def check_stock(item_id: str) -> dict[str, Any]:
-    """Kiểm tra tồn kho loại hoa hoặc phụ kiện thể thao."""
+    """Check stock of a flower type or sports accessory."""
     return {"item_id": item_id, "in_stock": True, "quantity": 45}
 
 
@@ -207,8 +207,8 @@ def test_env(tmp_path):
 
 def test_dod_graph_and_tool_tracing(test_env):
     """
-    Test 1 (DoD): Gửi tin nhắn qua agent, kiểm tra file trace xuất ra đầy đủ
-    run_id, conversation_id, workspace_id, danh sách các node và chi tiết gọi tool.
+    Test 1 (DoD): send a message through the agent and check that the emitted trace file contains
+    run_id, conversation_id, workspace_id, the list of nodes and the tool call details.
     """
     app = build_mock_graph()
     config = create_traced_config(
@@ -261,8 +261,8 @@ def test_dod_graph_and_tool_tracing(test_env):
 
 def test_dod_token_and_latency_reporting(test_env):
     """
-    Test 2 (DoD): Báo cáo đầy đủ và chính xác số token tiêu thụ,
-    độ trễ từng bước và chi phí ước tính USD > 0.
+    Test 2 (DoD): report token usage completely and accurately,
+    the latency of each step and an estimated cost in USD > 0.
     """
     app = build_mock_graph()
     config = create_traced_config(
@@ -306,9 +306,9 @@ def test_dod_token_and_latency_reporting(test_env):
 
 def test_dod_pii_and_secret_masking(test_env):
     """
-    Test 3 (DoD): Truyền tin nhắn chứa số CCCD, thẻ ngân hàng, OTP, password, API key.
-    Quét toàn bộ file .jsonl sinh ra để khẳng định 100% chuỗi nhạy cảm
-    đã bị che bằng [REDACTED_...].
+    Test 3 (DoD): send a message containing a national ID number, bank card, OTP, password and API key.
+    Scan every generated .jsonl file to confirm that 100% of the sensitive strings
+    have been masked with [REDACTED_...].
     """
     app = build_mock_graph()
     config = create_traced_config(
@@ -357,8 +357,8 @@ def test_dod_pii_and_secret_masking(test_env):
 
 def test_dod_multi_tenant_workspace_isolation(test_env):
     """
-    Test 4 (DoD): Chạy 1 lượt ở moc-mien-florist và 1 lượt ở iron-viet-fitness.
-    Kiểm tra chủ workspace chỉ lấy được đúng trace của mình và bị ném PermissionError khi đọc chéo.
+    Test 4 (DoD): run 1 turn on moc-mien-florist and 1 turn on iron-viet-fitness.
+    Check that a workspace owner can only read their own traces and gets a PermissionError on cross-reads.
     """
     app = build_mock_graph()
 
@@ -414,8 +414,8 @@ def test_dod_multi_tenant_workspace_isolation(test_env):
 
 def test_dod_seven_tools_invocation(test_env):
     """
-    Test 5 (DoD): Kiểm tra toàn bộ 7 tools của UC-03 được gọi và ghi nhận
-    đầy đủ tham số, kết quả, latency vào hệ thống Tracing.
+    Test 5 (DoD): check that all 7 UC-03 tools are called and that their
+    parameters, results and latency are fully recorded in the tracing system.
     """
     tools_to_test = [
         ("get_order", {"order_id": "MM-1234", "phone": "0911222333"}),

@@ -1,4 +1,4 @@
-"""Đo token, chi phí và độ trễ mỗi lượt trả lời (BizCare §7: trung bình và p95, mọi use case)."""
+"""Measure tokens, cost and latency per reply (BizCare §7: mean and p95, for every use case)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from observability.cost_calculator import calculate_cost
 
 
 def percentile(values: list[float], p: float) -> float | None:
-    """Percentile kiểu nearest-rank (p trong 0..100). Rỗng -> None."""
+    """Nearest-rank percentile (p in 0..100). Empty -> None."""
     if not values:
         return None
     ordered = sorted(values)
@@ -30,7 +30,7 @@ def mean(values: list[float]) -> float | None:
 
 @dataclass
 class TurnUsage:
-    """Một lượt xử lý (một tin nhắn khách -> một câu trả lời)."""
+    """One handled turn (one customer message -> one reply)."""
 
     case_id: str
     latency_s: float = 0.0
@@ -45,7 +45,7 @@ class TurnUsage:
 
 
 class UsageCollector(BaseCallbackHandler):
-    """Callback LangChain gom token của mọi lần gọi LLM trong một lượt. Gắn vào model khi tạo."""
+    """LangChain callback collecting the tokens of every LLM call in a turn. Attached to the model at creation."""
 
     def __init__(self, model_name: str = "") -> None:
         super().__init__()
@@ -73,7 +73,7 @@ class UsageCollector(BaseCallbackHandler):
 
 @dataclass
 class Meter:
-    """Gom TurnUsage của cả một suite."""
+    """Aggregate the TurnUsage of a whole suite."""
 
     collector: UsageCollector = field(default_factory=UsageCollector)
     turns: list[TurnUsage] = field(default_factory=list)

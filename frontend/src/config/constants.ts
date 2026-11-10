@@ -10,10 +10,14 @@ export const CHAT_CONSTANTS = {
   API_TIMEOUT_MS: 120000,
   /** Số ký tự tối đa của một tin khách gửi */
   MAX_MESSAGE_LENGTH: 1000,
-  /** Số tin nhắn tối đa giữ lại trong sessionStorage */
+  /** Maximum number of messages kept in localStorage */
   MAX_STORED_MESSAGES: 100,
+  /** A stored chat session older than this (no activity) is dropped and a new one is started: 7 days */
+  SESSION_TTL_MS: 7 * 24 * 60 * 60 * 1000,
   /** Bao lâu hỏi backend một lần xem nhân viên có cập nhật ticket của phiên này không (ms) */
   NOTIFICATION_POLL_MS: 10000,
+  /** Khi có câu trả lời đang chờ nhân viên duyệt: bao lâu hỏi backend một lần (ms) */
+  REVIEW_POLL_INTERVAL_MS: 4000,
 };
 
 /** Tên các tin postMessage giữa widget (trong iframe) và trang nhúng (public/embed.js) */

@@ -59,7 +59,7 @@ Support staff  ──► /inbox/...  (login) ──► APIs pending agreement wi
 
 - Businesses embed the widget with `public/embed.js`, never a hand-written iframe. `/` and `/widget` currently both render the widget (`bg-transparent`, `overflow-hidden`).
 - Query params: `workspace_id` (public identifier, tenant isolation) and optional `session_id`. No login, no secrets.
-- Mandatory UI (brief): fixed notice _"Bạn đang trò chuyện với trợ lý AI"_, _"Gặp nhân viên"_ button, first message says it is an AI assistant + how to reach staff, typing indicator, session kept on reload (`sessionStorage` per workspace).
+- Mandatory UI (brief): fixed notice _"Bạn đang trò chuyện với trợ lý AI"_, _"Gặp nhân viên"_ button, first message says it is an AI assistant + how to reach staff, typing indicator, session kept on reload and after closing the tab (`localStorage` per workspace, 7-day expiry).
 - `postMessage`: `BIZCARE_WIDGET_EXPAND` / `BIZCARE_WIDGET_MINIMIZE` (widget → host), `BIZCARE_HOST_LAYOUT { fullscreen }` (host → widget). `embed.js` checks `event.origin` and `event.source`.
 
 ## 6. Portal & Inbox Rules (planned — do not build before the API is agreed)

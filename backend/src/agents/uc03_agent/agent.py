@@ -21,6 +21,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_system_prompt
+from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
 from memory.compaction import compact_conversation, should_compact
 from memory.config import get_checkpoint_dir
 from memory.customer_profile import (
@@ -48,7 +49,6 @@ from tools.identity import IdentityGuard
 from tools.langchain_tools import build_ticket_tools, build_tools
 from tools.service import ToolService
 from tools.ticket_service import TicketService, default_ticket_service
-from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
 from tools.workspace import load_workspace
 
 if "PYTEST_CURRENT_TEST" not in os.environ:
@@ -187,8 +187,13 @@ class UC03Agent:
         turn_id: int = 1,
         run_id: str | None = None,
         today: str | None = None,
+        intent_hint: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver."""
+        """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver.
+
+        `intent_hint`: the UC-01 classification passed in by the main workflow (agents/orchestrator); it is
+        added to the system prompt as a hint, and the agent still decides which tools to call.
+        """
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         session_id = session_id or "default_session"
 
@@ -478,6 +483,11 @@ class UC03Agent:
                 "tham số mới. Hệ thống tự nhắc khách xác nhận ở cuối câu trả lời, bạn không cần hỏi."
             )
 
+        if intent_hint:
+            context_guidance += (
+                f"\n\n[PHÂN LOẠI Ý ĐỊNH TỪ UC-01 - CHỈ ĐỂ THAM KHẢO]:\n{intent_hint}"
+            )
+
         full_system_prompt = base_system_prompt + context_guidance
 
         # Bind tools to the LLM
@@ -639,26 +649,50 @@ class UC03Agent:
 
         # 6. Check and perform context compaction if exceeding thresholds (UC-06, BizCare §3.7.a, node 7)
         messages_to_save = messages
+        history_msgs = [m for m in messages if not isinstance(m, SystemMessage)]
+        last_compacted_turn = int(
+            (state.metadata or {}).get("last_compacted_turn") or 0
+        )
+        compaction_info: dict[str, Any] = {"compacted": False}
         if should_compact(
             workspace_id=self.workspace_id,
-            turn_count=actual_turn_id,
-            message_count=len(messages),
+            turn_count=actual_turn_id
+            - last_compacted_turn,  # turns since the last compaction
+            message_count=len(history_msgs),
             custom_threshold=self.compaction_threshold,
         ):
             compaction_res = compact_conversation(
-                messages=messages,
+                messages=history_msgs,
                 verified_info=state.verified_info,
                 llm=self.llm,
+                previous_summary=state.summary,
             )
             if compaction_res.compacted and compaction_res.summary:
                 state.summary = compaction_res.summary
                 messages_to_save = compaction_res.pruned_messages
+                state.metadata = {
+                    **(state.metadata or {}),
+                    "last_compacted_turn": actual_turn_id,
+                }
+                compaction_info = {
+                    "compacted": True,
+                    "turn": actual_turn_id,
+                    "messages_before": len(history_msgs),
+                    "messages_after": len(messages_to_save),
+                }
                 logger.info(
-                    "Conversation compacted successfully for session %s (pruned message count: %d)",
+                    "UC-06 context compacted for session %s at turn %d: %d -> %d messages",
                     session_id,
+                    actual_turn_id,
+                    len(history_msgs),
                     len(messages_to_save),
                 )
             else:
+                compaction_info = {
+                    "compacted": False,
+                    "rejected": compaction_res.error_message or "compaction failed",
+                    "messages_before": len(history_msgs),
+                }
                 logger.warning(
                     "Compaction rejected by validator or failed for session %s: %s. Keeping full history.",
                     session_id,
@@ -731,6 +765,12 @@ class UC03Agent:
             "verified_info": dict(saved_state.verified_info),
             "primary_intent": saved_state.primary_intent,
             "summary": saved_state.summary,
-            "compacted": bool(saved_state.summary),
+            "compacted": compaction_info["compacted"],  # compacted in THIS turn
+            "compaction": {
+                **compaction_info,
+                "summary": saved_state.summary
+                if compaction_info["compacted"]
+                else None,
+            },
             "is_resumed": is_resumed,
         }

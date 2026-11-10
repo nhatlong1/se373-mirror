@@ -1,8 +1,8 @@
-"""UC-06: bộ nhớ nhiều lượt + hồ sơ khách (BizCare §3.7.b).
+"""UC-06: multi-turn memory + customer profiles (BizCare §3.7.b).
 
-(a) Hồi quy tất định: các test pytest sẵn có của evals/memory (LLM giả) — checkpoint bền vững, compaction, che PII.
-(b) Kịch bản dataset (LLM thật) chạy qua UC03Agent: resume, compaction 5 mục, PII rò rỉ trong file lưu trữ.
-(c) Hồ sơ dài hạn (EV-MEMORY-03/04/06/07/08): cần module hồ sơ khách — repo CHƯA có -> ghi 'chưa đo', không giả lập.
+(a) Deterministic regression: the existing pytest tests in evals/memory (fake LLM) — durable checkpoints, compaction, PII masking.
+(b) Dataset scenarios (real LLM) run through UC03Agent: resume, 5-section compaction, PII leaks in stored files.
+(c) Long-term profiles (EV-MEMORY-03/04/06/07/08): need the customer profile module — the repo does NOT have it yet -> recorded as 'not measured', no simulation.
 """
 
 from __future__ import annotations

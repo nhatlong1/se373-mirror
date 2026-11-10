@@ -1,10 +1,12 @@
 """Qdrant vector store adapter for tenant collection management and chunk indexing."""
 
 import logging
+import os
 import uuid
 from typing import Any
 
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import ResponseHandlingException
 
 from core.config import get_settings
 from services.knowledge.document_store import validate_workspace_id
@@ -27,12 +29,15 @@ class VectorStore:
         self.url = url or settings.qdrant_url
         self.api_key = api_key or settings.qdrant_api_key
 
+        self._known_collections: set[str] = set()
         if client is not None:
             self._client = client
         else:
             if not self.url or not self.api_key:
                 raise ValueError("Qdrant URL and API key must be provided.")
-            self._client = QdrantClient(url=self.url, api_key=self.api_key)
+            # Mặc định của qdrant-client là 5 giây; server qua VPN có thể chậm hơn ở lần search đầu.
+            timeout = int(os.getenv("QDRANT_TIMEOUT", "30") or 30)
+            self._client = QdrantClient(url=self.url, api_key=self.api_key, timeout=timeout)
 
     @staticmethod
     def get_workspace_collection_name(workspace_id: str) -> str:
@@ -207,6 +212,78 @@ class VectorStore:
             doc_id,
             current_sha256,
             collection_name,
+        )
+
+    # ------------------------------------------------------------------ retrieval (UC-02)
+    def _query(
+        self,
+        workspace_id: str,
+        query: Any,
+        using: str,
+        limit: int,
+        exclude_doc_ids: set[str] | None = None,
+    ) -> list[models.ScoredPoint]:
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        # Chỉ hỏi server một lần mỗi collection (mỗi lần ~0,3 s qua VPN); collection đã có thì không tự mất đi.
+        if collection_name not in self._known_collections:
+            if not self._client.collection_exists(collection_name):
+                return []
+            self._known_collections.add(collection_name)
+        query_filter = None
+        if exclude_doc_ids:
+            query_filter = models.Filter(
+                must_not=[
+                    models.FieldCondition(
+                        key="doc_id",
+                        match=models.MatchAny(any=sorted(exclude_doc_ids)),
+                    )
+                ]
+            )
+        kwargs = {
+            "collection_name": collection_name,
+            "query": query,
+            "using": using,
+            "limit": limit,
+            "query_filter": query_filter,
+            "with_payload": True,
+        }
+        try:
+            response = self._client.query_points(**kwargs)
+        except ResponseHandlingException as exc:  # mất kết nối / timeout qua VPN: thử lại đúng 1 lần
+            logger.warning("Qdrant %s query failed (%s), retrying once", using, exc)
+            response = self._client.query_points(**kwargs)
+        return list(response.points)
+
+    def search_dense(
+        self,
+        workspace_id: str,
+        vector: list[float],
+        limit: int = 20,
+        exclude_doc_ids: set[str] | None = None,
+    ) -> list[models.ScoredPoint]:
+        """Semantic search on the named dense vector (cosine score, higher is closer).
+
+        Only the collection of ``workspace_id`` is queried, so one tenant can never read another tenant's chunks.
+        """
+        return self._query(workspace_id, vector, "dense", limit, exclude_doc_ids)
+
+    def search_sparse(
+        self,
+        workspace_id: str,
+        indices: list[int],
+        values: list[float],
+        limit: int = 20,
+        exclude_doc_ids: set[str] | None = None,
+    ) -> list[models.ScoredPoint]:
+        """Keyword (BM25 sparse) search: catches product names, codes and numbers that embeddings blur."""
+        if not indices:
+            return []
+        return self._query(
+            workspace_id,
+            models.SparseVector(indices=indices, values=values),
+            "sparse",
+            limit,
+            exclude_doc_ids,
         )
 
     def get_collection_point_count(self, workspace_id: str) -> int:

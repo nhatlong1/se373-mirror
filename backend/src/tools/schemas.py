@@ -1,12 +1,12 @@
-"""Schema tham số của tool cho LLM, dựng từ chuẩn API + /meta của từng doanh nghiệp.
+"""Tool parameter schemas for the LLM, built from the API standard + each business's /meta.
 
-Không có schema viết riêng cho tiệm nào. Phần khác nhau giữa các tiệm đến từ /meta:
-    - nhãn và mã mẫu        -> mô tả của trường order_code / booking_code
-    - services, locations   -> enum cho service_id, location_id (LLM chỉ chọn được giá trị có thật)
-    - customer_fields       -> create_booking hỏi thêm họ tên / mã hội viên / email
-    - extra_fields          -> trường riêng của tiệm trong create_booking.extra (enum, ngày, số...)
-Tham số LLM điền trùng body của endpoint cùng tên; lời ghi thật không có dry_run (platform tự
-dùng dry_run=true nội bộ khi xem trước cho khách).
+No schema is written for a specific business. What differs between businesses comes from /meta:
+    - labels and sample codes -> descriptions of the order_code / booking_code fields
+    - services, locations     -> enums for service_id, location_id (the LLM can only pick real values)
+    - customer_fields         -> create_booking also asks for full name / member code / email
+    - extra_fields            -> business-specific fields in create_booking.extra (enum, date, number...)
+The parameters the LLM fills equal the body of the endpoint of the same name; real writes carry no dry_run (the
+platform itself uses dry_run=true internally when previewing for the customer).
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ CUSTOMER_FIELD_LABELS = {
 
 
 def choice(values: list[str]) -> Any:
-    """Enum tạo từ dữ liệu: Literal['studio', 'online', 'onsite']."""
+    """Enum built from data: Literal['studio', 'online', 'onsite']."""
     return Literal[tuple(values)]
 
 
@@ -86,7 +86,7 @@ class _NeedQueryOrSku(BaseModel):
 
 
 def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
-    """Schema tham số cho mọi tool mà tiệm hỗ trợ; nhóm không khai báo trong /meta thì không có."""
+    """Parameter schemas for every tool the business supports; groups not declared in /meta get none."""
     models: dict[Endpoint, type[BaseModel]] = {}
 
     if meta.order:

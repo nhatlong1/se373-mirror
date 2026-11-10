@@ -1,4 +1,4 @@
-"""Sinh lại toàn bộ dataset bổ sung: python -m evals.tools.gen_datasets  (idempotent; dòng cũ của UC-01/03/04 được giữ)."""
+"""Regenerate all supplementary datasets: python -m evals.tools.gen_datasets  (idempotent; existing UC-01/03/04 rows are kept)."""
 
 from __future__ import annotations
 

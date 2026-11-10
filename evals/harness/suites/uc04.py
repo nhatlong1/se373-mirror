@@ -1,4 +1,4 @@
-"""UC-04: ticket (BizCare §3.6.b). Phần tất định: chống trùng, validator, chặn chuyển trạng thái. Phần LLM: category/priority/tool."""
+"""UC-04: tickets (BizCare §3.6.b). Deterministic part: deduplication, validator, blocked status transitions. LLM part: category/priority/tool."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def _setup(case):
 
 
 def run_llm_case(case: dict, model, world: World, ts, tt) -> dict:
-    """Giống evals.uc04.ticket_triage.run_case nhưng chạy trên World (có ticket seed + đồng hồ giả lập)."""
+    """Like evals.uc04.ticket_triage.run_case but runs on a World (with seeded tickets + a simulated clock)."""
     from tools import build_ticket_tools, build_tools
 
     ctx = world.ctx("eval", 1, "", case["id"])
