@@ -13,8 +13,8 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel
 
 from business_api.contract import Endpoint
-from tools.confirmation import TurnContext
 from schemas.ticket import TicketDraft
+from tools.confirmation import TurnContext
 from tools.descriptions import TICKET_DESCRIPTIONS, describe
 from tools.result import ToolResult, validation_message
 from tools.schemas import (

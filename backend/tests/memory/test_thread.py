@@ -57,7 +57,9 @@ def test_assert_tenant_access_allowed():
 
 def test_assert_tenant_access_denied_raises_permission_error():
     thread_id = "moc-mien-florist:conv-001"
-    with pytest.raises(PermissionError, match="Cross-workspace state access is strictly forbidden"):
+    with pytest.raises(
+        PermissionError, match="Cross-workspace state access is strictly forbidden"
+    ):
         assert_tenant_access(thread_id, "iron-viet-fitness")
 
 

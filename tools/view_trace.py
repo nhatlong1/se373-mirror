@@ -22,10 +22,7 @@ def format_trace(trace: dict) -> str:
 
     tokens = trace.get("token_usage", {})
     cost = tokens.get("estimated_cost_usd", 0)
-    lines.append(
-        f"💰 Tokens:      {tokens.get('total_tokens', 0)} total "
-        f"({tokens.get('prompt_tokens', 0)} prompt + {tokens.get('completion_tokens', 0)} completion) ~ ${cost:.6f}"
-    )
+    lines.append(f"💰 Tokens:      {tokens.get('total_tokens', 0)} total ({tokens.get('prompt_tokens', 0)} prompt + {tokens.get('completion_tokens', 0)} completion) ~ ${cost:.6f}")
     lines.append("-" * 70)
     lines.append(f"👤 Customer:    {trace.get('input_message', '')}")
 
@@ -50,10 +47,7 @@ def format_trace(trace: dict) -> str:
     if confirmations:
         lines.append(f"✋ Confirmations ({len(confirmations)}):")
         for c in confirmations:
-            lines.append(
-                f"   - {c.get('event')}: {c.get('tool_name')} [{c.get('status')}] "
-                f"action={c.get('action_id')} customer={c.get('customer_message')!r}"
-            )
+            lines.append(f"   - {c.get('event')}: {c.get('tool_name')} [{c.get('status')}] action={c.get('action_id')} customer={c.get('customer_message')!r}")
 
     retrieval = trace.get("retrieval")
     if retrieval:

@@ -18,7 +18,7 @@ from memory.sanitizer import (
     sanitize_state_dict,
 )
 from memory.state import ConversationState
-from memory.thread import assert_tenant_access, build_thread_id
+from memory.thread import build_thread_id
 from security.hook import mask_for_checkpoint
 
 
@@ -125,7 +125,7 @@ class ConversationMemoryManager:
         # Enforce centralized security hook on state channels before persisting to SQLite
         clean_channels = mask_for_checkpoint(sanitize_state_dict(state_dict))
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         now_iso = now.isoformat()
         # Strictly monotonic checkpoint_id for SqliteSaver descending order query
         checkpoint_id = f"chk-{now.strftime('%Y%m%d%H%M%S%f')}-{uuid.uuid4().hex[:6]}"

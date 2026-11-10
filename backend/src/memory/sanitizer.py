@@ -88,7 +88,10 @@ UNMASKED_AUDIT_PATTERNS = [
         ),
     ),
     ("SECRET_KEY", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,})\b")),
-    ("BEARER", re.compile(r"Bearer\s+(?!\[REDACTED)[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE)),
+    (
+        "BEARER",
+        re.compile(r"Bearer\s+(?!\[REDACTED)[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
+    ),
 ]
 
 

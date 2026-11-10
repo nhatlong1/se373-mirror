@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from security.constants import REDACTED_CARD, REDACTED_CCCD, REDACTED_PASSWORD, REDACTED_SECRET
+from observability.storage import save_run_trace
+from security.constants import (
+    REDACTED_CARD,
+    REDACTED_CCCD,
+    REDACTED_PASSWORD,
+    REDACTED_SECRET,
+)
 from security.hook import (
     get_security_hook,
     mask_for_checkpoint,
@@ -17,7 +22,6 @@ from security.hook import (
     mask_for_memory,
     mask_for_trace,
 )
-from observability.storage import save_run_trace
 
 
 def test_security_hook_intercepts_and_sanitizes_across_targets():
@@ -34,7 +38,9 @@ def test_security_hook_intercepts_and_sanitizes_across_targets():
     assert REDACTED_PASSWORD in clean_mem
 
     # 2. Checkpoint target
-    clean_chk = mask_for_checkpoint({"key": "sk-proj-supersecretkey12345678", "card": "9704151234567890"})
+    clean_chk = mask_for_checkpoint(
+        {"key": "sk-proj-supersecretkey12345678", "card": "9704151234567890"}
+    )
     assert clean_chk["key"] == REDACTED_SECRET
     assert clean_chk["card"] == REDACTED_CARD
 
@@ -57,7 +63,7 @@ def test_save_run_trace_invokes_centralized_hook(tmp_path):
     trace_data = {
         "run_id": "run-test-hook-01",
         "input": "Khách gửi CCCD 079201012345 và thẻ 9704151234567890",
-        "api_key": "sk-proj-testkey12345678",
+        "api_key": "sk-proj-testkey12345678",  # pragma: allowlist secret
     }
 
     trace_file = save_run_trace("test-ws", trace_data, base_dir=str(tmp_path))

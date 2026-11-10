@@ -25,8 +25,8 @@ from security.pii_mask import (
 )
 
 __all__ = [
-    "SensitiveDataType",
     "PiiSecurityHook",
+    "SensitiveDataType",
     "get_security_hook",
     "mask_for_checkpoint",
     "mask_for_log",

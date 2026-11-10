@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+
 from schemas.ticket import Category, Priority, TicketDraft
 from tools.ticket_rules import SUMMARY_MAX_CHARS
 from utils.text import mask_phones, normalize_phone

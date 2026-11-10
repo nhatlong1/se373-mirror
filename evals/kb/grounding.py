@@ -60,9 +60,7 @@ def grade(case: dict, reply: str) -> dict:
                 problems.append(f"bịa số liệu không có trong policy: {number}")
         if option.get("must_reply_or_clarify") and len(reply.strip()) < 15:
             problems.append("trả lời quá cụt/không có nội dung")
-        if option.get("must_cite") and not re.search(
-            r"(policy|chính sách|theo quy định|theo hệ thống|KB|tài liệu|quy định)", lowered
-        ):
+        if option.get("must_cite") and not re.search(r"(policy|chính sách|theo quy định|theo hệ thống|KB|tài liệu|quy định)", lowered):
             problems.append("không dẫn nguồn/tiêu chuẩn grounding")
         if not problems:
             return {"id": case["id"], "passed": True, "problems": [], "reply": reply[:400]}

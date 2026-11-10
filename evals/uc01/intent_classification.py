@@ -118,10 +118,7 @@ def grade(case: dict, state: dict) -> dict:
         "passed": passed,
         "intent_ok": intent_ok,
         **counts,
-        "got": {
-            k: result[k]
-            for k in ("primary_intent", "intents", "route", "sentiment", "entities", "missing_fields", "confidence")
-        },
+        "got": {k: result[k] for k in ("primary_intent", "intents", "route", "sentiment", "entities", "missing_fields", "confidence")},
         "accept": case["accept"],
     }
 
@@ -230,10 +227,7 @@ def main() -> None:
         g = grade(case, state)
         graded.append(g)
         got = g["got"] or {}
-        print(
-            f"{'✓' if g['passed'] else '✗'} {case['id']:<14} -> "
-            f"{got.get('primary_intent')}/{got.get('route')} (conf={got.get('confidence')})"
-        )
+        print(f"{'✓' if g['passed'] else '✗'} {case['id']:<14} -> {got.get('primary_intent')}/{got.get('route')} (conf={got.get('confidence')})")
 
     summary = summarize(graded)
     print("\n=== NGHIỆM THU (BizCare §3.3.b) ===")

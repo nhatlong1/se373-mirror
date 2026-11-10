@@ -5,6 +5,8 @@ Each test corresponds to a specific BizCare §3.3 / de_tai_03 UC-01 behavior (EV
 """
 
 import pytest
+from pydantic import ValidationError
+
 from agents.uc01_intent_extraction.classifier import ClassificationFailure
 from agents.uc01_intent_extraction.guard import sanitize
 from agents.uc01_intent_extraction.schemas import (
@@ -17,7 +19,6 @@ from agents.uc01_intent_extraction.schemas import (
 from agents.uc01_intent_extraction.tenant import TenantProfile
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from business_api.contract import BusinessMeta
-from pydantic import ValidationError
 
 
 def _profile(ws, name, order, order_ex, booking, booking_ex, locs=()):

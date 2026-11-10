@@ -11,11 +11,12 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
-from langchain_core.messages import AIMessage  # noqa: E402
-from memory.checkpoint import close_all_checkpointers  # noqa: E402
-from memory.manager import ConversationMemoryManager  # noqa: E402
-from security.consent import ConsentDecision  # noqa: E402
+from langchain_core.messages import AIMessage
+
+from agents.uc03_agent.agent import UC03Agent
+from memory.checkpoint import close_all_checkpointers
+from memory.manager import ConversationMemoryManager
+from security.consent import ConsentDecision
 
 
 def test_e2e_ev_memory_05_sensitive_anti_echo_and_zero_storage_leakage(tmp_path):

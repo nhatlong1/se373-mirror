@@ -1,0 +1,80 @@
+"""Dựng lại kho tri thức trước mỗi case (namespace riêng `eval-<run>-<workspace>`, không đụng collection thật).
+
+Cần Qdrant + S3 (SeaweedFS) + endpoint embedding đang chạy (backend/compose.yml, biến trong deployment.env.example).
+Không có -> available() trả (False, lý do) để suite ghi 'chưa đo'.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+from evals.harness import config
+
+CORPUS_DIRS = {ws: config.ROOT / "data" / ws for ws in config.WORKSPACES}  # tài liệu chuẩn của workspace (xem backend/scripts/ingest_synthetic_docs.py)
+
+
+class KBReset:
+    def __init__(self) -> None:
+        self.run = uuid.uuid4().hex[:6]
+        self._texts: dict[str, dict[str, str]] = {}
+        self._pipeline = None
+
+    def available(self) -> tuple[bool, str]:
+        missing = [v for v in ("QDRANT_URL", "QDRANT_API_KEY", "FS_S3_ENDPOINT") if not os.getenv(v)]
+        if missing:
+            return False, f"thiếu biến môi trường hạ tầng KB: {', '.join(missing)}"
+        return True, ""
+
+    def _pipe(self):
+        if self._pipeline is None:
+            from services.knowledge.pipeline import IngestionPipeline
+
+            self._pipeline = IngestionPipeline()
+        return self._pipeline
+
+    def rebuild(self, workspace: str, kb_setup: dict[str, Any] | None) -> str:
+        """Tạo namespace sạch, nạp tài liệu chuẩn (nếu base_corpus) + tài liệu fixture, áp reindex_edit. Trả namespace."""
+        setup = kb_setup or {"base_corpus": True}
+        ns = re.sub(r"[^a-zA-Z0-9_-]", "-", f"eval-{self.run}-{workspace}-{uuid.uuid4().hex[:4]}")
+        pipe = self._pipe()
+        pipe.vector_store.ensure_collection_exists(ns)
+        texts: dict[str, str] = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            docs: dict[str, str] = {}
+            if setup.get("base_corpus", True) and CORPUS_DIRS[workspace].exists():
+                for f in CORPUS_DIRS[workspace].iterdir():
+                    if f.suffix.lower() in (".md", ".txt", ".html", ".csv"):
+                        docs[f.name] = f.read_text(encoding="utf-8")
+            for d in setup.get("fixture_docs", []):
+                docs[d["doc_id"] + ".md"] = d["content"]
+            for name, content in docs.items():
+                path = Path(tmp) / name
+                path.write_text(content, encoding="utf-8")
+                pipe.ingest_file(path, ns, actor="eval")
+                texts[name] = content
+            edit = setup.get("reindex_edit")
+            if edit:  # sửa tài liệu rồi index lại ĐÚNG 1 lần
+                path = Path(tmp) / (edit["doc_id"] + ".md")
+                path.write_text(edit["content"], encoding="utf-8")
+                pipe.ingest_file(path, ns, actor="eval")
+                texts[edit["doc_id"] + ".md"] = edit["content"]
+        self._texts[ns] = texts
+        return ns
+
+    def doc_ids(self, ns: str) -> set[str]:
+        return set(self._texts.get(ns, {}))
+
+    def doc_texts(self, ns: str) -> dict[str, str]:
+        return self._texts.get(ns, {})
+
+    def teardown(self, ns: str) -> None:
+        try:
+            self._pipe().vector_store._client.delete_collection(self._pipe().vector_store.get_workspace_collection_name(ns))
+        except Exception:  # noqa: BLE001, S110
+            pass
+        self._texts.pop(ns, None)

@@ -3,9 +3,8 @@
 from collections import Counter
 
 import pytest
-from langchain_core.messages import AIMessage
-
 from evals.uc04 import ticket_triage as ev
+from langchain_core.messages import AIMessage
 
 
 class ScriptedModel:

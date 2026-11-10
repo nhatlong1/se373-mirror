@@ -21,7 +21,9 @@ from tools.workspace import load_workspace
 def _make_agent_with_inprocess_service(workspace_id: str, mock_llm, memory_manager):
     store = Store(workspace_id, ":memory:")
     http = TestClient(create_app(workspace_id, store))
-    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
+    api_client = BusinessApiClient(
+        "http://testserver", http_client=http, sleep=lambda _: None
+    )
     ws = load_workspace(workspace_id, api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()
