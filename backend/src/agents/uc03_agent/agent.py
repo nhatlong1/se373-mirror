@@ -187,8 +187,13 @@ class UC03Agent:
         turn_id: int = 1,
         run_id: str | None = None,
         today: str | None = None,
+        intent_hint: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver."""
+        """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver.
+
+        `intent_hint`: kết quả phân loại của UC-01 do workflow tổng (agents/orchestrator) truyền vào,
+        được thêm vào system prompt như gợi ý; agent vẫn tự quyết gọi tool nào.
+        """
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         session_id = session_id or "default_session"
 
@@ -476,6 +481,11 @@ class UC03Agent:
                 "Tin nhắn vừa rồi của khách chưa phải lời đồng ý hay từ chối rõ ràng. Trả lời điều "
                 "khách hỏi và không nói là đã xong. Khách muốn đổi nội dung thì gọi lại tool với "
                 "tham số mới. Hệ thống tự nhắc khách xác nhận ở cuối câu trả lời, bạn không cần hỏi."
+            )
+
+        if intent_hint:
+            context_guidance += (
+                f"\n\n[PHÂN LOẠI Ý ĐỊNH TỪ UC-01 - CHỈ ĐỂ THAM KHẢO]:\n{intent_hint}"
             )
 
         full_system_prompt = base_system_prompt + context_guidance

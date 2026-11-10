@@ -1,0 +1,457 @@
+"""Workflow tổng của BizCare (Phase 2): một LangGraph nối các use case thành một luồng chat.
+
+    START -> load_context -> classify (UC-01) ─┬─> uc01_reply  (tin nhắn bị chặn / phân loại thất bại)
+                                               ├─> uc02        (FAQ, giá: kho tri thức có trích dẫn)
+                                               └─> uc03        (tra cứu, đặt/đổi/huỷ lịch qua tool + ticket UC-04)
+          (khách đang trả lời câu hỏi xác nhận -> bỏ qua classify, đi thẳng uc03)
+    -> check_review ─┬─> deliver -> END
+                     └─> open_review -> await_review (interrupt: chờ nhân viên) -> deliver -> END
+
+- UC-06: lịch sử hội thoại, thông tin đã xác minh, nén context nằm trong ConversationMemoryManager;
+  UC-03 tự đọc/ghi, các nhánh còn lại ghi qua `_remember_turn`.
+- Bước người duyệt: `await_review` gọi `interrupt()`. Graph dừng, trạng thái lưu trong checkpointer SQLite
+  (sống qua restart server). Nhân viên duyệt qua API /api/staff/reviews -> `decide()` gửi
+  `Command(resume=...)` -> graph chạy tiếp từ đúng chỗ dừng.
+- Mỗi lượt chat là một thread riêng của checkpointer (`orchestrator/<ws>:<session>/<run_id>`), nên một lượt
+  đang chờ duyệt không chặn các tin nhắn tiếp theo của khách.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, TypedDict
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+from agents.uc01_intent_extraction.schemas import Intent
+from agents.uc01_intent_extraction.workflow import UC01Workflow
+from agents.uc03_agent.agent import UC03Agent
+from memory.checkpoint import get_checkpointer
+from memory.manager import ConversationMemoryManager
+from memory.sanitizer import sanitize_message, sanitize_text
+from memory.thread import build_thread_id
+from utils.text import mask_phones
+
+from .policy import review_reason
+from .review_store import (
+    Review,
+    ReviewStatus,
+    ReviewStore,
+    new_review_id,
+    review_store_for,
+)
+from .uc02 import FaqAnswerer
+
+logger = logging.getLogger("bizcare.orchestrator")
+
+FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value}
+HISTORY_TURNS = 6
+
+HOLDING_REPLY = (
+    "Dạ em đã ghi nhận ạ. Yêu cầu này cần nhân viên của tiệm xem lại trước khi trả lời, "
+    "anh/chị vui lòng chờ trong giây lát, em sẽ phản hồi ngay khi có kết quả ạ."
+)
+REJECTED_REPLY = "Dạ nhân viên của tiệm sẽ liên hệ trực tiếp với anh/chị để hỗ trợ yêu cầu này ạ. Em cảm ơn anh/chị đã kiên nhẫn chờ."
+
+
+class TurnState(TypedDict, total=False):
+    workspace_id: str
+    session_id: str
+    run_id: str
+    message_masked: (
+        str  # chỉ bản đã che PII được lưu vào checkpoint; bản gốc nằm trong _inputs
+    )
+    awaiting_confirmation: bool
+    intent: dict[str, Any] | None
+    uc01_reply: str | None
+    handler: str  # uc01 | uc02 | uc03
+    draft: str
+    details: dict[str, Any]
+    review_reason: str | None
+    review_id: str | None
+    decision: dict[str, Any] | None
+    reply: str
+
+
+@dataclass
+class TurnResult:
+    reply: str
+    run_id: str
+    handler: str
+    intent: dict[str, Any] | None
+    review_status: str | None = None  # None | pending | approved | edited | rejected
+    review_id: str | None = None
+    tool_calls_count: int = 0
+    is_resumed: bool = False
+
+
+Uc03Factory = Callable[[str], UC03Agent]
+
+
+def intent_hint(intent: dict[str, Any] | None) -> str | None:
+    """Tóm tắt kết quả UC-01 để đưa vào prompt của UC-03."""
+    if not intent:
+        return None
+    entities = {k: v for k, v in (intent.get("entities") or {}).items() if v}
+    parts = [
+        f"primary_intent={intent.get('primary_intent')}",
+        f"intents={intent.get('intents')}",
+        f"sentiment={intent.get('sentiment')}",
+        f"route={intent.get('route')}",
+    ]
+    if intent.get("missing_fields"):
+        parts.append(
+            f"missing_fields={intent['missing_fields']} (hỏi khách đúng các trường này)"
+        )
+    if entities:
+        parts.append(f"entities={entities}")
+    return "; ".join(parts)
+
+
+class BizCareOrchestrator:
+    """Điểm vào duy nhất cho mỗi tin nhắn của khách (API chat dùng lớp này)."""
+
+    def __init__(
+        self,
+        workspace_id: str,
+        *,
+        uc01: UC01Workflow | None = None,
+        uc03_factory: Uc03Factory | None = None,
+        faq: FaqAnswerer | None = None,
+        memory: ConversationMemoryManager | None = None,
+        reviews: ReviewStore | None = None,
+        checkpointer: BaseCheckpointSaver | None = None,
+    ) -> None:
+        self.workspace_id = workspace_id
+        self._uc01 = uc01
+        self._uc03_factory = uc03_factory or (lambda ws: UC03Agent(workspace_id=ws))
+        self._faq = faq
+        self.memory = memory or ConversationMemoryManager(workspace_id)
+        self.reviews = reviews or review_store_for(workspace_id)
+        self._checkpointer = checkpointer or get_checkpointer(workspace_id)
+        # Tin nhắn gốc + lịch sử của lượt đang chạy, theo run_id. Không đưa vào state của graph để
+        # checkpoint không chứa PII thô (cùng nguyên tắc với memory/sanitizer).
+        self._inputs: dict[str, dict[str, Any]] = {}
+        self.graph = self._build()
+
+    # ------------------------------------------------------------------ lazy parts (cần LLM)
+    @property
+    def uc01(self) -> UC01Workflow:
+        if self._uc01 is None:
+            self._uc01 = UC01Workflow()
+        return self._uc01
+
+    @property
+    def faq(self) -> FaqAnswerer:
+        if self._faq is None:
+            self._faq = FaqAnswerer()
+        return self._faq
+
+    # ------------------------------------------------------------------ graph
+    def _build(self):
+        g = StateGraph(TurnState)
+        g.add_node("load_context", self._load_context)
+        g.add_node("classify", self._classify)
+        g.add_node("uc01_reply", self._uc01_reply)
+        g.add_node("uc02", self._uc02)
+        g.add_node("uc03", self._uc03)
+        g.add_node("check_review", self._check_review)
+        g.add_node("open_review", self._open_review)
+        g.add_node("await_review", self._await_review)
+        g.add_node("deliver", self._deliver)
+
+        g.add_edge(START, "load_context")
+        g.add_conditional_edges(
+            "load_context",
+            lambda s: "uc03" if s.get("awaiting_confirmation") else "classify",
+            {"uc03": "uc03", "classify": "classify"},
+        )
+        g.add_conditional_edges(
+            "classify",
+            self._route,
+            {"uc01_reply": "uc01_reply", "uc02": "uc02", "uc03": "uc03"},
+        )
+        for node in ("uc01_reply", "uc02", "uc03"):
+            g.add_edge(node, "check_review")
+        g.add_conditional_edges(
+            "check_review",
+            lambda s: "open_review" if s.get("review_reason") else "deliver",
+            {"open_review": "open_review", "deliver": "deliver"},
+        )
+        g.add_edge("open_review", "await_review")
+        g.add_edge("await_review", "deliver")
+        g.add_edge("deliver", END)
+        return g.compile(checkpointer=self._checkpointer)
+
+    def _config(self, session_id: str, run_id: str) -> dict[str, Any]:
+        thread = (
+            f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
+        )
+        return {"configurable": {"thread_id": thread}}
+
+    # ------------------------------------------------------------------ public API
+    def handle(
+        self, message: str, session_id: str, run_id: str | None = None
+    ) -> TurnResult:
+        run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        config = self._config(session_id, run_id)
+        is_resumed = self.memory.has_state(session_id)
+        self._inputs[run_id] = {"message": message, "history": []}
+        try:
+            state: TurnState = self.graph.invoke(
+                {
+                    "workspace_id": self.workspace_id,
+                    "session_id": session_id,
+                    "run_id": run_id,
+                    "message_masked": sanitize_text(message),
+                },
+                config,
+                durability="sync",
+            )
+        finally:
+            self._inputs.pop(run_id, None)
+        paused = self._is_paused(config)
+        details = state.get("details") or {}
+        return TurnResult(
+            reply=HOLDING_REPLY if paused else state.get("reply", ""),
+            run_id=run_id,
+            handler=state.get("handler", ""),
+            intent=state.get("intent"),
+            review_status=ReviewStatus.PENDING.value if paused else None,
+            review_id=state.get("review_id"),
+            tool_calls_count=int(details.get("tool_calls_count", 0)),
+            is_resumed=is_resumed,
+        )
+
+    def decide(
+        self, review_id: str, decision: str, reply: str | None = None, note: str = ""
+    ) -> Review:
+        """Nhân viên chốt một lượt đang chờ: approve | edit | reject. Graph chạy tiếp từ node await_review."""
+        review = self.reviews.get(review_id)
+        if review is None or review.workspace_id != self.workspace_id:
+            raise LookupError(f"Không có yêu cầu duyệt {review_id} trong workspace này")
+        if review.status != ReviewStatus.PENDING.value:
+            raise ValueError(f"Yêu cầu {review_id} đã được xử lý ({review.status})")
+        if decision not in ("approve", "edit", "reject"):
+            raise ValueError("decision phải là approve, edit hoặc reject")
+        if decision == "edit" and not (reply or "").strip():
+            raise ValueError("Sửa câu trả lời thì phải gửi kèm nội dung mới (reply)")
+        config = self._config(review.session_id, review.run_id)
+        if not self._is_paused(config):
+            raise ValueError(
+                f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt"
+            )
+        self.graph.invoke(
+            Command(
+                resume={
+                    "decision": decision,
+                    "reply": (reply or "").strip(),
+                    "note": note,
+                }
+            ),
+            config,
+            durability="sync",
+        )
+        return self.reviews.get(review_id) or review
+
+    def take_updates(self, session_id: str) -> list[Review]:
+        """Câu trả lời nhân viên đã duyệt mà widget của khách chưa nhận."""
+        return self.reviews.take_undelivered(self.workspace_id, session_id)
+
+    def _is_paused(self, config: dict[str, Any]) -> bool:
+        snapshot = self.graph.get_state(config)
+        return any(task.interrupts for task in snapshot.tasks)
+
+    # ------------------------------------------------------------------ nodes
+    def _load_context(self, state: TurnState) -> dict[str, Any]:
+        session = state["session_id"]
+        conv = self.memory.load_state(session)
+        humans = [
+            str(m.content)
+            for m in self.memory.load_messages(session)
+            if isinstance(m, HumanMessage)
+        ]
+        self._input(state)["history"] = humans[-HISTORY_TURNS:]
+        return {
+            "awaiting_confirmation": bool(
+                conv.next_step and conv.next_step.startswith("awaiting_confirmation")
+            ),
+            "intent": None,
+            "uc01_reply": None,
+            "decision": None,
+            "review_id": None,
+            "review_reason": None,
+        }
+
+    def _classify(self, state: TurnState) -> dict[str, Any]:
+        inp = self._input(state)
+        out = self.uc01.classify(
+            inp["message"],
+            self.workspace_id,
+            history=inp["history"],
+            conversation_id=state["session_id"],
+        )
+        result = out.get("result")
+        if result is not None:
+            result = {**result, "route": out.get("route", result.get("route"))}
+        return {"intent": result, "uc01_reply": out.get("response")}
+
+    def _route(self, state: TurnState) -> str:
+        if state.get("uc01_reply"):
+            return "uc01_reply"
+        intent = state.get("intent") or {}
+        if intent.get("primary_intent") in FAQ_INTENTS:
+            return "uc02"
+        return "uc03"
+
+    def _uc01_reply(self, state: TurnState) -> dict[str, Any]:
+        reply = state["uc01_reply"] or ""
+        self._remember_turn(state, reply)
+        return {"handler": "uc01", "draft": reply, "details": {}}
+
+    def _uc02(self, state: TurnState) -> dict[str, Any]:
+        inp = self._input(state)
+        ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"])
+        self._remember_turn(state, ans.reply)
+        return {
+            "handler": "uc02",
+            "draft": ans.reply,
+            "details": {"citations": ans.citations, "uc02_available": ans.available},
+        }
+
+    def _uc03(self, state: TurnState) -> dict[str, Any]:
+        agent = self._uc03_factory(self.workspace_id)
+        out = agent.run(
+            message=self._input(state)["message"],
+            session_id=state["session_id"],
+            run_id=state["run_id"],
+            intent_hint=intent_hint(state.get("intent")),
+        )
+        awaiting = bool(
+            (self.memory.load_state(state["session_id"]).next_step or "").startswith(
+                "awaiting_confirmation"
+            )
+        )
+        return {
+            "handler": "uc03",
+            "draft": str(out.get("reply") or ""),
+            "details": {
+                "tool_calls_count": out.get("tool_calls_count", 0),
+                "ungrounded_facts": out.get("ungrounded_facts") or [],
+                "awaiting_confirmation": awaiting,
+            },
+        }
+
+    def _check_review(self, state: TurnState) -> dict[str, Any]:
+        details = state.get("details") or {}
+        reason = review_reason(
+            state.get("intent"),
+            ungrounded_facts=details.get("ungrounded_facts"),
+            awaiting_confirmation=bool(details.get("awaiting_confirmation")),
+        )
+        return {"review_reason": reason}
+
+    def _open_review(self, state: TurnState) -> dict[str, Any]:
+        intent = state.get("intent") or {}
+        review = self.reviews.create(
+            Review(
+                review_id=new_review_id(),
+                workspace_id=self.workspace_id,
+                session_id=state["session_id"],
+                run_id=state["run_id"],
+                customer_message=mask_phones(state["message_masked"]),
+                draft_reply=state["draft"],
+                reason=state["review_reason"] or "",
+                intent=str(intent.get("primary_intent") or ""),
+            )
+        )
+        # Khách chưa thấy bản nháp: trong bộ nhớ hội thoại thay nó bằng câu "đang chờ nhân viên".
+        self._replace_reply(state, state["draft"], HOLDING_REPLY)
+        logger.info(
+            "Turn %s paused for staff review %s (%s)",
+            state["run_id"],
+            review.review_id,
+            review.reason,
+        )
+        return {"review_id": review.review_id}
+
+    def _await_review(self, state: TurnState) -> dict[str, Any]:
+        # Điểm dừng. Khi resume LangGraph chạy lại node từ đầu, nên trước interrupt không làm gì khác.
+        decision = interrupt(
+            {
+                "review_id": state["review_id"],
+                "reason": state["review_reason"],
+                "draft": state["draft"],
+            }
+        )
+        return {"decision": decision}
+
+    def _deliver(self, state: TurnState) -> dict[str, Any]:
+        decision = state.get("decision")
+        if not decision:
+            return {"reply": state.get("draft", "")}
+        choice = decision.get("decision")
+        staff_text = decision.get("reply") or ""
+        if choice == "approve":
+            status, final = ReviewStatus.APPROVED, state["draft"]
+        elif choice == "edit":
+            status, final = ReviewStatus.EDITED, staff_text
+        else:
+            status, final = ReviewStatus.REJECTED, staff_text or REJECTED_REPLY
+        self.reviews.decide(state["review_id"], status, final, decision.get("note", ""))
+        self._replace_reply(state, HOLDING_REPLY, final)
+        return {"reply": final}
+
+    def _input(self, state: TurnState) -> dict[str, Any]:
+        return self._inputs.setdefault(
+            state["run_id"], {"message": state.get("message_masked", ""), "history": []}
+        )
+
+    # ------------------------------------------------------------------ memory helpers (UC-06)
+    def _remember_turn(self, state: TurnState, reply: str) -> None:
+        """Nhánh không qua UC-03 vẫn phải vào bộ nhớ hội thoại để lượt sau có ngữ cảnh."""
+        session = state["session_id"]
+        conv = self.memory.load_state(session)
+        messages = self.memory.load_messages(session)
+        intent = state.get("intent") or {}
+        if intent.get("primary_intent"):
+            conv.primary_intent = str(intent["primary_intent"])
+        conv.turn_count += 1
+        self.memory.save_state(
+            conversation_id=session,
+            state=conv,
+            messages=[
+                *messages,
+                HumanMessage(content=self._input(state)["message"]),
+                AIMessage(content=reply),
+            ],
+            run_id=state["run_id"],
+        )
+
+    def _replace_reply(self, state: TurnState, old: str, new: str) -> None:
+        session = state["session_id"]
+        messages: list[BaseMessage] = self.memory.load_messages(session)
+        candidates = {old, str(sanitize_message(AIMessage(content=old)).content)}
+        for i in range(len(messages) - 1, -1, -1):
+            m = messages[i]
+            if (
+                isinstance(m, AIMessage)
+                and not m.tool_calls
+                and str(m.content) in candidates
+            ):
+                messages[i] = AIMessage(content=new)
+                break
+        else:
+            messages.append(AIMessage(content=new))
+        self.memory.save_state(
+            conversation_id=session,
+            state=self.memory.load_state(session),
+            messages=messages,
+            run_id=state["run_id"],
+        )

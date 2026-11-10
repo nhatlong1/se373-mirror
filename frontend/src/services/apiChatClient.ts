@@ -1,4 +1,9 @@
-import { ChatRequestPayload, ChatResponsePayload, TicketNotificationPayload } from "@/types";
+import {
+  ChatRequestPayload,
+  ChatResponsePayload,
+  ChatUpdate,
+  TicketNotificationPayload,
+} from "@/types";
 import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
 
@@ -73,4 +78,17 @@ export async function fetchTicketNotifications(
   } catch {
     return [];
   }
+}
+
+/**
+ * GET /api/chat/updates: câu trả lời nhân viên đã duyệt mà widget chưa nhận (mỗi câu chỉ trả một lần).
+ */
+export async function fetchApiChatUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]> {
+  const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sessionId });
+  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/updates?${query.toString()}`);
+  if (!response.ok) {
+    throw new Error(`Chat updates error: ${response.status} ${response.statusText}`);
+  }
+  const data = (await response.json()) as { updates?: ChatUpdate[] };
+  return data.updates ?? [];
 }

@@ -1,0 +1,80 @@
+"""Chỗ cắm UC-02 (FAQ / chính sách có trích dẫn). Agent UC-02 do bạn Long hiện thực sau.
+
+Dùng chung hợp đồng với bộ eval (evals/harness/agent_adapters.py), nên agent viết xong là chạy được
+cả trong app lẫn trong eval. Đặt biến môi trường UC02_AGENT (hoặc EVAL_UC02_AGENT) = "module:factory":
+
+    factory(workspace_id: str, kb_namespace: str | None, llm) -> obj
+    obj.answer(question: str, history: list[str]) -> {
+        "reply": str,
+        "citations": [{"doc_id": str, "section": str, "quote": str}],
+        "retrieved": [...],
+    }
+
+Chưa cắm agent thì trả câu "chưa có thông tin" (đúng tiêu chí UC-02 cho câu hỏi ngoài kho) thay vì
+để LLM tự bịa chính sách.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+logger = logging.getLogger("bizcare.orchestrator.uc02")
+
+NO_INFO_REPLY = (
+    "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "
+    "Anh/chị cần tra cứu đơn hàng, lịch hẹn hoặc muốn em ghi nhận yêu cầu cho nhân viên thì cứ nhắn em nhé."
+)
+
+
+@dataclass
+class FaqAnswer:
+    reply: str
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    available: bool = False  # False = chưa cắm agent UC-02
+
+
+def load_uc02_factory() -> Callable[..., Any] | None:
+    spec = os.getenv("UC02_AGENT") or os.getenv("EVAL_UC02_AGENT") or ""
+    if not spec:
+        return None
+    module, _, attr = spec.partition(":")
+    return getattr(importlib.import_module(module), attr)
+
+
+def format_citations(citations: list[dict[str, Any]]) -> str:
+    lines = []
+    for i, c in enumerate(citations, 1):
+        where = " · ".join(x for x in (c.get("doc_id"), c.get("section")) if x)
+        if where:
+            lines.append(f"[{i}] {where}")
+    return ("\n\nNguồn:\n" + "\n".join(lines)) if lines else ""
+
+
+class FaqAnswerer:
+    def __init__(
+        self, factory: Callable[..., Any] | None = None, llm: Any = None
+    ) -> None:
+        self._factory = factory if factory is not None else load_uc02_factory()
+        self._llm = llm
+
+    @property
+    def available(self) -> bool:
+        return self._factory is not None
+
+    def answer(self, question: str, workspace_id: str, history: list[str]) -> FaqAnswer:
+        if self._factory is None:
+            return FaqAnswer(NO_INFO_REPLY)
+        try:
+            agent = self._factory(workspace_id, None, self._llm)
+            out = agent.answer(question, history)
+        except Exception as exc:  # noqa: BLE001 - lỗi kho tri thức không được làm hỏng lượt chat
+            logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc)
+            return FaqAnswer(NO_INFO_REPLY, available=True)
+        citations = list(out.get("citations") or [])
+        reply = str(out.get("reply") or NO_INFO_REPLY)
+        return FaqAnswer(reply + format_citations(citations), citations, available=True)

@@ -54,13 +54,17 @@ This document tracks identified review findings and verified architectural desig
 
 Scan findings of values that are currently hardcoded in source instead of driven by `core/config.py` Settings or per-tenant `/meta`. Each item is safe for now but must be externalised before multi-tenant production and before other teams reuse these modules.
 
-### 4.1 UC-01 prompt is hardcoded to one tenant (Iron Việt Fitness)
+### 4.1 UC-01 prompt is hardcoded to one tenant (Iron Việt Fitness) — ✅ Done
+
+> Resolved: `prompt.py` now builds the system prompt from the per-tenant `/meta` (`tenant.py: TenantProfile`).
 
 * **File:** `backend/src/agents/uc01_intent_extraction/prompt.py:2-3`
 * **Problem:** `SYSTEM_PROMPT` opens with *"You are the intent-classification component for Iron Việt Fitness, a Vietnamese gym."* and bakes in gym concepts (MS/MB codes, gym domain). This makes UC-01 usable for only one workspace; Mộc Miên Florist (and future tenants) will get gym-flavoured classification.
 * **Fix:** Pull business name, industry, code examples, and supported intents from per-tenant `/meta` (`BusinessMeta`) and build the system prompt dynamically per workspace — same pattern `tools/descriptions.py` already uses for UC-03 tools. Store the base template in code, inject tenant facts at runtime.
 
-### 4.2 UC-01 tool base URL hardcoded to gym mock port
+### 4.2 UC-01 tool base URL hardcoded to gym mock port — ✅ Done
+
+> Resolved: `tools.py` uses the shared `BusinessApiClient` via `load_workspace` (`WORKSPACE_API_URLS`).
 
 * **File:** `backend/src/agents/uc01_intent_extraction/tools.py:11`
 * **Problem:** `GymAPI.base_url` falls back to `os.getenv("GYM_API_BASE_URL", "http://127.0.0.1:8001")`. The env var `GYM_API_BASE_URL` is NOT in `.env` / `operation.env.example`, so the default port `8001` is effectively always used and only works for the gym workspace. UC-03 already solved this generically via `WORKSPACE_API_URLS` (workspace_id→url map) + `BusinessApiClient`.
@@ -97,7 +101,7 @@ Scan findings of values that are currently hardcoded in source instead of driven
 
 ### 4.7 Eval target thresholds hardcoded per suite
 
-* **Files:** `evals/uc03/tool_selection.py:55` (`TARGET = 0.9`), `evals/uc01/intent_classification.py` (`TARGET = 0.85`), `evals/kb/grounding.py:29` (`TARGET = 1.0`)
+* **Files:** `evals/uc03/tool_selection.py:55` (`TARGET = 0.9`), `evals/uc01/intent_classification.py` (`TARGET = 0.85`)
 * **Problem:** Pass/fail thresholds live in each runner. Acceptable for now, but for reporting consistency they should match the rubric in one place (e.g. `evals/targets.yaml` or a shared `evals/_targets.py`) so reviewers can see the targets without reading each runner.
 * **Fix:** Centralise eval targets in one config the runners import; document the rubric mapping (UC-01 ≥85% primary_intent, UC-03 ≥90% tool selection, KB 100% grounded).
 

@@ -32,13 +32,13 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
+from agents.uc03_agent.prompt import build_uc03_system_prompt  # noqa: E402
 from business_api.contract import BusinessMeta  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 from utils.text import fold  # noqa: E402
 
-from agents.uc03_agent.prompt import build_uc03_system_prompt  # noqa: E402
 from tools import (  # noqa: E402
     ConfirmationGate,
     IdentityGuard,

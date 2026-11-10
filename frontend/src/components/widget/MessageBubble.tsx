@@ -2,6 +2,19 @@ import React from "react";
 import { ChatMessage } from "@/types";
 import { formatMessageTime } from "@/utils";
 
+/**
+ * LLM hay trả lời bằng markdown nhẹ: hiển thị **đậm**, bỏ dấu `code`, không render HTML.
+ */
+function renderInline(text: string): React.ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+      <strong key={i}>{part.slice(2, -2)}</strong>
+    ) : (
+      part.replace(/`([^`]+)`/g, "$1")
+    )
+  );
+}
+
 interface MessageBubbleProps {
   message: ChatMessage;
 }
@@ -39,7 +52,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
             : "bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 rounded-bl-sm border border-zinc-200/70 dark:border-zinc-700/60 shadow-sm"
         }`}
       >
-        {message.text}
+        {isUser ? message.text : renderInline(message.text)}
       </div>
       {time && (
         <span className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 px-1 select-none font-medium">

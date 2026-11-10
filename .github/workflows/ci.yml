@@ -13,7 +13,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install tools
         run: pip install ruff==0.6.9 detect-secrets==1.5.0 pre-commit  # pragma: allowlist secret
@@ -35,7 +35,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install dependencies
         run: |
@@ -47,4 +47,4 @@ jobs:
         env:
           OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
         run: |
-          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc03_agent.py backend/tests/tools/test_ticket_*.py
+          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc01_workflow.py backend/tests/test_uc03_agent.py backend/tests/tools/test_ticket_*.py backend/tests/orchestrator backend/tests/integration/test_orchestrator_e2e.py

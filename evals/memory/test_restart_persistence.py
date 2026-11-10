@@ -15,13 +15,13 @@ from mock_apis.store import Store
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
 from memory.sanitizer import scan_for_unmasked_pii  # noqa: E402
 from memory.state import ConversationState  # noqa: E402
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from tools.api_client import BusinessApiClient  # noqa: E402
 from tools.confirmation import ConfirmationGate, PendingActionStore  # noqa: E402
 from tools.identity import IdentityGuard  # noqa: E402

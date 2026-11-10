@@ -45,6 +45,11 @@ testpaths = ["tests"]
 [tool.ruff.lint]
 extend-ignore = ["UP006", "UP035"]
 
+[tool.ruff.lint.per-file-ignores]
+# Script và test phải thêm src/ vào sys.path (hoặc đặt biến môi trường) trước khi import code.
+"scripts/*" = ["E402"]
+"tests/**" = ["E402"]
+
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"

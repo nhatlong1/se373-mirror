@@ -1,11 +1,14 @@
-import { ChatRequestPayload, ChatResponsePayload, TicketNotificationPayload } from "@/types";
+import { ChatRequestPayload, ChatResponsePayload, ChatUpdate, TicketNotificationPayload } from "@/types";
 import { ENV } from "@/config/env";
 import { sendMockChatMessage } from "./mockChatClient";
-import { fetchTicketNotifications, sendApiChatMessage } from "./apiChatClient";
+import { fetchApiChatUpdates, fetchTicketNotifications, sendApiChatMessage } from "./apiChatClient";
 
 export interface IChatService {
   sendMessage(payload: ChatRequestPayload): Promise<ChatResponsePayload>;
+  /** Cập nhật ticket do nhân viên đổi trạng thái (UC-04) */
   fetchNotifications(workspaceId: string, sessionId: string): Promise<TicketNotificationPayload[]>;
+  /** Câu trả lời nhân viên đã duyệt / sửa ở bước người duyệt (Phase 2) */
+  fetchUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]>;
 }
 
 /**
@@ -24,5 +27,10 @@ export const chatService: IChatService = {
   async fetchNotifications(workspaceId: string, sessionId: string) {
     if (ENV.USE_MOCK) return [];
     return fetchTicketNotifications(workspaceId, sessionId);
+  },
+  async fetchUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]> {
+    // Mock không có bước nhân viên duyệt
+    if (ENV.USE_MOCK) return [];
+    return fetchApiChatUpdates(workspaceId, sessionId);
   },
 };

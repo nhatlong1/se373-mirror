@@ -14,6 +14,8 @@ export const CHAT_CONSTANTS = {
   MAX_STORED_MESSAGES: 100,
   /** Bao lâu hỏi backend một lần xem nhân viên có cập nhật ticket của phiên này không (ms) */
   NOTIFICATION_POLL_MS: 10000,
+  /** Khi có câu trả lời đang chờ nhân viên duyệt: bao lâu hỏi backend một lần (ms) */
+  REVIEW_POLL_INTERVAL_MS: 4000,
 };
 
 /** Tên các tin postMessage giữa widget (trong iframe) và trang nhúng (public/embed.js) */

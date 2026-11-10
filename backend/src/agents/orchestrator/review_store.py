@@ -1,0 +1,176 @@
+"""Hàng đợi nhân viên duyệt câu trả lời (SQLite, mỗi workspace một file, sống qua restart).
+
+Một bản ghi = một lượt chat bị workflow tổng dừng ở node `await_review`. Trạng thái chỉ đi một chiều
+pending -> approved | edited | rejected; `delivered` đánh dấu khách đã nhận câu trả lời cuối.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import uuid
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from memory.config import get_checkpoint_dir
+
+
+class ReviewStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    EDITED = "edited"
+    REJECTED = "rejected"
+
+
+@dataclass
+class Review:
+    review_id: str
+    workspace_id: str
+    session_id: str
+    run_id: str
+    customer_message: str
+    draft_reply: str
+    reason: str
+    intent: str = ""
+    status: str = ReviewStatus.PENDING.value
+    final_reply: str = ""
+    staff_note: str = ""
+    created_at: str = ""
+    decided_at: str = ""
+    delivered: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+_COLUMNS = [f for f in Review.__dataclass_fields__]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS reviews (
+    review_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    customer_message TEXT NOT NULL,
+    draft_reply TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    intent TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    final_reply TEXT NOT NULL DEFAULT '',
+    staff_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    decided_at TEXT NOT NULL DEFAULT '',
+    delivered INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_reviews_ws_status ON reviews (workspace_id, status);
+CREATE INDEX IF NOT EXISTS idx_reviews_session ON reviews (workspace_id, session_id);
+"""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def new_review_id() -> str:
+    return f"rv-{uuid.uuid4().hex[:12]}"
+
+
+class ReviewStore:
+    def __init__(self, path: str | Path = ":memory:") -> None:
+        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock:
+            self._conn.executescript(_SCHEMA)
+
+    def _row(self, row: sqlite3.Row | None) -> Review | None:
+        if row is None:
+            return None
+        data = dict(row)
+        data["delivered"] = bool(data["delivered"])
+        return Review(**data)
+
+    def create(self, review: Review) -> Review:
+        review.created_at = review.created_at or _now()
+        values = review.to_dict()
+        values["delivered"] = int(review.delivered)
+        with self._lock, self._conn:
+            self._conn.execute(
+                f"INSERT OR IGNORE INTO reviews ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' for _ in _COLUMNS)})",
+                [values[c] for c in _COLUMNS],
+            )
+        return self.get(review.review_id) or review
+
+    def get(self, review_id: str) -> Review | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM reviews WHERE review_id = ?", (review_id,)
+            ).fetchone()
+        return self._row(row)
+
+    def list(
+        self, workspace_id: str, status: str | None = None, limit: int = 50
+    ) -> list[Review]:
+        sql, args = "SELECT * FROM reviews WHERE workspace_id = ?", [workspace_id]
+        if status:
+            sql += " AND status = ?"
+            args.append(status)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        args.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [r for r in (self._row(x) for x in rows) if r]
+
+    def decide(
+        self,
+        review_id: str,
+        status: ReviewStatus,
+        final_reply: str,
+        staff_note: str = "",
+    ) -> bool:
+        """Chốt quyết định. Chỉ thành công khi bản ghi còn `pending` (chống duyệt hai lần)."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE reviews SET status = ?, final_reply = ?, staff_note = ?, decided_at = ? WHERE review_id = ? AND status = ?",
+                (
+                    status.value,
+                    final_reply,
+                    staff_note,
+                    _now(),
+                    review_id,
+                    ReviewStatus.PENDING.value,
+                ),
+            )
+        return cur.rowcount == 1
+
+    def take_undelivered(self, workspace_id: str, session_id: str) -> list[Review]:
+        """Câu trả lời đã duyệt mà khách chưa nhận; lấy xong đánh dấu đã giao."""
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT * FROM reviews WHERE workspace_id = ? AND session_id = ? AND status != ? AND delivered = 0 ORDER BY decided_at",
+                (workspace_id, session_id, ReviewStatus.PENDING.value),
+            ).fetchall()
+            ids = [r["review_id"] for r in rows]
+            if ids:
+                self._conn.execute(
+                    f"UPDATE reviews SET delivered = 1 WHERE review_id IN ({', '.join('?' for _ in ids)})",
+                    ids,
+                )
+        return [r for r in (self._row(x) for x in rows) if r]
+
+
+_stores: dict[str, ReviewStore] = {}
+_stores_lock = threading.Lock()
+
+
+def review_store_for(workspace_id: str) -> ReviewStore:
+    """Một ReviewStore dùng chung cho mỗi workspace: data/checkpoints/<workspace>/reviews.db."""
+    path = get_checkpoint_dir(workspace_id) / "reviews.db"
+    key = str(path)
+    with _stores_lock:
+        if key not in _stores:
+            _stores[key] = ReviewStore(path)
+        return _stores[key]
