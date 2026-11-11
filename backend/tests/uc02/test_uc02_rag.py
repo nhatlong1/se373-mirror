@@ -17,12 +17,17 @@ from agents.uc02_faq.agent import NO_INFO_REPLY, FaqAgent, FaqDraft
 from agents.uc02_faq.sanitize import sanitize_context
 from agents.uc02_faq.validators import match_quote, repair_quote, unsupported_numbers
 from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
-from services.knowledge.pipeline import IngestionPipeline, frontmatter_inactive_reason
+from services.knowledge.frontmatter import extract_and_strip_frontmatter
+from services.knowledge.pipeline import IngestionPipeline
 from services.knowledge.retriever import KnowledgeRetriever
 from services.knowledge.schemas import (
     ChunkMetadata,
     DocType,
+    DocumentManifest,
+    DocumentState,
+    IngestionStatus,
     ProcessedChunk,
+    QueryStatus,
     SparseVector,
 )
 from services.knowledge.vector_store import VectorStore
@@ -43,14 +48,14 @@ class HashEmbedder:
     def _toks(self, text: str) -> list[str]:
         return [t.lower() for t in TOKEN.findall(text)]
 
-    def embed_query(self, text: str) -> list[float]:
+    def embed_query(self, text: str, task: str = "search") -> list[float]:
         v = [0.0] * TARGET_VECTOR_DIMENSION
         for t in self._toks(text):
             v[_h(t, TARGET_VECTOR_DIMENSION)] += 1.0
         n = math.sqrt(sum(x * x for x in v)) or 1.0
         return [x / n for x in v]
 
-    def embed_texts(self, texts):
+    def embed_texts(self, texts, titles=None):
         return [self.embed_query(t) for t in texts]
 
     def embed_sparse_query(self, text: str) -> SparseVector:
@@ -141,53 +146,56 @@ def kb():
     return store, emb
 
 
-def retriever(kb, ws=WS_A, blocked=()):
+def retriever(kb):
     store, emb = kb
     return KnowledgeRetriever(
-        ws,
         vector_store=store,
         embedder=emb,
-        blocked_docs=lambda _ws: set(blocked),
-        min_dense_score=0.2,
-        min_sparse_score=2.0,
     )
 
 
 # ---------------------------------------------------------------- retriever
 def test_hybrid_search_finds_price_row(kb):
-    hits = retriever(kb).search("Bó Nắng Sớm giá bao nhiêu", k=5)
-    assert hits[0].doc_id == "25-bang-gia-san-pham.csv"
-    assert hits[0].dense_score is not None and hits[0].sparse_score is not None
-    assert retriever(kb).is_relevant(hits)
+    res = retriever(kb).query(
+        WS_A, "Bó Nắng Sớm giá bao nhiêu", top_k=5, relevance_threshold=0.2
+    )
+    assert res.status == QueryStatus.RETRIEVED
+    assert res.chunks[0].chunk_metadata.doc_id == "25-bang-gia-san-pham.csv"
+    assert res.chunks[0].similarity >= 0.2
 
 
 def test_search_never_crosses_workspace(kb):
-    hits = retriever(kb, WS_A).search("Gói PT 1 kèm 1 giá bao nhiêu", k=5)
-    assert all(h.doc_id != "pt-price.md" for h in hits)
+    res_a = retriever(kb).query(
+        WS_A, "Gói PT 1 kèm 1 giá bao nhiêu", top_k=5, relevance_threshold=0.0
+    )
+    assert all(h.chunk_metadata.doc_id != "pt-price.md" for h in res_a.chunks)
+    res_b = retriever(kb).query(
+        WS_B, "Bó Nắng Sớm", top_k=5, relevance_threshold=0.0
+    )
     assert (
-        retriever(kb, WS_B).search("Bó Nắng Sớm", k=5)[0].doc_id == "pt-price.md"
+        res_b.chunks[0].chunk_metadata.doc_id == "pt-price.md"
     )  # chỉ thấy kho của mình
 
 
 def test_retracted_docs_are_filtered(kb):
-    hits = retriever(kb, blocked={"old-hoa-toc.md"}).search(
-        "phụ phí giao hoả tốc nội ô", k=5
+    store, _emb = kb
+    store.delete_document_chunks(WS_A, "old-hoa-toc.md")
+    res = retriever(kb).query(
+        WS_A, "phụ phí giao hoả tốc nội ô", top_k=5, relevance_threshold=0.0
     )
-    assert "old-hoa-toc.md" not in {h.doc_id for h in hits}
+    assert "old-hoa-toc.md" not in {h.chunk_metadata.doc_id for h in res.chunks}
 
 
 def test_missing_collection_returns_nothing(kb):
-    store, emb = kb
-    r = KnowledgeRetriever(
-        "ws-chua-co", vector_store=store, embedder=emb, blocked_docs=lambda _: set()
-    )
-    assert r.search("giá") == [] and not r.is_relevant([])
+    r = retriever(kb)
+    res = r.query("ws-chua-co", "giá")
+    assert res.chunks == [] and res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
 
 
 def test_irrelevant_query_is_below_threshold(kb):
     r = retriever(kb)
-    r.min_dense_score, r.min_sparse_score = 0.6, 3.0
-    assert not r.is_relevant(r.search("giá vàng SJC hôm nay", k=5))
+    res = r.query(WS_A, "giá vàng SJC hôm nay", top_k=5, relevance_threshold=0.6)
+    assert res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE and res.chunks == []
 
 
 # ---------------------------------------------------------------- agent
@@ -206,13 +214,15 @@ class ScriptedLLM:
         return FaqDraft.model_validate(self.drafts.pop(0))
 
 
-def agent(kb, llm, ws=WS_A, **kw):
+def agent(kb, llm, ws=WS_A, relevance_threshold=0.05, **kw):
     return FaqAgent(
         ws,
         None,
         llm,
-        retriever=retriever(kb, ws, **kw),
+        retriever=retriever(kb),
         business_name="Mộc Miên Florist",
+        relevance_threshold=relevance_threshold,
+        **kw,
     )
 
 
@@ -297,8 +307,7 @@ def test_unanswerable_gives_no_info_template(kb):
 
 def test_below_threshold_skips_llm(kb):
     llm = ScriptedLLM()
-    a = agent(kb, llm)
-    a.retriever.min_dense_score, a.retriever.min_sparse_score = 0.99, 99
+    a = agent(kb, llm, relevance_threshold=0.99)
     out = a.answer("Giá vàng SJC hôm nay?", [])
     assert out["reason"] == "below_threshold" and llm.calls == []
 
@@ -382,49 +391,91 @@ def test_sanitize_keeps_vietnamese_pronoun_ai():
     )
 
 
-# ---------------------------------------------------------------- pipeline: tài liệu hết hiệu lực
-def test_frontmatter_inactive_reason():
-    assert frontmatter_inactive_reason({"status": "superseded"}) == "status=superseded"
-    assert (
-        frontmatter_inactive_reason({"valid_until": "2026-01-31"}, today="2026-11-10")
-        == "valid_until=2026-01-31"
+# ---------------------------------------------------------------- pipeline: tài liệu hết hiệu lực / thu hồi
+def test_frontmatter_stripped_and_title_extracted(tmp_path):
+    raw = "---\ntitle: Phí giao hoả tốc (bản mới)\nstatus: active\n---\n# Giao hoả tốc\n\nPhụ phí 45.000đ.\n"
+    clean, meta = extract_and_strip_frontmatter(raw)
+    assert meta["title"] == "Phí giao hoả tốc (bản mới)"
+    assert "status: active" not in clean
+    f = tmp_path / "eval-mm-hoa-toc-v2.md"
+    f.write_text(raw, encoding="utf-8")
+    st = IngestionPipeline(dry_run=True).ingest(
+        f, WS_A, actor="test", ingestion_root=tmp_path
     )
-    assert (
-        frontmatter_inactive_reason(
-            {"status": "active", "valid_until": "2027-01-01"}, today="2026-11-10"
-        )
-        is None
+    assert st.status == IngestionStatus.ACTIVE and st.chunks_count >= 1
+
+
+def test_stale_chunks_purged_on_version_update(kb):
+    store, emb = kb
+    new_chunk = _chunk(
+        "old-hoa-toc.md",
+        0,
+        "Phụ phí giao hoả tốc nội ô là 45.000đ.",
+        emb,
+        "Phí giao hoả tốc (bản mới)",
     )
-
-
-def test_superseded_markdown_is_not_indexed(tmp_path):
-    f = tmp_path / "eval-mm-hoa-toc-v1.md"
-    f.write_text(
-        "---\ntitle: Phí giao hoả tốc (bản cũ)\nstatus: superseded\n---\n# Giao hoả tốc\n\nPhụ phí 35.000đ.\n",
-        encoding="utf-8",
+    new_chunk.chunk_id = "old-hoa-toc-v2_0"
+    new_chunk.metadata.version = 2
+    new_chunk.metadata.content_sha256 = "sha-v2"
+    store.upsert_chunks(WS_A, [new_chunk])
+    store.delete_stale_chunks(WS_A, "old-hoa-toc.md", "sha-v2")
+    res = retriever(kb).query(
+        WS_A, "phụ phí giao hoả tốc nội ô", top_k=5, relevance_threshold=0.2
     )
-    st = IngestionPipeline(dry_run=True).ingest_file(f, WS_A, actor="test")
-    assert st.status == "SKIPPED" and "no longer in effect" in (st.error or "")
+    matching = [
+        h for h in res.chunks if h.chunk_metadata.doc_id == "old-hoa-toc.md"
+    ]
+    assert len(matching) == 1
+    assert "45.000đ" in matching[0].chunk_metadata.page_content
 
 
-def test_purge_inactive_deletes_vectors_and_retracts(kb, tmp_path):
+def test_retract_deletes_vectors_and_retracts(kb):
     store, _emb = kb
 
     class DocStore:
         def __init__(self):
             self.retracted = []
 
-        def retract(self, ws, doc_id, actor, reason=""):
-            self.retracted.append((ws, doc_id, reason))
+        @staticmethod
+        def get_doc_key(doc_id: str) -> str:
+            return hashlib.sha256(doc_id.encode()).hexdigest()
+
+        def get_manifest(self, ws: str, doc_key: str) -> DocumentManifest:
+            return DocumentManifest(
+                workspace_id=ws,
+                doc_id="old-hoa-toc.md",
+                doc_key=doc_key,
+                doc_type=DocType.MARKDOWN,
+                state=DocumentState.ACTIVE,
+                latest_version=1,
+                latest_sha256="sha-old-hoa-toc.md",
+                active_version=1,
+                active_sha256="sha-old-hoa-toc.md",
+                indexed_version=1,
+                created_at="2026-11-10T00:00:00Z",
+                updated_at="2026-11-10T00:00:00Z",
+            )
+
+        def retract(
+            self, workspace_id: str, doc_id: str, actor: str, reason: str = ""
+        ) -> DocumentManifest:
+            self.retracted.append((workspace_id, doc_id, reason))
+            m = self.get_manifest(workspace_id, self.get_doc_key(doc_id))
+            m.state = DocumentState.RETRACTED
+            m.indexed_version = None
+            return m
 
     pipe = IngestionPipeline(dry_run=True)
     pipe.dry_run, pipe.vector_store, pipe.document_store = False, store, DocStore()
-    pipe._purge_inactive(WS_A, "old-hoa-toc.md", "test", "status=superseded")
+    st = pipe.retract(WS_A, "old-hoa-toc.md", actor="test", reason="status=superseded")
+    assert st.status == IngestionStatus.RETRACTED
     assert pipe.document_store.retracted == [
         (WS_A, "old-hoa-toc.md", "status=superseded")
     ]
-    hits = retriever(kb).search("phụ phí giao hoả tốc nội ô", k=5)
-    assert "old-hoa-toc.md" not in {h.doc_id for h in hits}
+    res = retriever(kb).query(
+        WS_A, "phụ phí giao hoả tốc nội ô", top_k=5, relevance_threshold=0.0
+    )
+    assert "old-hoa-toc.md" not in {h.chunk_metadata.doc_id for h in res.chunks}
 
 
 # ---------------------------------------------------------------- nối vào workflow tổng

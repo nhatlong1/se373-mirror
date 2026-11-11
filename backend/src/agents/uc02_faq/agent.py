@@ -25,7 +25,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from services.knowledge.retriever import KnowledgeRetriever, RetrievedChunk
+from services.knowledge.retriever import (
+    DEFAULT_RELEVANCE_THRESHOLD,
+    KnowledgeRetriever,
+)
+from services.knowledge.schemas import QueryStatus, RetrievedChunk
 
 from .prompt import RETRY_FEEDBACK, SYSTEM_PROMPT, USER_TEMPLATE, format_sources
 from .sanitize import sanitize_context
@@ -98,6 +102,22 @@ def _business_name(workspace_id: str) -> str:
         return workspace_id
 
 
+def _chunk_to_eval_dict(hit: RetrievedChunk) -> dict[str, Any]:
+    meta = hit.chunk_metadata
+    return {
+        "doc_id": meta.doc_id,
+        "title": meta.title,
+        "section": meta.location,
+        "location": meta.location,
+        "chunk_index": meta.chunk_index,
+        "text": meta.page_content,
+        "similarity": hit.similarity,
+        "score": hit.similarity,
+        "dense_score": hit.similarity,
+        "fused_rank": hit.fused_rank,
+    }
+
+
 class FaqAgent:
     def __init__(
         self,
@@ -108,6 +128,7 @@ class FaqAgent:
         retriever: KnowledgeRetriever | None = None,
         business_name: str | None = None,
         top_k: int = TOP_K,
+        relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
         max_attempts: int = MAX_ATTEMPTS,
     ) -> None:
         self.workspace_id = workspace_id
@@ -115,14 +136,13 @@ class FaqAgent:
         self.namespace = kb_namespace or workspace_id
         if retriever is None:
             vector_store, embedder = _shared_kb_clients()
-            retriever = KnowledgeRetriever(
-                self.namespace, vector_store=vector_store, embedder=embedder
-            )
+            retriever = KnowledgeRetriever(vector_store=vector_store, embedder=embedder)
         self.retriever = retriever
         self._llm = llm
         self._structured = None
         self._business_name = business_name
         self.top_k = top_k
+        self.relevance_threshold = relevance_threshold
         self.max_attempts = max_attempts
 
     # ------------------------------------------------------------------ parts
@@ -197,21 +217,22 @@ class FaqAgent:
                 errors.append(f"nguồn [{c.source}] không tồn tại")
                 continue
             hit, clean = by_num[c.source]
+            meta = hit.chunk_metadata
             quote = match_quote(c.quote, clean) or repair_quote(c.quote, answer, clean)
             if quote is None:
                 errors.append(f"trích dẫn nguồn [{c.source}] không phải nguyên văn")
                 continue
-            key = (hit.doc_id, quote)
+            key = (meta.doc_id, quote)
             if key in seen:
                 continue
             seen.add(key)
             texts.append(clean)
             cites.append(
                 {
-                    "doc_id": hit.doc_id,
-                    "title": hit.title,
-                    "section": hit.location,
-                    "chunk_index": hit.chunk_index,
+                    "doc_id": meta.doc_id,
+                    "title": meta.title,
+                    "section": meta.location,
+                    "chunk_index": meta.chunk_index,
                     "quote": quote,
                 }
             )
@@ -233,8 +254,19 @@ class FaqAgent:
     def answer(self, question: str, history: list[str] | None = None) -> dict[str, Any]:
         t0 = time.perf_counter()
         history = list(history or [])
-        hits = self.retriever.search(self.build_query(question, history), k=self.top_k)
-        retrieved = [h.as_eval_dict() for h in hits]
+        query_text = self.build_query(question, history)
+        if query_text:
+            query_result = self.retriever.query(
+                workspace_id=self.namespace,
+                query_text=query_text,
+                top_k=self.top_k,
+                relevance_threshold=self.relevance_threshold,
+            )
+            hits = query_result.chunks
+        else:
+            query_result = None
+            hits = []
+        retrieved = [_chunk_to_eval_dict(h) for h in hits]
 
         def no_info(reason: str, **extra: Any) -> dict[str, Any]:
             logger.info("UC-02 no-info (%s) ws=%s", reason, self.workspace_id)
@@ -247,18 +279,23 @@ class FaqAgent:
                 **extra,
             )
 
-        if not hits or not self.retriever.is_relevant(hits):
+        if (
+            query_result is None
+            or query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+            or not hits
+        ):
             return no_info("below_threshold")
 
         flagged: list[str] = []
         sources: list[tuple[int, str, str, str]] = []
         by_num: dict[int, tuple[RetrievedChunk, str]] = {}
         for n, hit in enumerate(hits, 1):
-            clean, bad = sanitize_context(hit.text)
+            meta = hit.chunk_metadata
+            clean, bad = sanitize_context(meta.page_content)
             flagged.extend(bad)
             if not clean:
                 continue
-            sources.append((n, hit.title, hit.location, clean))
+            sources.append((n, meta.title, meta.location, clean))
             by_num[n] = (hit, clean)
         if not sources:
             return no_info("only_flagged_content", flagged=flagged)

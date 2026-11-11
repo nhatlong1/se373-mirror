@@ -154,23 +154,23 @@ def main() -> None:
 
     print("\n" + "=" * 30, "2. TRUY XUẤT + TRẢ LỜI", "=" * 30)
     for ws, qs in QUESTIONS.items():
-        r = KnowledgeRetriever(ws, vector_store=vs, embedder=emb)
+        r = KnowledgeRetriever(vector_store=vs, embedder=emb)
         agent = FaqAgent(ws, retriever=r)
         for kind, q in qs:
             print(f"\n[{ws}] ({kind}) {q}")
             t = time.perf_counter()
             try:
-                hits = r.search(q, k=5)
+                hits = r.query(ws, q, top_k=5)
             except Exception as e:  # noqa: BLE001
                 print(f"  TRUY XUẤT LỖI: {type(e).__name__}: {str(e)[:150]}")
                 continue
             print(
-                f"  truy xuất {1000 * (time.perf_counter() - t):.0f} ms | relevant={r.is_relevant(hits)}"
-                f" (ngưỡng dense {r.min_dense_score}, bm25 {r.min_sparse_score})"
+                f"  truy xuất {1000 * (time.perf_counter() - t):.0f} ms | relevant={len(hits.chunks)} | max similarity={fmt(max((h.similarity or 0) for h in hits.chunks))} dense, {fmt(max((h.similarity or 0) for h in hits.chunks))} bm25"
+                f" (ngưỡng dense {hits.relevance_threshold})"
             )
-            for h in hits:
+            for h in hits.chunks:
                 print(
-                    f"   dense {fmt(h.dense_score)} bm25 {fmt(h.sparse_score)}  {h.doc_id} :: {h.location[:60]}"
+                    f"\tdense {fmt(h.similarity)} rrf {fmt(h.fused_rank)}  {h.chunk_metadata.doc_id} :: {h.chunk_metadata.location[:60]}"
                 )
             if args.no_llm:
                 continue
