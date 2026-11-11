@@ -37,7 +37,7 @@ def load_script():
 
 
 def test_skill_contract_has_all_required_sections():
-    front = re.match(r"^---\n(.*?)\n---\n", SKILL_MD, re.S)
+    front = re.match(r"^---\n(.*?)\n---\n", SKILL_MD, re.DOTALL)
     assert (
         front
         and "name: ticket-triage" in front.group(1)
@@ -52,7 +52,7 @@ def test_skill_contract_has_all_required_sections():
         "Concrete Examples",
         "Final Check",
     ):
-        assert re.search(rf"^## {heading}", SKILL_MD, re.M), heading
+        assert re.search(rf"^## {heading}", SKILL_MD, re.MULTILINE), heading
 
 
 def test_skill_sibling_files_exist():

@@ -60,7 +60,7 @@ def load_cases(path: Path = CASES) -> list[dict]:
 
 
 def split_turns(case: dict) -> tuple[str, list[str]]:
-    """(tin nhắn khách mới nhất, các lượt trước dạng 'customer: ...' / 'agent: ...')."""
+    """(latest customer message, previous turns as 'customer: ...' / 'agent: ...')."""
     msgs = case["messages"]
     last = max(i for i, m in enumerate(msgs) if m["role"] == "customer")
     return msgs[last]["text"], [f"{m['role']}: {m['text']}" for m in msgs[:last]]
@@ -81,7 +81,7 @@ def _option_ok(option: dict, result: dict) -> bool:
 
 
 def entity_counts(gold: dict, predicted: dict) -> dict:
-    """TP/FP/FN theo trường (bỏ date_time). Giá trị bịa hoặc sai đều tính FP."""
+    """Per-field TP/FP/FN (date_time excluded). Made-up or wrong values both count as FP."""
     tp = fp = fn = 0
     fabricated: list[str] = []
     for f in ENTITY_FIELDS:
@@ -118,10 +118,7 @@ def grade(case: dict, state: dict) -> dict:
         "passed": passed,
         "intent_ok": intent_ok,
         **counts,
-        "got": {
-            k: result[k]
-            for k in ("primary_intent", "intents", "route", "sentiment", "entities", "missing_fields", "confidence")
-        },
+        "got": {k: result[k] for k in ("primary_intent", "intents", "route", "sentiment", "entities", "missing_fields", "confidence")},
         "accept": case["accept"],
     }
 
@@ -185,7 +182,7 @@ class _NoLookup:
     get_booking = get_order
 
 
-def _no_ticket(ws, phone, draft, conv, msg):
+def _no_ticket(ws, phone, draft, conv, msg, entities=None):
     return {"ok": True, "ticket_id": "EVAL-TICKET", "status": "done"}
 
 
@@ -230,10 +227,7 @@ def main() -> None:
         g = grade(case, state)
         graded.append(g)
         got = g["got"] or {}
-        print(
-            f"{'✓' if g['passed'] else '✗'} {case['id']:<14} -> "
-            f"{got.get('primary_intent')}/{got.get('route')} (conf={got.get('confidence')})"
-        )
+        print(f"{'✓' if g['passed'] else '✗'} {case['id']:<14} -> {got.get('primary_intent')}/{got.get('route')} (conf={got.get('confidence')})")
 
     summary = summarize(graded)
     print("\n=== NGHIỆM THU (BizCare §3.3.b) ===")

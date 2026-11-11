@@ -5,14 +5,10 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from memory.config import get_checkpoint_db_path
-
-if TYPE_CHECKING:
-    pass
 
 _lock = threading.Lock()
 _checkpointers: dict[str, SqliteSaver] = {}
@@ -52,7 +48,11 @@ def get_checkpointer(
             _connections.pop(clean_ws, None)
             _checkpointers.pop(clean_ws, None)
 
-        target_path = str(db_path) if db_path is not None else str(get_checkpoint_db_path(clean_ws))
+        target_path = (
+            str(db_path)
+            if db_path is not None
+            else str(get_checkpoint_db_path(clean_ws))
+        )
 
         conn = sqlite3.connect(target_path, check_same_thread=False)
         saver = SqliteSaver(conn)

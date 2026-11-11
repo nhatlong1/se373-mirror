@@ -90,6 +90,9 @@ Check **When to Use**. If the assistant can solve the request in this chat, answ
   several match, report all of them; if it is unclear which one, ask the customer.
 - Report exactly the `status` in the result, in Vietnamese words (`status_label` explains it); never show raw
   codes such as `in_progress`. Never guess progress.
+- When staff change a ticket's status, the platform itself tells the customer in the chat (a fixed Vietnamese
+  text, never written by the agent). On Messenger this only happens within 24 hours of the customer's last
+  message (Meta rule); otherwise staff contact the customer by phone.
 
 ### Step 7: Follow-ups and Close Requests
 - The customer adds information to a known ticket: `update_ticket(ticket_id, phone, note)`. Set
@@ -109,7 +112,10 @@ Check **When to Use**. If the assistant can solve the request in this chat, answ
   the platform merges automatically, the agent only reports the id the tool returns.
 - **Every ticket passes the validator:** required fields filled, `summary` at most 300 characters and complete,
   a priority reason, health / safety problems at `high` or `urgent`.
-- **No promises** of outcomes, refund amounts or deadlines.
+- **No promises** of outcomes, refund amounts or deadlines. Refund, return, compensation and discount requests
+  are out of the assistant's scope (BizCare §1.4.3): give only general information the tools returned, then
+  open a ticket. The platform scans every reply (`tools/money_guard.py`) and replaces one that promises money
+  or a perk with a fixed safe reply that keeps the ticket id.
 - **No data leaks:** a ticket is only read when the phone matches; never repeat the customer's phone, ID card,
   card number or OTP.
 - **No arbitrary commands:** the only script is the deterministic validator; all actions go through the four

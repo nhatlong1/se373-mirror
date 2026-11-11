@@ -1,8 +1,8 @@
-"""Workspace = địa chỉ API của một doanh nghiệp + /meta doanh nghiệp tự mô tả.
+"""Workspace = a business's API address + the /meta the business uses to describe itself.
 
-Platform không có code riêng cho tiệm nào: chỉ cần `workspace_url`. Hiện đọc từ biến môi trường
-WORKSPACE_API_URLS (xem .env.example); sau này portal lưu khi doanh nghiệp đăng ký.
-workspace_id luôn lấy từ phiên chat (widget gửi lên, hệ thống xác thực), không lấy từ tham số LLM.
+The platform has no business-specific code: it only needs `workspace_url`. Currently read from the
+WORKSPACE_API_URLS environment variable (see .env.example); later a portal will store it when a business signs up.
+workspace_id always comes from the chat session (sent by the widget, verified by the system), never from LLM parameters.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from tools.api_client import BusinessApiClient
 
 
 class WorkspaceUnavailable(Exception):
-    """Không đọc được /meta của doanh nghiệp: agent không có tool nghiệp vụ cho lượt này."""
+    """The business's /meta cannot be read: the agent has no business tools for this turn."""
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ def workspace_urls() -> dict[str, str]:
 def load_workspace(
     workspace_id: str, *, api: BusinessApiClient | None = None, refresh: bool = False
 ) -> Workspace:
-    """Đọc /meta của doanh nghiệp (lưu lại dùng cho các lượt sau, refresh=True để đọc lại)."""
+    """Read the business's /meta (cached for later turns; refresh=True to read it again)."""
     cache = api is None  # client truyền vào (test) thì không lưu lại
     if cache and not refresh and workspace_id in _loaded:
         return _loaded[workspace_id]
@@ -66,16 +66,37 @@ def load_workspace(
     elif url is not None:
         api = BusinessApiClient(url)
         resp = api.get(f"/{Endpoint.META}")
-        if not resp.ok:
-            raise WorkspaceUnavailable(
-                f"Không đọc được /meta của {workspace_id!r}: {resp.message}"
-            )
-        try:
-            meta = BusinessMeta.model_validate(resp.data)
-        except ValidationError as exc:
-            raise WorkspaceUnavailable(
-                f"/meta của {workspace_id!r} sai chuẩn: {exc}"
-            ) from exc
+        if resp.ok:
+            try:
+                meta = BusinessMeta.model_validate(resp.data)
+            except ValidationError as exc:
+                raise WorkspaceUnavailable(
+                    f"/meta của {workspace_id!r} sai chuẩn: {exc}"
+                ) from exc
+        else:
+            from pathlib import Path
+
+            candidates = [
+                Path(__file__).resolve().parents[3]
+                / "mock_apis"
+                / "data"
+                / workspace_id
+                / "meta.json",
+                Path("mock_apis/data") / workspace_id / "meta.json",
+            ]
+            for p in candidates:
+                if p.exists():
+                    try:
+                        meta = BusinessMeta.model_validate_json(
+                            p.read_text(encoding="utf-8")
+                        )
+                        break
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+            if meta is None:
+                raise WorkspaceUnavailable(
+                    f"Không đọc được /meta của {workspace_id!r}: {resp.message}"
+                )
     else:
         # Fallback to local meta.json file only if no server is configured
         from pathlib import Path

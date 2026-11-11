@@ -15,19 +15,22 @@ from collections.abc import Callable
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+
 from schemas.ticket import Category, Priority, TicketDraft
+from tools.ticket_rules import SUMMARY_MAX_CHARS
 from utils.text import mask_phones, normalize_phone
 
 from .classifier import ClassificationFailure, IntentClassifier
 from .guard import sanitize
-from .router import PlanStep, build_plan, decide, question_target
+from .router import MONEY_INTENTS, PlanStep, build_plan, decide, question_target
 from .schemas import Entities, Intent, IntentResult, Route, Sentiment, validate_result
 from .tenant import ProfileLoader, TenantProfile, load_profile
 from .tools import BusinessLookup
 from .trace import trace_event
 from .validators import clean_entities
 
-TicketCreator = Callable[[str, str, TicketDraft, str, str], dict]
+# (workspace, phone, draft, conversation_id, message, entities) -> {"ok", "ticket_id", "status"}
+TicketCreator = Callable[[str, str, TicketDraft, str, str, dict[str, str]], dict]
 
 INTENT_VI = {
     Intent.ORDER_STATUS: "tra cứu đơn",
@@ -37,7 +40,20 @@ INTENT_VI = {
     Intent.COMPLAINT: "ghi nhận phản ánh",
     Intent.OUT_OF_SCOPE: "ghi nhận yêu cầu",
     Intent.DISCOUNT_REQUEST: "ưu đãi",
+    Intent.HUMAN_REQUEST: "chuyển nhân viên hỗ trợ",
 }
+# Nhánh ticket: câu mở đầu tóm tắt theo ý định (BizCare §1.4.3).
+TICKET_LEAD = {
+    Intent.COMPLAINT: "Khách phản ánh",
+    Intent.REFUND_RETURN: "Khách yêu cầu hoàn tiền / đổi trả",
+    Intent.DISCOUNT_REQUEST: "Khách xin giảm giá / ưu đãi",
+    Intent.HUMAN_REQUEST: "Khách muốn nhân viên hỗ trợ trực tiếp",
+    Intent.OUT_OF_SCOPE: "Yêu cầu ngoài phạm vi hỗ trợ",
+}
+NO_MONEY_PROMISE = (
+    "Việc hoàn tiền, đổi trả hay ưu đãi do nhân viên xem xét theo chính sách của cửa hàng nên mình "
+    "chưa hứa trước kết quả được."
+)
 _PHONE_IN_TEXT = re.compile(r"(?:\+?84|0)[\d .\-]{8,12}\d")
 
 
@@ -47,12 +63,13 @@ def default_ticket_creator(
     draft: TicketDraft,
     conversation_id: str,
     message: str,
+    entities: dict[str, str] | None = None,
 ) -> dict:
     from tools.confirmation import TurnContext
     from tools.ticket_service import default_ticket_service
 
     ctx = TurnContext(workspace_id, conversation_id, 0, message)
-    res = default_ticket_service().create_ticket(ctx, phone, draft)
+    res = default_ticket_service().create_ticket(ctx, phone, draft, entities=entities)
     data = getattr(res, "data", None) or {}
     ticket = data.get("ticket", {}) if isinstance(data, dict) else {}
     return {
@@ -101,11 +118,16 @@ class UC01Workflow:
         self.ticket_creator = ticket_creator
         self.max_repairs = max_repairs
 
+        self.graph = self._build(execute=True)
+        # Cùng các node nhưng dừng sau `resolve`: workflow tổng (agents/orchestrator) chỉ cần
+        # ý định + thực thể để định tuyến, việc thực thi giao cho UC-03/UC-04.
+        self.classify_graph = self._build(execute=False)
+
+    def _build(self, *, execute: bool):
         g = StateGraph(UC01State)
         g.add_node("prepare", self._prepare)
         g.add_node("classify", self._classify)
         g.add_node("resolve", self._resolve)
-        g.add_node("execute", self._execute)
         g.add_node("failure", self._failure)
         g.add_node("blocked_input", self._blocked_input)
         g.add_edge(START, "prepare")
@@ -119,11 +141,15 @@ class UC01Workflow:
             self._after_classify,
             {"retry": "classify", "resolve": "resolve", "failure": "failure"},
         )
-        for node in ("resolve",):
-            g.add_edge(node, "execute")
-        for node in ("execute", "failure", "blocked_input"):
-            g.add_edge(node, END)
-        self.graph = g.compile()
+        if execute:
+            g.add_node("execute", self._execute)
+            g.add_edge("resolve", "execute")
+            g.add_edge("execute", END)
+        else:
+            g.add_edge("resolve", END)
+        g.add_edge("failure", END)
+        g.add_edge("blocked_input", END)
+        return g.compile()
 
     # ------------------------------------------------------------------ public
     def invoke(
@@ -134,20 +160,45 @@ class UC01Workflow:
         history: list[str] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
-        """`workspace` bắt buộc: lấy từ phiên chat, không có mặc định theo một tiệm nào."""
+        """Run the whole of UC-01 (classification + execution). `workspace` is required; there is no default."""
+        return self.graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
+
+    def classify(
+        self,
+        message: str,
+        workspace: str,
+        *,
+        history: list[str] | None = None,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Classify only: return `result` (IntentResult as a dict, None on failure), `route`, `plan`.
+
+        The `blocked_input` / `failure` branches still return a ready-made `response` to send to the customer.
+        """
+        return self.classify_graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
+
+    def _initial_state(
+        self,
+        message: str,
+        workspace: str,
+        history: list[str] | None,
+        conversation_id: str | None,
+    ) -> UC01State:
         if not workspace:
             raise ValueError("workspace is required (multi-tenant)")
-        return self.graph.invoke(
-            {
-                "message": message,
-                "workspace": workspace,
-                "history": history or [],
-                "conversation_id": conversation_id or f"uc01-{uuid.uuid4().hex[:8]}",
-                "attempts": 0,
-                "max_repairs": self.max_repairs,
-                "tool_results": [],
-                "trace": [],
-            }
+        return UC01State(
+            message=message,
+            workspace=workspace,
+            history=history or [],
+            conversation_id=conversation_id or f"uc01-{uuid.uuid4().hex[:8]}",
+            attempts=0,
+            max_repairs=self.max_repairs,
+            tool_results=[],
+            trace=[],
         )
 
     # ------------------------------------------------------------------ nodes
@@ -177,7 +228,7 @@ class UC01Workflow:
         return "blocked" if state.get("last_error") == "__empty__" else "classify"
 
     def _blocked_input(self, state: UC01State):
-        """Toàn bộ tin nhắn là mệnh lệnh injection: không gọi model, xếp out_of_scope."""
+        """The whole message is an injection command: do not call the model, classify as out_of_scope."""
         trace = list(state["trace"])
         result = IntentResult(
             intents=[Intent.OUT_OF_SCOPE],
@@ -404,7 +455,15 @@ class UC01Workflow:
                     else "Mình chưa tìm thấy đơn khớp với mã và số điện thoại này."
                 )
             elif step.route == Route.TICKET:
-                ticket = self._open_ticket(state, result, step)
+                # Mọi ý định đi nhánh ticket trong cùng tin nhắn gom vào MỘT ticket.
+                merged = bool(ticket)
+                if not merged:
+                    ticket_steps = [
+                        s
+                        for s in plan
+                        if s.route == Route.TICKET and not s.blocked and not s.reason
+                    ]
+                    ticket = self._open_ticket(state, result, ticket_steps)
                 tool_results.append(
                     {"intent": step.intent.value, "status": "ticket", **ticket}
                 )
@@ -415,12 +474,18 @@ class UC01Workflow:
                     branch="ticket",
                     ok=ticket.get("ok"),
                     ticket_id=ticket.get("ticket_id"),
+                    category=ticket.get("category"),
+                    entities=sorted(ticket.get("entities", {})),
+                    merged_into_turn_ticket=merged,
                 )
-                statuses.append(
-                    f"Mình đã ghi nhận yêu cầu của bạn cho nhân viên (mã {ticket['ticket_id']})."
-                    if ticket.get("ticket_id")
-                    else "Mình đã ghi nhận yêu cầu của bạn cho nhân viên."
-                )
+                if not merged:
+                    statuses.append(
+                        f"Mình đã ghi nhận yêu cầu của bạn cho nhân viên (mã {ticket['ticket_id']})."
+                        if ticket.get("ticket_id")
+                        else "Mình đã ghi nhận yêu cầu của bạn cho nhân viên."
+                    )
+                if step.intent in MONEY_INTENTS and NO_MONEY_PROMISE not in statuses:
+                    statuses.append(NO_MONEY_PROMISE)
             elif step.route == Route.HANDOFF:
                 tool_results.append({"intent": step.intent.value, "status": "handoff"})
                 trace_event(trace, "step", intent=step.intent.value, branch="handoff")
@@ -467,7 +532,7 @@ class UC01Workflow:
         }
 
     def _failure(self, state: UC01State):
-        """Hết lượt tự sửa (hoặc không đọc được /meta): ghi lỗi + tạo ticket cho nhân viên."""
+        """Self-repair attempts exhausted (or /meta unreadable): log the error + create a ticket for staff."""
         trace = list(state["trace"])
         error = state.get("last_error", "")
         trace_event(
@@ -499,6 +564,7 @@ class UC01Workflow:
                     draft,
                     state["conversation_id"],
                     state["message"],
+                    {},
                 )
             except Exception as exc:  # noqa: BLE001
                 ticket = {"ok": False, "status": "ticket_error", "error": str(exc)}
@@ -534,21 +600,18 @@ class UC01Workflow:
         return f"Để {what}, bạn vui lòng cho mình {fields}{note} nhé?"
 
     def _open_ticket(
-        self, state: UC01State, result: IntentResult, step: PlanStep
+        self, state: UC01State, result: IntentResult, steps: list[PlanStep]
     ) -> dict:
         ent = result.entities
         excerpt = mask_phones(state["safe_message"]).strip().replace("\n", " ")[:180]
         code = ent.order_id or ent.booking_id
         angry = result.sentiment in (Sentiment.ANGRY, Sentiment.NEGATIVE)
-        out_of_scope = step.intent == Intent.OUT_OF_SCOPE
-        lead = "Yêu cầu ngoài phạm vi hỗ trợ" if out_of_scope else "Khách phản ánh"
-        summary = (f"[{code}] " if code else "") + f"{lead}: {excerpt}"
-        if out_of_scope:
-            category = Category.OTHER
-        else:
-            category = (
-                Category.ORDER_PROBLEM if ent.order_id else Category.SERVICE_PROBLEM
-            )
+        intents = [s.intent for s in steps]
+        lead = " + ".join(TICKET_LEAD[i] for i in intents if i in TICKET_LEAD)
+        head = (f"[{code}] " if code else "") + f"{lead}: "
+        # Validator của ticket giới hạn tóm tắt 300 ký tự: cắt phần trích tin nhắn cho vừa.
+        summary = head + excerpt[: max(0, SUMMARY_MAX_CHARS - len(head))]
+        category = self._ticket_category(intents, has_order=bool(ent.order_id))
         draft = TicketDraft(
             category=category,
             priority=Priority.HIGH
@@ -563,13 +626,26 @@ class UC01Workflow:
             details=mask_phones(state["message"])[:500],
             related_order_or_booking=code or None,
         )
+        # Thông tin đã trích xuất đi kèm ticket cho nhân viên (BizCare §1.4.3); SĐT đã là customer_ref.
+        entities = {k: v for k, v in ent.filled().items() if k != "phone"}
         try:
-            return self.ticket_creator(
+            ticket = self.ticket_creator(
                 state["workspace"],
                 ent.phone,
                 draft,
                 state["conversation_id"],
                 state["message"],
+                entities,
             )
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "status": "ticket_error", "error": str(exc)}
+            ticket = {"ok": False, "status": "ticket_error", "error": str(exc)}
+        return {**ticket, "category": category.value, "entities": entities}
+
+    @staticmethod
+    def _ticket_category(intents: list[Intent], *, has_order: bool) -> Category:
+        """Priority order from skills/ticket-triage: money claims first, then things that already happened."""
+        if Intent.REFUND_RETURN in intents:
+            return Category.REFUND_RETURN
+        if Intent.COMPLAINT in intents:
+            return Category.ORDER_PROBLEM if has_order else Category.SERVICE_PROBLEM
+        return Category.OTHER

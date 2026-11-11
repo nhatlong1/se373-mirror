@@ -1,4 +1,4 @@
-"""utils/text.py: fold, tách từ, chuẩn hoá SĐT/mã, che SĐT trong câu và trong tham số tool."""
+"""utils/text.py: folding, tokenising, normalising phone numbers/codes, masking phone numbers in sentences and in tool parameters."""
 
 import pytest
 

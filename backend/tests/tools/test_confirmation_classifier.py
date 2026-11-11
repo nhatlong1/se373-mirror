@@ -1,4 +1,4 @@
-"""Nhận diện lời xác nhận của khách: chỉ "confirm" khi đồng ý rõ ràng, còn lại phải hỏi lại."""
+"""Recognising the customer's confirmation: "confirm" only on clear agreement; anything else must be asked again."""
 
 import pytest
 

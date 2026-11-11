@@ -44,7 +44,7 @@ def test_sqlite_checkpoint_file_regex_audit(tmp_path):
         },
         next_step="Khách gửi mật khẩu: SuperSecretPass999",
         metadata={
-            "admin_api_key": "sk-proj-1234567890abcdefghijk12345",
+            "admin_api_key": "sk-proj-1234567890abcdefghijk12345",  # pragma: allowlist secret
             "github_token": "ghp_1234567890abcdefghij1234567890",
         },
     )
@@ -61,7 +61,7 @@ def test_sqlite_checkpoint_file_regex_audit(tmp_path):
                     "args": {
                         "order_code": "MM10131",
                         "phone": "0393826437",
-                        "secret": "sk-proj-nestedsecret9999999999999",
+                        "secret": "sk-proj-nestedsecret9999999999999",  # pragma: allowlist secret
                     },
                     "id": "tc1",
                 }
@@ -90,7 +90,7 @@ def test_sqlite_checkpoint_file_regex_audit(tmp_path):
     all_table_strings: list[str] = []
 
     for table in tables:
-        cursor.execute(f"SELECT * FROM {table}")  # noqa: S608
+        cursor.execute(f"SELECT * FROM {table}")
         rows = cursor.fetchall()
         for row in rows:
             for cell in row:

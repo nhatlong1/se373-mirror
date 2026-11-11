@@ -16,9 +16,9 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR / "src"))
 
-from dotenv import load_dotenv  # noqa: E402
+from dotenv import load_dotenv
 
-from agents.uc01_intent_extraction.workflow import UC01Workflow  # noqa: E402
+from agents.uc01_intent_extraction.workflow import UC01Workflow
 
 if __name__ == "__main__":
     load_dotenv()

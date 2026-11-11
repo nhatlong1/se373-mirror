@@ -9,10 +9,31 @@ export interface ChatRequestPayload {
   message: string;
 }
 
+/** Cập nhật ticket do nhân viên đổi trạng thái (GET /api/chat/notifications), backend viết sẵn câu */
+export interface TicketNotificationPayload {
+  notification_id: string;
+  ticket_id: string;
+  text: string;
+  created_at: string;
+}
+
 export interface ChatResponsePayload {
   reply: string;
   timestamp: string;
   run_id?: string;
+  /** Use case đã trả lời: uc01 | uc02 | uc03 */
+  handler?: string;
+  /** "pending" khi câu trả lời đang chờ nhân viên duyệt */
+  review_status?: string | null;
+  review_id?: string | null;
+}
+
+/** Câu trả lời nhân viên vừa duyệt xong (GET /api/chat/updates) */
+export interface ChatUpdate {
+  review_id: string;
+  reply: string;
+  status: string;
+  timestamp: string;
 }
 
 export type MessageSender = "user" | "agent" | "system";

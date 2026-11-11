@@ -1,4 +1,9 @@
-import { ChatRequestPayload, ChatResponsePayload } from "@/types";
+import {
+  ChatRequestPayload,
+  ChatResponsePayload,
+  ChatUpdate,
+  TicketNotificationPayload,
+} from "@/types";
 import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
 
@@ -49,4 +54,41 @@ export async function sendApiChatMessage(
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+/**
+ * Lấy các cập nhật ticket chưa hiện của phiên (mỗi cập nhật backend chỉ trả một lần).
+ * Lỗi mạng thì trả mảng rỗng: lần hỏi sau sẽ lấy lại.
+ */
+export async function fetchTicketNotifications(
+  workspaceId: string,
+  sessionId: string
+): Promise<TicketNotificationPayload[]> {
+  const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sessionId });
+  try {
+    const response = await fetch(`${ENV.API_BASE_URL}/api/chat/notifications?${query}`);
+    if (!response.ok) return [];
+    const data: unknown = await response.json();
+    return Array.isArray(data)
+      ? data.filter(
+          (n): n is TicketNotificationPayload =>
+            typeof n === "object" && n !== null && typeof (n as { text?: unknown }).text === "string"
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * GET /api/chat/updates: câu trả lời nhân viên đã duyệt mà widget chưa nhận (mỗi câu chỉ trả một lần).
+ */
+export async function fetchApiChatUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]> {
+  const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sessionId });
+  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/updates?${query.toString()}`);
+  if (!response.ok) {
+    throw new Error(`Chat updates error: ${response.status} ${response.statusText}`);
+  }
+  const data = (await response.json()) as { updates?: ChatUpdate[] };
+  return data.updates ?? [];
 }

@@ -1,10 +1,10 @@
-"""Đóng gói ToolService thành tool LangChain cho LLM.
+"""Wrap ToolService as LangChain tools for the LLM.
 
-Tool được tạo lại ở MỖI lượt chat bằng `build_tools(ctx, service)`: workspace, hội thoại, số lượt
-và tin nhắn của khách được đóng gói sẵn trong tool, nên LLM chỉ điền được tham số nghiệp vụ, không
-điền được workspace hay "khách đã xác nhận". Tiệm không khai báo nhóm nào trong /meta thì không có
-tool của nhóm đó (vd phòng gym không bán hàng -> không có check_stock).
-LLM điền sai tham số thì nhận status=invalid_args kèm lý do để tự sửa hoặc hỏi khách.
+Tools are rebuilt on EVERY chat turn by `build_tools(ctx, service)`: the workspace, conversation, turn number
+and the customer's message are baked into the tool, so the LLM can only fill in business parameters, never the
+workspace or "the customer has confirmed". A business that declares no group in /meta gets no tools for that
+group (e.g. a gym that sells nothing -> no check_stock).
+If the LLM fills in wrong parameters it gets status=invalid_args with the reason, so it can fix them or ask the customer.
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel
 
 from business_api.contract import Endpoint
-from tools.confirmation import TurnContext
 from schemas.ticket import TicketDraft
+from tools.confirmation import TurnContext
 from tools.descriptions import TICKET_DESCRIPTIONS, describe
 from tools.result import ToolResult, validation_message
 from tools.schemas import (

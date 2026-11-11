@@ -1,9 +1,9 @@
-"""Tool đọc + xác minh danh tính (P1-T4).
+"""Read tools + identity verification (P1-T4).
 
-- sai mã hoặc sai SĐT: 100% bị chặn, kết quả KHÔNG có dữ liệu, câu thông báo cố định;
-- sai đủ max_failed_verifications lần (từ /meta) trong một hội thoại thì khoá, kể cả ở tool ghi;
-- API trả nhầm bản ghi / sai chuẩn / lỗi 500 / timeout: không đưa dữ liệu nào cho LLM;
-- timeout 5 giây, retry tối đa 2 lần.
+- wrong code or wrong phone: 100% blocked, the result contains NO data, fixed message;
+- max_failed_verifications failures (from /meta) in one conversation locks it, including for write tools;
+- API returns the wrong record / non-standard data / 500 error / timeout: no data is passed to the LLM;
+- 5-second timeout, at most 2 retries.
 """
 
 import json
@@ -49,7 +49,7 @@ MISMATCH = {
 
 
 def fake_api(handler):
-    """API giả: handler(request, lần_gọi_thứ) -> httpx.Response. Trả (client, danh sách request)."""
+    """Fake API: handler(request, call_number) -> httpx.Response. Returns (client, list of requests)."""
     calls = []
 
     def recording(request):
@@ -65,7 +65,7 @@ def fake_api(handler):
 
 
 def owner_only(request, n):
-    """Giống API thật: chỉ MM10001 + đúng SĐT là khớp; sai mã hay sai SĐT đều cùng một 404."""
+    """Like the real API: only MM10001 + the correct phone matches; a wrong code or wrong phone gives the same 404."""
     body = json.loads(request.content)
     if request.url.path == "/get_order" and body == OWNER:
         return httpx.Response(200, json=ORDER)
@@ -272,7 +272,7 @@ def test_gives_up_after_two_retries_without_inventing_state(failure):
 
 
 def test_real_write_is_not_resent_after_timeout(mock_api):
-    """Ghi thật (không có dry_run) mà quá giờ thì không gửi lại: có thể server đã ghi rồi."""
+    """A real write (no dry_run) that times out is not resent: the server may already have written it."""
     real, _ = mock_api(MM)
 
     def handler(request, n):

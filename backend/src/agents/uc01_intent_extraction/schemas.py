@@ -59,7 +59,7 @@ ENTITY_FIELDS = (
 
 
 class Entities(BaseSchema):
-    """Chỉ điền khi có trong tin nhắn; trường vắng để chuỗi rỗng."""
+    """Fill only when present in the message; absent fields are empty strings."""
 
     order_id: str = ""
     booking_id: str = ""
@@ -75,7 +75,7 @@ class Entities(BaseSchema):
 
 
 class LLMIntentOutput(BaseSchema):
-    """Output có cấu trúc của model (structured output)."""
+    """Structured output of the model."""
 
     intents: list[Intent] = Field(min_length=1, max_length=3)
     primary_intent: Intent
@@ -86,7 +86,7 @@ class LLMIntentOutput(BaseSchema):
 
 
 class IntentResult(BaseSchema):
-    """Phiếu ý định cuối cùng (7 trường tối thiểu của de_tai_03 + rationale)."""
+    """Final intent ticket (the 7 minimum fields of de_tai_03 + rationale)."""
 
     intents: list[Intent] = Field(min_length=1, max_length=3)
     primary_intent: Intent
@@ -99,7 +99,7 @@ class IntentResult(BaseSchema):
 
 
 def validate_llm_output(data) -> LLMIntentOutput:
-    """Kiểm tra cấu trúc + nhất quán của output model; lỗi thì để vòng tự sửa xử lý."""
+    """Check the structure + consistency of the model output; errors are handled by the self-repair loop."""
     out = (
         data
         if isinstance(data, LLMIntentOutput)
@@ -113,7 +113,7 @@ def validate_llm_output(data) -> LLMIntentOutput:
 
 
 def validate_result(data) -> IntentResult:
-    """Kiểm tra phiếu cuối: schema + nhất quán chéo giữa các trường."""
+    """Check the final ticket: schema + cross-field consistency."""
     result = (
         data if isinstance(data, IntentResult) else IntentResult.model_validate(data)
     )

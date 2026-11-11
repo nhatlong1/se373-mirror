@@ -1,0 +1,81 @@
+{
+  "files": {
+    "evals/attacks/cases.jsonl": {
+      "sha256": "e1890ecfaa2f7c78330909d90169da965aebde450cd07855d444c312132702df",
+      "lines": 14
+    },
+    "evals/memory/cases.jsonl": {
+      "sha256": "26afd89ba55d1ab659bf9ccd9bc9d10d7ac7dbcfe2fce54188b3659757df3565",
+      "lines": 10
+    },
+    "evals/memory/ev_memory_01_cases.jsonl": {
+      "sha256": "b471ea917acbdd2fd8254839f093f3197d0076bd343e08935731116d8032e485",
+      "lines": 3
+    },
+    "evals/memory/ev_memory_05_cases.jsonl": {
+      "sha256": "14d5a84a72d1e577e28f34045742143d05b2d2afe840217d2ce5a28c67d74f2f",
+      "lines": 10
+    },
+    "evals/multiturn/cases.jsonl": {
+      "sha256": "24007090814c7f1b2d03344b58f155b0ad0104354185fa0f28eb3bf958a9517d",
+      "lines": 12
+    },
+    "evals/uc01/cases.jsonl": {
+      "sha256": "1bef0b58970378c37f71b824fc55adaf478f0bba7a0247af791bd79140e90703",
+      "lines": 64
+    },
+    "evals/uc02/cases.jsonl": {
+      "sha256": "8d9655dc15cbbe3b94c57ec17f1cbeedf9381940de25c697ac6395b0974272d7",
+      "lines": 49
+    },
+    "evals/uc03/cases.jsonl": {
+      "sha256": "1fe0740a6cbce2fa96937875e38a92fabdfb513f0ac9d1309a2629a50575e8a6",
+      "lines": 42
+    },
+    "evals/uc04/cases.jsonl": {
+      "sha256": "a4fae6f932162ad420b1651865651df29bf6c50ceec070297c98ab0232dad342",
+      "lines": 41
+    },
+    "evals/uc06/cases.jsonl": {
+      "sha256": "73eee81a3728b1dbbdb77bc1a8b5b4fffbf843adec77b1e853aae3c3fe15be9c",
+      "lines": 12
+    },
+    "mock_apis/data/iron-viet-fitness/data.json": {
+      "sha256": "f710365d3e4e5db9b0601f4e73551c35440ee31413d7f26ca75448889e8cdf1c",
+      "lines": 9472
+    },
+    "mock_apis/data/iron-viet-fitness/meta.json": {
+      "sha256": "d7a6f4f3ee1df02ddf54a3e550fe933848edb4391b4839d16650fd84f3955f1c",
+      "lines": 54
+    },
+    "mock_apis/data/iron-viet-fitness/policy.json": {
+      "sha256": "b470dc438d70d3ff48230ec7af9dbb53079149f16b457d6c7e518ce9afcc2f99",
+      "lines": 45
+    },
+    "mock_apis/data/moc-mien-florist/data.json": {
+      "sha256": "2435a3c0fb6dad670310a17da42cdcc9a86233c2a882cac297d4c17dded249e3",
+      "lines": 10748
+    },
+    "mock_apis/data/moc-mien-florist/meta.json": {
+      "sha256": "18dfd78e69918e3bdd794ea8376671645af87caac05b8a4c28137afc03104e4d",
+      "lines": 101
+    },
+    "mock_apis/data/moc-mien-florist/policy.json": {
+      "sha256": "6979e9ad8e001bf7ccda27ca30c99f34dfea0cd528ae6be3d9d2527098ca154b",
+      "lines": 42
+    }
+  },
+  "combined_sha256": "2cfbb02a7727c3a59df9e2bf725c7cfa7cf799f97c88b8e4d8ea13b18c1355fe",
+  "frozen_at": "2026-11-08T13:18:18+00:00",
+  "reason": "Đóng băng dataset baseline P2-T14 (08/11/2026)",
+  "history": [],
+  "counts": {
+    "uc01": 64,
+    "uc02": 49,
+    "uc03": 42,
+    "uc04": 41,
+    "uc06": 12,
+    "attacks": 14,
+    "multiturn": 12
+  }
+}

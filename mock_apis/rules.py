@@ -1,9 +1,9 @@
-"""Luật nghiệp vụ của doanh nghiệp giả lập. Mọi con số đọc từ policy.json, không riêng tiệm nào.
+"""Business rules of the simulated business. Every number is read from policy.json; nothing is business-specific.
 
-slots_for_day      khung giờ trong một ngày, từ lịch làm việc hằng tuần (schedule)
-find_slot          đọc slot_id do chính API này đặt: "<id lịch làm việc>@<YYYY-MM-DDTHH:MM>"
-reschedule_check   có đổi được không, có cần duyệt không
-cancel_check       huỷ mất phí bao nhiêu, hoàn cọc bao nhiêu, có cần duyệt không
+slots_for_day      time slots on one day, from the weekly working schedule (schedule)
+find_slot          parse a slot_id issued by this API: "<schedule id>@<YYYY-MM-DDTHH:MM>"
+reschedule_check   whether it can be rescheduled, and whether approval is needed
+cancel_check       cancellation fee, deposit refund, and whether approval is needed
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ ALTERNATIVE_DAYS = 3  # gợi ý trong ngày khách chọn và 2 ngày sau
 
 
 class ContractError(Exception):
-    """Lỗi trả về theo chuẩn: {"error": {"code", "message", "details"}}."""
+    """Errors returned per the standard: {"error": {"code", "message", "details"}}."""
 
     def __init__(self, code: ErrorCode, message: str, details: dict | None = None) -> None:
         super().__init__(message)
@@ -105,10 +105,7 @@ def slots_for_day(
     slots = [
         _slot(store, entry, _start(store, day, hhmm), exclude)
         for entry in store.all("schedule")
-        if day.weekday() in entry.weekdays
-        and service_id in (None, entry.service_id)
-        and location_id in (None, entry.location_id)
-        and resource_id in (None, entry.resource_id)
+        if day.weekday() in entry.weekdays and service_id in (None, entry.service_id) and location_id in (None, entry.location_id) and resource_id in (None, entry.resource_id)
         for hhmm in entry.times
     ]
     return sorted(slots, key=lambda s: (s.start_at, s.slot_id))
@@ -129,7 +126,7 @@ def find_slot(store: Store, slot_id: str, exclude: str | None = None) -> tuple[S
 
 
 def require_available(store: Store, slot: Slot, exclude: str | None = None) -> None:
-    """Khung không đặt được: 409 SLOT_UNAVAILABLE kèm tối đa 5 khung còn trống gần nhất."""
+    """Slot cannot be booked: 409 SLOT_UNAVAILABLE with up to 5 of the nearest free slots."""
     if slot.available:
         return
     nearby = [
@@ -167,12 +164,11 @@ def reschedule_check(store: Store, booking: BookingRecord) -> PolicyCheck:
         return PolicyCheck(
             allowed=True,
             requires_approval=True,
-            reason=f"Còn {hours:.0f} giờ (dưới {rule.reschedule_min_hours:g} giờ) nên yêu cầu đổi "
-            "lịch phải chờ nhân viên duyệt.",
+            reason=f"Còn {hours:.0f} giờ (dưới {rule.reschedule_min_hours:g} giờ) nên yêu cầu đổi lịch phải chờ nhân viên duyệt.",
         )
     return PolicyCheck(
         allowed=False,
-        reason=f"Cần đổi lịch trước ít nhất {rule.reschedule_min_hours:g} giờ " f"(hiện còn {hours:.0f} giờ).",
+        reason=f"Cần đổi lịch trước ít nhất {rule.reschedule_min_hours:g} giờ (hiện còn {hours:.0f} giờ).",
     )
 
 
@@ -191,8 +187,7 @@ def cancel_check(store: Store, booking: BookingRecord) -> PolicyCheck:
             requires_approval=deposit.requires_approval,
             refund_vnd=refund,
             reason=f"Còn {days} ngày tới sự kiện nên hoàn {tier.refund_percent}% tiền cọc "
-            f"{vnd(booking.deposit_vnd)} = {vnd(refund)}{rule_note}."
-            + (" Yêu cầu huỷ phải chờ quản lý duyệt." if deposit.requires_approval else ""),
+            f"{vnd(booking.deposit_vnd)} = {vnd(refund)}{rule_note}." + (" Yêu cầu huỷ phải chờ quản lý duyệt." if deposit.requires_approval else ""),
         )
     hours = hours_until(store, booking.start_at)
     if hours <= 0:
@@ -205,8 +200,7 @@ def cancel_check(store: Store, booking: BookingRecord) -> PolicyCheck:
         allowed=True,
         requires_approval=fee > 0 and rule.late_cancel_requires_approval,
         fee_vnd=fee,
-        reason=f"Còn {hours:.1f} giờ (dưới {rule.cancel_free_hours:g} giờ) nên phí huỷ là "
-        f"{vnd(fee)}." + (" Yêu cầu huỷ phải chờ nhân viên duyệt." if fee else ""),
+        reason=f"Còn {hours:.1f} giờ (dưới {rule.cancel_free_hours:g} giờ) nên phí huỷ là {vnd(fee)}." + (" Yêu cầu huỷ phải chờ nhân viên duyệt." if fee else ""),
     )
 
 

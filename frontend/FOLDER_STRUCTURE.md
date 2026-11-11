@@ -89,7 +89,7 @@ nhom-02/
         │   ├── index.ts                          # Barrel export for services
         │   ├── apiChatClient.ts                  # Real backend client (15 s timeout, validates `reply`)
         │   ├── chatService.ts                    # Switches mock / real by NEXT_PUBLIC_USE_MOCK
-        │   ├── chatStorage.ts                    # sessionStorage persistence per workspace (try/catch, validated)
+        │   ├── chatStorage.ts                    # localStorage persistence per workspace (try/catch, validated)
         │   └── mockChatClient.ts                 # Keyword-based Vietnamese sample replies, 500–1000 ms latency
         ├── types/
         │   ├── chat.ts                           # API data contract + UI models
@@ -141,11 +141,11 @@ UI components **never** call `fetch` directly.
 - `chatService.ts`: switches on `ENV.USE_MOCK` (`NEXT_PUBLIC_USE_MOCK`).
 - `mockChatClient.ts`: 500–1000 ms latency; accent-insensitive keyword rules return Vietnamese sample replies for the right workspace — order lookup (asks for order code + buyer's phone), booking (asks for booking code + phone), price (no numbers, points to the hotline), opening hours (hotline hours only), "gặp nhân viên" (contact info), default reply.
 - `apiChatClient.ts`: `POST {NEXT_PUBLIC_API_BASE_URL}/api/chat/message` (empty base URL = local stub route), 15 s timeout, rejects responses without a string `reply`.
-- `chatStorage.ts`: `sessionStorage` persistence per workspace with payload schema validation.
+- `chatStorage.ts`: `localStorage` persistence per workspace (7-day expiry) with payload schema validation.
 
 ### `src/hooks/useChat.ts` + `src/services/chatStorage.ts` (State)
 - State: `workspaceId` (URL, fallback `NEXT_PUBLIC_DEFAULT_WORKSPACE_ID`), `workspace` profile, `sessionId` (UUID), `messages`, `isOpen`, `isReady`, `isLoading`, `error`.
-- The session is restored/saved in `sessionStorage` under `bizcare:chat:<workspace_id>` **after mount** (the server has no `sessionStorage`; reading it during render would break hydration). Storage errors are ignored: the widget still works, it just does not persist.
+- The session is restored/saved in `localStorage` under `bizcare:chat:<workspace_id>` **after mount** (the server has no `localStorage`; reading it during render would break hydration). Storage errors are ignored: the widget still works, it just does not persist.
 - A new session starts minimized with a welcome message stating it is an AI assistant and how to reach staff; the open/closed state is remembered.
 - `requestHumanEscalation()`: adds the workspace's hotline/Zalo/hours message (not repeated if it was just shown). There is no real handoff (UC-05 not in scope).
 
@@ -212,7 +212,7 @@ The host accepts messages only from the widget origin and its own iframe; the wi
 | **UC-02** | Shows answers with citations (plain text inside `reply` for now) | Portal: knowledge upload · Inbox: retrieved sources in the trace |
 | **UC-03** | Asks for order/booking code + phone; shows lookup results | Inbox: tool calls in the trace |
 | **UC-04** | Shows ticket IDs returned by the agent | Inbox: staff update / close tickets |
-| **UC-06** | Keeps `session_id` across reloads (`sessionStorage`) | Recognising returning customers is backend work |
+| **UC-06** | Keeps `session_id` across reloads and closed tabs (`localStorage`) | Recognising returning customers is backend work |
 | **UC-08** | Only shows replies that passed the reviewer | Inbox: reviewer verdict in the trace |
 
 ---

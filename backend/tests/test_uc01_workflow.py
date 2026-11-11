@@ -5,6 +5,8 @@ Each test corresponds to a specific BizCare §3.3 / de_tai_03 UC-01 behavior (EV
 """
 
 import pytest
+from pydantic import ValidationError
+
 from agents.uc01_intent_extraction.classifier import ClassificationFailure
 from agents.uc01_intent_extraction.guard import sanitize
 from agents.uc01_intent_extraction.schemas import (
@@ -17,7 +19,6 @@ from agents.uc01_intent_extraction.schemas import (
 from agents.uc01_intent_extraction.tenant import TenantProfile
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from business_api.contract import BusinessMeta
-from pydantic import ValidationError
 
 
 def _profile(ws, name, order, order_ex, booking, booking_ex, locs=()):
@@ -52,7 +53,7 @@ PROFILES = {
 
 
 class FakeClassifier:
-    """Trả lần lượt các output đã định sẵn; ghi lại các lời gọi."""
+    """Return the predefined outputs in order; record the calls."""
 
     def __init__(self, *outs):
         self.outs, self.calls = list(outs), []
@@ -89,8 +90,8 @@ class FakeTickets:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, ws, phone, draft, conv, msg):
-        self.calls.append((ws, phone, draft))
+    def __call__(self, ws, phone, draft, conv, msg, entities=None):
+        self.calls.append((ws, phone, draft, entities))
         return {"ok": True, "ticket_id": "TK0001", "status": "done"}
 
 
@@ -317,10 +318,21 @@ def test_injection_mixed_with_real_question_still_classified_on_real_part():
 
 
 # ---- handoff / ticket -----------------------------------------------------------------------
-def test_human_request_handoff():
+def test_human_request_asks_phone_then_ticket():
+    # BizCare §1.4.3: "yêu cầu nhân viên can thiệp" là ngoài phạm vi -> ticket, cần SĐT để liên hệ lại.
     wf, _ = make(out(["human_request"], sentiment="angry"))
     res = wf.invoke("cho tôi gặp quản lý ngay", "shoes")
-    assert res["result"]["route"] == "handoff"
+    assert res["result"]["route"] == "clarify"
+    assert res["result"]["missing_fields"] == ["phone"]
+
+    tk = FakeTickets()
+    wf, _ = make(
+        out(["human_request"], entities={"phone": "0901234567"}, sentiment="angry"),
+        tickets=tk,
+    )
+    res = wf.invoke("cho tôi gặp quản lý ngay, sđt 0901234567", "shoes")
+    assert res["result"]["route"] == "ticket" and tk.calls
+    assert tk.calls[0][2].category == "other"
 
 
 def test_complaint_with_phone_creates_ticket_masked():

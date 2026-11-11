@@ -4,7 +4,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from observability.pii_masker import mask_sensitive_data
 from security.hook import mask_for_trace
 
 DEFAULT_TRACE_DIR = os.getenv("LOCAL_TRACE_DIR", "traces")
@@ -103,3 +102,22 @@ def get_workspace_traces(
     if limit > 0:
         return records[-limit:]
     return records
+
+
+def get_run_trace(
+    requester_workspace_id: str,
+    target_workspace_id: str,
+    run_id: str,
+    base_dir: str | None = None,
+) -> dict[str, Any] | None:
+    """Retrieve a single run trace by run_id with strict tenant isolation."""
+    traces = get_workspace_traces(
+        requester_workspace_id=requester_workspace_id,
+        target_workspace_id=target_workspace_id,
+        limit=0,
+        base_dir=base_dir,
+    )
+    for record in reversed(traces):
+        if record.get("run_id") == run_id:
+            return record
+    return None

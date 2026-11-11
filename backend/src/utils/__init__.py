@@ -1,1 +1,1 @@
-"""Gói nhỏ dùng chung của backend (text utils, PII masking)."""
+"""Small shared backend package (text utils, PII masking)."""

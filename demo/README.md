@@ -46,7 +46,7 @@ Cổng 5500 bị chiếm thì đổi cổng: `$env:PORT=5600; node demo/serve.mj
 ## Thử nhanh
 
 - Bấm nút tròn ở góc phải dưới để mở, nút `─` để thu nhỏ. Lúc thu nhỏ, iframe chỉ còn cỡ nút tròn nên không che website.
-- Gửi vài câu: "tra đơn hàng", "giá bao nhiêu", "mấy giờ mở cửa", "cho em gặp nhân viên". Mock trả lời sau 0,5–1 giây.
+- Muốn widget trả lời thật (agent + LLM) thì phải chạy đủ mock API và backend: xem README ở gốc repo, mục 6.1. Kịch bản tin nhắn mẫu: `docs/PHASE2.md` mục 5.
 - Tải lại trang (F5): lịch sử chat vẫn còn. Mở trang của tiệm kia: lịch sử riêng, không lẫn.
 - Màn hình điện thoại: F12 → bật Device Toolbar (Ctrl+Shift+M) → chọn máy có chiều rộng < 480px → mở widget sẽ chiếm toàn màn hình.
 

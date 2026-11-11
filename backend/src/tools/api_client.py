@@ -1,11 +1,12 @@
-"""HTTP client gọi API nghiệp vụ giả lập (mock API) của từng doanh nghiệp.
+"""HTTP client for each business's simulated business API (mock API).
 
-Theo UC-03, mỗi lời gọi có timeout (mặc định 5 giây), retry có giới hạn (tối đa 2 lần) khi lỗi
-tạm thời, và trả về kết quả đã chuẩn hoá để tool báo lỗi thân thiện thay vì văn bản lỗi thô.
+Per UC-03, every call has a timeout (5 seconds by default), bounded retries (at most 2) on transient
+errors, and returns a normalised result so tools can report friendly errors instead of raw error text.
 
-Quy tắc retry: lời gọi chỉ đọc (GET, hoặc POST preview có dry_run=true) được thử lại khi timeout /
-mất kết nối / lỗi 5xx. Lời gọi ghi thật (không có dry_run) chỉ thử lại khi chắc chắn request chưa
-tới server (không kết nối được), vì nếu server đã nhận mà mình gửi lại thì có thể tạo lịch hai lần.
+Retry rule: read-only calls (GET, or a POST preview with dry_run=true) are retried on timeout /
+connection loss / 5xx errors. Real writes (no dry_run) are retried only when the request certainly never
+reached the server (could not connect), because resending a request the server already received could
+create the booking twice.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ class ApiResponse:
 
     @property
     def unavailable(self) -> bool:
-        """API không dùng được (timeout, mất kết nối, lỗi 5xx) sau khi đã retry."""
+        """The API is unusable (timeout, connection loss, 5xx error) after retrying."""
         return not self.ok and (self.status_code is None or self.status_code >= 500)
 
 
@@ -149,10 +150,10 @@ def _parse(resp: httpx.Response, attempts: int) -> ApiResponse:
 
 
 def _error_fields(status: int, body: Any) -> tuple[str, str, Any]:
-    """Gom các dạng lỗi về (code, message, details).
+    """Normalise the various error shapes into (code, message, details).
 
-    - API Mộc Miên và lỗi nghiệp vụ API gym: {"error": {"code", "message", "details"}}
-    - Lỗi mặc định của FastAPI: {"detail": "..."} hoặc {"detail": [lỗi validate...]}
+    - Mộc Miên API and gym API business errors: {"error": {"code", "message", "details"}}
+    - FastAPI default errors: {"detail": "..."} or {"detail": [validation errors...]}
     """
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         err = body["error"]

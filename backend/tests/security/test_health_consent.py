@@ -22,7 +22,10 @@ from security.consent import (
 def test_detect_health_terms_injuries_and_allergies():
     samples = [
         ("Mình bị đau khớp gối và đau lưng nhẹ", ["đau khớp gối", "đau lưng"]),
-        ("Khách có tiền sử tim mạch và huyết áp cao", ["tiền sử tim mạch", "huyết áp cao"]),
+        (
+            "Khách có tiền sử tim mạch và huyết áp cao",
+            ["tiền sử tim mạch", "huyết áp cao"],
+        ),
         ("Em bị dị ứng phấn hoa lily rất nặng", ["dị ứng phấn hoa"]),
         ("Tôi vừa phẫu thuật thoát vị đĩa đệm", ["vừa phẫu thuật"]),
         ("Chị đang mang thai tháng thứ 3", ["đang mang thai"]),
@@ -57,7 +60,10 @@ def test_classify_consent_responses():
     assert classify_consent_response("khỏi lưu em ơi") == ConsentDecision.DENIED
     assert classify_consent_response("no, từ chối") == ConsentDecision.DENIED
 
-    assert classify_consent_response("Cho mình hỏi giá bao nhiêu?") == ConsentDecision.PENDING
+    assert (
+        classify_consent_response("Cho mình hỏi giá bao nhiêu?")
+        == ConsentDecision.PENDING
+    )
 
 
 def test_filter_health_data_by_consent_purges_unapproved_data():

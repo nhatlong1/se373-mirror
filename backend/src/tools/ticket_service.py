@@ -5,7 +5,8 @@
     list_tickets()   the customer's tickets (by phone), filtered by status / order code
     update_ticket()  agent adds what the customer sent; status changes go through the state machine;
                      a closed ticket takes nothing (TICKET_CLOSED: offer a new ticket instead)
-    staff_update()   staff changes status (staff inbox, BizCare §5.3)
+    staff_update()   staff changes status (staff inbox, BizCare §5.3); a real change notifies the
+                     customer on their channel (ticket_notify.py, Messenger only within 24 hours)
 
 Every blocked status change leaves the ticket unchanged and is recorded three ways: a warning on
 the "bizcare.tickets" logger, a row in blocked_transitions, and the tool output
@@ -27,23 +28,25 @@ from datetime import UTC, datetime, timedelta
 from functools import cache, wraps
 
 from pydantic import ValidationError
-
 from schemas.ticket import (
     PRIORITY_RANK,
     STATUS_LABELS,
     Actor,
     BlockedTransition,
+    Channel,
     HistoryEntry,
     Ticket,
     TicketDraft,
     TicketStatus,
 )
-from tools.confirmation import TurnContext
-from tools.result import ToolResult, ToolStatus
-from tools.ticket_rules import STAFF_ONLY, blocked_reason, check_ticket
-from tools.ticket_store import TicketStore, TicketStoreUnavailable
 from utils.pii_mask import mask_text
 from utils.text import mask_phone
+
+from tools.confirmation import TurnContext
+from tools.result import ToolResult, ToolStatus
+from tools.ticket_notify import TicketNotifier
+from tools.ticket_rules import STAFF_ONLY, blocked_reason, check_ticket
+from tools.ticket_store import TicketStore, TicketStoreUnavailable
 
 logger = logging.getLogger("bizcare.tickets")
 
@@ -114,9 +117,20 @@ def same_issue(old: TicketDraft, new: TicketDraft) -> bool:
     return old.category == new.category
 
 
+# Code-only fields the LLM never needs (entities may hold an email; channel data is for notifications).
+LLM_HIDDEN = {
+    "customer_ref",
+    "entities",
+    "channel",
+    "conversation_id",
+    "run_id",
+    "verified_customer_info",
+}
+
+
 def ticket_view(ticket: Ticket, *, full: bool = False) -> dict:
     """What the LLM sees: phone always masked; list views drop details / history."""
-    hidden = {"customer_ref"} if full else {"customer_ref", "details", "history"}
+    hidden = LLM_HIDDEN if full else LLM_HIDDEN | {"details", "history"}
     data = ticket.model_dump(mode="json", exclude=hidden, exclude_none=True)
     data["customer_phone"] = mask_phone(ticket.customer_ref)
     data["status_label"] = STATUS_LABELS[ticket.status]
@@ -148,16 +162,26 @@ class TicketService:
         *,
         clock: Callable[[], datetime] = utc_now,
         mask: Callable[[str], str] = mask_text,
+        notifier: TicketNotifier | None = None,
     ) -> None:
         self.store = store
         self._clock = clock
         self._mask = mask  # masks PII in free text before it is stored
+        self.notifier = notifier or TicketNotifier(store, clock=clock)
 
     # ------------------------------------------------------------------ agent tools
     @_store_errors
     def create_ticket(
-        self, ctx: TurnContext, phone: str, draft: TicketDraft
+        self,
+        ctx: TurnContext,
+        phone: str,
+        draft: TicketDraft,
+        *,
+        entities: dict[str, str] | None = None,
+        channel: Channel = Channel.WIDGET,
     ) -> ToolResult:
+        """`entities` (UC-01's extraction) and `channel` come from code, never from the LLM."""
+        entities = {k: v for k, v in (entities or {}).items() if v and k != "phone"}
         problems = check_ticket(draft)
         if problems:
             return ticket_result(
@@ -170,6 +194,8 @@ class TicketService:
         old = self._find_duplicate(ctx.workspace_id, phone, draft, now)
         if old:
             ticket = self._follow_up(old, draft, now)
+            # keep what was already known, add what is new
+            ticket.entities = {**entities, **ticket.entities}
             self.store.save(ticket)
             return ticket_result(
                 "done",
@@ -183,9 +209,17 @@ class TicketService:
             ticket_id=self.store.new_ticket_id(),
             workspace_id=ctx.workspace_id,
             customer_ref=phone,
+            conversation_id=ctx.conversation_id,
+            run_id=ctx.run_id,
+            verified_customer_info={
+                "customer_phone": mask_phone(phone),
+                "related_order_or_booking": draft.related_order_or_booking,
+            },
             created_at=now,
             updated_at=now,
             history=[HistoryEntry(at=now, actor=Actor.AGENT, action="created")],
+            entities=entities,
+            channel=channel,
         )
         self.store.save(ticket)
         logger.info(
@@ -277,15 +311,19 @@ class TicketService:
             )
         now = self._clock()
         ticket = ticket.model_copy(deep=True)
+        before = ticket.status
         if note and note.strip():
             self._add_note(ticket, note, Actor.AGENT, now)
         if status is not None and status != ticket.status:
             self._set_status(ticket, status, Actor.AGENT, now)
         self.store.save(ticket)
+        data: dict = {"ticket": ticket_view(ticket)}
+        if ticket.status != before:  # for the trace (BizCare §4.2)
+            data["status_change"] = {"from": before, "to": ticket.status}
         return ticket_result(
             "done",
             f"Updated ticket {ticket.ticket_id}; current status: {ticket.status}.",
-            data={"ticket": ticket_view(ticket)},
+            data=data,
         )
 
     # ------------------------------------------------------------------ staff (inbox)
@@ -296,7 +334,10 @@ class TicketService:
         *,
         status: TicketStatus | None = None,
         note: str | None = None,
+        notify_customer: bool = True,
     ) -> Ticket:
+        """Staff change a ticket (inbox). A real status change tells the customer on their channel
+        unless staff untick notify_customer; notes alone are internal and never sent."""
         ticket = self.store.get(workspace_id, ticket_id)
         if ticket is None:
             raise KeyError(ticket_id)
@@ -307,12 +348,47 @@ class TicketService:
                 raise InvalidTransition(reason)
         now = self._clock()
         ticket = ticket.model_copy(deep=True)
+        before = ticket.status
         if note and note.strip():
             self._add_note(ticket, note, Actor.STAFF, now)
         if status is not None and status != ticket.status:
             self._set_status(ticket, status, Actor.STAFF, now)
+        if notify_customer and ticket.status != before:
+            self._notify_status_change(ticket, before, now)
         self.store.save(ticket)
         return ticket
+
+    def _notify_status_change(
+        self, ticket: Ticket, before: TicketStatus, now: datetime
+    ) -> None:
+        """Queue the customer notification (ticket_notify.py) and note the outcome in the history."""
+        try:
+            sent = self.notifier.status_changed(ticket, before)
+        except TicketStoreUnavailable as err:  # the status change itself is still saved
+            logger.error("Could not queue the customer notification: %s", err)
+            return
+        outcome = f"{sent.status} via {sent.channel}" + (
+            f" ({sent.reason})" if sent.reason else ""
+        )
+        ticket.history.append(
+            HistoryEntry(
+                at=now,
+                actor=Actor.STAFF,
+                action="customer_notified",
+                note=f"{before} -> {ticket.status}: notification {outcome}",
+            )
+        )
+
+    def record_inbound(
+        self, workspace_id: str, conversation_id: str, channel: Channel = Channel.WIDGET
+    ) -> None:
+        """The customer just wrote: opens Messenger's 24-hour reply window. Never breaks the chat."""
+        try:
+            self.store.record_inbound(
+                workspace_id, conversation_id, channel, self._clock()
+            )
+        except TicketStoreUnavailable as err:
+            logger.error("Could not record the customer's last message time: %s", err)
 
     # ------------------------------------------------------------------ internals
     def _customer_ticket(

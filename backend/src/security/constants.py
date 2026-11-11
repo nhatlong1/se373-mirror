@@ -10,7 +10,7 @@ from __future__ import annotations
 import enum
 import re
 
-from utils.pii_mask import LABEL_VI, SENSITIVE_LABELS
+from utils.pii_mask import LABEL_VI
 
 
 class SensitiveDataType(str, enum.Enum):
@@ -39,40 +39,44 @@ class SensitiveDataType(str, enum.Enum):
 PII_SENSITIVE_TYPES = frozenset(SensitiveDataType)
 
 # Raw token labels produced by vendor/pii_tracer_client
-PII_MODEL_LABELS = frozenset({
-    "cccd",
-    "account_number",
-    "secret",
-    "private_address",
-    "private_phone",
-    "private_email",
-    "private_person",
-})
+PII_MODEL_LABELS = frozenset(
+    {
+        "cccd",
+        "account_number",
+        "secret",
+        "private_address",
+        "private_phone",
+        "private_email",
+        "private_person",
+    }
+)
 
 # Dictionary keys that must have their values masked immediately
-SENSITIVE_DICT_KEYS = frozenset({
-    "access_token",
-    "api_key",
-    "secret",
-    "app_secret",
-    "password",
-    "passwd",
-    "auth_token",
-    "authorization",
-    "bearer_token",
-    "private_key",
-    "client_secret",
-    "cccd",
-    "so_cccd",
-    "card_number",
-    "so_the",
-    "bank_account",
-    "so_tai_khoan",
-    "otp",
-    "ma_otp",
-    "health_info",
-    "thong_tin_suc_khoe",
-})
+SENSITIVE_DICT_KEYS = frozenset(
+    {
+        "access_token",
+        "api_key",
+        "secret",
+        "app_secret",
+        "password",
+        "passwd",
+        "auth_token",
+        "authorization",
+        "bearer_token",
+        "private_key",
+        "client_secret",
+        "cccd",
+        "so_cccd",
+        "card_number",
+        "so_the",
+        "bank_account",
+        "so_tai_khoan",
+        "otp",
+        "ma_otp",
+        "health_info",
+        "thong_tin_suc_khoe",
+    }
+)
 
 # Standardized placeholders aligned with utils.pii_mask / pii-tracer
 REDACTED_CCCD = f"[{LABEL_VI.get('cccd', 'CCCD')}]"
@@ -102,6 +106,17 @@ STRICT_AUDIT_PATTERNS = [
             r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
         ),
     ),
-    ("SECRET_KEY", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,})\b")),
-    ("BEARER", re.compile(r"Bearer\s+(?!\[(?:REDACTED|BÍ MẬT|TÀI KHOẢN))[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE)),
+    (
+        "SECRET_KEY",
+        re.compile(
+            r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,})\b"
+        ),
+    ),
+    (
+        "BEARER",
+        re.compile(
+            r"Bearer\s+(?!\[(?:REDACTED|BÍ MẬT|TÀI KHOẢN))[a-zA-Z0-9_\-\.]{10,}",
+            re.IGNORECASE,
+        ),
+    ),
 ]

@@ -279,10 +279,7 @@ if __name__ == "__main__":
         for c in cases:
             r = run_single_eval_case(c, test_dir)
             status = "PASS" if r["passed"] else "FAIL"
-            print(
-                f"[{status}] {r['id']}: resumed={r['is_resumed']}, "
-                f"verified={r['verified_ok']}, zero_pii={r['zero_pii_ok']}"
-            )
+            print(f"[{status}] {r['id']}: resumed={r['is_resumed']}, verified={r['verified_ok']}, zero_pii={r['zero_pii_ok']}")
             if not r["passed"]:
                 all_passed = False
         print(f"\nFinal Result: {'100% PASSED' if all_passed else 'FAILED'}")

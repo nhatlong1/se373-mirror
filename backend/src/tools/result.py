@@ -1,7 +1,7 @@
-"""Dạng kết quả chung mà mọi tool (đọc lẫn ghi) trả cho LLM.
+"""Common result shape that every tool (read or write) returns to the LLM.
 
-LLM đọc `status` để biết chuyện gì đã xảy ra và `next_step` để biết phải nói gì với khách.
-`next_step` do code gắn theo status, không phụ thuộc dữ liệu API, nên hướng dẫn luôn nhất quán.
+The LLM reads `status` to know what happened and `next_step` to know what to tell the customer.
+`next_step` is set by code from the status, independent of the API data, so the guidance is always consistent.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def tool_result(status: ToolStatus, message: str, **extra: Any) -> ToolResult:
 
 
 def validation_message(exc: ValidationError) -> str:
-    """Dùng cho handle_validation_error của tool: LLM nhận lý do cụ thể để tự sửa tham số."""
+    """Used by the tools' handle_validation_error: the LLM gets a specific reason so it can fix the parameters."""
     reasons = []
     for err in exc.errors():
         field = ".".join(str(part) for part in err["loc"])
