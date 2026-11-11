@@ -70,7 +70,9 @@ Scan findings of values that are currently hardcoded in source instead of driven
 * **Problem:** `GymAPI.base_url` falls back to `os.getenv("GYM_API_BASE_URL", "http://127.0.0.1:8001")`. The env var `GYM_API_BASE_URL` is NOT in `.env` / `operation.env.example`, so the default port `8001` is effectively always used and only works for the gym workspace. UC-03 already solved this generically via `WORKSPACE_API_URLS` (workspace_id→url map) + `BusinessApiClient`.
 * **Fix:** Replace `GymAPI` with the shared `tools.api_client.BusinessApiClient` (or read `WORKSPACE_API_URLS`), so UC-01 lookups resolve the right mock/real API per workspace. Remove `GYM_API_BASE_URL`.
 
-### 4.3 PII-Tracer endpoint default hardcoded to a specific host
+### 4.3 PII-Tracer endpoint default hardcoded to a specific host - CLOSED
+
+> Not a bug: PII tracer is private, self-hosted service. Using external third party service for sensitive task such as PII masking is general counterproductive and exceptional.
 
 * **File:** `backend/src/utils/pii_mask.py:27`
 * **Problem:** `DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")`. The fallback hostname `oracle-vps-arm-1` is a team VPS; anyone without that env var will silently fall back to an unreachable host and get the regex-degraded masker. The endpoint should have no magic default (require the env var, or read from `core.config.Settings`).
@@ -93,7 +95,9 @@ Scan findings of values that are currently hardcoded in source instead of driven
 * **Problem:** `768` is tied to `embeddinggemma-2-text-270m`. Switching embedding models (different dim) requires editing multiple files; the vector store creates collections with a hardcoded size that could silently mismatch a new embedder.
 * **Fix:** Derive the dimension from the configured `EMBEDDING_MODEL` / a probe at startup, expose it once via `Settings.embedding_dim`, and have the vector store read it. Keep the constant as a fallback only.
 
-### 4.6 Qdrant collection prefix `ws-` hardcoded in two places
+### 4.6 Qdrant collection prefix `ws-` hardcoded in two places - CLOSED
+
+> Not a bug: per-provider prefix choice converging on `ws` is coincidental. Do not centralise.
 
 * **Files:** `backend/src/services/knowledge/document_store.py:159`, `backend/src/services/knowledge/vector_store.py:41`
 * **Problem:** Both files independently define `f"ws-{valid_id}"`. Changing the prefix requires two edits; risk of drift.
@@ -172,11 +176,10 @@ Scan findings of values that are currently hardcoded in source instead of driven
 
 ### Scope & Description
 
-* **Problem:** A `vendor` directory (`vendor/pii_tracer_client`) is wrongfully placed at the repository root and consumed by `src/utils/pii_mask.py` via dynamic `sys.path` injection (`Path(__file__).resolve().parents[3] / "vendor"`). However, the PII masking model client and postprocessor code are fully self-made implementations rather than an external third-party vendored package. While the Viterbi decoder and sequence label decoder classes could theoretically be candidate utilities, they are not complete or independent enough to justify a standalone vendored package at the repository root.
+* **Problem:** PII tracer client (`vendor/pii_tracer_client`) is wrongfully placed at the repository root as vendored code and consumed by `src/utils/pii_mask.py` via dynamic `sys.path` injection (`Path(__file__).resolve().parents[3] / "vendor"`). However, the PII masking model client and postprocessor code are fully self-made implementations rather than an external third-party vendored package.
 * **Target Enhancement:**
   1. Refactor and move the self-made PII masking model client, token classification heads, and postprocessor logic from `<repo>/vendor/pii_tracer_client` into the backend domain services layer (e.g., `src/services/pii/` or an integrated privacy/masking service).
   2. Eliminate dynamic `sys.path` manipulation in `src/utils/pii_mask.py`, converting all imports to canonical workspace package imports (`from services...`).
-  3. Retain the Viterbi decoder and helper classes as internal service modules rather than an external vendored package.
   4. Ensure model assets (`heads.safetensors`, `pii_head_config.json`, `tokenizer.json`) resolve deterministically through runtime configuration or standard asset directories rather than repository root traversal.
 
 ---
@@ -193,16 +196,15 @@ Scan findings of values that are currently hardcoded in source instead of driven
 
 ---
 
-## Task 11: Defect — Enforce Strictly Read-Only Invariant for check_ingest_candidate (R5 & Issue 6)
+## Task 11: DocumentStore.check_ingest_candidate is not read-only
 
-* **Status:** Open Defect
+* **Type:** Refactor
 * **Affected Component:** `src/services/knowledge/document_store.py` (`check_ingest_candidate`)
 
 ### Scope & Description
 
-* **Problem (Issue 6):** `DocumentStore.check_ingest_candidate()` is not read-only. When candidate content matches `latest_sha256` or `active_sha256` and the entry is missing from `index.json`, lines 360–373 invoke `self.ensure_bucket_exists(workspace_id)` and `self._upsert_index_entry(...)`, executing mutating S3 API calls (creating a bucket if absent and updating `index.json`) during candidate evaluation.
-* **Architectural Invariant Violation (R5):** `check_ingest_candidate()` executes prior to document chunking and vector embedding. Foundational architectural invariants §1 ("Embed before any S3 or Qdrant write") and §8 ("Embedder rejects: no transition, because nothing has been written yet") dictate that this evaluation step must allocate nothing on disk and perform zero storage mutations. If mutations occur before embedding, a subsequent zero-chunk rejection, invalid formatting error, or embedder failure leaves orphaned or premature storage artifacts (a phantom bucket or premature directory index entry).
+* **Problem:** `DocumentStore.check_ingest_candidate()` suggests a read-only operation. In reality, it may do index repair for the target workspace if all of these following are true: exists allocated version for document candidate, document candidate content is unchanged compared to active and latest version, allocated version does not exist in index or state does not match.c
 * **Target Fix:**
   1. Remove all mutating calls (`ensure_bucket_exists`, `_upsert_index_entry`) from `check_ingest_candidate()`.
-  2. Ensure `check_ingest_candidate()` remains strictly read-only, returning pure in-memory evaluation tuples (`(alloc_ver, is_unchanged, cur_state)`).
-  3. Relocate directory index repair / self-healing logic exclusively to explicit index rebuild procedures (`rebuild_index`) or post-embedding storage commit phases (`store_document` / `record_indexed`).
+  2. Let `check_ingest_candidate` fail with clearer errors.
+  3. Relocate directory index repair rebuild procedures (`rebuild_index`) or post-check step.
