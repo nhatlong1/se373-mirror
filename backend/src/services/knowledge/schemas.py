@@ -536,3 +536,53 @@ class KnowledgeQueryResult(BaseSchema):
         description="Compact list of 0 .. top_k kept chunks, never padded with None.",
     )
 
+
+class DraftCitation(BaseSchema):
+    """Citation reference emitted in a structured RAG answer draft."""
+
+    source: int = Field(
+        description="Number [n] of the source containing the information"
+    )
+    quote: str = Field(
+        description="Passage copied VERBATIM from that source, 1 sentence or 1 line"
+    )
+
+
+class CitedAnswerDraft(BaseSchema):
+    """Structured answer draft with source citations verified by Knowledge Service."""
+
+    answerable: bool = Field(description="true if the SOURCES answer the question")
+    answer: str = Field(
+        default="",
+        description="Answer for the customer (in Vietnamese), empty if answerable=false",
+    )
+    citations: list[DraftCitation] = Field(default_factory=list)
+
+
+FaqDraft = CitedAnswerDraft
+
+
+class CitationVerificationResult(BaseSchema):
+    """Outcome of deterministic citation and numerical grounding verification."""
+
+    is_valid: bool = Field(
+        description="True when at least one valid citation is verified and no unsupported numbers exist."
+    )
+    answer: str = Field(
+        default="",
+        description="Cleaned answer text with inline numeric citation markers stripped.",
+    )
+    citations: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Deduplicated verified citation records.",
+    )
+    cited_texts: list[str] = Field(
+        default_factory=list,
+        description="Sanitized source texts backing the verified citations.",
+    )
+    errors: list[str] = Field(
+        default_factory=list,
+        description="Verification errors in Vietnamese for retry feedback.",
+    )
+
+
