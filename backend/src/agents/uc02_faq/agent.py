@@ -58,12 +58,13 @@ class DraftCitation(BaseModel):
 
 
 class FaqDraft(BaseModel):
-    answerable: bool = Field(description="true if the SOURCES answer the question")
+    # Field order is generation order: quotes are picked BEFORE the answer is written (quote-first grounding).
+    answerable: bool = Field(description="true if the sources answer the question")
+    citations: list[DraftCitation] = Field(default_factory=list)
     answer: str = Field(
         default="",
         description="Answer for the customer (in Vietnamese), empty if answerable=false",
     )
-    citations: list[DraftCitation] = Field(default_factory=list)
 
 
 def _default_llm():
