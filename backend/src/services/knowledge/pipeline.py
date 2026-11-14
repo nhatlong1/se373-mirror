@@ -10,6 +10,7 @@
 
 import hashlib
 import logging
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,15 +19,22 @@ from services.knowledge.document_store import DocumentStore, normalize_doc_id
 from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.frontmatter import extract_and_strip_frontmatter
 from services.knowledge.normalizer import DocumentNormalizer
+from services.knowledge.reporter import Reporter
 from services.knowledge.schemas import (
     ChunkMetadata,
     DocType,
     DocumentIngestionStatus,
-    DocumentMetadata,
+    DocumentManifest,
     DocumentState,
+    ErrorInfo,
     IngestionReport,
     IngestionStatus,
+    OperationErrorCode,
+    OperationStage,
+    OperationStatus,
     ProcessedChunk,
+    RawChunk,
+    make_chunk_id,
 )
 from services.knowledge.vector_store import VectorStore
 
@@ -43,32 +51,6 @@ SUPPORTED_EXTENSIONS = {
 }
 
 
-# Tài liệu đánh dấu hết hiệu lực trong frontmatter (status: superseded / valid_until: 2026-01-31) không được
-# index; vector cũ của nó bị xoá để agent không truy xuất được (BizCare §2.3, UC-02 "tài liệu hết hiệu lực").
-INACTIVE_STATUSES = {
-    "superseded",
-    "expired",
-    "retracted",
-    "inactive",
-    "archived",
-    "het-hieu-luc",
-}
-
-
-def frontmatter_inactive_reason(
-    frontmatter: dict[str, str], today: str | None = None
-) -> str | None:
-    status = (frontmatter.get("status") or "").strip().lower()
-    if status in INACTIVE_STATUSES:
-        return f"status={status}"
-    valid_until = (frontmatter.get("valid_until") or "").strip()
-    if valid_until:
-        today = today or datetime.now(UTC).date().isoformat()
-        if valid_until[:10] < today:
-            return f"valid_until={valid_until[:10]}"
-    return None
-
-
 class IngestionPipeline:
     """Coordinates end-to-end ingestion of documents into S3 document store and Qdrant."""
 
@@ -80,13 +62,14 @@ class IngestionPipeline:
         document_store: DocumentStore | None = None,
         vector_store: VectorStore | None = None,
         dry_run: bool = False,
+        embedding_limit: int = 2,
     ) -> None:
         self.normalizer = normalizer or DocumentNormalizer()
         self.chunker = chunker or StructureAwareChunker()
         self.dry_run = dry_run
 
         if not self.dry_run:
-            self.embedder = embedder or KnowledgeEmbedder()
+            self.embedder = embedder or KnowledgeEmbedder(embedding_limit=embedding_limit)
             self.document_store = document_store or DocumentStore()
             self.vector_store = vector_store or VectorStore()
         else:
@@ -94,91 +77,512 @@ class IngestionPipeline:
             self.document_store = None
             self.vector_store = None
 
-    def ingest_file(
+    @staticmethod
+    def _fail(
+        doc_id: str,
+        code: OperationErrorCode,
+        message: str,
+        *,
+        reporter: Reporter | None = None,
+        failed_stage: OperationStage = OperationStage.ACCEPTED,
+        doc_state: DocumentState | None = None,
+        version: int | None = None,
+        exc: Exception | str | None = None,
+    ) -> DocumentIngestionStatus:
+        """Log failure, report terminal FAILED event, and construct DocumentIngestionStatus."""
+        if exc is not None:
+            logger.error(
+                "Operation failed [code=%s stage=%s doc_id=%s]: %s (%s)",
+                code,
+                failed_stage,
+                doc_id,
+                message,
+                exc,
+            )
+        else:
+            logger.warning(
+                "Operation rejected [code=%s stage=%s doc_id=%s]: %s",
+                code,
+                failed_stage,
+                doc_id,
+                message,
+            )
+        if reporter is not None:
+            reporter.report_terminal(
+                OperationStatus.FAILED,
+                failed_stage=failed_stage,
+                error=ErrorInfo(code=code, message=message),
+                doc_state=doc_state,
+                version=version,
+            )
+        return DocumentIngestionStatus(
+            doc_id=doc_id,
+            uri=doc_id,
+            chunks_count=0,
+            status=IngestionStatus.FAILED,
+            error=message,
+        )
+
+    def _validate_existing_document(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        reporter: Reporter | None,
+        *,
+        allow_deleted: bool = False,
+    ) -> tuple[str, str, DocumentManifest] | DocumentIngestionStatus:
+        """Normalize doc_id and fetch non-deleted DocumentManifest, or return failure status."""
+        assert self.document_store is not None, "document_store cannot be empty"
+        try:
+            norm_doc_id = normalize_doc_id(doc_id)
+        except (ValueError, TypeError):
+            return self._fail(
+                doc_id,
+                OperationErrorCode.INVALID_PATH,
+                "Invalid document path identifier.",
+                reporter=reporter,
+            )
+
+        doc_key = self.document_store.get_doc_key(norm_doc_id)
+        manifest = self.document_store.get_manifest(workspace_id, doc_key)
+        if manifest is None:
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.NOT_FOUND,
+                f"Document '{norm_doc_id}' not found.",
+                reporter=reporter,
+            )
+
+        if not allow_deleted and manifest.state == DocumentState.DELETED:
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.STATE_CONFLICT,
+                f"Document '{norm_doc_id}' has been deleted.",
+                reporter=reporter,
+                doc_state=DocumentState.DELETED,
+            )
+
+        return norm_doc_id, doc_key, manifest
+
+    def _extract_raw_chunks(
+        self,
+        file_path: Path,
+        doc_type: DocType,
+        default_title: str,
+    ) -> tuple[list[RawChunk], str]:
+        """Normalize and chunk a file on disk according to its DocType."""
+        title = default_title
+        raw_chunks: list[RawChunk] = []
+
+        if doc_type == DocType.TXT:
+            # TXT carries no document structure to split on, so it is
+            # neither normalised nor chunked.
+            # If an oversized TXT document exceeds the embedding model
+            # context length, the embedder call fails and will be caught.
+            raw_text = file_path.read_text(encoding="utf-8-sig")
+            if raw_text.strip():
+                raw_chunks = [
+                    RawChunk(
+                        text=raw_text,
+                        location=title,
+                        heading_path=[title],
+                        page_content=raw_text,
+                    )
+                ]
+        elif doc_type == DocType.MARKDOWN:
+            raw_text = self.normalizer.normalize_markdown(file_path)
+            clean_text, frontmatter = extract_and_strip_frontmatter(raw_text)
+            if frontmatter and "title" in frontmatter and frontmatter["title"]:
+                title = str(frontmatter["title"])
+            raw_chunks = self.chunker.chunk_markdown(clean_text, title=title)
+        elif doc_type == DocType.HTML:
+            md_text = self.normalizer.normalize_html(file_path)
+            raw_chunks = self.chunker.chunk_markdown(md_text, title=title)
+        elif doc_type == DocType.PDF:
+            md_text = self.normalizer.normalize_pdf(file_path)
+            raw_chunks = self.chunker.chunk_markdown(md_text, title=title)
+        elif doc_type == DocType.CSV:
+            raw_text = self.normalizer.normalize_csv(file_path)
+            raw_chunks = self.chunker.chunk_tabular_csv(raw_text, section_name=title)
+        elif doc_type == DocType.XLSX:
+            sheets = self.normalizer.normalize_xlsx(file_path)
+            raw_chunks = self.chunker.chunk_tabular_xlsx(sheets)
+
+        return raw_chunks, title
+
+    def _parse_and_build_chunks(
+        self,
+        file_path: Path,
+        doc_id: str,
+        doc_key: str,
+        doc_type: DocType,
+        default_title: str,
+        target_version: int,
+        content_sha256: str,
+        reporter: Reporter | None,
+        zero_chunks_message: str,
+    ) -> tuple[list[ProcessedChunk], str] | DocumentIngestionStatus:
+        """Normalize, chunk, stamp ChunkMetadata, and report PARSED stage."""
+        try:
+            raw_chunks, title = self._extract_raw_chunks(
+                file_path=file_path,
+                doc_type=doc_type,
+                default_title=default_title,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                doc_id,
+                OperationErrorCode.PARSE_FAILED,
+                f"Failed to parse or chunk document '{doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.PARSED,
+                exc=exc,
+            )
+
+        total_chunks = len(raw_chunks)
+        if total_chunks == 0:
+            return self._fail(
+                doc_id,
+                OperationErrorCode.ZERO_CHUNKS,
+                zero_chunks_message,
+                reporter=reporter,
+                failed_stage=OperationStage.PARSED,
+            )
+
+        # Pipeline is the single owner of ProcessedChunk and ChunkMetadata
+        normalized_chunks: list[ProcessedChunk] = []
+        for i, raw in enumerate(raw_chunks):
+            breadcrumb = raw.location
+            embed_text = (
+                f"{breadcrumb}\n\n{raw.page_content}"
+                if breadcrumb
+                else raw.page_content
+            )
+            chunk_meta = ChunkMetadata(
+                doc_id=doc_id,
+                content_sha256=content_sha256,
+                version=target_version,
+                title=title,
+                doc_type=doc_type,
+                location=raw.location,
+                heading_path=raw.heading_path,
+                chunk_index=i,
+                chunk_count=total_chunks,
+                embedding_model="",
+                indexed_at="",
+                page_content=raw.page_content,
+            )
+            normalized_chunks.append(
+                ProcessedChunk(
+                    chunk_id=make_chunk_id(doc_key, i),
+                    text=embed_text,
+                    metadata=chunk_meta,
+                )
+            )
+
+        if reporter is not None:
+            reporter.report(
+                OperationStage.PARSED,
+                progress=(total_chunks, total_chunks),
+            )
+
+        return normalized_chunks, title
+
+    def _embed_chunks(
+        self,
+        doc_id: str,
+        normalized_chunks: list[ProcessedChunk],
+        reporter: Reporter | None,
+    ) -> DocumentIngestionStatus | None:
+        """Generate dense and sparse embeddings under semaphore cap E and report EMBEDDED."""
+        assert self.embedder is not None, "embedder cannot be empty"
+        total_chunks = len(normalized_chunks)
+        texts_to_embed = [c.text for c in normalized_chunks]
+        titles_to_embed = [c.metadata.title for c in normalized_chunks]
+
+        try:
+            embeddings = self.embedder.embed_texts(texts_to_embed, titles=titles_to_embed)
+
+            if len(embeddings) != total_chunks:
+                msg = f"Embedder returned {len(embeddings)} vectors for {total_chunks} chunks"
+                return self._fail(
+                    doc_id,
+                    OperationErrorCode.EMBED_REJECTED,
+                    f"Embedding count mismatch for '{doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.EMBEDDED,
+                    exc=msg,
+                )
+            for emb in embeddings:
+                if len(emb) != 768:
+                    msg = f"Embedding dimension {len(emb)} != 768 required by schema"
+                    return self._fail(
+                        doc_id,
+                        OperationErrorCode.EMBED_DIM_MISMATCH,
+                        "Embedding dimension mismatch (expected 768).",
+                        reporter=reporter,
+                        failed_stage=OperationStage.EMBEDDED,
+                        exc=msg,
+                    )
+
+            sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
+            if len(sparse_embeddings) != total_chunks:
+                msg = f"Sparse embedder returned {len(sparse_embeddings)} vectors for {total_chunks} chunks"
+                return self._fail(
+                    doc_id,
+                    OperationErrorCode.EMBED_REJECTED,
+                    f"Sparse embedding count mismatch for '{doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.EMBEDDED,
+                    exc=msg,
+                )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                doc_id,
+                OperationErrorCode.EMBED_REJECTED,
+                f"Embedding request failed for document '{doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.EMBEDDED,
+                exc=exc,
+            )
+
+        now_utc = datetime.now(UTC).isoformat()
+        for chunk, emb, sparse_emb in zip(
+            normalized_chunks, embeddings, sparse_embeddings, strict=True
+        ):
+            chunk.embedding = emb
+            chunk.sparse_embedding = sparse_emb
+            chunk.metadata.embedding_model = self.embedder.model_name
+            chunk.metadata.indexed_at = now_utc
+
+        if reporter is not None:
+            reporter.report(
+                OperationStage.EMBEDDED,
+                progress=(total_chunks, total_chunks),
+            )
+        return None
+
+    def _parse_and_embed_bytes(
+        self,
+        raw_bytes: bytes,
+        filename: str,
+        doc_id: str,
+        doc_key: str,
+        doc_type: DocType,
+        default_title: str,
+        target_version: int,
+        content_sha256: str,
+        reporter: Reporter | None,
+        zero_chunks_message: str,
+    ) -> list[ProcessedChunk] | DocumentIngestionStatus:
+        """Write stored S3 bytes to a temporary file, parse, chunk, and embed."""
+        suffix = Path(filename).suffix or f".{doc_type.value}"
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp_f:
+            tmp_f.write(raw_bytes)
+            tmp_file_path = Path(tmp_f.name)
+
+        try:
+            parsed = self._parse_and_build_chunks(
+                file_path=tmp_file_path,
+                doc_id=doc_id,
+                doc_key=doc_key,
+                doc_type=doc_type,
+                default_title=default_title,
+                target_version=target_version,
+                content_sha256=content_sha256,
+                reporter=reporter,
+                zero_chunks_message=zero_chunks_message,
+            )
+            if isinstance(parsed, DocumentIngestionStatus):
+                return parsed
+
+            normalized_chunks, _ = parsed
+            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter)
+            if embed_err is not None:
+                return embed_err
+            return normalized_chunks
+        finally:
+            tmp_file_path.unlink(missing_ok=True)
+
+    def _index_and_activate(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        target_version: int,
+        content_sha256: str,
+        normalized_chunks: list[ProcessedChunk],
+        actor: str,
+        reporter: Reporter | None,
+        *,
+        stored_in_s3: bool = True,
+        failure_doc_state: DocumentState | None = DocumentState.STORED,
+    ) -> DocumentIngestionStatus:
+        """Upsert chunks to Qdrant, purge stale points, transition manifest to ACTIVE, and report ACTIVE."""
+        assert self.vector_store is not None, "vector_store cannot be empty"
+        assert self.document_store is not None, "document_store cannot be empty"
+
+        try:
+            self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
+            self.vector_store.delete_stale_chunks(
+                workspace_id, doc_id, content_sha256
+            )
+            self.document_store.record_indexed(
+                workspace_id=workspace_id,
+                doc_id=doc_id,
+                version=target_version,
+                chunk_count=len(normalized_chunks),
+                actor=actor,
+            )
+        except Exception as index_exc:  # noqa: BLE001
+            if stored_in_s3:
+                try:
+                    self.document_store.record_index_failed(
+                        workspace_id=workspace_id,
+                        doc_id=doc_id,
+                        version=target_version,
+                        error_message=str(index_exc),
+                        actor=actor,
+                    )
+                except Exception as rec_exc:  # noqa: BLE001
+                    logger.error(
+                        "Failed to record index failure for '%s': %s",
+                        doc_id,
+                        rec_exc,
+                    )
+            return self._fail(
+                doc_id,
+                OperationErrorCode.INDEX_FAILED,
+                f"Failed to index document '{doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.ACTIVE,
+                doc_state=failure_doc_state if stored_in_s3 else None,
+                version=target_version if stored_in_s3 else None,
+                exc=index_exc,
+            )
+
+        if reporter is not None:
+            reporter.report(
+                OperationStage.ACTIVE,
+                doc_state=DocumentState.ACTIVE,
+                version=target_version,
+            )
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.ACTIVE,
+                doc_state=DocumentState.ACTIVE,
+                version=target_version,
+            )
+
+        return DocumentIngestionStatus(
+            doc_id=doc_id,
+            uri=doc_id,
+            chunks_count=len(normalized_chunks),
+            status=IngestionStatus.ACTIVE,
+        )
+
+    def ingest(
         self,
         file_path: Path,
         workspace_id: str,
         actor: str,
-        custom_doc_id: str | None = None,
-        custom_title: str | None = None,
-        version: int | None = None,
+        ingestion_root: Path,
+        reporter: Reporter | None = None,
     ) -> DocumentIngestionStatus:
-        """Process a single document through steps 1 to 6.
+        """Process a single document through steps 1 to 6 (discrete ingest).
 
         Args:
             file_path: Absolute or relative Path to document.
             workspace_id: Tenant workspace ID.
             actor: Identity of actor performing ingestion.
-            custom_doc_id: Optional preset doc_id.
-            custom_title: Optional preset customer-facing title.
-            version: Optional positive integer document revision override.
+            ingestion_root: Directory root from which doc_id is derived.
+            reporter: Optional Reporter protocol to bridge progress events.
 
         Returns:
             DocumentIngestionStatus recording the outcome.
         """
-        file_path = Path(file_path)
         filename = file_path.name
-        raw_doc_id = custom_doc_id or filename
-        title = custom_title or filename
+
+        if ".." in file_path.parts:
+            return self._fail(
+                filename,
+                OperationErrorCode.INVALID_PATH,
+                "File path contains traversal outside ingestion_root.",
+                reporter=reporter,
+            )
+
+        root_path = ingestion_root.resolve()
+        try:
+            resolved_file = file_path.resolve()
+            rel_path = resolved_file.relative_to(root_path)
+        except ValueError:
+            return self._fail(
+                filename,
+                OperationErrorCode.INVALID_PATH,
+                "File is outside ingestion_root.",
+                reporter=reporter,
+            )
+        raw_doc_id = rel_path.as_posix()
 
         try:
             doc_id = normalize_doc_id(raw_doc_id)
-        except (ValueError, TypeError) as exc:
-            return DocumentIngestionStatus(
-                doc_id=raw_doc_id,
-                uri=raw_doc_id,
-                chunks_count=0,
-                status=IngestionStatus.FAILED,
-                error=f"Invalid doc_id: {exc}",
-            )
-
-        if version is not None and (not isinstance(version, int) or version < 1):
-            return DocumentIngestionStatus(
-                doc_id=doc_id,
-                uri=doc_id,
-                chunks_count=0,
-                status=IngestionStatus.FAILED,
-                error=f"version must be a positive integer >= 1, got {version!r}",
+        except (ValueError, TypeError):
+            return self._fail(
+                raw_doc_id,
+                OperationErrorCode.INVALID_PATH,
+                "Invalid document path identifier.",
+                reporter=reporter,
             )
 
         # Step 1: Input Check
         if not file_path.exists():
-            return DocumentIngestionStatus(
-                doc_id=doc_id,
-                uri=doc_id,
-                chunks_count=0,
-                status=IngestionStatus.FAILED,
-                error=f"File does not exist: {file_path}",
+            return self._fail(
+                doc_id,
+                OperationErrorCode.NOT_FOUND,
+                f"File not found: '{doc_id}'.",
+                reporter=reporter,
             )
 
         ext = file_path.suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
+            skip_msg = f"Unsupported file format '{ext}'"
+            logger.warning(
+                "Operation skipped [code=%s doc_id=%s]: %s",
+                OperationErrorCode.UNSUPPORTED_TYPE,
+                doc_id,
+                skip_msg,
+            )
+            if reporter is not None:
+                reporter.report_terminal(
+                    OperationStatus.SKIPPED,
+                    error=ErrorInfo(
+                        code=OperationErrorCode.UNSUPPORTED_TYPE,
+                        message=skip_msg,
+                    ),
+                )
             return DocumentIngestionStatus(
                 doc_id=doc_id,
                 uri=doc_id,
                 chunks_count=0,
                 status=IngestionStatus.SKIPPED,
-                error=f"Unsupported file format '{ext}'",
+                error=skip_msg,
             )
 
         if file_path.stat().st_size == 0:
-            return DocumentIngestionStatus(
-                doc_id=doc_id,
-                uri=doc_id,
-                chunks_count=0,
-                status=IngestionStatus.FAILED,
-                error="File is empty (0 bytes)",
+            return self._fail(
+                doc_id,
+                OperationErrorCode.ZERO_CHUNKS,
+                "File is empty (0 bytes)",
+                reporter=reporter,
             )
 
         doc_type = SUPPORTED_EXTENSIONS[ext]
+        current_stage = OperationStage.ACCEPTED
 
         try:
             doc_key = DocumentStore.get_doc_key(doc_id)
             raw_bytes = file_path.read_bytes()
             content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-            size_bytes = len(raw_bytes)
 
-            already_stored = False
             if not self.dry_run and self.document_store is not None:
                 alloc_ver, is_unchanged, cur_state = (
                     self.document_store.check_ingest_candidate(
@@ -186,170 +590,90 @@ class IngestionPipeline:
                     )
                 )
                 if is_unchanged:
-                    if cur_state == DocumentState.ACTIVE:
-                        return DocumentIngestionStatus(
+                    if cur_state == DocumentState.STORED:
+                        logger.info(
+                            "Document '%s' is in STORED state with matching content hash; resuming indexing via reindex.",
+                            doc_id,
+                        )
+                        return self.reindex(
+                            workspace_id=workspace_id,
                             doc_id=doc_id,
-                            uri=doc_id,
-                            chunks_count=0,
-                            status=IngestionStatus.UNCHANGED,
+                            actor=actor,
+                            reporter=reporter,
                         )
-                    # STORED recovery path: content already in S3
-                    target_version = alloc_ver
-                    already_stored = cur_state == DocumentState.STORED
-                else:
-                    target_version = alloc_ver
-            else:
-                target_version = version or 1
-
-            content_key = DocumentStore.get_content_key(doc_key, target_version)
-            now_iso = datetime.now(UTC).isoformat()
-
-            doc_meta = DocumentMetadata(
-                schema_version=1,
-                doc_id=doc_id,
-                doc_key=doc_key,
-                version=target_version,
-                filename=filename,
-                doc_type=doc_type,
-                title=title,
-                size_bytes=size_bytes,
-                sha256=content_sha256,
-                content_key=content_key,
-                created_at=now_iso,
-                created_by=actor,
-            )
-
-            # Normalisation & Chunking
-            normalized_chunks: list[ProcessedChunk] = []
-
-            if doc_type == DocType.TXT:
-                # TXT carries no document structure to split on, so it is
-                # neither normalised nor chunked.
-                # If an oversized TXT document exceeds the embedding model
-                # context length, the embedder call fails and will be caught.
-                raw_text = file_path.read_text(encoding="utf-8-sig")
-                if not raw_text.strip():
-                    normalized_chunks = []
-                else:
-                    chunk_meta = ChunkMetadata(
-                        doc_id=doc_id,
-                        content_sha256=content_sha256,
-                        version=target_version,
-                        title=title,
-                        doc_type=DocType.TXT,
-                        location=title,
-                        heading_path=[title],
-                        chunk_index=0,
-                        chunk_count=1,
-                        embedding_model="",
-                        indexed_at="",
-                        page_content=raw_text,
-                    )
-                    normalized_chunks = [
-                        ProcessedChunk(
-                            chunk_id=f"{doc_key}_0",
-                            text=raw_text,
-                            metadata=chunk_meta,
+                    if reporter is not None:
+                        reporter.report_terminal(
+                            OperationStatus.UNCHANGED,
+                            stage=OperationStage.ACCEPTED,
+                            doc_state=cur_state,
+                            version=alloc_ver,
                         )
-                    ]
-            elif doc_type == DocType.MARKDOWN:
-                raw_text = self.normalizer.normalize_markdown(file_path)
-                clean_text, frontmatter = extract_and_strip_frontmatter(raw_text)
-                inactive = frontmatter_inactive_reason(frontmatter)
-                if inactive:
-                    self._purge_inactive(workspace_id, doc_id, actor, inactive)
                     return DocumentIngestionStatus(
                         doc_id=doc_id,
                         uri=doc_id,
                         chunks_count=0,
-                        status=IngestionStatus.SKIPPED,
-                        error=f"Document is no longer in effect ({inactive}); not indexed",
+                        status=IngestionStatus.UNCHANGED,
                     )
-                if frontmatter and "title" in frontmatter and frontmatter["title"]:
-                    title = str(frontmatter["title"])
-                    doc_meta = doc_meta.model_copy(update={"title": title})
-                normalized_chunks = self.chunker.chunk_markdown(doc_meta, clean_text)
-            elif doc_type == DocType.HTML:
-                md_text = self.normalizer.normalize_html(file_path)
-                normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
-            elif doc_type == DocType.PDF:
-                md_text = self.normalizer.normalize_pdf(file_path)
-                normalized_chunks = self.chunker.chunk_markdown(doc_meta, md_text)
-            elif doc_type == DocType.CSV:
-                raw_text = self.normalizer.normalize_csv(file_path)
-                normalized_chunks = self.chunker.chunk_tabular_csv(doc_meta, raw_text)
-            elif doc_type == DocType.XLSX:
-                sheets = self.normalizer.normalize_xlsx(file_path)
-                normalized_chunks = self.chunker.chunk_tabular_xlsx(doc_meta, sheets)
+                target_version = alloc_ver
+            else:
+                target_version = 1
 
+            current_stage = OperationStage.PARSED
+            parsed = self._parse_and_build_chunks(
+                file_path=file_path,
+                doc_id=doc_id,
+                doc_key=doc_key,
+                doc_type=doc_type,
+                default_title=filename,
+                target_version=target_version,
+                content_sha256=content_sha256,
+                reporter=reporter,
+                zero_chunks_message="Document yielded 0 chunks (empty or only whitespace/headers)",
+            )
+            if isinstance(parsed, DocumentIngestionStatus):
+                return parsed
+
+            normalized_chunks, title = parsed
             total_chunks = len(normalized_chunks)
-            if total_chunks == 0:
-                return DocumentIngestionStatus(
-                    doc_id=doc_id,
-                    uri=doc_id,
-                    chunks_count=0,
-                    status=IngestionStatus.FAILED,
-                    error="Document yielded 0 chunks (empty or only whitespace/headers)",
-                )
-
-            for i, chunk in enumerate(normalized_chunks):
-                chunk.metadata.chunk_index = i
-                chunk.metadata.chunk_count = total_chunks
-                chunk.chunk_id = f"{doc_key}_{i}"
-                breadcrumb = chunk.metadata.location
-                if breadcrumb:
-                    chunk.text = f"{breadcrumb}\n\n{chunk.metadata.page_content}"
-                else:
-                    chunk.text = chunk.metadata.page_content
 
             # Dry run returns simulated success ACTIVE
             if self.dry_run:
+                if reporter is not None:
+                    reporter.report(
+                        OperationStage.EMBEDDED,
+                        progress=(total_chunks, total_chunks),
+                    )
+                    reporter.report(
+                        OperationStage.STORED,
+                        doc_state=DocumentState.STORED,
+                        version=target_version,
+                    )
+                    reporter.report(
+                        OperationStage.ACTIVE,
+                        doc_state=DocumentState.ACTIVE,
+                        version=target_version,
+                    )
+                    reporter.report_terminal(
+                        OperationStatus.SUCCEEDED,
+                        stage=OperationStage.ACTIVE,
+                        doc_state=DocumentState.ACTIVE,
+                        version=target_version,
+                    )
                 return DocumentIngestionStatus(
                     doc_id=doc_id,
                     uri=doc_id,
-                    chunks_count=len(normalized_chunks),
+                    chunks_count=total_chunks,
                     status=IngestionStatus.ACTIVE,
                 )
 
-            # Embed, store in S3, and index
-            # Past self.dry_run, embedder, vector_store, and document_store must not be None
-            # (read __init__). Assertion is done for the LSP and typechecker
-            # In production run, start with `python -O` to strip assertions
-            assert self.embedder is not None, "embedder cannot be empty"
-            assert self.vector_store is not None, "vector_store cannot be empty"
             assert self.document_store is not None, "document_store cannot be empty"
+            current_stage = OperationStage.EMBEDDED
+            embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter)
+            if embed_err is not None:
+                return embed_err
 
-            # 4a. Embed chunk texts first (both dense and sparse before any S3/Qdrant write)
-            texts_to_embed = [c.text for c in normalized_chunks]
-            embeddings = self.embedder.embed_texts(texts_to_embed)
-            if len(embeddings) != len(normalized_chunks):
-                raise ValueError(
-                    f"Embedder returned {len(embeddings)} vectors for {len(normalized_chunks)} chunks"
-                )
-            for emb in embeddings:
-                if len(emb) != 768:
-                    raise ValueError(
-                        f"Embedding dimension {len(emb)} != 768 required by schema"
-                    )
-
-            sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
-            if len(sparse_embeddings) != len(normalized_chunks):
-                raise ValueError(
-                    f"Sparse embedder returned {len(sparse_embeddings)} vectors for {len(normalized_chunks)} chunks"
-                )
-
-            now_utc = datetime.now(UTC).isoformat()
-            for chunk, emb, sparse_emb in zip(
-                normalized_chunks, embeddings, sparse_embeddings, strict=True
-            ):
-                chunk.embedding = emb
-                chunk.sparse_embedding = sparse_emb
-                chunk.metadata.embedding_model = self.embedder.model_name
-                chunk.metadata.indexed_at = now_utc
-
-            # 5. Store original file & audit entry in S3 (if not already stored during recovery)
-            stored_in_s3 = already_stored
-            if not already_stored:
+            current_stage = OperationStage.STORED
+            try:
                 self.document_store.store_document(
                     workspace_id=workspace_id,
                     doc_id=doc_id,
@@ -361,107 +685,490 @@ class IngestionPipeline:
                     doc_type=doc_type,
                     title=title,
                 )
-                stored_in_s3 = True
-
-            try:
-                # 4b. Upsert chunks to Qdrant
-                self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
-
-                # 4c. Delete stale points after successful upsert
-                self.vector_store.delete_stale_chunks(
-                    workspace_id, doc_id, content_sha256
+            except Exception as store_exc:  # noqa: BLE001
+                return self._fail(
+                    doc_id,
+                    OperationErrorCode.S3_WRITE_FAILED,
+                    f"Failed to store document '{doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.STORED,
+                    exc=store_exc,
                 )
 
-                # 4d. Transition to ACTIVE in DocumentStore
-                self.document_store.record_indexed(
-                    workspace_id=workspace_id,
-                    doc_id=doc_id,
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.STORED,
+                    doc_state=DocumentState.STORED,
                     version=target_version,
-                    chunk_count=len(normalized_chunks),
-                    actor=actor,
                 )
-            except Exception as index_exc:
-                if stored_in_s3:
-                    try:
-                        self.document_store.record_index_failed(
-                            workspace_id=workspace_id,
-                            doc_id=doc_id,
-                            version=target_version,
-                            error_message=str(index_exc),
-                            actor=actor,
-                        )
-                    except Exception as rec_exc:  # noqa: BLE001
-                        logger.error(
-                            "Failed to record index failure for '%s': %s",
-                            doc_id,
-                            rec_exc,
-                        )
-                raise
 
-            # Step 6: Report status
-            return DocumentIngestionStatus(
+            current_stage = OperationStage.ACTIVE
+            return self._index_and_activate(
+                workspace_id=workspace_id,
                 doc_id=doc_id,
-                uri=doc_id,
-                chunks_count=len(normalized_chunks),
-                status=IngestionStatus.ACTIVE,
+                target_version=target_version,
+                content_sha256=content_sha256,
+                normalized_chunks=normalized_chunks,
+                actor=actor,
+                reporter=reporter,
+                stored_in_s3=True,
+                failure_doc_state=DocumentState.STORED,
             )
         except Exception as exc:  # noqa: BLE001
-            # any failure including embedding length exceeded generates
-            # a failure event
-            logger.error("Failed to ingest document '%s': %s", file_path, exc)
-            return DocumentIngestionStatus(
-                doc_id=doc_id,
-                uri=doc_id,
-                chunks_count=0,
-                status=IngestionStatus.FAILED,
-                error=str(exc),
+            return self._fail(
+                doc_id,
+                OperationErrorCode.INTERNAL,
+                f"Internal error while ingesting '{doc_id}'.",
+                reporter=reporter,
+                failed_stage=current_stage,
+                exc=exc,
             )
 
-    def _purge_inactive(
-        self, workspace_id: str, doc_id: str, actor: str, reason: str
-    ) -> None:
-        """Delete the vectors of an expired document and mark it RETRACTED if it is already in the store."""
-        if self.dry_run:
-            return
-        assert self.vector_store is not None and self.document_store is not None
-        try:
-            self.vector_store.delete_document_chunks(workspace_id, doc_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.error(
-                "Failed to purge vectors of inactive doc '%s': %s", doc_id, exc
-            )
-        try:
-            self.document_store.retract(
-                workspace_id, doc_id, actor=actor, reason=reason
-            )
-        except ValueError:
-            pass  # chưa từng được nạp (hoặc đã xoá): không có gì để rút
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Failed to retract inactive doc '%s': %s", doc_id, exc)
+    def reindex(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
+        """Execute discrete re-indexing for an existing document.
 
-    def retract_document(
-        self, workspace_id: str, doc_id: str, actor: str, reason: str = ""
-    ) -> None:
-        """Withdraw a document from the store: RETRACTED status in S3 and all of its vectors deleted from Qdrant.
+        Re-parses and re-embeds stored `versions/{active_version}/content` from S3,
+        upserts vectors to Qdrant, deletes stale points, updates DocumentStore
+        to ACTIVE (`indexed_version = active_version`), and reports lifecycle progress.
 
-        After this, related questions can no longer retrieve the old content (no re-indexing needed).
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: POSIX relative document ID.
+            actor: Identity of actor triggering re-indexing.
+            reporter: Optional Reporter protocol to bridge progress events.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
         """
-        if self.dry_run:
-            return
-        assert self.vector_store is not None and self.document_store is not None
-        norm = normalize_doc_id(doc_id)
-        self.document_store.retract(workspace_id, norm, actor=actor, reason=reason)
-        self.vector_store.delete_document_chunks(workspace_id, norm)
+        if self.document_store is None:
+            raise RuntimeError("DocumentStore is required for reindex operation.")
+        if self.vector_store is None:
+            raise RuntimeError("VectorStore is required for reindex operation.")
+        if self.embedder is None:
+            raise RuntimeError("KnowledgeEmbedder is required for reindex operation.")
+
+        validated = self._validate_existing_document(
+            workspace_id, doc_id, reporter
+        )
+        if isinstance(validated, DocumentIngestionStatus):
+            return validated
+        norm_doc_id, doc_key, manifest = validated
+
+        if manifest.state == DocumentState.RETRACTED:
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.STATE_CONFLICT,
+                f"Cannot reindex document '{norm_doc_id}' in RETRACTED state.",
+                reporter=reporter,
+                failed_stage=OperationStage.ACCEPTED,
+                doc_state=DocumentState.RETRACTED,
+            )
+
+        target_version = manifest.active_version
+        content_sha256 = manifest.active_sha256
+
+        try:
+            raw_bytes = self.document_store.read_version_content(
+                workspace_id, norm_doc_id, target_version
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.NOT_FOUND,
+                f"Stored content not found for '{norm_doc_id}' v{target_version}.",
+                reporter=reporter,
+                exc=exc,
+            )
+
+        meta = self.document_store.get_version_metadata(
+            workspace_id, doc_key, target_version
+        )
+        if meta is not None:
+            doc_type = meta.doc_type
+            filename = meta.filename
+            title = meta.title or meta.filename
+        else:
+            filename = Path(norm_doc_id).name
+            title = filename
+            ext = Path(norm_doc_id).suffix.lower()
+            doc_type = SUPPORTED_EXTENSIONS.get(ext, DocType.MARKDOWN)
+
+        current_stage = OperationStage.PARSED
+        try:
+            embedded = self._parse_and_embed_bytes(
+                raw_bytes=raw_bytes,
+                filename=filename,
+                doc_id=norm_doc_id,
+                doc_key=doc_key,
+                doc_type=doc_type,
+                default_title=title,
+                target_version=target_version,
+                content_sha256=content_sha256,
+                reporter=reporter,
+                zero_chunks_message="Document yielded 0 chunks during re-indexing",
+            )
+            if isinstance(embedded, DocumentIngestionStatus):
+                return embedded
+
+            current_stage = OperationStage.STORED
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.STORED,
+                    doc_state=manifest.state,
+                    version=target_version,
+                )
+
+            current_stage = OperationStage.ACTIVE
+            return self._index_and_activate(
+                workspace_id=workspace_id,
+                doc_id=norm_doc_id,
+                target_version=target_version,
+                content_sha256=content_sha256,
+                normalized_chunks=embedded,
+                actor=actor,
+                reporter=reporter,
+                stored_in_s3=True,
+                failure_doc_state=manifest.state,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.INTERNAL,
+                f"Internal error while re-indexing '{norm_doc_id}'.",
+                reporter=reporter,
+                failed_stage=current_stage,
+                exc=exc,
+            )
+
+    def rollback(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        target_version: int,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
+        """Execute discrete rollback to a target version.
+
+        Embeds target version k first, switches manifest to STORED (active_version = k),
+        then indexes into Qdrant to ACTIVE.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: POSIX relative document ID.
+            target_version: Target contiguous positive integer version.
+            actor: Identity of actor triggering rollback.
+            reason: Optional explanation for rollback.
+            reporter: Optional Reporter protocol to bridge progress events.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
+        """
+        if self.document_store is None:
+            raise RuntimeError("DocumentStore is required for rollback operation.")
+        if self.vector_store is None:
+            raise RuntimeError("VectorStore is required for rollback operation.")
+        if self.embedder is None:
+            raise RuntimeError("KnowledgeEmbedder is required for rollback operation.")
+
+        validated = self._validate_existing_document(
+            workspace_id, doc_id, reporter
+        )
+        if isinstance(validated, DocumentIngestionStatus):
+            return validated
+        norm_doc_id, doc_key, manifest = validated
+
+        if target_version < 1 or target_version > manifest.latest_version:
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.STATE_CONFLICT,
+                f"target_version {target_version} is out of range (1..{manifest.latest_version})",
+                reporter=reporter,
+                doc_state=manifest.state,
+            )
+
+        if target_version == manifest.active_version and manifest.state == DocumentState.ACTIVE:
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.STATE_CONFLICT,
+                f"Version {target_version} is already active for '{norm_doc_id}'",
+                reporter=reporter,
+                doc_state=manifest.state,
+                version=target_version,
+            )
+
+        meta = self.document_store.get_version_metadata(
+            workspace_id, doc_key, target_version
+        )
+        if meta is None or meta.content_deleted_at is not None:
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.NOT_FOUND,
+                f"Version {target_version} content has been deleted or is missing",
+                reporter=reporter,
+            )
+
+        try:
+            raw_bytes = self.document_store.read_version_content(
+                workspace_id, norm_doc_id, target_version
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.NOT_FOUND,
+                f"Stored content not found for '{norm_doc_id}' v{target_version}.",
+                reporter=reporter,
+                exc=exc,
+            )
+
+        doc_type = meta.doc_type
+        filename = meta.filename
+        title = meta.title or meta.filename
+        content_sha256 = meta.sha256
+
+        current_stage = OperationStage.PARSED
+        try:
+            embedded = self._parse_and_embed_bytes(
+                raw_bytes=raw_bytes,
+                filename=filename,
+                doc_id=norm_doc_id,
+                doc_key=doc_key,
+                doc_type=doc_type,
+                default_title=title,
+                target_version=target_version,
+                content_sha256=content_sha256,
+                reporter=reporter,
+                zero_chunks_message="Document yielded 0 chunks during rollback",
+            )
+            if isinstance(embedded, DocumentIngestionStatus):
+                return embedded
+
+            current_stage = OperationStage.STORED
+            try:
+                self.document_store.rollback(
+                    workspace_id=workspace_id,
+                    doc_id=norm_doc_id,
+                    target_version=target_version,
+                    actor=actor,
+                    reason=reason,
+                )
+            except Exception as store_exc:  # noqa: BLE001
+                return self._fail(
+                    norm_doc_id,
+                    OperationErrorCode.S3_WRITE_FAILED,
+                    f"Failed to update manifest during rollback for '{norm_doc_id}'.",
+                    reporter=reporter,
+                    failed_stage=OperationStage.STORED,
+                    exc=store_exc,
+                )
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.STORED,
+                    doc_state=DocumentState.STORED,
+                    version=target_version,
+                )
+
+            current_stage = OperationStage.ACTIVE
+            return self._index_and_activate(
+                workspace_id=workspace_id,
+                doc_id=norm_doc_id,
+                target_version=target_version,
+                content_sha256=content_sha256,
+                normalized_chunks=embedded,
+                actor=actor,
+                reporter=reporter,
+                stored_in_s3=True,
+                failure_doc_state=DocumentState.STORED,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.INTERNAL,
+                f"Internal error while rolling back '{norm_doc_id}'.",
+                reporter=reporter,
+                failed_stage=current_stage,
+                exc=exc,
+            )
+
+    def retract(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
+        """Execute discrete retract operation for a document.
+
+        Purges all points for doc_id from Qdrant, transitions document to RETRACTED
+        in DocumentStore (indexed_version = None), and reports lifecycle progress.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: POSIX relative document ID.
+            actor: Identity of actor triggering retraction.
+            reason: Optional explanation for retraction.
+            reporter: Optional Reporter protocol to bridge progress events.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
+        """
+        if self.document_store is None:
+            raise RuntimeError("DocumentStore is required for retract operation.")
+        if self.vector_store is None:
+            raise RuntimeError("VectorStore is required for retract operation.")
+
+        validated = self._validate_existing_document(
+            workspace_id, doc_id, reporter
+        )
+        if isinstance(validated, DocumentIngestionStatus):
+            return validated
+        norm_doc_id, _, _ = validated
+
+        try:
+            self.vector_store.delete_document_chunks(workspace_id, norm_doc_id)
+        except Exception as vec_exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.INDEX_FAILED,
+                f"Failed to purge vectors for '{norm_doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.RETRACTED,
+                exc=vec_exc,
+            )
+
+        try:
+            retracted_manifest = self.document_store.retract(
+                workspace_id=workspace_id,
+                doc_id=norm_doc_id,
+                actor=actor,
+                reason=reason,
+            )
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.RETRACTED,
+                    doc_state=DocumentState.RETRACTED,
+                    version=retracted_manifest.active_version,
+                )
+                reporter.report_terminal(
+                    OperationStatus.SUCCEEDED,
+                    stage=OperationStage.RETRACTED,
+                    doc_state=DocumentState.RETRACTED,
+                    version=retracted_manifest.active_version,
+                )
+
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.RETRACTED,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.S3_WRITE_FAILED,
+                f"Failed to retract document '{norm_doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.RETRACTED,
+                exc=exc,
+            )
+
+    def delete(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        actor: str,
+        reason: str = "",
+        reporter: Reporter | None = None,
+    ) -> DocumentIngestionStatus:
+        """Execute discrete delete operation for a document.
+
+        Requires RETRACTED state. Deletes all version content bytes in S3, marks
+        content_deleted_at in meta.json, transitions manifest to DELETED, and removes
+        index.json cache entry.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: POSIX relative document ID.
+            actor: Identity of actor triggering deletion.
+            reason: Optional explanation for deletion.
+            reporter: Optional Reporter protocol to bridge progress events.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
+        """
+        if self.document_store is None:
+            raise RuntimeError("DocumentStore is required for delete operation.")
+
+        validated = self._validate_existing_document(
+            workspace_id, doc_id, reporter, allow_deleted=True
+        )
+        if isinstance(validated, DocumentIngestionStatus):
+            return validated
+        norm_doc_id, _, manifest = validated
+
+        if manifest.state not in (DocumentState.RETRACTED, DocumentState.DELETED):
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.STATE_CONFLICT,
+                f"Document '{norm_doc_id}' must be in RETRACTED state before delete (current: {manifest.state}).",
+                reporter=reporter,
+            )
+
+        try:
+            deleted_manifest = self.document_store.delete_document(
+                workspace_id=workspace_id,
+                doc_id=norm_doc_id,
+                actor=actor,
+                reason=reason,
+            )
+
+            if reporter is not None:
+                reporter.report(
+                    OperationStage.DELETED,
+                    doc_state=DocumentState.DELETED,
+                    version=deleted_manifest.active_version,
+                )
+                reporter.report_terminal(
+                    OperationStatus.SUCCEEDED,
+                    stage=OperationStage.DELETED,
+                    doc_state=DocumentState.DELETED,
+                    version=deleted_manifest.active_version,
+                )
+
+            return DocumentIngestionStatus(
+                doc_id=norm_doc_id,
+                uri=norm_doc_id,
+                chunks_count=0,
+                status=IngestionStatus.DELETED,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return self._fail(
+                norm_doc_id,
+                OperationErrorCode.S3_WRITE_FAILED,
+                f"Failed to delete document '{norm_doc_id}'.",
+                reporter=reporter,
+                failed_stage=OperationStage.DELETED,
+                exc=exc,
+            )
 
     def ingest_directory(
         self,
         directory_path: Path,
         workspace_id: str,
         actor: str,
-        version: int | None = None,
     ) -> IngestionReport:
         """Ingest all supported documents inside a directory for a workspace."""
-        dir_path = Path(directory_path)
+        dir_path = directory_path
         report = IngestionReport(workspace_id=workspace_id)
 
         if not dir_path.is_dir():
@@ -486,12 +1193,11 @@ class IngestionPipeline:
         for f in candidate_files:
             rel_posix = f.relative_to(dir_path).as_posix()
             try:
-                doc_status = self.ingest_file(
+                doc_status = self.ingest(
                     f,
                     workspace_id,
                     actor=actor,
-                    custom_doc_id=rel_posix,
-                    version=version,
+                    ingestion_root=dir_path,
                 )
             except Exception as exc:  # noqa: BLE001
                 doc_status = DocumentIngestionStatus(

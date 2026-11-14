@@ -23,6 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from services.knowledge.citation import CitationVerifier
+
 logger = logging.getLogger("bizcare.orchestrator.uc02")
 
 NO_INFO_REPLY = (
@@ -51,35 +53,16 @@ def load_uc02_factory() -> Callable[..., Any] | None:
     return getattr(importlib.import_module(module), attr)
 
 
-def display_section(title: str, section: str) -> str:
-    """A chunk's section usually starts with the document title ("Giới thiệu X > Chi nhánh"): drop the repeated part for a cleaner display."""
-    if title and section.startswith(title):
-        section = section[len(title) :].lstrip(" >›·-")
-    return "" if section == title else section
-
-
-def format_citations(citations: list[dict[str, Any]]) -> str:
-    """Source list appended to the answer: "[1] Document title · Section". Duplicate document + section pairs are merged."""
-    lines: list[str] = []
-    for c in citations:
-        name = c.get("title") or c.get("doc_id")
-        section = display_section(name or "", c.get("section") or "")
-        where = " · ".join(x for x in (name, section) if x)
-        if where and where not in lines:
-            lines.append(where)
-    return (
-        ("\n\nNguồn:\n" + "\n".join(f"[{i}] {w}" for i, w in enumerate(lines, 1)))
-        if lines
-        else ""
-    )
-
-
 class FaqAnswerer:
     def __init__(
-        self, factory: Callable[..., Any] | None = None, llm: Any = None
+        self,
+        factory: Callable[..., Any] | None = None,
+        llm: Any = None,
+        verifier: CitationVerifier | None = None,
     ) -> None:
         self._factory = factory if factory is not None else load_uc02_factory()
         self._llm = llm
+        self._verifier = verifier or CitationVerifier()
 
     @property
     def available(self) -> bool:
@@ -117,5 +100,8 @@ class FaqAnswerer:
             ],
         }
         return FaqAnswer(
-            reply + format_citations(citations), citations, available=True, meta=meta
+            reply + self._verifier.format_citations(citations),
+            citations,
+            available=True,
+            meta=meta,
         )

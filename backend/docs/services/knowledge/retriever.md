@@ -1,0 +1,64 @@
+# Knowledge base hybrid retriever
+
+The knowledge retriever coordinates hybrid retrieval (dense semantic search and sparse BM25 keyword matching fused via Reciprocal Rank Fusion) and applies a dense cosine similarity relevance gate. Implementation resides in [src/services/knowledge/retriever.py](../../../src/services/knowledge/retriever.py).
+
+## Retrieval contract
+
+Knowledge retrieval is executed via `KnowledgeRetriever.query`:
+
+```python
+def query(
+    workspace_id: str,
+    query_text: str,
+    top_k: int = 5,
+    relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
+    prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+) -> KnowledgeQueryResult
+```
+
+- Synchronous and thread-safe: The call is stateless and safe to execute across concurrent worker threads in a thread pool.
+- Concurrency regulation: The query path bypasses `AdmissionGate` slots ($G, W, Q$) to prevent read starvation. Dense query embedding acquires a high-priority slot in `EmbeddingSlotGate` ($E$) to preempt waiting background ingestion batches. Sparse BM25 query encoding runs locally on CPU and does not acquire $E$.
+- Validation rules:
+  - `query_text` must not be empty or whitespace-only.
+  - `top_k` must be an integer greater than or equal to 1.
+  - `relevance_threshold` must be a float bounded in [0.0, 1.0].
+  - `prefetch_limit` must be greater than or equal to `top_k`.
+  - `workspace_id` must conform to standard workspace identifier constraints via `validate_workspace_id`.
+- Tenant isolation: The target Qdrant collection is derived exclusively as `ws-{workspace_id}`. No cross-workspace queries are permitted. If a collection does not exist, `INSUFFICIENT_KNOWLEDGE` is returned with zero chunks without raising an error.
+
+## Hybrid search and RRF fusion
+
+The retriever executes a single Qdrant query points request:
+
+- Dense prefetch: Queries the `dense` vector index using the 768-dimensional embedding of `query_text` with limit `prefetch_limit`.
+- Sparse prefetch: Queries the `sparse` vector index using the BM25 vector produced by FastEmbed `query_embed` with prepared query text (`prepare_sparse_text`) and limit `prefetch_limit`.
+- Fusion: Combines dense and sparse candidate streams using Reciprocal Rank Fusion (`models.Fusion.RRF`) with default parameters (k = 2, equal weighting).
+- Payloads and vectors: The request specifies `with_payload=True` and `with_vectors=["dense"]` to retrieve both metadata and stored dense coordinates for every fused candidate up to `prefetch_limit`.
+
+## Relevance gate semantics
+
+As documented in [docs/adr/0004-relevance-gate-on-dense-similarity.md](../../adr/0004-relevance-gate-on-dense-similarity.md), Reciprocal Rank Fusion (RRF) scores are strictly relative to query rank (for k = 2, the top result always receives 1/(2+0) = 0.5) and cannot indicate absolute query relevance or detect out-of-knowledge questions.
+
+The retriever separates ranking from admission:
+
+1. Cosine similarity computation: For every fused candidate (at pre-gate zero-based RRF index `fused_rank`), the retriever computes the cosine similarity between the query dense vector and the candidate stored dense vector. This calculation applies to all fused candidates, including those discovered exclusively through sparse BM25 matching.
+2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (default 0.5, calibrated by the evaluation runner).
+3. Order preservation and truncation: Retained candidates maintain their pre-gate RRF ordering and are truncated to `top_k`.
+4. Typed outcome: If at least one candidate passes the gate, status `RETRIEVED` is returned with the compact list of `RetrievedChunk` models. If no candidate satisfies the threshold, status `INSUFFICIENT_KNOWLEDGE` is returned with an empty chunk list.
+
+## Stale window and expired documents
+
+The retriever does not apply version filters at query time; lifecycle consistency is guaranteed by storage invariants:
+
+- Retraction: Retracting a document executes `VectorStore.delete_document_chunks`, immediately purging all points for that `doc_id` from Qdrant.
+- Replacement: Indexing a new document version executes `VectorStore.delete_stale_chunks`, purging previous vector points whose `content_sha256` differs from the active version.
+- Stale window: During an in-flight re-index, new points are upserted before stale points are purged. A knowledge query executing precisely inside this window may see both versions. Once indexing finishes, only the active version with the latest `content_sha256` remains visible.
+
+## KnowledgeService integration and HTTP route
+
+The synchronous `KnowledgeRetriever.query` is wrapped and exposed asynchronously by the domain facade:
+
+- `KnowledgeService.query`: An async method that dispatches `KnowledgeRetriever.query` to the service-owned worker pool (`ThreadPoolExecutor`) without acquiring `AdmissionGate` slots ($G, W, Q$).
+- Singletons: `KnowledgeService` manages shared instances of `QdrantClient`, `VectorStore`, and `KnowledgeEmbedder` (with `EmbeddingSlotGate(capacity=E)`), injecting them into both `IngestionPipeline` and `KnowledgeRetriever`. On service shutdown, `KnowledgeService.close` gracefully cancels tasks, shuts down the thread pool, and closes the shared `QdrantClient`.
+- HTTP route: `POST /api/v1/kb/query` (canonical; `/api/kb/query` mounted as alias), requiring `X-Workspace-ID` tenant header, accepting `KnowledgeQueryRequest` and returning `KnowledgeQueryResult` with HTTP 200 for both `RETRIEVED` and `INSUFFICIENT_KNOWLEDGE`. Invalid request body fields return RFC 9457 HTTP 422, and missing or invalid `X-Workspace-ID` headers return RFC 9457 HTTP 400.
+

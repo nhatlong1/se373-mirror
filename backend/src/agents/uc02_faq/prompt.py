@@ -31,14 +31,3 @@ CUSTOMER QUESTION: {question}
 RETRY_FEEDBACK = """
 THE PREVIOUS ATTEMPT WAS REJECTED BECAUSE: {problems}
 Fix it: use only figures found in the sources and copy citations verbatim. If you cannot, set answerable=false."""
-
-
-def format_sources(sources: list[tuple[int, str, str, str]]) -> str:
-    """sources: (index, title, section, cleaned content)."""
-    blocks = []
-    for n, title, section, text in sources:
-        head = f"[{n}] {title}" + (
-            f" — {section}" if section and section != title else ""
-        )
-        blocks.append(f"{head}\n{text}")
-    return "\n\n".join(blocks)

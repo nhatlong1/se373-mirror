@@ -38,6 +38,7 @@ from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
+from services.knowledge.citation import display_section
 from utils.text import mask_phones
 
 from .policy import review_reason
@@ -48,7 +49,7 @@ from .review_store import (
     new_review_id,
     review_store_for,
 )
-from .uc02 import FaqAnswerer, display_section
+from .uc02 import FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
 

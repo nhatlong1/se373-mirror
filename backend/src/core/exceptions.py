@@ -121,6 +121,30 @@ class ForbiddenError(AppException):
         )
 
 
+class TooManyRequestsError(AppException):
+    """Raised when admission capacity or rate limits are exceeded."""
+
+    def __init__(
+        self,
+        detail: str | None = "Too Many Requests",
+        invalid_params: List[Dict[str, Any]] | None = None,
+        headers: Dict[str, str] | None = None,
+        type_uri: str = "urn:problem:queue-full",
+    ) -> None:
+        """Initialize 429 Too Many Requests exception."""
+        merged_headers = {"Retry-After": "5"}
+        if headers:
+            merged_headers.update(headers)
+        super().__init__(
+            status_code=429,
+            title="Too Many Requests",
+            detail=detail,
+            invalid_params=invalid_params,
+            headers=merged_headers,
+            type_uri=type_uri,
+        )
+
+
 def _build_error_response(
     status_code: int,
     title: str,
@@ -227,12 +251,30 @@ async def unhandled_exception_handler(
     )
 
 
+async def queue_full_exception_handler(
+    request: Request,
+    exc: Any,
+) -> JSONResponse:
+    """Handle domain QueueFullError mapping to HTTP 429 with RFC 9457 error envelope."""
+    return _build_error_response(
+        status_code=429,
+        title="Workspace Queue Full",
+        detail=str(exc),
+        instance=request.url.path,
+        type_uri="urn:problem:queue-full",
+        headers={"Retry-After": "5"},
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register all centralized RFC 9457 exception handlers on the app."""
+    from services.knowledge.admission import QueueFullError
+
     handler_map: Dict[Any, Callable[..., Any]] = {
         AppException: app_exception_handler,
         StarletteHTTPException: http_exception_handler,
         RequestValidationError: validation_exception_handler,
+        QueueFullError: queue_full_exception_handler,
         Exception: unhandled_exception_handler,
     }
     for exc_cls, handler in handler_map.items():

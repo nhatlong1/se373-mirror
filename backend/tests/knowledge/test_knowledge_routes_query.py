@@ -1,0 +1,270 @@
+"""Unit tests for knowledge query HTTP endpoint under /api/v1/kb/query."""
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service
+from api.v1.endpoints.kb import router as kb_router
+from core.exceptions import register_exception_handlers
+from services.knowledge.schemas import (
+    ChunkMetadata,
+    DocType,
+    KnowledgeQueryResult,
+    QueryStatus,
+    RetrievedChunk,
+)
+
+
+def create_test_app(mock_service: MagicMock) -> FastAPI:
+    """Create a FastAPI application with kb_router and mock KnowledgeService."""
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(kb_router, prefix="/api/v1/kb")
+    app.include_router(kb_router, prefix="/api/kb")
+    app.dependency_overrides[get_knowledge_service] = lambda: mock_service
+    return app
+
+
+@pytest.fixture
+def mock_knowledge_service() -> MagicMock:
+    """Provide a mock KnowledgeService with async query method."""
+    service = MagicMock()
+    service.query = AsyncMock()
+    return service
+
+
+def test_query_knowledge_base_retrieved_200(mock_knowledge_service: MagicMock) -> None:
+    """Verify POST /api/v1/kb/query returns 200 with RETRIEVED status."""
+    chunk = RetrievedChunk(
+        similarity=0.85,
+        fused_rank=0,
+        chunk_metadata=ChunkMetadata(
+            doc_id="policies/refund.md",
+            title="Chính sách đổi trả",
+            doc_type=DocType.MARKDOWN,
+            location="Bảo hành > Đổi trả",
+            heading_path=["Bảo hành", "Đổi trả"],
+            version=1,
+            content_sha256="sha-12345",
+            chunk_index=0,
+            chunk_count=1,
+            embedding_model="test-embedder",
+            indexed_at="2026-11-08T00:00:00Z",
+            page_content="Khách hàng được đổi trả hàng trong vòng 30 ngày.",
+        ),
+    )
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-test",
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.65,
+        chunks=[chunk],
+    )
+    mock_knowledge_service.query.return_value = expected_result
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-test"},
+        json={"query_text": "chính sách đổi trả"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["workspace_id"] == "ws-test"
+    assert data["status"] == "RETRIEVED"
+    assert data["relevance_threshold"] == pytest.approx(0.65)
+    assert len(data["chunks"]) == 1
+    assert data["chunks"][0]["similarity"] == pytest.approx(0.85)
+    assert data["chunks"][0]["chunk_metadata"]["title"] == "Chính sách đổi trả"
+
+    mock_knowledge_service.query.assert_awaited_once_with(
+        workspace_id="ws-test",
+        query_text="chính sách đổi trả",
+        top_k=5,
+        relevance_threshold=0.65,
+        prefetch_limit=50,
+        method="hybrid",
+        task="search",
+    )
+
+
+def test_query_knowledge_base_insufficient_knowledge_200(
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify POST /api/v1/kb/query returns 200 with INSUFFICIENT_KNOWLEDGE status."""
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-test",
+        status=QueryStatus.INSUFFICIENT_KNOWLEDGE,
+        relevance_threshold=0.65,
+        chunks=[],
+    )
+    mock_knowledge_service.query.return_value = expected_result
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-test"},
+        json={"query_text": "thời tiết hôm nay"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["workspace_id"] == "ws-test"
+    assert data["status"] == "INSUFFICIENT_KNOWLEDGE"
+    assert data["chunks"] == []
+
+
+def test_query_knowledge_base_missing_header_returns_rfc9457_400(
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify missing X-Workspace-ID header returns RFC 9457 400 Bad Request."""
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        json={"query_text": "chính sách đổi trả"},
+    )
+
+    assert response.status_code == 400
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 400
+    assert data["error"]["title"] == "Bad Request"
+    assert "X-Workspace-ID" in data["error"]["detail"]
+    mock_knowledge_service.query.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "invalid_ws",
+    [
+        "   ",
+        "ws/slash",
+        "../../traversal",
+        "ws space!",
+    ],
+)
+def test_query_knowledge_base_invalid_workspace_header_returns_rfc9457_400(
+    invalid_ws: str, mock_knowledge_service: MagicMock
+) -> None:
+    """Verify invalid X-Workspace-ID header returns RFC 9457 400 Bad Request."""
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: invalid_ws},
+        json={"query_text": "chính sách đổi trả"},
+    )
+
+    assert response.status_code == 400
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 400
+    mock_knowledge_service.query.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_err_keyword"),
+    [
+        ({"query_text": ""}, "query_text"),
+        ({"query_text": "   "}, "query_text"),
+        ({"query_text": "test", "top_k": 0}, "top_k"),
+        ({"query_text": "test", "top_k": -1}, "top_k"),
+        ({"query_text": "test", "relevance_threshold": 1.5}, "relevance_threshold"),
+        ({"query_text": "test", "relevance_threshold": -0.1}, "relevance_threshold"),
+        ({"query_text": "test", "top_k": 10, "prefetch_limit": 5}, "prefetch_limit"),
+        ({}, "query_text"),
+    ],
+)
+def test_query_knowledge_base_validation_failures_return_rfc9457_422(
+    payload: dict, expected_err_keyword: str, mock_knowledge_service: MagicMock
+) -> None:
+    """Verify body validation errors return RFC 9457 422 Unprocessable Entity."""
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-valid"},
+        json=payload,
+    )
+
+    assert response.status_code == 422
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 422
+    assert data["error"]["title"] == "Unprocessable Entity"
+    mock_knowledge_service.query.assert_not_called()
+
+
+def test_query_knowledge_base_custom_parameters_passed_to_service(
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify custom parameters in request payload are forwarded correctly to KnowledgeService.query."""
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-custom",
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.8,
+        chunks=[],
+    )
+    mock_knowledge_service.query.return_value = expected_result
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-custom"},
+        json={
+            "query_text": "thông tin bảo hành",
+            "top_k": 10,
+            "relevance_threshold": 0.8,
+            "prefetch_limit": 100,
+            "method": "dense",
+            "task": "qa",
+        },
+    )
+
+    assert response.status_code == 200
+    mock_knowledge_service.query.assert_awaited_once_with(
+        workspace_id="ws-custom",
+        query_text="thông tin bảo hành",
+        top_k=10,
+        relevance_threshold=0.8,
+        prefetch_limit=100,
+        method="dense",
+        task="qa",
+    )
+
+
+def test_query_knowledge_base_alias_path_accessible(
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify alias route under /api/kb/query functions identically."""
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-alias",
+        status=QueryStatus.INSUFFICIENT_KNOWLEDGE,
+        relevance_threshold=0.65,
+        chunks=[],
+    )
+    mock_knowledge_service.query.return_value = expected_result
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-alias"},
+        json={"query_text": "hỏi đáp"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "INSUFFICIENT_KNOWLEDGE"

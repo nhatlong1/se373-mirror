@@ -1,17 +1,16 @@
 """Qdrant vector store adapter for tenant collection management and chunk indexing."""
 
 import logging
-import os
 import uuid
 from typing import Any
 
 from qdrant_client import QdrantClient, models
-from qdrant_client.http.exceptions import ResponseHandlingException
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from core.config import get_settings
 from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
-from services.knowledge.schemas import ProcessedChunk
+from services.knowledge.schemas import ProcessedChunk, SparseVector
 
 logger = logging.getLogger(__name__)
 
@@ -29,15 +28,21 @@ class VectorStore:
         self.url = url or settings.qdrant_url
         self.api_key = api_key or settings.qdrant_api_key
 
-        self._known_collections: set[str] = set()
         if client is not None:
             self._client = client
         else:
             if not self.url or not self.api_key:
                 raise ValueError("Qdrant URL and API key must be provided.")
-            # Mặc định của qdrant-client là 5 giây; server qua VPN có thể chậm hơn ở lần search đầu.
-            timeout = int(os.getenv("QDRANT_TIMEOUT", "30") or 30)
-            self._client = QdrantClient(url=self.url, api_key=self.api_key, timeout=timeout)
+            self._client = QdrantClient(url=self.url, api_key=self.api_key)
+
+    @property
+    def client(self) -> QdrantClient:
+        """Expose underlying Qdrant client instance."""
+        return self._client
+
+    def close(self) -> None:
+        """Close underlying Qdrant client session."""
+        self._client.close()
 
     @staticmethod
     def get_workspace_collection_name(workspace_id: str) -> str:
@@ -214,78 +219,6 @@ class VectorStore:
             collection_name,
         )
 
-    # ------------------------------------------------------------------ retrieval (UC-02)
-    def _query(
-        self,
-        workspace_id: str,
-        query: Any,
-        using: str,
-        limit: int,
-        exclude_doc_ids: set[str] | None = None,
-    ) -> list[models.ScoredPoint]:
-        collection_name = self.get_workspace_collection_name(workspace_id)
-        # Chỉ hỏi server một lần mỗi collection (mỗi lần ~0,3 s qua VPN); collection đã có thì không tự mất đi.
-        if collection_name not in self._known_collections:
-            if not self._client.collection_exists(collection_name):
-                return []
-            self._known_collections.add(collection_name)
-        query_filter = None
-        if exclude_doc_ids:
-            query_filter = models.Filter(
-                must_not=[
-                    models.FieldCondition(
-                        key="doc_id",
-                        match=models.MatchAny(any=sorted(exclude_doc_ids)),
-                    )
-                ]
-            )
-        kwargs = {
-            "collection_name": collection_name,
-            "query": query,
-            "using": using,
-            "limit": limit,
-            "query_filter": query_filter,
-            "with_payload": True,
-        }
-        try:
-            response = self._client.query_points(**kwargs)
-        except ResponseHandlingException as exc:  # mất kết nối / timeout qua VPN: thử lại đúng 1 lần
-            logger.warning("Qdrant %s query failed (%s), retrying once", using, exc)
-            response = self._client.query_points(**kwargs)
-        return list(response.points)
-
-    def search_dense(
-        self,
-        workspace_id: str,
-        vector: list[float],
-        limit: int = 20,
-        exclude_doc_ids: set[str] | None = None,
-    ) -> list[models.ScoredPoint]:
-        """Semantic search on the named dense vector (cosine score, higher is closer).
-
-        Only the collection of ``workspace_id`` is queried, so one tenant can never read another tenant's chunks.
-        """
-        return self._query(workspace_id, vector, "dense", limit, exclude_doc_ids)
-
-    def search_sparse(
-        self,
-        workspace_id: str,
-        indices: list[int],
-        values: list[float],
-        limit: int = 20,
-        exclude_doc_ids: set[str] | None = None,
-    ) -> list[models.ScoredPoint]:
-        """Keyword (BM25 sparse) search: catches product names, codes and numbers that embeddings blur."""
-        if not indices:
-            return []
-        return self._query(
-            workspace_id,
-            models.SparseVector(indices=indices, values=values),
-            "sparse",
-            limit,
-            exclude_doc_ids,
-        )
-
     def get_collection_point_count(self, workspace_id: str) -> int:
         """Return total point count in the workspace collection."""
         collection_name = self.get_workspace_collection_name(workspace_id)
@@ -297,3 +230,222 @@ class VectorStore:
             collection_name,
         )
         return count
+
+    def count_points(
+        self,
+        workspace_id: str,
+        doc_id: str | None = None,
+        content_sha256: str | None = None,
+    ) -> int:
+        """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection."""
+        valid_id = validate_workspace_id(workspace_id)
+        collection_name = self.get_workspace_collection_name(valid_id)
+
+        must_conditions: list[models.FieldCondition] = []
+        if doc_id is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="doc_id",
+                    match=models.MatchValue(value=doc_id),
+                )
+            )
+        if content_sha256 is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="content_sha256",
+                    match=models.MatchValue(value=content_sha256),
+                )
+            )
+
+        count_filter = models.Filter(must=must_conditions) if must_conditions else None
+
+        try:
+            res = self._client.count(
+                collection_name=collection_name,
+                count_filter=count_filter,
+                exact=True,
+            )
+            return res.count
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return 0
+            raise
+        except ValueError as exc:
+            if "not found" in str(exc).lower():
+                return 0
+            raise
+
+    def dense_query(
+        self,
+        workspace_id: str,
+        dense_vector: list[float],
+        limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Perform dense vector search against the workspace collection.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            dense_vector: Dense query vector coordinates (768d).
+            limit: Number of nearest neighbor candidates to return.
+
+        Returns:
+            List of ScoredPoint candidates ordered by cosine similarity descending.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
+        if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
+            raise ValueError(
+                f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {len(dense_vector) if dense_vector else 0}"
+            )
+
+        valid_id = validate_workspace_id(workspace_id)
+        collection_name = self.get_workspace_collection_name(valid_id)
+
+        try:
+            response = self._client.query_points(
+                collection_name=collection_name,
+                query=dense_vector,
+                using="dense",
+                limit=limit,
+                with_payload=True,
+                with_vectors=["dense"],
+            )
+            return list(response.points)
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return []
+            raise
+        except ValueError as exc:
+            if "not found" in str(exc).lower():
+                return []
+            raise
+
+    def sparse_query(
+        self,
+        workspace_id: str,
+        sparse_vector: SparseVector,
+        limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Perform sparse BM25 search against the workspace collection.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            sparse_vector: Sparse query vector with indices and weights.
+            limit: Number of top BM25 candidates to return.
+
+        Returns:
+            List of ScoredPoint candidates ordered by BM25 score descending.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
+        if not isinstance(sparse_vector, SparseVector):
+            raise TypeError("sparse_vector must be a SparseVector instance.")
+
+        valid_id = validate_workspace_id(workspace_id)
+        collection_name = self.get_workspace_collection_name(valid_id)
+
+        sparse_query_obj = models.SparseVector(
+            indices=sparse_vector.indices,
+            values=sparse_vector.values,
+        )
+
+        try:
+            response = self._client.query_points(
+                collection_name=collection_name,
+                query=sparse_query_obj,
+                using="sparse",
+                limit=limit,
+                with_payload=True,
+                with_vectors=["dense"],
+            )
+            return list(response.points)
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return []
+            raise
+        except ValueError as exc:
+            if "not found" in str(exc).lower():
+                return []
+            raise
+
+    def hybrid_query(
+        self,
+        workspace_id: str,
+        dense_vector: list[float],
+        sparse_vector: SparseVector,
+        prefetch_limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Perform hybrid search using dense and sparse prefetch merged with RRF fusion.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            dense_vector: Dense query vector coordinates.
+            sparse_vector: Sparse query vector with indices and values.
+            prefetch_limit: Number of candidates to prefetch per branch and overall.
+
+        Returns:
+            List of fused models.ScoredPoint candidates, or empty list if collection is missing.
+
+        Raises:
+            ValueError: If workspace_id is invalid, prefetch_limit < 1, dense_vector dimension is invalid,
+                or an unhandled ValueError occurs during search.
+            TypeError: If sparse_vector is not a SparseVector instance.
+            UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
+        """
+        if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < 1:
+            raise ValueError(f"prefetch_limit must be an integer >= 1, got {prefetch_limit!r}")
+        if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
+            raise ValueError(
+                f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {len(dense_vector) if dense_vector else 0}"
+            )
+        if not isinstance(sparse_vector, SparseVector):
+            raise TypeError("sparse_vector must be a SparseVector instance.")
+
+        valid_id = validate_workspace_id(workspace_id)
+        collection_name = self.get_workspace_collection_name(valid_id)
+
+        sparse_query_obj = models.SparseVector(
+            indices=sparse_vector.indices,
+            values=sparse_vector.values,
+        )
+
+        try:
+            response = self._client.query_points(
+                collection_name=collection_name,
+                prefetch=[
+                    models.Prefetch(
+                        query=dense_vector,
+                        using="dense",
+                        limit=prefetch_limit,
+                    ),
+                    models.Prefetch(
+                        query=sparse_query_obj,
+                        using="sparse",
+                        limit=prefetch_limit,
+                    ),
+                ],
+                query=models.FusionQuery(fusion=models.Fusion.RRF),
+                limit=prefetch_limit,
+                with_payload=True,
+                with_vectors=["dense"],
+            )
+            return list(response.points)
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                logger.info(
+                    "Collection '%s' does not exist for workspace '%s' (HTTP 404), returning empty candidate list",
+                    collection_name,
+                    valid_id,
+                )
+                return []
+            raise
+        except ValueError as exc:
+            if "not found" in str(exc).lower():
+                logger.info(
+                    "Collection '%s' not found for workspace '%s', returning empty candidate list",
+                    collection_name,
+                    valid_id,
+                )
+                return []
+            raise
+

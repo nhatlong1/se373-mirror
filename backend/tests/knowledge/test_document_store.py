@@ -1,9 +1,10 @@
 """Unit tests for S3 Document Store architecture, lifecycle state transitions, and concurrency locking."""
 
-import io
+from __future__ import annotations
+
 import json
-from typing import Any
-from unittest.mock import MagicMock
+from typing import TYPE_CHECKING
+from unittest.mock import MagicMock, patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -12,110 +13,11 @@ from services.knowledge.document_store import DocumentStore, validate_workspace_
 from services.knowledge.schemas import (
     DocType,
     DocumentState,
+    IndexDocumentEntry,
 )
 
-
-class FakeS3Client:
-    """In-memory recording S3 fake supporting prefix listing, conditional writes, and byte reads."""
-
-    def __init__(self) -> None:
-        self.buckets: dict[str, dict[str, bytes]] = {}
-
-    def head_bucket(self, Bucket: str) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            err_response = {"Error": {"Code": "404", "Message": "Not Found"}}
-            raise ClientError(err_response, "HeadBucket")
-        return {}
-
-    def create_bucket(self, Bucket: str, **kwargs: Any) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            self.buckets[Bucket] = {}
-        return {}
-
-    def put_object(
-        self,
-        Bucket: str,
-        Key: str,
-        Body: bytes | str,
-        IfNoneMatch: str | None = None,
-        ContentType: str | None = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            self.buckets[Bucket] = {}
-
-        if IfNoneMatch == "*" and Key in self.buckets[Bucket]:
-            err_response = {
-                "Error": {
-                    "Code": "PreconditionFailed",
-                    "Message": "At least one precondition did not hold.",
-                }
-            }
-            raise ClientError(err_response, "PutObject")
-
-        raw_bytes = Body.encode("utf-8") if isinstance(Body, str) else Body
-        self.buckets[Bucket][Key] = raw_bytes
-        return {"ETag": '"fake-etag"'}
-
-    def get_object(self, Bucket: str, Key: str, **kwargs: Any) -> dict[str, Any]:
-        if Bucket not in self.buckets or Key not in self.buckets[Bucket]:
-            err_response = {
-                "Error": {
-                    "Code": "NoSuchKey",
-                    "Message": "The specified key does not exist.",
-                }
-            }
-            raise ClientError(err_response, "GetObject")
-        return {"Body": io.BytesIO(self.buckets[Bucket][Key])}
-
-    def delete_object(self, Bucket: str, Key: str, **kwargs: Any) -> dict[str, Any]:
-        if Bucket in self.buckets and Key in self.buckets[Bucket]:
-            del self.buckets[Bucket][Key]
-        return {}
-
-    def list_objects_v2(
-        self,
-        Bucket: str,
-        Prefix: str = "",
-        Delimiter: str = "",
-        ContinuationToken: str | None = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if Bucket not in self.buckets:
-            return {"KeyCount": 0, "Contents": [], "CommonPrefixes": []}
-
-        keys = [k for k in self.buckets[Bucket] if k.startswith(Prefix)]
-        if not Delimiter:
-            contents = [{"Key": k} for k in sorted(keys)]
-            return {
-                "KeyCount": len(contents),
-                "Contents": contents,
-                "IsTruncated": False,
-            }
-
-        # Handle Delimiter grouping (e.g. Delimiter="/")
-        prefixes: set[str] = set()
-        matched_keys: list[dict[str, str]] = []
-        for k in sorted(keys):
-            sub = k[len(Prefix) :]
-            if Delimiter in sub:
-                first_part = sub.split(Delimiter)[0] + Delimiter
-                prefixes.add(Prefix + first_part)
-            else:
-                matched_keys.append({"Key": k})
-
-        common_prefixes = [{"Prefix": p} for p in sorted(prefixes)]
-        return {
-            "KeyCount": len(matched_keys) + len(common_prefixes),
-            "Contents": matched_keys,
-            "CommonPrefixes": common_prefixes,
-            "IsTruncated": False,
-        }
-
-
-@pytest.fixture
-def fake_s3() -> FakeS3Client:
-    return FakeS3Client()
+if TYPE_CHECKING:
+    from tests.conftest import FakeS3Client
 
 
 @pytest.fixture
@@ -211,19 +113,45 @@ def test_store_document_write_order_and_artifacts(
     assert '"to_state": "STORED"' in audit_raw
 
 
-def test_concurrency_locking(doc_store: DocumentStore):
-    """Verify document locks and workspace locks return the same lock instance for identical keys."""
-    lock1 = doc_store.get_doc_lock("ws-1", "key-a")
-    lock2 = doc_store.get_doc_lock("ws-1", "key-a")
-    lock3 = doc_store.get_doc_lock("ws-1", "key-b")
-    assert lock1 is lock2
-    assert lock1 is not lock3
+def test_mutex_elimination_and_boto3_pool_tuning(fake_s3: FakeS3Client):
+    """Verify DocumentStore has zero threading locks and tunes boto3 max_pool_connections."""
+    import concurrent.futures
+    import threading
 
-    ws_lock1 = doc_store.get_ws_lock("ws-1")
-    ws_lock2 = doc_store.get_ws_lock("ws-1")
-    ws_lock3 = doc_store.get_ws_lock("ws-2")
-    assert ws_lock1 is ws_lock2
-    assert ws_lock1 is not ws_lock3
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+        max_pool_connections=20,
+    )
+    # 1. Zero threading mutexes exist on the instance
+    assert not hasattr(store, "_doc_locks")
+    assert not hasattr(store, "_ws_locks")
+    assert not hasattr(store, "get_doc_lock")
+    assert not hasattr(store, "get_ws_lock")
+    lock_type = type(threading.Lock())
+    for attr, val in store.__dict__.items():
+        assert not isinstance(val, lock_type), f"Found threading.Lock at store.{attr}"
+
+    # 2. boto3 client has max_pool_connections >= 20
+    assert store._s3._client_config.max_pool_connections >= 20
+
+    # 3. Concurrent operations execute without acquiring threading locks
+    store._s3 = fake_s3  # type: ignore[assignment]
+    ws = "tenant-concurrent"
+    store.ensure_bucket_exists(ws)
+
+    def do_write(idx: int):
+        doc_id = f"doc_{idx}.txt"
+        return store.store_document(
+            ws, doc_id, 1, doc_id, f"content {idx}".encode(), "user"
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        futures = [pool.submit(do_write, i) for i in range(10)]
+        results = [f.result() for f in concurrent.futures.as_completed(futures)]
+    assert len(results) == 10
 
 
 def test_version_allocation_and_unchanged_fast_track(doc_store: DocumentStore):
@@ -325,6 +253,7 @@ def test_rollback_lifecycle(doc_store: DocumentStore):
 
     doc_key = doc_store.get_doc_key(doc_id)
     manifest = doc_store.get_manifest(ws, doc_key)
+    assert manifest is not None
     assert manifest.active_version == 2
     assert manifest.latest_version == 2
 
@@ -395,6 +324,7 @@ def test_retract_and_delete_lifecycle_and_resurrection(doc_store: DocumentStore)
         ws, doc_id, ver, "obsolete.md", b"resurrected content", "author-2"
     )
     manifest = doc_store.get_manifest(ws, doc_key)
+    assert manifest is not None
     assert manifest.state == DocumentState.STORED
     assert manifest.latest_version == 2
     assert manifest.active_version == 2
@@ -787,6 +717,7 @@ def test_retract_clears_last_error_and_reads_do_not_create_bucket(
     doc_store.store_document(ws, doc_id, 1, "doc.md", b"Content", "tester")
     doc_store.record_index_failed(ws, doc_id, 1, "Qdrant connection error", "tester")
     m_failed = doc_store.get_manifest(ws, doc_store.get_doc_key(doc_id))
+    assert m_failed is not None
     assert m_failed.last_error is not None
 
     m_retracted = doc_store.retract(ws, doc_id, "tester", reason="Retracted")
@@ -824,3 +755,123 @@ def test_store_document_leaves_chunk_count_null_until_record_indexed(
     assert meta_after is not None
     assert meta_after.indexed_at is not None
     assert meta_after.chunk_count == 3
+
+
+def test_upsert_index_entry_prevents_active_to_stored_downgrade(
+    doc_store: DocumentStore,
+):
+    """Verify _upsert_index_entry rejects overwriting an ACTIVE entry with a stale STORED entry."""
+    ws = "test-ws"
+    bucket = doc_store.ensure_bucket_exists(ws)
+    doc_key = doc_store.get_doc_key("policy.md")
+
+    # 1. Simulate active entry in index.json
+    active_entry = IndexDocumentEntry(
+        doc_id="policy.md",
+        doc_key=doc_key,
+        state=DocumentState.ACTIVE,
+        active_version=1,
+        latest_version=1,
+        updated_at="2026-11-03T16:53:20.000000+00:00",
+    )
+    doc_store._upsert_index_entry(bucket, ws, active_entry, active_entry.updated_at)
+
+    # 2. Simulate out-of-order write attempting to set STORED for same version with earlier timestamp
+    stale_stored_entry = IndexDocumentEntry(
+        doc_id="policy.md",
+        doc_key=doc_key,
+        state=DocumentState.STORED,
+        active_version=1,
+        latest_version=1,
+        updated_at="2026-11-03T16:53:15.000000+00:00",
+    )
+    doc_store._upsert_index_entry(
+        bucket, ws, stale_stored_entry, stale_stored_entry.updated_at
+    )
+
+    # 3. Assert index.json retains ACTIVE state
+    idx = doc_store.get_index(ws)
+    entry = next(d for d in idx.documents if d.doc_key == doc_key)
+    assert entry.state == DocumentState.ACTIVE
+    assert entry.updated_at == "2026-11-03T16:53:20.000000+00:00"
+
+
+def test_concurrent_upsert_index_entry_no_lost_updates(doc_store: DocumentStore):
+    """Verify concurrent _upsert_index_entry calls do not lose entries or cause race conditions."""
+    import concurrent.futures
+    import time
+
+    ws = "test-concurrent-index"
+    bucket = doc_store.ensure_bucket_exists(ws)
+    count = 10
+
+    orig_get_index = doc_store.get_index
+
+    def delayed_get_index(workspace_id: str):
+        idx = orig_get_index(workspace_id)
+        time.sleep(0.01)  # Simulate network latency between GET and PUT
+        return idx
+
+    doc_store.get_index = delayed_get_index  # ty: ignore[invalid-assignment]
+
+    def upsert_doc(i: int):
+        doc_id = f"doc_{i:02d}.md"
+        doc_key = doc_store.get_doc_key(doc_id)
+        entry = IndexDocumentEntry(
+            doc_id=doc_id,
+            doc_key=doc_key,
+            state=DocumentState.ACTIVE,
+            active_version=1,
+            latest_version=1,
+            updated_at=f"2026-11-04T00:00:{i:02d}.000000+00:00",
+        )
+        doc_store._upsert_index_entry(bucket, ws, entry, entry.updated_at)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+        futures = [executor.submit(upsert_doc, i) for i in range(count)]
+        for f in concurrent.futures.as_completed(futures):
+            f.result()
+
+    doc_store.get_index = orig_get_index  # ty: ignore[invalid-assignment]
+    idx = doc_store.get_index(ws)
+    assert len(idx.documents) == count, (
+        f"Expected {count} entries, got {len(idx.documents)}"
+    )
+    assert sorted([d.doc_id for d in idx.documents]) == sorted(
+        [f"doc_{i:02d}.md" for i in range(count)]
+    )
+
+
+def test_list_workspaces_discovers_workspace_buckets(
+    doc_store: DocumentStore, fake_s3: FakeS3Client
+):
+    """list_workspaces returns sorted valid workspace IDs from ws- prefixed buckets."""
+    fake_s3.create_bucket(
+        Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-alpha"
+    )
+    fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-beta")
+    fake_s3.create_bucket(Bucket="unrelated-bucket")
+    fake_s3.create_bucket(
+        Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}invalid__bucket"
+    )
+
+    workspaces = doc_store.list_workspaces()
+    assert workspaces == ["tenant-alpha", "tenant-beta"]
+
+
+def test_rebuild_index_acquires_workspace_index_lock(doc_store: DocumentStore):
+    """rebuild_index must acquire get_workspace_index_lock(workspace_id) around index mutation."""
+    ws = "test-lock-ws"
+    with patch(
+        "services.knowledge.document_store.get_workspace_index_lock"
+    ) as mock_lock_fn:
+        mock_lock = MagicMock()
+        mock_lock_fn.return_value = mock_lock
+
+        doc_store.rebuild_index(ws)
+
+        mock_lock_fn.assert_called_with(ws)
+        mock_lock.__enter__.assert_called_once()
+        mock_lock.__exit__.assert_called_once()
+
+

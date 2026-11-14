@@ -1,0 +1,14 @@
+# Normalize all text files to LF on checkout and commit
+* text=auto eol=lf
+
+# Retain CRLF explicitly for Windows-specific shell scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Protect binary assets from text processing
+*.png binary
+*.jpg binary
+*.ico binary
+*.pdf binary
+*.woff2 binary

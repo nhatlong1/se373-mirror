@@ -1,0 +1,462 @@
+"""Tests for KnowledgeEmbedder and sparse text preparation."""
+
+import threading
+import time
+import unicodedata
+from unittest.mock import MagicMock, patch
+
+from services.knowledge.embedder import (
+    EmbeddingSlotGate,
+    KnowledgeEmbedder,
+    prepare_sparse_text,
+)
+from services.knowledge.schemas import SparseVector
+
+
+def test_prepare_sparse_text_nfc_and_lowercasing():
+    # Decomposed NFD string
+    nfd_text = unicodedata.normalize("NFD", "HỒNG ĐỎ")
+    prepared = prepare_sparse_text(nfd_text)
+    # Must be NFC normalized and lowercased
+    assert unicodedata.is_normalized("NFC", prepared)
+    assert "hồng" in prepared
+    assert "đỏ" in prepared
+    assert "hong" in prepared
+    assert "do" in prepared
+
+
+def test_prepare_sparse_text_outer_punctuation_stripped_before_span_expansion():
+    # "(SP-001)." should extract span "sp-001" and append compacted "sp001"
+    prepared = prepare_sparse_text("(SP-001).")
+    assert "sp001" in prepared
+    # Outer punctuation remains in base text or tokens
+    assert "(sp-001)." in prepared or "sp-001" in prepared
+
+
+def test_prepare_sparse_text_underscore_split_like_dash_and_subtokens_kept():
+    # "SP_001" yields sub-tokens "sp" and "001" and compacted "sp001"
+    prepared = prepare_sparse_text("SP_001")
+    tokens = prepared.split()
+    assert "sp" in tokens
+    assert "001" in tokens
+    assert "sp001" in tokens
+
+
+def test_prepare_sparse_text_accent_folded_form_appended():
+    # "đổi trả" gives "đổi", "doi", "trả", "tra"; "đ" folds to "d"
+    prepared = prepare_sparse_text("đổi trả")
+    tokens = prepared.split()
+    assert "đổi" in tokens
+    assert "doi" in tokens
+    assert "trả" in tokens
+    assert "tra" in tokens
+
+
+def test_prepare_sparse_text_compacted_form_for_internal_separators():
+    # Identifier tokens with internal "-", "/", ".", "_"
+    prepared_dash = prepare_sparse_text("SP-001")
+    assert "sp001" in prepared_dash.split()
+
+    prepared_slash = prepare_sparse_text("DOC/2026")
+    assert "doc2026" in prepared_slash.split()
+
+    prepared_dot = prepare_sparse_text("v1.0")
+    assert "v10" in prepared_dot.split()
+
+
+def test_prepare_sparse_text_combined_accent_folded_and_compacted():
+    # "QĐ-01" gives "qd01"
+    prepared_qd = prepare_sparse_text("QĐ-01")
+    tokens_qd = prepared_qd.split()
+    assert "qd01" in tokens_qd
+
+    # "đổi-trả" gives "doitra"
+    prepared_dt = prepare_sparse_text("đổi-trả")
+    tokens_dt = prepared_dt.split()
+    assert "doitra" in tokens_dt
+
+
+def test_prepare_sparse_text_without_diacritics_or_separators_unchanged():
+    assert prepare_sparse_text("hello world") == "hello world"
+    assert prepare_sparse_text("simple text 123") == "simple text 123"
+
+
+def test_prepare_sparse_text_empty_and_whitespace():
+    assert prepare_sparse_text("") == ""
+    assert prepare_sparse_text("   ") == "   "
+
+
+class RecordingSparseModel:
+    """Recording fake sparse embedding model to verify input arguments."""
+
+    def __init__(self) -> None:
+        self.embedded_texts: list[list[str]] = []
+        self.query_texts: list[str] = []
+
+    def embed(self, texts: list[str]) -> list[MagicMock]:
+        self.embedded_texts.append(list(texts))
+        return [MagicMock(indices=[101], values=[1.0]) for _ in texts]
+
+    def query_embed(self, query: str) -> list[MagicMock]:
+        self.query_texts.append(query)
+        return [MagicMock(indices=[202], values=[1.0])]
+
+
+def test_default_encoder_constructed_with_disable_stemmer():
+    with patch("fastembed.SparseTextEmbedding") as mock_sparse_cls:
+        KnowledgeEmbedder(
+            endpoint_url="http://fake-embed:8000/v1",
+            model_name="fake-model",
+            api_key="fake-key",
+        )
+        mock_sparse_cls.assert_called_once_with("Qdrant/bm25", disable_stemmer=True)
+
+
+def test_embed_sparse_texts_passes_prepared_text():
+    recording_model = RecordingSparseModel()
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=recording_model,
+    )
+
+    embedder.embed_sparse_texts(["(SP-001).", "đổi trả"])
+
+    assert len(recording_model.embedded_texts) == 1
+    assert recording_model.embedded_texts[0] == [
+        prepare_sparse_text("(SP-001)."),
+        prepare_sparse_text("đổi trả"),
+    ]
+
+
+def test_embed_sparse_query_passes_prepared_text_and_returns_sparse_vector():
+    recording_model = RecordingSparseModel()
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=recording_model,
+    )
+
+    vec = embedder.embed_sparse_query("SP-001")
+
+    assert len(recording_model.query_texts) == 1
+    assert recording_model.query_texts[0] == prepare_sparse_text("SP-001")
+    assert isinstance(vec, SparseVector)
+    assert vec.indices == [202]
+    assert vec.values == [1.0]
+
+
+def test_sparse_encoding_doc_and_query_share_sp001_token_id():
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+    )
+    doc_vec = embedder.embed_sparse_texts(["SP-001"])[0]
+    query_vec = embedder.embed_sparse_query("SP001")
+
+    shared = set(doc_vec.indices).intersection(set(query_vec.indices))
+    assert len(shared) > 0
+
+
+def test_embedding_slot_gate_concurrency_never_exceeds_capacity():
+    capacity = 2
+    gate = EmbeddingSlotGate(capacity=capacity)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=2,
+        slot_gate=gate,
+    )
+
+    current_concurrent = 0
+    max_concurrent = 0
+    lock = threading.Lock()
+
+    def fake_embed_documents(batch):
+        nonlocal current_concurrent, max_concurrent
+        with lock:
+            current_concurrent += 1
+            max_concurrent = max(max_concurrent, current_concurrent)
+        time.sleep(0.03)
+        with lock:
+            current_concurrent -= 1
+        return [[0.1] * 768 for _ in batch]
+
+    def fake_embed_query(query):
+        nonlocal current_concurrent, max_concurrent
+        with lock:
+            current_concurrent += 1
+            max_concurrent = max(max_concurrent, current_concurrent)
+        time.sleep(0.03)
+        with lock:
+            current_concurrent -= 1
+        return [0.1] * 768
+
+    mock_client = MagicMock()
+    mock_client.embed_documents.side_effect = fake_embed_documents
+    mock_client.embed_query.side_effect = fake_embed_query
+    embedder._client = mock_client
+
+    threads: list[threading.Thread] = []
+    # 3 threads calling embed_texts (each has 4 items -> 2 batches each)
+    for _ in range(3):
+        t = threading.Thread(
+            target=embedder.embed_texts,
+            args=(["chunk1", "chunk2", "chunk3", "chunk4"],),
+        )
+        threads.append(t)
+    # 3 threads calling embed_query
+    for _ in range(3):
+        t = threading.Thread(target=embedder.embed_query, args=("query",))
+        threads.append(t)
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert max_concurrent <= capacity
+
+
+def test_embed_texts_acquires_and_releases_per_batch():
+    gate = EmbeddingSlotGate(capacity=2)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=2,
+        slot_gate=gate,
+    )
+
+    active_counts: list[int] = []
+
+    def fake_embed_documents(batch):
+        active_counts.append(gate.active)
+        return [[0.1] * 768 for _ in batch]
+
+    mock_client = MagicMock()
+    mock_client.embed_documents.side_effect = fake_embed_documents
+    embedder._client = mock_client
+
+    # 4 texts with batch_size 2 means 2 separate batches
+    embedder.embed_texts(["a", "b", "c", "d"])
+
+    assert len(active_counts) == 2
+    # During batch execution active was 1
+    assert active_counts == [1, 1]
+    # After completion active must be back to 0
+    assert gate.active == 0
+
+
+def test_waiting_embed_query_preempts_queued_embed_texts_batches():
+    gate = EmbeddingSlotGate(capacity=1)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        batch_size=1,
+        slot_gate=gate,
+    )
+
+    execution_order: list[str] = []
+    batch1_started = threading.Event()
+    release_batch1 = threading.Event()
+
+    def fake_embed_documents(batch):
+        name = batch[0]
+        if "batch1" in name:
+            batch1_started.set()
+            release_batch1.wait(timeout=2.0)
+        execution_order.append(name)
+        return [[0.1] * 768]
+
+    def fake_embed_query(query):
+        execution_order.append(query)
+        return [0.1] * 768
+
+    mock_client = MagicMock()
+    mock_client.embed_documents.side_effect = fake_embed_documents
+    mock_client.embed_query.side_effect = fake_embed_query
+    embedder._client = mock_client
+
+    # Thread 1 starts batch 1 (occupying capacity=1)
+    t1 = threading.Thread(target=embedder.embed_texts, args=(["batch1"],))
+    t1.start()
+    assert batch1_started.wait(timeout=2.0)
+
+    # Thread 2 queues batch 2
+    t2 = threading.Thread(target=embedder.embed_texts, args=(["batch2"],))
+    t2.start()
+    time.sleep(0.02)
+
+    # Thread 3 queues query (high priority: query_waiters > 0)
+    t3 = threading.Thread(target=embedder.embed_query, args=("high_priority_query",))
+    t3.start()
+    time.sleep(0.02)
+
+    # Now release batch 1
+    release_batch1.set()
+    t1.join()
+    t3.join()
+    t2.join()
+
+    # Query MUST execute before batch 2!
+    assert execution_order == [
+        "title: none | text: batch1",
+        "task: search result | query: high_priority_query",
+        "title: none | text: batch2",
+    ]
+
+
+def test_sparse_methods_do_not_acquire_slot_gate():
+    gate = EmbeddingSlotGate(capacity=1)
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        slot_gate=gate,
+    )
+
+    embedder.embed_sparse_texts(["some text"])
+    assert gate.active == 0
+    assert gate.query_waiters == 0
+
+    embedder.embed_sparse_query("some query")
+    assert gate.active == 0
+    assert gate.query_waiters == 0
+
+
+def test_embedding_slot_gate_blocks_by_sleeping_not_spinlocking():
+    gate = EmbeddingSlotGate(capacity=1)
+    gate.acquire_batch()
+
+    worker_started = threading.Event()
+    worker_finished = threading.Event()
+
+    def blocked_worker():
+        worker_started.set()
+        with gate.batch_slot():
+            pass
+        worker_finished.set()
+
+    t = threading.Thread(target=blocked_worker)
+    t.start()
+    assert worker_started.wait(timeout=2.0)
+
+    # Measure CPU time while the worker thread is blocked waiting
+    cpu_start = time.process_time()
+    time.sleep(0.1)
+    cpu_elapsed = time.process_time() - cpu_start
+
+    # Release the slot and join thread
+    gate.release_batch()
+    t.join(timeout=2.0)
+
+    assert worker_finished.is_set()
+    # If the thread were spinlocking, cpu_elapsed would consume ~0.1s CPU.
+    # When sleeping in Condition.wait(), process CPU time remains near 0.
+    assert cpu_elapsed < 0.05
+
+
+def test_embedding_slot_gate_three_waves_schedule():
+    capacity = 3
+    gate = EmbeddingSlotGate(capacity=capacity)
+    task_duration = 1.0
+
+    task_specs = [
+        # Wave 1: 3 batch slots
+        {"task_id": 0, "wave": 1, "type": "batch"},
+        {"task_id": 1, "wave": 1, "type": "batch"},
+        {"task_id": 2, "wave": 1, "type": "batch"},
+        # Wave 2: 1 batch slot, 2 query slots
+        {"task_id": 3, "wave": 2, "type": "batch"},
+        {"task_id": 4, "wave": 2, "type": "query"},
+        {"task_id": 5, "wave": 2, "type": "query"},
+        # Wave 3: 3 query slots
+        {"task_id": 6, "wave": 3, "type": "query"},
+        {"task_id": 7, "wave": 3, "type": "query"},
+        {"task_id": 8, "wave": 3, "type": "query"},
+    ]
+
+    records: list[dict] = []
+    records_lock = threading.Lock()
+    current_concurrent = 0
+    max_observed_concurrent = 0
+    concurrency_lock = threading.Lock()
+
+    start_wall = time.perf_counter()
+    wave1_barrier = threading.Barrier(3 + 1)
+    wave2_barrier = threading.Barrier(3 + 1)
+
+    def task_worker(spec: dict) -> None:
+        nonlocal current_concurrent, max_observed_concurrent
+        slot_cm = gate.query_slot() if spec["type"] == "query" else gate.batch_slot()
+        with slot_cm:
+            acq = time.perf_counter()
+            with concurrency_lock:
+                current_concurrent += 1
+                max_observed_concurrent = max(
+                    max_observed_concurrent, current_concurrent
+                )
+
+            if spec["wave"] == 1:
+                wave1_barrier.wait()
+            elif spec["wave"] == 2:
+                wave2_barrier.wait()
+
+            time.sleep(task_duration)
+
+            with concurrency_lock:
+                current_concurrent -= 1
+
+            rel = time.perf_counter()
+            with records_lock:
+                records.append(
+                    {
+                        "task_id": spec["task_id"],
+                        "wave": spec["wave"],
+                        "type": spec["type"],
+                        "acquired_at": acq - start_wall,
+                        "released_at": rel - start_wall,
+                    }
+                )
+
+    threads: list[threading.Thread] = []
+    # Wave 1
+    for spec in task_specs[0:3]:
+        t = threading.Thread(target=task_worker, args=(spec,))
+        threads.append(t)
+        t.start()
+    wave1_barrier.wait(timeout=5.0)
+
+    # Wave 2
+    for spec in task_specs[3:6]:
+        t = threading.Thread(target=task_worker, args=(spec,))
+        threads.append(t)
+        t.start()
+    wave2_barrier.wait(timeout=5.0 + task_duration)
+
+    # Wave 3
+    for spec in task_specs[6:9]:
+        t = threading.Thread(target=task_worker, args=(spec,))
+        threads.append(t)
+        t.start()
+
+    for t in threads:
+        t.join(timeout=task_duration * 3 + 5.0)
+
+    assert len(records) == 9
+    assert max_observed_concurrent <= capacity
+    assert gate.active == 0
+    assert gate.query_waiters == 0
+
+    wave1_acq = [r["acquired_at"] for r in records if r["wave"] == 1]
+    wave2_acq = [r["acquired_at"] for r in records if r["wave"] == 2]
+    wave3_acq = [r["acquired_at"] for r in records if r["wave"] == 3]
+
+    assert max(wave1_acq) < min(wave2_acq)
+    assert max(wave2_acq) < min(wave3_acq)

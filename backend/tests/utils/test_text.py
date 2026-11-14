@@ -1,4 +1,6 @@
-"""utils/text.py: folding, tokenising, normalising phone numbers/codes, masking phone numbers in sentences and in tool parameters."""
+"""utils/text.py: NFC/whitespace normalisation, folding, tokenising, number extraction, normalising phone numbers/codes, and masking phone numbers."""
+
+import unicodedata
 
 import pytest
 
@@ -8,16 +10,45 @@ from utils.text import (
     mask_args,
     mask_phone,
     mask_phones,
+    nfc,
+    norm_num,
     normalize_code,
     normalize_phone,
+    numbers,
+    squash,
     words,
 )
+
+
+def test_nfc_and_squash_normalise_unicode_and_whitespace():
+    decomposed = unicodedata.normalize("NFD", "Hồng   Đỏ\n\tĐà  Lạt")
+    assert nfc(decomposed) == "Hồng   Đỏ\n\tĐà  Lạt"
+    assert nfc("") == ""
+    assert squash(decomposed) == "Hồng Đỏ Đà Lạt"
+
+
+def test_norm_num_and_numbers_extract_figures():
+    assert norm_num("350.000") == "350000"
+    assert norm_num("1,5") == "15"
+    assert numbers("Giá 350.000đ, giảm 10% từ 15/10") == {"350000", "10", "15"}
 
 
 def test_fold_removes_vietnamese_accents_and_case():
     assert fold("Hồng Đỏ Đà Lạt") == "hong do da lat"
     assert fold("Đồng Tiền") == "dong tien"
     assert fold("whey Protein") == "whey protein"
+    assert fold("đổi trả") == "doi tra"
+    assert fold("QĐ-01") == "qd-01"
+    assert fold("Chính sách đổi trả") == "chinh sach doi tra"
+
+
+def test_fold_comprehensive_vietnamese_diacritics():
+    assert fold("Ăn quả nhớ kẻ trồng cây") == "an qua nho ke trong cay"
+    assert fold("Ước mơ tuổi trẻ") == "uoc mo tuoi tre"
+    assert fold("Kỳ nghỉ hè ở Phú Quốc") == "ky nghi he o phu quoc"
+    assert fold("Nguyễn Trãi, Ba Đình, Hà Nội") == "nguyen trai, ba dinh, ha noi"
+    assert fold("Đ đ Ơ ơ Ư ư Ă ă Â â Ê ê Ô ô") == "d d o o u u a a a a e e o o"
+    assert fold("") == ""
 
 
 def test_words_keeps_accents_and_drops_punctuation():
