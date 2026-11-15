@@ -55,7 +55,7 @@ class FakeClassifier:
 
 
 class FakeUC03:
-    """Like UC03Agent in everything the orchestrator relies on: writes the chat turn to memory, returns a result dict."""
+    """Like UC03Agent in everything the orchestrator relies on: writes to memory and returns a result dict."""
 
     def __init__(
         self, reply="Dạ đơn MM10131 đang giao ạ.", ungrounded=None, awaiting=False
@@ -106,7 +106,7 @@ class FakeKB:
         }
 
 
-def build(*outs, uc03=None, faq=None):
+def build(*outs, uc03=None, faq=None, enable_reviewer=False):
     clf = FakeClassifier(*outs)
     uc01 = UC01Workflow(
         classifier=clf,
@@ -119,6 +119,7 @@ def build(*outs, uc03=None, faq=None):
     ] = []  # trace của workflow tổng ghi vào đây thay vì thư mục traces/ thật
     orch = BizCareOrchestrator(
         WS,
+        enable_reviewer=enable_reviewer,
         uc01=uc01,
         uc03_factory=uc03,
         faq=faq or FaqAnswerer(factory=None),
