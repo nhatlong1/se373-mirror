@@ -97,6 +97,33 @@ class ExtractedPolicyRules(BaseModel):
     )
 
 
+class ExtractedBrandVoiceRules(BaseModel):
+    """Structured brand voice constraints extracted from `brand_voice.md` (via LLM + structural parser) and cached across the session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    polite_words: list[str] = Field(
+        default_factory=list,
+        description="Single-word polite markers or self-pronouns expected in courteous replies.",
+    )
+    polite_phrases: list[str] = Field(
+        default_factory=list,
+        description="Polite customer salutations or multi-word pronouns expected in courteous replies.",
+    )
+    forbidden_phrases: list[str] = Field(
+        default_factory=list,
+        description="Rude, dismissive, or forbidden words/phrases prohibited by brand_voice.md.",
+    )
+    min_chars: int | None = Field(
+        default=None,
+        description="Minimum character length for a valid reply; None if not specified in brand_voice.md.",
+    )
+    max_chars: int | None = Field(
+        default=None,
+        description="Maximum character length for a valid reply; None if not specified in brand_voice.md.",
+    )
+
+
 class ReviewContext(BaseModel):
     """Read-only context bundle supplied to the Reviewer Agent."""
 
@@ -111,6 +138,7 @@ class ReviewContext(BaseModel):
     policy: dict[str, Any] = Field(default_factory=dict)
     extracted_policy: ExtractedPolicyRules | None = Field(default=None)
     brand_voice: str = Field(default="")
+    extracted_brand_voice: ExtractedBrandVoiceRules | None = Field(default=None)
     verified_info: dict[str, Any] = Field(default_factory=dict)
     no_info: bool = Field(default=False)
 

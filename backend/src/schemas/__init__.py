@@ -17,6 +17,7 @@ from schemas.db_schema import (
 from schemas.reply_review import (
     CoordinationRound,
     CoordinationTrace,
+    ExtractedBrandVoiceRules,
     ExtractedPolicyRules,
     ReplyReview,
     ReviewContext,
@@ -38,6 +39,7 @@ __all__ = [
     "CoordinationTrace",
     "CustomerProfile",
     "ErrorEnvelope",
+    "ExtractedBrandVoiceRules",
     "ExtractedPolicyRules",
     "HealthResponse",
     "RFC9457Error",
