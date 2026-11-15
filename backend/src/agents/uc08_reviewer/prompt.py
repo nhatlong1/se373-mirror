@@ -153,7 +153,46 @@ Read the business's `policy.yaml` configuration and extract the exact rules into
 - `min_days_for_full_refund`: minimum advance notice days required to receive a 100% deposit refund. If not specified, return null.
 - `complaint_window_hours`: maximum hours after receiving goods/services to report defects or request returns/exchanges. If not specified, return null.
 - `forbid_unapproved_money_promises`: true if the assistant is forbidden from promising refunds, discounts, gifts, or compensation without staff approval.
-Do not invent or assume any figures not present in `policy.yaml`."""
+Do not invent or assume any figures not present in `policy.yaml`.
+
+### EXAMPLE:
+Input snippet:
+```yaml
+booking_rules:
+  consultation:
+    cancel_free_hours: 12
+  custom_order:
+    cancel_free_hours: 24
+deposit_refund:
+  tiers:
+    - min_days: 15
+      refund_percent: 100
+    - min_days: 7
+      refund_percent: 50
+    - min_days: 3
+      refund_percent: 0
+return_exchange:
+  complaint_window_hours: 48
+compensation_and_discounts:
+  agent_cannot_promise_refund_or_discount: true
+```
+
+Expected output:
+{
+  "cancel_free_hours": {
+    "consultation": 12,
+    "custom_order": 24
+  },
+  "min_days_for_any_refund": 7,
+  "min_days_for_full_refund": 15,
+  "complaint_window_hours": 48,
+  "forbid_unapproved_money_promises": true
+}
+
+### OUTPUT FORMAT CONSTRAINT (PREFILLING):
+Return ONLY the exact JSON object adhering strictly to the ExtractedPolicyRules schema.
+Do NOT output anything else: no explanations, no markdown code fences, no conversational filler, and no extra text.
+Start immediately with '{' and end with '}'."""
 
 
 def _extract_policy_from_dict(policy: dict[str, Any]) -> ExtractedPolicyRules:
@@ -247,6 +286,14 @@ def extract_policy_rules(
                     ),
                 ]
             )
+            if isinstance(extracted, dict):
+                extracted = ExtractedPolicyRules.model_validate(extracted)
+            elif isinstance(extracted, str):
+                cleaned = extracted.strip()
+                if cleaned.startswith("```"):
+                    cleaned = cleaned.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+                extracted = ExtractedPolicyRules.model_validate(json.loads(cleaned))
+
             if isinstance(extracted, ExtractedPolicyRules):
                 merged = ExtractedPolicyRules(
                     cancel_free_hours={
@@ -309,7 +356,35 @@ Read the business's `brand_voice.md` guide and extract the exact rules into the 
 - `forbidden_phrases`: list of all rude, dismissive, or forbidden words/phrases prohibited by `brand_voice.md` (e.g. `["mày", "tao", "cút", "ngu", "vớ vẩn", "lắm chuyện", "tự đi mà", "không rảnh", "tự chịu đi"]`).
 - `min_chars`: minimum character length for a reply if specified in `brand_voice.md`, otherwise null.
 - `max_chars`: maximum character length for a reply if specified in `brand_voice.md`, otherwise null.
-Do not invent or assume any rules not present in `brand_voice.md`."""
+Do not invent or assume any rules not present in `brand_voice.md`.
+
+### EXAMPLE:
+Input snippet:
+```markdown
+# Quy chuẩn xưng hô
+- Trợ lý: dùng các từ lịch sự như `dạ`, `ạ`, tự xưng là `em` hoặc `mình`.
+- Khách hàng: gọi khách hàng là `anh/chị`, `quý khách`.
+
+# Từ ngữ cấm kỵ
+- Tuyệt đối không dùng các từ thô lỗ: `mày`, `tao`, `cút`, `vớ vẩn`, `lắm chuyện`, `tự chịu đi`.
+
+# Độ dài câu trả lời
+- Mỗi câu trả lời tối thiểu 15 ký tự và tối đa 650 ký tự.
+```
+
+Expected output:
+{
+  "polite_words": ["ạ", "dạ", "em", "mình"],
+  "polite_phrases": ["anh/chị", "quý khách"],
+  "forbidden_phrases": ["cút", "lắm chuyện", "mày", "tao", "tự chịu đi", "vớ vẩn"],
+  "min_chars": 15,
+  "max_chars": 650
+}
+
+### OUTPUT FORMAT CONSTRAINT (PREFILLING):
+Return ONLY the exact JSON object adhering strictly to the ExtractedBrandVoiceRules schema.
+Do NOT output anything else: no explanations, no markdown code fences, no conversational filler, and no extra text.
+Start immediately with '{' and end with '}'."""
 
 
 def extract_brand_voice_rules(
@@ -360,6 +435,14 @@ def extract_brand_voice_rules(
                     ),
                 ]
             )
+            if isinstance(extracted, dict):
+                extracted = ExtractedBrandVoiceRules.model_validate(extracted)
+            elif isinstance(extracted, str):
+                cleaned = extracted.strip()
+                if cleaned.startswith("```"):
+                    cleaned = cleaned.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+                extracted = ExtractedBrandVoiceRules.model_validate(json.loads(cleaned))
+
             if isinstance(extracted, ExtractedBrandVoiceRules):
                 polite_w = sorted(
                     {
