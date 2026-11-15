@@ -754,6 +754,7 @@ class UC03Agent:
             "reply": str(final_reply),
             "run_id": run_id,
             "tool_calls_count": tool_calls_count,
+            "tool_outputs": tool_outputs,
             "ungrounded_facts": ungrounded,
             "messages": [
                 m.model_dump()

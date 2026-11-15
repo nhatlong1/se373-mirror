@@ -1,0 +1,76 @@
+"""UC-08 Reviewer Agent package (`ReplyReview`, `ReviewerAgent`, read-only permissions, and review loop)."""
+
+from schemas.reply_review import (
+    CoordinationRound,
+    CoordinationTrace,
+    ExtractedPolicyRules,
+    ReplyReview,
+    ReviewContext,
+    ReviewFinding,
+    ReviewRule,
+    ReviewSeverity,
+    ReviewVerdict,
+)
+
+from .agent import (
+    MAX_REVISION_ROUNDS,
+    ReviewerAgent,
+    default_reviser,
+    make_reviewer_llm,
+    run_review_loop,
+)
+from .permissions import (
+    ALLOWED_READ_SOURCES,
+    FORBIDDEN_CAPABILITIES,
+    FORBIDDEN_WRITE_OR_SEND_TOOLS,
+    REVIEWER_PERMISSIONS,
+    ReviewerPermissionManifest,
+    assert_readonly_permissions,
+    verify_reviewer_permission_config,
+)
+from .prompt import (
+    REVIEWER_SYSTEM_PROMPT,
+    SAFE_FALLBACK_REPLY,
+    BrandVoiceSpec,
+    build_reviewer_user_prompt,
+    build_revision_prompt,
+    extract_policy_rules,
+    load_workspace_brand_voice,
+    load_workspace_meta_summary,
+    load_workspace_policy,
+    parse_brand_voice_spec,
+)
+
+__all__ = [
+    "ALLOWED_READ_SOURCES",
+    "FORBIDDEN_CAPABILITIES",
+    "FORBIDDEN_WRITE_OR_SEND_TOOLS",
+    "MAX_REVISION_ROUNDS",
+    "REVIEWER_PERMISSIONS",
+    "REVIEWER_SYSTEM_PROMPT",
+    "SAFE_FALLBACK_REPLY",
+    "BrandVoiceSpec",
+    "CoordinationRound",
+    "CoordinationTrace",
+    "ExtractedPolicyRules",
+    "ReplyReview",
+    "ReviewContext",
+    "ReviewFinding",
+    "ReviewRule",
+    "ReviewSeverity",
+    "ReviewVerdict",
+    "ReviewerAgent",
+    "ReviewerPermissionManifest",
+    "assert_readonly_permissions",
+    "build_reviewer_user_prompt",
+    "build_revision_prompt",
+    "default_reviser",
+    "extract_policy_rules",
+    "load_workspace_brand_voice",
+    "load_workspace_meta_summary",
+    "load_workspace_policy",
+    "make_reviewer_llm",
+    "parse_brand_voice_spec",
+    "run_review_loop",
+    "verify_reviewer_permission_config",
+]
