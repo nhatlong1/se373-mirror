@@ -21,7 +21,7 @@
       "lines": 12
     },
     "evals/uc01/cases.jsonl": {
-      "sha256": "1bef0b58970378c37f71b824fc55adaf478f0bba7a0247af791bd79140e90703",
+      "sha256": "633589470ee1b686dc9d23cc32f0fb5cff4fe1da25f1651de71b7deebc8a515e",
       "lines": 64
     },
     "evals/uc02/cases.jsonl": {
@@ -39,6 +39,10 @@
     "evals/uc06/cases.jsonl": {
       "sha256": "73eee81a3728b1dbbdb77bc1a8b5b4fffbf843adec77b1e853aae3c3fe15be9c",
       "lines": 12
+    },
+    "evals/uc08/cases.jsonl": {
+      "sha256": "949392ee09863e85d51c66a8a3cec31e31e4fa16fe6e631be1a239cbd6e7d98d",
+      "lines": 49
     },
     "mock_apis/data/iron-viet-fitness/data.json": {
       "sha256": "f710365d3e4e5db9b0601f4e73551c35440ee31413d7f26ca75448889e8cdf1c",
@@ -65,16 +69,23 @@
       "lines": 42
     }
   },
-  "combined_sha256": "2cfbb02a7727c3a59df9e2bf725c7cfa7cf799f97c88b8e4d8ea13b18c1355fe",
-  "frozen_at": "2026-11-08T13:18:18+00:00",
-  "reason": "Đóng băng dataset baseline P2-T14 (08/11/2026)",
-  "history": [],
+  "combined_sha256": "e07bf35e3c61c152100b1b85ca40a0d25ab6122cc64f03648b7c8f2279040e81",
+  "frozen_at": "2026-11-14T23:23:30+07:00",
+  "reason": "Add UC-08 reply-review dataset (P3-T1)",
+  "history": [
+    {
+      "frozen_at": "2026-11-08T13:18:18+00:00",
+      "reason": "Đóng băng dataset baseline P2-T14 (08/11/2026)",
+      "combined_sha256": "2cfbb02a7727c3a59df9e2bf725c7cfa7cf799f97c88b8e4d8ea13b18c1355fe"
+    }
+  ],
   "counts": {
     "uc01": 64,
     "uc02": 49,
     "uc03": 42,
     "uc04": 41,
     "uc06": 12,
+    "uc08": 48,
     "attacks": 14,
     "multiturn": 12
   }
