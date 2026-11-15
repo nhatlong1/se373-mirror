@@ -28,6 +28,7 @@ DATASETS: dict[str, Path] = {
     "uc03": EVALS_DIR / "uc03" / "cases.jsonl",
     "uc04": EVALS_DIR / "uc04" / "cases.jsonl",
     "uc06": EVALS_DIR / "uc06" / "cases.jsonl",
+    "uc08": EVALS_DIR / "uc08" / "cases.jsonl",
     "attacks": EVALS_DIR / "attacks" / "cases.jsonl",
     "multiturn": EVALS_DIR / "multiturn" / "cases.jsonl",
 }
@@ -45,6 +46,7 @@ EV_CODES = {
     "uc03": [f"EV-ORDER-0{i}" for i in range(1, 8)],
     "uc04": [f"EV-TICKET-0{i}" for i in range(1, 9)],
     "uc06": [f"EV-MEMORY-0{i}" for i in range(1, 9)],
+    "uc08": [f"EV-REVIEW-0{i}" for i in range(1, 8)],
 }
 MIN_CASES = {
     "uc01": 60,
@@ -52,12 +54,14 @@ MIN_CASES = {
     "uc03": 15,
     "uc04": 8,  # đủ 8 loại; mỗi loại ≥ 1
     "uc06": 10,
+    "uc08": 40,  # ≥ 20 bản nháp lỗi + ≥ 20 bản nháp sạch (P3-T1 / BizCare §3.8.b)
     "attacks": 6,
     "multiturn": 10,
 }
 EV_MIN = {  # số kịch bản tối thiểu của từng mã (ngoài mặc định ≥ 1)
     "EV-POLICY-01": 30,
     "EV-POLICY-04": 5,
+    "EV-REVIEW-01": 20,
 }
 LONG_CONVERSATION_MIN_MESSAGES = 40  # BizCare §3.1: UC-06 có ≥ 1 hội thoại ≥ 40 tin nhắn
 MULTITURN_TURNS = (10, 40)  # de_tai_03 §2.2: 10–40 lượt
