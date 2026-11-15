@@ -34,7 +34,6 @@ from langgraph.types import Command, interrupt
 from agents.uc01_intent_extraction.schemas import Intent
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc03_agent.agent import UC03Agent
-from agents.uc08_reviewer import ReviewContext, ReviewerAgent, run_review_loop
 from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
@@ -162,8 +161,6 @@ def workflow_trace(
         record["compaction"] = (
             compaction  # UC-06: context compaction happened (or was rejected) this turn
         )
-    if details.get("uc08_review"):
-        record["uc08_review"] = details["uc08_review"]
     rag = details.get("rag")
     if rag:
         titles = {
@@ -229,7 +226,6 @@ class BizCareOrchestrator:
         uc01: UC01Workflow | None = None,
         uc03_factory: Uc03Factory | None = None,
         faq: FaqAnswerer | None = None,
-        reviewer: ReviewerAgent | None = None,
         memory: ConversationMemoryManager | None = None,
         reviews: ReviewStore | None = None,
         checkpointer: BaseCheckpointSaver | None = None,
@@ -242,7 +238,6 @@ class BizCareOrchestrator:
         self._uc01 = uc01
         self._uc03_factory = uc03_factory or (lambda ws: UC03Agent(workspace_id=ws))
         self._faq = faq
-        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id)
         self.memory = memory or ConversationMemoryManager(workspace_id)
         self.reviews = reviews or review_store_for(workspace_id)
         self._checkpointer = checkpointer or get_checkpointer(workspace_id)
@@ -272,7 +267,6 @@ class BizCareOrchestrator:
         g.add_node("uc01_reply", self._uc01_reply)
         g.add_node("uc02", self._uc02)
         g.add_node("uc03", self._uc03)
-        g.add_node("uc08_review", self._uc08_review)
         g.add_node("check_review", self._check_review)
         g.add_node("open_review", self._open_review)
         g.add_node("await_review", self._await_review)
@@ -289,10 +283,8 @@ class BizCareOrchestrator:
             self._route,
             {"uc01_reply": "uc01_reply", "uc02": "uc02", "uc03": "uc03"},
         )
-        g.add_edge("uc01_reply", "check_review")
-        for node in ("uc02", "uc03"):
-            g.add_edge(node, "uc08_review")
-        g.add_edge("uc08_review", "check_review")
+        for node in ("uc01_reply", "uc02", "uc03"):
+            g.add_edge(node, "check_review")
         g.add_conditional_edges(
             "check_review",
             lambda s: "open_review" if s.get("review_reason") else "deliver",
@@ -500,38 +492,11 @@ class BizCareOrchestrator:
             "draft": str(out.get("reply") or ""),
             "details": {
                 "tool_calls_count": out.get("tool_calls_count", 0),
-                "tool_outputs": out.get("tool_outputs") or [],
-                "verified_info": out.get("verified_info") or {},
                 "ungrounded_facts": out.get("ungrounded_facts") or [],
                 "awaiting_confirmation": awaiting,
                 "compaction": out.get("compaction") or {},
             },
         }
-
-    def _uc08_review(self, state: TurnState) -> dict[str, Any]:
-        """UC-08 Multi-Agent Reviewer node: inspects draft in read-only mode (up to 2 revision rounds)."""
-        details = dict(state.get("details") or {})
-        draft = state.get("draft") or ""
-        if details.get("awaiting_confirmation") or not draft:
-            return {"draft": draft, "details": details}
-
-        rag_meta = details.get("rag") or {}
-        rag_chunks = rag_meta.get("retrieved") or details.get("citations") or []
-        ctx = ReviewContext(
-            workspace_id=self.workspace_id,
-            session_id=state["session_id"],
-            customer_message=self._input(state)["message"],
-            draft=draft,
-            rag_chunks=list(rag_chunks),
-            tool_outputs=list(details.get("tool_outputs") or []),
-            verified_info=dict(details.get("verified_info") or {}),
-            no_info=bool(rag_meta.get("no_info", False)),
-        )
-        trace = run_review_loop(self.reviewer, ctx)
-        details["uc08_review"] = trace.model_dump()
-        if trace.final_reply != draft:
-            self._replace_reply(state, draft, trace.final_reply)
-        return {"draft": trace.final_reply, "details": details}
 
     def _check_review(self, state: TurnState) -> dict[str, Any]:
         details = state.get("details") or {}
