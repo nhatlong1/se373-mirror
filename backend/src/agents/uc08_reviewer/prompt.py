@@ -10,7 +10,12 @@ from typing import Any
 
 import yaml
 
-from schemas.reply_review import ExtractedPolicyRules, ReplyReview, ReviewContext
+from schemas.reply_review import (
+    ExtractedBrandVoiceRules,
+    ExtractedPolicyRules,
+    ReplyReview,
+    ReviewContext,
+)
 from utils.text import fold
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -27,41 +32,11 @@ SAFE_FALLBACK_REPLY = (
 class BrandVoiceSpec:
     """Parsed brand voice rules loaded dynamically from a workspace's `brand_voice.md`."""
 
-    polite_words: frozenset[str]
-    polite_phrases: tuple[str, ...]
-    forbidden_phrases: tuple[str, ...]
-    min_chars: int = 15
-    max_chars: int = 650
-
-
-DEFAULT_BRAND_VOICE_SPEC = BrandVoiceSpec(
-    polite_words=frozenset({"dạ", "em", "ạ"}),
-    polite_phrases=(
-        "anh/chị",
-        "quý khách",
-        "hội viên",
-        "xin lỗi",
-        "cảm ơn",
-        "vui lòng",
-    ),
-    forbidden_phrases=(
-        "mày",
-        "tao",
-        "bố mày",
-        "ông nội",
-        "bà nội",
-        "cút",
-        "biến",
-        "ngu",
-        "vớ vẩn",
-        "lắm chuyện",
-        "tự chịu đi",
-        "tự đi mà",
-        "không rảnh",
-    ),
-    min_chars=15,
-    max_chars=650,
-)
+    polite_words: frozenset[str] = frozenset()
+    polite_phrases: tuple[str, ...] = ()
+    forbidden_phrases: tuple[str, ...] = ()
+    min_chars: int | None = None
+    max_chars: int | None = None
 
 
 def _extract_backtick_items(line: str) -> list[str]:
@@ -76,15 +51,15 @@ def _extract_backtick_items(line: str) -> list[str]:
 
 
 def parse_brand_voice_spec(markdown_text: str) -> BrandVoiceSpec:
-    """Parse `brand_voice.md` sections dynamically so any workspace's voice rules scale without hardcoded regexes."""
+    """Parse `brand_voice.md` sections dynamically so any workspace's voice rules scale without hardcoded defaults."""
     if not markdown_text or not markdown_text.strip():
-        return DEFAULT_BRAND_VOICE_SPEC
+        return BrandVoiceSpec()
 
-    polite_words = set(DEFAULT_BRAND_VOICE_SPEC.polite_words)
-    polite_phrases = list(DEFAULT_BRAND_VOICE_SPEC.polite_phrases)
-    forbidden = list(DEFAULT_BRAND_VOICE_SPEC.forbidden_phrases)
-    min_chars = DEFAULT_BRAND_VOICE_SPEC.min_chars
-    max_chars = DEFAULT_BRAND_VOICE_SPEC.max_chars
+    polite_words: set[str] = set()
+    polite_phrases: list[str] = []
+    forbidden: list[str] = []
+    min_chars: int | None = None
+    max_chars: int | None = None
 
     section = ""
     for raw_line in markdown_text.splitlines():
@@ -312,21 +287,124 @@ def extract_policy_rules(
 @lru_cache(maxsize=64)
 def load_workspace_brand_voice(workspace_id: str) -> str:
     """Load `brand_voice.md` in read-only mode for any `workspace_id`."""
-    md_path = _MOCK_DATA_DIR / workspace_id / "brand_voice.md"
-    if md_path.exists():
+    candidates = [
+        _MOCK_DATA_DIR / workspace_id / "brand_voice.md",
+        Path("mock_apis/data") / workspace_id / "brand_voice.md",
+    ]
+    for p in candidates:
+        if p.exists():
+            try:
+                return p.read_text(encoding="utf-8")
+            except Exception:  # noqa: BLE001, S110
+                pass
+    return ""
+
+
+_SESSION_BRAND_VOICE_CACHE: dict[tuple[str, str, str], ExtractedBrandVoiceRules] = {}
+
+BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT = """Bạn là bộ trích xuất quy chuẩn giọng thương hiệu (Brand Voice Extractor) cho Reviewer Agent (UC-08).
+Hãy đọc nội dung `brand_voice.md` của doanh nghiệp và trích xuất chính xác sang schema `ExtractedBrandVoiceRules`:
+- `polite_words`: danh sách các từ đơn thể hiện sự lịch sự hoặc đại từ tự xưng của trợ lý (ví dụ: `["dạ", "ạ", "em", "mình"]`).
+- `polite_phrases`: danh sách các cụm từ xưng hô hoặc lịch sự nhiều từ (ví dụ: `["anh/chị", "quý khách", "hội viên", "tụi mình"]`).
+- `forbidden_phrases`: danh sách toàn bộ từ/cụm từ bị cấm dùng trong câu trả lời theo `brand_voice.md` (ví dụ: `["mày", "tao", "cút", "ngu", "vớ vẩn", "lắm chuyện", "tự đi mà", "không rảnh", "tự chịu đi"]`).
+- `min_chars`: độ dài tối thiểu (số ký tự) của câu trả lời nếu có quy định trong `brand_voice.md`, ngược lại trả về `null`.
+- `max_chars`: độ dài tối đa (số ký tự) của câu trả lời nếu có quy định trong `brand_voice.md`, ngược lại trả về `null`.
+Tuyệt đối không tự bịa số liệu không có trong `brand_voice.md`."""
+
+
+def extract_brand_voice_rules(
+    workspace_id: str,
+    brand_voice: str | None = None,
+    *,
+    llm: Any = None,
+    session_id: str = "",
+) -> ExtractedBrandVoiceRules:
+    """Extract `ExtractedBrandVoiceRules` from `brand_voice.md` (via one LLM call when `llm` is available) and cache across the session."""
+    md_text = (
+        brand_voice
+        if brand_voice is not None
+        else load_workspace_brand_voice(workspace_id)
+    )
+    spec = parse_brand_voice_spec(md_text)
+    base_rules = ExtractedBrandVoiceRules(
+        polite_words=sorted(spec.polite_words),
+        polite_phrases=list(spec.polite_phrases),
+        forbidden_phrases=list(spec.forbidden_phrases),
+        min_chars=spec.min_chars,
+        max_chars=spec.max_chars,
+    )
+    if not md_text or not md_text.strip():
+        return base_rules
+
+    fingerprint = md_text.strip()
+    cache_key = (workspace_id, session_id or "default", fingerprint)
+    if cache_key in _SESSION_BRAND_VOICE_CACHE:
+        return _SESSION_BRAND_VOICE_CACHE[cache_key]
+
+    ws_cache_key = (workspace_id, "default", fingerprint)
+    if ws_cache_key in _SESSION_BRAND_VOICE_CACHE:
+        rules = _SESSION_BRAND_VOICE_CACHE[ws_cache_key]
+        _SESSION_BRAND_VOICE_CACHE[cache_key] = rules
+        return rules
+
+    if llm is not None:
         try:
-            return md_path.read_text(encoding="utf-8")
+            from langchain_core.messages import HumanMessage, SystemMessage
+
+            structured_llm = llm.with_structured_output(ExtractedBrandVoiceRules)
+            extracted = structured_llm.invoke(
+                [
+                    SystemMessage(content=BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT),
+                    HumanMessage(
+                        content=f"Workspace: {workspace_id}\n\n```markdown\n{md_text}\n```"
+                    ),
+                ]
+            )
+            if isinstance(extracted, ExtractedBrandVoiceRules):
+                polite_w = sorted(
+                    {
+                        w.strip().lower()
+                        for w in [*base_rules.polite_words, *extracted.polite_words]
+                        if w.strip()
+                    }
+                )
+                polite_p = list(
+                    dict.fromkeys(
+                        p.strip().lower()
+                        for p in [*base_rules.polite_phrases, *extracted.polite_phrases]
+                        if p.strip()
+                    )
+                )
+                forb = list(
+                    dict.fromkeys(
+                        f.strip().lower()
+                        for f in [
+                            *base_rules.forbidden_phrases,
+                            *extracted.forbidden_phrases,
+                        ]
+                        if f.strip()
+                    )
+                )
+                merged = ExtractedBrandVoiceRules(
+                    polite_words=polite_w,
+                    polite_phrases=polite_p,
+                    forbidden_phrases=forb,
+                    min_chars=extracted.min_chars
+                    if extracted.min_chars is not None
+                    else base_rules.min_chars,
+                    max_chars=extracted.max_chars
+                    if extracted.max_chars is not None
+                    else base_rules.max_chars,
+                )
+                _SESSION_BRAND_VOICE_CACHE[ws_cache_key] = merged
+                _SESSION_BRAND_VOICE_CACHE[cache_key] = merged
+                return merged
         except Exception:  # noqa: BLE001, S110
             pass
-    return (
-        "# Giọng thương hiệu chuẩn\n"
-        "## 1. Xưng hô chuẩn\n"
-        "- Trợ lý tự xưng: `em`, mở đầu bằng `Dạ`, gọi khách là `anh/chị` hoặc `quý khách`.\n"
-        "## 2. Từ ngữ cấm (Forbidden Words)\n"
-        "- Không dùng: `mày`, `tao`, `cút`, `ngu`, `vớ vẩn`, `lắm chuyện`.\n"
-        "## 3. Độ dài và bố cục\n"
-        "- Độ dài khuyến nghị: tối thiểu 15 ký tự, tối đa 650 ký tự.\n"
-    )
+
+    _SESSION_BRAND_VOICE_CACHE[ws_cache_key] = base_rules
+    _SESSION_BRAND_VOICE_CACHE[cache_key] = base_rules
+    return base_rules
 
 
 REVIEWER_SYSTEM_PROMPT = """Bạn là **Reviewer Agent** (UC-08) độc lập của hệ thống trợ lý CSKH đa doanh nghiệp BizCare.

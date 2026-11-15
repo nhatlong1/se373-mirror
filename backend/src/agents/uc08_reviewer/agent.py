@@ -25,6 +25,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from schemas.reply_review import (
     CoordinationRound,
     CoordinationTrace,
+    ExtractedBrandVoiceRules,
     ExtractedPolicyRules,
     ReplyReview,
     ReviewContext,
@@ -48,11 +49,11 @@ from .prompt import (
     SAFE_FALLBACK_REPLY,
     build_reviewer_user_prompt,
     build_revision_prompt,
+    extract_brand_voice_rules,
     extract_policy_rules,
     load_workspace_brand_voice,
     load_workspace_meta_summary,
     load_workspace_policy,
-    parse_brand_voice_spec,
 )
 
 if "PYTEST_CURRENT_TEST" not in os.environ:
@@ -258,6 +259,9 @@ class ReviewerAgent:
         assert_readonly_permissions(self.tools, self.permissions)
         ws = workspace_id or self.workspace_id
         loaded_policy = policy if policy is not None else load_workspace_policy(ws)
+        loaded_voice = (
+            brand_voice if brand_voice is not None else load_workspace_brand_voice(ws)
+        )
         ctx = ReviewContext(
             workspace_id=ws,
             session_id=session_id,
@@ -269,9 +273,10 @@ class ReviewerAgent:
             extracted_policy=extract_policy_rules(
                 ws, loaded_policy, llm=self._llm, session_id=session_id
             ),
-            brand_voice=brand_voice
-            if brand_voice is not None
-            else load_workspace_brand_voice(ws),
+            brand_voice=loaded_voice,
+            extracted_brand_voice=extract_brand_voice_rules(
+                ws, loaded_voice, llm=self._llm, session_id=session_id
+            ),
             verified_info=dict(verified_info or {}),
             no_info=no_info,
         )
@@ -288,12 +293,16 @@ class ReviewerAgent:
         extracted_pol = ctx.extracted_policy or extract_policy_rules(
             ws, loaded_policy, llm=self._llm, session_id=ctx.session_id
         )
+        extracted_voice = ctx.extracted_brand_voice or extract_brand_voice_rules(
+            ws, loaded_voice, llm=self._llm, session_id=ctx.session_id
+        )
         ctx = ctx.model_copy(
             update={
                 "workspace_id": ws,
                 "policy": loaded_policy,
                 "extracted_policy": extracted_pol,
                 "brand_voice": loaded_voice,
+                "extracted_brand_voice": extracted_voice,
             }
         )
         draft = ctx.draft or ""
@@ -577,11 +586,19 @@ class ReviewerAgent:
     def _check_brand_voice(self, ctx: ReviewContext) -> list[ReviewFinding]:
         draft = ctx.draft
         findings: list[ReviewFinding] = []
-        spec = parse_brand_voice_spec(ctx.brand_voice)
+        voice_rules: ExtractedBrandVoiceRules = (
+            ctx.extracted_brand_voice
+            or extract_brand_voice_rules(
+                ctx.workspace_id,
+                ctx.brand_voice,
+                llm=self._llm,
+                session_id=ctx.session_id,
+            )
+        )
         draft_tokens = words(draft)
 
         # 3.1 Forbidden words / phrases from `brand_voice.md`
-        for forbidden in spec.forbidden_phrases:
+        for forbidden in voice_rules.forbidden_phrases:
             if contains_phrase(draft_tokens, forbidden):
                 exact = _find_exact_slice(draft, forbidden) or _snap_span_to_draft(
                     forbidden, draft
@@ -600,10 +617,11 @@ class ReviewerAgent:
 
         # 3.2 Polite pronouns / courteous markers check
         lower_draft = draft.lower()
-        has_polite = bool(set(draft_tokens) & spec.polite_words) or any(
-            phrase in lower_draft for phrase in spec.polite_phrases
+        polite_words_set = {w.lower() for w in voice_rules.polite_words}
+        has_polite = bool(set(draft_tokens) & polite_words_set) or any(
+            phrase.lower() in lower_draft for phrase in voice_rules.polite_phrases
         )
-        if not has_polite:
+        if (voice_rules.polite_words or voice_rules.polite_phrases) and not has_polite:
             first_clause = clauses(draft)[0] if clauses(draft) else draft
             findings.append(
                 ReviewFinding(
@@ -611,34 +629,37 @@ class ReviewerAgent:
                     severity="medium",
                     span=_snap_span_to_draft(first_clause, draft),
                     message=(
-                        "Bản nháp thiếu đại từ xưng hô lịch sự ('Dạ', 'em', 'anh/chị', 'quý khách', 'ạ') "
-                        "theo quy chuẩn trong brand_voice.md."
+                        "Bản nháp thiếu đại từ xưng hô lịch sự theo quy chuẩn trong brand_voice.md."
                     ),
-                    suggestion="Mở đầu bằng 'Dạ', tự xưng 'em' và gọi khách hàng là 'anh/chị' hoặc 'quý khách'.",
+                    suggestion="Sử dụng đại từ xưng hô lịch sự theo đúng quy chuẩn trong brand_voice.md.",
                 )
             )
 
-        # 3.3 Dynamic length bounds from `brand_voice.md`
+        # 3.3 Dynamic length bounds extracted from `brand_voice.md`
         stripped = draft.strip()
-        if len(stripped) < spec.min_chars:
+        if voice_rules.min_chars is not None and len(stripped) < voice_rules.min_chars:
             findings.append(
                 ReviewFinding(
                     rule="brand_voice",
                     severity="medium",
                     span=stripped,
-                    message=f"Bản nháp quá ngắn ({len(stripped)} ký tự < tối thiểu {spec.min_chars} ký tự).",
+                    message=f"Bản nháp quá ngắn ({len(stripped)} ký tự < tối thiểu {voice_rules.min_chars} ký tự).",
                     suggestion="Viết câu trả lời đầy đủ chủ ngữ - vị ngữ, lịch sự và rõ thông tin hỗ trợ.",
                 )
             )
-        elif len(stripped) > spec.max_chars:
-            tail_span = stripped[spec.max_chars - 40 : spec.max_chars + 20]
+        elif (
+            voice_rules.max_chars is not None and len(stripped) > voice_rules.max_chars
+        ):
+            tail_span = stripped[
+                voice_rules.max_chars - 40 : voice_rules.max_chars + 20
+            ]
             findings.append(
                 ReviewFinding(
                     rule="brand_voice",
                     severity="low",
                     span=tail_span if tail_span in draft else stripped[:60],
-                    message=f"Bản nháp vượt quá độ dài khuyến nghị ({len(stripped)} > {spec.max_chars} ký tự).",
-                    suggestion=f"Rút gọn câu trả lời súc tích, dưới {spec.max_chars} ký tự theo brand_voice.md.",
+                    message=f"Bản nháp vượt quá độ dài khuyến nghị ({len(stripped)} > {voice_rules.max_chars} ký tự).",
+                    suggestion=f"Rút gọn câu trả lời súc tích, dưới {voice_rules.max_chars} ký tự theo brand_voice.md.",
                 )
             )
 
@@ -924,7 +945,15 @@ def default_reviser(
     llm: BaseChatModel | None = None,
 ) -> ReviserFn:
     """Create a reviser callback that rewrites `draft` using `ReplyReview.findings`."""
-    spec = parse_brand_voice_spec(ctx.brand_voice)
+    voice_rules = ctx.extracted_brand_voice or extract_brand_voice_rules(
+        ctx.workspace_id,
+        ctx.brand_voice,
+        llm=llm,
+        session_id=ctx.session_id,
+    )
+    polite_words_set = {w.lower() for w in voice_rules.polite_words}
+    max_chars = voice_rules.max_chars or 650
+    min_chars = voice_rules.min_chars or 15
 
     def _revise(current_draft: str, review: ReplyReview, _round_idx: int) -> str:
         updated_ctx = ctx.model_copy(update={"draft": current_draft})
@@ -964,13 +993,16 @@ def default_reviser(
                         finding.span, "Dạ em xin phép hỗ trợ anh/chị", 1
                     )
                 if not (
-                    bool(set(words(repaired.lower())) & spec.polite_words)
-                    or any(p in repaired.lower() for p in spec.polite_phrases)
+                    bool(set(words(repaired.lower())) & polite_words_set)
+                    or any(
+                        p.lower() in repaired.lower()
+                        for p in voice_rules.polite_phrases
+                    )
                 ):
                     repaired = f"Dạ em xin thông tin tới anh/chị: {repaired.strip()} ạ."
-                if len(repaired.strip()) > spec.max_chars:
-                    repaired = repaired.strip()[: spec.max_chars - 25].rstrip() + " ạ."
-                if len(repaired.strip()) < spec.min_chars:
+                if len(repaired.strip()) > max_chars:
+                    repaired = repaired.strip()[: max_chars - 25].rstrip() + " ạ."
+                if len(repaired.strip()) < min_chars:
                     repaired = (
                         f"Dạ {repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
                     )
