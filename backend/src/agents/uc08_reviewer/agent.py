@@ -963,8 +963,10 @@ def default_reviser(
                     [
                         SystemMessage(
                             content=(
-                                "Bạn là trợ lý CSKH chính của BizCare. Hãy sửa lại bản nháp theo đúng "
-                                "phản hồi có cấu trúc (ReplyReview.findings) từ Reviewer Agent."
+                                "You are BizCare's primary Customer Service Assistant. "
+                                "Rewrite the candidate draft following the structured feedback "
+                                "(ReplyReview.findings) from the Reviewer Agent. "
+                                "Respond in polite, natural Vietnamese."
                             )
                         ),
                         HumanMessage(

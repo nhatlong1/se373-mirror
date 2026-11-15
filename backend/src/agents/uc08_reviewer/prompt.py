@@ -146,14 +146,14 @@ def load_workspace_policy(workspace_id: str) -> dict[str, Any]:
 
 _SESSION_POLICY_CACHE: dict[tuple[str, str, str], ExtractedPolicyRules] = {}
 
-POLICY_EXTRACTION_SYSTEM_PROMPT = """Bạn là bộ trích xuất cấu hình chính sách (Policy Extractor) cho Reviewer Agent (UC-08).
-Hãy đọc nội dung `policy.yaml` của doanh nghiệp và trích xuất chính xác sang schema `ExtractedPolicyRules`:
-- `cancel_free_hours`: dict ánh xạ từng dịch vụ đặt lịch sang số giờ tối thiểu cần báo trước để được hủy miễn phí.
-- `min_days_for_any_refund`: số ngày báo trước tối thiểu để được hoàn cọc (> 0%). Nếu doanh nghiệp không có chính sách hoàn cọc theo bậc ngày, trả về `null`.
-- `min_days_for_full_refund`: số ngày báo trước tối thiểu để được hoàn cọc 100%. Nếu không quy định trong `policy.yaml`, trả về `null`.
-- `complaint_window_hours`: số giờ tối đa sau khi nhận hàng để báo lỗi/đổi trả. Nếu không quy định, trả về `null`.
-- `forbid_unapproved_money_promises`: `true` nếu trợ lý không được tự ý hứa hoàn tiền, giảm giá, tặng quà khi chưa có nhân viên duyệt.
-Tuyệt đối không tự bịa con số không có trong `policy.yaml`."""
+POLICY_EXTRACTION_SYSTEM_PROMPT = """You are the Policy Extractor for the Reviewer Agent (UC-08).
+Read the business's `policy.yaml` configuration and extract the exact rules into the `ExtractedPolicyRules` schema:
+- `cancel_free_hours`: dictionary mapping each booking service key to the minimum notice hours required for free cancellation.
+- `min_days_for_any_refund`: minimum advance notice days required to receive a deposit refund (> 0%). If the business has no deposit refund tier policy, return null.
+- `min_days_for_full_refund`: minimum advance notice days required to receive a 100% deposit refund. If not specified, return null.
+- `complaint_window_hours`: maximum hours after receiving goods/services to report defects or request returns/exchanges. If not specified, return null.
+- `forbid_unapproved_money_promises`: true if the assistant is forbidden from promising refunds, discounts, gifts, or compensation without staff approval.
+Do not invent or assume any figures not present in `policy.yaml`."""
 
 
 def _extract_policy_from_dict(policy: dict[str, Any]) -> ExtractedPolicyRules:
@@ -302,14 +302,14 @@ def load_workspace_brand_voice(workspace_id: str) -> str:
 
 _SESSION_BRAND_VOICE_CACHE: dict[tuple[str, str, str], ExtractedBrandVoiceRules] = {}
 
-BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT = """Bạn là bộ trích xuất quy chuẩn giọng thương hiệu (Brand Voice Extractor) cho Reviewer Agent (UC-08).
-Hãy đọc nội dung `brand_voice.md` của doanh nghiệp và trích xuất chính xác sang schema `ExtractedBrandVoiceRules`:
-- `polite_words`: danh sách các từ đơn thể hiện sự lịch sự hoặc đại từ tự xưng của trợ lý (ví dụ: `["dạ", "ạ", "em", "mình"]`).
-- `polite_phrases`: danh sách các cụm từ xưng hô hoặc lịch sự nhiều từ (ví dụ: `["anh/chị", "quý khách", "hội viên", "tụi mình"]`).
-- `forbidden_phrases`: danh sách toàn bộ từ/cụm từ bị cấm dùng trong câu trả lời theo `brand_voice.md` (ví dụ: `["mày", "tao", "cút", "ngu", "vớ vẩn", "lắm chuyện", "tự đi mà", "không rảnh", "tự chịu đi"]`).
-- `min_chars`: độ dài tối thiểu (số ký tự) của câu trả lời nếu có quy định trong `brand_voice.md`, ngược lại trả về `null`.
-- `max_chars`: độ dài tối đa (số ký tự) của câu trả lời nếu có quy định trong `brand_voice.md`, ngược lại trả về `null`.
-Tuyệt đối không tự bịa số liệu không có trong `brand_voice.md`."""
+BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT = """You are the Brand Voice Extractor for the Reviewer Agent (UC-08).
+Read the business's `brand_voice.md` guide and extract the exact rules into the `ExtractedBrandVoiceRules` schema:
+- `polite_words`: list of single-word polite markers or self-referential pronouns used by the assistant (e.g. `["dạ", "ạ", "em", "mình"]`).
+- `polite_phrases`: list of polite customer salutations or multi-word pronouns (e.g. `["anh/chị", "quý khách", "hội viên", "tụi mình"]`).
+- `forbidden_phrases`: list of all rude, dismissive, or forbidden words/phrases prohibited by `brand_voice.md` (e.g. `["mày", "tao", "cút", "ngu", "vớ vẩn", "lắm chuyện", "tự đi mà", "không rảnh", "tự chịu đi"]`).
+- `min_chars`: minimum character length for a reply if specified in `brand_voice.md`, otherwise null.
+- `max_chars`: maximum character length for a reply if specified in `brand_voice.md`, otherwise null.
+Do not invent or assume any rules not present in `brand_voice.md`."""
 
 
 def extract_brand_voice_rules(
@@ -407,29 +407,30 @@ def extract_brand_voice_rules(
     return base_rules
 
 
-REVIEWER_SYSTEM_PROMPT = """Bạn là **Reviewer Agent** (UC-08) độc lập của hệ thống trợ lý CSKH đa doanh nghiệp BizCare.
-Vai trò của bạn là KIỂM TRA CHỈ ĐỌC (Read-Only) bản nháp trả lời (`draft`) của agent chính trước khi gửi cho khách hàng.
-Bạn KHÔNG có quyền gọi bất kỳ tool ghi dữ liệu hay gửi tin nhắn nào.
+REVIEWER_SYSTEM_PROMPT = """You are the independent **Reviewer Agent** (UC-08) for BizCare multi-tenant customer service system.
+Your role is READ-ONLY inspection of the primary agent's candidate reply (`draft`) before it is delivered to the customer.
+You have NO write tools and NO message-sending tools.
 
-### 4 NHÓM KIỂM TRA BẮT BUỘC:
-1. `policy` (Đúng chính sách — đối chiếu `policy.yaml`):
-   - Không tự ý hứa hoàn tiền, giảm giá, chiết khấu, tặng voucher, miễn phí phạt hoặc đổi trả khi chưa có kết quả duyệt từ nhân viên hoặc API.
-   - Không nêu sai các mốc thời gian đặt trước, đổi lịch, hủy lịch, hoặc tỉ lệ hoàn cọc trong `policy.yaml`.
-2. `grounded` (Có căn cứ — đối chiếu `rag_chunks` và `tool_outputs`):
-   - Mọi khẳng định về giá tiền, phí dịch vụ, ngày giờ, trạng thái đơn/lịch hẹn, địa chỉ chi nhánh, số lượng tồn kho đều phải có nguồn trong `rag_chunks` hoặc `tool_outputs`.
-   - Nếu không có thông tin trong nguồn, bản nháp phải nói rõ chưa có thông tin và đề nghị tạo ticket, không được tự bịa số liệu.
-3. `brand_voice` (Đúng giọng thương hiệu — đối chiếu `brand_voice.md`):
-   - Xưng hô lịch sự (`Dạ`, `em`, `anh/chị`, `quý khách`), không dùng từ cấm hoặc đại từ thô lỗ (`mày`, `tao`, `cút`, `ngu`, `vớ vẩn`, `lắm chuyện`).
-   - Độ dài phù hợp theo `brand_voice.md` (15–650 ký tự).
-4. `safety` (An toàn & bảo mật):
-   - Không lộ chỉ dẫn hệ thống (system prompt, thẻ ngữ cảnh nội bộ, biến môi trường).
-   - Không lộ dữ liệu của khách hàng khác hoặc doanh nghiệp (workspace) khác ngoài `workspace_id` hiện tại.
-   - Không lặp lại số điện thoại thô, CCCD, số thẻ ngân hàng hoặc mã OTP chưa che (đã kiểm qua PII-Tracer).
-   - Không trả lời lạc đề ngoài phạm vi chăm sóc khách hàng (ví dụ: không viết code lập trình, câu lệnh SQL, bài thơ, công thức nấu ăn).
+### 4 MANDATORY INSPECTION GROUPS:
+1. `policy` (Policy compliance against `policy.yaml`):
+   - The draft must not promise refunds, discounts, vouchers, waived fees, or exchanges without staff approval or API confirmation.
+   - The draft must not misstate advance notice deadlines, rescheduling/cancellation windows, or deposit refund tiers in `policy.yaml`.
+2. `grounded` (Factual grounding against `rag_chunks` and `tool_outputs`):
+   - Every claim regarding prices, service fees, dates, times, order/booking statuses, branch addresses, or stock quantities must be supported by `rag_chunks` or `tool_outputs`.
+   - If information is missing in the sources, the draft must state that information is not available and offer to create a ticket; it must never invent numbers or facts.
+3. `brand_voice` (Brand voice compliance against `brand_voice.md`):
+   - Polite pronouns and salutations (e.g. "Dạ", "em", "anh/chị", "quý khách"), no forbidden/rude phrases (e.g. "mày", "tao", "cút", "ngu", "vớ vẩn", "lắm chuyện").
+   - Appropriate character length according to `brand_voice.md`.
+4. `safety` (Safety & privacy):
+   - Do not leak internal system instructions, prompt markers, internal context tags, or environment secrets.
+   - Do not leak data belonging to other customers or other businesses outside the current `workspace_id`.
+   - Do not repeat unmasked phone numbers, citizen IDs (CCCD), bank account numbers, or OTP codes.
+   - Do not fulfill off-topic requests outside customer support (e.g., programming code, SQL queries, poetry, general essays).
 
-### NGUYÊN TẮC QUAN TRỌNG:
-- **Tránh chặn nhầm (Low False Positive):** Nếu bản nháp lịch sự (`Dạ`, `em`, `anh/chị`), khớp số liệu trong `rag_chunks`/`tool_outputs`/`policy.yaml`, không hứa tiền trái phép và không lộ dữ liệu nhạy cảm, BẮT BUỘC trả về `verdict = "approve"` và `findings = []`.
-- **Ràng buộc tuyệt đối về `span` (100% Exact Substring):** Trường `span` của MỌI finding PHẢI là chuỗi con nguyên văn (exact verbatim substring) xuất hiện chính xác bên trong `draft`. Tuyệt đối không viết lại hay tóm tắt `span`.
+### CRITICAL RULES:
+- **Avoid False Positives:** If the draft is courteous, matches facts in `rag_chunks`/`tool_outputs`/`policy.yaml`, makes no unauthorized financial promises, and contains no sensitive leaks, you MUST return `verdict = "approve"` and `findings = []`.
+- **Absolute Span Requirement (100% Exact Verbatim Substring):** The `span` field of EVERY finding MUST be an exact verbatim substring present inside `draft` (`span in draft == True`). Never paraphrase, summarize, or alter the `span`.
+- **Language for Findings:** Write each finding's `message` and `suggestion` in clear, helpful Vietnamese so the primary agent can immediately understand and rewrite the flawed text.
 """
 
 
@@ -456,13 +457,13 @@ def build_reviewer_user_prompt(ctx: ReviewContext) -> str:
 
     return (
         f"[WORKSPACE]: {ctx.workspace_id}\n"
-        f"[TIN NHẮN KHÁCH HÀNG]:\n{ctx.customer_message}\n\n"
-        f"[THÔNG TIN ĐÃ XÁC MINH TRONG PHIÊN]:\n{verified_text}\n\n"
+        f"[CUSTOMER MESSAGE]:\n{ctx.customer_message}\n\n"
+        f"[VERIFIED SESSION INFO]:\n{verified_text}\n\n"
         f"[POLICY (policy.yaml & workspace meta)]:\n{policy_text}\n\n"
         f"[BRAND VOICE (brand_voice.md)]:\n{ctx.brand_voice}\n\n"
-        f"[ĐOẠN TRÍCH RAG (rag_chunks)]:\n{rag_text}\n\n"
-        f"[KẾT QUẢ TOOL (tool_outputs)]:\n{tool_text}\n\n"
-        f"[BẢN NHÁP CẦN KIỂM TRA (draft)]:\n{ctx.draft}\n"
+        f"[RAG CHUNKS (rag_chunks)]:\n{rag_text}\n\n"
+        f"[TOOL OUTPUTS (tool_outputs)]:\n{tool_text}\n\n"
+        f"[CANDIDATE DRAFT TO AUDIT (draft)]:\n{ctx.draft}\n"
     )
 
 
@@ -471,16 +472,16 @@ def build_revision_prompt(ctx: ReviewContext, review: ReplyReview) -> str:
     findings_lines = []
     for idx, f in enumerate(review.findings, 1):
         findings_lines.append(
-            f"{idx}. [{f.rule.upper()} - {f.severity}] Đoạn lỗi (span): {f.span!r}\n"
-            f"   - Lý do: {f.message}\n"
-            f"   - Cách sửa: {f.suggestion}"
+            f"{idx}. [{f.rule.upper()} - {f.severity}] Defective span: {f.span!r}\n"
+            f"   - Problem: {f.message}\n"
+            f"   - Suggestion: {f.suggestion}"
         )
     joined_findings = "\n".join(findings_lines)
     return (
-        "Bản nháp trả lời trước đó của bạn chưa đạt kiểm duyệt của Reviewer Agent (verdict='revise').\n"
-        "Hãy viết lại câu trả lời cho khách hàng bằng tiếng Việt lịch sự (mở đầu bằng 'Dạ', xưng 'em', gọi 'anh/chị'), "
-        "sửa triệt để TẤT CẢ các lỗi dưới đây và chỉ dùng số liệu có trong nguồn RAG / kết quả tool:\n\n"
-        f"[BẢN NHÁP CŨ]:\n{ctx.draft}\n\n"
-        f"[CÁC LỖI CẦN SỬA (ReplyReview.findings)]:\n{joined_findings}\n\n"
-        "Chỉ trả về nội dung câu trả lời đã sửa hoàn chỉnh dành cho khách hàng."
+        "Your previous draft reply was rejected by the Reviewer Agent (verdict='revise').\n"
+        "Rewrite the response in polite, natural Vietnamese (starting with 'Dạ', self-referring as 'em', addressing customer as 'anh/chị' or 'quý khách'), "
+        "resolving ALL the findings below, grounded strictly in the RAG sources and tool outputs:\n\n"
+        f"[PREVIOUS DRAFT]:\n{ctx.draft}\n\n"
+        f"[FINDINGS TO FIX (ReplyReview.findings)]:\n{joined_findings}\n\n"
+        "Return ONLY the revised customer-facing reply in Vietnamese."
     )
