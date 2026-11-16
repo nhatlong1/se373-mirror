@@ -5,7 +5,7 @@ STRICT CONSTRAINT: No regular expressions are used in this file.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING
 
 from fastapi import Depends, Header, Request
 
@@ -19,7 +19,9 @@ if TYPE_CHECKING:
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
 HEADER_SESSION_TOKEN = "X-Session-Token"
-VALID_WORKSPACE_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+VALID_WORKSPACE_CHARS = set(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+)
 
 
 def _validate_workspace_id(raw_id: str) -> str:
@@ -35,7 +37,9 @@ def _validate_workspace_id(raw_id: str) -> str:
         BadRequestError: If the format fails character set or length bounds.
     """
     cleaned_id = raw_id.strip()
-    if not (1 <= len(cleaned_id) <= 64) or any(c not in VALID_WORKSPACE_CHARS for c in cleaned_id):
+    if not (1 <= len(cleaned_id) <= 64) or any(
+        c not in VALID_WORKSPACE_CHARS for c in cleaned_id
+    ):
         raise BadRequestError(
             detail=(
                 f"Invalid '{HEADER_WORKSPACE_ID}' format. "
@@ -107,7 +111,9 @@ def get_auth_service_dep() -> AuthService:
 def get_current_user_optional(
     authorization: str | None = Header(default=None, description="Bearer token"),
     x_session_token: str | None = Header(default=None, alias=HEADER_SESSION_TOKEN),
-    x_user_role: str | None = Header(default=None, alias="X-User-Role", description="Test/mock role bypass"),
+    x_user_role: str | None = Header(
+        default=None, alias="X-User-Role", description="Test/mock role bypass"
+    ),
     auth_service: AuthService = Depends(get_auth_service_dep),
 ) -> User | None:
     """Extract authenticated user if token or mock role header is provided."""
@@ -143,7 +149,9 @@ def get_current_user(
 ) -> User:
     """Require an authenticated user context."""
     if user is None:
-        raise UnauthorizedError(detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token.")
+        raise UnauthorizedError(
+            detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token."
+        )
     return user
 
 

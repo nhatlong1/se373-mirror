@@ -17,9 +17,8 @@ import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
-from core.exceptions import BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError
+from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from schemas.auth import (
     User,
     UserRole,
@@ -188,7 +187,9 @@ class AuthService:
         ]
 
         for ws_id, ws_name, owner_id, greeting, hotline in default_workspaces:
-            cursor.execute("SELECT workspace_id FROM workspaces WHERE workspace_id = ?", (ws_id,))
+            cursor.execute(
+                "SELECT workspace_id FROM workspaces WHERE workspace_id = ?", (ws_id,)
+            )
             if not cursor.fetchone():
                 cursor.execute(
                     """
@@ -237,8 +238,12 @@ class AuthService:
                 existing = cursor.fetchone()
                 if existing:
                     if existing["username"] == cleaned_username:
-                        raise BadRequestError(detail=f"Tên đăng nhập '{cleaned_username}' đã tồn tại.")
-                    raise BadRequestError(detail=f"Email '{cleaned_email}' đã được đăng ký.")
+                        raise BadRequestError(
+                            detail=f"Tên đăng nhập '{cleaned_username}' đã tồn tại."
+                        )
+                    raise BadRequestError(
+                        detail=f"Email '{cleaned_email}' đã được đăng ký."
+                    )
 
                 user_id = f"usr_{secrets.token_hex(8)}"
                 salt = secrets.token_hex(16)
@@ -250,11 +255,25 @@ class AuthService:
                     INSERT INTO users (user_id, username, email, password_hash, salt, role, full_name, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (user_id, cleaned_username, cleaned_email, pw_hash, salt, role.value, full_name, now_iso),
+                    (
+                        user_id,
+                        cleaned_username,
+                        cleaned_email,
+                        pw_hash,
+                        salt,
+                        role.value,
+                        full_name,
+                        now_iso,
+                    ),
                 )
                 conn.commit()
 
-        logger.info("Registered user %s (role=%s, email=%s)", cleaned_username, role.value, cleaned_email)
+        logger.info(
+            "Registered user %s (role=%s, email=%s)",
+            cleaned_username,
+            role.value,
+            cleaned_email,
+        )
         return User(
             user_id=user_id,
             username=cleaned_username,
@@ -285,12 +304,16 @@ class AuthService:
                 )
                 row = cursor.fetchone()
                 if not row:
-                    raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
+                    raise UnauthorizedError(
+                        detail="Tên đăng nhập hoặc mật khẩu không chính xác."
+                    )
 
                 expected_hash = row["password_hash"]
                 actual_hash = hash_password(password, row["salt"])
                 if not secrets.compare_digest(expected_hash, actual_hash):
-                    raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
+                    raise UnauthorizedError(
+                        detail="Tên đăng nhập hoặc mật khẩu không chính xác."
+                    )
 
                 token = secrets.token_hex(32)
                 now = datetime.now(UTC)
@@ -344,7 +367,9 @@ class AuthService:
                 expires_at = datetime.fromisoformat(row["expires_at"])
                 if datetime.now(UTC) > expires_at:
                     # Session expired, purge it
-                    cursor.execute("DELETE FROM sessions WHERE token = ?", (cleaned_token,))
+                    cursor.execute(
+                        "DELETE FROM sessions WHERE token = ?", (cleaned_token,)
+                    )
                     conn.commit()
                     return None
 
@@ -357,7 +382,9 @@ class AuthService:
                     created_at=row["created_at"],
                 )
 
-    def _load_user_workspaces(self, cursor: sqlite3.Cursor, user_id: str) -> list[WorkspaceInfo]:
+    def _load_user_workspaces(
+        self, cursor: sqlite3.Cursor, user_id: str
+    ) -> list[WorkspaceInfo]:
         """Fetch workspaces accessible to a user from database cursor."""
         cursor.execute(
             """
@@ -406,16 +433,28 @@ class AuthService:
         with self._lock:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT workspace_id FROM workspaces WHERE workspace_id = ?", (ws_id,))
+                cursor.execute(
+                    "SELECT workspace_id FROM workspaces WHERE workspace_id = ?",
+                    (ws_id,),
+                )
                 if cursor.fetchone():
-                    raise BadRequestError(detail=f"Workspace '{ws_id}' đã tồn tại trong hệ thống.")
+                    raise BadRequestError(
+                        detail=f"Workspace '{ws_id}' đã tồn tại trong hệ thống."
+                    )
 
                 cursor.execute(
                     """
                     INSERT INTO workspaces (workspace_id, name, owner_id, greeting, hotline, created_at)
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (ws_id, payload.name.strip(), user.user_id, payload.greeting, payload.hotline, now_iso),
+                    (
+                        ws_id,
+                        payload.name.strip(),
+                        user.user_id,
+                        payload.greeting,
+                        payload.hotline,
+                        now_iso,
+                    ),
                 )
                 cursor.execute(
                     """
@@ -426,7 +465,9 @@ class AuthService:
                 )
                 conn.commit()
 
-        logger.info("User %s created workspace %s (%s)", user.username, ws_id, payload.name)
+        logger.info(
+            "User %s created workspace %s (%s)", user.username, ws_id, payload.name
+        )
         return WorkspaceInfo(
             workspace_id=ws_id,
             name=payload.name.strip(),

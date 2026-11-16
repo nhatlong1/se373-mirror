@@ -20,15 +20,19 @@ class UserRole(str, Enum):
     CUSTOMER = "customer"
 
 
-def validate_identifier_string(value: str, field_name: str, min_len: int = 1, max_len: int = 64) -> str:
+def validate_identifier_string(
+    value: str, field_name: str, min_len: int = 1, max_len: int = 64
+) -> str:
     """Validate that a string contains only alphanumeric characters, dashes, or underscores.
 
     Implemented without regular expressions.
     """
     cleaned = value.strip()
     if len(cleaned) < min_len or len(cleaned) > max_len:
-        raise ValueError(f"{field_name} must be between {min_len} and {max_len} characters.")
-    
+        raise ValueError(
+            f"{field_name} must be between {min_len} and {max_len} characters."
+        )
+
     valid_allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
     for char in cleaned:
         if char not in valid_allowed:
@@ -53,10 +57,16 @@ class User(BaseSchema):
 class RegisterRequest(BaseSchema):
     """Request payload for user registration."""
 
-    username: str = Field(..., min_length=3, max_length=32, description="Desired username")
+    username: str = Field(
+        ..., min_length=3, max_length=32, description="Desired username"
+    )
     email: str = Field(..., description="Valid email address")
-    password: str = Field(..., min_length=6, description="Account password (min 6 chars)")
-    role: UserRole = Field(default=UserRole.OWNER, description="Account role (default: owner)")
+    password: str = Field(
+        ..., min_length=6, description="Account password (min 6 chars)"
+    )
+    role: UserRole = Field(
+        default=UserRole.OWNER, description="Account role (default: owner)"
+    )
     full_name: str = Field(default="", description="Display name")
 
     @field_validator("username")
@@ -94,15 +104,21 @@ class WorkspaceInfo(BaseSchema):
 class WorkspaceCreateRequest(BaseSchema):
     """Request payload to create a new workspace."""
 
-    workspace_id: str = Field(..., min_length=2, max_length=64, description="Unique slug for workspace")
-    name: str = Field(..., min_length=1, max_length=100, description="Business display name")
+    workspace_id: str = Field(
+        ..., min_length=2, max_length=64, description="Unique slug for workspace"
+    )
+    name: str = Field(
+        ..., min_length=1, max_length=100, description="Business display name"
+    )
     greeting: str | None = Field(default=None, description="AI greeting message")
     hotline: str | None = Field(default=None, description="Support hotline number")
 
     @field_validator("workspace_id")
     @classmethod
     def validate_workspace_id(cls, v: str) -> str:
-        return validate_identifier_string(v.lower(), "Workspace ID", min_len=2, max_len=64)
+        return validate_identifier_string(
+            v.lower(), "Workspace ID", min_len=2, max_len=64
+        )
 
 
 class AuthResponse(BaseSchema):
@@ -110,4 +126,6 @@ class AuthResponse(BaseSchema):
 
     token: str = Field(..., description="Bearer session access token")
     user: User = Field(..., description="User details")
-    workspaces: list[WorkspaceInfo] = Field(default_factory=list, description="Workspaces user has access to")
+    workspaces: list[WorkspaceInfo] = Field(
+        default_factory=list, description="Workspaces user has access to"
+    )

@@ -138,7 +138,11 @@ def test_upload_supported_four_format_groups(portal_client, mock_knowledge_servi
         ("page.html", b"<html><body>Policy</body></html>", "text/html"),
         ("guide.pdf", b"%PDF-1.4 mock pdf binary bytes", "application/pdf"),
         ("pricing.csv", b"item,price\nrose,50000", "text/csv"),
-        ("inventory.xlsx", b"PK\x03\x04 mock excel openxml content", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        (
+            "inventory.xlsx",
+            b"PK\x03\x04 mock excel openxml content",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
     ]
 
     for filename, content, mime in cases:

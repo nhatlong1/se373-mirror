@@ -130,18 +130,27 @@ async def ingest_document(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
     owner: Annotated[User, Depends(require_portal_owner)],
-    actor: Annotated[str, Form(description="Identity of actor initiating ingestion")] = "owner",
-    doc_id: Annotated[str | None, Form(description="Optional custom document path identifier")] = None,
+    actor: Annotated[
+        str, Form(description="Identity of actor initiating ingestion")
+    ] = "owner",
+    doc_id: Annotated[
+        str | None, Form(description="Optional custom document path identifier")
+    ] = None,
 ) -> OperationHandle:
     """Upload and schedule ingestion of a single document file (S3).
-    
+
     Enforces DoD:
     - Đúng 4 nhóm định dạng hỗ trợ.
     - Từ chối tệp rỗng (0 bytes) kèm thông báo rõ ràng.
     - Từ chối tệp trùng lặp SHA-256 kèm thông báo rõ ràng.
     - Ghi nhận người tải và thời điểm.
     """
-    upload_staging_dir = Path(tempfile.gettempdir()) / "bizcare_uploads" / tenant.workspace_id / uuid4().hex
+    upload_staging_dir = (
+        Path(tempfile.gettempdir())
+        / "bizcare_uploads"
+        / tenant.workspace_id
+        / uuid4().hex
+    )
     upload_staging_dir.mkdir(parents=True, exist_ok=True)
 
     filename = doc_id or file.filename or "uploaded_document"
@@ -153,7 +162,9 @@ async def ingest_document(
     dest_path = (upload_staging_dir / clean_path).resolve()
     if not dest_path.is_relative_to(upload_staging_dir.resolve()):
         shutil.rmtree(upload_staging_dir, ignore_errors=True)
-        raise BadRequestError(detail="Path traversal outside staging directory not permitted")
+        raise BadRequestError(
+            detail="Path traversal outside staging directory not permitted"
+        )
 
     ext = dest_path.suffix.lower()
     if ext not in SUPPORTED_KB_EXTENSIONS:
@@ -181,7 +192,9 @@ async def ingest_document(
     raw_bytes = dest_path.read_bytes()
     content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     normalized_doc_id = clean_path.as_posix()
-    manifest = await _resolve_manifest_safely(service, tenant.workspace_id, normalized_doc_id)
+    manifest = await _resolve_manifest_safely(
+        service, tenant.workspace_id, normalized_doc_id
+    )
     if manifest is not None and manifest.active_sha256 == content_sha256:
         shutil.rmtree(upload_staging_dir, ignore_errors=True)
         raise BadRequestError(
@@ -223,7 +236,7 @@ async def edit_document(
     owner: Annotated[User, Depends(require_portal_owner)],
 ) -> OperationHandle:
     """Edit existing FAQ or policy document content and trigger automatic re-indexing (S5).
-    
+
     Enforces DoD:
     - Bản trước giữ nguyên trong lịch sử (superseded).
     - Tạo version mới và kích hoạt index lại.
@@ -260,7 +273,12 @@ async def edit_document(
             detail=f"Nội dung chỉnh sửa trùng khớp với phiên bản hiện tại của tài liệu '{doc_id}' (SHA-256 trùng khớp)."
         )
 
-    upload_staging_dir = Path(tempfile.gettempdir()) / "bizcare_uploads" / tenant.workspace_id / uuid4().hex
+    upload_staging_dir = (
+        Path(tempfile.gettempdir())
+        / "bizcare_uploads"
+        / tenant.workspace_id
+        / uuid4().hex
+    )
     upload_staging_dir.mkdir(parents=True, exist_ok=True)
     dest_path = (upload_staging_dir / clean_path).resolve()
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -385,7 +403,9 @@ async def reindex_document(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
     owner: Annotated[User, Depends(require_portal_owner)],
-    actor: Annotated[str, Query(description="Identity of actor initiating reindexing")] = "system",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating reindexing")
+    ] = "system",
 ) -> OperationHandle:
     """Schedule discrete reindex operation for a stored document."""
     effective_actor = actor if actor != "system" else owner.username
@@ -443,7 +463,9 @@ async def retract_document(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
     owner: Annotated[User, Depends(require_portal_owner)],
-    actor: Annotated[str, Query(description="Identity of actor initiating retraction")] = "system",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating retraction")
+    ] = "system",
 ) -> OperationHandle:
     """Schedule discrete retract operation for a document."""
     effective_actor = actor if actor != "system" else owner.username
@@ -478,7 +500,9 @@ async def delete_document(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
     owner: Annotated[User, Depends(require_portal_owner)],
-    actor: Annotated[str, Query(description="Identity of actor initiating deletion")] = "system",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating deletion")
+    ] = "system",
 ) -> OperationHandle:
     """Schedule discrete delete operation for a document."""
     effective_actor = actor if actor != "system" else owner.username
@@ -589,7 +613,9 @@ async def get_operation_snapshot(
 async def reconcile_workspace(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    actor: Annotated[str, Query(description="Identity of actor initiating reconciliation")] = "reconcile",
+    actor: Annotated[
+        str, Query(description="Identity of actor initiating reconciliation")
+    ] = "reconcile",
 ) -> ReconcileResponse:
     """Trigger administrative crash recovery and state reconciliation pass."""
     stats = await service.reconcile(workspace_id=tenant.workspace_id, actor=actor)

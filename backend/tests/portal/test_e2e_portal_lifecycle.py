@@ -12,13 +12,12 @@ from __future__ import annotations
 
 import io
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-from schemas.auth import User, UserRole
 from services.auth import AuthService
 from services.knowledge.schemas import (
     DirectoryIndex,
@@ -87,7 +86,13 @@ def e2e_portal_context(test_auth_service):
             return None
         return doc_store[key]["contents"].get(v)
 
-    async def mock_ingest_file(workspace_id: str, file_path, actor, ingestion_root=None, cleanup_on_completion=False):
+    async def mock_ingest_file(
+        workspace_id: str,
+        file_path,
+        actor,
+        ingestion_root=None,
+        cleanup_on_completion=False,
+    ):
         import hashlib
         from pathlib import Path
 
@@ -236,11 +241,23 @@ def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
 
     # S3: Tải đủ 4 nhóm định dạng (Plaintext, PDF, CSV, XLSX)
     upload_specs = [
-        ("chinh_sach_doi_tra.md", b"# Chinh sach doi tra\nHoan tien trong 24 gio.", "text/markdown"),
-        ("faq_giao_hang.txt", b"Giao hang hoa toc trong 2 gio noi thanh.", "text/plain"),
+        (
+            "chinh_sach_doi_tra.md",
+            b"# Chinh sach doi tra\nHoan tien trong 24 gio.",
+            "text/markdown",
+        ),
+        (
+            "faq_giao_hang.txt",
+            b"Giao hang hoa toc trong 2 gio noi thanh.",
+            "text/plain",
+        ),
         ("huong_dan_cham_soc.pdf", b"%PDF-1.4 mock binary pdf data", "application/pdf"),
         ("bang_gia_hoa.csv", b"hoa,gia\nhong,50000\ncuc,30000", "text/csv"),
-        ("lich_tho_cam.xlsx", b"PK\x03\x04 mock excel table data", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        (
+            "lich_tho_cam.xlsx",
+            b"PK\x03\x04 mock excel table data",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
     ]
 
     for fname, fbytes, mime in upload_specs:
@@ -266,7 +283,9 @@ def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
     assert "huong_dan_cham_soc.pdf" in doc_ids
 
     # S5: Sửa FAQ/chính sách -> index lại, bản cũ giữ nguyên trong lịch sử
-    new_policy_text = "# Chinh sach doi tra 2026\nHoan hoa heo trong 48 gio thay vi 24 gio."
+    new_policy_text = (
+        "# Chinh sach doi tra 2026\nHoan hoa heo trong 48 gio thay vi 24 gio."
+    )
     edit_res = client.post(
         "/api/v1/kb/documents/chinh_sach_doi_tra.md/edit",
         headers=auth_headers,
@@ -276,7 +295,9 @@ def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
     assert edit_res.json()["status"] == "QUEUED"
 
     # Kiểm tra lịch sử phiên bản của chinh_sach_doi_tra.md (bản cũ v1, bản mới v2)
-    versions_res = client.get("/api/v1/kb/documents/chinh_sach_doi_tra.md/versions", headers=auth_headers)
+    versions_res = client.get(
+        "/api/v1/kb/documents/chinh_sach_doi_tra.md/versions", headers=auth_headers
+    )
     assert versions_res.status_code == 200
     versions = versions_res.json()
     assert len(versions) == 2
@@ -284,12 +305,18 @@ def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
     assert versions[1]["version"] == 2
 
     # Bản cũ v1 vẫn còn nguyên nội dung trong lịch sử
-    v1_content = client.get("/api/v1/kb/documents/chinh_sach_doi_tra.md/versions/1/content", headers=auth_headers)
+    v1_content = client.get(
+        "/api/v1/kb/documents/chinh_sach_doi_tra.md/versions/1/content",
+        headers=auth_headers,
+    )
     assert v1_content.status_code == 200
     assert b"Hoan tien trong 24 gio." in v1_content.content
 
     # Bản mới v2 phản ánh nội dung đã cập nhật
-    v2_content = client.get("/api/v1/kb/documents/chinh_sach_doi_tra.md/versions/2/content", headers=auth_headers)
+    v2_content = client.get(
+        "/api/v1/kb/documents/chinh_sach_doi_tra.md/versions/2/content",
+        headers=auth_headers,
+    )
     assert v2_content.status_code == 200
     assert b"Hoan hoa heo trong 48 gio" in v2_content.content
 

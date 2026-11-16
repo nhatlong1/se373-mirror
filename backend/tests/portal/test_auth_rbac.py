@@ -8,9 +8,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from core.exceptions import ForbiddenError
 from main import app
-from schemas.auth import UserRole
 from services.auth import AuthService
 
 
