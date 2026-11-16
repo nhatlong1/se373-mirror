@@ -1,5 +1,14 @@
 """Pydantic schemas, data validation models, and database table schemas."""
 
+from schemas.auth import (
+    AuthResponse,
+    LoginRequest,
+    RegisterRequest,
+    User,
+    UserRole,
+    WorkspaceCreateRequest,
+    WorkspaceInfo,
+)
 from schemas.base import BaseSchema
 from schemas.common import ErrorEnvelope, HealthResponse, RFC9457Error, TenantContext
 from schemas.customer_profile import (
@@ -16,6 +25,7 @@ from schemas.db_schema import (
 )
 
 __all__ = [
+    "AuthResponse",
     "BaseSchema",
     "CUSTOMER_PROFILES_SCHEMA",
     "CUSTOMER_PROFILES_TABLE",
@@ -24,9 +34,15 @@ __all__ = [
     "ErrorEnvelope",
     "FORBIDDEN_SENSITIVE_KEYS",
     "HealthResponse",
+    "LoginRequest",
     "PROFILE_ALLOWLIST_KEYS",
     "RFC9457Error",
+    "RegisterRequest",
     "SCHEMA",
     "TenantContext",
+    "User",
+    "UserRole",
+    "WorkspaceCreateRequest",
+    "WorkspaceInfo",
     "sanitize_profile_value",
 ]
