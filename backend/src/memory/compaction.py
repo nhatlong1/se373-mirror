@@ -5,6 +5,7 @@ Fulfills:
 - BizCare §3.7.b item 2 (100% of post-compaction summaries keep all five sections per the automated check)
 - de_tai_03 §UC-06 (ends with a 'next step' section)
 - Conflict A: combine the 5 BizCare sections + section 6 'next step' to satisfy both documents.
+- Context Engineering: English compaction prompt & historical tool output clearing (Claude Cookbook).
 """
 
 from __future__ import annotations
@@ -44,31 +45,66 @@ MANDATORY_SUMMARY_SECTIONS = (
     SECTION_NEXT_STEP,
 )
 
-# Regex patterns matching section headers across standard markdown formats
+# Regex patterns matching section headers across standard markdown formats (supports both Vietnamese and English)
 SECTION_PATTERNS: dict[str, re.Pattern] = {
     SECTION_CUSTOMER_NEED: re.compile(
-        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:1[\.\)]\s*)?[*_~#]*nhu\s+cầu(?:\s+hiện\s+tại)?(?:\s+của\s+khách)?(?:\s+hàng)?[*_~#]*\s*[:\n-]",
+        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:1[\.\)]\s*)?[*_~#]*(?:nhu\s+cầu(?:\s+hiện\s+tại)?(?:\s+của\s+khách)?(?:\s+hàng)?|current\s+customer\s+need|customer\s+need)[*_~#]*\s*[:\n-]",
     ),
     SECTION_VERIFIED_INFO: re.compile(
-        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:2[\.\)]\s*)?[*_~#]*thông\s+tin\s+đã\s+xác\s+minh[*_~#]*\s*[:\n-]",
+        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:2[\.\)]\s*)?[*_~#]*(?:thông\s+tin\s+đã\s+xác\s+minh|verified\s+information|verified\s+info)[*_~#]*\s*[:\n-]",
     ),
     SECTION_COMPLETED_ACTIONS: re.compile(
-        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:3[\.\)]\s*)?[*_~#]*việc\s+đã\s+làm[*_~#]*\s*[:\n-]",
+        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:3[\.\)]\s*)?[*_~#]*(?:việc\s+đã\s+làm|completed\s+actions|actions\s+completed)[*_~#]*\s*[:\n-]",
     ),
     SECTION_PENDING_ACTIONS: re.compile(
-        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:4[\.\)]\s*)?[*_~#]*việc\s+đang\s+chờ(?:\s*\(.*?\))?[*_~#]*\s*[:\n-]",
+        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:4[\.\)]\s*)?[*_~#]*(?:việc\s+đang\s+chờ(?:\s*\(.*?\))?|pending\s+actions|pending\s+work)[*_~#]*\s*[:\n-]",
     ),
     SECTION_IN_PROGRESS_ACTIONS: re.compile(
-        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:5[\.\)]\s*)?[*_~#]*việc\s+đang\s+làm[*_~#]*\s*[:\n-]",
+        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:5[\.\)]\s*)?[*_~#]*(?:việc\s+đang\s+làm|in[\s-]progress\s+actions|in[\s-]progress\s+tasks)[*_~#]*\s*[:\n-]",
     ),
     SECTION_NEXT_STEP: re.compile(
-        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:6[\.\)]\s*)?[*_~#]*bước\s+tiếp\s+theo[*_~#]*\s*[:\n-]",
+        r"(?i)(?:^|\n)\s*(?:[#*-]+\s*)?(?:6[\.\)]\s*)?[*_~#]*(?:bước\s+tiếp\s+theo|next\s+step|next\s+actions?)[*_~#]*\s*[:\n-]",
     ),
 }
 
 DEFAULT_COMPACTION_TURN_THRESHOLD = 30
 DEFAULT_COMPACTION_MESSAGE_THRESHOLD = 40
 DEFAULT_KEEP_RECENT_MESSAGES = 6
+
+# Tool output clearing configuration
+CLEARED_TOOL_OUTPUT_PLACEHOLDER = "[Tool output cleared: historical call, details can be refetched if needed]"
+
+
+def clear_historical_tool_outputs(
+    messages: list[BaseMessage],
+    keep_recent_tool_count: int = 3,
+) -> list[BaseMessage]:
+    """Context engineering tool clearing: prune bulky historical ToolMessage outputs.
+
+    Replaces older, refetchable tool outputs with a lightweight placeholder while
+    preserving message structure, tool_call_id, and recent tool outputs.
+    """
+    tool_indices = [i for i, m in enumerate(messages) if isinstance(m, ToolMessage)]
+    if len(tool_indices) <= keep_recent_tool_count:
+        return messages
+
+    cutoff_index = tool_indices[-keep_recent_tool_count]
+    updated_messages: list[BaseMessage] = []
+
+    for i, m in enumerate(messages):
+        if isinstance(m, ToolMessage) and i < cutoff_index:
+            updated_messages.append(
+                ToolMessage(
+                    content=CLEARED_TOOL_OUTPUT_PLACEHOLDER,
+                    tool_call_id=m.tool_call_id,
+                    additional_kwargs=m.additional_kwargs,
+                    id=m.id,
+                )
+            )
+        else:
+            updated_messages.append(m)
+
+    return updated_messages
 
 
 class ContextSummary(BaseModel):
@@ -246,7 +282,6 @@ def get_workspace_compaction_thresholds(workspace_id: str) -> dict[str, int]:
     turn_threshold = DEFAULT_COMPACTION_TURN_THRESHOLD
     msg_threshold = DEFAULT_COMPACTION_MESSAGE_THRESHOLD
 
-    # Read from environment overrides if present
     env_turn = os.getenv("COMPACTION_TURN_THRESHOLD")
     if env_turn and env_turn.isdigit():
         turn_threshold = int(env_turn)
@@ -255,7 +290,6 @@ def get_workspace_compaction_thresholds(workspace_id: str) -> dict[str, int]:
     if env_msg and env_msg.isdigit():
         msg_threshold = int(env_msg)
 
-    # Workspace specific JSON overrides: WORKSPACE_COMPACTION_CONFIG='{"moc-mien-florist": {"turn_threshold": 25}}'
     ws_configs_raw = os.getenv("WORKSPACE_COMPACTION_CONFIG")
     if ws_configs_raw:
         try:
@@ -279,7 +313,7 @@ def should_compact(
     message_count: int,
     custom_threshold: int | None = None,
 ) -> bool:
-    """Check if the conversation exceeds the configured threshold requiring compaction."""
+    """Evaluate whether conversation history has exceeded compaction thresholds."""
     thresholds = get_workspace_compaction_thresholds(workspace_id)
     turn_threshold = custom_threshold or thresholds["turn_threshold"]
     msg_threshold = thresholds["message_threshold"]
@@ -317,47 +351,50 @@ def build_compaction_prompt(
     pending_tickets: list[str],
     previous_summary: str | None = None,
 ) -> str:
-    """Build the prompt instructing LLM to generate the 6-section context summary."""
+    """Build the English prompt instructing LLM to generate the 6-section context summary.
+
+    Translated to English per user specification while maintaining strict section headers.
+    """
     convo_lines = []
     for m in messages:
         if isinstance(m, HumanMessage):
-            convo_lines.append(f"Khách: {m.content}")
+            convo_lines.append(f"Customer: {m.content}")
         elif isinstance(m, AIMessage):
             if m.content:
                 convo_lines.append(f"Agent: {m.content}")
         elif isinstance(m, ToolMessage):
-            convo_lines.append(f"[Kết quả tool {m.tool_call_id}]: {m.content}")
+            convo_lines.append(f"[Tool Result {m.tool_call_id}]: {m.content}")
 
     convo_text = "\n".join(convo_lines)
     verified_str = (
         json.dumps(verified_info, ensure_ascii=False)
         if verified_info
-        else "Chưa có thông tin đối soát"
+        else "No verified verification info yet"
     )
-    tickets_str = ", ".join(pending_tickets) if pending_tickets else "Không có"
-    # Re-compaction: the older turns now live only in the previous summary, so it must be merged in,
-    # otherwise everything said before the last compaction would be lost.
+    tickets_str = ", ".join(pending_tickets) if pending_tickets else "None"
+
+    # Re-compaction: merge previous summary block
     previous_block = (
-        "BẢN TÓM TẮT CỦA LẦN NÉN TRƯỚC (gộp vào, giữ mọi ý vẫn còn đúng):\n"
+        "PREVIOUS CONTEXT SUMMARY (merge and retain all valid points):\n"
         f"{previous_summary}\n\n"
         if previous_summary
         else ""
     )
 
-    return f"""Bạn là trợ lý tóm tắt hội thoại của BizCare. Hãy tóm tắt lại hội thoại dài bên dưới thành một bản tóm tắt ngữ cảnh chuẩn gồm ĐÚNG VÀ ĐỦ 6 MỤC sau đây.
+    return f"""You are the BizCare Conversation Compaction Assistant (BẢN TÓM TẮT NGỮ CẢNH). Summarize the long conversation history below into a standard, structured 6-section context summary adhering strictly to all 6 mandatory sections (ĐÚNG VÀ ĐỦ 6 MỤC).
 
-BẮT BUỘC PHẢI CÓ ĐỦ 6 TIÊU ĐỀ:
-1. **Nhu cầu hiện tại của khách**: (mô tả yêu cầu/nguyện vọng chính của khách)
-2. **Thông tin đã xác minh**: (bắt buộc giữ nguyên các thông tin đối soát đã xác minh: {verified_str})
-3. **Việc đã làm**: (những tool đã chạy, thông tin đã cung cấp cho khách)
-4. **Việc đang chờ**: (bắt buộc nêu rõ các ticket/vấn đề đang chờ xử lý: {tickets_str})
-5. **Việc đang làm**: (thao tác hoặc nhiệm vụ đang tiến hành dở dang)
-6. **Bước tiếp theo**: (hành động tiếp theo dự kiến mà agent hoặc khách cần thực hiện)
+YOU MUST INCLUDE ALL 6 MANDATORY SECTION HEADERS (exact names below):
+1. **Nhu cầu hiện tại của khách**: (describe primary customer request and current objective)
+2. **Thông tin đã xác minh**: (you MUST preserve verified customer and order details: {verified_str})
+3. **Việc đã làm**: (actions taken, tools executed, info provided to customer)
+4. **Việc đang chờ**: (you MUST explicitly record pending tickets, issues, or approvals: {tickets_str})
+5. **Việc đang làm**: (in-progress actions or active tasks)
+6. **Bước tiếp theo**: (expected next step for the customer or system)
 
-{previous_block}DỮ LIỆU HỘI THOẠI CẦN TÓM TẮT:
+{previous_block}CONVERSATION HISTORY TO COMPACT:
 {convo_text}
 
-HÃY XUẤT RA ĐÚNG ĐỊNH DẠNG 6 MỤC TRÊN:"""
+OUTPUT THE EXACT 6-SECTION FORMAT ABOVE:"""
 
 
 def compact_conversation(
@@ -367,19 +404,25 @@ def compact_conversation(
     keep_recent: int = DEFAULT_KEEP_RECENT_MESSAGES,
     force_invalid_test: bool = False,
     previous_summary: str | None = None,
+    clear_tool_outputs: bool = True,
 ) -> CompactionResult:
     """Perform conversation compaction with LLM and enforce zero-bypass validator.
 
     BizCare §3.7.a:
-    - Generates 6-section context summary.
+    - Generates 6-section context summary with English compaction prompt.
     - Runs validator BEFORE replacing old conversation.
     - If validation fails, preserves 100% of the old history and records trace error.
+    - Applies tool output clearing on older turns to prevent context rot.
     """
     if not messages:
         return CompactionResult(
             compacted=False,
             error_message="Danh sách tin nhắn rỗng, không thể tóm tắt",
         )
+
+    # Optional tool clearing on historical messages before compaction
+    if clear_tool_outputs:
+        messages = clear_historical_tool_outputs(messages, keep_recent_tool_count=2)
 
     # The system prompt (and any old summary message) is not conversation: never summarise or keep it.
     messages = [m for m in messages if not isinstance(m, SystemMessage)]
@@ -396,11 +439,9 @@ def compact_conversation(
     structured_summary: ContextSummary | None = None
 
     if force_invalid_test:
-        # Intentionally produce invalid summary missing sections to verify validator rejection
         summary_text = "Bản tóm tắt thiếu mục do kiểm thử lỗi."
     elif llm is not None:
         try:
-            # Try structured output first if supported by model
             prompt = build_compaction_prompt(
                 messages, verified_info, pending_tickets, previous_summary
             )
@@ -410,7 +451,6 @@ def compact_conversation(
             logger.warning("LLM compaction prompt failed: %s", e)
 
     if not summary_text and llm is None and not force_invalid_test:
-        # Deterministic fallback guaranteed to follow 6-section structure when no LLM is configured
         last_human = next(
             (m.content for m in reversed(messages) if isinstance(m, HumanMessage)),
             "Yêu cầu hỗ trợ của khách hàng",
@@ -447,8 +487,6 @@ def compact_conversation(
         )
 
     # VALIDATOR PASSED: Prune messages and retain recent turns
-    # Keep the recent window starting at a customer message: cutting between an AI tool call and its
-    # ToolMessage leaves an orphan tool result, which the chat API rejects on the next turn.
     start = max(len(messages) - keep_recent, 0)
     while start > 0 and not isinstance(messages[start], HumanMessage):
         start -= 1
