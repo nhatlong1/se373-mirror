@@ -6,7 +6,6 @@ import { ENV } from "@/config/env";
 import {
   CHAT_CONSTANTS,
   CHAT_TEXT,
-  buildEscalationMessage,
   buildWelcomeMessage,
 } from "@/config/constants";
 import { getWorkspaceProfile } from "@/config/workspaces";
@@ -34,7 +33,7 @@ function createMessage(sender: MessageSender, text: string, timestamp?: string):
  * Toàn bộ trạng thái của widget: phiên chat, tin nhắn, đóng/mở.
  * Trạng thái gửi tin nhắn (loading, success, error) được quản lý hoàn toàn
  * bởi TanStack Query mutation hook (`useSendMessage`).
- * The session is saved in localStorage per workspace, so it survives reloads and closing the tab.
+ * The session is saved in localStorage per workspace, so it survives reloads and closing the tab (W3).
  */
 export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) {
   // Thiếu hoặc rỗng workspace_id → dùng workspace mặc định trong biến môi trường
@@ -51,6 +50,8 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
   const [isReady, setIsReady] = useState<boolean>(false);
   // Các lượt đang chờ nhân viên duyệt: còn thì widget hỏi backend định kỳ để nhận câu trả lời cuối
   const [pendingReviews, setPendingReviews] = useState<string[]>([]);
+  // Trạng thái modal gửi yêu cầu hỗ trợ tạo ticket (W4)
+  const [supportModalOpen, setSupportModalOpen] = useState<boolean>(false);
 
   // TanStack Query handles loading, success, and error lifecycle when calling the service API
   const sendMessageMutation = useSendMessage({
@@ -69,9 +70,7 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     },
   });
 
-  // Khôi phục phiên cũ, hoặc tạo phiên mới kèm lời chào đầu.
-  // Phải làm trong useEffect (chạy sau khi trình duyệt "tiếp quản" trang): server không có
-  // localStorage, nếu đọc ngay lúc render thì HTML của server và của trình duyệt sẽ khác nhau.
+  // W3: Khôi phục phiên cũ khi tải lại (reload), hoặc tạo phiên mới kèm lời chào đầu.
   useEffect(() => {
     const saved = loadChatSession(resolvedWorkspaceId);
     if (saved && (!initialSessionId || saved.sessionId === initialSessionId)) {
@@ -79,15 +78,21 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
       setMessages(saved.messages);
       setIsOpen(saved.isOpen);
     } else {
-      setSessionId(initialSessionId || createId());
-      setMessages([createMessage("agent", buildWelcomeMessage(workspace))]);
+      const newId = initialSessionId || createId();
+      setSessionId(newId);
+      const welcome = createMessage("agent", buildWelcomeMessage(workspace));
+      setMessages([welcome]);
       setIsOpen(false);
+      saveChatSession(resolvedWorkspaceId, {
+        sessionId: newId,
+        messages: [welcome],
+        isOpen: false,
+      });
     }
     setIsReady(true);
   }, [resolvedWorkspaceId, initialSessionId, workspace]);
 
   // UC-04: nhân viên đổi trạng thái ticket → backend xếp sẵn một câu thông báo cho phiên này.
-  // Widget hỏi định kỳ và hiện câu đó như tin của trợ lý (bản mock không hỏi).
   useEffect(() => {
     if (!isReady || !sessionId || ENV.USE_MOCK) return;
     let cancelled = false;
@@ -107,7 +112,7 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     };
   }, [isReady, sessionId, resolvedWorkspaceId]);
 
-  // Lưu lại mỗi khi phiên thay đổi — chỉ sau khi khôi phục xong, để không ghi đè phiên cũ bằng mảng rỗng
+  // W3: Lưu lại mỗi khi phiên thay đổi (survives reloads)
   useEffect(() => {
     if (!isReady) return;
     saveChatSession(resolvedWorkspaceId, { sessionId, messages, isOpen });
@@ -153,14 +158,39 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation]
   );
 
-  // Chưa có chuyển giao thật (nhóm không làm UC-05): hiện cách liên hệ nhân viên của đúng workspace.
-  // Bấm liên tục thì không lặp lại câu vừa hiện.
+  // W4: Nút Gặp nhân viên mở form yêu cầu hỗ trợ tạo ticket
   const requestHumanEscalation = useCallback(() => {
-    const notice = buildEscalationMessage(workspace);
-    setMessages((prev) =>
-      prev[prev.length - 1]?.text === notice ? prev : [...prev, createMessage("agent", notice)]
-    );
-  }, [workspace]);
+    setSupportModalOpen(true);
+  }, []);
+
+  // Xử lý sau khi tạo ticket thành công (W4)
+  const handleSupportTicketCreated = useCallback(
+    (ticketId: string, phone: string, summary: string) => {
+      const maskedPhone =
+        phone.length >= 7
+          ? `${phone.slice(0, 4)} xxx ${phone.slice(-3)}`
+          : phone;
+      const confirmNotice = createMessage(
+        "agent",
+        `Dạ, em đã chuyển yêu cầu của anh/chị thành phiếu hỗ trợ #${ticketId} ("${summary}"). Nhân viên CSKH sẽ liên hệ lại qua SĐT ${maskedPhone} trong thời gian sớm nhất ạ!`
+      );
+      setMessages((prev) => [...prev, confirmNotice]);
+    },
+    []
+  );
+
+  // W3: Khởi tạo phiên mới khi khách hàng muốn xóa lịch sử cũ
+  const startNewChat = useCallback(() => {
+    const newId = createId();
+    setSessionId(newId);
+    const welcome = createMessage("agent", buildWelcomeMessage(workspace));
+    setMessages([welcome]);
+    saveChatSession(resolvedWorkspaceId, {
+      sessionId: newId,
+      messages: [welcome],
+      isOpen: true,
+    });
+  }, [workspace, resolvedWorkspaceId]);
 
   const openChat = useCallback(() => setIsOpen(true), []);
   const closeChat = useCallback(() => setIsOpen(false), []);
@@ -192,6 +222,10 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     requestHumanEscalation,
     openChat,
     closeChat,
+    startNewChat,
+    supportModalOpen,
+    setSupportModalOpen,
+    handleSupportTicketCreated,
     sendMessageMutation,
     pendingReviews,
   };

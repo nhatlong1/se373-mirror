@@ -1,6 +1,6 @@
 /**
  * Standardized API Data Contract for BizCare AI Helpdesk
- * Task P1-T3: Minimal Web Chat Widget & Mock Client Placeholder
+ * Task P1-T3, P3-T13: Widget Streaming/Typing, Support Ticket, Domain Allowlist
  */
 
 export interface ChatRequestPayload {
@@ -54,4 +54,28 @@ export interface ChatSessionState {
   isReady: boolean;
   isLoading: boolean;
   error: string | null;
+}
+
+export interface CreateSupportTicketPayload {
+  workspace_id: string;
+  session_id: string;
+  phone: string;
+  customer_name?: string | null;
+  summary: string;
+  details?: string | null;
+  category?: string;
+}
+
+export interface CreateSupportTicketResponse {
+  ticket_id: string;
+  message: string;
+  status: string;
+  created_at: string;
+}
+
+export interface WidgetConfigResponse {
+  workspace_id: string;
+  public_key: string;
+  allowed: boolean;
+  allowed_domains: string[];
 }

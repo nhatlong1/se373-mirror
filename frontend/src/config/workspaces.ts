@@ -3,7 +3,7 @@ import { CHAT_TEXT, UI_TEXT } from "./constants";
 /**
  * Thông tin CÔNG KHAI của từng workspace (doanh nghiệp) mà widget được phép hiển thị.
  * Chỉ ghi những thông tin nhóm đã chốt — không tự thêm giá, chính sách, địa chỉ...
- * workspace_id đang chờ nhóm trưởng xác nhận: nếu đổi thì chỉ cần sửa ở file này.
+ * Bao gồm public_key và allowed_domains theo de_tai_03 §1.5, BizCare §6.
  */
 export interface WorkspaceProfile {
   /** Trùng với workspace_id gửi lên backend */
@@ -18,6 +18,12 @@ export interface WorkspaceProfile {
   /** Giờ hotline hỗ trợ (không phải giờ mở cửa) */
   hotlineHours?: string;
   zalo?: string;
+  /** Public key dùng cho script nhúng widget (de_tai_03 §1.5) */
+  publicKey?: string;
+  /** Danh sách domain được phép nhúng widget (BizCare §6) */
+  allowedDomains?: string[];
+  /** Danh sách nút câu trả lời / hành động nhanh (tương tự inline buttons Telegram) */
+  quickReplies?: string[];
 }
 
 const WORKSPACES = new Map<string, WorkspaceProfile>([
@@ -31,6 +37,21 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
       hotline: "0292 3 868 186",
       hotlineHours: "07:00–21:00",
       zalo: "0939 868 186",
+      publicKey: "pk_live_moc_mien_florist_98f12",
+      allowedDomains: [
+        "localhost",
+        "127.0.0.1",
+        "mocmien.vn",
+        "tiemhoamocmien.com",
+        "demo.bizcare.vn",
+      ],
+      quickReplies: [
+        "💐 Xem bảng giá hoa tươi",
+        "🚚 Chính sách giao hàng & đổi trả",
+        "⏰ Giờ mở cửa tiệm hoa",
+        "📦 Tra cứu tình trạng đơn hàng",
+        "🙋 Gặp nhân viên hỗ trợ",
+      ],
     },
   ],
   [
@@ -43,6 +64,21 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
         "Dạ, Iron Việt xin chào anh/chị ạ! Em là IronBot, trợ lý AI của phòng tập.",
       hotline: "1900 8686 88",
       hotlineHours: "06:00–22:00",
+      publicKey: "pk_live_iron_viet_fitness_42e61",
+      allowedDomains: [
+        "localhost",
+        "127.0.0.1",
+        "ironviet.vn",
+        "ironvietfitness.com",
+        "demo.bizcare.vn",
+      ],
+      quickReplies: [
+        "🏋️ Bảng giá gói tập & Huấn luyện viên PT",
+        "⏰ Giờ mở cửa các chi nhánh",
+        "📅 Đăng ký lịch tập thử miễn phí",
+        "💳 Chính sách bảo lưu & hoàn phí",
+        "🙋 Gặp nhân viên hỗ trợ",
+      ],
     },
   ],
 ]);
@@ -57,6 +93,13 @@ export function getWorkspaceProfile(workspaceId: string): WorkspaceProfile {
       id: workspaceId,
       displayName: UI_TEXT.GENERIC_TITLE,
       greeting: CHAT_TEXT.GENERIC_GREETING,
+      publicKey: `pk_live_${workspaceId}`,
+      allowedDomains: ["localhost", "127.0.0.1"],
+      quickReplies: [
+        "❓ Giới thiệu dịch vụ",
+        "⏰ Thời gian hoạt động",
+        "🙋 Gặp nhân viên hỗ trợ",
+      ],
     }
   );
 }
