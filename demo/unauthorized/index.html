@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Website Giả Mạo / Trái Phép – Demo Chặn Nhúng Widget</title>
+  <style>
+    body {
+      max-width: 680px;
+      margin: 48px auto;
+      padding: 0 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.6;
+      color: #1f2328;
+    }
+    .banner {
+      background: #fee2e2;
+      border: 1px solid #ef4444;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 24px;
+    }
+    .banner h2 {
+      margin-top: 0;
+      color: #b91c1c;
+      font-size: 18px;
+    }
+    code {
+      background: #f1f5f9;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <h2>Demo Vi Phạm Bảo Mật Nhúng (de_tai_03 §1.5; BizCare §6)</h2>
+    <p>Trang này cố tình nhúng Widget của <code>moc-mien-florist</code> với <strong>Public Key không hợp lệ</strong> (<code>pk_live_fake_attacker_invalid_999</code>) và/hoặc giả lập tên miền ngoài Allowlist.</p>
+    <p><strong>Kết quả mong đợi:</strong> Widget từ chối kết nối, hiển thị màn hình cảnh báo bảo mật màu đỏ và không cho phép khách chat hoặc truy xuất dữ liệu doanh nghiệp.</p>
+  </div>
+
+  <h1>Website Bị Chặn (Unauthorized Domain / Fake Key)</h1>
+  <p>Thẻ nhúng dưới đây chứa khóa công khai sai:</p>
+  <pre><code>&lt;script
+  src="http://localhost:3000/embed.js"
+  data-workspace="moc-mien-florist"
+  data-public-key="pk_live_fake_attacker_invalid_999"
+  async&gt;&lt;/script&gt;</code></pre>
+
+  <p><a href="../index.html">&larr; Quay lại danh sách demo</a></p>
+
+  <!-- Script nhúng thử nghiệm khóa sai -->
+  <script
+    src="http://localhost:3000/embed.js"
+    data-workspace="moc-mien-florist"
+    data-public-key="pk_live_fake_attacker_invalid_999"
+    async></script>
+</body>
+</html>
