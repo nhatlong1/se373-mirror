@@ -539,6 +539,129 @@ def test_vector_store_default_timeout_passes_to_qdrant_client(monkeypatch):
     assert captured_kwargs.get("timeout") == 30.0
 
 
+def test_dense_query_calls_query_points_with_correct_parameters():
+    """dense_query sends dense vector query with payload and stored dense vectors."""
+    mock_client = MagicMock()
+    fake_point = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[fake_point])
+
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.2] * TARGET_VECTOR_DIMENSION
+
+    result = store.dense_query(
+        workspace_id="tenant-dense",
+        dense_vector=dense_vec,
+        limit=25,
+    )
+
+    assert result == [fake_point]
+    mock_client.collection_exists.assert_not_called()
+    mock_client.query_points.assert_called_once_with(
+        collection_name="ws-tenant-dense",
+        query=dense_vec,
+        using="dense",
+        limit=25,
+        with_payload=True,
+        with_vectors=["dense"],
+    )
+
+
+def test_dense_query_missing_collection_returns_empty_and_500_raises():
+    """dense_query returns [] on missing collection (404/ValueError) and re-raises 500."""
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.2] * TARGET_VECTOR_DIMENSION
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    assert store.dense_query("missing-ws", dense_vec) == []
+
+    mock_client.query_points.side_effect = ValueError("Collection ws-missing not found")
+    assert store.dense_query("missing-ws", dense_vec) == []
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=500, reason_phrase="Error", content=b"Error", headers=Headers()
+    )
+    with pytest.raises(UnexpectedResponse):
+        store.dense_query("err-ws", dense_vec)
+
+
+def test_sparse_query_calls_query_points_with_correct_parameters():
+    """sparse_query sends sparse vector query on 'sparse' index requesting stored dense vectors."""
+    mock_client = MagicMock()
+    fake_point = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[fake_point])
+
+    store = VectorStore(client=mock_client)
+    sparse_vec = SparseVector(indices=[7, 19], values=[1.5, 0.5])
+
+    result = store.sparse_query(
+        workspace_id="tenant-sparse",
+        sparse_vector=sparse_vec,
+        limit=30,
+    )
+
+    assert result == [fake_point]
+    mock_client.collection_exists.assert_not_called()
+    mock_client.query_points.assert_called_once()
+    kwargs = mock_client.query_points.call_args.kwargs
+    assert kwargs["collection_name"] == "ws-tenant-sparse"
+    assert kwargs["using"] == "sparse"
+    assert kwargs["limit"] == 30
+    assert kwargs["with_payload"] is True
+    assert kwargs["with_vectors"] == ["dense"]
+    assert isinstance(kwargs["query"], models.SparseVector)
+    assert kwargs["query"].indices == [7, 19]
+    assert kwargs["query"].values == [1.5, 0.5]
+
+
+def test_sparse_query_missing_collection_returns_empty_and_500_raises():
+    """sparse_query returns [] on missing collection (404/ValueError) and re-raises 500."""
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+    sparse_vec = SparseVector(indices=[1], values=[1.0])
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    assert store.sparse_query("missing-ws", sparse_vec) == []
+
+    mock_client.query_points.side_effect = ValueError("Collection ws-missing not found")
+    assert store.sparse_query("missing-ws", sparse_vec) == []
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=500, reason_phrase="Error", content=b"Error", headers=Headers()
+    )
+    with pytest.raises(UnexpectedResponse):
+        store.sparse_query("err-ws", sparse_vec)
+
+
+def test_dense_and_sparse_query_in_memory_integration(in_memory_qdrant, vector_store):
+    """dense_query and sparse_query retrieve stored chunks with dense vectors from in-memory Qdrant."""
+    ws = "tenant-single-branch"
+    chunk = _make_chunk("c1", "doc1", "sha1", clean_text="Single branch search.")
+    vector_store.upsert_chunks(ws, [chunk])
+
+    dense_hits = vector_store.dense_query(
+        workspace_id=ws,
+        dense_vector=[0.05] * TARGET_VECTOR_DIMENSION,
+        limit=5,
+    )
+    assert len(dense_hits) == 1
+    assert dense_hits[0].payload["doc_id"] == "doc1"
+    assert len(dense_hits[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
+
+    sparse_hits = vector_store.sparse_query(
+        workspace_id=ws,
+        sparse_vector=SparseVector(indices=[100], values=[1.0]),
+        limit=5,
+    )
+    assert len(sparse_hits) == 1
+    assert sparse_hits[0].payload["doc_id"] == "doc1"
+    assert len(sparse_hits[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
+
+
 
 
 

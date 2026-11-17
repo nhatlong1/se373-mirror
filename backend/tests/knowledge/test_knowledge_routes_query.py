@@ -184,6 +184,7 @@ def test_query_knowledge_base_invalid_workspace_header_returns_rfc9457_400(
         ({"query_text": "test", "relevance_threshold": -0.1}, "relevance_threshold"),
         ({"query_text": "test", "top_k": 10, "prefetch_limit": 5}, "prefetch_limit"),
         ({"query_text": "test", "max_chunks_per_doc": 0}, "max_chunks_per_doc"),
+        ({"query_text": "test", "method": "lexical"}, "method"),
         ({}, "query_text"),
     ],
 )
@@ -275,3 +276,62 @@ def test_query_knowledge_base_alias_path_accessible(
 
     assert response.status_code == 200
     assert response.json()["status"] == "INSUFFICIENT_KNOWLEDGE"
+
+
+def test_query_knowledge_base_forwards_sparse_method_and_coalesced_indices(
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify POST /api/v1/kb/query forwards method='sparse' and serializes coalesced_chunk_indices."""
+    chunk = RetrievedChunk(
+        similarity=0.0,
+        fused_rank=0,
+        coalesced_chunk_indices=[1, 2],
+        chunk_metadata=ChunkMetadata(
+            doc_id="policies/sku.md",
+            title="SKU Catalog",
+            doc_type=DocType.MARKDOWN,
+            location="Catalog > BH-06",
+            heading_path=["Catalog", "BH-06"],
+            version=1,
+            content_sha256="sha-sku",
+            chunk_index=2,
+            chunk_count=3,
+            embedding_model="test-embedder",
+            indexed_at="2026-11-16T00:00:00Z",
+            page_content="BH-06 tulip",
+        ),
+    )
+    mock_knowledge_service.query.return_value = KnowledgeQueryResult(
+        workspace_id="ws-sparse",
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.0,
+        chunks=[chunk],
+    )
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-sparse"},
+        json={
+            "query_text": "BH-06",
+            "method": "sparse",
+            "relevance_threshold": 0.0,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["chunks"][0]["coalesced_chunk_indices"] == [1, 2]
+    mock_knowledge_service.query.assert_awaited_once_with(
+        workspace_id="ws-sparse",
+        query_text="BH-06",
+        top_k=5,
+        relevance_threshold=0.0,
+        prefetch_limit=50,
+        method="sparse",
+        task="search",
+        coalesce=True,
+        max_chunks_per_doc=2,
+    )

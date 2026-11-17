@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Sequence
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from pydantic import ValidationError
@@ -31,8 +31,9 @@ def coalesce_retrieved_chunks(
     """Coalesce chunks of the same document, capping at max_chunks_per_doc and dropping excess.
 
     Maintains document rank by first occurrence of any chunk from that document.
-    Chunks within each document are ordered by chunk_index, and their text is merged
-    with visible seam delimiters for RAG LLM comprehension.
+    Chunks within each document are ordered by chunk_index, their text is merged
+    with visible seam delimiters for RAG LLM comprehension, and coalesced_chunk_indices
+    records every merged chunk index in seam order.
 
     Args:
         chunks: Gated candidate chunks ordered by retrieval rank.
@@ -93,16 +94,76 @@ def coalesce_retrieved_chunks(
                 "page_content": merged_content,
             }
         )
+        coalesced_indices = [
+            ch.chunk_metadata.chunk_index
+            for ch in sorted_group
+            if ch.chunk_metadata.chunk_index is not None
+        ]
 
         coalesced.append(
             RetrievedChunk(
                 similarity=best_similarity,
                 fused_rank=best_fused_rank,
+                coalesced_chunk_indices=coalesced_indices,
                 chunk_metadata=merged_meta,
             )
         )
 
     return coalesced
+
+
+def _extract_candidate_dense_vector(
+    point: Any,
+    expected_dim: int,
+) -> list[float] | None:
+    """Validate and extract the named dense vector coordinates from a Qdrant ScoredPoint."""
+    point_id = getattr(point, "id", None)
+    if not isinstance(point.vector, dict) or "dense" not in point.vector:
+        logger.warning(
+            "Skipping candidate point '%s': missing named dense vector in point.vector",
+            point_id,
+        )
+        return None
+
+    raw_dense = point.vector.get("dense")
+    if raw_dense is None:
+        logger.warning(
+            "Skipping candidate point '%s': dense vector is None",
+            point_id,
+        )
+        return None
+
+    if not isinstance(raw_dense, (list, tuple, np.ndarray)):
+        logger.warning(
+            "Skipping candidate point '%s': dense vector has unsupported type %s",
+            point_id,
+            type(raw_dense),
+        )
+        return None
+
+    if len(raw_dense) != expected_dim:
+        logger.warning(
+            "Skipping candidate point '%s': dense vector dimension %d does not match query dimension %d",
+            point_id,
+            len(raw_dense),
+            expected_dim,
+        )
+        return None
+
+    try:
+        candidate_dense: list[float] = []
+        for coord in raw_dense:
+            if isinstance(coord, (int, float, np.number)):
+                candidate_dense.append(float(coord))
+            else:
+                raise TypeError("dense coordinate must be numeric")
+        return candidate_dense
+    except (ValueError, TypeError):
+        logger.warning(
+            "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+            point_id,
+        )
+        return None
 
 
 def compute_cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
@@ -173,6 +234,8 @@ class KnowledgeRetriever:
             query_text: Raw user question/query text.
             top_k: Maximum number of relevant chunks to return (>= 1).
             relevance_threshold: Minimum cosine similarity score in [0.0, 1.0].
+                When method='sparse' and relevance_threshold=0.0, dense embedding
+                and cosine gating are bypassed and similarity is reported as 0.0.
             prefetch_limit: Number of candidates to prefetch per branch (>= top_k).
             method: Retrieval method: 'hybrid' (dense+sparse RRF), 'dense', or 'sparse'.
             task: Task instruction prefix type identifier.
@@ -211,7 +274,11 @@ class KnowledgeRetriever:
             raise ValueError(
                 f"Invalid query method '{method}', must be 'hybrid', 'dense', or 'sparse'."
             )
-        if max_chunks_per_doc < 1:
+        if (
+            isinstance(max_chunks_per_doc, bool)
+            or not isinstance(max_chunks_per_doc, int)
+            or max_chunks_per_doc < 1
+        ):
             raise ValueError(
                 f"max_chunks_per_doc must be an integer >= 1, got {max_chunks_per_doc!r}"
             )
@@ -226,95 +293,69 @@ class KnowledgeRetriever:
             relevance_threshold,
         )
 
-        dense_query_vec: list[float] | None = None
-        if method in ("hybrid", "dense") or relevance_threshold > 0.0:
-            dense_query_vec = self.embedder.embed_query(query_text, task=task)
-            if method == "dense":
-                candidates = self.vector_store.dense_query(
-                    workspace_id=valid_ws,
-                    dense_vector=dense_query_vec,
-                    limit=prefetch_limit,
-                )
-            else:  # hybrid
-                sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-                candidates = self.vector_store.hybrid_query(
-                    workspace_id=valid_ws,
-                    dense_vector=dense_query_vec,
-                    sparse_vector=sparse_query_vec,
-                    prefetch_limit=prefetch_limit,
-                )
-        else:  # sparse
+        needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
+        dense_query_vec: list[float] | None = (
+            self.embedder.embed_query(query_text, task=task)
+            if needs_dense_query
+            else None
+        )
+
+        if method == "dense":
+            assert dense_query_vec is not None
+            candidates = self.vector_store.dense_query(
+                workspace_id=valid_ws,
+                dense_vector=dense_query_vec,
+                limit=prefetch_limit,
+            )
+        elif method == "sparse":
             sparse_query_vec = self.embedder.embed_sparse_query(query_text)
             candidates = self.vector_store.sparse_query(
                 workspace_id=valid_ws,
                 sparse_vector=sparse_query_vec,
                 limit=prefetch_limit,
             )
+        else:  # hybrid
+            assert dense_query_vec is not None
+            sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+            candidates = self.vector_store.hybrid_query(
+                workspace_id=valid_ws,
+                dense_vector=dense_query_vec,
+                sparse_vector=sparse_query_vec,
+                prefetch_limit=prefetch_limit,
+            )
 
         kept_chunks: list[RetrievedChunk] = []
         for fused_rank, point in enumerate(candidates):
-            if not isinstance(point.vector, dict) or "dense" not in point.vector:
-                logger.warning(
-                    "Skipping candidate point '%s': missing named dense vector in point.vector",
-                    getattr(point, "id", None),
+            if dense_query_vec is None:
+                # Pure CPU sparse mode (method="sparse", relevance_threshold=0.0):
+                # bypass dense cosine gating and keep similarity bounded at 0.0.
+                similarity = 0.0
+            else:
+                candidate_dense = _extract_candidate_dense_vector(
+                    point, len(dense_query_vec)
                 )
-                continue
-
-            raw_dense = point.vector.get("dense")
-            if raw_dense is None:
-                logger.warning(
-                    "Skipping candidate point '%s': dense vector is None",
-                    getattr(point, "id", None),
+                if candidate_dense is None:
+                    continue
+                similarity = compute_cosine_similarity(
+                    dense_query_vec, candidate_dense
                 )
-                continue
-            assert dense_query_vec is not None  # for ty typechecker narrowing
-            if not isinstance(raw_dense, (list, tuple, np.ndarray)):
-                logger.warning(
-                    "Skipping candidate point '%s': dense vector has unsupported type %s",
-                    getattr(point, "id", None),
-                    type(raw_dense),
-                )
-                continue
-            if len(raw_dense) != len(dense_query_vec):
-                logger.warning(
-                    "Skipping candidate point '%s': dense vector dimension %d does not match query dimension %d",
-                    getattr(point, "id", None),
-                    len(raw_dense),
-                    len(dense_query_vec),
-                )
-                continue
+                if similarity < relevance_threshold:
+                    continue
 
             try:
-                candidate_dense: list[float] = []
-                for x in raw_dense:
-                    if isinstance(x, (int, float, np.number)):
-                        candidate_dense.append(float(x))
-                    else:
-                        raise TypeError("dense coordinate must be numeric")
-            except (ValueError, TypeError):
-                logger.warning(
-                    "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+                chunk = RetrievedChunk.from_scored_point(
+                    point=point,
+                    similarity=similarity,
+                    fused_rank=fused_rank,
+                )
+                kept_chunks.append(chunk)
+            except (ValueError, ValidationError) as exc:
+                logger.error(
+                    "Skipping candidate point '%s': payload deserialization failed: %s",
                     getattr(point, "id", None),
+                    exc,
                 )
                 continue
-
-            similarity = compute_cosine_similarity(dense_query_vec, candidate_dense)
-
-            if similarity >= relevance_threshold:
-                try:
-                    chunk = RetrievedChunk.from_scored_point(
-                        point=point,
-                        similarity=similarity,
-                        fused_rank=fused_rank,
-                    )
-                    kept_chunks.append(chunk)
-                except (ValueError, ValidationError) as exc:
-                    logger.error(
-                        "Skipping candidate point '%s': payload deserialization failed: %s",
-                        getattr(point, "id", None),
-                        exc,
-                    )
-                    continue
 
         if coalesce:
             coalesced = coalesce_retrieved_chunks(

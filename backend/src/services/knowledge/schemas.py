@@ -482,11 +482,21 @@ class RetrievedChunk(BaseSchema):
     """Individual retrieved and gated passage chunk."""
 
     similarity: float = Field(
-        description="Cosine similarity between query dense vector and chunk dense vector."
+        description=(
+            "Cosine similarity between query dense vector and chunk dense vector, "
+            "or 0.0 when dense cosine gating is bypassed (method='sparse' with relevance_threshold=0.0)."
+        )
     )
     fused_rank: int = Field(
         ge=0,
         description="Pre-gate zero-based RRF position in Qdrant's fused response.",
+    )
+    coalesced_chunk_indices: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Ordered zero-based chunk indices merged when coalescing is enabled; "
+            "empty list when uncoalesced."
+        ),
     )
     chunk_metadata: ChunkMetadata = Field(
         description="Structured chunk metadata payload stored in Qdrant."

@@ -683,3 +683,180 @@ def test_query_coalescing_promotes_distinct_documents_and_respects_parameters():
         retriever.query(
             workspace_id="ws-test", query_text="query", max_chunks_per_doc=0
         )
+
+
+@pytest.mark.parametrize("invalid_max_chunks", [True, False, 0, -1, 1.5, "2"])
+def test_query_validation_invalid_max_chunks_per_doc_raises_value_error(
+    invalid_max_chunks, mock_retriever
+):
+    """max_chunks_per_doc rejects booleans, non-integers, and integers < 1."""
+    with pytest.raises(ValueError, match="max_chunks_per_doc must be an integer >= 1"):
+        mock_retriever.query(
+            workspace_id="ws-1",
+            query_text="valid query",
+            max_chunks_per_doc=invalid_max_chunks,
+        )
+
+
+def test_query_method_sparse_with_positive_threshold_calls_sparse_query_and_gates():
+    """method='sparse' with threshold > 0 routes to sparse_query and gates by dense similarity."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[10], values=[2.0])
+
+    p_high = _make_point("doc-high", [0.8, 0.6] + [0.0] * 766, score=12.5)
+    p_low = _make_point("doc-low", [0.4, (1 - 0.16) ** 0.5] + [0.0] * 766, score=20.0)
+    mock_vs.sparse_query.return_value = [p_high, p_low]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-test",
+        query_text="SP-001",
+        top_k=5,
+        relevance_threshold=0.65,
+        prefetch_limit=25,
+        method="sparse",
+        task="search",
+        coalesce=False,
+    )
+
+    mock_emb.embed_sparse_query.assert_called_once_with("SP-001")
+    mock_emb.embed_query.assert_called_once_with("SP-001", task="search")
+    mock_vs.sparse_query.assert_called_once_with(
+        workspace_id="ws-test",
+        sparse_vector=SparseVector(indices=[10], values=[2.0]),
+        limit=25,
+    )
+    mock_vs.hybrid_query.assert_not_called()
+    mock_vs.dense_query.assert_not_called()
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert len(result.chunks) == 1
+    assert result.chunks[0].chunk_metadata.doc_id == "doc-high"
+    assert result.chunks[0].similarity == pytest.approx(0.8, abs=1e-4)
+    assert result.chunks[0].coalesced_chunk_indices == []
+
+
+def test_query_method_sparse_with_zero_threshold_skips_dense_embedding():
+    """method='sparse' with threshold=0.0 executes pure CPU sparse search without embed_query."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[42], values=[3.5])
+
+    p_with_dense = _make_point("doc-1", [0.1] * 768, score=9.4, chunk_index=2)
+    p_sparse_only = _make_point("doc-2", [0.1] * 768, score=4.2, chunk_index=0)
+    p_sparse_only.vector = {}
+    mock_vs.sparse_query.return_value = [p_with_dense, p_sparse_only]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-test",
+        query_text="SP-001",
+        top_k=5,
+        relevance_threshold=0.0,
+        prefetch_limit=15,
+        method="sparse",
+        coalesce=True,
+    )
+
+    mock_emb.embed_sparse_query.assert_called_once_with("SP-001")
+    mock_emb.embed_query.assert_not_called()
+    mock_vs.sparse_query.assert_called_once_with(
+        workspace_id="ws-test",
+        sparse_vector=SparseVector(indices=[42], values=[3.5]),
+        limit=15,
+    )
+    mock_vs.hybrid_query.assert_not_called()
+    mock_vs.dense_query.assert_not_called()
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert [c.chunk_metadata.doc_id for c in result.chunks] == ["doc-1", "doc-2"]
+    assert all(c.similarity == 0.0 for c in result.chunks)
+    assert result.chunks[0].coalesced_chunk_indices == [2]
+    assert result.chunks[1].coalesced_chunk_indices == [0]
+
+
+def test_query_method_dense_calls_dense_query_without_sparse_embedding():
+    """method='dense' calls vector_store.dense_query without calling embed_sparse_query."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+
+    p_keep = _make_point("doc-keep", [0.9, (1 - 0.81) ** 0.5] + [0.0] * 766)
+    p_drop = _make_point("doc-drop", [0.2, (1 - 0.04) ** 0.5] + [0.0] * 766)
+    mock_vs.dense_query.return_value = [p_keep, p_drop]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-test",
+        query_text="chinh sach bao hanh",
+        top_k=5,
+        relevance_threshold=0.65,
+        prefetch_limit=20,
+        method="dense",
+        task="qa",
+        coalesce=False,
+    )
+
+    mock_emb.embed_query.assert_called_once_with("chinh sach bao hanh", task="qa")
+    mock_emb.embed_sparse_query.assert_not_called()
+    mock_vs.dense_query.assert_called_once_with(
+        workspace_id="ws-test",
+        dense_vector=query_vec,
+        limit=20,
+    )
+    mock_vs.hybrid_query.assert_not_called()
+    mock_vs.sparse_query.assert_not_called()
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert len(result.chunks) == 1
+    assert result.chunks[0].chunk_metadata.doc_id == "doc-keep"
+
+
+def test_coalesce_retrieved_chunks_tracks_coalesced_chunk_indices_and_defaults_empty():
+    """Coalescing records all merged chunk indices cleanly while uncoalesced chunks default to []."""
+    meta_a_primary = ChunkMetadata(
+        doc_id="policy_cancellation.md",
+        content_sha256="sha-cancel",
+        version=1,
+        title="Cancellation Policy",
+        doc_type=DocType.MARKDOWN,
+        location="Policy > Cancel 6",
+        heading_path=["Policy", "Cancel 6"],
+        chunk_index=9,
+        chunk_count=10,
+        embedding_model="emb",
+        indexed_at="2026-11-16T00:00:00Z",
+        page_content="Primary chunk 9.",
+    )
+    meta_a_secondary = meta_a_primary.model_copy(
+        update={
+            "location": "Policy > Cancel 2",
+            "heading_path": ["Policy", "Cancel 2"],
+            "chunk_index": 2,
+            "page_content": "Secondary chunk 2.",
+        }
+    )
+
+    chunk_9 = RetrievedChunk(similarity=0.88, fused_rank=0, chunk_metadata=meta_a_primary)
+    chunk_2 = RetrievedChunk(similarity=0.79, fused_rank=2, chunk_metadata=meta_a_secondary)
+    assert chunk_9.coalesced_chunk_indices == []
+
+    legacy_json = (
+        '{"similarity": 0.88, "fused_rank": 0, "chunk_metadata": '
+        + meta_a_primary.model_dump_json()
+        + "}"
+    )
+    restored = RetrievedChunk.model_validate_json(legacy_json)
+    assert restored.coalesced_chunk_indices == []
+
+    coalesced = coalesce_retrieved_chunks([chunk_9, chunk_2], max_chunks_per_doc=2)
+    assert len(coalesced) == 1
+    assert coalesced[0].chunk_metadata.chunk_index == 9
+    assert coalesced[0].coalesced_chunk_indices == [2, 9]

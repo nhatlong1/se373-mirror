@@ -22,11 +22,13 @@ dependencies = [
     "pymupdf>=2.0",
     "pymupdf4llm>=2.0",
     "python-multipart>=0.0.33",
+    "pyvi",
     "pyyaml>=6.0.3",
     "qdrant-client[fastembed]>=1.20.0",
     "safetensors>=0.4.0",
     "starlette==1.9.0",
     "tokenizers>=0.19.0",
+    "underthesea-core>=3.3.2",
     "uvicorn==0.54.0",
 ]
 
@@ -55,3 +57,6 @@ where = ["src"]
 
 [tool.setuptools]
 py-modules = ["main"]
+
+[tool.uv.sources]
+pyvi = { path = "vendored/pyvi", editable = true }

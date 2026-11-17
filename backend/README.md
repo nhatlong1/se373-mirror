@@ -143,3 +143,23 @@ Comprehensive technical specifications, lifecycle state machines, format normali
 - [API and Schemas](docs/api/README.md): Detailed route specifications, dependency injection providers, RFC 9457 error envelopes, and request/response validation schemas.
 - [Observability Infrastructure](docs/observability/README.md): Distributed LangSmith/local tracing, tenant storage isolation, PII sanitization rules, and operational token cost calculations.
 - [Domain Services](docs/services/README.md): Multi-tenant knowledge base architecture, format normalization, Mistletoe AST chunking, S3 SeaweedFS versioning, Qdrant hybrid vector indexing, and data contracts.
+
+---
+
+## Local Setup & Submodule Initialization
+
+The backend relies on the forked Vietnamese word tokenizer submodule at `vendored/pyvi` (`backend/vendored/pyvi` from the repository root) wired as an editable dependency in [pyproject.toml](pyproject.toml).
+
+Clone the repository with submodules included:
+
+```bash
+git clone --recurse-submodules <repository-url>
+```
+
+If the repository was already cloned without submodules, initialize `vendored/pyvi` before installing dependencies with `uv`:
+
+```bash
+git submodule update --init --recursive
+cd backend
+uv sync
+```
