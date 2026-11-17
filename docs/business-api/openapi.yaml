@@ -582,12 +582,12 @@ components:
           type: string
           title: Workspace Id
           examples:
-          - moc-mien-florist
+          - demo-business
         name:
           type: string
           title: Name
           examples:
-          - Mộc Miên Florist
+          - Demo Business
         industry:
           type: string
           title: Industry

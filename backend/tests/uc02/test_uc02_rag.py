@@ -169,9 +169,7 @@ def test_search_never_crosses_workspace(kb):
         WS_A, "Gói PT 1 kèm 1 giá bao nhiêu", top_k=5, relevance_threshold=0.0
     )
     assert all(h.chunk_metadata.doc_id != "pt-price.md" for h in res_a.chunks)
-    res_b = retriever(kb).query(
-        WS_B, "Bó Nắng Sớm", top_k=5, relevance_threshold=0.0
-    )
+    res_b = retriever(kb).query(WS_B, "Bó Nắng Sớm", top_k=5, relevance_threshold=0.0)
     assert (
         res_b.chunks[0].chunk_metadata.doc_id == "pt-price.md"
     )  # chỉ thấy kho của mình
@@ -272,7 +270,8 @@ def test_invented_number_retries_then_gives_no_info(kb):
         "citations": [{"source": 1, "quote": "BH01,Bó Nắng Sớm,350000"}],
     }
     llm = ScriptedLLM(bad, bad)
-    out = agent(kb, llm).answer("Bó Nắng Sớm giá bao nhiêu?", [])
+    # 1 lần viết + 1 lần sửa (mặc định lấy từ MAX_REPAIR_ROUNDS; test cố định để kịch bản có đúng 2 bản nháp)
+    out = agent(kb, llm, max_attempts=2).answer("Bó Nắng Sớm giá bao nhiêu?", [])
     assert out["reply"] == NO_INFO_REPLY and out["reason"] == "validation_failed"
     assert (
         len(llm.calls) == 2 and "300.000" in llm.calls[1][1][1]
@@ -326,7 +325,8 @@ def test_citation_to_unknown_source_is_rejected(kb):
         },
     )
     assert (
-        agent(kb, llm).answer("Bó Nắng Sớm giá?", [])["reason"] == "validation_failed"
+        agent(kb, llm, max_attempts=2).answer("Bó Nắng Sớm giá?", [])["reason"]
+        == "validation_failed"
     )
 
 
@@ -407,9 +407,7 @@ def test_stale_chunks_purged_on_version_update(kb):
     res = retriever(kb).query(
         WS_A, "phụ phí giao hoả tốc nội ô", top_k=5, relevance_threshold=0.2
     )
-    matching = [
-        h for h in res.chunks if h.chunk_metadata.doc_id == "old-hoa-toc.md"
-    ]
+    matching = [h for h in res.chunks if h.chunk_metadata.doc_id == "old-hoa-toc.md"]
     assert len(matching) == 1
     assert "45.000đ" in matching[0].chunk_metadata.page_content
 

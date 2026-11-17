@@ -249,8 +249,8 @@ class StockCapability(BaseModel):
 
 class BusinessMeta(BaseModel):
     contract_version: str = CONTRACT_VERSION
-    workspace_id: str = Field(examples=["moc-mien-florist"])
-    name: str = Field(examples=["Mộc Miên Florist"])
+    workspace_id: str = Field(examples=["demo-business"])
+    name: str = Field(examples=["Demo Business"])
     industry: str = Field(examples=["Tiệm hoa"])
     timezone: str = "Asia/Ho_Chi_Minh"
     locations: list[Location] = Field(default_factory=list)

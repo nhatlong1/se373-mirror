@@ -17,11 +17,12 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_system_prompt
 from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
+from core.config import AgentConfig, load_agent_config, load_brand_voice
+from core.llm import build_chat_model
 from memory.compaction import compact_conversation, should_compact
 from memory.config import get_checkpoint_dir
 from memory.customer_profile import (
@@ -73,7 +74,7 @@ class UC03Agent:
         workspace_id: str,
         llm: BaseChatModel | None = None,
         service: ToolService | None = None,
-        max_tool_calls: int = 6,
+        max_tool_calls: int | None = None,
         confirmation_gate: ConfirmationGate | None = None,
         identity_guard: IdentityGuard | None = None,
         memory_manager: ConversationMemoryManager | None = None,
@@ -81,10 +82,15 @@ class UC03Agent:
         ticket_service: TicketService | None = None,
         compaction_threshold: int | None = None,
         profile_store: CustomerProfileStore | None = None,
+        config: AgentConfig | None = None,
     ):
         self.workspace_id = workspace_id
         self._llm = llm
-        self.max_tool_calls = max_tool_calls
+        # Limits, model and staff hours come from .env + the workspace's agent.yaml (core/config.py).
+        self.config = config or load_agent_config(workspace_id)
+        self.max_tool_calls = (
+            self.config.max_tool_calls if max_tool_calls is None else max_tool_calls
+        )
         self.compaction_threshold = compaction_threshold
         self._guard = identity_guard or IdentityGuard()
         # UC-04 tickets live in BizCare's SQLite (data/tickets.db); the file opens on the first ticket tool call.
@@ -118,15 +124,7 @@ class UC03Agent:
     @property
     def llm(self) -> BaseChatModel:
         if self._llm is None:
-            model_name = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            base_url = os.getenv("OPENAI_BASE_URL")
-            api_key = os.getenv("OPENAI_API_KEY")
-            kwargs: dict[str, Any] = {"model": model_name, "temperature": 0.0}
-            if base_url:
-                kwargs["base_url"] = base_url
-            if api_key:
-                kwargs["api_key"] = api_key
-            self._llm = ChatOpenAI(**kwargs)
+            self._llm = build_chat_model(self.config)
         return self._llm
 
     @property
@@ -368,7 +366,12 @@ class UC03Agent:
         tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
         tool_map = {tool.name: tool for tool in tools}
 
-        base_system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
+        base_system_prompt = build_uc03_system_prompt(
+            self.workspace.meta,
+            today=today,
+            brand_voice=load_brand_voice(self.workspace_id),
+            staff_hours=self.config.staff_hours,
+        )
 
         # 4. Inject verified context if resuming an existing conversation
         context_guidance = ""
@@ -455,7 +458,7 @@ class UC03Agent:
                     "\n\n[HỒ SƠ KHÁCH HÀNG THÂN THIẾT QUAY LẠI - LỚP NHỚ DÀI HẠN UC-06]:\n"
                     + "\n".join(profile_lines)
                     + "\n(HƯỚNG DẪN QUAN TRỌNG:"
-                    "\n1. Đây là khách hàng quay lại. Hãy tự nhiên sử dụng thông tin trong hồ sơ trên (ví dụ: chào xưng hô đúng tên, gợi ý đúng dịch vụ thường dùng hoặc size giày/liệu trình đã lưu nếu liên quan đến yêu cầu của khách)."
+                    "\n1. Đây là khách hàng quay lại. Hãy tự nhiên sử dụng thông tin trong hồ sơ trên (ví dụ: chào xưng hô đúng tên, gợi ý đúng dịch vụ hoặc thông tin đã lưu nếu liên quan đến yêu cầu của khách)."
                     "\n2. NGUYÊN TẮC BẢO VỆ (EV-MEMORY-04): Nếu khách hàng đưa ra yêu cầu mới KHÔNG LIÊN QUAN hoặc KHÔNG THỂ sử dụng thông tin trong hồ sơ (ví dụ: mua món mới chưa có, đổi người nhận, địa chỉ mới chưa có), TUYỆT ĐỐI KHÔNG tự tiện áp đặt hoặc suy diễn thông tin cũ; hãy lịch sự hỏi khách hàng để xác nhận đầy đủ.)"
                 )
 

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from business_api.contract import BusinessMeta
+from core.config import DEFAULT_BRAND_VOICE, StaffHours
 
 
 def format_locations(meta: BusinessMeta) -> str:
@@ -44,8 +45,17 @@ def format_capabilities(meta: BusinessMeta) -> str:
     return "\n".join(caps) if caps else "- Hỗ trợ CSKH chung."
 
 
-def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> str:
-    """Build dynamic system prompt for UC-03 agent adhering to hybrid prompt standard."""
+def build_uc03_system_prompt(
+    meta: BusinessMeta,
+    today: str | None = None,
+    *,
+    brand_voice: str = DEFAULT_BRAND_VOICE,
+    staff_hours: StaffHours | None = None,
+) -> str:
+    """Build dynamic system prompt for UC-03 agent adhering to hybrid prompt standard.
+
+    brand_voice is the workspace's brand_voice.md and staff_hours its agent.yaml value (core/config.py).
+    """
     if today is None:
         try:
             tz = ZoneInfo(meta.timezone)
@@ -55,6 +65,12 @@ def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> st
 
     locs = format_locations(meta)
     caps = format_capabilities(meta)
+    staff_line = (
+        f"   - Staff answer tickets and handoffs during {staff_hours} ({meta.timezone}). Outside these hours, tell "
+        "the customer staff will contact them when they are back; never promise an immediate call.\n"
+        if staff_hours
+        else ""
+    )
 
     return f"""You are the official Customer Service AI Assistant for {meta.name} ({meta.industry}).
 Today's date is: {today}. Timezone: {meta.timezone}.
@@ -86,8 +102,9 @@ Today's date is: {today}. Timezone: {meta.timezone}.
    - Only staff can mark a ticket resolved or closed. When reporting progress, give exactly the status returned by the tool, translated into natural Vietnamese (status_label is English, e.g. "staff is working on it" -> "nhân viên đang xử lý"); never quote English labels or raw codes such as in_progress.
 
 5. Language & Persona:
-   - Always respond in polite, natural Vietnamese.
-   - Address the customer respectfully as "anh/chị". Refer to yourself as "em" or "{meta.name}".
-   - Use polite discourse markers ("Dạ", "ạ").
+   - Always respond in polite, natural Vietnamese, following the brand voice of {meta.name} below.
    - Keep answers clear, concise, and helpful.
+{staff_line}
+### Brand Voice (from the business's brand_voice.md):
+{brand_voice}
 """

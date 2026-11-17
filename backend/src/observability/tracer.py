@@ -8,6 +8,7 @@ from langchain_core.callbacks.base import BaseCallbackHandler
 from langchain_core.documents import Document
 from langchain_core.outputs import LLMResult
 
+from core.config import load_agent_config
 from observability.cost_calculator import calculate_cost
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import save_run_trace
@@ -52,7 +53,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "total_tokens": 0,
             "estimated_cost_usd": 0.0,
         }
-        self.model_name: str = "gpt-4o-mini"
+        # Replaced by the real model name in on_llm_start; until then the configured model.
+        self.model_name: str = load_agent_config().llm_model
         self.has_finished: bool = False
         self.final_trace: dict[str, Any] | None = None
         # UC-04 ticket branch (BizCare §4.2 Observability): branch, ticket_id, status changes
@@ -600,12 +602,12 @@ def create_langsmith_tracer() -> Any | None:
         # Configure Client with local PII masking functions
         client = Client(
             api_key=api_key,
-            api_url=os.getenv("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com"),
+            api_url=load_agent_config().langsmith_endpoint,
             hide_inputs=mask_sensitive_data,
             hide_outputs=mask_sensitive_data,
         )
 
-        project_name = os.getenv("LANGCHAIN_PROJECT", "helpdesk-agent-se373")
+        project_name = load_agent_config().langsmith_project
         return LangChainTracer(project_name=project_name, client=client)
     except Exception:  # noqa: BLE001
         # Graceful fallback: do not interrupt execution if LangSmith connection fails

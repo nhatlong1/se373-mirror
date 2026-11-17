@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from typing import Any
 
@@ -24,6 +23,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from pydantic import BaseModel, Field
+
+from core import config
 
 logger = logging.getLogger("bizcare.memory.compaction")
 
@@ -66,8 +67,9 @@ SECTION_PATTERNS: dict[str, re.Pattern] = {
     ),
 }
 
-DEFAULT_COMPACTION_TURN_THRESHOLD = 30
-DEFAULT_COMPACTION_MESSAGE_THRESHOLD = 40
+# Aliases of the defaults declared once in core/config.py (BizCare §3.7.a).
+DEFAULT_COMPACTION_TURN_THRESHOLD = config.DEFAULT_COMPACTION_TURN_THRESHOLD
+DEFAULT_COMPACTION_MESSAGE_THRESHOLD = config.DEFAULT_COMPACTION_MESSAGE_THRESHOLD
 DEFAULT_KEEP_RECENT_MESSAGES = 6
 
 
@@ -242,34 +244,11 @@ def assert_summary_valid(
 
 
 def get_workspace_compaction_thresholds(workspace_id: str) -> dict[str, int]:
-    """Retrieve workspace-specific compaction thresholds from environment configuration."""
-    turn_threshold = DEFAULT_COMPACTION_TURN_THRESHOLD
-    msg_threshold = DEFAULT_COMPACTION_MESSAGE_THRESHOLD
-
-    # Read from environment overrides if present
-    env_turn = os.getenv("COMPACTION_TURN_THRESHOLD")
-    if env_turn and env_turn.isdigit():
-        turn_threshold = int(env_turn)
-
-    env_msg = os.getenv("COMPACTION_MESSAGE_THRESHOLD")
-    if env_msg and env_msg.isdigit():
-        msg_threshold = int(env_msg)
-
-    # Workspace specific JSON overrides: WORKSPACE_COMPACTION_CONFIG='{"moc-mien-florist": {"turn_threshold": 25}}'
-    ws_configs_raw = os.getenv("WORKSPACE_COMPACTION_CONFIG")
-    if ws_configs_raw:
-        try:
-            ws_configs = json.loads(ws_configs_raw)
-            if workspace_id in ws_configs:
-                cfg = ws_configs[workspace_id]
-                turn_threshold = cfg.get("turn_threshold", turn_threshold)
-                msg_threshold = cfg.get("message_threshold", msg_threshold)
-        except Exception:  # noqa: BLE001
-            pass
-
+    """Compaction thresholds of a workspace: its agent.yaml, else COMPACTION_*_THRESHOLD in .env, else 30 / 40."""
+    cfg = config.load_agent_config(workspace_id)
     return {
-        "turn_threshold": turn_threshold,
-        "message_threshold": msg_threshold,
+        "turn_threshold": cfg.compaction_turn_threshold,
+        "message_threshold": cfg.compaction_message_threshold,
     }
 
 

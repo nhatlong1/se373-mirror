@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import datetime
 import json
-from pathlib import Path
 
-import pytest
 
 from memory.customer_profile import (
     DEFAULT_PROFILE_RETENTION_DAYS,
-    PROFILE_ALLOWLIST_KEYS,
     CustomerProfile,
     CustomerProfileStore,
     get_workspace_profile_retention_days,
-    log_profile_audit_event,
 )
 
 
@@ -26,7 +22,7 @@ def test_customer_profile_allowlist_filtering():
         "preferred_branch": "Chi nhánh Quận 1",
         "cccd": "079201012345",  # Forbidden sensitive PII
         "card_number": "9704151234567890",  # Forbidden sensitive PII
-        "password": "SecretPassword123!",  # Forbidden sensitive PII
+        "password": "SecretPassword123!",  # Forbidden sensitive PII  # pragma: allowlist secret
         "random_non_allowlisted_junk": "some_value",
     }
 
@@ -136,7 +132,9 @@ def test_customer_profile_30_day_retention_and_expiration(tmp_path):
     assert p_expired is None
 
     # Verify database no longer contains the row
-    raw_check = store.get_profile("moc-mien-florist", customer_id, check_retention=False)
+    raw_check = store.get_profile(
+        "moc-mien-florist", customer_id, check_retention=False
+    )
     assert raw_check is None
 
     store.close()
@@ -148,21 +146,25 @@ def test_customer_profile_cleanup_expired_profiles(tmp_path):
     base_time = datetime.datetime(2026, 3, 1, 0, 0, 0, tzinfo=datetime.timezone.utc)
 
     # Cust 1: last interaction 40 days ago (expired)
-    store.save_profile(CustomerProfile(
-        workspace_id="ws1",
-        customer_id="cust1",
-        full_name="User 1",
-        last_interaction_at=(base_time - datetime.timedelta(days=40)).isoformat(),
-        retention_days=30,
-    ))
+    store.save_profile(
+        CustomerProfile(
+            workspace_id="ws1",
+            customer_id="cust1",
+            full_name="User 1",
+            last_interaction_at=(base_time - datetime.timedelta(days=40)).isoformat(),
+            retention_days=30,
+        )
+    )
     # Cust 2: last interaction 5 days ago (active)
-    store.save_profile(CustomerProfile(
-        workspace_id="ws1",
-        customer_id="cust2",
-        full_name="User 2",
-        last_interaction_at=(base_time - datetime.timedelta(days=5)).isoformat(),
-        retention_days=30,
-    ))
+    store.save_profile(
+        CustomerProfile(
+            workspace_id="ws1",
+            customer_id="cust2",
+            full_name="User 2",
+            last_interaction_at=(base_time - datetime.timedelta(days=5)).isoformat(),
+            retention_days=30,
+        )
+    )
 
     purged = store.cleanup_expired_profiles(now=base_time)
     assert "ws1:cust1" in purged
@@ -183,25 +185,32 @@ def test_customer_profile_delete_request_and_audit_log(tmp_path, monkeypatch):
     ws = "moc-mien-florist"
     cid = "0933445566"
 
-    store.save_profile(CustomerProfile(
-        workspace_id=ws,
-        customer_id=cid,
-        full_name="Phạm Băng Băng",
-        preferred_services=["Hoa hướng dương"],
-    ))
+    store.save_profile(
+        CustomerProfile(
+            workspace_id=ws,
+            customer_id=cid,
+            full_name="Phạm Băng Băng",
+            preferred_services=["Hoa hướng dương"],
+        )
+    )
 
     # Profile exists
     assert store.get_profile(ws, cid) is not None
 
     # Customer requests erasure
-    deleted = store.delete_profile(ws, cid, reason="customer_request", operator="customer")
+    deleted = store.delete_profile(
+        ws, cid, reason="customer_request", operator="customer"
+    )
     assert deleted is True
     assert store.get_profile(ws, cid) is None
 
     # Audit log check: data/audit/{workspace}_profile_audit.jsonl
     audit_file = audit_dir / f"{ws}_profile_audit.jsonl"
     assert audit_file.exists()
-    lines = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").strip().split("\n")]
+    lines = [
+        json.loads(line)
+        for line in audit_file.read_text(encoding="utf-8").strip().split("\n")
+    ]
     del_records = [r for r in lines if r["event_type"] == "PROFILE_DELETED_BY_REQUEST"]
     assert len(del_records) >= 1
     assert del_records[-1]["customer_id"] == cid
@@ -210,16 +219,21 @@ def test_customer_profile_delete_request_and_audit_log(tmp_path, monkeypatch):
     store.close()
 
 
-def test_workspace_profile_retention_days_configuration(monkeypatch):
+def test_workspace_profile_retention_days_configuration(monkeypatch, tmp_path):
     """Verify Contradiction D resolution: default 30 days, configurable per workspace up to 90 days."""
     # 1. Default fallback
     monkeypatch.delenv("CUSTOMER_PROFILE_RETENTION_DAYS", raising=False)
-    monkeypatch.delenv("WORKSPACE_RETENTION_CONFIG", raising=False)
-    assert get_workspace_profile_retention_days("any-ws") == DEFAULT_PROFILE_RETENTION_DAYS
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    assert (
+        get_workspace_profile_retention_days("any-ws") == DEFAULT_PROFILE_RETENTION_DAYS
+    )
     assert DEFAULT_PROFILE_RETENTION_DAYS == 30
 
-    # 2. Workspace-specific JSON override (e.g. 90 days for fitness as in de_tai_03 UC-06)
+    # 2. Workspace-specific override in agent.yaml (e.g. 90 days for fitness as in de_tai_03 UC-06)
     monkeypatch.setenv("CUSTOMER_PROFILE_RETENTION_DAYS", "45")
-    monkeypatch.setenv("WORKSPACE_RETENTION_CONFIG", json.dumps({"iron-viet-fitness": 90}))
+    (tmp_path / "iron-viet-fitness").mkdir()
+    (tmp_path / "iron-viet-fitness" / "agent.yaml").write_text(
+        "profile_retention_days: 90\n", encoding="utf-8"
+    )
     assert get_workspace_profile_retention_days("iron-viet-fitness") == 90
     assert get_workspace_profile_retention_days("moc-mien-florist") == 45

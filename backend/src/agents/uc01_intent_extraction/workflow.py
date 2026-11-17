@@ -1,5 +1,5 @@
 """
-LangGraph UC-01 Workflow: guard → classify (self-repair up to 2 attempts) → resolve → execute.
+LangGraph UC-01 Workflow: guard → classify (self-repair up to MAX_REPAIR_ROUNDS times, default 2) → resolve → execute.
 
 - `resolve` (code, no LLM): validates and sanitizes entities, prevents hallucinations, and calculates `missing_fields` and `route`.
 - `execute`: processes each intent sequentially (primary intent first). Steps with sufficient information are executed; steps with missing information are paused. Only ONE clarification question is asked per turn, targeting the first step with missing information.
@@ -16,6 +16,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from core.config import load_agent_config
 from schemas.ticket import Category, Priority, TicketDraft
 from tools.ticket_rules import SUMMARY_MAX_CHARS
 from utils.text import mask_phones, normalize_phone
@@ -110,13 +111,18 @@ class UC01Workflow:
         lookup: BusinessLookup | None = None,
         profile_loader: ProfileLoader = load_profile,
         ticket_creator: TicketCreator = default_ticket_creator,
-        max_repairs: int = 2,
+        max_repairs: int | None = None,
     ):
         self.classifier = classifier or IntentClassifier()
         self.lookup = lookup or BusinessLookup()
         self.profile_loader = profile_loader
         self.ticket_creator = ticket_creator
-        self.max_repairs = max_repairs
+        # BizCare §3.3.a: self-repair rounds come from the agent config (MAX_REPAIR_ROUNDS, default 2)
+        self.max_repairs = (
+            load_agent_config().max_repair_rounds
+            if max_repairs is None
+            else max_repairs
+        )
 
         self.graph = self._build(execute=True)
         # Cùng các node nhưng dừng sau `resolve`: workflow tổng (agents/orchestrator) chỉ cần
@@ -314,7 +320,7 @@ class UC01Workflow:
         if state.get("llm"):
             return "resolve"
         # attempts = 1 lần đầu + tối đa max_repairs lần tự sửa
-        if state.get("attempts", 0) <= state.get("max_repairs", 2):
+        if state.get("attempts", 0) <= state.get("max_repairs", self.max_repairs):
             return "retry"
         return "failure"
 
