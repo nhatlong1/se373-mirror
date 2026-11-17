@@ -6,7 +6,7 @@ This document tracks identified review findings and verified architectural desig
 
 ## Task 1: StructureAwareChunker Parsing & Chunking Philosophy (Issues 3 & 4)
 
-* **Status:** Implemented (Track: `split_pdf_norm_mistletoe_ast_chunker_20261024`)
+* **Status:** Implemented
 * **Affected Component:** `src/services/knowledge/chunker.py` (`StructureAwareChunker`)
 
 ### Architectural Design & Requirements
@@ -31,7 +31,7 @@ This document tracks identified review findings and verified architectural desig
 ### Scope & Description
 
 * **Problem:** Markdown tables extracted from PDFs (via PyMuPDF4LLM) and native Markdown files are currently retained as atomic Markdown table blocks within section chunks.
-* **Target Enhancement:** In a subsequent track, investigate converting complex or multi-row Markdown tables into row-level tabular batches (where every chunk embeds the column header row, matching the tabular CSV chunking paradigm in AGENTS.md), while retaining atomic table blocks for small lookup tables.
+* **Target Enhancement:** In a follow-up refactor, investigate converting complex or multi-row Markdown tables into row-level tabular batches (where every chunk embeds the column header row, matching the tabular CSV chunking paradigm in AGENTS.md), while retaining atomic table blocks for small lookup tables.
 
 ---
 

@@ -515,6 +515,7 @@ curl -X POST "http://localhost:8000/api/v1/kb/query" \
     {
       "similarity": 0.82,
       "fused_rank": 0,
+      "coalesced_chunk_indices": [0],
       "chunk_metadata": {
         "doc_id": "policies/refund.md",
         "title": "Chính sách đổi trả",
