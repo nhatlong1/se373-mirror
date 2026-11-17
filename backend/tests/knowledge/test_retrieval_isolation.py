@@ -244,10 +244,10 @@ def test_tenant_isolation_cross_workspace_content_strict(tmp_path: Path, test_en
         assert chunk.chunk_metadata.doc_id != "ws_b_secret.md"
 
 
-def test_hybrid_retrieval_exact_identifier_and_accent_folding(
+def test_hybrid_and_sparse_retrieval_exact_identifier_and_compound_precision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_s3: FakeS3Client
 ):
-    """End-to-end hybrid retrieval with real FastEmbed BM25 matches exact identifier and unaccented query."""
+    """Under tied dense vectors, strict sparse BM25 discriminates SKUs and Vietnamese compounds."""
     qdrant = QdrantClient(":memory:")
     vector_store = VectorStore(
         url="http://fake-qdrant:6333",
@@ -262,7 +262,6 @@ def test_hybrid_retrieval_exact_identifier_and_accent_folding(
     )
     doc_store._s3 = fake_s3
 
-    # Embedder with real FastEmbed BM25 and mock dense vectors
     embedder = KnowledgeEmbedder(
         endpoint_url="http://fake-embed:8000",
         model_name="fake-dense-model",
@@ -287,44 +286,197 @@ def test_hybrid_retrieval_exact_identifier_and_accent_folding(
     )
     retriever = KnowledgeRetriever(vector_store=vector_store, embedder=embedder)
 
-    doc_file = tmp_path / "chinh_sach.md"
-    doc_file.write_text(
-        "# Chính sách đổi trả\nMã sản phẩm: SP-001. Thời hạn đổi trả trong 30 ngày.",
-        encoding="utf-8",
-    )
-    res = pipeline.ingest(doc_file, "ws-hybrid-eval", "admin", tmp_path)
-    assert res.status == IngestionStatus.ACTIVE
+    docs = {
+        "chinh_sach_sp.md": "# Chính sách đổi trả\nMã sản phẩm: SP-001. Thời hạn đổi trả trong 30 ngày.",
+        "hoa_bh06.md": "# Danh mục hoa\nMẫu hoa BH-06 giá 890.000đ.",
+        "don_hang_ord06.md": "# Đơn hàng mẫu\nMã đơn hàng ORD-06 lập ngày 06/10/2026.",
+        "chinh_sach_hoc_phi.md": "# Quy định học phí\nChính sách học phí học kỳ mới.",
+        "chinh_sach_mien_phi.md": "# Quy định phí dịch vụ\nChính sách miễn phí và trả phí bổ sung.",
+    }
+    for filename, content in docs.items():
+        path = tmp_path / filename
+        path.write_text(content, encoding="utf-8")
+        res = pipeline.ingest(path, "ws-hybrid-eval", "admin", tmp_path)
+        assert res.status == IngestionStatus.ACTIVE
 
-    # 1. Exact identifier with dash: SP-001
-    q_dash = retriever.query(
+    # 1. Hybrid SKU parity (SP-001 <-> SP_001, BH-06) under tied constant dense vectors
+    q_sp_dash = retriever.query(
         workspace_id="ws-hybrid-eval",
         query_text="SP-001",
         top_k=5,
-        relevance_threshold=0.5,
+        relevance_threshold=0.65,
+        method="hybrid",
     )
-    assert q_dash.status == QueryStatus.RETRIEVED
-    assert len(q_dash.chunks) > 0
-    assert "SP-001" in q_dash.chunks[0].chunk_metadata.page_content
+    assert q_sp_dash.status == QueryStatus.RETRIEVED
+    assert q_sp_dash.chunks[0].chunk_metadata.doc_id == "chinh_sach_sp.md"
 
-    # 2. Compacted identifier without dash: SP001
-    q_compact = retriever.query(
+    q_sp_under = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="SP_001",
+        top_k=5,
+        relevance_threshold=0.65,
+        method="hybrid",
+    )
+    assert q_sp_under.status == QueryStatus.RETRIEVED
+    assert q_sp_under.chunks[0].chunk_metadata.doc_id == "chinh_sach_sp.md"
+
+    q_bh = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="BH-06",
+        top_k=5,
+        relevance_threshold=0.65,
+        method="hybrid",
+    )
+    assert q_bh.status == QueryStatus.RETRIEVED
+    assert q_bh.chunks[0].chunk_metadata.doc_id == "hoa_bh06.md"
+
+    # 2. Pure sparse mode (threshold=0.0): exact atomicity and zero hyphen-stripped/digit leakage
+    s_sp_dash = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="SP-001",
+        top_k=5,
+        relevance_threshold=0.0,
+        method="sparse",
+    )
+    assert [c.chunk_metadata.doc_id for c in s_sp_dash.chunks] == ["chinh_sach_sp.md"]
+
+    s_sp_under = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="SP_001",
+        top_k=5,
+        relevance_threshold=0.0,
+        method="sparse",
+    )
+    assert [c.chunk_metadata.doc_id for c in s_sp_under.chunks] == ["chinh_sach_sp.md"]
+
+    s_sp_compact = retriever.query(
         workspace_id="ws-hybrid-eval",
         query_text="SP001",
         top_k=5,
-        relevance_threshold=0.5,
+        relevance_threshold=0.0,
+        method="sparse",
     )
-    assert q_compact.status == QueryStatus.RETRIEVED
-    assert len(q_compact.chunks) > 0
-    assert "SP-001" in q_compact.chunks[0].chunk_metadata.page_content
+    assert s_sp_compact.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
 
-    # 3. Unaccented query: chinh sach doi tra
-    q_unaccented = retriever.query(
+    s_bh = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="BH-06",
+        top_k=5,
+        relevance_threshold=0.0,
+        method="sparse",
+    )
+    assert [c.chunk_metadata.doc_id for c in s_bh.chunks] == ["hoa_bh06.md"]
+
+    # 3. Compound discrimination: 'học phí' never leaks 'phí' from 'miễn phí và trả phí'
+    h_hoc_phi = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="học phí",
+        top_k=5,
+        relevance_threshold=0.65,
+        method="hybrid",
+    )
+    assert h_hoc_phi.status == QueryStatus.RETRIEVED
+    assert h_hoc_phi.chunks[0].chunk_metadata.doc_id == "chinh_sach_hoc_phi.md"
+
+    s_hoc_phi = retriever.query(
+        workspace_id="ws-hybrid-eval",
+        query_text="học phí",
+        top_k=5,
+        relevance_threshold=0.0,
+        method="sparse",
+    )
+    assert [c.chunk_metadata.doc_id for c in s_hoc_phi.chunks] == ["chinh_sach_hoc_phi.md"]
+
+    # 4. Sparse mode does not perform deprecated Accent Folding
+    s_unaccented = retriever.query(
         workspace_id="ws-hybrid-eval",
         query_text="chinh sach doi tra",
         top_k=5,
-        relevance_threshold=0.5,
+        relevance_threshold=0.0,
+        method="sparse",
     )
-    assert q_unaccented.status == QueryStatus.RETRIEVED
-    assert len(q_unaccented.chunks) > 0
-    assert "Chính sách đổi trả" in q_unaccented.chunks[0].chunk_metadata.page_content
+    assert s_unaccented.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+
+
+def test_hybrid_retrieval_coalesces_multi_chunk_doc_and_gates_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_s3: FakeS3Client
+):
+    """End-to-end ingestion + hybrid retrieval populates coalesced_chunk_indices and enforces 0.65 gate."""
+    qdrant = QdrantClient(":memory:")
+    vector_store = VectorStore(
+        url="http://fake-qdrant:6333",
+        api_key="fake-key",
+        client=qdrant,
+    )
+    doc_store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    doc_store._s3 = fake_s3
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000",
+        model_name="fake-dense-model",
+        api_key="fake-key",
+    )
+    doc_vec = [1.0, 0.0] + [0.0] * (TARGET_VECTOR_DIMENSION - 2)
+    ortho_vec = [0.0, 1.0] + [0.0] * (TARGET_VECTOR_DIMENSION - 2)
+
+    monkeypatch.setattr(
+        embedder,
+        "embed_texts",
+        lambda texts, *args, **kwargs: [doc_vec for _ in texts],
+    )
+    query_vec_holder = {"vec": doc_vec}
+    monkeypatch.setattr(
+        embedder,
+        "embed_query",
+        lambda query, *args, **kwargs: query_vec_holder["vec"],
+    )
+
+    pipeline = IngestionPipeline(
+        embedder=embedder,
+        document_store=doc_store,
+        vector_store=vector_store,
+        dry_run=False,
+    )
+    retriever = KnowledgeRetriever(vector_store=vector_store, embedder=embedder)
+
+    multi_doc = tmp_path / "multi_policy.md"
+    multi_doc.write_text(
+        "# Chính sách bảo lưu\n\n"
+        "## Mục 1\nGói YR01 bảo lưu tối đa 60 ngày.\n\n"
+        "## Mục 2\nGói YR01 cần báo trước khi bảo lưu.\n\n"
+        "## Mục 3\nGói YR01 không mất phí bảo lưu.\n",
+        encoding="utf-8",
+    )
+    res = pipeline.ingest(multi_doc, "ws-coalesce-eval", "admin", tmp_path)
+    assert res.status == IngestionStatus.ACTIVE
+    assert res.chunks_count >= 3
+
+    coalesced_res = retriever.query(
+        workspace_id="ws-coalesce-eval",
+        query_text="YR01 bảo lưu",
+        top_k=5,
+        relevance_threshold=0.65,
+        method="hybrid",
+        coalesce=True,
+        max_chunks_per_doc=2,
+    )
+    assert coalesced_res.status == QueryStatus.RETRIEVED
+    assert len(coalesced_res.chunks) == 1
+    assert len(coalesced_res.chunks[0].coalesced_chunk_indices) == 2
+
+    query_vec_holder["vec"] = ortho_vec
+    gated_out = retriever.query(
+        workspace_id="ws-coalesce-eval",
+        query_text="YR01 bảo lưu",
+        top_k=5,
+        relevance_threshold=0.65,
+        method="hybrid",
+    )
+    assert gated_out.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+    assert gated_out.chunks == []
 

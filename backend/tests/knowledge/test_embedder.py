@@ -133,12 +133,12 @@ def test_embed_sparse_texts_passes_prepared_text():
         sparse_model=recording_model,
     )
 
-    embedder.embed_sparse_texts(["(SP-001).", "đổi trả"])
+    embedder.embed_sparse_texts(["(SP-001).", "miễn phí"])
 
     assert len(recording_model.embedded_texts) == 1
     assert recording_model.embedded_texts[0] == [
-        prepare_sparse_text("(SP-001)."),
-        prepare_sparse_text("đổi trả"),
+        "( sp_001 ) .",
+        "miễn_phí",
     ]
 
 
@@ -154,23 +154,126 @@ def test_embed_sparse_query_passes_prepared_text_and_returns_sparse_vector():
     vec = embedder.embed_sparse_query("SP-001")
 
     assert len(recording_model.query_texts) == 1
-    assert recording_model.query_texts[0] == prepare_sparse_text("SP-001")
+    assert recording_model.query_texts[0] == "sp_001"
     assert isinstance(vec, SparseVector)
     assert vec.indices == [202]
     assert vec.values == [1.0]
 
 
-def test_sparse_encoding_doc_and_query_share_sp001_token_id():
+def test_sparse_encoding_sku_atomicity_and_variant_parity():
     embedder = KnowledgeEmbedder(
         endpoint_url="http://fake-embed:8000/v1",
         model_name="fake-model",
         api_key="fake-key",
     )
-    doc_vec = embedder.embed_sparse_texts(["SP-001"])[0]
-    query_vec = embedder.embed_sparse_query("SP001")
+    sp_dash_doc = embedder.embed_sparse_texts(["SP-001"])[0]
+    sp_under_query = embedder.embed_sparse_query("SP_001")
+    assert sp_dash_doc.indices
+    assert set(sp_dash_doc.indices) == set(sp_under_query.indices)
 
-    shared = set(doc_vec.indices).intersection(set(query_vec.indices))
-    assert len(shared) > 0
+    bh_doc = embedder.embed_sparse_texts(["BH-06"])[0]
+    bh_query = embedder.embed_sparse_query("BH-06")
+    digit_only_query = embedder.embed_sparse_query("06")
+    ord_query = embedder.embed_sparse_query("ORD-06")
+    assert set(bh_doc.indices) == set(bh_query.indices)
+    assert set(bh_doc.indices).isdisjoint(set(digit_only_query.indices))
+    assert set(bh_doc.indices).isdisjoint(set(ord_query.indices))
+
+
+def test_sparse_encoding_isolates_compounds_and_hyphen_dropped_skus():
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+    )
+    hoc_phi_doc = embedder.embed_sparse_texts(["học phí"])[0]
+    other_phi_query = embedder.embed_sparse_query("miễn phí trả phí")
+    assert hoc_phi_doc.indices
+    assert set(hoc_phi_doc.indices).isdisjoint(set(other_phi_query.indices))
+
+    sp_dash_doc = embedder.embed_sparse_texts(["SP-001"])[0]
+    sp_compact_query = embedder.embed_sparse_query("SP001")
+    assert set(sp_dash_doc.indices).isdisjoint(set(sp_compact_query.indices))
+
+
+def test_embedder_prewarms_vitokenizer_and_handles_concurrent_sparse_cold_start():
+    """Verify eager ViTokenizer pre-warming in __init__ and thread-safe cold-start loading.
+
+    ViTokenizer stores its CRF model and compiled regex as class-level singletons, so
+    earlier tests leave them warm; resetting twice isolates __init__ pre-warming from
+    the subsequent multi-threaded cold-start race.
+    """
+    from pyvi import ViTokenizer
+
+    # First reset: clear any state warmed by prior tests in the same pytest process.
+    ViTokenizer._estimator = None
+    ViTokenizer._featurizer = None
+    ViTokenizer._patterns = None
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+    )
+    assert ViTokenizer._estimator is not None
+    assert ViTokenizer._featurizer is not None
+    assert ViTokenizer._patterns is not None
+
+    # Second reset: __init__ just pre-warmed ViTokenizer; wipe again so the 6-thread
+    # barrier exercises concurrent cold-start model/regex initialization rather than a warm cache.
+    ViTokenizer._estimator = None
+    ViTokenizer._featurizer = None
+    ViTokenizer._patterns = None
+
+    barrier = threading.Barrier(6)
+    doc_results: list[tuple[int, ...]] = []
+    query_results: list[tuple[int, ...]] = []
+    errors: list[Exception] = []
+    result_lock = threading.Lock()
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            d_vec = embedder.embed_sparse_texts(["Chính sách BH-06 miễn phí."])[0]
+            q_vec = embedder.embed_sparse_query("BH-06 miễn phí")
+            with result_lock:
+                doc_results.append(tuple(d_vec.indices))
+                query_results.append(tuple(q_vec.indices))
+        except Exception as exc:  # pragma: no cover - diagnostic capture
+            with result_lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+
+    assert errors == []
+    assert len(doc_results) == 6
+    assert len(set(doc_results)) == 1
+    assert len(set(query_results)) == 1
+
+
+def test_dense_methods_preserve_unsegmented_text_without_underscores():
+    recording_model = RecordingSparseModel()
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        use_task_prompting=False,
+        sparse_model=recording_model,
+    )
+    mock_client = MagicMock()
+    mock_client.embed_documents.return_value = [[0.1] * 768]
+    mock_client.embed_query.return_value = [0.2] * 768
+    embedder._client = mock_client
+
+    embedder.embed_texts(["Chính sách miễn phí"])
+    embedder.embed_query("Chính sách miễn phí")
+
+    mock_client.embed_documents.assert_called_once_with(["Chính sách miễn phí"])
+    mock_client.embed_query.assert_called_once_with("Chính sách miễn phí")
 
 
 def test_embedding_slot_gate_concurrency_never_exceeds_capacity():

@@ -92,6 +92,8 @@ def __init__(
   - `embedding_limit` (`int`): Concurrency capacity for default slot gate (default `5`).
 - Exceptions raised:
   - `ValueError`: If `endpoint_url` or `model_name` is empty or missing.
+- Startup side effect:
+  - Eagerly pre-warms `ViTokenizer._ensure_model()` and `ViTokenizer._get_patterns()` locally on CPU (populating `ViTokenizer`'s class-level singletons offline without touching `EmbeddingSlotGate`) so the first sparse query does not incur cold-start CRF deserialization latency.
 
 ### Method specifications
 

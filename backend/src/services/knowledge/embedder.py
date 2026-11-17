@@ -235,6 +235,11 @@ class KnowledgeEmbedder:
                 "Qdrant/bm25", disable_stemmer=True
             )
 
+        # Pre-warm CRF tagger and tokenizer regex offline so cold-start HTTP queries
+        # do not pay model deserialization latency on first request.
+        ViTokenizer._ensure_model()
+        ViTokenizer._get_patterns()
+
     def _format_indexing_texts(
         self,
         texts: list[str],
