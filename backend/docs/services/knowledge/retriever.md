@@ -28,28 +28,27 @@ def query(
   - `relevance_threshold` must be a float bounded in [0.0, 1.0].
   - `prefetch_limit` must be greater than or equal to `top_k`.
   - `method` must be one of `"hybrid"`, `"dense"`, or `"sparse"`.
-  - `max_chunks_per_doc` must be an integer greater than or equal to 1.
+  - `max_chunks_per_doc` must be a non-boolean integer greater than or equal to 1.
   - `workspace_id` must conform to standard workspace identifier constraints via `validate_workspace_id`.
 - Tenant isolation: The target Qdrant collection is derived exclusively as `ws-{workspace_id}`. No cross-workspace queries are permitted. If a collection does not exist, `INSUFFICIENT_KNOWLEDGE` is returned with zero chunks without raising an error.
 
-## Hybrid search and RRF fusion
+## Search method routing (`hybrid`, `dense`, `sparse`)
 
-The retriever executes a single Qdrant query points request:
+`KnowledgeRetriever.query` dispatches strictly according to `method`:
 
-- Dense prefetch: Queries the `dense` vector index using the 768-dimensional embedding of `query_text` with limit `prefetch_limit`.
-- Sparse prefetch: Queries the `sparse` vector index using the BM25 vector produced by FastEmbed `query_embed` with prepared query text (`prepare_sparse_text`) and limit `prefetch_limit`.
-- Fusion: Combines dense and sparse candidate streams using Reciprocal Rank Fusion (`models.Fusion.RRF`) with default parameters (k = 2, equal weighting).
-- Payloads and vectors: The request specifies `with_payload=True` and `with_vectors=["dense"]` to retrieve both metadata and stored dense coordinates for every fused candidate up to `prefetch_limit`.
+- **`"hybrid"` (default):** Executes a single Qdrant `query_points` request with dense prefetch (`dense` vector index, limit `prefetch_limit`), sparse prefetch (`sparse` vector index using `prepare_sparse_text`, limit `prefetch_limit`), and Reciprocal Rank Fusion (`models.Fusion.RRF`, k = 2), returning `with_payload=True` and `with_vectors=["dense"]`.
+- **`"dense"`:** Executes `VectorStore.dense_query` against the `dense` vector index without invoking `embed_sparse_query`, returning `with_payload=True` and `with_vectors=["dense"]`.
+- **`"sparse"`:** Executes `VectorStore.sparse_query` against the `sparse` vector index (with `with_vectors=["dense"]`). When `relevance_threshold > 0.0`, computes dense query embedding (`embed_query`) and filters candidates via dense cosine similarity. When `relevance_threshold == 0.0`, bypasses `embed_query` and dense cosine gating completely for pure CPU sparse retrieval, reporting bounded `similarity = 0.0` on returned `RetrievedChunk` items.
 
 ## Relevance gate semantics
 
 As documented in [docs/adr/0004-relevance-gate-on-dense-similarity.md](../../adr/0004-relevance-gate-on-dense-similarity.md), Reciprocal Rank Fusion (RRF) scores are strictly relative to query rank (for k = 2, the top result always receives 1/(2+0) = 0.5) and cannot indicate absolute query relevance or detect out-of-knowledge questions.
 
-The retriever separates ranking from admission:
+The retriever separates ranking from admission (unless bypassed by `method="sparse"` with `relevance_threshold == 0.0`):
 
-1. Cosine similarity computation: For every fused candidate (at pre-gate zero-based RRF index `fused_rank`), the retriever computes the cosine similarity between the query dense vector and the candidate stored dense vector. This calculation applies to all fused candidates, including those discovered exclusively through sparse BM25 matching.
-2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (default 0.5, calibrated by the evaluation runner).
-3. Order preservation and truncation: Retained candidates maintain their pre-gate RRF ordering and are truncated to `top_k`.
+1. Cosine similarity computation: For every candidate (at pre-gate zero-based position `fused_rank`), the retriever computes the cosine similarity between the query dense vector and the candidate stored dense vector. This calculation applies to all hybrid and sparse-gated candidates, including those discovered exclusively through sparse BM25 matching.
+2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (default `0.65`, `DEFAULT_RELEVANCE_THRESHOLD`).
+3. Order preservation and truncation: Retained candidates maintain their pre-gate RRF/branch ordering and are truncated to `top_k`.
 4. Typed outcome: If at least one candidate passes the gate, status `RETRIEVED` is returned with the compact list of `RetrievedChunk` models. If no candidate satisfies the threshold, status `INSUFFICIENT_KNOWLEDGE` is returned with an empty chunk list.
 
 ## Chunk coalescing and document diversification
@@ -67,7 +66,7 @@ To resolve overcrowding without introducing slow rerankers (such as cross-encode
 
    {chunk page_content}
    ```
-4. **Metadata propagation**: The resulting synthesized chunk adopts the highest similarity score in the document group, the best fused rank, and inherits all metadata fields from the primary (highest-ranked) chunk.
+4. **Metadata propagation and coalesced indices**: The resulting synthesized chunk adopts the highest similarity score in the document group, the best fused rank, inherits metadata fields from the primary (highest-ranked) chunk, and populates retrieval-only `RetrievedChunk.coalesced_chunk_indices` with every merged chunk index in seam order (`list[int]`, defaulting to `[]` when uncoalesced) without modifying Qdrant-stored `ChunkMetadata`.
 5. **Configurable toggle**: Coalescing is enabled by default (`coalesce=True`). Callers may bypass coalescing (`coalesce=False`) to receive raw, unmerged individual chunks up to `top_k`.
 
 ## Stale window and expired documents

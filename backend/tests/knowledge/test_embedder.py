@@ -14,74 +14,86 @@ from services.knowledge.schemas import SparseVector
 
 
 def test_prepare_sparse_text_nfc_and_lowercasing():
-    # Decomposed NFD string
-    nfd_text = unicodedata.normalize("NFD", "HỒNG ĐỎ")
+    # Decomposed NFD string must become lowercase NFC without accent-folded duplicates
+    nfd_text = unicodedata.normalize("NFD", "HỒNG ĐỎ MIỄN PHÍ")
     prepared = prepare_sparse_text(nfd_text)
-    # Must be NFC normalized and lowercased
     assert unicodedata.is_normalized("NFC", prepared)
-    assert "hồng" in prepared
-    assert "đỏ" in prepared
-    assert "hong" in prepared
-    assert "do" in prepared
-
-
-def test_prepare_sparse_text_outer_punctuation_stripped_before_span_expansion():
-    # "(SP-001)." should extract span "sp-001" and append compacted "sp001"
-    prepared = prepare_sparse_text("(SP-001).")
-    assert "sp001" in prepared
-    # Outer punctuation remains in base text or tokens
-    assert "(sp-001)." in prepared or "sp-001" in prepared
-
-
-def test_prepare_sparse_text_underscore_split_like_dash_and_subtokens_kept():
-    # "SP_001" yields sub-tokens "sp" and "001" and compacted "sp001"
-    prepared = prepare_sparse_text("SP_001")
+    assert prepared == prepared.lower()
     tokens = prepared.split()
-    assert "sp" in tokens
-    assert "001" in tokens
-    assert "sp001" in tokens
+    assert "hồng_đỏ" in tokens
+    assert "miễn_phí" in tokens
+    assert "hong" not in tokens
+    assert "do" not in tokens
+    assert "mien" not in tokens
+    assert "phi" not in tokens
 
 
-def test_prepare_sparse_text_accent_folded_form_appended():
-    # "đổi trả" gives "đổi", "doi", "trả", "tra"; "đ" folds to "d"
-    prepared = prepare_sparse_text("đổi trả")
+def test_prepare_sparse_text_vietnamese_compounds_joined_without_unigrams():
+    # Compounds join with '_' without emitting single-syllable unigrams or folded forms
+    prepared = prepare_sparse_text("chính sách bảo hành miễn phí học phí")
+    assert prepared == "chính_sách bảo_hành miễn_phí học_phí"
     tokens = prepared.split()
-    assert "đổi" in tokens
-    assert "doi" in tokens
-    assert "trả" in tokens
-    assert "tra" in tokens
+    assert "phí" not in tokens
+    assert "phi" not in tokens
+    assert "chính" not in tokens
+    assert "sách" not in tokens
 
 
-def test_prepare_sparse_text_compacted_form_for_internal_separators():
-    # Identifier tokens with internal "-", "/", ".", "_"
-    prepared_dash = prepare_sparse_text("SP-001")
-    assert "sp001" in prepared_dash.split()
+def test_prepare_sparse_text_alphanumeric_skus_normalize_hyphen_to_underscore():
+    # Letter+digit hyphenated SKUs map '-' -> '_' as single normalized atoms
+    assert prepare_sparse_text("SP-001") == "sp_001"
+    assert prepare_sparse_text("BH-06") == "bh_06"
+    assert prepare_sparse_text("KM-04") == "km_04"
+    assert prepare_sparse_text("QĐ-01") == "qđ_01"
+    assert prepare_sparse_text("SP_001") == "sp_001"
 
-    prepared_slash = prepare_sparse_text("DOC/2026")
-    assert "doc2026" in prepared_slash.split()
+    paren_tokens = prepare_sparse_text("(SP-001).").split()
+    assert "sp_001" in paren_tokens
+    assert "sp-001" not in paren_tokens
+    assert "sp001" not in paren_tokens
+    assert "sp" not in paren_tokens
+    assert "001" not in paren_tokens
 
-    prepared_dot = prepare_sparse_text("v1.0")
-    assert "v10" in prepared_dot.split()
-
-
-def test_prepare_sparse_text_combined_accent_folded_and_compacted():
-    # "QĐ-01" gives "qd01"
-    prepared_qd = prepare_sparse_text("QĐ-01")
-    tokens_qd = prepared_qd.split()
-    assert "qd01" in tokens_qd
-
-    # "đổi-trả" gives "doitra"
-    prepared_dt = prepare_sparse_text("đổi-trả")
-    tokens_dt = prepared_dt.split()
-    assert "doitra" in tokens_dt
+    qd_tokens = prepare_sparse_text("QĐ-01").split()
+    assert qd_tokens == ["qđ_01"]
+    assert "qd01" not in qd_tokens
 
 
-def test_prepare_sparse_text_without_diacritics_or_separators_unchanged():
-    assert prepare_sparse_text("hello world") == "hello world"
-    assert prepare_sparse_text("simple text 123") == "simple text 123"
+def test_prepare_sparse_text_preserves_prose_and_numeric_hyphens():
+    # Prose-only hyphens and pure numeric/date ranges remain un-underscored
+    assert "no-show" in prepare_sparse_text("phí no-show").split()
+    assert "no_show" not in prepare_sparse_text("phí no-show")
+
+    assert "pro-rata" in prepare_sparse_text("hoàn tiền pro-rata").split()
+    assert "pro_rata" not in prepare_sparse_text("hoàn tiền pro-rata")
+
+    assert prepare_sparse_text("14-15") == "14-15"
+    assert "14-15" in prepare_sparse_text("thanh thiếu niên 14-15 tuổi")
+    assert "14_15" not in prepare_sparse_text("thanh thiếu niên 14-15 tuổi")
+
+    assert "2026-10-01" in prepare_sparse_text("ngày 2026-10-01").split()
+    assert "2026_10_01" not in prepare_sparse_text("ngày 2026-10-01")
 
 
-def test_prepare_sparse_text_empty_and_whitespace():
+def test_prepare_sparse_text_no_accent_folding_or_compaction_emitted():
+    prepared = prepare_sparse_text("chính sách đổi-trả")
+    tokens = prepared.split()
+    assert "chính_sách" in tokens
+    assert "đổi-trả" in tokens
+    assert "chinh" not in tokens
+    assert "sach" not in tokens
+    assert "doi" not in tokens
+    assert "tra" not in tokens
+    assert "doitra" not in tokens
+
+
+def test_prepare_sparse_text_preserves_literal_markdown_csv_and_whitespace():
+    md_prepared = prepare_sparse_text("**trước 4 giờ**")
+    assert md_prepared == "* * trước 4 giờ * *"
+
+    csv_prepared = prepare_sparse_text("| Z1 |")
+    assert csv_prepared == "| z1 |"
+
     assert prepare_sparse_text("") == ""
     assert prepare_sparse_text("   ") == "   "
 

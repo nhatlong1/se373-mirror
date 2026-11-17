@@ -20,9 +20,9 @@ from typing import Any, TYPE_CHECKING
 
 import httpx
 from langchain_openai import OpenAIEmbeddings
+from pyvi import ViTokenizer
 
 from core.config import get_settings
-from utils.text import fold
 from services.knowledge.schemas import SparseVector
 
 if TYPE_CHECKING:
@@ -33,8 +33,7 @@ logger = logging.getLogger(__name__)
 
 TARGET_VECTOR_DIMENSION = 768
 
-_CANDIDATE_SPAN = re.compile(r"[^\W_]+(?:[-/._][^\W_]+)*")
-_INTERNAL_SEPARATORS = re.compile(r"[-/._]")
+_HYPHENATED_TOKEN_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
 
 
 class EmbeddingSlotGate:
@@ -128,72 +127,40 @@ class EmbeddingSlotGate:
             self.release_batch()
 
 
+def _normalize_sku_hyphen(match: re.Match[str]) -> str:
+    """Normalize '-' to '_' strictly on hyphenated tokens with both letters and digits."""
+    token = match.group(0)
+    if any(ch.isalpha() for ch in token) and any(ch.isdigit() for ch in token):
+        return token.replace("-", "_")
+    return token
+
+
 def prepare_sparse_text(text: str) -> str:
-    """Prepares text for sparse BM25 indexing and querying.
+    """Prepare text for strict sparse BM25 indexing and querying.
 
     Rules:
-    1. Unicode NFC normalization and lowercasing.
-    2. Extract candidate token spans matching [^\\W_]+(?:[-/._][^\\W_]+)* (outer punctuation stripped),
-       and replace '_' with spaces in the base text so 'SP_001' yields sub-tokens 'sp' and '001'.
-    3. Every original sub-token is kept.
-    4. For every candidate span:
-       - If it contains Vietnamese diacritics, append the accent-folded form (diacritics removed; 'đ' -> 'd').
-       - If it contains internal '-', '/', '.', or '_' between alphanumeric characters, append the compacted form.
-       - If it contains both Vietnamese diacritics and internal separators, append the combined accent-folded and compacted form.
+    1. Segment Vietnamese compound words with ViTokenizer.tokenize (VLSP 2013 CRF),
+       then apply Unicode NFC normalization and lowercasing.
+    2. Normalize '-' to '_' strictly on hyphenated tokens containing both
+       alphabetic letters and digits (e.g. 'BH-06' -> 'bh_06', 'SP-001' -> 'sp_001',
+       'KM-04' -> 'km_04', 'QĐ-01' -> 'qđ_01') so Qdrant/bm25 indexes SKUs as single
+       atoms while leaving prose hyphens ('no-show', 'pro-rata') and numeric/date
+       hyphens ('14-15', '2026-10-01') unchanged.
+    3. Emit zero unigram splits, zero accent-folded duplicates, and zero
+       hyphen-stripped compactions. Raw Markdown/CSV syntax passes literally to
+       ViTokenizer for make_strict parity.
 
     Args:
         text: Raw text string to prepare for BM25 encoding.
 
     Returns:
-        Processed string with sub-tokens, folded terms, and compacted identifier forms.
+        Strict segmented lowercase NFC text with letter+digit SKU hyphens normalized.
     """
-    if not text:
+    if not text or not text.strip():
         return text
 
-    # 1. Unicode NFC normalization and lowercasing
-    text_nfc = unicodedata.normalize("NFC", text).lower()
-
-    # 2. Extract candidate spans before replacing '_' in base text
-    candidate_spans = _CANDIDATE_SPAN.findall(text_nfc)
-
-    # Base text with '_' replaced by spaces so sub-tokens are split
-    base_text = text_nfc.replace("_", " ")
-
-    # 4. Generate additions for candidate spans
-    additions: list[str] = []
-    seen_additions: set[str] = set()
-
-    for span in candidate_spans:
-        folded_span = fold(span)
-        has_diacritics = folded_span != span
-        has_separators = bool(_INTERNAL_SEPARATORS.search(span))
-
-        if has_diacritics:
-            folded_form = folded_span.replace("_", " ")
-            if folded_form not in seen_additions and folded_form != span:
-                seen_additions.add(folded_form)
-                additions.append(folded_form)
-
-        if has_separators:
-            compacted_form = _INTERNAL_SEPARATORS.sub("", span)
-            if compacted_form not in seen_additions and compacted_form != span:
-                seen_additions.add(compacted_form)
-                additions.append(compacted_form)
-
-        if has_diacritics and has_separators:
-            combined_form = fold(_INTERNAL_SEPARATORS.sub("", span))
-            if (
-                combined_form not in seen_additions
-                and combined_form != span
-                and combined_form != compacted_form
-            ):
-                seen_additions.add(combined_form)
-                additions.append(combined_form)
-
-    if not additions:
-        return base_text
-
-    return f"{base_text} {' '.join(additions)}"
+    segmented = unicodedata.normalize("NFC", ViTokenizer.tokenize(text)).lower()
+    return _HYPHENATED_TOKEN_RE.sub(_normalize_sku_hyphen, segmented)
 
 
 class KnowledgeEmbedder:

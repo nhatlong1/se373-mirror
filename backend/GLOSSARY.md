@@ -86,7 +86,7 @@ _Avoid_: Reference, Source tag, Attribution
 A document version that can no longer be retrieved because the document was retracted or superseded by a newer indexed version; no date-based expiry exists.
 _Avoid_: Outdated document, Stale document
 
-**Accent Folding**:
-Matching Vietnamese text regardless of diacritics, so an unaccented query term matches its accented form.
-_Avoid_: Unaccent, Normalization (overloaded with document normalization)
+**Word Segmentation**:
+Grouping contiguous multi-syllable Vietnamese words into single lexical units (`miễn phí`, `bảo lưu`) while leaving alphanumeric codes unjoined by compound rules, so lexical search matches complete Vietnamese semantic terms rather than isolated syllables.
+_Avoid_: Compound Expansion, Unigram Splitting
 

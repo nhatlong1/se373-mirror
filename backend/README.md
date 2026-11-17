@@ -14,7 +14,7 @@ This document is the authoritative runtime configuration and API service index f
   - pymupdf4llm: Designated engine for PDF structural extraction and markdown normalization.
   - markitdown: Designated engine for HTML documents and tabular formats (.csv, .xlsx).
   - mistletoe: Markdown AST parser driving section-aware and heading-hierarchy chunking.
-- Vector Database: Qdrant with hybrid retrieval (dense 768-dimensional embeddings via an OpenAI-compatible endpoint + sparse BM25 vectors via FastEmbed).
+- Vector Database: Qdrant with hybrid retrieval (dense 768-dimensional embeddings via an OpenAI-compatible endpoint + sparse BM25 vectors via FastEmbed `Qdrant/bm25` with `disable_stemmer=True` and strict Vietnamese word segmentation via forked `vendored/pyvi` (`nhatlong1/pyvi`) backed by `underthesea-core`).
 - Document & Version Store: S3-compatible SeaweedFS providing tenant-isolated object storage with immutable versioning, metadata manifests, and audit trails.
 - State Checkpointing: langchain-checkpoint-sqlite managing workflow checkpoint persistence.
 - Data Validation: Pydantic v2 defining every input/output schema, entity model, and configuration contract.
@@ -89,7 +89,7 @@ The API router is assembled in [src/main.py](src/main.py). All tenant endpoints 
 | 15 | POST | /api/v1/kb/operations/{op_id}/cancel | Request cooperative cancellation for directory batch job (Canonical; /api/kb/operations/{op_id}/cancel mounted as alias) | None | [CancelOperationResponse](src/schemas/kb.py#L105-L116) |
 | 16 | GET | /api/v1/kb/operations/{op_id} | Fetch current status snapshot of an operation (Canonical; /api/kb/operations/{op_id} mounted as alias) | None | [OperationEvent](src/services/knowledge/schemas.py#L413-L452) |
 | 17 | POST | /api/v1/kb/reconcile | Trigger administrative crash recovery and reconciliation pass (Canonical; /api/kb/reconcile mounted as alias) | None | [ReconcileResponse](src/schemas/kb.py#L118-L132) |
-| 18 | POST | /api/v1/kb/query | Execute knowledge retrieval query using hybrid search and dense relevance gate (Canonical; /api/kb/query mounted as alias) | [KnowledgeQueryRequest](src/schemas/kb.py#L17-L71) | [KnowledgeQueryResult](src/services/knowledge/schemas.py#L526-L538) |
+| 18 | POST | /api/v1/kb/query | Execute knowledge retrieval query using hybrid, dense, or sparse search and dense relevance gate (Canonical; /api/kb/query mounted as alias) | [KnowledgeQueryRequest](src/schemas/kb.py#L17-L71) | [KnowledgeQueryResult](src/services/knowledge/schemas.py#L536-L547) |
 
 ---
 
