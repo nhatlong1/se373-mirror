@@ -71,7 +71,7 @@ class DocumentNormalizer:
         """Convert PDF file to Markdown preserving headings and tables using PyMuPDF4LLM."""
         if not file_path.exists():
             raise FileNotFoundError(f"PDF file not found: {file_path}")
-        return pymupdf4llm.to_markdown(str(file_path))
+        return pymupdf4llm.to_markdown(str(file_path), use_ocr=False)
 
     def normalize_csv(self, file_path: Path) -> str:
         """Read CSV file, sniff delimiter, skip leading blank lines, and return normalized comma-separated CSV."""

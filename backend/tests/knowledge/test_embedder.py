@@ -68,8 +68,9 @@ def test_prepare_sparse_text_preserves_prose_and_numeric_hyphens():
     assert "pro_rata" not in prepare_sparse_text("hoàn tiền pro-rata")
 
     assert prepare_sparse_text("14-15") == "14-15"
-    assert "14-15" in prepare_sparse_text("thanh thiếu niên 14-15 tuổi")
-    assert "14_15" not in prepare_sparse_text("thanh thiếu niên 14-15 tuổi")
+    tokens_age = prepare_sparse_text("thanh thiếu niên 14-15 tuổi").split()
+    assert "14-15_tuổi" in tokens_age
+    assert "14_15" not in tokens_age
 
     assert "2026-10-01" in prepare_sparse_text("ngày 2026-10-01").split()
     assert "2026_10_01" not in prepare_sparse_text("ngày 2026-10-01")
@@ -194,6 +195,30 @@ def test_sparse_encoding_isolates_compounds_and_hyphen_dropped_skus():
     sp_dash_doc = embedder.embed_sparse_texts(["SP-001"])[0]
     sp_compact_query = embedder.embed_sparse_query("SP001")
     assert set(sp_dash_doc.indices).isdisjoint(set(sp_compact_query.indices))
+
+
+def test_embedder_sparse_methods_bypass_slot_gate(monkeypatch: pytest.MonkeyPatch):
+    """Verify embed_sparse_texts and embed_sparse_query bypass EmbeddingSlotGate ($E$)."""
+    from services.knowledge.embedder import EmbeddingSlotGate
+
+    gate_acquired: list[str] = []
+    original_acquire = EmbeddingSlotGate.acquire
+
+    def tracking_acquire(self: Any, timeout: float | None = None) -> bool:
+        gate_acquired.append("acquired")
+        return original_acquire(self, timeout)
+
+    monkeypatch.setattr(EmbeddingSlotGate, "acquire", tracking_acquire)
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+    )
+    embedder.embed_sparse_texts(["Chính sách BH-06"])
+    embedder.embed_sparse_query("BH-06")
+
+    assert gate_acquired == []
 
 
 def test_embedder_prewarms_vitokenizer_and_handles_concurrent_sparse_cold_start():
