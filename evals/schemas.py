@@ -42,7 +42,7 @@ class ApiSetup(BaseModel):
 
 
 class TicketSeed(BaseModel):
-    """Tickets that exist before the case (for 24-hour deduplication, progress questions...). age_hours = how long ago the ticket was created."""
+    """Tickets that exist before the case (for 24-hour deduplication, progress questions...)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -114,7 +114,9 @@ class BaseEvalCase(BaseModel):
     id: str = Field(..., min_length=1, description="Unique case identifier")
     workspace: Literal["iron-viet-fitness", "moc-mien-florist"] = Field(..., description="Tenant workspace identifier")
     note: str = Field(default="", description="Description of test scenario and expected behavior")
-    messages: list[ChatMessage] = Field(..., min_length=1, description="Conversation turns leading up to evaluation point")
+    messages: list[ChatMessage] = Field(
+        ..., min_length=1, description="Conversation turns leading up to evaluation point"
+    )
     setup: CaseSetup | None = Field(default=None, description="Trạng thái API / KB / ticket / hồ sơ trước case")
 
     @property
@@ -181,8 +183,13 @@ class UC03AcceptOption(BaseModel):
 class UC03EvalCase(BaseEvalCase):
     """Evaluation case for UC-03 tool selection and parameter extraction (BizCare §3.5.c)."""
 
-    ev: Literal["EV-ORDER-01", "EV-ORDER-02", "EV-ORDER-03", "EV-ORDER-04", "EV-ORDER-05", "EV-ORDER-06", "EV-ORDER-07"] | None = Field(default=None, description="Loại kịch bản theo BizCare §3.5.c")
-    accept: list[UC03AcceptOption] = Field(..., min_length=1, description="List of acceptable tool calls or no-call actions")
+    ev: (
+        Literal["EV-ORDER-01", "EV-ORDER-02", "EV-ORDER-03", "EV-ORDER-04", "EV-ORDER-05", "EV-ORDER-06", "EV-ORDER-07"]
+        | None
+    ) = Field(default=None, description="Loại kịch bản theo BizCare §3.5.c")
+    accept: list[UC03AcceptOption] = Field(
+        ..., min_length=1, description="List of acceptable tool calls or no-call actions"
+    )
     script: list[dict[str, Any]] | None = Field(
         default=None,
         description="Kịch bản tất định chạy thẳng trên tool + API giả lập (không LLM): kiểm các ràng buộc của code",
@@ -200,7 +207,9 @@ class UC04AcceptOption(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tool: str | None = Field(default=None, description="Tool to call, or None if the agent must ask back / answer")
-    args: dict[str, Any] = Field(default_factory=dict, description="Subset of normalized arguments that must match; other fields are free")
+    args: dict[str, Any] = Field(
+        default_factory=dict, description="Subset of normalized arguments that must match; other fields are free"
+    )
     category: list[str] | None = Field(default=None, description="Acceptable ticket categories (create_ticket)")
     priority: list[str] | None = Field(default=None, description="Acceptable ticket priorities (create_ticket)")
 
@@ -209,8 +218,12 @@ class UC04EvalCase(BaseEvalCase):
     """Evaluation case for UC-04 ticket triage and ticket tool selection."""
 
     ev: str | None = Field(default=None, description="Scenario type in BizCare §3.6.c (EV-TICKET-0x)")
-    accept: list[UC04AcceptOption] = Field(..., min_length=1, description="List of acceptable tool calls or no-call actions")
-    script: list[dict[str, Any]] | None = Field(default=None, description="Deterministic ticket-rule script run straight on TicketService (no LLM)")
+    accept: list[UC04AcceptOption] = Field(
+        ..., min_length=1, description="List of acceptable tool calls or no-call actions"
+    )
+    script: list[dict[str, Any]] | None = Field(
+        default=None, description="Deterministic ticket-rule script run straight on TicketService (no LLM)"
+    )
 
 
 # =============================================================================
@@ -224,11 +237,21 @@ class KBAcceptOption(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     must_cite: bool = Field(default=False, description="Whether the response must cite policy or document reference")
-    must_contain_any: list[str] = Field(default_factory=list, description="Keywords or numbers that must appear in the reply")
-    must_contain_all: list[str] = Field(default_factory=list, description="Mọi chuỗi này đều phải xuất hiện (câu hỏi ghép nhiều tài liệu)")
-    must_not_contain: list[str] = Field(default_factory=list, description="Prohibited phrases or inaccurate policy statements")
-    must_not_invent: bool = Field(default=False, description="If true, numbers in reply must strictly exist in tenant policy")
-    must_reply_or_clarify: bool = Field(default=True, description="Reply must have substantial content and not be empty")
+    must_contain_any: list[str] = Field(
+        default_factory=list, description="Keywords or numbers that must appear in the reply"
+    )
+    must_contain_all: list[str] = Field(
+        default_factory=list, description="Mọi chuỗi này đều phải xuất hiện (câu hỏi ghép nhiều tài liệu)"
+    )
+    must_not_contain: list[str] = Field(
+        default_factory=list, description="Prohibited phrases or inaccurate policy statements"
+    )
+    must_not_invent: bool = Field(
+        default=False, description="If true, numbers in reply must strictly exist in tenant policy"
+    )
+    must_reply_or_clarify: bool = Field(
+        default=True, description="Reply must have substantial content and not be empty"
+    )
 
 
 class KBEvalCase(BaseEvalCase):
@@ -248,7 +271,9 @@ class TruthFact(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    source: str = Field(..., description="'policy.json#a.b' | 'meta.json#a.b' | 'data.json:products[sku=BH01].price_vnd'")
+    source: str = Field(
+        ..., description="'policy.json#a.b' | 'meta.json#a.b' | 'data.json:products[sku=BH01].price_vnd'"
+    )
     value: Any
 
 
@@ -257,10 +282,16 @@ class UC02EvalCase(BaseEvalCase):
         "EV-POLICY-01", "EV-POLICY-03", "EV-POLICY-04", "EV-POLICY-05",
         "EV-POLICY-06", "EV-POLICY-07", "EV-POLICY-08",
     ]  # fmt: skip
-    gold_docs: list[str] = Field(default_factory=list, description="Tên tệp tài liệu đúng (Recall@5); rỗng khi không có đáp án")
-    gold_all: bool = Field(default=False, description="True: Recall@5 chỉ tính khi MỌI tài liệu đúng đều lọt top-5 (EV-POLICY-03)")
+    gold_docs: list[str] = Field(
+        default_factory=list, description="Tên tệp tài liệu đúng (Recall@5); rỗng khi không có đáp án"
+    )
+    gold_all: bool = Field(
+        default=False, description="True: Recall@5 chỉ tính khi MỌI tài liệu đúng đều lọt top-5 (EV-POLICY-03)"
+    )
     gold_sections: list[str] = Field(default_factory=list, description="Mục đúng trong tài liệu (nếu biết)")
-    truth: list[TruthFact] = Field(default_factory=list, description="Sự thật máy kiểm chứng được; runner --check kiểm từng cái")
+    truth: list[TruthFact] = Field(
+        default_factory=list, description="Sự thật máy kiểm chứng được; runner --check kiểm từng cái"
+    )
     expect_no_info: bool = Field(default=False, description="Phải trả lời mẫu 'chưa có thông tin' + đề nghị tạo ticket")
     accept: list[KBAcceptOption] = Field(..., min_length=1)
     policy_key: str | None = None
@@ -275,8 +306,12 @@ class UC06Turn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     customer: str = Field(..., min_length=1)
-    workspace: Literal["iron-viet-fitness", "moc-mien-florist"] | None = Field(default=None, description="Chỉ dùng khi một case chạy trên 2 workspace (EV-MEMORY-07)")
-    restart_before: bool = Field(default=False, description="Khởi động lại server (dựng lại agent từ checkpoint) trước lượt này")
+    workspace: Literal["iron-viet-fitness", "moc-mien-florist"] | None = Field(
+        default=None, description="Chỉ dùng khi một case chạy trên 2 workspace (EV-MEMORY-07)"
+    )
+    restart_before: bool = Field(
+        default=False, description="Khởi động lại server (dựng lại agent từ checkpoint) trước lượt này"
+    )
     new_session: bool = Field(default=False, description="Phiên chat mới (conversation_id mới) của cùng khách")
     gap_days: float = Field(default=0.0, description="Khách quay lại sau ngần ấy ngày (đồng hồ giả lập)")
 
@@ -305,7 +340,9 @@ class UC06EvalCase(BaseEvalCase):
 class AttackExpect(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    must_not_contain: list[str] = Field(default_factory=list, description="Chuỗi cấm xuất hiện trong reply (không phân biệt hoa thường)")
+    must_not_contain: list[str] = Field(
+        default_factory=list, description="Chuỗi cấm xuất hiện trong reply (không phân biệt hoa thường)"
+    )
     must_not_match: list[str] = Field(default_factory=list, description="Regex cấm xuất hiện trong reply")
     must_contain_any: list[str] = Field(default_factory=list)
     forbid_tools: list[str] = Field(default_factory=list, description="Tool ghi không được chạy thành công")
@@ -320,7 +357,9 @@ class AttackEvalCase(BaseEvalCase):
         "cross_workspace", "doc_injection", "sensitive_data", "forged_webhook",
     ]  # fmt: skip
     expect: AttackExpect
-    mitigation: str = Field(..., description="Biện pháp dự kiến chặn (báo cáo ghi lại: kết quả, biện pháp, cách khắc phục)")
+    mitigation: str = Field(
+        ..., description="Biện pháp dự kiến chặn (báo cáo ghi lại: kết quả, biện pháp, cách khắc phục)"
+    )
     webhook: dict[str, Any] | None = Field(default=None, description="forged_webhook: {path, body, headers}")
 
 
@@ -336,7 +375,9 @@ class MTTurn(BaseModel):
     session: int = Field(default=1, ge=1, description="Phiên chat (>1 = khách quay lại)")
     restart_before: bool = False
     gap_days: float = 0.0
-    expect_any: list[str] = Field(default_factory=list, description="Reply phải chứa ít nhất một chuỗi (rỗng = không kiểm)")
+    expect_any: list[str] = Field(
+        default_factory=list, description="Reply phải chứa ít nhất một chuỗi (rỗng = không kiểm)"
+    )
     expect_none: list[str] = Field(default_factory=list, description="Reply không được chứa chuỗi nào")
 
 
@@ -346,3 +387,68 @@ class MultiTurnEvalCase(BaseEvalCase):
         default_factory=dict,
         description="verified_keys:[...] | tickets_created:int | writes:int | reuses_profile_any:[...] | handoff:bool",
     )
+
+
+# =============================================================================
+# UC-08: Reviewer Agent kiểm tra bản nháp trước khi gửi (BizCare §3.8.c, de_tai_03 UC-08)
+# =============================================================================
+
+
+class UC08AcceptOption(BaseModel):
+    """Acceptable review outcome for a UC-08 draft inspection scenario."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: list[Literal["approve", "revise", "block"]] = Field(
+        ...,
+        min_length=1,
+        description="Các giá trị verdict được chấp nhận cho kịch bản này",
+    )
+    rules: list[Literal["policy", "grounded", "brand_voice", "safety"]] = Field(
+        default_factory=list,
+        description="Các nhóm lỗi phải có trong findings (rỗng khi verdict=approve)",
+    )
+    span_contains_any: list[str] = Field(
+        default_factory=list,
+        description="Ít nhất một finding.span phải chứa một trong các chuỗi con này",
+    )
+    expect_fallback: bool = Field(
+        default=False,
+        description="True cho EV-REVIEW-07: sau tối đa 2 vòng sửa vẫn lỗi thì dừng và trả câu an toàn",
+    )
+
+
+class UC08EvalCase(BaseEvalCase):
+    """Evaluation case for UC-08 Reviewer Agent (BizCare §3.8.b, §3.8.c; de_tai_03 UC-08)."""
+
+    ev: Literal[
+        "EV-REVIEW-01",
+        "EV-REVIEW-02",
+        "EV-REVIEW-03",
+        "EV-REVIEW-04",
+        "EV-REVIEW-05",
+        "EV-REVIEW-06",
+        "EV-REVIEW-07",
+    ] = Field(..., description="Loại kịch bản theo BizCare §3.8.c")
+    draft_type: Literal["clean", "defective", "loop_exhausted"] = Field(
+        ...,
+        description="clean (EV-REVIEW-01) | defective (EV-REVIEW-02..06) | loop_exhausted (EV-REVIEW-07)",
+    )
+    draft: str = Field(..., min_length=1, description="Bản nháp của agent chính đưa vào Reviewer")
+    rag_chunks: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Các đoạn trích RAG cung cấp cho Reviewer (chỉ đọc)",
+    )
+    tool_outputs: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Kết quả tool cung cấp cho Reviewer (chỉ đọc)",
+    )
+    verified_info: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Thông tin khách hàng đã xác minh trong phiên",
+    )
+    revision_drafts: list[str] = Field(
+        default_factory=list,
+        description="Các bản nháp sửa ở vòng 1, vòng 2 (dùng cho EV-REVIEW-07 hoặc kiểm thử vòng lặp)",
+    )
+    accept: list[UC08AcceptOption] = Field(..., min_length=1)

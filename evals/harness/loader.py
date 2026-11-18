@@ -20,6 +20,7 @@ from evals.schemas import (
     UC03EvalCase,
     UC04EvalCase,
     UC06EvalCase,
+    UC08EvalCase,
 )
 
 MODELS = {
@@ -28,6 +29,7 @@ MODELS = {
     "uc03": UC03EvalCase,
     "uc04": UC04EvalCase,
     "uc06": UC06EvalCase,
+    "uc08": UC08EvalCase,
     "attacks": AttackEvalCase,
     "multiturn": MultiTurnEvalCase,
 }
@@ -64,7 +66,9 @@ def validate(uc: str) -> tuple[list[dict[str, Any]], list[str]]:
     problems += [f"{uc}: trùng id {i}" for i, n in Counter(ids).items() if n > 1]
     for case in cases:
         if case.get("workspace") not in config.WORKSPACES:
-            problems.append(f"{uc}/{case.get('id')}: workspace '{case.get('workspace')}' không thuộc {config.WORKSPACES}")
+            problems.append(
+                f"{uc}/{case.get('id')}: workspace '{case.get('workspace')}' không thuộc {config.WORKSPACES}"
+            )
     return cases, problems
 
 
@@ -159,8 +163,12 @@ def coverage_checks(uc: str, cases: list[dict[str, Any]]) -> list[Check]:
                 source="đề bài §2.2",
             )
         )
-        wrong_code = sum(1 for c in cases if "mã sai" in c.get("note", "").lower() or "không tồn tại" in c.get("note", "").lower())
-        checks.append(Check("uc03: có kịch bản mã không tồn tại", "≥ 1", wrong_code, wrong_code >= 1, source="đề bài §2.2"))
+        wrong_code = sum(
+            1 for c in cases if "mã sai" in c.get("note", "").lower() or "không tồn tại" in c.get("note", "").lower()
+        )
+        checks.append(
+            Check("uc03: có kịch bản mã không tồn tại", "≥ 1", wrong_code, wrong_code >= 1, source="đề bài §2.2")
+        )
 
     if uc == "uc06":
         longest = max((_count_messages(c) for c in cases), default=0)
@@ -171,6 +179,19 @@ def coverage_checks(uc: str, cases: list[dict[str, Any]]) -> list[Check]:
                 longest,
                 longest >= config.LONG_CONVERSATION_MIN_MESSAGES,
                 source="BizCare §3.1",
+            )
+        )
+
+    if uc == "uc08":
+        defective_count = sum(1 for c in cases if c.get("draft_type") == "defective")
+        clean_count = sum(1 for c in cases if c.get("draft_type") == "clean")
+        checks.append(
+            Check(
+                "uc08: cỡ mẫu ≥ 20 bản nháp lỗi + ≥ 20 bản nháp sạch",
+                "lỗi ≥ 20, sạch ≥ 20",
+                {"defective": defective_count, "clean": clean_count},
+                defective_count >= 20 and clean_count >= 20,
+                source="BizCare §3.8.b / P3-T1",
             )
         )
 
