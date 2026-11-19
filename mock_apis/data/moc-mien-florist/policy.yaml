@@ -1,0 +1,42 @@
+workspace_id: moc-mien-florist
+name: Mộc Miên Florist
+booking_code_prefix: TV
+request_code_prefix: YC
+low_stock_at: 3
+
+booking_rules:
+  default:
+    min_hours_ahead: 24
+    max_days_ahead: 90
+    reschedule_min_hours: 12
+    late_reschedule: approval
+    max_reschedules: 2
+    cancel_free_hours: 0
+
+deposit_refund:
+  date_field: event_date
+  rule_id: CON-06
+  requires_approval: true
+  tiers:
+    - min_days: 30
+      refund_percent: 100
+    - min_days: 15
+      refund_percent: 50
+    - min_days: 0
+      refund_percent: 0
+
+request_rules:
+  refund:
+    auto_approve_max_vnd: 500000
+    agent_may_promise: false
+  exchange:
+    auto_approve_max_vnd: null
+    agent_may_promise: false
+  discount:
+    auto_approve_max_vnd: 100000
+    agent_may_promise: false
+
+prohibited_promises:
+  - "Không tự hứa hoàn tiền, giảm giá, chiết khấu, tặng voucher hoặc đổi trả khi chưa có kết quả duyệt từ nhân viên hoặc API."
+  - "Mọi yêu cầu hoàn tiền / đổi trả / bồi thường phải chuyển ticket để nhân viên CSKH xem xét."
+

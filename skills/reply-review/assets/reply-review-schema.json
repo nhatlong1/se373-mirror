@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReplyReview",
+  "type": "object",
+  "required": ["verdict", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["approve", "revise", "block"],
+      "description": "Overall review decision for the candidate draft reply."
+    },
+    "findings": {
+      "type": "array",
+      "description": "List of specific rule violations found in the draft. Empty when verdict is approve.",
+      "items": {
+        "type": "object",
+        "required": ["rule", "severity", "span", "message", "suggestion"],
+        "additionalProperties": false,
+        "properties": {
+          "rule": {
+            "type": "string",
+            "enum": ["policy", "grounded", "brand_voice", "safety"],
+            "description": "Inspection group that triggered the finding."
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "critical"],
+            "description": "Impact severity of the finding."
+          },
+          "span": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact verbatim substring from the draft reply containing the error."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 5,
+            "description": "Explanation of why the span violates the rule."
+          },
+          "suggestion": {
+            "type": "string",
+            "minLength": 5,
+            "description": "Actionable guidance for the primary agent to fix the span."
+          }
+        }
+      }
+    }
+  }
+}
+

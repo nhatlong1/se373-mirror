@@ -1,4 +1,7 @@
-"""Main workflow trace (brief §4.4: one trace per message): handling branch, UC-01 result, RAG sources, review status."""
+"""Main workflow trace (brief §4.4: one trace per message).
+
+Records handling branch, UC-01 result, RAG sources, review status.
+"""
 
 from __future__ import annotations
 
