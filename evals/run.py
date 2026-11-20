@@ -19,7 +19,7 @@ from evals.harness.loader import dataset_report
 from evals.harness.report import run_metadata, write_report
 from evals.harness.results import Check, SuiteResult
 
-SUITES = ["uc01", "uc02", "uc03", "uc04", "uc06", "attacks", "multiturn"]
+SUITES = ["uc01", "uc02", "uc03", "uc04", "uc06", "uc08", "attacks", "multiturn"]
 
 
 def main(argv: list[str] | None = None) -> int:
