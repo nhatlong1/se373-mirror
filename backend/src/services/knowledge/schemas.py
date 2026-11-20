@@ -1,9 +1,11 @@
 """Pydantic schemas and metadata contracts for knowledge base ingestion."""
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
 from pydantic import Field
+from qdrant_client import models
 
 from schemas.base import BaseSchema
 
@@ -230,6 +232,40 @@ class SparseVector(BaseSchema):
     values: list[float] = Field(description="Sparse dimension values.")
 
 
+def make_chunk_id(doc_key: str, index: int) -> str:
+    """Generate a deterministic chunk identifier from document key and chunk index.
+
+    Args:
+        doc_key: Document content or identity key (e.g. SHA-256 hex digest).
+        index: Zero-based sequence index of the chunk within the document.
+
+    Returns:
+        Deterministic string identifier formatted as '{doc_key}_{index}'.
+
+    Raises:
+        ValueError: If doc_key is empty or index is negative.
+    """
+    if not doc_key or not doc_key.strip():
+        raise ValueError("doc_key must be a non-empty string.")
+    if index < 0:
+        raise ValueError("Chunk index must be non-negative.")
+    return f"{doc_key.strip()}_{index}"
+
+
+class RawChunk(BaseSchema):
+    """Structural chunk emitted by StructureAwareChunker before pipeline metadata stamping."""
+
+    text: str = Field(description="Raw chunk text content.")
+    location: str = Field(description="Hierarchical section breadcrumb display string.")
+    heading_path: list[str] = Field(
+        default_factory=list,
+        description="Breadcrumb hierarchy as a list of heading strings.",
+    )
+    page_content: str = Field(
+        description="Clean raw chunk text content without prepended breadcrumb.",
+    )
+
+
 class ProcessedChunk(BaseSchema):
     """Represents a chunk prepared for vector indexing."""
 
@@ -267,3 +303,286 @@ class IngestionReport(BaseSchema):
     skipped_documents: int = 0
     total_chunks: int = 0
     documents: list[DocumentIngestionStatus] = Field(default_factory=list)
+
+
+class OperationKind(StrEnum):
+    """Supported lifecycle operation kinds."""
+
+    INGEST = "ingest"
+    INDEX = "index"
+    ROLLBACK = "rollback"
+    RETRACT = "retract"
+    DELETE = "delete"
+    INGEST_DIRECTORY = "ingest_directory"
+
+
+class OperationStage(StrEnum):
+    """Static stage progression states."""
+
+    ACCEPTED = "ACCEPTED"
+    PARSED = "PARSED"
+    EMBEDDED = "EMBEDDED"
+    STORED = "STORED"
+    ACTIVE = "ACTIVE"
+    RETRACTED = "RETRACTED"
+    DELETED = "DELETED"
+
+
+class OperationStatus(StrEnum):
+    """Execution and outcome status for operations."""
+
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    UNCHANGED = "UNCHANGED"
+    SKIPPED = "SKIPPED"
+    CANCELLED = "CANCELLED"
+
+
+STAGE_SEQUENCES: dict[OperationKind, list[OperationStage]] = {
+    OperationKind.INGEST: [
+        OperationStage.ACCEPTED,
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ],
+    OperationKind.INDEX: [
+        OperationStage.ACCEPTED,
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ],
+    OperationKind.ROLLBACK: [
+        OperationStage.ACCEPTED,
+        OperationStage.PARSED,
+        OperationStage.EMBEDDED,
+        OperationStage.STORED,
+        OperationStage.ACTIVE,
+    ],
+    OperationKind.RETRACT: [
+        OperationStage.ACCEPTED,
+        OperationStage.RETRACTED,
+    ],
+    OperationKind.DELETE: [
+        OperationStage.ACCEPTED,
+        OperationStage.DELETED,
+    ],
+}
+
+
+class OperationErrorCode(StrEnum):
+    """Stable machine-readable error codes for knowledge operations."""
+
+    INVALID_PATH = "INVALID_PATH"
+    INVALID_WORKSPACE = "INVALID_WORKSPACE"
+    UNSUPPORTED_TYPE = "UNSUPPORTED_TYPE"
+    PARSE_FAILED = "PARSE_FAILED"
+    ZERO_CHUNKS = "ZERO_CHUNKS"
+    EMBED_REJECTED = "EMBED_REJECTED"
+    EMBED_DIM_MISMATCH = "EMBED_DIM_MISMATCH"
+    S3_WRITE_FAILED = "S3_WRITE_FAILED"
+    INDEX_FAILED = "INDEX_FAILED"
+    QUEUE_FULL = "QUEUE_FULL"
+    STATE_CONFLICT = "STATE_CONFLICT"
+    NOT_FOUND = "NOT_FOUND"
+    INTERNAL = "INTERNAL"
+
+
+class ErrorInfo(BaseSchema):
+    """Stable error details for failed operation events."""
+
+    code: OperationErrorCode = Field(
+        description="Stable machine-readable error code."
+    )
+    message: str = Field(description="Human-readable safe error message.")
+
+
+class OperationEvent(BaseSchema):
+    """Snapshot event emitted during or at completion of an operation."""
+
+    op_id: str = Field(description="Unique operation identifier.")
+    parent_id: str | None = Field(
+        default=None,
+        description="Parent operation identifier for child directory tasks.",
+    )
+    kind: OperationKind = Field(description="Operation kind.")
+    workspace_id: str = Field(description="Workspace identifier.")
+    doc_id: str = Field(description="Document identifier.")
+    seq: int = Field(
+        ge=0,
+        description="Monotonically increasing sequence number per operation.",
+    )
+    at: datetime = Field(description="UTC timestamp of the event.")
+    status: OperationStatus = Field(description="Current status of the operation.")
+    stage: OperationStage = Field(
+        description="Current stage in the operation pipeline."
+    )
+    stage_index: int = Field(
+        ge=0,
+        description="Zero-based index of the current stage.",
+    )
+    stage_count: int = Field(
+        ge=1,
+        description="Total number of stages in the operation sequence.",
+    )
+    progress: tuple[int, int] | None = Field(
+        default=None,
+        description="Sub-stage progress counter, e.g. (completed_units, total_units).",
+    )
+    failed_stage: OperationStage | None = Field(
+        default=None,
+        description="Stage where a failure occurred if status is FAILED.",
+    )
+    error: ErrorInfo | None = Field(
+        default=None,
+        description="Structured error details if status is FAILED.",
+    )
+    doc_state: DocumentState | None = Field(
+        default=None,
+        description="S3 document store lifecycle state after this event.",
+    )
+    version: int | None = Field(
+        default=None,
+        ge=1,
+        description="Document version associated with this event.",
+    )
+
+
+class OperationHandle(BaseSchema):
+    """Handle returned upon asynchronous admission of an operation."""
+
+    op_id: str = Field(description="Unique operation identifier.")
+    workspace_id: str = Field(description="Workspace identifier.")
+    doc_id: str = Field(description="Document identifier.")
+    kind: OperationKind = Field(description="Operation kind.")
+    parent_id: str | None = Field(
+        default=None,
+        description="Parent operation identifier for child directory tasks.",
+    )
+    status: OperationStatus = Field(
+        default=OperationStatus.QUEUED,
+        description="Initial status of the operation upon admission.",
+    )
+    submitted_at: datetime = Field(
+        description="UTC timestamp when the operation was accepted.",
+    )
+
+
+class QueryStatus(StrEnum):
+    """Status outcome of a knowledge query."""
+
+    RETRIEVED = "RETRIEVED"
+    INSUFFICIENT_KNOWLEDGE = "INSUFFICIENT_KNOWLEDGE"
+
+
+class RetrievedChunk(BaseSchema):
+    """Individual retrieved and gated passage chunk."""
+
+    similarity: float = Field(
+        description="Cosine similarity between query dense vector and chunk dense vector."
+    )
+    fused_rank: int = Field(
+        ge=0,
+        description="Pre-gate zero-based RRF position in Qdrant's fused response.",
+    )
+    chunk_metadata: ChunkMetadata = Field(
+        description="Structured chunk metadata payload stored in Qdrant."
+    )
+
+    @classmethod
+    def from_scored_point(
+        cls,
+        point: models.ScoredPoint,
+        similarity: float,
+        fused_rank: int,
+    ) -> "RetrievedChunk":
+        """Strictly deserialize a Qdrant ScoredPoint into a RetrievedChunk.
+
+        Args:
+            point: ScoredPoint returned by Qdrant hybrid query.
+            similarity: Cosine similarity computed against dense query vector.
+            fused_rank: Pre-gate zero-based RRF position in Qdrant response.
+
+        Returns:
+            RetrievedChunk instance containing similarity, fused_rank, and ChunkMetadata.
+
+        Raises:
+            ValueError: If point has no payload.
+            ValidationError: If payload violates ChunkMetadata schema.
+        """
+        if not point.payload:
+            raise ValueError(f"Candidate point '{point.id}' has no payload.")
+        metadata = ChunkMetadata.model_validate(point.payload)
+        return cls(
+            similarity=similarity,
+            fused_rank=fused_rank,
+            chunk_metadata=metadata,
+        )
+
+
+class KnowledgeQueryResult(BaseSchema):
+    """Typed result of a knowledge base query."""
+
+    workspace_id: str = Field(description="Owning workspace identifier.")
+    status: QueryStatus = Field(description="Query outcome status.")
+    relevance_threshold: float = Field(
+        description="Relevance threshold applied to candidate chunks."
+    )
+    chunks: list[RetrievedChunk] = Field(
+        default_factory=list,
+        description="Compact list of 0 .. top_k kept chunks, never padded with None.",
+    )
+
+
+class DraftCitation(BaseSchema):
+    """Citation reference emitted in a structured RAG answer draft."""
+
+    source: int = Field(
+        description="Number [n] of the source containing the information"
+    )
+    quote: str = Field(
+        description="Passage copied VERBATIM from that source, 1 sentence or 1 line"
+    )
+
+
+class CitedAnswerDraft(BaseSchema):
+    """Structured answer draft with source citations verified by Knowledge Service."""
+
+    answerable: bool = Field(description="true if the SOURCES answer the question")
+    answer: str = Field(
+        default="",
+        description="Answer for the customer (in Vietnamese), empty if answerable=false",
+    )
+    citations: list[DraftCitation] = Field(default_factory=list)
+
+
+FaqDraft = CitedAnswerDraft
+
+
+class CitationVerificationResult(BaseSchema):
+    """Outcome of deterministic citation and numerical grounding verification."""
+
+    is_valid: bool = Field(
+        description="True when at least one valid citation is verified and no unsupported numbers exist."
+    )
+    answer: str = Field(
+        default="",
+        description="Cleaned answer text with inline numeric citation markers stripped.",
+    )
+    citations: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Deduplicated verified citation records.",
+    )
+    cited_texts: list[str] = Field(
+        default_factory=list,
+        description="Sanitized source texts backing the verified citations.",
+    )
+    errors: list[str] = Field(
+        default_factory=list,
+        description="Verification errors in Vietnamese for retry feedback.",
+    )
+
+

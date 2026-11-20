@@ -1,199 +1,240 @@
-"""Knowledge-base retrieval for UC-02: hybrid (dense + BM25) on the workspace's own collection.
-
-- Reads only the ``ws-<workspace_id>`` collection: there is no way to get chunks from another workspace.
-- Merges the two rankings with Reciprocal Rank Fusion (RRF): semantic search catches questions phrased differently
-  from the documents, BM25 catches product names, codes and figures.
-- Excludes expired documents: RETRACTED / DELETED documents in the DocumentStore are filtered out directly in the
-  Qdrant filter (second line of defence; the first is the pipeline deleting vectors when a document expires).
-- Relevance threshold: if the best cosine score is below ``min_dense_score`` and there is no strong enough keyword
-  match, the knowledge base is treated as having no information and the agent must not answer from it.
-"""
-
-from __future__ import annotations
+"""Knowledge base retriever supporting hybrid search and dense relevance gating."""
 
 import logging
-import os
-import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from typing import Any
+from collections.abc import Sequence
+from typing import Literal
+
+import numpy as np
+from pydantic import ValidationError
+
+from security import mask_for_log
+from services.knowledge.document_store import validate_workspace_id
+from services.knowledge.embedder import KnowledgeEmbedder
+from services.knowledge.schemas import (
+    KnowledgeQueryResult,
+    QueryStatus,
+    RetrievedChunk,
+)
+from services.knowledge.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
-RRF_K = 60
+DEFAULT_RELEVANCE_THRESHOLD: float = 0.65
+DEFAULT_PREFETCH_LIMIT: int = 50
 
 
-def _env_float(name: str, default: float) -> float:
-    try:
-        return float(os.getenv(name, ""))
-    except ValueError:
-        return default
+def compute_cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
+    """Compute cosine similarity between two float vectors clamped to [-1.0, 1.0].
 
+    Args:
+        vec_a: First vector coordinates.
+        vec_b: Second vector coordinates.
 
-@dataclass
-class RetrievedChunk:
-    doc_id: str
-    title: str
-    location: str
-    chunk_index: int
-    text: str  # page_content: nội dung gốc của chunk, không kèm breadcrumb
-    score: float = 0.0  # điểm RRF sau khi gộp
-    dense_score: float | None = None  # cosine
-    sparse_score: float | None = None  # BM25
-    version: int | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def key(self) -> tuple[str, int]:
-        return (self.doc_id, self.chunk_index)
-
-    def as_eval_dict(self) -> dict[str, Any]:
-        """The `retrieved` shape of the UC-02 contract (evals/harness/agent_adapters.py)."""
-        return {
-            "doc_id": self.doc_id,
-            "chunk_index": self.chunk_index,
-            "score": round(self.score, 6),
-            "dense_score": self.dense_score,
-            "sparse_score": self.sparse_score,
-            "section": self.location,
-            "text": self.text,
-        }
-
-
-def _from_point(point: Any) -> RetrievedChunk:
-    p = point.payload or {}
-    return RetrievedChunk(
-        doc_id=str(p.get("doc_id", "")),
-        title=str(p.get("title", "") or p.get("doc_id", "")),
-        location=str(p.get("location", "") or ""),
-        chunk_index=int(p.get("chunk_index", 0) or 0),
-        text=str(p.get("page_content", "") or ""),
-        version=p.get("version"),
-    )
-
-
-def rrf_fuse(
-    dense: list[Any], sparse: list[Any], k: int = RRF_K
-) -> list[RetrievedChunk]:
-    """Merge two ScoredPoint lists with RRF, keeping each side's original score for thresholding."""
-    merged: dict[tuple[str, int], RetrievedChunk] = {}
-    for rank, point in enumerate(dense):
-        c = _from_point(point)
-        c = merged.setdefault(c.key, c)
-        c.dense_score = float(point.score)
-        c.score += 1.0 / (k + rank + 1)
-    for rank, point in enumerate(sparse):
-        c = _from_point(point)
-        c = merged.setdefault(c.key, c)
-        c.sparse_score = float(point.score)
-        c.score += 1.0 / (k + rank + 1)
-    return sorted(merged.values(), key=lambda c: c.score, reverse=True)
-
-
-BLOCKED_TTL_SECONDS = 60.0
-_blocked_cache: dict[str, tuple[float, set[str]]] = {}
-
-
-def _default_blocked_docs(workspace_id: str) -> set[str]:
-    """Documents withdrawn / deleted per the DocumentStore, cached for 60 seconds (reading the S3 index costs ~0.8 s each time).
-
-    Returns an empty set if unreadable: the pipeline already deleted the vectors of expired documents; this is only the second line of defence.
+    Returns:
+        Cosine similarity score in [-1.0, 1.0], or 0.0 if either vector has zero magnitude
+        or dimensions do not match.
     """
-    now = time.monotonic()
-    hit = _blocked_cache.get(workspace_id)
-    if hit and now - hit[0] < BLOCKED_TTL_SECONDS:
-        return hit[1]
-    blocked = _read_blocked_docs(workspace_id)
-    _blocked_cache[workspace_id] = (now, blocked)
-    return blocked
-
-
-def _read_blocked_docs(workspace_id: str) -> set[str]:
-    try:
-        from services.knowledge.document_store import DocumentStore
-        from services.knowledge.schemas import DocumentState
-
-        index = DocumentStore().get_index(workspace_id)
-        return {
-            e.doc_id
-            for e in index.documents
-            if e.state in (DocumentState.RETRACTED, DocumentState.DELETED)
-        }
-    except Exception as exc:  # noqa: BLE001 - S3 tắt không được làm hỏng lượt chat
-        logger.debug("Cannot read document index for %s: %s", workspace_id, exc)
-        return set()
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    # In exact arithmetic, cosine similarity is bounded in [-1.0, 1.0].
+    # In IEEE 754 floating-point arithmetic, rounding in dot / (norm_a * norm_b)
+    # for identical vectors can produce values slightly outside bounds (e.g. 1.0000000000000002)
+    # or slightly below 1.0 (e.g. 0.9999999999999999).
+    # We check array equality for exact identity and clamp to [-1.0, 1.0] to preserve mathematical invariants.
+    a = np.asarray(vec_a, dtype=float)
+    b = np.asarray(vec_b, dtype=float)
+    norm_a = float(np.linalg.norm(a))
+    norm_b = float(np.linalg.norm(b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    if np.array_equal(a, b):
+        return 1.0
+    if np.array_equal(a, -b):
+        return -1.0
+    val = float(np.dot(a, b) / (norm_a * norm_b))
+    return float(np.clip(val, -1.0, 1.0))
 
 
 class KnowledgeRetriever:
+    """Retrieves ranked, relevance-gated document chunks using hybrid search."""
+
     def __init__(
         self,
-        workspace_id: str,
-        *,
-        vector_store: Any | None = None,
-        embedder: Any | None = None,
-        blocked_docs: Callable[[str], set[str]] | None = None,
-        candidates: int = 20,
-        min_dense_score: float | None = None,
-        min_sparse_score: float | None = None,
+        vector_store: VectorStore | None = None,
+        embedder: KnowledgeEmbedder | None = None,
     ) -> None:
-        self.workspace_id = workspace_id
-        self._vector_store = vector_store
-        self._embedder = embedder
-        self._blocked_docs = blocked_docs or _default_blocked_docs
-        self.candidates = candidates
-        self.min_dense_score = (
-            min_dense_score
-            if min_dense_score is not None
-            else _env_float("KB_MIN_DENSE_SCORE", 0.68)
+        """Initialize KnowledgeRetriever with vector store and embedder.
+
+        Args:
+            vector_store: VectorStore adapter instance (or default if None).
+            embedder: KnowledgeEmbedder instance with EmbeddingSlotGate (or default if None).
+        """
+        self.vector_store = vector_store or VectorStore()
+        self.embedder = embedder or KnowledgeEmbedder()
+
+    def query(
+        self,
+        workspace_id: str,
+        query_text: str,
+        top_k: int = 5,
+        relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
+        prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+        method: Literal["hybrid", "dense", "sparse"] = "hybrid",
+        task: str = "search",
+    ) -> KnowledgeQueryResult:
+        """Execute a knowledge query using hybrid, dense-only, or sparse-only search.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            query_text: Raw user question/query text.
+            top_k: Maximum number of relevant chunks to return (>= 1).
+            relevance_threshold: Minimum cosine similarity score in [0.0, 1.0].
+            prefetch_limit: Number of candidates to prefetch per branch (>= top_k).
+            method: Retrieval method: 'hybrid' (dense+sparse RRF), 'dense', or 'sparse'.
+
+        Returns:
+            KnowledgeQueryResult containing ranked RetrievedChunk instances or INSUFFICIENT_KNOWLEDGE.
+
+        Raises:
+            ValueError: If inputs fail validation constraints.
+        """
+        valid_ws = validate_workspace_id(workspace_id)
+
+        if not isinstance(query_text, str) or not query_text.strip():
+            raise ValueError("query_text must be a non-empty string.")
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
+            raise ValueError(f"top_k must be an integer >= 1, got {top_k!r}")
+        if (
+            isinstance(relevance_threshold, bool)
+            or not isinstance(relevance_threshold, (int, float))
+            or not (0.0 <= float(relevance_threshold) <= 1.0)
+        ):
+            raise ValueError(
+                f"relevance_threshold must be between 0 and 1, got {relevance_threshold!r}"
+            )
+        if (
+            isinstance(prefetch_limit, bool)
+            or not isinstance(prefetch_limit, int)
+            or prefetch_limit < top_k
+        ):
+            raise ValueError(
+                f"prefetch_limit ({prefetch_limit!r}) must be an integer >= top_k ({top_k})"
+            )
+        if method not in ("hybrid", "dense", "sparse"):
+            raise ValueError(
+                f"Invalid query method '{method}', must be 'hybrid', 'dense', or 'sparse'."
+            )
+
+        masked_query = mask_for_log(query_text)
+        logger.info(
+            "Executing knowledge query for workspace '%s' (method='%s', masked_query='%s', top_k=%d, threshold=%.2f)",
+            valid_ws,
+            method,
+            masked_query,
+            top_k,
+            relevance_threshold,
         )
-        self.min_sparse_score = (
-            min_sparse_score
-            if min_sparse_score is not None
-            else _env_float("KB_MIN_SPARSE_SCORE", 15.0)
+
+        dense_query_vec: list[float] | None = None
+        if method in ("hybrid", "dense") or relevance_threshold > 0.0:
+            dense_query_vec = self.embedder.embed_query(query_text, task=task)
+            if method == "dense":
+                candidates = self.vector_store.dense_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    limit=prefetch_limit,
+                )
+            else:  # hybrid
+                sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+                candidates = self.vector_store.hybrid_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    sparse_vector=sparse_query_vec,
+                    prefetch_limit=prefetch_limit,
+                )
+        else:  # sparse
+            sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+            candidates = self.vector_store.sparse_query(
+                workspace_id=valid_ws,
+                sparse_vector=sparse_query_vec,
+                limit=prefetch_limit,
+            )
+
+        kept_chunks: list[RetrievedChunk] = []
+        for fused_rank, point in enumerate(candidates):
+            if not isinstance(point.vector, dict) or "dense" not in point.vector:
+                logger.warning(
+                    "Skipping candidate point '%s': missing named dense vector in point.vector",
+                    getattr(point, "id", None),
+                )
+                continue
+
+            raw_dense = point.vector.get("dense")
+            if raw_dense is None:
+                logger.warning(
+                    "Skipping candidate point '%s': dense vector is None",
+                    getattr(point, "id", None),
+                )
+                continue
+            assert dense_query_vec is not None  # for ty typechecker narrowing
+            if not isinstance(raw_dense, (list, tuple, np.ndarray)):
+                logger.warning(
+                    "Skipping candidate point '%s': dense vector has unsupported type %s",
+                    getattr(point, "id", None),
+                    type(raw_dense),
+                )
+                continue
+            if len(raw_dense) != len(dense_query_vec):
+                logger.warning(
+                    "Skipping candidate point '%s': dense vector dimension %d does not match query dimension %d",
+                    getattr(point, "id", None),
+                    len(raw_dense),
+                    len(dense_query_vec),
+                )
+                continue
+
+            try:
+                candidate_dense: list[float] = []
+                for x in raw_dense:
+                    if isinstance(x, (int, float, np.number)):
+                        candidate_dense.append(float(x))
+                    else:
+                        raise TypeError("dense coordinate must be numeric")
+            except (ValueError, TypeError):
+                logger.warning(
+                    "Skipping candidate point '%s': dense vector coordinates contain non-numeric values",
+                    getattr(point, "id", None),
+                )
+                continue
+
+            similarity = compute_cosine_similarity(dense_query_vec, candidate_dense)
+
+            if similarity >= relevance_threshold:
+                try:
+                    chunk = RetrievedChunk.from_scored_point(
+                        point=point,
+                        similarity=similarity,
+                        fused_rank=fused_rank,
+                    )
+                    kept_chunks.append(chunk)
+                except (ValueError, ValidationError) as exc:
+                    logger.error(
+                        "Skipping candidate point '%s': payload deserialization failed: %s",
+                        getattr(point, "id", None),
+                        exc,
+                    )
+                    continue
+
+        final_chunks = kept_chunks[:top_k]
+        status = (
+            QueryStatus.RETRIEVED
+            if final_chunks
+            else QueryStatus.INSUFFICIENT_KNOWLEDGE
         )
 
-    @property
-    def vector_store(self):
-        if self._vector_store is None:
-            from services.knowledge.vector_store import VectorStore
-
-            self._vector_store = VectorStore()
-        return self._vector_store
-
-    @property
-    def embedder(self):
-        if self._embedder is None:
-            from services.knowledge.embedder import KnowledgeEmbedder
-
-            self._embedder = KnowledgeEmbedder()
-        return self._embedder
-
-    def search(self, query: str, k: int = 5) -> list[RetrievedChunk]:
-        """Top-k chunks by RRF score. An empty question returns nothing."""
-        query = (query or "").strip()
-        if not query:
-            return []
-        blocked = self._blocked_docs(self.workspace_id)
-        dense = self.vector_store.search_dense(
-            self.workspace_id,
-            self.embedder.embed_query(query),
-            limit=self.candidates,
-            exclude_doc_ids=blocked,
-        )
-        sv = self.embedder.embed_sparse_query(query)
-        sparse = self.vector_store.search_sparse(
-            self.workspace_id,
-            sv.indices,
-            sv.values,
-            limit=self.candidates,
-            exclude_doc_ids=blocked,
-        )
-        return rrf_fuse(dense, sparse)[:k]
-
-    def is_relevant(self, hits: list[RetrievedChunk]) -> bool:
-        """At least one chunk passes the semantic threshold or has a strong enough keyword match."""
-        best_dense = max((h.dense_score or 0.0 for h in hits), default=0.0)
-        best_sparse = max((h.sparse_score or 0.0 for h in hits), default=0.0)
-        return (
-            best_dense >= self.min_dense_score or best_sparse >= self.min_sparse_score
+        return KnowledgeQueryResult(
+            workspace_id=valid_ws,
+            status=status,
+            relevance_threshold=relevance_threshold,
+            chunks=final_chunks,
         )

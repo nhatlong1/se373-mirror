@@ -21,6 +21,7 @@ dependencies = [
     "pydantic==2.14.1",
     "pymupdf>=2.0",
     "pymupdf4llm>=2.0",
+    "python-multipart>=0.0.33",
     "pyyaml>=6.0.3",
     "qdrant-client[fastembed]>=1.20.0",
     "safetensors>=0.4.0",
@@ -44,11 +45,6 @@ testpaths = ["tests"]
 
 [tool.ruff.lint]
 extend-ignore = ["UP006", "UP035"]
-
-[tool.ruff.lint.per-file-ignores]
-# Script và test phải thêm src/ vào sys.path (hoặc đặt biến môi trường) trước khi import code.
-"scripts/*" = ["E402"]
-"tests/**" = ["E402"]
 
 [build-system]
 requires = ["setuptools>=61.0"]

@@ -1,4 +1,4 @@
-"""Shared text helpers: strip diacritics, tokenise, normalise phone numbers/codes, mask phone numbers in a sentence."""
+"""Shared text helpers: NFC/whitespace normalisation, diacritic folding, tokenisation, number extraction, and phone/code helpers."""
 
 from __future__ import annotations
 
@@ -6,13 +6,34 @@ import re
 import unicodedata
 from typing import Any
 
-# Regex duy nhất của file: tìm SĐT nằm lẫn trong một câu bất kỳ để che trước khi lưu log / trace.
+# Matches 10-digit Vietnamese phone numbers embedded in free-form text for log/trace masking.
 _PHONE_IN_TEXT = re.compile(r"(?<!\d)0\d{3} ?\d{3} ?\d{3}(?!\d)")
+NUM = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def nfc(text: str) -> str:
+    """Normalise text to Unicode NFC form."""
+    return unicodedata.normalize("NFC", text or "")
+
+
+def squash(text: str) -> str:
+    """Collapse consecutive whitespace into a single space and strip."""
+    return re.sub(r"\s+", " ", nfc(text)).strip()
+
+
+def norm_num(n: str) -> str:
+    """Strip thousand/decimal separators ('.' and ',') from a numeric string."""
+    return n.replace(".", "").replace(",", "")
+
+
+def numbers(text: str) -> set[str]:
+    """Extract normalised numeric strings from text."""
+    return {norm_num(n) for n in NUM.findall(nfc(text))}
 
 
 def fold(text: str) -> str:
     """Lowercase and strip Vietnamese diacritics: 'Hồng Đỏ' -> 'hong do'."""
-    text = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
+    text = nfc(text).lower().replace("đ", "d")
     return "".join(
         c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn"
     )
@@ -20,7 +41,7 @@ def fold(text: str) -> str:
 
 def words(text: str) -> list[str]:
     """Tokenise, drop punctuation, KEEP Vietnamese diacritics: 'Ok, huỷ đi!' -> ['ok', 'huỷ', 'đi']."""
-    text = unicodedata.normalize("NFC", text or "").lower()
+    text = nfc(text).lower()
     return "".join(c if c.isalnum() else " " for c in text).split()
 
 

@@ -19,7 +19,7 @@ from memory.checkpoint import close_all_checkpointers
 
 
 def test_order_status_goes_to_uc03_with_intent_hint():
-    orch, clf, uc03 = build(
+    orch, _, uc03 = build(
         intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"})
     )
     res = orch.handle("Đơn MM10131 sđt 0393826437 tới đâu rồi", "s1")

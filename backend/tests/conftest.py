@@ -1,5 +1,6 @@
 """Shared pytest fixtures for API testing and mock businesses."""
 
+import io
 import os
 import socket
 import subprocess
@@ -7,10 +8,12 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import dotenv
 import httpx
 import pytest
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from mock_apis.app import create_app
 from mock_apis.store import Store
@@ -66,6 +69,112 @@ def isolate_checkpoints_dir(tmp_path, monkeypatch):
         from memory.checkpoint import close_all_checkpointers
 
         close_all_checkpointers()
+
+
+class FakeS3Client:
+    """In-memory recording S3 fake supporting prefix listing, conditional writes, and byte reads."""
+
+    def __init__(self) -> None:
+        self.buckets: dict[str, dict[str, bytes]] = {}
+
+    def head_bucket(self, Bucket: str) -> dict[str, Any]:
+        if Bucket not in self.buckets:
+            err_response = {"Error": {"Code": "404", "Message": "Not Found"}}
+            raise ClientError(err_response, "HeadBucket")
+        return {}
+
+    def create_bucket(self, Bucket: str, **kwargs: Any) -> dict[str, Any]:
+        if Bucket not in self.buckets:
+            self.buckets[Bucket] = {}
+        return {}
+
+    def list_buckets(self) -> dict[str, Any]:
+        return {"Buckets": [{"Name": b} for b in sorted(self.buckets.keys())]}
+
+    def put_object(
+        self,
+        Bucket: str,
+        Key: str,
+        Body: bytes | str,
+        IfNoneMatch: str | None = None,
+        ContentType: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        if Bucket not in self.buckets:
+            self.buckets[Bucket] = {}
+
+        if IfNoneMatch == "*" and Key in self.buckets[Bucket]:
+            err_response = {
+                "Error": {
+                    "Code": "PreconditionFailed",
+                    "Message": "At least one precondition did not hold.",
+                }
+            }
+            raise ClientError(err_response, "PutObject")
+
+        raw_bytes = Body.encode("utf-8") if isinstance(Body, str) else Body
+        self.buckets[Bucket][Key] = raw_bytes
+        return {"ETag": '"fake-etag"'}
+
+    def get_object(self, Bucket: str, Key: str, **kwargs: Any) -> dict[str, Any]:
+        if Bucket not in self.buckets or Key not in self.buckets[Bucket]:
+            err_response = {
+                "Error": {
+                    "Code": "NoSuchKey",
+                    "Message": "The specified key does not exist.",
+                }
+            }
+            raise ClientError(err_response, "GetObject")
+        return {"Body": io.BytesIO(self.buckets[Bucket][Key])}
+
+    def delete_object(self, Bucket: str, Key: str, **kwargs: Any) -> dict[str, Any]:
+        if Bucket in self.buckets and Key in self.buckets[Bucket]:
+            del self.buckets[Bucket][Key]
+        return {}
+
+    def list_objects_v2(
+        self,
+        Bucket: str,
+        Prefix: str = "",
+        Delimiter: str = "",
+        ContinuationToken: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        if Bucket not in self.buckets:
+            return {"KeyCount": 0, "Contents": [], "CommonPrefixes": []}
+
+        keys = [k for k in self.buckets[Bucket] if k.startswith(Prefix)]
+        if not Delimiter:
+            contents = [{"Key": k} for k in sorted(keys)]
+            return {
+                "KeyCount": len(contents),
+                "Contents": contents,
+                "IsTruncated": False,
+            }
+
+        prefixes: set[str] = set()
+        matched_keys: list[dict[str, str]] = []
+        for k in sorted(keys):
+            sub = k[len(Prefix) :]
+            if Delimiter in sub:
+                first_part = sub.split(Delimiter)[0] + Delimiter
+                prefixes.add(Prefix + first_part)
+            else:
+                matched_keys.append({"Key": k})
+
+        common_prefixes = [{"Prefix": p} for p in sorted(prefixes)]
+        return {
+            "KeyCount": len(matched_keys) + len(common_prefixes),
+            "Contents": matched_keys,
+            "CommonPrefixes": common_prefixes,
+            "IsTruncated": False,
+        }
+
+
+@pytest.fixture
+def fake_s3() -> FakeS3Client:
+    """Provide a fresh in-memory FakeS3Client test double."""
+    return FakeS3Client()
 
 
 @pytest.fixture(autouse=True)

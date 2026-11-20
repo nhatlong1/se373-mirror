@@ -15,11 +15,7 @@ import mistletoe
 from mistletoe.block_token import Heading, SetextHeading
 from mistletoe.token import Token
 
-from services.knowledge.schemas import (
-    ChunkMetadata,
-    DocumentMetadata,
-    ProcessedChunk,
-)
+from services.knowledge.schemas import RawChunk
 
 
 def _extract_text(node) -> str:
@@ -40,17 +36,17 @@ class StructureAwareChunker:
 
     def chunk_markdown(
         self,
-        doc_meta: DocumentMetadata,
         markdown_text: str,
-    ) -> list[ProcessedChunk]:
+        title: str = "Chung",
+    ) -> list[RawChunk]:
         """Split Markdown along heading hierarchy while preserving atomic blocks.
 
         Args:
-            doc_meta: Document level metadata.
             markdown_text: Raw Markdown string.
+            title: Section or document title for top-level breadcrumb.
 
         Returns:
-            List of ProcessedChunk objects with hierarchical section paths and intact blocks.
+            List of RawChunk objects with hierarchical section paths and intact blocks.
         """
         if not markdown_text or not markdown_text.strip():
             return []
@@ -76,7 +72,7 @@ class StructureAwareChunker:
 
         def current_section_path() -> str:
             if not breadcrumb_stack:
-                return doc_meta.title or "Chung"
+                return title or "Chung"
             return " > ".join(title for _, title in breadcrumb_stack)
 
         def emit_chunk(text_content: str, sec_path: str) -> None:
@@ -173,32 +169,16 @@ class StructureAwareChunker:
 
         # If document had no headings and no chunks were emitted yet
         if not raw_chunks and markdown_text.strip():
-            emit_chunk(markdown_text.strip(), doc_meta.title or "Nội dung")
+            emit_chunk(markdown_text.strip(), title if title != "Chung" else "Nội dung")
 
-        total_chunks = len(raw_chunks)
-        chunks: list[ProcessedChunk] = []
-        for idx, (clean_text, sec_path, heading_hierarchy) in enumerate(raw_chunks):
-            chunk_id = f"{doc_meta.doc_key}_{idx}"
-            embed_text = f"{sec_path}\n\n{clean_text}" if sec_path else clean_text
-            chunk_meta = ChunkMetadata(
-                doc_id=doc_meta.doc_id,
-                content_sha256=doc_meta.sha256,
-                version=doc_meta.version,
-                title=doc_meta.title,
-                doc_type=doc_meta.doc_type,
-                location=sec_path,
-                heading_path=heading_hierarchy,
-                chunk_index=idx,
-                chunk_count=total_chunks,
-                embedding_model="",
-                indexed_at="",
-                page_content=clean_text,
-            )
+        chunks: list[RawChunk] = []
+        for clean_text, sec_path, heading_hierarchy in raw_chunks:
             chunks.append(
-                ProcessedChunk(
-                    chunk_id=chunk_id,
-                    text=embed_text,
-                    metadata=chunk_meta,
+                RawChunk(
+                    text=clean_text,
+                    location=sec_path,
+                    heading_path=heading_hierarchy,
+                    page_content=clean_text,
                 )
             )
 
@@ -206,10 +186,9 @@ class StructureAwareChunker:
 
     def chunk_tabular_csv(
         self,
-        doc_meta: DocumentMetadata,
         csv_text: str,
-        section_name: str | None = None,
-    ) -> list[ProcessedChunk]:
+        section_name: str = "Dữ liệu bảng",
+    ) -> list[RawChunk]:
         """Split CSV into batches, ensuring every chunk embeds the complete header row.
 
         Guards:
@@ -218,12 +197,11 @@ class StructureAwareChunker:
         - When char budget is exceeded, ends chunk after that row (never cut mid-row or truncate).
 
         Args:
-            doc_meta: Document level metadata.
             csv_text: Valid CSV string with header row.
             section_name: Optional section identifier (e.g. sheet name).
 
         Returns:
-            List of ProcessedChunk objects, each embedding the header row.
+            List of RawChunk objects, each embedding the header row.
         """
         if not csv_text or not csv_text.strip():
             return []
@@ -236,7 +214,7 @@ class StructureAwareChunker:
 
         header = reader[0]
         data_rows = reader[1:]
-        section = section_name or doc_meta.title or "Dữ liệu bảng"
+        section = section_name
 
         # Calculate base header size
         header_buf = io.StringIO()
@@ -294,29 +272,14 @@ class StructureAwareChunker:
             if chunk_str:
                 raw_batches.append(chunk_str)
 
-        total_chunks = len(raw_batches)
-        chunks: list[ProcessedChunk] = []
-        for idx, chunk_text in enumerate(raw_batches):
-            chunk_id = f"{doc_meta.doc_key}_{idx}"
-            chunk_meta = ChunkMetadata(
-                doc_id=doc_meta.doc_id,
-                content_sha256=doc_meta.sha256,
-                version=doc_meta.version,
-                title=doc_meta.title,
-                doc_type=doc_meta.doc_type,
-                location=section,
-                heading_path=[section] if section else [],
-                chunk_index=idx,
-                chunk_count=total_chunks,
-                embedding_model="",
-                indexed_at="",
-                page_content=chunk_text,
-            )
+        chunks: list[RawChunk] = []
+        for chunk_text in raw_batches:
             chunks.append(
-                ProcessedChunk(
-                    chunk_id=chunk_id,
+                RawChunk(
                     text=chunk_text,
-                    metadata=chunk_meta,
+                    location=section,
+                    heading_path=[section] if section else [],
+                    page_content=chunk_text,
                 )
             )
 
@@ -324,53 +287,21 @@ class StructureAwareChunker:
 
     def chunk_tabular_xlsx(
         self,
-        doc_meta: DocumentMetadata,
         sheets: list[tuple[str, str]],
-    ) -> list[ProcessedChunk]:
+    ) -> list[RawChunk]:
         """Split multi-sheet XLSX into batches across all sheets with contiguous indices.
 
         Args:
-            doc_meta: Document level metadata.
             sheets: List of (sheet_name, sheet_csv_text) pairs.
 
         Returns:
-            List of ProcessedChunk objects across all sheets.
+            List of RawChunk objects across all sheets.
         """
-        all_batches: list[tuple[str, str]] = []
+        all_chunks: list[RawChunk] = []
         for sheet_name, sheet_csv in sheets:
             sheet_chunks = self.chunk_tabular_csv(
-                doc_meta, sheet_csv, section_name=sheet_name
+                sheet_csv, section_name=sheet_name
             )
-            for c in sheet_chunks:
-                all_batches.append((sheet_name, c.text))
+            all_chunks.extend(sheet_chunks)
 
-        if not all_batches:
-            return []
-
-        total_chunks = len(all_batches)
-        chunks: list[ProcessedChunk] = []
-        for idx, (sheet_name, chunk_text) in enumerate(all_batches):
-            chunk_id = f"{doc_meta.doc_key}_{idx}"
-            chunk_meta = ChunkMetadata(
-                doc_id=doc_meta.doc_id,
-                content_sha256=doc_meta.sha256,
-                version=doc_meta.version,
-                title=doc_meta.title,
-                doc_type=doc_meta.doc_type,
-                location=sheet_name,
-                heading_path=[sheet_name],
-                chunk_index=idx,
-                chunk_count=total_chunks,
-                embedding_model="",
-                indexed_at="",
-                page_content=chunk_text,
-            )
-            chunks.append(
-                ProcessedChunk(
-                    chunk_id=chunk_id,
-                    text=chunk_text,
-                    metadata=chunk_meta,
-                )
-            )
-
-        return chunks
+        return all_chunks

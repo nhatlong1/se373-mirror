@@ -1,0 +1,453 @@
+"""Unit tests for read, observability, and administrative knowledge HTTP routes under /api/v1/kb."""
+
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service
+from api.v1.endpoints.kb import router as kb_router
+from core.exceptions import register_exception_handlers
+from services.knowledge.schemas import (
+    DirectoryIndex,
+    DocType,
+    DocumentManifest,
+    DocumentMetadata,
+    DocumentState,
+    IndexDocumentEntry,
+    OperationEvent,
+    OperationKind,
+    OperationStage,
+    OperationStatus,
+)
+
+
+def create_test_app(mock_service: MagicMock) -> FastAPI:
+    """Create a FastAPI application with kb_router and mock KnowledgeService dependency."""
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(kb_router, prefix="/api/v1/kb")
+
+    app.dependency_overrides[get_knowledge_service] = lambda: mock_service
+    return app
+
+
+@pytest.fixture
+def mock_knowledge_service() -> MagicMock:
+    """Provide a mock KnowledgeService with async read and observability methods."""
+    service = MagicMock()
+    service.list_documents = AsyncMock()
+    service.get_document = AsyncMock()
+    service.list_versions = AsyncMock()
+    service.read_version = AsyncMock()
+    service.get_operation = MagicMock()
+    service.subscribe = MagicMock()
+    service.subscribe_workspace = MagicMock()
+    service.cancel = AsyncMock()
+    service.reconcile = AsyncMock()
+    return service
+
+
+def test_list_documents_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /documents returns 200 with DirectoryIndex."""
+    mock_index = DirectoryIndex(
+        workspace_id="test-workspace",
+        documents=[
+            IndexDocumentEntry(
+                doc_id="policy.md",
+                doc_key="abcdef123456",
+                state=DocumentState.ACTIVE,
+                active_version=1,
+                latest_version=1,
+                updated_at=datetime.now(UTC).isoformat(),
+            )
+        ],
+        updated_at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.list_documents.return_value = mock_index
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["workspace_id"] == "test-workspace"
+    assert len(data["documents"]) == 1
+    assert data["documents"][0]["doc_id"] == "policy.md"
+
+    mock_knowledge_service.list_documents.assert_awaited_once_with("test-workspace")
+
+
+def test_get_document_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /documents/{doc_id} returns 200 with DocumentManifest."""
+    manifest = DocumentManifest(
+        workspace_id="test-workspace",
+        doc_id="policies/refund.md",
+        doc_key="abcdef123456",
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.ACTIVE,
+        latest_version=2,
+        latest_sha256="sha-latest",
+        active_version=2,
+        active_sha256="sha-active",
+        created_at=datetime.now(UTC).isoformat(),
+        updated_at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_document.return_value = manifest
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/policies/refund.md",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["doc_id"] == "policies/refund.md"
+    assert data["state"] == "ACTIVE"
+    assert data["active_version"] == 2
+
+    mock_knowledge_service.get_document.assert_awaited_once_with("test-workspace", "policies/refund.md")
+
+
+def test_get_document_not_found(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /documents/{doc_id} returns 404 when document does not exist."""
+    mock_knowledge_service.get_document.return_value = None
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/nonexistent.md",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 404
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 404
+    assert "not found" in data["error"]["detail"].lower()
+
+
+def test_list_versions_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /documents/{doc_id}/versions returns 200 with list[DocumentMetadata]."""
+    meta1 = DocumentMetadata(
+        doc_id="policies/refund.md",
+        doc_key="abcdef123456",
+        version=1,
+        filename="refund.md",
+        doc_type=DocType.MARKDOWN,
+        title="Refund Policy v1",
+        size_bytes=1024,
+        sha256="sha111",
+        content_key="versions/000001/content",
+        created_at=datetime.now(UTC).isoformat(),
+        created_by="system",
+    )
+    mock_knowledge_service.list_versions.return_value = [meta1]
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/policies/refund.md/versions",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) == 1
+    assert data[0]["version"] == 1
+    assert data[0]["title"] == "Refund Policy v1"
+
+    mock_knowledge_service.list_versions.assert_awaited_once_with("test-workspace", "policies/refund.md")
+
+
+def test_read_version_content_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /documents/{doc_id}/versions/{v}/content streams raw bytes."""
+    mock_knowledge_service.read_version.return_value = b"# Return Policy Content"
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/policies/refund.md/versions/1/content",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    assert response.content == b"# Return Policy Content"
+
+    mock_knowledge_service.read_version.assert_awaited_once_with("test-workspace", "policies/refund.md", 1)
+
+
+def test_read_version_content_not_found(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /documents/{doc_id}/versions/{v}/content returns 404 if content missing."""
+    mock_knowledge_service.read_version.return_value = None
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/policies/refund.md/versions/99/content",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 404
+    assert "error" in response.json()
+
+
+def test_get_operation_snapshot_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /operations/{op_id} returns 200 with OperationEvent."""
+    op_id = f"op-{uuid4().hex[:8]}"
+    event = OperationEvent(
+        op_id=op_id,
+        kind=OperationKind.INGEST,
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.EMBEDDED,
+        stage_index=2,
+        stage_count=5,
+        workspace_id="test-workspace",
+        doc_id="policies/refund.md",
+        seq=1,
+        at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_operation.return_value = event
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        f"/api/v1/kb/operations/{op_id}",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["op_id"] == op_id
+    assert data["status"] == "RUNNING"
+    assert data["stage"] == "EMBEDDED"
+
+    mock_knowledge_service.get_operation.assert_called_once_with(op_id)
+
+
+def test_get_operation_snapshot_not_found(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /operations/{op_id} returns 404 when op_id does not exist."""
+    mock_knowledge_service.get_operation.return_value = None
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/operations/unknown-op",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 404
+    assert "error" in response.json()
+
+
+def test_subscribe_operation_sse(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /operations/{op_id}/events returns text/event-stream."""
+    valid_op = OperationEvent(
+        op_id="op-test",
+        kind=OperationKind.INGEST,
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.PARSED,
+        stage_index=1,
+        stage_count=5,
+        workspace_id="test-workspace",
+        doc_id="policy.md",
+        seq=1,
+        at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_operation.return_value = valid_op
+
+    async def _mock_events(*args, **kwargs):
+        yield f"data: {valid_op.model_dump_json()}\n\n"
+
+    mock_knowledge_service.subscribe.side_effect = _mock_events
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/operations/op-test/events",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers.get("content-type", "")
+    assert response.headers.get("cache-control") == "no-cache"
+    assert response.headers.get("connection") == "keep-alive"
+    assert response.headers.get("x-accel-buffering") == "no"
+    assert valid_op.op_id in response.text
+
+
+def test_subscribe_workspace_sse(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /operations/events returns text/event-stream for workspace."""
+    async def _mock_events(*args, **kwargs):
+        yield ": keepalive\n\n"
+
+    mock_knowledge_service.subscribe_workspace.side_effect = _mock_events
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/operations/events",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers.get("content-type", "")
+    assert response.headers.get("cache-control") == "no-cache"
+    assert response.headers.get("connection") == "keep-alive"
+    assert response.headers.get("x-accel-buffering") == "no"
+    assert ": keepalive" in response.text
+
+
+def test_cancel_operation_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify POST /operations/{op_id}/cancel returns 200 with CancelOperationResponse."""
+    valid_op = OperationEvent(
+        op_id="op-dir-123",
+        kind=OperationKind.INGEST,
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.PARSED,
+        stage_index=1,
+        stage_count=5,
+        workspace_id="test-workspace",
+        doc_id="dir",
+        seq=1,
+        at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_operation.return_value = valid_op
+    mock_knowledge_service.cancel.return_value = True
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/operations/op-dir-123/cancel",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["op_id"] == "op-dir-123"
+    assert data["cancelled"] is True
+
+    mock_knowledge_service.cancel.assert_awaited_once_with("op-dir-123")
+
+
+def test_reconcile_workspace_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify POST /reconcile returns 200 with ReconcileResponse."""
+    mock_knowledge_service.reconcile.return_value = {
+        "documents_checked": 5,
+        "resumed_stored": 1,
+        "stale_points_purged": 0,
+    }
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/reconcile",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+        params={"actor": "ops-admin"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["workspace_id"] == "test-workspace"
+    assert data["actor"] == "ops-admin"
+    assert data["stats"]["documents_checked"] == 5
+    assert data["stats"]["resumed_stored"] == 1
+
+    mock_knowledge_service.reconcile.assert_awaited_once_with(
+        workspace_id="test-workspace",
+        actor="ops-admin",
+    )
+
+
+def test_get_operation_cross_tenant_returns_404(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /operations/{op_id} with foreign workspace returns 404."""
+    op_id = f"op-{uuid4().hex[:8]}"
+    foreign_event = OperationEvent(
+        op_id=op_id,
+        kind=OperationKind.INGEST,
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.EMBEDDED,
+        stage_index=2,
+        stage_count=5,
+        workspace_id="other-workspace",
+        doc_id="policies/secret.md",
+        seq=1,
+        at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_operation.return_value = foreign_event
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        f"/api/v1/kb/operations/{op_id}",
+        headers={HEADER_WORKSPACE_ID: "tenant-a"},
+    )
+    assert response.status_code == 404
+    assert "error" in response.json()
+
+
+def test_subscribe_operation_sse_cross_tenant_returns_404(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /operations/{op_id}/events with foreign workspace returns 404."""
+    op_id = f"op-{uuid4().hex[:8]}"
+    foreign_event = OperationEvent(
+        op_id=op_id,
+        kind=OperationKind.INGEST,
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.EMBEDDED,
+        stage_index=2,
+        stage_count=5,
+        workspace_id="other-workspace",
+        doc_id="policies/secret.md",
+        seq=1,
+        at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_operation.return_value = foreign_event
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        f"/api/v1/kb/operations/{op_id}/events",
+        headers={HEADER_WORKSPACE_ID: "tenant-a"},
+    )
+    assert response.status_code == 404
+    assert "error" in response.json()
+
+
+def test_cancel_operation_cross_tenant_returns_404(mock_knowledge_service: MagicMock) -> None:
+    """Verify POST /operations/{op_id}/cancel with foreign workspace returns 404."""
+    op_id = f"op-{uuid4().hex[:8]}"
+    foreign_event = OperationEvent(
+        op_id=op_id,
+        kind=OperationKind.INGEST,
+        status=OperationStatus.RUNNING,
+        stage=OperationStage.EMBEDDED,
+        stage_index=2,
+        stage_count=5,
+        workspace_id="other-workspace",
+        doc_id="policies/secret.md",
+        seq=1,
+        at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_operation.return_value = foreign_event
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        f"/api/v1/kb/operations/{op_id}/cancel",
+        headers={HEADER_WORKSPACE_ID: "tenant-a"},
+    )
+    assert response.status_code == 404
+    assert "error" in response.json()
+    mock_knowledge_service.cancel.assert_not_called()

@@ -2,7 +2,7 @@
 
     START -> load_context -> classify (UC-01) ─┬─> uc01_reply  (blocked message / classification failed)
                                                ├─> uc02        (FAQ, pricing: knowledge base with citations)
-                                               └─> uc03        (lookups, create/reschedule/cancel bookings via tools + UC-04 tickets)
+                                               └─> uc03        (lookups, bookings via tools + UC-04 tickets)
           (customer is answering a confirmation question -> skip classify, go straight to uc03)
     -> check_review ─┬─> deliver -> END
                      └─> open_review -> await_review (interrupt: wait for staff) -> deliver -> END
@@ -34,10 +34,13 @@ from langgraph.types import Command, interrupt
 from agents.uc01_intent_extraction.schemas import Intent
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc03_agent.agent import UC03Agent
+from agents.uc08_reviewer import ReviewContext, ReviewerAgent, run_review_loop
+from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
 from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
+from services.knowledge.citation import display_section
 from utils.text import mask_phones
 
 from .policy import review_reason
@@ -48,7 +51,7 @@ from .review_store import (
     new_review_id,
     review_store_for,
 )
-from .uc02 import FaqAnswerer, display_section
+from .uc02 import FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
 
@@ -59,7 +62,10 @@ HOLDING_REPLY = (
     "Dạ em đã ghi nhận ạ. Yêu cầu này cần nhân viên của tiệm xem lại trước khi trả lời, "
     "anh/chị vui lòng chờ trong giây lát, em sẽ phản hồi ngay khi có kết quả ạ."
 )
-REJECTED_REPLY = "Dạ nhân viên của tiệm sẽ liên hệ trực tiếp với anh/chị để hỗ trợ yêu cầu này ạ. Em cảm ơn anh/chị đã kiên nhẫn chờ."
+REJECTED_REPLY = (
+    "Dạ nhân viên của tiệm sẽ liên hệ trực tiếp với anh/chị để hỗ trợ yêu cầu này ạ. "
+    "Em cảm ơn anh/chị đã kiên nhẫn chờ."
+)
 
 
 class TurnState(TypedDict, total=False):
@@ -79,6 +85,9 @@ class TurnState(TypedDict, total=False):
     review_id: str | None
     decision: dict[str, Any] | None
     reply: str
+    review_verdict: str | None
+    agent_halted: bool
+    send_permitted: bool
 
 
 @dataclass
@@ -155,6 +164,13 @@ def workflow_trace(
         },
         "final_response": reply,
     }
+    if details.get("uc08_review"):
+        record["uc08_review"] = details["uc08_review"]
+        record["review_verdict"] = details["uc08_review"].get("final_verdict")
+        record["send_permitted"] = bool(
+            details["uc08_review"].get("final_verdict") == "approve"
+            or state.get("agent_halted")
+        )
     compaction = details.get("compaction") or {}
     if compaction.get("compacted") or compaction.get("rejected"):
         record["compaction"] = (
@@ -222,6 +238,8 @@ class BizCareOrchestrator:
         self,
         workspace_id: str,
         *,
+        enable_reviewer: bool = True,
+        reviewer: ReviewerAgent | None = None,
         uc01: UC01Workflow | None = None,
         uc03_factory: Uc03Factory | None = None,
         faq: FaqAnswerer | None = None,
@@ -231,6 +249,8 @@ class BizCareOrchestrator:
         trace_writer: TraceWriter | None = None,
     ) -> None:
         self.workspace_id = workspace_id
+        self.enable_reviewer = enable_reviewer
+        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id)
         # Mỗi lượt chat ghi một dòng trace của workflow tổng (đề §4.4): nhánh nào trả lời, kết quả UC-01,
         # nguồn RAG của UC-02, trạng thái duyệt. Lượt UC-03 còn có trace chi tiết tool của chính UC-03.
         self._trace_writer = trace_writer or default_trace_writer
@@ -266,6 +286,8 @@ class BizCareOrchestrator:
         g.add_node("uc01_reply", self._uc01_reply)
         g.add_node("uc02", self._uc02)
         g.add_node("uc03", self._uc03)
+        if self.enable_reviewer:
+            g.add_node("uc08_review", self._uc08_review)
         g.add_node("check_review", self._check_review)
         g.add_node("open_review", self._open_review)
         g.add_node("await_review", self._await_review)
@@ -282,8 +304,14 @@ class BizCareOrchestrator:
             self._route,
             {"uc01_reply": "uc01_reply", "uc02": "uc02", "uc03": "uc03"},
         )
-        for node in ("uc01_reply", "uc02", "uc03"):
-            g.add_edge(node, "check_review")
+        if self.enable_reviewer:
+            for node in ("uc01_reply", "uc02", "uc03"):
+                g.add_edge(node, "uc08_review")
+            g.add_edge("uc08_review", "check_review")
+        else:
+            for node in ("uc01_reply", "uc02", "uc03"):
+                g.add_edge(node, "check_review")
+
         g.add_conditional_edges(
             "check_review",
             lambda s: "open_review" if s.get("review_reason") else "deliver",
@@ -491,13 +519,60 @@ class BizCareOrchestrator:
             "draft": str(out.get("reply") or ""),
             "details": {
                 "tool_calls_count": out.get("tool_calls_count", 0),
+                "tool_outputs": out.get("tool_outputs") or [],
+                "verified_info": out.get("verified_info") or {},
                 "ungrounded_facts": out.get("ungrounded_facts") or [],
                 "awaiting_confirmation": awaiting,
                 "compaction": out.get("compaction") or {},
             },
         }
 
+    def _uc08_review(self, state: TurnState) -> dict[str, Any]:
+        """UC-08 Multi-Agent Reviewer node: inspects draft in read-only mode (up to 2 revision rounds)."""
+        details = dict(state.get("details") or {})
+        draft = state.get("draft") or ""
+        if not draft:
+            return {"draft": draft, "details": details}
+
+        rag_meta = details.get("rag") or {}
+        rag_chunks = rag_meta.get("retrieved") or details.get("citations") or []
+        ctx = ReviewContext(
+            workspace_id=self.workspace_id,
+            session_id=state["session_id"],
+            customer_message=self._input(state)["message"],
+            draft=draft,
+            rag_chunks=list(rag_chunks),
+            tool_outputs=list(details.get("tool_outputs") or []),
+            verified_info=dict(details.get("verified_info") or {}),
+            no_info=bool(rag_meta.get("no_info", False)),
+        )
+        trace = run_review_loop(self.reviewer, ctx, max_rounds=2)
+        details["uc08_review"] = trace.model_dump()
+
+        if trace.final_verdict == "approve":
+            if trace.final_reply != draft:
+                self._replace_reply(state, draft, trace.final_reply)
+            return {
+                "draft": trace.final_reply,
+                "details": details,
+                "review_verdict": "approve",
+                "send_permitted": True,
+            }
+
+        # EV-REVIEW-07 / Block: ngắt agent + câu an toàn mặc định đề nghị tạo ticket (BizCare §3.8.a, §3.8.c)
+        halted_reply = SAFE_FALLBACK_REPLY
+        self._replace_reply(state, draft, halted_reply)
+        return {
+            "draft": halted_reply,
+            "details": details,
+            "review_verdict": trace.final_verdict,
+            "agent_halted": True,
+            "send_permitted": True,
+        }
+
     def _check_review(self, state: TurnState) -> dict[str, Any]:
+        if state.get("agent_halted"):
+            return {"review_reason": None}
         details = state.get("details") or {}
         reason = review_reason(
             state.get("intent"),
@@ -542,6 +617,16 @@ class BizCareOrchestrator:
         return {"decision": decision}
 
     def _deliver(self, state: TurnState) -> dict[str, Any]:
+        details = state.get("details") or {}
+        # BizCare §4.3: send_message chỉ thực thi khi reviewer cho phép (verdict == approve hoặc halted fallback)
+        if self.enable_reviewer and details.get("uc08_review"):
+            rev = details["uc08_review"]
+            final_verdict = rev.get("final_verdict")
+            if final_verdict != "approve" and not state.get("agent_halted"):
+                safe_reply = SAFE_FALLBACK_REPLY
+                self._replace_reply(state, state.get("draft", ""), safe_reply)
+                return {"reply": safe_reply}
+
         decision = state.get("decision")
         if not decision:
             return {"reply": state.get("draft", "")}

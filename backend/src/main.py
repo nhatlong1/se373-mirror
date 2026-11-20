@@ -33,8 +33,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         SETTINGS.app_env,
         SETTINGS.debug,
     )
-    yield
-    logger.info("Shutting down %s gracefully", SETTINGS.app_name)
+    from services.knowledge.service import KnowledgeService
+
+    knowledge_service = getattr(app.state, "knowledge_service", None)
+    if knowledge_service is None:
+        knowledge_service = KnowledgeService()
+        app.state.knowledge_service = knowledge_service
+
+    await knowledge_service.startup()
+    try:
+        yield
+    finally:
+        logger.info("Shutting down %s gracefully", SETTINGS.app_name)
+        await knowledge_service.close()
 
 
 def create_app() -> FastAPI:

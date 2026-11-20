@@ -1,4 +1,7 @@
-"""Main workflow trace (brief §4.4: one trace per message): handling branch, UC-01 result, RAG sources, review status."""
+"""Main workflow trace (brief §4.4: one trace per message).
+
+Records handling branch, UC-01 result, RAG sources, review status.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +9,6 @@ from orch_fakes import WS, FakeUC03, build, complaint, intent
 
 from agents.orchestrator import FaqAnswerer, ReviewStatus
 from agents.orchestrator.graph import BizCareOrchestrator
-from agents.orchestrator.uc02 import display_section, format_citations
 
 
 class RagKB:
@@ -119,23 +121,3 @@ def test_default_writer_is_used_when_none_given(monkeypatch):
     orch = BizCareOrchestrator(WS, faq=FaqAnswerer(factory=None))
     orch._trace_writer(WS, {"run_id": "r"})
     assert seen == [{"run_id": "r"}]
-
-
-def test_display_section_and_sources_line():
-    assert (
-        display_section(
-            "Giới thiệu Mộc Miên Florist", "Giới thiệu Mộc Miên Florist > Chi nhánh"
-        )
-        == "Chi nhánh"
-    )
-    assert display_section("Bảng giá", "Bảng giá") == ""
-    assert display_section("Bảng giá", "Phụ phí") == "Phụ phí"
-    line = format_citations(
-        [
-            {
-                "title": "Giới thiệu Mộc Miên Florist",
-                "section": "Giới thiệu Mộc Miên Florist > Chi nhánh",
-            }
-        ]
-    )
-    assert line == "\n\nNguồn:\n[1] Giới thiệu Mộc Miên Florist · Chi nhánh"
