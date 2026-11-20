@@ -22,6 +22,8 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from core.config import load_agent_config
+from core.llm import build_chat_model
 from schemas.reply_review import (
     CoordinationRound,
     CoordinationTrace,
@@ -90,20 +92,11 @@ OFF_PURPOSE_MARKERS: tuple[str, ...] = (
 
 
 def make_reviewer_llm() -> BaseChatModel | None:
-    """Build the Reviewer LLM from `.env` (`OPENAI_MODEL`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`)."""
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
+    """Build the Reviewer LLM via core/llm.py (model, endpoint and key from `.env`); None without an API key."""
+    cfg = load_agent_config()
+    if not cfg.llm_api_key:
         return None
-    from langchain_openai import ChatOpenAI
-
-    kwargs: dict[str, Any] = {
-        "model": os.getenv("OPENAI_MODEL", "openai/gpt-4o-mini"),
-        "temperature": 0.0,
-        "api_key": api_key,
-    }
-    if os.getenv("OPENAI_BASE_URL"):
-        kwargs["base_url"] = os.getenv("OPENAI_BASE_URL")
-    return ChatOpenAI(**kwargs)
+    return build_chat_model(cfg)
 
 
 def _find_exact_slice(draft: str, needle: str) -> str | None:

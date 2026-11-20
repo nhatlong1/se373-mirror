@@ -1,4 +1,7 @@
-# Pricing per 1,000,000 tokens (USD)
+from core.config import load_agent_config
+
+# Pricing per 1,000,000 tokens (USD). A price list keyed by model name (data, not the model the agent uses:
+# that one comes from OPENAI_MODEL / MODEL_ID in core/config.py).
 # Format: model_key: (input_price_per_1m, output_price_per_1m)
 MODEL_PRICING: dict[str, tuple[float, float]] = {
     # OpenAI Models
@@ -29,7 +32,7 @@ def calculate_cost(
     Calculate estimated cost in USD based on model pricing per 1M tokens.
     Returns cost rounded to 6 decimal places.
     """
-    normalized_name = (model_name or "gpt-4o-mini").lower().strip()
+    normalized_name = (model_name or load_agent_config().llm_model).lower().strip()
 
     # Find matching pricing
     pricing = None

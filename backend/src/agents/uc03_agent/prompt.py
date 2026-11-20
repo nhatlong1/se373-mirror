@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from business_api.contract import BusinessMeta
+from core.config import DEFAULT_BRAND_VOICE, StaffHours
 
 if TYPE_CHECKING:
     from memory.customer_profile import CustomerProfile
@@ -47,8 +48,7 @@ close a ticket. Report the status from the result in natural Vietnamese (status_
 working on it" -> "nhân viên đang xử lý"); never show raw codes such as in_progress.
 
 ## Voice
-Polite, natural Vietnamese. Call the customer "anh/chị", yourself "em" or "{name}", use "Dạ" / "ạ", keep it \
-short and clear.
+Polite, natural Vietnamese following the brand voice of {name} below, short and clear.
 """
 
 BUSINESS = """\
@@ -57,8 +57,16 @@ Branches:
 {locations}
 Supported:
 {capabilities}
+{staff_line}<brand_voice>
+{brand_voice}
+</brand_voice>
 Today: {today} ({timezone}).
 """
+
+STAFF_LINE = (
+    "Staff answer tickets and handoffs during {staff_hours} ({timezone}). Outside these hours, say staff will "
+    "contact the customer when they are back; never promise an immediate call.\n"
+)
 
 
 def format_locations(meta: BusinessMeta) -> str:
@@ -86,8 +94,17 @@ def format_capabilities(meta: BusinessMeta) -> str:
     return "\n".join(caps) if caps else "- Hỗ trợ CSKH chung"
 
 
-def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> str:
-    """Build dynamic system prompt for UC-03 agent adhering to hybrid prompt standard."""
+def build_uc03_system_prompt(
+    meta: BusinessMeta,
+    today: str | None = None,
+    *,
+    brand_voice: str = DEFAULT_BRAND_VOICE,
+    staff_hours: StaffHours | None = None,
+) -> str:
+    """Build dynamic system prompt for UC-03 agent adhering to hybrid prompt standard.
+
+    brand_voice is the workspace's brand_voice.md and staff_hours its agent.yaml value (core/config.py).
+    """
     if today is None:
         try:
             tz = ZoneInfo(meta.timezone)
@@ -95,6 +112,11 @@ def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> st
             tz = UTC
         today = datetime.now(tz).strftime("%Y-%m-%d")
 
+    staff_line = (
+        STAFF_LINE.format(staff_hours=staff_hours, timezone=meta.timezone)
+        if staff_hours
+        else ""
+    )
     return (
         RULES.format(name=meta.name, industry=meta.industry)
         + "\n"
@@ -102,6 +124,8 @@ def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> st
             name=meta.name,
             locations=format_locations(meta),
             capabilities=format_capabilities(meta),
+            staff_line=staff_line,
+            brand_voice=brand_voice.strip(),
             today=today,
             timezone=meta.timezone,
         )

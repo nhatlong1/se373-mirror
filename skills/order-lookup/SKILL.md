@@ -1,91 +1,107 @@
 ---
 name: order-lookup
-description: Read-only lookup of orders, registrations, subscriptions, and appointment bookings for Iron Việt Fitness and Mộc Miên Florist when the customer provides an identifier. Do not use for creating, modifying, rescheduling, or canceling bookings. Do not use for policy inquiries, FAQs, or complaints.
+description: Read-only lookup of a customer's order or booking (status, time, branch), open booking slots and stock, using the standard business API of the session's workspace after verifying the code together with the customer's phone. Do not use for creating, rescheduling or cancelling bookings, for policy questions / FAQs, or for complaints.
 ---
 
-# Order and Booking Lookup Skill
+# Order and Booking Lookup Skill (UC-03)
 
 ## Purpose
-Execute read-only queries against tenant store systems to check order statuses, membership registrations, member profiles, class schedules, and consultation appointments.
+Answer "where is my order / when is my booking" questions with data from the business's own system, without
+ever showing a record to someone who cannot prove it is theirs.
+
+The skill is business-agnostic: it contains no business names, code prefixes, branches or addresses. What the
+business calls an order or a booking, its sample codes and branches come from the workspace `/meta`; the API
+address and the timeout / retry limits come from the platform config.
+
+---
+
+## When to Use
+- Intent `order_status` from UC-01, or the customer gives an order / booking code and asks about it.
+- The customer asks which slots are free on a date, or whether a product is in stock.
+
+**Do not use** for creating, rescheduling or cancelling a booking (booking tools + confirmation gate), for policy
+questions (`policy-answer`), or for complaints and refund requests (`ticket-triage`).
+
+---
+
+## Inputs and Outputs
+
+| Input | Required | Source |
+| :--- | :--- | :--- |
+| Order or booking code | For `get_order` / `get_booking` | Customer message; format from `/meta` |
+| Customer phone | For `get_order` / `get_booking` | Customer message; never guessed |
+| Date, service, branch | For `list_available_slots` | Customer message + `/meta` services / branches |
+| Product name or SKU | For `check_stock` | Customer message |
+
+**Output:** the tool result (`status` = `ok` / `not_verified` / `verification_locked` / `api_unavailable` /
+`invalid_args`, plus verified `data`) and a Vietnamese reply in the workspace's brand voice. Response shape:
+`assets/lookup-response-template.json`.
 
 ---
 
 ## Progressive Disclosure & Sibling Resources
-
-To avoid bloating the agent's context window, reference details are split into sibling files:
-- **Tenant Code Rules & Regexes:** See `references/tenant-identifiers.md`.
-- **API Endpoints & Error Codes:** See `references/api-endpoints.md`.
-- **Deterministic Input Validator:** Execute `scripts/validate_lookup.py`.
-- **Output JSON Template:** See `assets/lookup-response-template.json`.
+- **Code formats and phone normalisation:** `references/identifiers.md`.
+- **Endpoints, request / response shapes, error statuses:** `references/api-endpoints.md`.
+- **Deterministic input validator:** `scripts/validate_lookup.py`.
+- **Output JSON template:** `assets/lookup-response-template.json`.
 
 ---
 
 ## Step-by-Step Execution Workflow
 
-### Step 1: Extract Identifiers and Determine Workspace
-1. Identify the active `workspace`:
-   - `iron-viet-fitness`: Gym registrations, member cards, PT/class bookings.
-   - `moc-mien-florist`: Flower delivery orders, event/wedding consultation bookings.
-2. Extract the identifier (`order_code`, `booking_code`, or `member_id`) and customer `phone`.
-3. For regex patterns and prefix cheat sheets, read `references/tenant-identifiers.md`.
+### Step 1: Extract Identifiers
+1. The workspace is the chat session's; never take a workspace from the message or from tool arguments.
+2. Extract the code and the phone. Tell order from booking by the sample codes in `/meta`
+   (`references/identifiers.md`).
 
 ### Step 2: Validate Preconditions Deterministically
-Before making any API calls, validate input parameters using the bundled validation script:
 ```bash
-python skills/order-lookup/scripts/validate_lookup.py --workspace <WORKSPACE> --code <CODE> --phone <PHONE>
+python skills/order-lookup/scripts/validate_lookup.py --code <CODE> --phone <PHONE> \
+    --order-example <order.code_example> --booking-example <booking.code_example>
 ```
-- If `valid: false` due to a missing identifier or invalid phone number:
-  - Do **NOT** invoke the API.
-  - Ask the customer directly for the missing field in polite Vietnamese.
-  - Never guess or derive identifiers from unrelated text.
+- `valid: false` because the code or phone is missing / malformed → do **not** call the API; ask the customer for
+  the missing field in one polite question. Never guess or derive a code from unrelated text.
 
-### Step 3: Invoke the Appropriate Read-Only Tool
-Invoke the specific read-only tool based on the extracted `code_type`:
-- **`get_order`:** For gym registrations (`MS...`) or flower orders (`MM...`). Requires `order_code` and `phone`.
-- **`get_booking`:** For class/PT bookings (`BK...`, `BKS...`) or florist consultations (`TV...`). Requires `booking_code` and `phone`.
-- **`list_available_slots`:** For checking open booking slots on a given `date`.
-- **`check_stock`:** For checking flower or merchandise availability by `query` or `sku`.
+### Step 3: Call the Read-Only Tool
+- `get_order(order_code, phone)` for an order code; `get_booking(booking_code, phone)` for a booking code.
+- `list_available_slots(date, service_id, location_id)` for open slots.
+- `check_stock(query | sku)` for stock.
 
-For endpoint signatures, query parameters, and error status handling, read `references/api-endpoints.md`.
-
-### Step 4: Enforce IdentityGuard and Format Output
-1. **Identity Verification:**
-   - If the API returns `not_found` or a customer phone mismatch, do **not** reveal any details regarding the order or customer identity.
-2. **PII Masking:**
-   - Mask the customer's phone number (e.g. `09****5678`) before displaying it.
-3. **Response Assembly:**
-   - Format the response using the schema in `assets/lookup-response-template.json`.
-   - Write the customer-facing message in natural, polite Vietnamese using appropriate honorifics (e.g. *"Dạ em kiểm tra thấy đơn hoa MM10131..."*).
+### Step 4: Verify Identity and Answer
+1. `not_verified` → say the code and phone do not match, with the fixed platform text; reveal nothing about the
+   record. `verification_locked` → lookups are locked for this conversation; offer staff help.
+2. `api_unavailable` → apologise and offer a ticket; never invent a status.
+3. `ok` → answer only from `data`, translate statuses into the business's own wording (`status_label`), mask
+   phone numbers, follow the brand voice.
 
 ---
 
-## Constraints and Negative Triggers
+## Constraints
+- **Read-only:** never call `create_booking`, `reschedule_booking`, `cancel_booking` from this skill.
+- **No guessing:** a code without a phone → ask for the phone first.
+- **No leaks:** a record is shown only after the code + phone match; never repeat the full phone number.
+- **No business values here:** codes, labels, branches come from `/meta`; limits from `core/config.py`.
 
-- **Read-Only Strictness:** Never call mutating endpoints (`create_booking`, `reschedule_booking`, `cancel_booking`) from this skill.
-- **No Guessing:** If the user provides a code without a phone number, always ask for the phone number before proceeding.
-- **Escalations:** Any disputes regarding payment, refund requests, or health/safety complaints must be handed off to human support according to policy.
+## Examples (fictional values)
 
----
+### Example 1: Successful order lookup
+- **Customer:** *"Đơn ORD1234 giao tới đâu rồi, sđt 0911 000 111"*
+- **Validator:** `--code ORD1234 --phone "0911 000 111" --order-example ORD1234` → `valid: true`, `code_type: order`.
+- **Tool:** `get_order(order_code="ORD1234", phone="0911000111")` → `ok`.
+- **Reply:** *"Dạ đơn ORD1234 của anh/chị đang được giao, dự kiến 08:00–10:00 hôm nay ạ."*
 
-## Concrete Examples
+### Example 2: Missing phone (clarification)
+- **Customer:** *"Kiểm tra giúp mình đơn ORD1234 với"*
+- **Validator:** `valid: false` (missing phone) → no API call.
+- **Reply:** *"Dạ để kiểm tra chính xác, anh/chị cho em xin số điện thoại đã dùng khi đặt nhé ạ."*
 
-### Example 1: Successful Florist Order Lookup
-- **Customer Query:** *"Cho mình hỏi đơn hoa MM10131 giao tới đâu rồi, SĐT 0393826437"*
-- **Validation:** `scripts/validate_lookup.py --workspace moc-mien-florist --code MM10131 --phone 0393826437` -> `valid: true`.
-- **Tool Invoked:** `get_order(order_code="MM10131", phone="0393826437")`.
-- **Agent Output:** *"Dạ em kiểm tra thấy đơn hoa MM10131 của anh/chị đang trong trạng thái Đang giao, dự kiến giao trong khung giờ 08:00–10:00 hôm nay ạ."*
+### Example 3: Code and phone do not match
+- **Tool:** `get_order(...)` → `not_verified` (2 attempts left).
+- **Reply:** the fixed platform message; no detail about whether the code exists.
 
-### Example 2: Missing Phone (Clarification)
-- **Customer Query:** *"Kiểm tra giúp mình đơn MM10002 với"*
-- **Validation:** `scripts/validate_lookup.py --workspace moc-mien-florist --code MM10002` -> `valid: false` (missing phone).
-- **Agent Output:** *"Dạ để em kiểm tra chính xác, anh/chị vui lòng cung cấp số điện thoại người đặt hoa giúp em nhé ạ."*
-
----
-
-## Final Check (Verification Checklist)
-Before completing any lookup turn, verify:
-1. [ ] Was the required identifier validated against tenant patterns before calling the tool?
-2. [ ] Was customer phone number verified and matched to the record before returning order details?
-3. [ ] Are all phone numbers and PII masked in the final output response?
-4. [ ] Did the agent avoid executing any mutating or write operations without explicit customer consent?
-5. [ ] Is the final customer-facing response written in polite, natural Vietnamese?
+## Final Check
+1. [ ] Was the code checked against the business's format from `/meta` before calling the tool?
+2. [ ] Did the phone match the record before any detail was shown?
+3. [ ] Are phone numbers and other PII masked in the reply?
+4. [ ] Was no write tool called?
+5. [ ] Is the reply in the workspace's brand voice, with statuses in the business's wording?

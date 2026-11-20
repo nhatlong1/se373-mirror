@@ -246,9 +246,12 @@ class KnowledgeEmbedder:
         if not self.model_name:
             raise ValueError("Embedding model name is required and cannot be empty.")
 
+        timeout = settings.embedding_timeout_seconds
         http_client = httpx.Client(
-            transport=httpx.HTTPTransport(retries=3, verify=False),
-            timeout=httpx.Timeout(timeout=30.0, connect=30.0),
+            transport=httpx.HTTPTransport(
+                retries=settings.embedding_max_retries, verify=False
+            ),
+            timeout=httpx.Timeout(timeout=timeout, connect=timeout),
         )
         self._client = OpenAIEmbeddings(
             base_url=self.endpoint_url,
@@ -256,7 +259,7 @@ class KnowledgeEmbedder:
             model=self.model_name,
             http_client=http_client,
             check_embedding_ctx_length=False,
-            max_retries=3,
+            max_retries=settings.embedding_max_retries,
         )
 
         if sparse_model is not None:
@@ -312,9 +315,9 @@ class KnowledgeEmbedder:
         except Exception:
             return texts
 
-        assert len(formatted) == len(texts), (
-            "Formatted texts count must match input texts"
-        )
+        assert len(formatted) == len(
+            texts
+        ), "Formatted texts count must match input texts"
         return formatted
 
     def _format_query_text(self, query: str, task: str = "search") -> str:
