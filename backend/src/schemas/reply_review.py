@@ -46,13 +46,15 @@ class ReplyReview(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    verdict: ReviewVerdict = Field(
-        ...,
-        description="Quyết định của Reviewer: approve | revise | block",
-    )
+    # `findings` comes before `verdict`: structured output is generated in field order, so the reviewer
+    # lists the evidence first and decides after (chain of thought), instead of justifying a verdict.
     findings: list[ReviewFinding] = Field(
         default_factory=list,
         description="Danh sách lỗi phát hiện kèm span trỏ đúng vào bản nháp",
+    )
+    verdict: ReviewVerdict = Field(
+        ...,
+        description="Quyết định của Reviewer: approve | revise | block",
     )
 
     @model_validator(mode="after")
