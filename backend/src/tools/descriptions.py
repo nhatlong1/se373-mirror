@@ -12,8 +12,8 @@ from tools.schemas import CUSTOMER_FIELD_LABELS
 
 # The full confirmation rule is in the UC-03 system prompt ("Changes"); each write tool only repeats the core.
 GATE_NOTE = (
-    "Chỉ tạo đề xuất (status=confirmation_required), CHƯA thực hiện: hệ thống tự hỏi khách và tự "
-    "chạy khi khách đồng ý; không gọi lại để chốt, chưa có status=done thì chưa xong."
+    "Creates a proposal only (status=confirmation_required), NOT executed yet: the system automatically asks "
+    "the customer and runs once they agree; do not call again to confirm, it is not completed until status=done."
 )
 ASK_DONT_GUESS = "thiếu thứ nào thì hỏi khách đúng thứ đó, không tự đoán"
 
