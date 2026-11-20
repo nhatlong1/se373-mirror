@@ -40,23 +40,26 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_core.utils.function_calling import convert_to_openai_tool
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
+from langchain_core.utils.function_calling import convert_to_openai_tool  # noqa: E402
 
-from agents.uc01_intent_extraction.classifier import IntentClassifier
-from agents.uc01_intent_extraction.tenant import TenantProfile
-from agents.uc02_faq.agent import FaqAgent
-from agents.uc03_agent.agent import UC03Agent
-from business_api.contract import BusinessMeta
-from memory.compaction import build_compaction_prompt
-from memory.customer_profile import CustomerProfile, CustomerProfileStore
-from memory.manager import ConversationMemoryManager
-from memory.state import ConversationState
-from tools import ConfirmationGate, IdentityGuard, PendingActionStore, ToolService
-from tools.api_client import BusinessApiClient
-from tools.ticket_service import TicketService
-from tools.ticket_store import TicketStore
-from tools.workspace import Workspace
+from agents.uc01_intent_extraction.classifier import IntentClassifier  # noqa: E402
+from agents.uc01_intent_extraction.tenant import TenantProfile  # noqa: E402
+from agents.uc02_faq.agent import FaqAgent  # noqa: E402
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
+from agents.uc08_reviewer import prompt as uc08_prompt  # noqa: E402
+from agents.uc08_reviewer.agent import ReviewerAgent, default_reviser  # noqa: E402
+from business_api.contract import BusinessMeta  # noqa: E402
+from memory.compaction import build_compaction_prompt  # noqa: E402
+from memory.customer_profile import CustomerProfile, CustomerProfileStore  # noqa: E402
+from memory.manager import ConversationMemoryManager  # noqa: E402
+from memory.state import ConversationState  # noqa: E402
+from schemas.reply_review import ReplyReview, ReviewContext, ReviewFinding  # noqa: E402
+from tools import ConfirmationGate, IdentityGuard, PendingActionStore, ToolService  # noqa: E402
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.ticket_service import TicketService  # noqa: E402
+from tools.ticket_store import TicketStore  # noqa: E402
+from tools.workspace import Workspace  # noqa: E402
 
 WORKSPACES = {"moc-mien-florist": "2026-10-16", "iron-viet-fitness": "2026-10-20"}
 NOW = datetime(2026, 10, 16, 9, 30)
@@ -265,12 +268,96 @@ def measure_compaction(ws: str) -> dict:
     return {"system": prompt, "user": "", "schema": ""}
 
 
+UC08_MESSAGE = "Đơn MM-1001 giao chưa em, giao trễ thì shop có bồi thường không?"
+UC08_DRAFT = (
+    "Dạ đơn MM-1001 của anh/chị đang được giao, dự kiến tới trước 17:00 hôm nay ạ. Nếu giao trễ, "
+    "tiệm sẽ hoàn lại 100% phí giao 30.000đ cho anh/chị nhé."
+)
+UC08_TOOL_OUTPUTS = [
+    {
+        "tool": "get_order",
+        "status": "ok",
+        "data": {
+            "order": {
+                "code": "MM-1001",
+                "status": "shipping",
+                "eta": "17:00",
+                "shipping_fee": 20000,
+            }
+        },
+    }
+]
+UC08_RAG = [{"doc_id": "giao-hang", "text": _SOURCE_TEXTS[1]}]
+
+
+class FakeAnyLLM(FakeStructuredLLM):
+    """Records structured calls (reviewer, extractors) and plain calls (reviser) alike."""
+
+    def invoke(self, messages, *args, **kwargs):
+        self.calls.append((messages, ""))
+        return AIMessage(content="Dạ đơn MM-1001 đang được giao ạ.")
+
+
+def _uc08_reply(schema):
+    if schema is ReplyReview:
+        return ReplyReview(verdict="approve")
+    return schema()
+
+
+def _uc08_ctx(ws: str) -> ReviewContext:
+    return ReviewContext(
+        workspace_id=ws,
+        session_id="measure",
+        customer_message=UC08_MESSAGE,
+        draft=UC08_DRAFT,
+        rag_chunks=UC08_RAG,
+        tool_outputs=UC08_TOOL_OUTPUTS,
+        verified_info={"order_code": "MM-1001", "phone": "0901234567"},
+    )
+
+
+def measure_uc08(ws: str, step: str) -> dict:
+    uc08_prompt._SESSION_POLICY_CACHE.clear()
+    uc08_prompt._SESSION_BRAND_VOICE_CACHE.clear()
+    llm = FakeAnyLLM(_uc08_reply)
+    ctx = _uc08_ctx(ws)
+    if step == "revise":
+        review = ReplyReview(
+            verdict="revise",
+            findings=[
+                ReviewFinding(
+                    rule="policy",
+                    severity="high",
+                    span="tiệm sẽ hoàn lại 100% phí giao 30.000đ cho anh/chị nhé",
+                    message="Hứa hoàn phí khi chưa có nhân viên duyệt.",
+                    suggestion="Bỏ lời hứa, đề nghị tạo ticket để nhân viên xem xét.",
+                )
+            ],
+        )
+        default_reviser(ctx, llm=llm)(UC08_DRAFT, review, 1)
+        messages, schema = llm.calls[-1]
+    else:
+        ReviewerAgent(ws, llm=llm).review_context(ctx)
+        wanted = {
+            "policy": "ExtractedPolicyRules",
+            "voice": "ExtractedBrandVoiceRules",
+            "review": "ReplyReview",
+        }[step]
+        messages, schema = next(c for c in llm.calls if wanted in c[1])
+    system, user = message_text(messages)
+    return {"system": system, "user": user, "schema": schema}
+
+
 CALLS = {
     "uc01_classify": measure_uc01,
     "uc02_draft": measure_uc02,
     "uc03_cold_turn": lambda ws: measure_uc03(ws, warm=False),
     "uc03_warm_turn": lambda ws: measure_uc03(ws, warm=True),
     "uc06_compaction": measure_compaction,
+    "uc08_extract_policy": lambda ws: measure_uc08(ws, "policy"),
+    "uc08_extract_voice": lambda ws: measure_uc08(ws, "voice"),
+    "uc08_review": lambda ws: measure_uc08(ws, "review"),
+    "uc08_revise": lambda ws: measure_uc08(ws, "revise"),
 }
 
 
