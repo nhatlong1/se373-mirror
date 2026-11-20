@@ -31,6 +31,7 @@ from .permissions import (
 )
 from .prompt import (
     REVIEWER_SYSTEM_PROMPT,
+    REVISION_SYSTEM_PROMPT,
     SAFE_FALLBACK_REPLY,
     BrandVoiceSpec,
     build_reviewer_user_prompt,
@@ -50,6 +51,7 @@ __all__ = [
     "MAX_REVISION_ROUNDS",
     "REVIEWER_PERMISSIONS",
     "REVIEWER_SYSTEM_PROMPT",
+    "REVISION_SYSTEM_PROMPT",
     "SAFE_FALLBACK_REPLY",
     "BrandVoiceSpec",
     "CoordinationRound",

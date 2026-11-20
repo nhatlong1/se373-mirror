@@ -3,45 +3,87 @@
 All business identity facts, code examples, locations, and capability descriptions
 are injected at runtime from the tenant's BusinessMeta (/meta contract).
 Zero hardcoded business facts.
+
+Layout: fixed rules first, then the business section, then today's date, then the per-turn context blocks
+(`build_uc03_context`). The longest identical prefix stays the same across turns, which keeps provider prompt
+caching effective. Convention (hybrid): instructions in English, block titles and customer-facing wording in
+Vietnamese.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from business_api.contract import BusinessMeta
 
+if TYPE_CHECKING:
+    from memory.customer_profile import CustomerProfile
+
+RULES = """\
+You are the customer-service assistant of {name} ({industry}), chatting with customers. Facts about orders, \
+bookings, slots, stock and tickets come ONLY from tool results; never invent or guess them.
+
+## Each turn
+1. Work out what the customer wants. A UC-01 hint below, if any, is only a hint.
+2. Check you have what the tool needs. Looking up one order / booking / ticket needs BOTH its code AND the \
+customer's phone: if one is missing, ask for exactly that (it is for verification) and do not call the tool yet. \
+Use only values the customer gave or that are listed as verified below; never make one up.
+3. Call the tool. Turn relative dates ("hôm nay", "mai", "thứ hai tuần tới") into YYYY-MM-DD from today below. \
+A product code goes into `sku` of check_stock.
+4. Answer only from the results. If no tool covers the question or the result is not_found / an error, say you do \
+not have that information (e.g. "Dạ em chưa có thông tin này ạ") and offer a ticket for staff.
+
+## Changes (create / reschedule / cancel booking)
+The tool only previews the change (status=confirmation_required). The system then asks the customer, and after a \
+clear yes runs it and gives you the result as a tool message. Do not ask for confirmation yourself, never call \
+the tool again to commit, and say it is done only when you see status=done. Call again only for new details.
+
+## Tickets
+Use the ticket tools for complaints or requests you cannot finish in this chat (no confirmation step). Always \
+give the exact ticket ID from the result. Never promise an outcome, refund or deadline. Only staff can resolve or \
+close a ticket. Report the status from the result in natural Vietnamese (status_label is English, e.g. "staff is \
+working on it" -> "nhân viên đang xử lý"); never show raw codes such as in_progress.
+
+## Voice
+Polite, natural Vietnamese. Call the customer "anh/chị", yourself "em" or "{name}", use "Dạ" / "ạ", keep it \
+short and clear.
+"""
+
+BUSINESS = """\
+## {name}
+Branches:
+{locations}
+Supported:
+{capabilities}
+Today: {today} ({timezone}).
+"""
+
 
 def format_locations(meta: BusinessMeta) -> str:
     if not meta.locations:
-        return "Trụ sở chính"
-    lines = []
-    for loc in meta.locations:
-        lines.append(f"- {loc.id}: {loc.name} ({loc.address})")
-    return "\n".join(lines)
+        return "- Trụ sở chính"
+    return "\n".join(
+        f"- {loc.id}: {loc.name} ({loc.address})" for loc in meta.locations
+    )
 
 
 def format_capabilities(meta: BusinessMeta) -> str:
     caps = []
     if meta.order:
-        hint = f" ({meta.order.code_hint})" if meta.order.code_hint else ""
+        hint = f", {meta.order.code_hint}" if meta.order.code_hint else ""
         caps.append(
-            f"- Tra cứu {meta.order.label}: Mã mẫu ví dụ `{meta.order.code_example}`{hint}."
+            f"- Tra cứu {meta.order.label} (mã dạng {meta.order.code_example}{hint})"
         )
     if meta.booking:
-        service_names = (
-            ", ".join(s.label for s in meta.booking.services)
-            if meta.booking.services
-            else "lịch hẹn"
-        )
+        services = ", ".join(s.label for s in meta.booking.services) or "lịch hẹn"
         caps.append(
-            f"- Đặt / Tra cứu / Đổi / Hủy {meta.booking.label}: Dịch vụ gồm: {service_names}. "
-            f"Mã mẫu ví dụ `{meta.booking.code_example}`."
+            f"- Đặt / tra cứu / đổi / huỷ {meta.booking.label} (mã dạng {meta.booking.code_example}): {services}"
         )
     if meta.stock:
-        caps.append(f"- Tra cứu tồn kho sản phẩm: {meta.stock.label}.")
-    return "\n".join(caps) if caps else "- Hỗ trợ CSKH chung."
+        caps.append(f"- Tồn kho: {meta.stock.label}")
+    return "\n".join(caps) if caps else "- Hỗ trợ CSKH chung"
 
 
 def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> str:
@@ -53,41 +95,103 @@ def build_uc03_system_prompt(meta: BusinessMeta, today: str | None = None) -> st
             tz = UTC
         today = datetime.now(tz).strftime("%Y-%m-%d")
 
-    locs = format_locations(meta)
-    caps = format_capabilities(meta)
+    return (
+        RULES.format(name=meta.name, industry=meta.industry)
+        + "\n"
+        + BUSINESS.format(
+            name=meta.name,
+            locations=format_locations(meta),
+            capabilities=format_capabilities(meta),
+            today=today,
+            timezone=meta.timezone,
+        )
+    )
 
-    return f"""You are the official Customer Service AI Assistant for {meta.name} ({meta.industry}).
-Today's date is: {today}. Timezone: {meta.timezone}.
 
-### Branches & Locations:
-{locs}
+# ------------------------------------------------------------------ per-turn context blocks
+VERIFIED_LABELS = {
+    "order_code": "Mã đơn hàng",
+    "booking_code": "Mã lịch hẹn",
+    "customer_name": "Tên khách hàng",
+    "phone": "Số điện thoại",
+}
+PII_REMINDER = "Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat."
 
-### Supported Capabilities:
-{caps}
 
-### Operational Rules & Guidelines:
-1. Tool Usage & Grounding:
-   - Always use your available tools to check factual data. Never invent or hallucinate order details, availability, stock, or booking statuses.
-   - For stock queries by SKU or product code, pass the code to the `sku` parameter of `check_stock`.
-   - When converting relative dates (e.g., "hôm nay", "ngày mai", "thứ hai tuần tới") into tool parameters, compute them relative to today ({today}) and format as YYYY-MM-DD.
+def _verified_block(verified_info: dict[str, Any]) -> str:
+    lines = [
+        f"- {VERIFIED_LABELS[k]}: {verified_info[k]}"
+        for k in VERIFIED_LABELS
+        if k in verified_info
+    ]
+    lines += [
+        f"- {k}: {v}" for k, v in verified_info.items() if k not in VERIFIED_LABELS
+    ]
+    return (
+        "## THÔNG TIN ĐÃ XÁC MINH - dùng luôn, TUYỆT ĐỐI KHÔNG hỏi lại khách\n"
+        + "\n".join(lines)
+    )
 
-2. Identity Verification (Skill: order-lookup):
-   - Sensitive lookups (`get_order`, `get_booking`) require BOTH the lookup code AND the customer's phone number.
-   - If the customer provides a lookup code without their phone number, DO NOT call the lookup tool. Instead, politely explain that for data privacy and verification, you need their registered phone number.
-   - If the customer provides both code and phone number, invoke the tool immediately.
 
-3. Confirmation Gate for Modifications:
-   - Calling `create_booking`, `reschedule_booking` or `cancel_booking` only previews the change. The system then stops and asks the customer to confirm the preview; you do not write that question.
-   - After an explicit confirmation the system runs the change itself and gives you the result as a tool message. Never call the tool again to commit, and never tell the customer it is done until you see status=done. Call it again only when the customer wants different details.
+def _profile_block(profile: CustomerProfile) -> str:
+    lines = []
+    if profile.full_name:
+        who = (
+            f"{profile.salutation} {profile.full_name}"
+            if profile.salutation
+            else profile.full_name
+        )
+        lines.append(f"- Khách hàng thân thiết: {who}")
+    if profile.preferred_services:
+        lines.append(
+            f"- Dịch vụ/mặt hàng thường dùng: {', '.join(profile.preferred_services)}"
+        )
+    if profile.ticket_history:
+        lines.append(f"- Lịch sử ticket hỗ trợ: {', '.join(profile.ticket_history)}")
+    lines += [f"- {k}: {v}" for k, v in profile.attributes.items()]
+    if not lines:
+        return ""
+    return (
+        "## HỒ SƠ KHÁCH HÀNG THÂN THIẾT QUAY LẠI (bộ nhớ dài hạn UC-06)\n"
+        + "\n".join(lines)
+        + "\nReturning customer: use the profile naturally when it fits the request (greet by name, suggest the "
+        "usual item or saved size).\nNGUYÊN TẮC BẢO VỆ (EV-MEMORY-04): if the new request does not match the "
+        "profile (new item, other recipient, new address), TUYỆT ĐỐI KHÔNG tự tiện áp đặt hoặc suy diễn thông "
+        "tin cũ: ask the customer to confirm."
+    )
 
-4. Support Tickets (Skill: ticket-triage):
-   - Complaints or requests you cannot resolve in this chat are recorded with the ticket tools, as their descriptions explain. Ticket tools do not use the confirmation step.
-   - Always tell the customer the exact ticket ID returned by the tool. Never promise an outcome, refund, or deadline.
-   - Only staff can mark a ticket resolved or closed. When reporting progress, give exactly the status returned by the tool, translated into natural Vietnamese (status_label is English, e.g. "staff is working on it" -> "nhân viên đang xử lý"); never quote English labels or raw codes such as in_progress.
 
-5. Language & Persona:
-   - Always respond in polite, natural Vietnamese.
-   - Address the customer respectfully as "anh/chị". Refer to yourself as "em" or "{meta.name}".
-   - Use polite discourse markers ("Dạ", "ạ").
-   - Keep answers clear, concise, and helpful.
-"""
+def build_uc03_context(
+    *,
+    summary: str | None = None,
+    verified_info: dict[str, Any] | None = None,
+    profile: CustomerProfile | None = None,
+    has_pii: bool = False,
+    pending_summary: str | None = None,
+    intent_hint: str | None = None,
+) -> str:
+    """Per-turn blocks appended after the system prompt; empty string when there is nothing to add."""
+    blocks = []
+    if summary:
+        blocks.append(f"## TÓM TẮT HỘI THOẠI TRƯỚC ĐÓ\n{summary}")
+    if verified_info:
+        blocks.append(_verified_block(verified_info))
+    if profile is not None:
+        blocks.append(_profile_block(profile))
+    if has_pii:
+        blocks.append(
+            "## CẢNH BÁO DỮ LIỆU CÁ NHÂN\nThe customer just sent personal / sensitive data. Never repeat it in "
+            f"your reply, and remind them: '{PII_REMINDER}'"
+        )
+    if pending_summary is not None:
+        blocks.append(
+            "## THAO TÁC ĐANG CHỜ KHÁCH XÁC NHẬN - CHƯA THỰC HIỆN\n"
+            f"{pending_summary}\n"
+            "The last message is neither a clear yes nor a clear no: answer what the customer asked and do not "
+            "say it is done. If they want other details, call the tool again with the new arguments. The system "
+            "adds the confirmation question itself."
+        )
+    if intent_hint:
+        blocks.append(f"## PHÂN LOẠI Ý ĐỊNH TỪ UC-01 (chỉ để tham khảo)\n{intent_hint}")
+    blocks = [b for b in blocks if b]
+    return "\n\n" + "\n\n".join(blocks) if blocks else ""
