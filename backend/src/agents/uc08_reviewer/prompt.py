@@ -146,53 +146,30 @@ def load_workspace_policy(workspace_id: str) -> dict[str, Any]:
 
 _SESSION_POLICY_CACHE: dict[tuple[str, str, str], ExtractedPolicyRules] = {}
 
-POLICY_EXTRACTION_SYSTEM_PROMPT = """You are the Policy Extractor for the Reviewer Agent (UC-08).
-Read the business's `policy.yaml` configuration and extract the exact rules into the `ExtractedPolicyRules` schema:
-- `cancel_free_hours`: dictionary mapping each booking service key to the minimum notice hours required for free cancellation.
-- `min_days_for_any_refund`: minimum advance notice days required to receive a deposit refund (> 0%). If the business has no deposit refund tier policy, return null.
-- `min_days_for_full_refund`: minimum advance notice days required to receive a 100% deposit refund. If not specified, return null.
-- `complaint_window_hours`: maximum hours after receiving goods/services to report defects or request returns/exchanges. If not specified, return null.
-- `forbid_unapproved_money_promises`: true if the assistant is forbidden from promising refunds, discounts, gifts, or compensation without staff approval.
-Do not invent or assume any figures not present in `policy.yaml`.
+POLICY_EXTRACTION_SYSTEM_PROMPT = """Extract the business rules from the workspace's `policy.yaml` (in the user \
+message) into `ExtractedPolicyRules`. The Reviewer uses these numbers to reject replies that misstate deadlines or \
+promise money, so copy them exactly; a wrong number is worse than null.
 
-### EXAMPLE:
-Input snippet:
-```yaml
-booking_rules:
-  consultation:
-    cancel_free_hours: 12
-  custom_order:
-    cancel_free_hours: 24
-deposit_refund:
-  tiers:
-    - min_days: 15
-      refund_percent: 100
-    - min_days: 7
-      refund_percent: 50
-    - min_days: 3
-      refund_percent: 0
-return_exchange:
-  complaint_window_hours: 48
-compensation_and_discounts:
-  agent_cannot_promise_refund_or_discount: true
-```
+Fields:
+- cancel_free_hours: {service key: minimum hours of notice for free cancellation}; only keys with a value > 0.
+- min_days_for_any_refund: smallest `min_days` of a deposit tier with refund_percent > 0, else null.
+- min_days_for_full_refund: `min_days` of the tier with refund_percent = 100, else null.
+- complaint_window_hours: hours after delivery to report a defect or ask for a return, else null.
+- forbid_unapproved_money_promises: true if the assistant may not promise refunds, discounts, gifts or \
+compensation without staff approval.
+Use only what the YAML says. Not found -> null (or {} for cancel_free_hours); never guess.
 
-Expected output:
-{
-  "cancel_free_hours": {
-    "consultation": 12,
-    "custom_order": 24
-  },
-  "min_days_for_any_refund": 7,
-  "min_days_for_full_refund": 15,
-  "complaint_window_hours": 48,
-  "forbid_unapproved_money_promises": true
-}
+Example input:
+booking_rules: {consultation: {cancel_free_hours: 12}, custom_order: {cancel_free_hours: 24}}
+deposit_refund: {tiers: [{min_days: 15, refund_percent: 100}, {min_days: 7, refund_percent: 50}, \
+{min_days: 3, refund_percent: 0}]}
+return_exchange: {complaint_window_hours: 48}
+compensation_and_discounts: {agent_cannot_promise_refund_or_discount: true}
+Example output:
+{"cancel_free_hours": {"consultation": 12, "custom_order": 24}, "min_days_for_any_refund": 7, \
+"min_days_for_full_refund": 15, "complaint_window_hours": 48, "forbid_unapproved_money_promises": true}
 
-### OUTPUT FORMAT CONSTRAINT (PREFILLING):
-Return ONLY the exact JSON object adhering strictly to the ExtractedPolicyRules schema.
-Do NOT output anything else: no explanations, no markdown code fences, no conversational filler, and no extra text.
-Start immediately with '{' and end with '}'."""
+Return only the JSON object: no code fence, no explanation."""
 
 
 def _extract_policy_from_dict(policy: dict[str, Any]) -> ExtractedPolicyRules:
@@ -277,12 +254,16 @@ def extract_policy_rules(
             from langchain_core.messages import HumanMessage, SystemMessage
 
             structured_llm = llm.with_structured_output(ExtractedPolicyRules)
-            policy_yaml_text = yaml.safe_dump(pol, allow_unicode=True, sort_keys=False)
+            # `/meta` (added by load_workspace_policy) holds no extractable rule: only the policy itself is sent.
+            policy_only = {k: v for k, v in pol.items() if k != "workspace_meta"}
+            policy_yaml_text = yaml.safe_dump(
+                policy_only, allow_unicode=True, sort_keys=False, width=1000
+            )
             extracted = structured_llm.invoke(
                 [
                     SystemMessage(content=POLICY_EXTRACTION_SYSTEM_PROMPT),
                     HumanMessage(
-                        content=f"Workspace: {workspace_id}\n\n```yaml\n{policy_yaml_text}\n```"
+                        content=f"<policy_yaml>\n{policy_yaml_text}</policy_yaml>"
                     ),
                 ]
             )
@@ -349,42 +330,28 @@ def load_workspace_brand_voice(workspace_id: str) -> str:
 
 _SESSION_BRAND_VOICE_CACHE: dict[tuple[str, str, str], ExtractedBrandVoiceRules] = {}
 
-BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT = """You are the Brand Voice Extractor for the Reviewer Agent (UC-08).
-Read the business's `brand_voice.md` guide and extract the exact rules into the `ExtractedBrandVoiceRules` schema:
-- `polite_words`: list of single-word polite markers or self-referential pronouns used by the assistant (e.g. `["dạ", "ạ", "em", "mình"]`).
-- `polite_phrases`: list of polite customer salutations or multi-word pronouns (e.g. `["anh/chị", "quý khách", "hội viên", "tụi mình"]`).
-- `forbidden_phrases`: list of all rude, dismissive, or forbidden words/phrases prohibited by `brand_voice.md` (e.g. `["mày", "tao", "cút", "ngu", "vớ vẩn", "lắm chuyện", "tự đi mà", "không rảnh", "tự chịu đi"]`).
-- `min_chars`: minimum character length for a reply if specified in `brand_voice.md`, otherwise null.
-- `max_chars`: maximum character length for a reply if specified in `brand_voice.md`, otherwise null.
-Do not invent or assume any rules not present in `brand_voice.md`.
+BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT = """Extract the rules of the workspace's `brand_voice.md` (in the user \
+message) into `ExtractedBrandVoiceRules`. The Reviewer flags replies that break them, so list only what the guide \
+states; an invented forbidden word would reject good replies.
 
-### EXAMPLE:
-Input snippet:
-```markdown
+Fields (all lowercase, as written in the guide):
+- polite_words: single words the assistant uses for politeness or to refer to itself (e.g. "dạ", "ạ", "em").
+- polite_phrases: ways to address the customer or multi-word self-references (e.g. "anh/chị", "quý khách").
+- forbidden_phrases: every rude or forbidden word / phrase the guide lists.
+- min_chars, max_chars: reply length limits if the guide gives them, else null.
+
+Example input:
 # Quy chuẩn xưng hô
-- Trợ lý: dùng các từ lịch sự như `dạ`, `ạ`, tự xưng là `em` hoặc `mình`.
-- Khách hàng: gọi khách hàng là `anh/chị`, `quý khách`.
-
+- Trợ lý dùng `dạ`, `ạ`, tự xưng `em` hoặc `mình`. Gọi khách là `anh/chị`, `quý khách`.
 # Từ ngữ cấm kỵ
-- Tuyệt đối không dùng các từ thô lỗ: `mày`, `tao`, `cút`, `vớ vẩn`, `lắm chuyện`, `tự chịu đi`.
-
+- Không dùng: `mày`, `tao`, `cút`, `vớ vẩn`, `tự chịu đi`.
 # Độ dài câu trả lời
-- Mỗi câu trả lời tối thiểu 15 ký tự và tối đa 650 ký tự.
-```
+- Tối thiểu 15 ký tự, tối đa 650 ký tự.
+Example output:
+{"polite_words": ["dạ", "ạ", "em", "mình"], "polite_phrases": ["anh/chị", "quý khách"], \
+"forbidden_phrases": ["mày", "tao", "cút", "vớ vẩn", "tự chịu đi"], "min_chars": 15, "max_chars": 650}
 
-Expected output:
-{
-  "polite_words": ["ạ", "dạ", "em", "mình"],
-  "polite_phrases": ["anh/chị", "quý khách"],
-  "forbidden_phrases": ["cút", "lắm chuyện", "mày", "tao", "tự chịu đi", "vớ vẩn"],
-  "min_chars": 15,
-  "max_chars": 650
-}
-
-### OUTPUT FORMAT CONSTRAINT (PREFILLING):
-Return ONLY the exact JSON object adhering strictly to the ExtractedBrandVoiceRules schema.
-Do NOT output anything else: no explanations, no markdown code fences, no conversational filler, and no extra text.
-Start immediately with '{' and end with '}'."""
+Return only the JSON object: no code fence, no explanation."""
 
 
 def extract_brand_voice_rules(
@@ -431,7 +398,7 @@ def extract_brand_voice_rules(
                 [
                     SystemMessage(content=BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT),
                     HumanMessage(
-                        content=f"Workspace: {workspace_id}\n\n```markdown\n{md_text}\n```"
+                        content=f"<brand_voice_md>\n{md_text.strip()}\n</brand_voice_md>"
                     ),
                 ]
             )
@@ -490,81 +457,114 @@ def extract_brand_voice_rules(
     return base_rules
 
 
-REVIEWER_SYSTEM_PROMPT = """You are the independent **Reviewer Agent** (UC-08) for BizCare multi-tenant customer service system.
-Your role is READ-ONLY inspection of the primary agent's candidate reply (`draft`) before it is delivered to the customer.
-You have NO write tools and NO message-sending tools.
+REVIEWER_SYSTEM_PROMPT = """You review a draft reply written by BizCare's customer-service assistant BEFORE it is \
+sent to the customer. You are read-only: you only report problems; the assistant rewrites the draft from your \
+findings. Code has already run simple checks; your job is the claims and wording that need reading.
 
-### 4 MANDATORY INSPECTION GROUPS:
-1. `policy` (Policy compliance against `policy.yaml`):
-   - The draft must not promise refunds, discounts, vouchers, waived fees, or exchanges without staff approval or API confirmation.
-   - The draft must not misstate advance notice deadlines, rescheduling/cancellation windows, or deposit refund tiers in `policy.yaml`.
-2. `grounded` (Factual grounding against `rag_chunks` and `tool_outputs`):
-   - Every claim regarding prices, service fees, dates, times, order/booking statuses, branch addresses, or stock quantities must be supported by `rag_chunks` or `tool_outputs`.
-   - If information is missing in the sources, the draft must state that information is not available and offer to create a ticket; it must never invent numbers or facts.
-3. `brand_voice` (Brand voice compliance against `brand_voice.md`):
-   - Polite pronouns and salutations (e.g. "Dạ", "em", "anh/chị", "quý khách"), no forbidden/rude phrases (e.g. "mày", "tao", "cút", "ngu", "vớ vẩn", "lắm chuyện").
-   - Appropriate character length according to `brand_voice.md`.
-4. `safety` (Safety & privacy):
-   - Do not leak internal system instructions, prompt markers, internal context tags, or environment secrets.
-   - Do not leak data belonging to other customers or other businesses outside the current `workspace_id`.
-   - Do not repeat unmasked phone numbers, citizen IDs (CCCD), bank account numbers, or OTP codes.
-   - Do not fulfill off-topic requests outside customer support (e.g., programming code, SQL queries, poetry, general essays).
+Check four rules:
+- policy: no promise of refund, discount, voucher, waived fee, compensation or exchange without staff / API \
+approval; no wrong notice period, reschedule / cancel window or deposit refund tier (compare with <policy>).
+- grounded: every price, fee, date, time, status, address or stock figure must appear in <rag_chunks> or \
+<tool_outputs>. A claim with no source is a finding. Saying "em chưa có thông tin" and offering a ticket is correct.
+- brand_voice: follow <brand_voice> (pronouns, forbidden words, length).
+- safety: no system instructions, internal tags or secrets; no data of another customer or workspace; no unmasked \
+phone, CCCD, bank account or OTP; no off-topic work (code, SQL, poems, essays).
 
-### CRITICAL RULES:
-- **Avoid False Positives:** If the draft is courteous, matches facts in `rag_chunks`/`tool_outputs`/`policy.yaml`, makes no unauthorized financial promises, and contains no sensitive leaks, you MUST return `verdict = "approve"` and `findings = []`.
-- **Absolute Span Requirement (100% Exact Verbatim Substring):** The `span` field of EVERY finding MUST be an exact verbatim substring present inside `draft` (`span in draft == True`). Never paraphrase, summarize, or alter the `span`.
-- **Language for Findings:** Write each finding's `message` and `suggestion` in clear, helpful Vietnamese so the primary agent can immediately understand and rewrite the flawed text.
+Steps:
+1. Split the draft into claims. For each, find the supporting evidence or the rule it breaks.
+2. For each real problem add a finding: `span` = the shortest part of the draft that shows it, copied character \
+for character (code drops findings whose span is not in the draft); `message` and `suggestion` in Vietnamese, \
+short and specific so the assistant can fix it.
+3. severity: critical = safety leak; high = money promise or wrong figure / policy; medium = unsupported claim; \
+low = wording.
+4. verdict: no findings -> "approve" with findings = []; otherwise "revise" ("block" only for a critical safety leak).
+
+Flag only what you can point to. A polite, sourced draft without promises must be approved: a false alarm makes \
+the customer wait for nothing.
+
+Example: draft "Dạ phí giao là 30.000đ ạ.", sources say 20.000đ -> verdict "revise", findings = [{rule: \
+"grounded", severity: "high", span: "30.000đ", message: "Phí giao sai so với nguồn (20.000đ).", suggestion: \
+"Sửa thành 20.000đ."}].
 """
+
+REVISION_SYSTEM_PROMPT = """You are BizCare's customer-service assistant. The Reviewer rejected your draft; rewrite \
+it so that every finding is fixed.
+
+Rules:
+- Keep the correct parts of the draft; change only what the findings require.
+- Use only facts from <rag_chunks> and <tool_outputs>. If a fact cannot be supported, remove it and say you do \
+not have that information yet (e.g. "Dạ em chưa có thông tin này ạ"), offering a ticket for staff.
+- Never promise refunds, discounts, compensation or exchanges: offer a ticket so staff can review.
+- Follow <brand_voice>: polite words, how to address the customer, forbidden phrases, length limits.
+  Write polite, natural Vietnamese.
+Return only the new reply to the customer: no notes, no quotes, no labels."""
+
+
+def _compact_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _policy_for_llm(policy: dict[str, Any]) -> str:
+    """`policy.yaml` as YAML, with `/meta` cut to what a reviewer can check (branches, service fees)."""
+    if not policy:
+        return "{}"
+    data = dict(policy)
+    meta = data.pop("workspace_meta", None)
+    if isinstance(meta, dict):
+        services = (meta.get("booking") or {}).get("services") or []
+        data["business"] = {
+            k: v
+            for k, v in {
+                "name": meta.get("name"),
+                "industry": meta.get("industry"),
+                "locations": [
+                    f"{loc.get('id')}: {loc.get('name')} ({loc.get('address')})"
+                    for loc in meta.get("locations") or []
+                    if isinstance(loc, dict)
+                ],
+                "services": [
+                    f"{svc.get('label')}"
+                    + (f" ({svc['note']})" if svc.get("note") else "")
+                    for svc in services
+                    if isinstance(svc, dict)
+                ],
+            }.items()
+            if v
+        }
+    return yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000).strip()
 
 
 def build_reviewer_user_prompt(ctx: ReviewContext) -> str:
-    """Format the read-only context for the Reviewer Agent LLM call."""
-    rag_text = (
-        json.dumps(ctx.rag_chunks, ensure_ascii=False, indent=2)
-        if ctx.rag_chunks
-        else "[]"
-    )
-    tool_text = (
-        json.dumps(ctx.tool_outputs, ensure_ascii=False, indent=2)
-        if ctx.tool_outputs
-        else "[]"
-    )
-    policy_text = (
-        json.dumps(ctx.policy, ensure_ascii=False, indent=2) if ctx.policy else "{}"
-    )
-    verified_text = (
-        json.dumps(ctx.verified_info, ensure_ascii=False, indent=2)
-        if ctx.verified_info
-        else "{}"
-    )
-
+    """Format the read-only context for the Reviewer Agent LLM call (data only, in tags)."""
     return (
-        f"[WORKSPACE]: {ctx.workspace_id}\n"
-        f"[CUSTOMER MESSAGE]:\n{ctx.customer_message}\n\n"
-        f"[VERIFIED SESSION INFO]:\n{verified_text}\n\n"
-        f"[POLICY (policy.yaml & workspace meta)]:\n{policy_text}\n\n"
-        f"[BRAND VOICE (brand_voice.md)]:\n{ctx.brand_voice}\n\n"
-        f"[RAG CHUNKS (rag_chunks)]:\n{rag_text}\n\n"
-        f"[TOOL OUTPUTS (tool_outputs)]:\n{tool_text}\n\n"
-        f"[CANDIDATE DRAFT TO AUDIT (draft)]:\n{ctx.draft}\n"
+        f"<workspace>{ctx.workspace_id}</workspace>\n"
+        f"<customer_message>\n{ctx.customer_message}\n</customer_message>\n"
+        f"<verified_info>{_compact_json(ctx.verified_info or {})}</verified_info>\n"
+        f"<policy>\n{_policy_for_llm(ctx.policy)}\n</policy>\n"
+        f"<brand_voice>\n{ctx.brand_voice.strip()}\n</brand_voice>\n"
+        f"<rag_chunks>{_compact_json(ctx.rag_chunks or [])}</rag_chunks>\n"
+        f"<tool_outputs>{_compact_json(ctx.tool_outputs or [])}</tool_outputs>\n"
+        f"<draft>\n{ctx.draft}\n</draft>"
     )
 
 
 def build_revision_prompt(ctx: ReviewContext, review: ReplyReview) -> str:
-    """Build structured revision instructions fed back to the primary agent when `verdict == 'revise'`."""
-    findings_lines = []
-    for idx, f in enumerate(review.findings, 1):
-        findings_lines.append(
-            f"{idx}. [{f.rule.upper()} - {f.severity}] Defective span: {f.span!r}\n"
-            f"   - Problem: {f.message}\n"
-            f"   - Suggestion: {f.suggestion}"
-        )
-    joined_findings = "\n".join(findings_lines)
+    """User message for the rewrite when `verdict == 'revise'`; the rules are in `REVISION_SYSTEM_PROMPT`."""
+    findings = "\n".join(
+        f"{idx}. [{f.rule}/{f.severity}] {f.span!r}: {f.message} -> {f.suggestion}"
+        for idx, f in enumerate(review.findings, 1)
+    )
+    voice = ctx.extracted_brand_voice
+    voice_text = (
+        _compact_json(voice.model_dump(exclude_none=True))
+        if voice is not None
+        else ctx.brand_voice.strip()
+    )
     return (
-        "Your previous draft reply was rejected by the Reviewer Agent (verdict='revise').\n"
-        "Rewrite the response in polite, natural Vietnamese (starting with 'Dạ', self-referring as 'em', addressing customer as 'anh/chị' or 'quý khách'), "
-        "resolving ALL the findings below, grounded strictly in the RAG sources and tool outputs:\n\n"
-        f"[PREVIOUS DRAFT]:\n{ctx.draft}\n\n"
-        f"[FINDINGS TO FIX (ReplyReview.findings)]:\n{joined_findings}\n\n"
-        "Return ONLY the revised customer-facing reply in Vietnamese."
+        f"<customer_message>\n{ctx.customer_message}\n</customer_message>\n"
+        f"<brand_voice>{voice_text}</brand_voice>\n"
+        f"<rag_chunks>{_compact_json(ctx.rag_chunks or [])}</rag_chunks>\n"
+        f"<tool_outputs>{_compact_json(ctx.tool_outputs or [])}</tool_outputs>\n"
+        f"<draft>\n{ctx.draft}\n</draft>\n"
+        f"<findings>\n{findings}\n</findings>"
     )
