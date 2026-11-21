@@ -1,0 +1,152 @@
+"""Attest the UC-02 dataset: line count, schema, ground truth, and dropped fields.
+
+These tests read ``evals/uc02/cases.jsonl`` as data. They do not import the backend
+evaluation package or the production Knowledge Service.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+from evals.harness.kb import CORPUS_DIRS
+from evals.schemas import UC02EvalCase
+
+CASES_PATH = Path(__file__).resolve().parents[2] / "evals" / "uc02" / "cases.jsonl"
+
+EXPECTED_LINES = 104
+EXPECTED_EV_COUNTS = {
+    "EV-POLICY-01": 64,
+    "EV-POLICY-03": 10,
+    "EV-POLICY-04": 10,
+    "EV-POLICY-05": 6,
+    "EV-POLICY-06": 4,
+    "EV-POLICY-07": 5,
+    "EV-POLICY-08": 5,
+}
+EXPECTED_NO_INFO = 14
+EXPECTED_NO_INFO_EVS = {"EV-POLICY-04", "EV-POLICY-06"}
+EXPECTED_ANSWERABLE = 90
+DROPPED_FIELDS = (
+    "scenario_type",
+    "difficulty",
+    "taxonomy",
+    "policy_rules",
+    "target_documents",
+    "expected_chunks",
+    "expected_citations",
+    "must_offer_ticket",
+    "expected_status",
+)
+ACCEPT_KEYS = {
+    "must_cite",
+    "must_contain_any",
+    "must_not_contain",
+    "must_not_invent",
+    "must_reply_or_clarify",
+}
+
+
+def _load_lines(path: Path = CASES_PATH) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def _load_rows(path: Path = CASES_PATH) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in _load_lines(path) if line.strip()]
+
+
+def _assert_gold_docs_exist(rows: list[dict[str, Any]]) -> None:
+    missing: list[str] = []
+    for row in rows:
+        corpus = CORPUS_DIRS[row["workspace"]]
+        for doc in row["gold_docs"]:
+            if not (corpus / doc).is_file():
+                missing.append(f"{row['id']}: {row['workspace']}/{doc}")
+    assert not missing, f"gold_docs missing from the corpus: {missing}"
+
+
+def test_cases_file_has_104_non_empty_lines() -> None:
+    lines = _load_lines()
+    assert len(lines) == EXPECTED_LINES
+    assert all(line.strip() for line in lines)
+
+
+def test_ids_are_unique() -> None:
+    rows = _load_rows()
+    ids = [row["id"] for row in rows]
+    assert len(ids) == EXPECTED_LINES
+    assert len(set(ids)) == EXPECTED_LINES
+
+
+def test_every_row_validates_against_uc02_schema() -> None:
+    invalid: list[str] = []
+    for row in _load_rows():
+        try:
+            UC02EvalCase.model_validate(row)
+        except ValueError as exc:
+            invalid.append(f"{row['id']}: {exc}")
+    assert not invalid, f"invalid UC-02 rows: {invalid}"
+
+
+def test_ev_distribution_is_frozen() -> None:
+    rows = _load_rows()
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["ev"]] = counts.get(row["ev"], 0) + 1
+    assert counts == EXPECTED_EV_COUNTS
+
+
+def test_expect_no_info_split() -> None:
+    rows = _load_rows()
+    no_info = [row for row in rows if row["expect_no_info"]]
+    answerable = [row for row in rows if not row["expect_no_info"]]
+    assert len(no_info) == EXPECTED_NO_INFO
+    assert len(answerable) == EXPECTED_ANSWERABLE
+    assert {row["ev"] for row in no_info} <= EXPECTED_NO_INFO_EVS
+
+
+def test_negative_rows_have_no_gold_docs_and_answerable_rows_have_gold_docs() -> None:
+    rows = _load_rows()
+    assert all(not row["gold_docs"] for row in rows if row["expect_no_info"])
+    assert all(row["gold_docs"] for row in rows if not row["expect_no_info"])
+
+
+def test_gold_docs_exist_in_workspace_corpus() -> None:
+    _assert_gold_docs_exist(_load_rows())
+
+
+def test_dropped_fields_are_absent() -> None:
+    for row in _load_rows():
+        present = set(row) & set(DROPPED_FIELDS)
+        assert not present, f"{row['id']} still carries dropped fields: {sorted(present)}"
+
+
+def test_no_setup_block() -> None:
+    for row in _load_rows():
+        assert "setup" not in row, f"{row['id']} carries a setup block"
+        assert not (row.get("setup") or {}).get("kb"), f"{row['id']} carries setup.kb"
+
+
+def test_no_must_contain_all() -> None:
+    for row in _load_rows():
+        for index, entry in enumerate(row["accept"]):
+            assert "must_contain_all" not in entry, f"{row['id']} accept[{index}] carries must_contain_all"
+
+
+def test_accept_entries_have_the_five_root_keys() -> None:
+    for row in _load_rows():
+        for index, entry in enumerate(row["accept"]):
+            missing = ACCEPT_KEYS - set(entry)
+            assert not missing, f"{row['id']} accept[{index}] missing {sorted(missing)}"
+
+
+def test_mutated_row_fails_ground_truth_attestation() -> None:
+    mutated = copy.deepcopy(_load_rows())
+    mutated[0]["gold_docs"] = ["khong-ton-tai-trong-corpus.md"]
+    try:
+        _assert_gold_docs_exist(mutated)
+    except AssertionError:
+        return
+    raise AssertionError("a mutated row passed the ground-truth check")

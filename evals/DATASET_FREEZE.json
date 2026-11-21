@@ -25,8 +25,8 @@
       "lines": 64
     },
     "evals/uc02/cases.jsonl": {
-      "sha256": "8d9655dc15cbbe3b94c57ec17f1cbeedf9381940de25c697ac6395b0974272d7",
-      "lines": 49
+      "sha256": "64efe90624ab2ea7ec22b9693345446f391e0c785b372a73fa275984482dcece",
+      "lines": 104
     },
     "evals/uc03/cases.jsonl": {
       "sha256": "1fe0740a6cbce2fa96937875e38a92fabdfb513f0ac9d1309a2629a50575e8a6",
@@ -69,19 +69,24 @@
       "lines": 42
     }
   },
-  "combined_sha256": "e07bf35e3c61c152100b1b85ca40a0d25ab6122cc64f03648b7c8f2279040e81",
-  "frozen_at": "2026-11-14T23:23:30+07:00",
-  "reason": "Add UC-08 reply-review dataset (P3-T1)",
+  "combined_sha256": "ea877819cd0401353a87a10218bd298d2ebef993ded801fe7ba190df9ba4427f",
+  "frozen_at": "2026-11-21T00:21:41+07:00",
+  "reason": "Migrate backend internal evals into evals/uc02 (104 cases)",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
       "reason": "Đóng băng dataset baseline P2-T14 (08/11/2026)",
       "combined_sha256": "2cfbb02a7727c3a59df9e2bf725c7cfa7cf799f97c88b8e4d8ea13b18c1355fe"
+    },
+    {
+      "frozen_at": "2026-11-14T23:23:30+07:00",
+      "reason": "Add UC-08 reply-review dataset (P3-T1)",
+      "combined_sha256": "e07bf35e3c61c152100b1b85ca40a0d25ab6122cc64f03648b7c8f2279040e81"
     }
   ],
   "counts": {
     "uc01": 64,
-    "uc02": 49,
+    "uc02": 104,
     "uc03": 42,
     "uc04": 41,
     "uc06": 12,

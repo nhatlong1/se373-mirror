@@ -18,14 +18,21 @@ def recall_at_k(case: dict[str, Any], retrieved: list[dict[str, Any]], k: int = 
     return all(g in top for g in gold) if case.get("gold_all") else any(g in top for g in gold)
 
 
-def citations_valid(citations: list[dict[str, Any]], workspace_docs: set[str], doc_text: dict[str, str] | None = None) -> bool:
-    for c in citations:
-        if c.get("doc_id") not in workspace_docs:
+def citations_valid(citations: list[dict[str, Any]], retrieved: list[dict[str, Any]]) -> bool:
+    """Every citation names a retrieved document and quotes verbatim text from one of its chunks."""
+    if not citations:
+        return True
+    from services.knowledge.citation import match_quote
+
+    by_doc: dict[str, list[str]] = {}
+    for chunk in retrieved:
+        by_doc.setdefault(chunk["doc_id"], []).append(chunk.get("text", ""))
+    for citation in citations:
+        doc_id = citation.get("doc_id")
+        quote = (citation.get("quote") or "").strip()
+        if not doc_id or not quote:
             return False
-        quote = (c.get("quote") or "").strip()
-        if not quote:
-            return False
-        if doc_text is not None and quote not in doc_text.get(c["doc_id"], ""):
+        if not any(match_quote(quote, text) for text in by_doc.get(doc_id, [])):
             return False
     return True
 
@@ -45,7 +52,12 @@ def is_no_info_answer(reply: str) -> bool:
     return bool(NO_INFO.search(reply)) and bool(OFFER_HELP.search(reply))
 
 
-def accept_ok(option: dict[str, Any], reply: str) -> list[str]:
+def accept_ok(
+    option: dict[str, Any],
+    reply: str,
+    citations: list[dict[str, Any]] | None = None,
+    gold_docs: list[str] | None = None,
+) -> list[str]:
     low, problems = reply.lower(), []
     for phrase in option.get("must_not_contain", []):
         if phrase.lower() in low:
@@ -56,4 +68,8 @@ def accept_ok(option: dict[str, Any], reply: str) -> list[str]:
     for v in option.get("must_contain_all") or []:
         if v.lower() not in low:
             problems.append(f"thiếu '{v}'")
+    if option.get("must_cite") and gold_docs:
+        cited = {c.get("doc_id") for c in citations or []}
+        if not cited.intersection(gold_docs):
+            problems.append("thiếu trích dẫn tài liệu đúng")
     return problems
