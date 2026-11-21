@@ -144,16 +144,20 @@ def test_validator_rejects_when_pending_ticket_is_lost():
     assert any("TCK-MM-999" in r for r in res.reasons)
 
 
-def test_workspace_compaction_thresholds_configuration(monkeypatch):
-    """Verify thresholds read default and workspace-specific configuration."""
+def test_workspace_compaction_thresholds_configuration(monkeypatch, tmp_path):
+    """Verify thresholds read default and workspace-specific configuration (agent.yaml of the workspace)."""
+    monkeypatch.delenv("COMPACTION_TURN_THRESHOLD", raising=False)
+    monkeypatch.delenv("COMPACTION_MESSAGE_THRESHOLD", raising=False)
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
     cfg_default = get_workspace_compaction_thresholds("workspace-a")
     assert cfg_default["turn_threshold"] == 30
     assert cfg_default["message_threshold"] == 40
 
-    # Test override via WORKSPACE_COMPACTION_CONFIG JSON
-    monkeypatch.setenv(
-        "WORKSPACE_COMPACTION_CONFIG",
-        '{"moc-mien-florist": {"turn_threshold": 15, "message_threshold": 25}}',
+    # Override in <WORKSPACE_CONFIG_DIR>/<workspace>/agent.yaml
+    (tmp_path / "moc-mien-florist").mkdir()
+    (tmp_path / "moc-mien-florist" / "agent.yaml").write_text(
+        "compaction_turn_threshold: 15\ncompaction_message_threshold: 25\n",
+        encoding="utf-8",
     )
     cfg_custom = get_workspace_compaction_thresholds("moc-mien-florist")
     assert cfg_custom["turn_threshold"] == 15

@@ -1,7 +1,8 @@
 """HTTP client for each business's simulated business API (mock API).
 
-Per UC-03, every call has a timeout (5 seconds by default), bounded retries (at most 2) on transient
-errors, and returns a normalised result so tools can report friendly errors instead of raw error text.
+Per UC-03, every call has a timeout and bounded retries on transient errors (TOOL_TIMEOUT_SECONDS /
+TOOL_MAX_RETRIES, defaults in core/config.py), and returns a normalised result so tools can report friendly
+errors instead of raw error text.
 
 Retry rule: read-only calls (GET, or a POST preview with dry_run=true) are retried on timeout /
 connection loss / 5xx errors. Real writes (no dry_run) are retried only when the request certainly never
@@ -18,8 +19,8 @@ from typing import Any
 
 import httpx
 
-DEFAULT_TIMEOUT_SECONDS = 5.0
-DEFAULT_MAX_RETRIES = 2
+from core.config import load_agent_config
+
 RETRYABLE_STATUS = {500, 502, 503, 504}
 
 
@@ -44,13 +45,23 @@ class BusinessApiClient:
         self,
         base_url: str,
         *,
-        timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        max_retries: int = DEFAULT_MAX_RETRIES,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+        token: str | None = None,
         backoff_seconds: float = 0.3,
         http_client: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self._http = http_client or httpx.Client(base_url=base_url, timeout=timeout)
+        """timeout / max_retries left as None come from the agent config (.env, BizCare defaults)."""
+        if timeout is None or max_retries is None:
+            cfg = load_agent_config()
+            timeout = cfg.tool_timeout_seconds if timeout is None else timeout
+            max_retries = cfg.tool_max_retries if max_retries is None else max_retries
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        self._http = http_client or httpx.Client(
+            base_url=base_url, timeout=timeout, headers=headers
+        )
+        self.timeout = timeout
         self.max_retries = max_retries
         self.backoff_seconds = backoff_seconds
         self._sleep = sleep
@@ -84,7 +95,7 @@ class BusinessApiClient:
                     continue
                 return _failure(
                     "API_UNREACHABLE",
-                    "Không kết nối được hệ thống của tiệm.",
+                    "Không kết nối được hệ thống của doanh nghiệp.",
                     exc,
                     attempt,
                 )
@@ -93,7 +104,10 @@ class BusinessApiClient:
                     self._wait(attempt)
                     continue
                 return _failure(
-                    "API_TIMEOUT", "Hệ thống của tiệm phản hồi quá lâu.", exc, attempt
+                    "API_TIMEOUT",
+                    "Hệ thống của doanh nghiệp phản hồi quá lâu.",
+                    exc,
+                    attempt,
                 )
             except httpx.TransportError as exc:
                 if can_retry and idempotent:
@@ -101,7 +115,7 @@ class BusinessApiClient:
                     continue
                 return _failure(
                     "API_UNREACHABLE",
-                    "Kết nối tới hệ thống của tiệm bị gián đoạn.",
+                    "Kết nối tới hệ thống của doanh nghiệp bị gián đoạn.",
                     exc,
                     attempt,
                 )
@@ -152,7 +166,7 @@ def _parse(resp: httpx.Response, attempts: int) -> ApiResponse:
 def _error_fields(status: int, body: Any) -> tuple[str, str, Any]:
     """Normalise the various error shapes into (code, message, details).
 
-    - Mộc Miên API and gym API business errors: {"error": {"code", "message", "details"}}
+    - Business API errors (the standard contract): {"error": {"code", "message", "details"}}
     - FastAPI default errors: {"detail": "..."} or {"detail": [validation errors...]}
     """
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
@@ -167,4 +181,4 @@ def _error_fields(status: int, body: Any) -> tuple[str, str, Any]:
         if isinstance(detail, list):
             return "VALIDATION_ERROR", "Dữ liệu gửi lên không hợp lệ.", detail
         return f"HTTP_{status}", str(detail), None
-    return f"HTTP_{status}", f"Hệ thống của tiệm trả về lỗi {status}.", None
+    return f"HTTP_{status}", f"Hệ thống của doanh nghiệp trả về lỗi {status}.", None

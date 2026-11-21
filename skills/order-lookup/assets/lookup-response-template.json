@@ -11,41 +11,42 @@
     },
     "workspace": {
       "type": "string",
-      "enum": ["iron-viet-fitness", "moc-mien-florist"]
+      "description": "workspace_id of the chat session (set by the platform, never by the model)",
+      "pattern": "^[a-z0-9-]+$"
     },
     "code": {
       "type": "string",
-      "description": "Order or booking identifier (e.g. MM10001, MS0001)"
+      "description": "Order or booking code given by the customer, in the business's format from /meta"
     },
     "code_type": {
       "type": "string",
-      "enum": ["order", "booking", "member"]
+      "enum": ["order", "booking"]
     },
     "masked_phone": {
       "type": "string",
-      "description": "Phone number with middle digits masked for privacy (e.g. 09****5678)"
+      "description": "Phone number with middle digits masked for privacy (e.g. 09****0111)"
     },
     "data": {
       "type": "object",
-      "description": "Raw verified API data returned from the store system"
+      "description": "Raw verified API data returned from the business system"
     },
     "response_vi": {
       "type": "string",
-      "description": "Polite customer-facing explanation in natural Vietnamese"
+      "description": "Customer-facing explanation in Vietnamese, in the workspace's brand voice (brand_voice.md)"
     }
   },
   "examples": [
     {
       "status": "ok",
-      "workspace": "moc-mien-florist",
-      "code": "MM10131",
+      "workspace": "demo-business",
+      "code": "ORD1234",
       "code_type": "order",
-      "masked_phone": "03****6437",
+      "masked_phone": "09****0111",
       "data": {
         "status": "delivering",
         "fulfillment_window": "08:00–10:00"
       },
-      "response_vi": "Dạ em kiểm tra thấy đơn hoa MM10131 của anh/chị đang trong trạng thái Đang giao, dự kiến giao trong khung giờ 08:00–10:00 hôm nay ạ."
+      "response_vi": "Dạ đơn ORD1234 của anh/chị đang được giao, dự kiến trong khung giờ 08:00–10:00 hôm nay ạ."
     }
   ]
 }

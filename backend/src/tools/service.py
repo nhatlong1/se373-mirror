@@ -13,7 +13,7 @@ endpoint writes data (write) and whether it needs a matching code + phone (ident
                      the gate calls _run_confirmed_write(): a REAL write with exactly the parameters asked about,
                      WITHOUT dry_run (decided by confirmation.py, not by the LLM)
 
-Every call has a 5-second timeout and at most 2 retries on 5xx errors / timeouts (api_client.py).
+Every call has a timeout and bounded retries on 5xx errors / timeouts (api_client.py, limits in core/config.py).
 """
 
 from __future__ import annotations
@@ -51,9 +51,7 @@ PREVIEW_AUDIT_FIELDS = {
     "approval_reason",
 }
 # Câu trả về khi không khớp luôn cố định, không lấy chữ từ API, để không lộ mã có tồn tại hay không.
-NOT_VERIFIED = (
-    "Mã tra cứu và số điện thoại chưa khớp với dữ liệu của tiệm (còn {left} lần thử)."
-)
+NOT_VERIFIED = "Mã tra cứu và số điện thoại chưa khớp với dữ liệu của doanh nghiệp (còn {left} lần thử)."
 LOCKED = "Đã nhập sai mã hoặc số điện thoại {max} lần trong cuộc trò chuyện này nên tạm khoá tra cứu."
 
 
@@ -112,7 +110,7 @@ class ToolService:
         except ValidationError:
             return None, tool_result(
                 "api_unavailable",
-                "Hệ thống của tiệm trả dữ liệu không đúng chuẩn.",
+                "Hệ thống của doanh nghiệp trả dữ liệu không đúng chuẩn.",
                 error_code="CONTRACT_VIOLATION",
             )
 
@@ -184,7 +182,7 @@ class ToolService:
         except (KeyError, ValidationError):  # /meta đổi trong lúc chờ: không ghi bừa
             return tool_result(
                 "invalid_args",
-                "Yêu cầu không còn hợp lệ với cấu hình hiện tại của tiệm.",
+                "Yêu cầu không còn hợp lệ với cấu hình hiện tại của doanh nghiệp.",
             )
         resp = self._call(endpoint, args)
         if not resp.ok:
@@ -214,7 +212,7 @@ class ToolService:
         if resp.unavailable:
             return tool_result(
                 "api_unavailable",
-                f"Hệ thống của tiệm đang tạm lỗi (đã thử {resp.attempts} lần): {resp.message}",
+                f"Hệ thống của doanh nghiệp đang tạm lỗi (đã thử {resp.attempts} lần): {resp.message}",
                 error_code=resp.error_code,
             )
         code = resp.error_code
@@ -236,7 +234,7 @@ class ToolService:
             return tool_result("not_allowed", resp.message, error_code=code)
         return tool_result(  # UNAUTHORIZED hoặc lỗi lạ: cấu hình kết nối có vấn đề
             "api_unavailable",
-            "Kết nối tới hệ thống của tiệm đang có vấn đề.",
+            "Kết nối tới hệ thống của doanh nghiệp đang có vấn đề.",
             error_code=code,
         )
 
