@@ -3,7 +3,7 @@
 - POST /chat/message : the customer sends a message and gets a reply (or a "waiting for staff review" message).
 - GET  /chat/updates : the widget polls for replies staff have just approved.
 - GET  /chat/widget-config : validate public key and domain allowlist (de_tai_03 §1.5, BizCare §6).
-- POST /chat/tickets : create a support ticket from widget button (W4, BizCare §1.4.3).
+- POST /chat/tickets : create a support ticket via TicketService.create_ticket() (W4, BizCare §1.4.3).
 
 STRICT CONSTRAINT: No regular expressions are used in this module.
 """
@@ -20,24 +20,27 @@ from fastapi import APIRouter, Query, status
 from pydantic import Field
 
 from agents.orchestrator import BizCareOrchestrator
-from core.exceptions import BadRequestError
+from core.exceptions import AppException, BadRequestError
 from memory.thread import assert_tenant_access, build_thread_id
 from schemas.base import BaseSchema
 from schemas.ticket import (
-    Actor,
     Category,
     Channel,
-    HistoryEntry,
     Priority,
-    Ticket,
+    TicketDraft,
     TicketStatus,
 )
 from services.widget_security import verify_widget_access
+from tools.confirmation import TurnContext
+from tools.ticket_rules import SUMMARY_MAX_CHARS, SUMMARY_MIN_CHARS
 from tools.ticket_service import default_ticket_service
-from utils.text import mask_phone
+from utils.text import mask_phone, mask_phones
 
 logger = logging.getLogger("bizcare.api.chat")
 router = APIRouter()
+
+WIDGET_SUMMARY_MIN_INPUT_CHARS = 5
+WIDGET_VALID_PHONE_LENGTHS = (10, 11)
 
 
 class ChatRequest(BaseSchema):
@@ -192,6 +195,15 @@ def get_widget_config(
     )
 
 
+def _extract_digits(raw_phone: str) -> str:
+    """Extract numeric digits from phone string without regular expressions."""
+    digits: list[str] = []
+    for ch in raw_phone:
+        if ch.isdigit():
+            digits.append(ch)
+    return "".join(digits)
+
+
 @router.post(
     "/chat/tickets",
     response_model=CreateSupportTicketResponse,
@@ -201,7 +213,7 @@ def get_widget_config(
 def create_support_ticket(
     payload: CreateSupportTicketRequest,
 ) -> CreateSupportTicketResponse:
-    """Customer creates a support ticket via 'Gặp nhân viên' (W4) button.
+    """Customer creates a support ticket via 'Gặp nhân viên' (W4) button using UC-04 TicketService.
 
     BizCare §1.4.3: Support request handled as an asynchronous ticket, no direct handoff.
     Channel is strictly marked as Channel.WIDGET so staff see it in Inbox (P3-T14 I1).
@@ -210,71 +222,105 @@ def create_support_ticket(
     if not clean_ws:
         raise BadRequestError(detail="workspace_id không được để trống")
 
-    # Pure string validation without regex
-    raw_phone = payload.phone.strip()
-    digits = []
-    for ch in raw_phone:
-        if ch.isdigit():
-            digits.append(ch)
-    clean_phone = "".join(digits)
-
-    if len(clean_phone) not in (10, 11) or not clean_phone.startswith("0"):
+    clean_phone = _extract_digits(payload.phone.strip())
+    if len(clean_phone) not in WIDGET_VALID_PHONE_LENGTHS or not clean_phone.startswith(
+        "0"
+    ):
         raise BadRequestError(
             detail="Số điện thoại liên hệ không hợp lệ. Vui lòng nhập số điện thoại Việt Nam (10 chữ số bắt đầu bằng 0)."
         )
 
     clean_summary = payload.summary.strip()
-    if not clean_summary:
+    if len(clean_summary) < WIDGET_SUMMARY_MIN_INPUT_CHARS:
         raise BadRequestError(
-            detail="Nội dung tóm tắt yêu cầu hỗ trợ không được để trống."
+            detail="Nội dung tóm tắt yêu cầu hỗ trợ quá ngắn hoặc đang để trống."
         )
 
-    now = datetime.now(UTC)
-    ticket_id = f"TICK-{uuid.uuid4().hex[:8].upper()}"
     customer_label = (
-        payload.customer_name.strip() if payload.customer_name else "Khách hàng"
+        payload.customer_name.strip()
+        if payload.customer_name and payload.customer_name.strip()
+        else "Khách hàng"
+    )
+    safe_summary_input = mask_phones(clean_summary)
+    if len(safe_summary_input) >= SUMMARY_MIN_CHARS:
+        draft_summary = safe_summary_input[:SUMMARY_MAX_CHARS]
+    else:
+        draft_summary = (
+            f"Yêu cầu hỗ trợ từ Widget ({customer_label}): {safe_summary_input}"
+        )[:SUMMARY_MAX_CHARS]
+
+    raw_details = (payload.details or clean_summary).strip()
+    is_health_safety = payload.category == Category.HEALTH_SAFETY
+    priority = Priority.HIGH if is_health_safety else Priority.NORMAL
+    priority_reason = (
+        "Yêu cầu khẩn liên quan sức khỏe/an toàn gửi qua nút Gặp nhân viên (W4)"
+        if is_health_safety
+        else "Khách hàng gửi yêu cầu hỗ trợ qua nút Gặp nhân viên (W4)"
     )
 
-    ticket = Ticket(
-        ticket_id=ticket_id,
-        workspace_id=clean_ws,
+    draft = TicketDraft(
         category=payload.category,
-        priority=Priority.NORMAL,
-        priority_reason="Khách hàng gửi yêu cầu hỗ trợ qua nút Gặp nhân viên (W4)",
-        summary=clean_summary,
-        details=(payload.details or clean_summary).strip(),
-        customer_ref=clean_phone,
-        status=TicketStatus.OPEN,
-        created_at=now,
-        updated_at=now,
-        channel=Channel.WIDGET,
-        conversation_id=payload.session_id,
-        history=[
-            HistoryEntry(
-                at=now,
-                actor=Actor.AGENT,
-                action="created",
-                note=f"{customer_label} gửi yêu cầu hỗ trợ từ widget trên website doanh nghiệp",
-            )
-        ],
+        priority=priority,
+        priority_reason=priority_reason,
+        summary=draft_summary,
+        details=raw_details,
+    )
+    ctx = TurnContext(
+        workspace_id=clean_ws,
+        conversation_id=payload.session_id.strip() or f"widget-{uuid.uuid4().hex[:8]}",
+        turn_id=0,
+        customer_message=clean_summary,
+        run_id=f"widget-w4-{uuid.uuid4().hex[:12]}",
+    )
+    entities = (
+        {"customer_name": customer_label}
+        if payload.customer_name and payload.customer_name.strip()
+        else None
     )
 
     ticket_service = default_ticket_service()
-    ticket_service.store.save(ticket)
+    res = ticket_service.create_ticket(
+        ctx=ctx,
+        phone=clean_phone,
+        draft=draft,
+        entities=entities,
+        channel=Channel.WIDGET,
+    )
+
+    if res.status == "invalid_args":
+        raise BadRequestError(detail=res.message)
+    if res.status == "api_unavailable":
+        raise AppException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            title="Service Unavailable",
+            detail=res.message,
+        )
+
+    ticket_data = res.data.get("ticket", {})
+    ticket_id = str(ticket_data.get("ticket_id", ""))
+    ticket_status = TicketStatus(str(ticket_data.get("status", TicketStatus.OPEN)))
+    created_at = str(ticket_data.get("created_at", datetime.now(UTC).isoformat()))
+    deduplicated = bool(res.data.get("deduplicated", False))
 
     logger.info(
-        "Support ticket created from widget: ticket_id=%s, ws=%s, phone=%s",
+        "Support ticket created/updated from widget via TicketService: ticket_id=%s, ws=%s, phone=%s, dedup=%s",
         ticket_id,
         clean_ws,
         mask_phone(clean_phone),
+        deduplicated,
+    )
+
+    msg = (
+        f"Dạ, yêu cầu bổ sung của anh/chị đã được cập nhật vào phiếu hỗ trợ #{ticket_id}. "
+        f"Nhân viên sẽ liên hệ lại qua SĐT {mask_phone(clean_phone)} trong thời gian sớm nhất ạ."
+        if deduplicated
+        else f"Dạ, yêu cầu hỗ trợ của anh/chị đã được ghi nhận với mã #{ticket_id}. "
+        f"Nhân viên sẽ liên hệ lại qua SĐT {mask_phone(clean_phone)} trong thời gian sớm nhất ạ."
     )
 
     return CreateSupportTicketResponse(
         ticket_id=ticket_id,
-        message=(
-            f"Dạ, yêu cầu hỗ trợ của anh/chị đã được ghi nhận với mã #{ticket_id}. "
-            f"Nhân viên sẽ liên hệ lại qua SĐT {mask_phone(clean_phone)} trong thời gian sớm nhất ạ."
-        ),
-        status=TicketStatus.OPEN,
-        created_at=now.isoformat(),
+        message=msg,
+        status=ticket_status,
+        created_at=created_at,
     )

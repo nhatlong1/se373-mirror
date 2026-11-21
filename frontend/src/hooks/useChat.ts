@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo } from "react";
-import { ChatMessage, ChatRequestPayload, MessageSender } from "@/types";
+import { ChatMessage, ChatRequestPayload, MessageSender, QuickMenuItem } from "@/types";
 import { ENV } from "@/config/env";
 import {
   CHAT_CONSTANTS,
@@ -158,6 +158,29 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation]
   );
 
+  // W2 Popup Telegram: Xử lý chọn nút trả lời fix cứng (trả lời ngay, không qua regex phân tích)
+  const selectQuickMenuItem = useCallback(
+    (item: QuickMenuItem) => {
+      if (!isReady || sendMessageMutation.isPending) return;
+      if (item.action === "open_support_ticket") {
+        setSupportModalOpen(true);
+        return;
+      }
+      if (item.answer) {
+        setMessages((prev) => [
+          ...prev,
+          createMessage("user", item.label),
+          createMessage("agent", item.answer!),
+        ]);
+        return;
+      }
+      if (item.action === "ask_agent") {
+        sendMessage(item.agentPrompt || item.label);
+      }
+    },
+    [isReady, sendMessageMutation.isPending, sendMessage]
+  );
+
   // W4: Nút Gặp nhân viên mở form yêu cầu hỗ trợ tạo ticket
   const requestHumanEscalation = useCallback(() => {
     setSupportModalOpen(true);
@@ -212,13 +235,14 @@ export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) 
     isLoading: sendMessageMutation.isPending, // loading state (đang gửi/chờ phản hồi)
     isPending: sendMessageMutation.isPending,
     isSuccess: sendMessageMutation.isSuccess, // success state (gọi API thành công)
-    isError: sendMessageMutation.isError,     // error state (gọi API thất bại)
+    isError: sendMessageMutation.isError,     // error state (gọi API thành công/thất bại)
     error: errorMessage,
     mutationError: sendMessageMutation.error,
     status: sendMessageMutation.status,       // 'idle' | 'pending' | 'error' | 'success'
     data: sendMessageMutation.data,           // latest API response payload
     resetError: sendMessageMutation.reset,    // helper to reset mutation state
     sendMessage,
+    selectQuickMenuItem,
     requestHumanEscalation,
     openChat,
     closeChat,

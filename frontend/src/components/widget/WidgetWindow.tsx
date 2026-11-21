@@ -18,7 +18,7 @@ interface WidgetWindowProps {
 
 /**
  * Chat window container encapsulating header, AI notice banner,
- * message list (with typing indicator), quick reply suggestions, and input area.
+ * message list (with typing indicator), Telegram-style quick popup menu, and input area.
  * Features a springy open/collapse transition with multi-layer shadow and rounded borders.
  */
 export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWindowProps) {
@@ -31,6 +31,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
     isReady,
     isLoading,
     sendMessage,
+    selectQuickMenuItem,
     requestHumanEscalation,
     startNewChat,
     supportModalOpen,
@@ -63,7 +64,9 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
       <MessageList messages={messages} isLoading={isLoading} />
       <QuickReplies
         replies={workspace.quickReplies || []}
+        menuItems={workspace.quickMenu || []}
         onSelect={sendMessage}
+        onSelectMenuItem={selectQuickMenuItem}
         onOpenSupportTicket={() => setSupportModalOpen(true)}
         disabled={isLoading || !isReady}
       />

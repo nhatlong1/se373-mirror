@@ -2,7 +2,7 @@
 
 Tài liệu kịch bản kiểm thử và nghiệm thu tính năng Widget Chat phía khách hàng cho BizCare Helpdesk Agent.
 
-- **Mục tiêu**: Thực hiện tuần tự các màn hình W1 &rarr; W5 trên website mẫu của doanh nghiệp hư cấu, xác nhận liên kết chéo role (ticket từ W4 xuất hiện tại Staff Inbox I1/I4), xác nhận bảo mật allowlist/public key (de_tai_03 §1.5; BizCare §6; Rubric I.2).
+- **Mục tiêu**: Thực hiện tuần tự các màn hình W1 &rarr; W5 trên website mẫu của doanh nghiệp hư cấu, xác nhận liên kết chéo role (ticket từ W4 xuất hiện tại Staff Inbox I1/I4 kèm `Kênh: widget`), xác nhận bảo mật allowlist/public key (de_tai_03 §1.5; BizCare §6; Rubric I.2).
 - **Người phụ trách**: Thuận
 - **Reviewer**: Hưng
 
@@ -12,8 +12,7 @@ Tài liệu kịch bản kiểm thử và nghiệm thu tính năng Widget Chat p
 
 1. **Khởi động Backend API**:
    ```bash
-   cd backend
-   uvicorn api.main:app --reload --port 8000
+   python -m uvicorn main:app --app-dir backend/src --reload --port 8000
    ```
 2. **Khởi động Frontend Widget & Staff Portal**:
    ```bash
@@ -34,27 +33,23 @@ Tài liệu kịch bản kiểm thử và nghiệm thu tính năng Widget Chat p
 - **Hành động**: Truy cập `http://localhost:5500/moc-mien/`.
 - **Thao tác**: Nhấp vào nút tròn chat widget ở góc dưới bên phải màn hình.
 - **Quan sát màn hình W1**:
-  - [x] Header hiển thị rõ: Tiêu đề "Mộc Miên Florist" cùng nhãn **"Trợ lý AI tự động"** và chấm xanh trạng thái online.
-  - [x] Nút "Gặp nhân viên" hiển thị rõ ngay trên thanh header.
-  - [x] Tin nhắn chào đầu tiên:
-    > *"Chào bạn! Tôi là trợ lý AI tự động của Mộc Miên Florist. Tôi có thể hỗ trợ bạn tra cứu thông tin đặt hoa, chính sách đổi trả hoặc hỗ trợ dịch vụ. Nếu cần hỗ trợ từ nhân viên con người, bạn có thể nhấn nút 'Gặp nhân viên' ở trên thanh tiêu đề hoặc bên dưới."*
-  - [x] Banner màu xanh nhạt lưu ý: *"Bạn đang trò chuyện với Trợ lý AI. Bấm 'Gặp nhân viên' nếu cần hỗ trợ trực tiếp."*
+  - [x] Header hiển thị rõ: Tiêu đề `Mộc Miên Florist` cùng nhãn **`Đang trực tuyến • Trợ lý AI`**.
+  - [x] Nút **`Gặp nhân viên`** hiển thị rõ ngay trên thanh header.
+  - [x] Tin nhắn chào đầu tiên thông báo rõ đang trò chuyện với trợ lý AI và cách bấm **`Gặp nhân viên`** / gọi hotline.
+  - [x] Banner lưu ý hiển thị dưới header: **`Bạn đang trò chuyện với trợ lý AI`**.
 
 ---
 
-### Bước 2: Thử nghiệm W2 (Streaming/Typing Indicator & Quick Replies)
+### Bước 2: Thử nghiệm W2 (Typing Indicator & Popup Menu kiểu Telegram)
 - **Hành động**:
-  - Quan sát dải nút câu hỏi gợi ý nhanh (**Quick Replies**) nằm ngay trên thanh nhập tin nhắn:
-    - `🌸 Bó hoa cưới mẫu mới`
-    - `🚚 Chính sách giao hàng hỏa tốc`
-    - `🔄 Quy định đổi trả hoa sự kiện`
-    - `👤 Gặp nhân viên hỗ trợ`
-- **Thao tác 1**: Nhấp vào nút `🌸 Bó hoa cưới mẫu mới`.
-- **Quan sát**:
-  - Tin nhắn của khách lập tức hiển thị.
-  - Chỉ báo **Typing / Streaming Indicator** ("Trợ lý AI đang trả lời...") xuất hiện kèm 3 chấm nhấp nháy sinh động.
-  - Agent trả lời thông tin chi tiết kèm trích dẫn tri thức doanh nghiệp.
-- **Thao tác 2**: Gõ tin nhắn thủ công hỏi giá hoa hoặc thời gian giao hàng. AI phản hồi chính xác, không gặp lỗi.
+  - Nhấp nút **`☰ Menu`** ngay trên thanh gợi ý phía trên ô nhập tin nhắn để mở Popup Menu phân nhánh (fix cứng câu trả lời chuẩn từ `policy.yaml` / cấu hình workspace, không qua regex).
+  - Chọn **`📋 Chính sách đặt lịch & hoàn cọc`** &rarr; **`💳 Hoàn cọc sự kiện (CON-06)`**.
+- **Quan sát 1**:
+  - Khung chat hiển thị lựa chọn của khách và câu trả lời chuẩn xác nhận chính sách CON-06 tức thì.
+- **Thao tác 2**: Gõ tin nhắn tự do (vd: hỏi đơn hàng hoặc giờ hỗ trợ) và nhấn gửi.
+- **Quan sát 2**:
+  - Chỉ báo **Typing / Streaming Indicator** (`Trợ lý AI đang trả lời...`) xuất hiện trong lúc chờ `/api/chat/message`.
+  - Agent qua Reviewer (`uc08`) trả lời kèm trích dẫn nguồn khi trả lời từ KB (`uc02`).
 
 ---
 
@@ -65,51 +60,50 @@ Tài liệu kịch bản kiểm thử và nghiệm thu tính năng Widget Chat p
 - **Quan sát màn hình W3**:
   - [x] Widget mở lại với đúng trạng thái trước khi reload.
   - [x] Phiên làm việc (`sessionId`) được giữ nguyên trong `localStorage`.
-  - [x] Toàn bộ lịch sử tin nhắn đã chat được khôi phục đầy đủ, không bị mất hoặc xóa trắng.
-- **Thao tác 3**: Nhấp nút icon "Cuộc trò chuyện mới" (mũi tên xoay vòng) trên header.
-- **Quan sát**: Widget xóa lịch sử phiên cũ, cấp `sessionId` mới và gửi lại tin nhắn chào AI ban đầu.
+  - [x] Toàn bộ lịch sử tin nhắn đã chat được khôi phục đầy đủ, không bị mất.
+- **Thao tác 3**: Nhấp nút icon **`Cuộc trò chuyện mới`** trên header.
+- **Quan sát**: Widget xóa lịch sử phiên cũ, cấp `sessionId` mới và hiển thị lại tin nhắn chào AI ban đầu.
 
 ---
 
-### Bước 4: Thử nghiệm W4 (Gặp nhân viên & Tạo Ticket hỗ trợ)
-- **Hành động**: Nhấp vào nút **"Gặp nhân viên"** (trên header hoặc trong dải nút gợi ý nhanh).
+### Bước 4: Thử nghiệm W4 (Gặp nhân viên & Tạo Ticket hỗ trợ qua UC-04 `TicketService`)
+- **Hành động**: Nhấp vào nút **`Gặp nhân viên`** (trên header hoặc dải gợi ý/menu).
 - **Quan sát modal W4**:
-  - Modal "Yêu cầu hỗ trợ từ nhân viên" xuất hiện nổi bật.
+  - Modal **`Yêu cầu Gặp Nhân viên`** xuất hiện.
   - Các trường thông tin:
-    - Tên khách hàng (bắt buộc)
-    - Số điện thoại (bắt buộc, 9-11 chữ số)
-    - Tóm tắt yêu cầu (bắt buộc, tối thiểu 5 ký tự)
+    - Số điện thoại liên hệ * (bắt buộc, 10 chữ số bắt đầu bằng `0`)
+    - Họ tên (tùy chọn)
+    - Danh mục vấn đề (`order_problem`, `service_problem`, `refund_return`, `booking_change`, `billing`, `other`)
+    - Tóm tắt vấn đề cần hỗ trợ * (bắt buộc)
+    - Chi tiết thêm (tùy chọn)
 - **Thao tác**:
-  - Nhập Tên: `Nguyễn Văn A`
-  - Nhập SĐT: `0901234567`
-  - Nhập Nội dung: `Cần tư vấn lẵng hoa khai trương đặc biệt gấp trong ngày mai`
-  - Nhấn nút **"Gửi yêu cầu"**.
+  - Nhập SĐT: `0912345678`
+  - Nhập Họ tên: `Nguyễn Văn A`
+  - Nhập Tóm tắt: `Hoa giao bị dập cánh, cần đổi mẫu khác gấp trong ngày mai`
+  - Nhấn nút **`Gửi yêu cầu`**.
 - **Quan sát**:
-  - Hệ thống gửi `POST /api/v1/chat/tickets` với `channel="widget"`.
-  - Modal đóng lại và một tin nhắn xác nhận xuất hiện trong khung chat:
-    > *"✅ Đã ghi nhận yêu cầu hỗ trợ! Mã ticket: #TICK-XXXX. Nhân viên hỗ trợ sẽ liên hệ với bạn trong thời gian sớm nhất."*
-  - **Lưu ý tuân thủ**: Không xảy ra handoff trực tiếp (tuân thủ tuyệt đối BizCare §1.4.2 và §1.4.3).
+  - Hệ thống gửi `POST /api/chat/tickets` đi qua `TicketService.create_ticket(..., channel=Channel.WIDGET)` (tự che PII trong `details`, chống trùng 24h, sinh mã `TKxxxxxx`).
+  - Modal đóng lại và tin nhắn xác nhận xuất hiện trong khung chat kèm mã `#TKxxxxxx` và SĐT đã che (`0912 xxx 678`).
+  - **Lưu ý tuân thủ**: Không xảy ra handoff trực tiếp (tuân thủ BizCare §1.4.2 và §1.4.3).
 
 ---
 
 ### Bước 5: Kiểm tra chéo Role (P3-T14 I1 / I4 Staff Inbox)
-- **Hành động**: Mở tab trình duyệt mới truy cập vào Staff Inbox: `http://localhost:3000/staff/inbox`.
+- **Hành động**: Mở tab trình duyệt mới truy cập Staff Inbox: `http://localhost:3000/staff/inbox`.
 - **Quan sát**:
-  - [x] Ticket `#TICK-XXXX` vừa tạo từ Widget lập tức xuất hiện trong danh sách ticket của nhân viên.
-  - [x] Kênh nguồn hiển thị rõ: `Kênh: widget`.
-  - [x] Tên khách hàng, số điện thoại và nội dung yêu cầu hiển thị chính xác.
-  - [x] Nhân viên có thể nhấp vào ticket và chuyển trạng thái (vd: từ `open` sang `in_progress` / `resolved`).
+  - [x] Ticket `#TKxxxxxx` vừa tạo từ Widget lập tức xuất hiện trong hàng đợi của nhân viên.
+  - [x] Badge nguồn hiển thị rõ: **`Kênh: widget`**.
+  - [x] Số điện thoại được che PII (`0912 xxx 678`) và nội dung yêu cầu hiển thị đầy đủ.
+  - [x] Nhân viên mở chi tiết và chuyển trạng thái (vd: `open` &rarr; `in_progress` &rarr; `resolved`), hệ thống gửi thông báo ngược về phiên widget theo P2-T9.
 
 ---
 
 ### Bước 6: Thử nghiệm W5 (Kiểm soát Bảo mật Allowlist & Public Key)
 - **Kịch bản 1 (Tên miền hợp lệ)**:
   - Truy cập `http://localhost:5500/iron-viet/` (Iron Việt Fitness, public key `pk_live_iron_viet_fitness_42e61`).
-  - Widget tải mượt mà với thương hiệu Iron Việt và bộ Quick Replies riêng của phòng gym.
+  - Widget tải mượt mà với thương hiệu Iron Việt và bộ menu riêng của phòng gym.
 - **Kịch bản 2 (Chặn nhúng trái phép)**:
   - Truy cập `http://localhost:5500/unauthorized/` (sử dụng khóa giả mạo `pk_live_fake_attacker_invalid_999`).
   - **Quan sát**:
-    - Backend `/api/v1/chat/widget-config` từ chối với mã lỗi `401 Unauthorized` hoặc `403 Forbidden`.
-    - Giao diện Widget hiển thị bảng cảnh báo màu đỏ:
-      > *"Lỗi bảo mật nhúng Widget: Public key hoặc tên miền không được cấp quyền nhúng widget cho workspace này."*
-    - Khung chat bị khóa hoàn toàn, ngăn chặn tuyệt đối việc kẻ xấu lợi dụng nhúng trộm widget hoặc đánh cắp dữ liệu.
+    - Frontend SSR gọi `GET /api/chat/widget-config`; backend từ chối với mã lỗi `401 Unauthorized` (hoặc `403 Forbidden` khi domain ngoài allowlist).
+    - Khung iframe mở rộng vừa đủ để hiển thị thẻ cảnh báo bảo mật màu đỏ rõ ràng, khóa hoàn toàn khung chat và truy xuất dữ liệu.

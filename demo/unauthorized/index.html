@@ -37,14 +37,14 @@
   <div class="banner">
     <h2>Demo Vi Phạm Bảo Mật Nhúng (de_tai_03 §1.5; BizCare §6)</h2>
     <p>Trang này cố tình nhúng Widget của <code>moc-mien-florist</code> với <strong>Public Key không hợp lệ</strong> (<code>pk_live_fake_attacker_invalid_999</code>) và/hoặc giả lập tên miền ngoài Allowlist.</p>
-    <p><strong>Kết quả mong đợi:</strong> Widget từ chối kết nối, hiển thị màn hình cảnh báo bảo mật màu đỏ và không cho phép khách chat hoặc truy xuất dữ liệu doanh nghiệp.</p>
+    <p><strong>Kết quả mong đợi:</strong> Backend <code>/api/chat/widget-config</code> từ chối (401/403), Widget hiển thị màn hình cảnh báo bảo mật màu đỏ và không cho phép khách chat hoặc truy xuất dữ liệu doanh nghiệp.</p>
   </div>
 
   <h1>Website Bị Chặn (Unauthorized Domain / Fake Key)</h1>
   <p>Thẻ nhúng dưới đây chứa khóa công khai sai:</p>
   <pre><code>&lt;script
   src="http://localhost:3000/embed.js"
-  data-workspace="moc-mien-florist"
+  data-workspace-id="moc-mien-florist"
   data-public-key="pk_live_fake_attacker_invalid_999"
   async&gt;&lt;/script&gt;</code></pre>
 
@@ -53,7 +53,7 @@
   <!-- Script nhúng thử nghiệm khóa sai -->
   <script
     src="http://localhost:3000/embed.js"
-    data-workspace="moc-mien-florist"
+    data-workspace-id="moc-mien-florist"
     data-public-key="pk_live_fake_attacker_invalid_999"
     async></script>
 </body>
