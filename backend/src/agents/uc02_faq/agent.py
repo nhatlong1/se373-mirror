@@ -51,30 +51,33 @@ SHORT_FOLLOWUP_WORDS = 5
 DEFAULT_LLM_TIMEOUT_S = 120.0
 DEFAULT_LLM_MAX_RETRIES = 2
 
+_RAW_LLM_TIMEOUT_S = os.getenv("UC02_LLM_TIMEOUT_S") or os.getenv("EVAL_LLM_TIMEOUT_S")
+LLM_TIMEOUT_S = float(_RAW_LLM_TIMEOUT_S) if _RAW_LLM_TIMEOUT_S else DEFAULT_LLM_TIMEOUT_S
+_RAW_LLM_MAX_RETRIES = os.getenv("UC02_LLM_MAX_RETRIES") or os.getenv("EVAL_LLM_MAX_RETRIES")
+LLM_MAX_RETRIES = int(_RAW_LLM_MAX_RETRIES) if _RAW_LLM_MAX_RETRIES else DEFAULT_LLM_MAX_RETRIES
+LLM_MODEL = os.getenv("UC02_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+LLM_BASE_URL = os.getenv("OPENAI_BASE_URL") or None
+LLM_API_KEY = os.getenv("OPENAI_API_KEY") or None
+
 
 def _default_llm():
     from langchain_openai import ChatOpenAI
 
-    raw_timeout = os.getenv("UC02_LLM_TIMEOUT_S") or os.getenv("EVAL_LLM_TIMEOUT_S")
-    timeout = float(raw_timeout) if raw_timeout else DEFAULT_LLM_TIMEOUT_S
-    if timeout <= 0:
-        raise ValueError(f"UC02 LLM timeout must be > 0, got {timeout!r}")
-
-    raw_retries = os.getenv("UC02_LLM_MAX_RETRIES") or os.getenv("EVAL_LLM_MAX_RETRIES")
-    max_retries = int(raw_retries) if raw_retries else DEFAULT_LLM_MAX_RETRIES
-    if max_retries <= 0:
-        raise ValueError(f"UC02 LLM max_retries must be > 0, got {max_retries!r}")
+    if LLM_TIMEOUT_S <= 0:
+        raise ValueError(f"UC02 LLM timeout must be > 0, got {LLM_TIMEOUT_S!r}")
+    if LLM_MAX_RETRIES <= 0:
+        raise ValueError(f"UC02 LLM max_retries must be > 0, got {LLM_MAX_RETRIES!r}")
 
     kwargs: dict[str, Any] = {
-        "model": os.getenv("UC02_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        "model": LLM_MODEL,
         "temperature": 0.0,
-        "timeout": timeout,
-        "max_retries": max_retries,
+        "timeout": LLM_TIMEOUT_S,
+        "max_retries": LLM_MAX_RETRIES,
     }
-    if os.getenv("OPENAI_BASE_URL"):
-        kwargs["base_url"] = os.getenv("OPENAI_BASE_URL")
-    if os.getenv("OPENAI_API_KEY"):
-        kwargs["api_key"] = os.getenv("OPENAI_API_KEY")
+    if LLM_BASE_URL:
+        kwargs["base_url"] = LLM_BASE_URL
+    if LLM_API_KEY:
+        kwargs["api_key"] = LLM_API_KEY
     return ChatOpenAI(**kwargs)
 
 

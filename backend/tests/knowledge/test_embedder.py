@@ -641,8 +641,10 @@ def test_embedder_uses_single_layer_retries_and_bounded_attempts(
         assert transport_retries == [0]
         with pytest.raises(Exception):
             embedder.embed_query("test query")
-        # OpenAIEmbeddings defaults to max_retries=3 -> 1 initial + 3 retries = 4 attempts
-        assert attempts == 1 + embedder._client.max_retries
+        # KnowledgeEmbedder enforces single-layer retries: OpenAIEmbeddings max_retries=0,
+        # HTTPTransport retries=0, and KnowledgeEmbedder max_retries=3 -> 1 initial + 3 retries = 4 attempts
+        assert embedder._client.max_retries == 0
+        assert attempts == 1 + embedder.max_retries
         assert attempts == 4
     finally:
         embedder.close()

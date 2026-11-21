@@ -77,8 +77,11 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
     for r in results:
         out += [f"### {r.uc} — {r.title}  (`{r.status}`)", ""]
         if r.metrics:
-            metrics_str = ", ".join(f"`{k}={_cell(v)}`" for k, v in r.metrics.items())
-            out += [f"- Cấu hình / chỉ số: {metrics_str}", ""]
+            inline_keys = ("coalesce", "max_chunks_per_doc")
+            inline_items = [(k, r.metrics[k]) for k in inline_keys if k in r.metrics]
+            if inline_items:
+                metrics_str = ", ".join(f"`{k}={_cell(v)}`" for k, v in inline_items)
+                out += [f"- Cấu hình / chỉ số: {metrics_str}", ""]
         if r.blocked_reason:
             out += [f"> **Chưa đo đầy đủ:** {r.blocked_reason}", ""]
         out += ["| Tiêu chí | Ngưỡng | Giá trị | Kết quả | Ghi chú |", "|---|---|---|---|---|"]

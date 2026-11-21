@@ -193,10 +193,17 @@ def run(ctx: Ctx) -> SuiteResult:
     try:
         for ws in static_workspaces:
             t_ingest = time.perf_counter()
+            logger.info("UC-02 workspace ingestion started (workspace=%s)", ws)
             print(f"  [kb] {ws}: ingesting workspace...", flush=True)
             warm_ns = kb.rebuild(ws, None)
             ingest_s = time.perf_counter() - t_ingest
             doc_count = len(kb.doc_ids(warm_ns))
+            logger.info(
+                "UC-02 workspace ingestion completed (workspace=%s, docs=%d, elapsed_s=%.2f)",
+                ws,
+                doc_count,
+                ingest_s,
+            )
             res.notes.append(f"KB {ws}: {doc_count} tài liệu ({ingest_s:.2f}s)")
             print(f"  [kb] {ws}: {doc_count} docs ingested in {ingest_s:.2f}s", flush=True)
 
@@ -431,6 +438,23 @@ def run(ctx: Ctx) -> SuiteResult:
             "UC-02",
         )
     )
+    blocked_kb_rows = [row for row in rows if row.get("reason") == "kb_setup_blocked"]
+    if blocked_kb_rows:
+        blocked_ids = ", ".join(row["id"] for row in blocked_kb_rows)
+        kb_blocked_msg = f"{len(blocked_kb_rows)} ca bị chặn do thiết lập KB thất bại ({blocked_ids})"
+        res.blocked_reason = (
+            f"{res.blocked_reason}; {kb_blocked_msg}" if res.blocked_reason else kb_blocked_msg
+        )
+        res.checks.append(
+            Check(
+                "Thiết lập KB cho các ca động",
+                "0 ca bị chặn",
+                len(blocked_kb_rows),
+                None,
+                f"{len(blocked_kb_rows)} ca bị chặn: {blocked_ids}",
+                "UC-02",
+            )
+        )
     if crashed_exc is not None:
         res.checks.append(
             Check(

@@ -783,9 +783,41 @@ def test_upsert_chunks_retries_only_failed_batch_without_reupserting_previous_ba
     # ensure_collection_exists was NOT re-run
     assert mock_client.collection_exists.call_count == 1
     assert any(
-        rec.levelno == logging.WARNING and "upsert_chunks" in rec.message
+        rec.levelno == logging.WARNING
+        and "upsert_chunks" in rec.message
+        and "target=ws-tenant-batch" in rec.message
         for rec in caplog.records
     )
+
+
+def test_upsert_chunks_retry_exhaustion_logs_collection_target(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """upsert_chunks retry and exhaustion logs include collection name as target."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0.0)
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    mock_client.upsert.side_effect = [
+        httpx.ReadTimeout("timeout 1"),
+        httpx.ReadTimeout("timeout 2"),
+    ]
+    store = VectorStore(client=mock_client)
+    chunk = _make_chunk("c0", "doc1", "sha1", chunk_index=0, chunk_count=1)
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        with pytest.raises(httpx.ReadTimeout):
+            store.upsert_chunks("tenant-upsert-err", [chunk])
+
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(warn_msgs) == 1
+    assert "upsert_chunks" in warn_msgs[0]
+    assert "target=ws-tenant-upsert-err" in warn_msgs[0]
+    assert len(err_records) == 1
+    assert err_records[0].exc_info is not None
+    assert "upsert_chunks" in err_records[0].getMessage()
+    assert "target=ws-tenant-upsert-err" in err_records[0].getMessage()
 
 
 def test_transport_retry_handles_httpx_timeout_and_logs_operation_name(

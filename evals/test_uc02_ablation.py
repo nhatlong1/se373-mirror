@@ -236,3 +236,29 @@ def test_report_renders_metrics_in_summary_and_results_json(tmp_path: Path) -> N
     md = render_markdown(meta, [r], [])
     assert "coalesce=True" in md
     assert "max_chunks_per_doc=1" in md
+
+
+def test_report_inline_metrics_excludes_table_payloads() -> None:
+    r = SuiteResult("uc02", "Trả lời FAQ")
+    r.metrics = {
+        "cases_total": 2,
+        "cases_passed": 1,
+        "cases_failed": 1,
+        "cases_not_measured": 0,
+        "case_pass_rate": 0.5,
+        "needs_review_count": 0,
+        "ev_breakdown": {"EV-POLICY-01": {"passed": 1, "failed": 1, "not_measured": 0}},
+        "failure_reasons": {"llm_unanswerable": 1},
+        "coalesce": True,
+        "max_chunks_per_doc": 3,
+    }
+    r.finalize()
+    meta = run_metadata("ablation", "offline", None, ["uc02"])
+
+    md = render_markdown(meta, [r], [])
+    config_lines = [line for line in md.splitlines() if line.startswith("- Cấu hình")]
+    assert len(config_lines) == 1
+    assert "coalesce=True" in config_lines[0]
+    assert "max_chunks_per_doc=3" in config_lines[0]
+    assert "ev_breakdown=" not in config_lines[0]
+    assert "failure_reasons=" not in config_lines[0]

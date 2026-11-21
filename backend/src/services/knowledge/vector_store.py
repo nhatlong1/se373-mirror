@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 from functools import wraps
-from typing import Any, Callable
+from typing import Any, Callable, Concatenate
 
 import httpx
 from qdrant_client import QdrantClient, models
@@ -51,18 +51,17 @@ def _retry_transport_call[R](
             raise
 
 
-def _retry_transport[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
+def _retry_transport[S, **P, R](
+    operation: Callable[Concatenate[S, str, P], R],
+) -> Callable[Concatenate[S, str, P], R]:
     """Retry one Qdrant transport or timeout failure after the pool drops the dead connection."""
 
     @wraps(operation)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        target = kwargs.get("workspace_id")
-        if target is None and len(args) > 1 and isinstance(args[1], str):
-            target = args[1]
-        target_label = f"ws-{target}" if isinstance(target, str) and target else "unknown"
+    def wrapper(self: S, workspace_id: str, *args: P.args, **kwargs: P.kwargs) -> R:
+        target_label = f"ws-{workspace_id}" if workspace_id else "unknown"
         return _retry_transport_call(
             operation.__name__,
-            lambda: operation(*args, **kwargs),
+            lambda: operation(self, workspace_id, *args, **kwargs),
             target_label=target_label,
         )
 
@@ -253,6 +252,7 @@ class VectorStore:
                     wait=True,
                     timeout=self.INGEST_TIMEOUT,
                 ),
+                target_label=collection_name,
             )
             total_upserted += len(batch)
 

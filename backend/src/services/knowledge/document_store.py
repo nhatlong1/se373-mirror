@@ -171,9 +171,7 @@ class DocumentStore:
         request_dict: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        """Emit a WARNING log whenever botocore schedules an S3 retry."""
-        if attempts >= self.max_attempts:
-            return
+        """Emit WARNING on S3 retry and ERROR when retries are exhausted."""
         status_code: int | None = None
         if response is not None:
             http_resp, _ = response
@@ -191,6 +189,16 @@ class DocumentStore:
             if caught_exception is not None
             else f"HTTP {status_code}"
         )
+        if attempts >= self.max_attempts:
+            logger.error(
+                "S3 retry exhausted (op=%s, bucket=%s, attempt=%d): %s",
+                op_name,
+                bucket,
+                attempts,
+                err_summary,
+                exc_info=caught_exception if caught_exception is not None else False,
+            )
+            return
         logger.warning(
             "S3 retry (op=%s, bucket=%s, attempt=%d): %s",
             op_name,

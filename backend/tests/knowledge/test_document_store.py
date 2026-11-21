@@ -923,6 +923,60 @@ def test_document_store_s3_retry_event_logs_warning(caplog: pytest.LogCaptureFix
         assert "503" in warn_msgs[0]
 
 
+def test_document_store_s3_retry_exhaustion_logs_error(caplog: pytest.LogCaptureFixture):
+    """Botocore needs-retry.s3.* event at attempts >= max_attempts emits ERROR on retryable status or exception."""
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    op_model = MagicMock()
+    op_model.name = "PutObject"
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.document_store"):
+        caplog.clear()
+        store._s3.meta.events.emit(
+            "needs-retry.s3.PutObject",
+            response=(MagicMock(status_code=503), {"Error": {"Code": "SlowDown"}}),
+            endpoint=MagicMock(),
+            operation=op_model,
+            attempts=store.max_attempts,
+            caught_exception=None,
+            request_dict={
+                "url": "http://fake-s3:8333/ws-tenant-a/key",
+                "body": b"",
+                "headers": {},
+                "context": {"retries": {"max_attempts": 3, "retry_quota": MagicMock(available_capacity=100)}},
+            },
+        )
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        err_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert warn_msgs == []
+        assert len(err_msgs) == 1
+        assert "PutObject" in err_msgs[0]
+        assert "ws-tenant-a" in err_msgs[0]
+        assert f"attempt={store.max_attempts}" in err_msgs[0]
+        assert "503" in err_msgs[0]
+
+        # Non-retryable 404 at max_attempts must NOT emit ERROR
+        caplog.clear()
+        store._s3.meta.events.emit(
+            "needs-retry.s3.HeadObject",
+            response=(MagicMock(status_code=404), {"Error": {"Code": "404"}}),
+            endpoint=MagicMock(),
+            operation=op_model,
+            attempts=store.max_attempts,
+            caught_exception=None,
+            request_dict={
+                "url": "http://fake-s3:8333/ws-tenant-a/missing",
+                "body": b"",
+                "headers": {},
+                "context": {"retries": {"max_attempts": 3, "retry_quota": MagicMock(available_capacity=100)}},
+            },
+        )
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
 def test_document_store_lifecycle_audit_logs_and_client_error(
     doc_store: DocumentStore, caplog: pytest.LogCaptureFixture
 ):

@@ -18,8 +18,35 @@ from services.knowledge.service import KnowledgeService
 
 def test_embedder_logs_warning_on_template_fallback_and_retryable_http(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    """Template formatting fallback and 429/5xx HTTP responses emit WARNING."""
+    """Template formatting fallback and 429/5xx HTTP retries emit WARNING with op, target, attempt, and error."""
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    responses = iter(
+        [
+            httpx.Response(
+                status_code=503,
+                json={"error": {"message": "service unavailable"}},
+                request=httpx.Request("POST", "http://mock-host:8980/embeddings"),
+            ),
+            httpx.Response(
+                status_code=200,
+                json={
+                    "object": "list",
+                    "data": [{"object": "embedding", "index": 0, "embedding": [0.1] * 768}],
+                    "model": "mock-model",
+                    "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                },
+                request=httpx.Request("POST", "http://mock-host:8980/embeddings"),
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        httpx,
+        "HTTPTransport",
+        lambda *_a, **_kw: httpx.MockTransport(lambda _req: next(responses)),
+    )
+
     embedder = KnowledgeEmbedder(
         endpoint_url="http://mock-host:8980",
         model_name="mock-model",
@@ -28,19 +55,65 @@ def test_embedder_logs_warning_on_template_fallback_and_retryable_http(
         task_prompts={"search": "bad {unknown_key} {query}"},
         sparse_model=MagicMock(),
     )
+    try:
+        with caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"):
+            caplog.clear()
+            assert embedder._format_indexing_texts(["hello"]) == ["hello"]
+            assert embedder._format_query_text("q", "search") == "q"
+            vec = embedder.embed_query("q")
+            assert len(vec) == 768
+            warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+            assert any(
+                "embed_query" in m
+                and "mock-host:8980" in m
+                and "attempt=1" in m
+                and "503" in m
+                for m in warn_msgs
+            )
+    finally:
+        embedder.close()
 
-    with caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"):
-        caplog.clear()
-        assert embedder._format_indexing_texts(["hello"]) == ["hello"]
-        assert embedder._format_query_text("q", "search") == "q"
-        resp = httpx.Response(
-            status_code=503,
-            request=httpx.Request("POST", "http://mock-host:8980/embeddings"),
-        )
-        embedder._on_http_response(resp)
-        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warn_msgs) >= 3
-        assert any("503" in m and "mock-host:8980" in m for m in warn_msgs)
+
+def test_embedder_logs_warning_on_timeout_retries_and_error_on_exhaustion(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Transport/timeout retries log WARNING per attempt and ERROR with exc_info on exhaustion."""
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("read timed out", request=request)
+
+    monkeypatch.setattr(
+        httpx,
+        "HTTPTransport",
+        lambda *_a, **_kw: httpx.MockTransport(timeout_handler),
+    )
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://mock-host:8980",
+        model_name="mock-model",
+        sparse_model=MagicMock(),
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"):
+            caplog.clear()
+            with pytest.raises(Exception):
+                embedder.embed_texts(["chunk one"])
+            warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+            err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+            assert len(warn_msgs) == 3
+            for idx, msg in enumerate(warn_msgs, start=1):
+                assert "embed_texts" in msg
+                assert "mock-host:8980" in msg
+                assert f"attempt={idx}" in msg
+            assert len(err_records) == 1
+            assert err_records[0].exc_info is not None
+            assert "embed_texts" in err_records[0].getMessage()
+            assert "mock-host:8980" in err_records[0].getMessage()
+            assert "attempt=4" in err_records[0].getMessage()
+    finally:
+        embedder.close()
 
 
 def test_embedder_logs_error_on_client_failure(caplog: pytest.LogCaptureFixture):

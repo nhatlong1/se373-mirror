@@ -76,8 +76,8 @@ def test_uc02_default_llm_sets_bounded_timeout_and_retries(monkeypatch: pytest.M
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.delenv("EVAL_LLM_TIMEOUT_S", raising=False)
-    monkeypatch.delenv("EVAL_LLM_MAX_RETRIES", raising=False)
+    monkeypatch.setattr(uc02_agent, "LLM_TIMEOUT_S", uc02_agent.DEFAULT_LLM_TIMEOUT_S)
+    monkeypatch.setattr(uc02_agent, "LLM_MAX_RETRIES", uc02_agent.DEFAULT_LLM_MAX_RETRIES)
     monkeypatch.setitem(sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=FakeChatOpenAI))
 
     uc02_agent._default_llm()

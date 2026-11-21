@@ -453,3 +453,150 @@ def test_uc02_blocks_case_on_kb_setup_blocked_error_without_querying_or_scoring(
     assert res.metrics["cases_not_measured"] == 1
     assert res.metrics["cases_passed"] == 0
     assert res.metrics["cases_failed"] == 0
+    assert res.blocked_reason != ""
+    assert res.status != "ok"
+
+
+def test_uc02_prewarm_logs_info_milestones(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """uc02.run emits INFO milestone logs on workspace ingestion start and completion."""
+    from evals.harness.suites import uc02
+    from evals.harness.suites.base import Ctx
+
+    cases = [
+        {
+            "id": "CASE-LOG-1",
+            "ev": "EV-POLICY-01",
+            "workspace": "moc-mien-florist",
+            "messages": [{"role": "customer", "text": "Giờ mở cửa?"}],
+            "gold_docs": ["a.md"],
+            "expect_no_info": False,
+            "accept": [{"must_cite": True}],
+        }
+    ]
+    monkeypatch.setattr(uc02, "load_cases", lambda _name: cases)
+    monkeypatch.setattr(uc02, "verify_truth", lambda _cs: [])
+
+    class FakeKB:
+        def available(self):
+            return True, ""
+
+        def rebuild(self, workspace, kb_setup=None):
+            return f"eval-1-{workspace}"
+
+        def doc_ids(self, ns):
+            return {"a.md", "b.md"}
+
+        def close(self):
+            pass
+
+    class FakeAgent:
+        def answer(self, q, history):
+            return {
+                "reply": "Thông tin [1].",
+                "citations": [{"doc_id": "a.md", "section": "S", "quote": "Thông tin"}],
+                "retrieved": [{"doc_id": "a.md", "chunk_index": 0, "text": "Thông tin"}],
+                "reason": None,
+            }
+
+    monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+
+    ctx = Ctx(offline=True, tmp_root=tmp_path)
+    ctx._model = (MagicMock(), "openai:fake")
+    with caplog.at_level(logging.INFO, logger="evals.harness.suites.uc02"):
+        caplog.clear()
+        uc02.run(ctx)
+
+    info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any("moc-mien-florist" in m and "ingest" in m.lower() for m in info_msgs)
+    assert any("moc-mien-florist" in m and "2" in m and "s" in m for m in info_msgs)
+    assert len(info_msgs) >= 2
+
+
+def test_uc02_mixed_pass_and_kb_setup_blocked_does_not_return_ok(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When some cases pass and another hits KBSetupBlockedError, SuiteResult.status is not 'ok'."""
+    from evals.harness.suites import uc02
+    from evals.harness.suites.base import Ctx
+
+    failed_status = DocumentIngestionStatus(
+        doc_id="eval-policy.md",
+        uri="eval-policy.md",
+        chunks_count=0,
+        status=IngestionStatus.FAILED,
+        error="embed failed",
+    )
+    cases = [
+        {
+            "id": "EV-POLICY-01-OK",
+            "ev": "EV-POLICY-01",
+            "workspace": "moc-mien-florist",
+            "messages": [{"role": "customer", "text": "Phí ship?"}],
+            "gold_docs": ["a.md"],
+            "expect_no_info": False,
+            "accept": [{"must_cite": True, "must_contain_any": ["25.000"]}],
+        },
+        {
+            "id": "EV-POLICY-05-BLOCKED",
+            "ev": "EV-POLICY-05",
+            "workspace": "moc-mien-florist",
+            "messages": [{"role": "customer", "text": "Đổi trả?"}],
+            "gold_docs": ["eval-policy.md"],
+            "expect_no_info": False,
+            "accept": [{"must_cite": True}],
+            "setup": {
+                "kb": {
+                    "base_corpus": False,
+                    "fixture_docs": [{"doc_id": "eval-policy.md", "title": "P", "content": "24 giờ"}],
+                }
+            },
+        },
+    ]
+    monkeypatch.setattr(uc02, "load_cases", lambda _name: cases)
+    monkeypatch.setattr(uc02, "verify_truth", lambda _cs: [])
+
+    class FakeKB:
+        def available(self):
+            return True, ""
+
+        def rebuild(self, workspace, kb_setup=None):
+            if kb_setup:
+                raise KBSetupBlockedError(
+                    namespace="eval-1-moc-mien-florist-deadbe",
+                    step="fixture_ingest",
+                    status=failed_status,
+                    statuses=[failed_status],
+                )
+            return f"eval-1-{workspace}"
+
+        def doc_ids(self, ns):
+            return {"a.md"}
+
+        def teardown(self, ns):
+            pass
+
+        def close(self):
+            pass
+
+    class FakeAgent:
+        def answer(self, q, history):
+            return {
+                "reply": "Phí ship 25.000đ [1].",
+                "citations": [{"doc_id": "a.md", "section": "S", "quote": "Phí ship 25.000đ"}],
+                "retrieved": [{"doc_id": "a.md", "chunk_index": 0, "text": "Phí ship 25.000đ"}],
+                "reason": None,
+            }
+
+    monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+
+    ctx = Ctx(offline=True, tmp_root=tmp_path)
+    ctx._model = (MagicMock(), "openai:fake")
+    res = uc02.run(ctx)
+
+    assert res.status != "ok"
+    assert res.blocked_reason != ""
+    assert any(c.passed is None and "1" in c.detail for c in res.checks)

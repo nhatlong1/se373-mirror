@@ -16,10 +16,12 @@ import re
 import threading
 import time
 import unicodedata
+from collections.abc import Callable
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import openai
 from langchain_openai import OpenAIEmbeddings
 from pyvi import ViTokenizer
 
@@ -209,6 +211,9 @@ def prepare_sparse_text(text: str) -> str:
 class KnowledgeEmbedder:
     """Generates dense vector embeddings and BM25 sparse vectors."""
 
+    DEFAULT_MAX_RETRIES: int = 3
+    RETRY_BACKOFF_BASE_SECONDS: float = 0.5
+
     def __init__(
         self,
         endpoint_url: str | None = None,
@@ -221,12 +226,14 @@ class KnowledgeEmbedder:
         use_task_prompting: bool | None = None,
         indexing_prompt: str | None = None,
         task_prompts: dict[str, str | None] | None = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
         settings = get_settings()
         self.endpoint_url = (endpoint_url or settings.embedding_endpoint).strip()
         self.model_name = (model_name or settings.embedding_model).strip()
         self.api_key = (api_key or settings.openai_api_key or "none").strip()
         self.batch_size = batch_size
+        self.max_retries = max_retries
         self.slot_gate = slot_gate or EmbeddingSlotGate(capacity=embedding_limit)
 
         self.use_task_prompting: bool = (
@@ -259,7 +266,6 @@ class KnowledgeEmbedder:
         self._http_client = httpx.Client(
             transport=httpx.HTTPTransport(retries=0, verify=False),
             timeout=httpx.Timeout(timeout=30.0, connect=30.0),
-            event_hooks={"response": [self._on_http_response]},
         )
         self._client = OpenAIEmbeddings(
             base_url=self.endpoint_url,
@@ -267,7 +273,7 @@ class KnowledgeEmbedder:
             model=self.model_name,
             http_client=self._http_client,
             check_embedding_ctx_length=False,
-            max_retries=3,
+            max_retries=0,
         )
 
         if sparse_model is not None:
@@ -288,14 +294,80 @@ class KnowledgeEmbedder:
         """Close underlying HTTP client pool cleanly."""
         self._http_client.close()
 
-    def _on_http_response(self, response: httpx.Response) -> None:
-        """Log WARNING on retryable HTTP responses from the embedding endpoint."""
-        if response.status_code >= 500 or response.status_code == 429:
+    def _retry_embed_call[R](
+        self,
+        operation_name: str,
+        call: Callable[[], R],
+    ) -> R:
+        """Execute an embedding call with explicit single-layer retries and structured logging."""
+        for attempt in range(1, self.max_retries + 2):
+            try:
+                return call()
+            except (
+                httpx.TimeoutException,
+                httpx.TransportError,
+                openai.APIConnectionError,
+                openai.APITimeoutError,
+                openai.RateLimitError,
+                openai.InternalServerError,
+            ) as exc:
+                retryable_exc: BaseException = exc
+            except openai.APIStatusError as exc:
+                if exc.status_code < 500 and exc.status_code != 429:
+                    logger.error(
+                        "Embedding call failed (op=%s, target=%s, attempt=%d): %s",
+                        operation_name,
+                        self.endpoint_url,
+                        attempt,
+                        exc,
+                        exc_info=True,
+                    )
+                    raise
+                retryable_exc = exc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500 and exc.response.status_code != 429:
+                    logger.error(
+                        "Embedding call failed (op=%s, target=%s, attempt=%d): %s",
+                        operation_name,
+                        self.endpoint_url,
+                        attempt,
+                        exc,
+                        exc_info=True,
+                    )
+                    raise
+                retryable_exc = exc
+            except Exception as exc:
+                logger.error(
+                    "Embedding call failed (op=%s, target=%s, attempt=%d): %s",
+                    operation_name,
+                    self.endpoint_url,
+                    attempt,
+                    exc,
+                    exc_info=True,
+                )
+                raise
+
+            if attempt > self.max_retries:
+                logger.error(
+                    "Embedding retry exhausted (op=%s, target=%s, attempt=%d): %s",
+                    operation_name,
+                    self.endpoint_url,
+                    attempt,
+                    retryable_exc,
+                    exc_info=retryable_exc,
+                )
+                raise retryable_exc
+
             logger.warning(
-                "Embedding HTTP retryable response (op=embed, target=%s, status=%d)",
+                "Embedding retry (op=%s, target=%s, attempt=%d): %s",
+                operation_name,
                 self.endpoint_url,
-                response.status_code,
+                attempt,
+                retryable_exc,
             )
+            time.sleep(self.RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1)))
+
+        raise RuntimeError(f"Unexpected retry loop exit for {operation_name}")
 
     def _format_indexing_texts(
         self,
@@ -405,17 +477,11 @@ class KnowledgeEmbedder:
         for i in range(0, len(formatted_texts), self.batch_size):
             batch = formatted_texts[i : i + self.batch_size]
             t0 = time.perf_counter()
-            try:
-                with self.slot_gate.batch_slot():
-                    batch_vectors = self._client.embed_documents(batch)
-            except Exception:
-                logger.error(
-                    "Embedding batch failed (op=embed_texts, target=%s, batch_size=%d)",
-                    self.endpoint_url,
-                    len(batch),
-                    exc_info=True,
+            with self.slot_gate.batch_slot():
+                batch_vectors = self._retry_embed_call(
+                    "embed_texts",
+                    lambda current_batch=batch: self._client.embed_documents(current_batch),
                 )
-                raise
             elapsed = time.perf_counter() - t0
             if elapsed > 5.0:
                 logger.warning(
@@ -505,18 +571,13 @@ class KnowledgeEmbedder:
         Returns:
             768-dimensional dense vector coordinates.
         """
+        formatted_query = self._format_query_text(query, task=task)
         t0 = time.perf_counter()
-        try:
-            with self.slot_gate.query_slot():
-                vec = self._client.embed_query(self._format_query_text(query, task=task))
-        except Exception:
-            logger.error(
-                "Embedding query failed (op=embed_query, target=%s, task=%s)",
-                self.endpoint_url,
-                task,
-                exc_info=True,
+        with self.slot_gate.query_slot():
+            vec = self._retry_embed_call(
+                "embed_query",
+                lambda: self._client.embed_query(formatted_query),
             )
-            raise
         elapsed = time.perf_counter() - t0
         if elapsed > 5.0:
             logger.warning(

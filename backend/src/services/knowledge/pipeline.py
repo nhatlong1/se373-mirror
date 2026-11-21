@@ -88,7 +88,8 @@ class IngestionPipeline:
         failed_stage: OperationStage = OperationStage.ACCEPTED,
         doc_state: DocumentState | None = None,
         version: int | None = None,
-        exc: Exception | str | None = None,
+        exc: BaseException | None = None,
+        error_detail: str | None = None,
     ) -> DocumentIngestionStatus:
         """Log failure, report terminal FAILED event, and construct DocumentIngestionStatus."""
         if exc is not None:
@@ -99,7 +100,16 @@ class IngestionPipeline:
                 doc_id,
                 message,
                 exc,
-                exc_info=exc if isinstance(exc, BaseException) else False,
+                exc_info=exc,
+            )
+        elif error_detail is not None:
+            logger.error(
+                "Operation failed [code=%s stage=%s doc_id=%s]: %s (%s)",
+                code,
+                failed_stage,
+                doc_id,
+                message,
+                error_detail,
             )
         else:
             logger.warning(
@@ -320,7 +330,7 @@ class IngestionPipeline:
                     f"Embedding count mismatch for '{doc_id}'.",
                     reporter=reporter,
                     failed_stage=OperationStage.EMBEDDED,
-                    exc=msg,
+                    error_detail=msg,
                 )
             for emb in embeddings:
                 if len(emb) != 768:
@@ -331,7 +341,7 @@ class IngestionPipeline:
                         "Embedding dimension mismatch (expected 768).",
                         reporter=reporter,
                         failed_stage=OperationStage.EMBEDDED,
-                        exc=msg,
+                        error_detail=msg,
                     )
 
             sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
@@ -343,7 +353,7 @@ class IngestionPipeline:
                     f"Sparse embedding count mismatch for '{doc_id}'.",
                     reporter=reporter,
                     failed_stage=OperationStage.EMBEDDED,
-                    exc=msg,
+                    error_detail=msg,
                 )
         except Exception as exc:  # noqa: BLE001
             return self._fail(
