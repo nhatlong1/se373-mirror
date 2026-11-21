@@ -1207,7 +1207,7 @@ class IngestionPipeline:
         report = IngestionReport(workspace_id=workspace_id)
 
         if not dir_path.is_dir():
-            logger.error("Directory not found: %s", directory_path)
+            logger.warning("Directory not found: %s", directory_path)
             report.total_documents = 1
             report.failed_documents = 1
             report.documents.append(

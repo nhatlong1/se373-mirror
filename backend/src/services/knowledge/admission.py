@@ -347,9 +347,7 @@ class AdmissionGate:
         self._release_document_gate(workspace_id, doc_id)
 
     @asynccontextmanager
-    async def admit(
-        self, workspace_id: str, doc_id: str
-    ) -> AsyncGenerator[None, None]:
+    async def admit(self, workspace_id: str, doc_id: str) -> AsyncGenerator[None, None]:
         """Async context manager wrapper around acquire and release.
 
         Args:
@@ -536,7 +534,9 @@ class DirectoryAdmissionSession:
             asyncio.CancelledError: If the directory operation has been cancelled.
         """
         if self._cancelled:
-            raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
+            raise asyncio.CancelledError(
+                f"Directory operation '{self._parent_id}' was cancelled"
+            )
 
         # 1. Document Gate (zero await between check and queue enqueue)
         key = await self._gate._acquire_document_gate(self._workspace_id, doc_id)
@@ -552,13 +552,17 @@ class DirectoryAdmissionSession:
             await self._child_limit_sem.acquire()
             child_sem_acquired = True
             if self._cancelled:
-                raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
+                raise asyncio.CancelledError(
+                    f"Directory operation '{self._parent_id}' was cancelled"
+                )
 
             # 3. Workspace capacity check with shadow slot swapping
             # Synchronous state check inside _swap_lock
             async with self._swap_lock:
                 if self._cancelled:
-                    raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
+                    raise asyncio.CancelledError(
+                        f"Directory operation '{self._parent_id}' was cancelled"
+                    )
                 if self._shadow_slot_held:
                     self._shadow_slot_held = False
                     self._active_children_count += 1
@@ -573,7 +577,9 @@ class DirectoryAdmissionSession:
                 ws_expanded = True
                 async with self._swap_lock:
                     is_waiting_ws = False
-                    self._waiting_children_count = max(0, self._waiting_children_count - 1)
+                    self._waiting_children_count = max(
+                        0, self._waiting_children_count - 1
+                    )
                     self._active_children_count += 1
 
             # 4. Global Slot with fair scheduling
@@ -582,24 +588,38 @@ class DirectoryAdmissionSession:
             if ws_expanded:
                 async with self._swap_lock:
                     if not is_waiting_ws:
-                        self._active_children_count = max(0, self._active_children_count - 1)
+                        self._active_children_count = max(
+                            0, self._active_children_count - 1
+                        )
                     else:
-                        self._waiting_children_count = max(0, self._waiting_children_count - 1)
+                        self._waiting_children_count = max(
+                            0, self._waiting_children_count - 1
+                        )
 
-                    if self._active_children_count == 0 and self._waiting_children_count == 0:
+                    if (
+                        self._active_children_count == 0
+                        and self._waiting_children_count == 0
+                    ):
                         self._shadow_slot_held = True
                     else:
                         self._gate._release_ws_slot(self._workspace_id)
             elif held_shadow:
                 async with self._swap_lock:
-                    self._active_children_count = max(0, self._active_children_count - 1)
-                    if self._active_children_count == 0 and self._waiting_children_count == 0:
+                    self._active_children_count = max(
+                        0, self._active_children_count - 1
+                    )
+                    if (
+                        self._active_children_count == 0
+                        and self._waiting_children_count == 0
+                    ):
                         self._shadow_slot_held = True
                     else:
                         self._gate._release_ws_slot(self._workspace_id)
             elif is_waiting_ws:
                 async with self._swap_lock:
-                    self._waiting_children_count = max(0, self._waiting_children_count - 1)
+                    self._waiting_children_count = max(
+                        0, self._waiting_children_count - 1
+                    )
 
             if child_sem_acquired:
                 self._child_limit_sem.release()
@@ -631,9 +651,7 @@ class DirectoryAdmissionSession:
         self._gate._release_document_gate(self._workspace_id, doc_id)
 
     @asynccontextmanager
-    async def admit_child(
-        self, doc_id: str
-    ) -> AsyncGenerator[None, None]:
+    async def admit_child(self, doc_id: str) -> AsyncGenerator[None, None]:
         """Context manager for acquiring and releasing a directory child task.
 
         Args:

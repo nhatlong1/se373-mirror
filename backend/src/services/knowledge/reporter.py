@@ -134,7 +134,11 @@ class ThreadSafeReporter:
         try:
             self.on_event(event)
         except Exception:
-            logger.exception("Swallowed unhandled exception in on_event callback for op %s", self.op_id)
+            logger.warning(
+                "Swallowed unhandled exception in on_event callback for op %s",
+                self.op_id,
+                exc_info=True,
+            )
 
     def _create_event(
         self,

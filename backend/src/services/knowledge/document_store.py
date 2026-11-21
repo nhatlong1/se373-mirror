@@ -809,7 +809,7 @@ class DocumentStore:
             detail={"error": error_message},
         )
         self._write_audit_event(bucket, doc_key, audit_event)
-        logger.info(
+        logger.warning(
             "Document '%s' recorded INDEX_FAILED (version=%d, ws=%s): %s",
             norm_doc_id,
             version,

@@ -393,7 +393,7 @@ class KnowledgeRetriever:
                 )
                 kept_chunks.append(chunk)
             except (ValueError, ValidationError) as exc:
-                logger.error(
+                logger.warning(
                     "Skipping candidate point '%s': payload deserialization failed: %s",
                     getattr(point, "id", None),
                     exc,

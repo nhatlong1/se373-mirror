@@ -135,8 +135,10 @@ class OperationsRegistry:
             try:
                 cb(event)
             except Exception:
-                logger.exception(
-                    "Swallowed error in subscriber callback for op %s", event.op_id
+                logger.warning(
+                    "Swallowed error in subscriber callback for op %s",
+                    event.op_id,
+                    exc_info=True,
                 )
 
     def get(self, op_id: str) -> OperationEvent | None:
@@ -297,8 +299,10 @@ class OperationsRegistry:
             try:
                 callback(event)
             except Exception:
-                logger.exception(
-                    "Swallowed error in replay callback for op %s", event.op_id
+                logger.warning(
+                    "Swallowed error in replay callback for op %s",
+                    event.op_id,
+                    exc_info=True,
                 )
 
         def unsubscribe() -> None:

@@ -435,7 +435,7 @@ def test_candidate_vector_formats_numpy_and_tuple():
 
 
 def test_candidate_with_missing_or_invalid_payload_is_skipped_and_logged(caplog):
-    """Candidate points with None or invalid payload are skipped and logged as errors."""
+    """Candidate points with None or invalid payload are skipped and logged as warnings."""
     mock_vs = MagicMock()
     mock_emb = MagicMock()
 
@@ -457,7 +457,7 @@ def test_candidate_with_missing_or_invalid_payload_is_skipped_and_logged(caplog)
     mock_vs.hybrid_query.return_value = [p_missing, p_invalid, p_valid]
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         result = retriever.query(
             workspace_id="ws-test",
             query_text="test missing payload",
@@ -469,11 +469,11 @@ def test_candidate_with_missing_or_invalid_payload_is_skipped_and_logged(caplog)
     assert len(result.chunks) == 1
     assert result.chunks[0].chunk_metadata.doc_id == "doc-valid"
 
-    error_messages = [r.message for r in caplog.records if r.levelname == "ERROR"]
-    assert any("p-none" in msg and "has no payload" in msg for msg in error_messages)
+    warning_messages = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert any("p-none" in msg and "has no payload" in msg for msg in warning_messages)
     assert any(
         "p-corrupt" in msg and "validation error" in msg.lower()
-        for msg in error_messages
+        for msg in warning_messages
     )
 
 

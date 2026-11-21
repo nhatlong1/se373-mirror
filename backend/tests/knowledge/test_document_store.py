@@ -980,7 +980,7 @@ def test_document_store_s3_retry_exhaustion_logs_error(caplog: pytest.LogCapture
 def test_document_store_lifecycle_audit_logs_and_client_error(
     doc_store: DocumentStore, caplog: pytest.LogCaptureFixture
 ):
-    """Lifecycle transitions emit INFO audit logs; unexpected ClientError emits ERROR."""
+    """Successful lifecycle transitions emit INFO; failure transitions emit WARNING; unexpected ClientError emits ERROR."""
     ws = "ws-audit-log"
     with caplog.at_level(logging.INFO, logger="services.knowledge.document_store"):
         caplog.clear()
@@ -1002,8 +1002,11 @@ def test_document_store_lifecycle_audit_logs_and_client_error(
         doc_store.rollback(ws, "rb.md", 1, "actor")
 
         info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        warn_msgs = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
         assert any("ACTIVE" in m and "policy.md" in m for m in info_msgs)
-        assert any("INDEX_FAILED" in m and "policy.md" in m for m in info_msgs)
+        assert any("INDEX_FAILED" in m and "policy.md" in m for m in warn_msgs)
         assert any("RETRACTED" in m and "policy.md" in m for m in info_msgs)
         assert any("DELETED" in m and "policy.md" in m for m in info_msgs)
         assert any("rollback" in m.lower() and "rb.md" in m for m in info_msgs)
