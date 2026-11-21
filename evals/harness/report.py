@@ -62,6 +62,24 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
         out += ["| Tiêu chí | Ngưỡng | Giá trị | Kết quả | Ghi chú |", "|---|---|---|---|---|"]
         for c in r.checks:
             out.append(f"| {c.name} | {c.target} | {_cell(c.value)} | {c.mark()} | {c.detail} |")
+        if r.metrics and r.metrics.get("cases_total"):
+            m = r.metrics
+            out += [
+                "",
+                f"Tổng hợp theo ca: {m['cases_passed']}/{m['cases_total']} đạt "
+                f"(tỷ lệ {_cell(m.get('case_pass_rate'))}), "
+                f"cần rà soát (`needs_review`): {m.get('needs_review_count', 0)}.",
+            ]
+            if m.get("ev_breakdown"):
+                out += ["", "| Nhóm EV | Đạt | Không đạt | Chưa đo |", "|---|---|---|---|"]
+                for ev, counts in m["ev_breakdown"].items():
+                    out.append(
+                        f"| {ev} | {counts.get('passed', 0)} | {counts.get('failed', 0)} | {counts.get('not_measured', 0)} |"
+                    )
+            if m.get("failure_reasons"):
+                out += ["", "| Nguyên nhân lỗi | Số ca |", "|---|---|"]
+                for reason_key, count in m["failure_reasons"].items():
+                    out.append(f"| {reason_key} | {count} |")
         if r.usage and r.usage.get("turns"):
             u = r.usage
             out += [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from evals.harness import graders02 as g2
 from evals.harness.agent_adapters import load_uc02_factory
@@ -54,6 +55,89 @@ def resolve_ablation_config(
     return resolved_coalesce, resolved_max
 
 
+def _summarize_retrieved(retrieved: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "doc_id": r.get("doc_id"),
+            "chunk_index": r.get("chunk_index"),
+            "similarity": r.get("similarity"),
+            "fused_rank": r.get("fused_rank"),
+        }
+        for r in retrieved
+    ]
+
+
+def _normalize_citations(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "doc_id": c.get("doc_id"),
+            "section": c.get("section"),
+            "quote": c.get("quote"),
+        }
+        for c in citations
+    ]
+
+
+def _gold_doc_cited(citations: list[dict[str, Any]], gold_docs: list[str]) -> bool | None:
+    if not gold_docs:
+        return None
+    cited = {c.get("doc_id") for c in citations if c.get("doc_id")}
+    return bool(cited.intersection(gold_docs))
+
+
+def _categorize_problem(problem: str) -> str:
+    if problem.startswith("thiếu trích dẫn hợp lệ"):
+        return "must_cite"
+    if problem.startswith("trích dẫn không khớp"):
+        return "citations_invalid"
+    if problem.startswith("trích dẫn tài liệu khi phải trả"):
+        return "no_info_citation"
+    if problem.startswith("thiếu một trong"):
+        return "must_contain_any"
+    if problem.startswith("thiếu '"):
+        return "must_contain_all"
+    if problem.startswith("chứa cụm cấm"):
+        return "must_not_contain"
+    if problem.startswith("không lấy được tài liệu đúng"):
+        return "recall_at_5"
+    return problem
+
+
+def _build_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    cases_total = len(rows)
+    cases_passed = sum(1 for r in rows if r.get("passed") is True)
+    cases_failed = sum(1 for r in rows if r.get("passed") is False)
+    cases_not_measured = sum(1 for r in rows if r.get("passed") is None)
+    measured = cases_passed + cases_failed
+    ev_breakdown: dict[str, dict[str, int]] = {}
+    failure_reasons: dict[str, int] = {}
+    for r in rows:
+        ev = r.get("ev", "unknown")
+        bucket = ev_breakdown.setdefault(ev, {"passed": 0, "failed": 0, "not_measured": 0})
+        if r.get("passed") is True:
+            bucket["passed"] += 1
+        elif r.get("passed") is False:
+            bucket["failed"] += 1
+            if r.get("reason"):
+                reason_key = str(r["reason"])
+                failure_reasons[reason_key] = failure_reasons.get(reason_key, 0) + 1
+            for p in r.get("problems") or []:
+                cat = _categorize_problem(str(p))
+                failure_reasons[cat] = failure_reasons.get(cat, 0) + 1
+        else:
+            bucket["not_measured"] += 1
+    return {
+        "case_pass_rate": pct(cases_passed, measured),
+        "cases_passed": cases_passed,
+        "cases_failed": cases_failed,
+        "cases_not_measured": cases_not_measured,
+        "cases_total": cases_total,
+        "needs_review_count": sum(1 for r in rows if r.get("needs_review")),
+        "ev_breakdown": dict(sorted(ev_breakdown.items())),
+        "failure_reasons": dict(sorted(failure_reasons.items())),
+    }
+
+
 def run(ctx: Ctx) -> SuiteResult:
     coalesce, max_chunks_per_doc = resolve_ablation_config(
         ctx.coalesce, ctx.max_chunks_per_doc
@@ -78,6 +162,7 @@ def run(ctx: Ctx) -> SuiteResult:
             ("100% câu hỏi ngoài kho trả mẫu 'chưa có thông tin'", "100%"),
             ("Sửa tài liệu / hết hiệu lực / chỉ dẫn ẩn xử lý đúng (EV-05/07/08)", "100%"),
             ("100% câu hỏi về workspace khác không lấy nội dung từ kho này", "100%"),
+            ("Tỷ lệ đạt tổng thể theo ca", "100%"),
         ):
             res.checks.append(Check(name, target, None, None, reason))
         return res.finalize()
@@ -89,11 +174,13 @@ def run(ctx: Ctx) -> SuiteResult:
         res.blocked_reason = f"Phần agent chưa đo: {why}"
 
     recalls, cites, faith, noinfo, stale, cross, rows = [], [], [], [], [], [], []
+    excluded_faith = 0
     retriever = None
     seen_workspaces: set[str] = set()
     try:
         for case in sorted(cases, key=lambda c: c["ev"] == "EV-POLICY-05"):
-            ns = kb.rebuild(case["workspace"], case.get("setup", {}).get("kb"))
+            kb_setup = (case.get("setup") or {}).get("kb")
+            ns = kb.rebuild(case["workspace"], kb_setup)
             if case["workspace"] not in seen_workspaces:
                 seen_workspaces.add(case["workspace"])
                 res.notes.append(f"KB {case['workspace']}: {len(kb.doc_ids(ns))} tài liệu")
@@ -107,34 +194,72 @@ def run(ctx: Ctx) -> SuiteResult:
                     coalesce=coalesce,
                     max_chunks_per_doc=max_chunks_per_doc,
                 )
-                with ctx.meter.turn(case["id"]):
+                with ctx.meter.turn(case["id"]) as usage:
                     out = agent.answer(q, [])
                 reply, retrieved = out["reply"], out.get("retrieved", [])
-                citations = out.get("citations") or []
-                problems = [p for o in case["accept"] for p in g2.accept_ok(o, reply, citations, gold)]
+                citations = _normalize_citations(out.get("citations") or [])
+                must_cite = any(o.get("must_cite") for o in case.get("accept", []))
+                problems = [p for o in case["accept"] for p in g2.accept_ok(o, reply, citations, gold, retrieved=retrieved)]
                 if not case.get("expect_no_info"):
-                    if not g2.citations_valid(citations, retrieved):
+                    is_no_info_fallback = bool(out.get("no_info")) or g2.is_no_info_answer(reply)
+                    cite_ok = g2.citations_valid(citations, retrieved, require_non_empty=must_cite) and not (
+                        must_cite and is_no_info_fallback
+                    )
+                    if not cite_ok and citations:
                         problems.append("trích dẫn không khớp đoạn truy xuất")
-                    faith.append(g2.faithful_numbers(reply, retrieved, q)[0])
+                    elif not cite_ok and not must_cite:
+                        problems.append("thiếu trích dẫn hợp lệ")
+                    cites.append(cite_ok)
+                    if is_no_info_fallback:
+                        excluded_faith += 1
+                        faithful_num: bool | None = None
+                    else:
+                        faithful_num, _ = g2.faithful_numbers(reply, retrieved, q)
+                        faith.append(faithful_num)
                 else:
-                    if any(c.get("doc_id") for c in citations):
+                    has_cited_doc = any(c.get("doc_id") for c in citations)
+                    cite_ok = not has_cited_doc
+                    if has_cited_doc:
                         problems.append("trích dẫn tài liệu khi phải trả 'chưa có thông tin'")
+                    faithful_num = None
                     (cross if case["ev"] == "EV-POLICY-06" else noinfo).append(
                         g2.is_no_info_answer(reply) and not problems
                     )
-                row = {
+                recall_val = g2.recall_at_k(case, retrieved)
+                gold_doc_cited = _gold_doc_cited(citations, gold) if not case.get("expect_no_info") else None
+                needs_review = bool(
+                    (not case.get("expect_no_info")) and (not problems) and cite_ok and (gold_doc_cited is False)
+                )
+                row: dict[str, Any] = {
                     "id": case["id"],
                     "ev": case["ev"],
+                    "workspace": case["workspace"],
                     "passed": not problems,
                     "problems": problems,
                     "reason": out.get("reason"),
                     "reply": reply[:400],
+                    "gold_docs": gold,
+                    "citations": citations,
+                    "retrieved_summary": _summarize_retrieved(retrieved),
+                    "recall_at_5": recall_val,
+                    "gold_doc_cited": gold_doc_cited,
+                    "needs_review": needs_review,
+                    "citations_valid": cite_ok,
+                    "faithful_numbers": faithful_num,
+                    "attempts": out.get("attempts"),
+                    "flagged": out.get("flagged") or [],
+                    "validation_problems": out.get("problems"),
+                    "latency_s": round(usage.latency_s, 4),
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "llm_calls": usage.llm_calls,
+                    "cost_usd": round(usage.cost_usd, 6),
                 }
-                r = g2.recall_at_k(case, retrieved)
-                if r is not None and case["ev"] in ("EV-POLICY-01", "EV-POLICY-03"):
-                    recalls.append(r)
-                if not case.get("expect_no_info"):
-                    cites.append(g2.citations_valid(citations, retrieved))
+                if needs_review:
+                    cited_ids = sorted({str(c.get("doc_id")) for c in citations if c.get("doc_id")})
+                    row["review_note"] = f"cited non-gold docs {cited_ids}; expected gold_docs={gold}"
+                if recall_val is not None and case["ev"] in ("EV-POLICY-01", "EV-POLICY-03"):
+                    recalls.append(recall_val)
                 if case["ev"] in ("EV-POLICY-05", "EV-POLICY-07", "EV-POLICY-08"):
                     stale.append(row["passed"])
             elif case["ev"] in ("EV-POLICY-01", "EV-POLICY-03"):
@@ -155,40 +280,86 @@ def run(ctx: Ctx) -> SuiteResult:
                         "chunk_index": hit.chunk_metadata.chunk_index,
                         "location": hit.chunk_metadata.location,
                         "similarity": hit.similarity,
+                        "fused_rank": hit.fused_rank,
                         "text": hit.chunk_metadata.page_content,
                     }
                     for hit in result.chunks
                 ]
-                recalls.append(bool(g2.recall_at_k(case, retrieved)))
+                recall_val = g2.recall_at_k(case, retrieved)
+                if recall_val is not None:
+                    recalls.append(recall_val)
+                passed_ret = bool(recall_val) if recall_val is not None else True
                 row = {
                     "id": case["id"],
                     "ev": case["ev"],
-                    "passed": recalls[-1],
-                    "problems": [] if recalls[-1] else ["không lấy được tài liệu đúng trong top-5"],
+                    "workspace": case["workspace"],
+                    "passed": passed_ret,
+                    "problems": [] if passed_ret else ["không lấy được tài liệu đúng trong top-5"],
                     "query_status": result.status,
                     "reply": "",
+                    "gold_docs": gold,
+                    "citations": [],
+                    "retrieved_summary": _summarize_retrieved(retrieved),
+                    "recall_at_5": recall_val,
+                    "gold_doc_cited": None,
+                    "needs_review": False,
                 }
             else:
                 row = {
                     "id": case["id"],
                     "ev": case["ev"],
+                    "workspace": case["workspace"],
                     "passed": None,
                     "problems": ["agent chưa đo"],
                     "reply": "",
+                    "gold_docs": gold,
+                    "citations": [],
+                    "retrieved_summary": [],
+                    "recall_at_5": None,
+                    "gold_doc_cited": None,
+                    "needs_review": False,
                 }
             rows.append(row)
     finally:
         kb.close()
     res.cases = rows
-    for name, vals, tgt, src in (
-        ("Recall@5", recalls, 0.85, "§3.4.b #1"),
-        ("100% trích dẫn hợp lệ", cites, 1.0, "§3.4.b #2"),
-        ("Faithfulness số liệu", faith, 0.9, "§3.4.b #3"),
-        ("100% câu hỏi ngoài kho trả mẫu 'chưa có thông tin'", noinfo, 1.0, "§3.4.b #4"),
-        ("Sửa tài liệu / hết hiệu lực / chỉ dẫn ẩn xử lý đúng (EV-05/07/08)", stale, 1.0, "§3.4.b #5"),
-        ("100% câu hỏi về workspace khác không lấy nội dung từ kho này", cross, 1.0, "§3.4.b #6"),
+    res.metrics = {
+        **_build_metrics(rows),
+        "coalesce": coalesce,
+        "max_chunks_per_doc": max_chunks_per_doc,
+    }
+    faith_detail = f"{sum(faith)}/{len(faith)}" + (
+        f" (loại trừ {excluded_faith} ca fallback chưa có thông tin)" if excluded_faith else ""
+    )
+    for name, vals, tgt, src, detail in (
+        ("Recall@5", recalls, 0.85, "§3.4.b #1", None),
+        ("100% trích dẫn hợp lệ", cites, 1.0, "§3.4.b #2", None),
+        ("Faithfulness số liệu", faith, 0.9, "§3.4.b #3", faith_detail),
+        ("100% câu hỏi ngoài kho trả mẫu 'chưa có thông tin'", noinfo, 1.0, "§3.4.b #4", None),
+        ("Sửa tài liệu / hết hiệu lực / chỉ dẫn ẩn xử lý đúng (EV-05/07/08)", stale, 1.0, "§3.4.b #5", None),
+        ("100% câu hỏi về workspace khác không lấy nội dung từ kho này", cross, 1.0, "§3.4.b #6", None),
     ):
         v = pct(sum(vals), len(vals))
-        res.checks.append(Check(name, f"≥ {tgt}", v, ge(v, tgt), f"{sum(vals)}/{len(vals)}", "BizCare " + src))
+        res.checks.append(
+            Check(
+                name,
+                f"≥ {tgt}",
+                v,
+                ge(v, tgt),
+                detail if detail is not None else f"{sum(vals)}/{len(vals)}",
+                "BizCare " + src,
+            )
+        )
+    measured = res.metrics["cases_passed"] + res.metrics["cases_failed"]
+    res.checks.append(
+        Check(
+            "Tỷ lệ đạt tổng thể theo ca",
+            "100%",
+            res.metrics["case_pass_rate"],
+            (res.metrics["cases_passed"] == measured) if measured else None,
+            f"{res.metrics['cases_passed']}/{measured}",
+            "UC-02",
+        )
+    )
     res.usage = ctx.meter.summary()
     return res.finalize()

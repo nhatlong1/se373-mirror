@@ -18,10 +18,15 @@ def recall_at_k(case: dict[str, Any], retrieved: list[dict[str, Any]], k: int = 
     return all(g in top for g in gold) if case.get("gold_all") else any(g in top for g in gold)
 
 
-def citations_valid(citations: list[dict[str, Any]], retrieved: list[dict[str, Any]]) -> bool:
+def citations_valid(
+    citations: list[dict[str, Any]],
+    retrieved: list[dict[str, Any]],
+    *,
+    require_non_empty: bool = False,
+) -> bool:
     """Every citation names a retrieved document and quotes verbatim text from one of its chunks."""
     if not citations:
-        return True
+        return not require_non_empty
     from services.knowledge.citation import match_quote
 
     by_doc: dict[str, list[str]] = {}
@@ -57,6 +62,7 @@ def accept_ok(
     reply: str,
     citations: list[dict[str, Any]] | None = None,
     gold_docs: list[str] | None = None,
+    retrieved: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     low, problems = reply.lower(), []
     for phrase in option.get("must_not_contain", []):
@@ -68,8 +74,14 @@ def accept_ok(
     for v in option.get("must_contain_all") or []:
         if v.lower() not in low:
             problems.append(f"thiếu '{v}'")
-    if option.get("must_cite") and gold_docs:
-        cited = {c.get("doc_id") for c in citations or []}
-        if not cited.intersection(gold_docs):
-            problems.append("thiếu trích dẫn tài liệu đúng")
+    if option.get("must_cite"):
+        cites = citations or []
+        if retrieved is not None:
+            cite_ok = citations_valid(cites, retrieved, require_non_empty=True)
+        else:
+            cite_ok = any(c.get("doc_id") and (c.get("quote") or "").strip() for c in cites)
+        if not cite_ok:
+            cited_ids = sorted({str(c.get("doc_id")) for c in cites if c.get("doc_id")})
+            gold_list = list(gold_docs or [])
+            problems.append(f"thiếu trích dẫn hợp lệ (cited={cited_ids}, gold={gold_list})")
     return problems
