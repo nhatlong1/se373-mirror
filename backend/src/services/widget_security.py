@@ -5,8 +5,15 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
+from core.config import (
+    DEFAULT_WIDGET_HOST_DOMAIN,
+    WIDGET_FILE,
+    ConfigError,
+    workspace_file,
+)
 from core.exceptions import ForbiddenError, UnauthorizedError
 
 
@@ -17,42 +24,15 @@ class WorkspaceSecurityConfig:
     allowed_domains: list[str]
 
 
-# Pre-seeded workspace public keys and domain allowlists (de_tai_03 §1.5, BizCare §6)
-WORKSPACE_SECURITY_REGISTRY: dict[str, WorkspaceSecurityConfig] = {
-    "moc-mien-florist": WorkspaceSecurityConfig(
-        workspace_id="moc-mien-florist",
-        public_key="pk_live_moc_mien_florist_98f12",
-        allowed_domains=[
-            "localhost",
-            "127.0.0.1",
-            "mocmien.vn",
-            "tiemhoamocmien.com",
-            "demo.bizcare.vn",
-        ],
-    ),
-    "iron-viet-fitness": WorkspaceSecurityConfig(
-        workspace_id="iron-viet-fitness",
-        public_key="pk_live_iron_viet_fitness_42e61",
-        allowed_domains=[
-            "localhost",
-            "127.0.0.1",
-            "ironviet.vn",
-            "ironvietfitness.com",
-            "demo.bizcare.vn",
-        ],
-    ),
-}
-
-
 def clean_domain(raw_domain: str | None) -> str:
     """Normalize a domain string by stripping scheme, port and paths without regex."""
     if not raw_domain:
         return ""
     d = raw_domain.strip().lower()
-    if d.startswith("http://"):
-        d = d[7:]
-    elif d.startswith("https://"):
-        d = d[8:]
+    if "://" in d:
+        scheme, rest = d.split("://", 1)
+        if scheme in ("http", "https"):
+            d = rest
 
     # Remove path if present
     if "/" in d:
@@ -81,9 +61,22 @@ def is_domain_allowed(host_domain: str, allowed_domains: list[str]) -> bool:
 
 
 def get_workspace_security_config(workspace_id: str) -> WorkspaceSecurityConfig | None:
-    """Retrieve workspace security configuration."""
+    """Retrieve workspace security configuration from `<workspace>/widget.json`."""
     clean_ws = workspace_id.strip()
-    return WORKSPACE_SECURITY_REGISTRY.get(clean_ws)
+    if not clean_ws:
+        return None
+    try:
+        path = workspace_file(clean_ws, WIDGET_FILE)
+    except ConfigError:
+        return None
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return WorkspaceSecurityConfig(
+        workspace_id=str(data.get("workspace_id") or clean_ws),
+        public_key=str(data["public_key"]),
+        allowed_domains=[str(d) for d in data.get("allowed_domains", [])],
+    )
 
 
 def verify_widget_access(
@@ -110,7 +103,7 @@ def verify_widget_access(
         )
 
     # 2. Verify domain allowlist
-    effective_domain = clean_domain(host_domain) or "localhost"
+    effective_domain = clean_domain(host_domain) or DEFAULT_WIDGET_HOST_DOMAIN
     if not is_domain_allowed(effective_domain, config.allowed_domains):
         raise ForbiddenError(
             detail=(
