@@ -109,7 +109,13 @@ class FaqAgent:
         top_k: int = TOP_K,
         relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
         max_attempts: int = MAX_ATTEMPTS,
+        coalesce: bool = True,
+        max_chunks_per_doc: int = 3,
     ) -> None:
+        if max_chunks_per_doc < 1:
+            raise ValueError(
+                f"max_chunks_per_doc must be >= 1, got {max_chunks_per_doc!r}"
+            )
         self.workspace_id = workspace_id
         # Eval dùng namespace riêng (eval-<run>-<ws>); app dùng chính workspace_id.
         self.namespace = kb_namespace or workspace_id
@@ -124,6 +130,8 @@ class FaqAgent:
         self.top_k = top_k
         self.relevance_threshold = relevance_threshold
         self.max_attempts = max_attempts
+        self.coalesce = coalesce
+        self.max_chunks_per_doc = max_chunks_per_doc
 
     # ------------------------------------------------------------------ parts
     @property
@@ -204,6 +212,8 @@ class FaqAgent:
                 query_text=query_text,
                 top_k=self.top_k,
                 relevance_threshold=self.relevance_threshold,
+                coalesce=self.coalesce,
+                max_chunks_per_doc=self.max_chunks_per_doc,
             )
             hits = query_result.chunks
         else:
@@ -274,7 +284,18 @@ class FaqAgent:
 
 
 def create(
-    workspace_id: str, kb_namespace: str | None = None, llm: Any = None
+    workspace_id: str,
+    kb_namespace: str | None = None,
+    llm: Any = None,
+    *,
+    coalesce: bool = True,
+    max_chunks_per_doc: int = 3,
 ) -> FaqAgent:
     """Factory following the UC02_AGENT / EVAL_UC02_AGENT contract."""
-    return FaqAgent(workspace_id, kb_namespace, llm)
+    return FaqAgent(
+        workspace_id,
+        kb_namespace,
+        llm,
+        coalesce=coalesce,
+        max_chunks_per_doc=max_chunks_per_doc,
+    )

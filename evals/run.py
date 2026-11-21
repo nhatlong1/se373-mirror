@@ -34,6 +34,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--freeze", action="store_true", help="đóng băng dataset (cần --reason)")
     ap.add_argument("--reason", default="")
     ap.add_argument("--force", action="store_true", help="đóng băng dù chưa đạt (không khuyến khích)")
+    ap.add_argument(
+        "--coalesce",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="bật/tắt gộp chunk cùng tài liệu ở UC-02 (mặc định: theo EVAL_UC02_COALESCE hoặc bật)",
+    )
+    ap.add_argument(
+        "--max-chunks-per-doc",
+        type=int,
+        default=None,
+        help="số chunk tối đa mỗi tài liệu khi gộp ở UC-02 (C >= 1, mặc định: theo EVAL_UC02_MAX_CHUNKS_PER_DOC hoặc 3)",
+    )
     a = ap.parse_args(argv)
 
     if a.freeze:
@@ -58,10 +70,21 @@ def main(argv: list[str] | None = None) -> int:
     if drift:
         print("CẢNH BÁO dataset khác bản đóng băng:", *drift, sep="\n  ", file=sys.stderr)
 
+    if a.max_chunks_per_doc is not None and a.max_chunks_per_doc < 1:
+        raise ValueError(
+            f"max_chunks_per_doc must be >= 1, got {a.max_chunks_per_doc!r}"
+        )
+
     from evals.harness.suites.base import Ctx
 
     with tempfile.TemporaryDirectory(prefix="evalrun_") as tmp:
-        ctx = Ctx(offline=a.offline, only=a.only, tmp_root=Path(tmp))
+        ctx = Ctx(
+            offline=a.offline,
+            only=a.only,
+            tmp_root=Path(tmp),
+            coalesce=a.coalesce,
+            max_chunks_per_doc=a.max_chunks_per_doc,
+        )
         results: list[SuiteResult] = []
         for name in names:
             print(f"== {name} ...", flush=True)

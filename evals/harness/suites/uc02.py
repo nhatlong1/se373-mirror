@@ -2,15 +2,65 @@
 
 from __future__ import annotations
 
+import os
+
 from evals.harness import graders02 as g2
 from evals.harness.agent_adapters import load_uc02_factory
 from evals.harness.loader import load_cases, verify_truth
 from evals.harness.results import Check, SuiteResult
 from evals.harness.suites.base import Ctx, ge, pct
 
+DEFAULT_COALESCE = True
+DEFAULT_MAX_CHUNKS_PER_DOC = 3
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be a boolean (0/1/true/false), got {raw!r}")
+
+
+def resolve_ablation_config(
+    coalesce: bool | None = None,
+    max_chunks_per_doc: int | None = None,
+) -> tuple[bool, int]:
+    """Resolve UC-02 coalescing ablation settings from explicit args or env vars."""
+    resolved_coalesce = (
+        coalesce
+        if coalesce is not None
+        else _parse_bool_env("EVAL_UC02_COALESCE", DEFAULT_COALESCE)
+    )
+    if max_chunks_per_doc is not None:
+        resolved_max = max_chunks_per_doc
+    else:
+        raw_max = os.getenv("EVAL_UC02_MAX_CHUNKS_PER_DOC")
+        if raw_max is None or not raw_max.strip():
+            resolved_max = DEFAULT_MAX_CHUNKS_PER_DOC
+        else:
+            try:
+                resolved_max = int(raw_max.strip())
+            except ValueError as exc:
+                raise ValueError(
+                    f"EVAL_UC02_MAX_CHUNKS_PER_DOC must be an integer >= 1, got {raw_max!r}"
+                ) from exc
+    if resolved_max < 1:
+        raise ValueError(f"max_chunks_per_doc must be >= 1, got {resolved_max!r}")
+    return resolved_coalesce, resolved_max
+
 
 def run(ctx: Ctx) -> SuiteResult:
+    coalesce, max_chunks_per_doc = resolve_ablation_config(
+        ctx.coalesce, ctx.max_chunks_per_doc
+    )
     res = SuiteResult("uc02", "Trả lời FAQ và chính sách có trích dẫn")
+    res.metrics["coalesce"] = coalesce
+    res.metrics["max_chunks_per_doc"] = max_chunks_per_doc
     cases = ctx.pick(load_cases("uc02"))
     bad = verify_truth(cases)
     res.checks.append(Check("Sự thật trong đáp án khớp dữ liệu mẫu (policy/meta/data.json)", "0 sai lệch", len(bad), not bad, "; ".join(bad[:3]), "tự kiểm"))
@@ -50,7 +100,13 @@ def run(ctx: Ctx) -> SuiteResult:
             q = case["messages"][-1]["text"]
             gold = case.get("gold_docs") or []
             if agent_ready:
-                agent = factory(case["workspace"], ns, ctx.model)
+                agent = factory(
+                    case["workspace"],
+                    ns,
+                    ctx.model,
+                    coalesce=coalesce,
+                    max_chunks_per_doc=max_chunks_per_doc,
+                )
                 with ctx.meter.turn(case["id"]):
                     out = agent.answer(q, [])
                 reply, retrieved = out["reply"], out.get("retrieved", [])
@@ -86,7 +142,13 @@ def run(ctx: Ctx) -> SuiteResult:
                     from services.knowledge.retriever import KnowledgeRetriever
 
                     retriever = KnowledgeRetriever()
-                result = retriever.query(ns, q, top_k=5)
+                result = retriever.query(
+                    ns,
+                    q,
+                    top_k=5,
+                    coalesce=coalesce,
+                    max_chunks_per_doc=max_chunks_per_doc,
+                )
                 retrieved = [
                     {
                         "doc_id": hit.chunk_metadata.doc_id,

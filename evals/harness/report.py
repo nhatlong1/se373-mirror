@@ -54,6 +54,9 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
     out += ["", "## Chỉ số theo từng use case", ""]
     for r in results:
         out += [f"### {r.uc} — {r.title}  (`{r.status}`)", ""]
+        if r.metrics:
+            metrics_str = ", ".join(f"`{k}={_cell(v)}`" for k, v in r.metrics.items())
+            out += [f"- Cấu hình / chỉ số: {metrics_str}", ""]
         if r.blocked_reason:
             out += [f"> **Chưa đo đầy đủ:** {r.blocked_reason}", ""]
         out += ["| Tiêu chí | Ngưỡng | Giá trị | Kết quả | Ghi chú |", "|---|---|---|---|---|"]
