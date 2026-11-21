@@ -3,7 +3,7 @@
 - wrong code or wrong phone: 100% blocked, the result contains NO data, fixed message;
 - max_failed_verifications failures (from /meta) in one conversation locks it, including for write tools;
 - API returns the wrong record / non-standard data / 500 error / timeout: no data is passed to the LLM;
-- 5-second timeout, at most 2 retries.
+- 5-second timeout, at most 2 retries (BizCare defaults from core/config.py).
 """
 
 import json
@@ -20,11 +20,8 @@ from tools import (
     ToolService,
     TurnContext,
 )
-from tools.api_client import (
-    DEFAULT_MAX_RETRIES,
-    DEFAULT_TIMEOUT_SECONDS,
-    BusinessApiClient,
-)
+from core.config import DEFAULT_TOOL_MAX_RETRIES, DEFAULT_TOOL_TIMEOUT_SECONDS
+from tools.api_client import BusinessApiClient
 from tools.langchain_tools import build_tools
 from tools.workspace import Workspace, WorkspaceUnavailable, load_workspace
 
@@ -238,12 +235,17 @@ def test_invalid_args_are_blocked_before_any_api_call(name, args, hint):
 # ============================================================================ timeout / retry
 
 
-def test_client_from_config_uses_5s_timeout_and_2_retries(monkeypatch):
+def test_client_from_config_uses_5s_timeout_and_2_retries(monkeypatch, tmp_path):
+    monkeypatch.delenv("TOOL_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("TOOL_MAX_RETRIES", raising=False)
+    monkeypatch.setenv(
+        "WORKSPACE_CONFIG_DIR", str(tmp_path)
+    )  # no saved meta.json to fall back on
     monkeypatch.setenv("WORKSPACE_API_URLS", f"{MM}=http://127.0.0.1:9")
     with pytest.raises(WorkspaceUnavailable):  # không có server nào ở địa chỉ này
         load_workspace(MM, refresh=True)
     client = BusinessApiClient("http://127.0.0.1:9")
-    assert DEFAULT_TIMEOUT_SECONDS == 5.0 and DEFAULT_MAX_RETRIES == 2
+    assert DEFAULT_TOOL_TIMEOUT_SECONDS == 5.0 and DEFAULT_TOOL_MAX_RETRIES == 2
     assert client._http.timeout == httpx.Timeout(5.0) and client.max_retries == 2
 
 

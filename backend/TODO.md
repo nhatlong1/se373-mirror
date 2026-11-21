@@ -78,7 +78,9 @@ Scan findings of values that are currently hardcoded in source instead of driven
 * **Problem:** `DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")`. The fallback hostname `oracle-vps-arm-1` is a team VPS; anyone without that env var will silently fall back to an unreachable host and get the regex-degraded masker. The endpoint should have no magic default (require the env var, or read from `core.config.Settings`).
 * **Fix:** Add `pii_tracer_url` to `core/config.Settings` (required, like `qdrant_url`), and have `pii_mask.py` read it via `get_settings()` instead of a module-level `os.getenv` with a baked-in host.
 
-### 4.4 Eval default model names hardcoded
+### 4.4 Eval default model names hardcoded — ✅ Done for backend/src
+
+> Resolved in backend/src: one default (`DEFAULT_LLM_MODEL`) and `load_agent_config().llm_model` in `core/config.py`, one LLM factory `core/llm.py`; tracer / cost calculator read the configured model. `evals/` still has its own defaults. See `docs/CONFIG_AUDIT.md`.
 
 * **Files:**
   * `backend/src/agents/uc01_intent_extraction/classifier.py:23` — `os.getenv("OPENAI_MODEL", "gpt-4o-mini")`

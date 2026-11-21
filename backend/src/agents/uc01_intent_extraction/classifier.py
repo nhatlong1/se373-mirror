@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
+
+from core.config import load_agent_config
+from core.llm import build_chat_model
 
 from .prompt import REPAIR_TEMPLATE, build_system_prompt, build_user_message
 from .schemas import LLMIntentOutput, validate_llm_output
@@ -35,11 +37,9 @@ class IntentClassifier:
         client: Any = None,
         now: datetime | None = None,
     ):
-        self.model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+        self.model = model or load_agent_config().llm_model
         if client is None:
-            from langchain_openai import ChatOpenAI
-
-            client = ChatOpenAI(model=self.model, temperature=0)
+            client = build_chat_model(model=self.model)
         self.client = client
         self.structured = client.with_structured_output(LLMIntentOutput)
         self._now = now

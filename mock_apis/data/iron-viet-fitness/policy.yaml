@@ -1,0 +1,43 @@
+workspace_id: iron-viet-fitness
+name: Iron Việt Fitness
+booking_code_prefix: BKS
+request_code_prefix: RQ
+low_stock_at: 3
+
+booking_rules:
+  class:
+    min_hours_ahead: 1
+    max_days_ahead: 7
+    reschedule_min_hours: 2
+    late_reschedule: deny
+    max_reschedules: 3
+    cancel_free_hours: 4
+    late_cancel_fee_vnd: 50000
+    late_cancel_requires_approval: true
+  pt:
+    min_hours_ahead: 12
+    max_days_ahead: 7
+    reschedule_min_hours: 12
+    late_reschedule: deny
+    max_reschedules: 2
+    cancel_free_hours: 12
+    late_cancel_fee_percent: 50
+    late_cancel_requires_approval: true
+
+deposit_refund: null
+
+request_rules:
+  refund:
+    auto_approve_max_vnd: null
+    agent_may_promise: false
+  exchange:
+    auto_approve_max_vnd: null
+    agent_may_promise: false
+  discount:
+    auto_approve_max_vnd: null
+    agent_may_promise: false
+
+prohibited_promises:
+  - "Không tự hứa hoàn tiền gói tập, miễn phí hủy muộn, giảm giá hay tặng buổi PT khi chưa có kết quả duyệt từ nhân viên hoặc API."
+  - "Mọi yêu cầu hoàn tiền / bảo lưu / miễn phí phạt phải tạo ticket để quản lý phòng tập xem xét."
+

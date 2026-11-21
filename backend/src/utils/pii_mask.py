@@ -17,17 +17,16 @@ unmasked logs are not missed.
 from __future__ import annotations
 
 import functools
-import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
+from core.config import load_agent_config
 from utils.text import mask_phones as regex_mask_phones
 
 _ISO_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}")
 
-DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")
 
 # Client PII-Tracer vendored trong repo (vendor/pii_tracer_client): model head + tokenizer nhúng
 # sẵn trong assets/, chỉ cần numpy + tokenizers + safetensors, không cần PyTorch.
@@ -80,8 +79,12 @@ def _placeholder(label: str) -> str:
 def _get_client():
     global _client
     if _client is None:
-        timeout = float(os.getenv("PII_TRACER_TIMEOUT", "15.0"))
-        _client = _import_client()(endpoint=DEFAULT_ENDPOINT, timeout=timeout)
+        cfg = (
+            load_agent_config()
+        )  # PII_TRACER_URL / PII_TRACER_TIMEOUT (core/config.py)
+        _client = _import_client()(
+            endpoint=cfg.pii_tracer_url, timeout=cfg.pii_tracer_timeout_seconds
+        )
     return _client
 
 

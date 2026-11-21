@@ -1,0 +1,20 @@
+# Cấu hình agent do chủ doanh nghiệp đặt cho workspace này (backend/src/core/config.py: WorkspaceAgentFile).
+# Bỏ một dòng = dùng giá trị trong .env, hoặc mặc định BizCare. Khoá lạ / giá trị sai bị từ chối khi backend khởi động.
+
+# Điểm cosine tối thiểu để một đoạn tri thức được dùng trả lời (BizCare §2.2.b), 0..1.
+kb_relevance_threshold: 0.65
+
+# Tóm tắt hội thoại sau N lượt hoặc khi lịch sử vượt M tin nhắn (BizCare §3.7.a).
+# Đang để trống = dùng COMPACTION_*_THRESHOLD trong .env (mặc định 30 / 40); bỏ dấu # để đặt riêng.
+# compaction_turn_threshold: 30
+# compaction_message_threshold: 40
+
+# Hồ sơ hội viên quay lại tự xoá sau bao nhiêu ngày không tương tác (mặc định 30, tối đa 90).
+# Đang để trống = dùng CUSTOMER_PROFILE_RETENTION_DAYS trong .env (mặc định 30); bỏ dấu # để đặt riêng.
+# profile_retention_days: 30
+
+# Giờ lễ tân trực ticket / chuyển giao (giờ cuối tuần và ngày lễ của phòng tập, giờ Việt Nam).
+staff_hours: "07:00-21:00"
+
+# Secret (nếu API của doanh nghiệp cần token) KHÔNG để chữ thường ở đây:
+#   python backend/scripts/seal_secret.py <token>   rồi dán kết quả "sealed:..." vào business_api_token.

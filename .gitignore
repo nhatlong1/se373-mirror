@@ -62,6 +62,8 @@ traces/
 
 # Persistent checkpoint storage (SQLite databases)
 data/
+# ...but the sample businesses' data and config (meta, policy.yaml, brand_voice.md, agent.yaml) are source files
+!mock_apis/data/
 *.sqlite
 *.sqlite3
 *.db

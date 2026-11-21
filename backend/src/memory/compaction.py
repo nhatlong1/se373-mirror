@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from typing import Any
 
@@ -25,6 +24,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from pydantic import BaseModel, Field
+
+from core import config
 
 logger = logging.getLogger("bizcare.memory.compaction")
 
@@ -67,12 +68,15 @@ SECTION_PATTERNS: dict[str, re.Pattern] = {
     ),
 }
 
-DEFAULT_COMPACTION_TURN_THRESHOLD = 30
-DEFAULT_COMPACTION_MESSAGE_THRESHOLD = 40
+# Aliases of the defaults declared once in core/config.py (BizCare §3.7.a).
+DEFAULT_COMPACTION_TURN_THRESHOLD = config.DEFAULT_COMPACTION_TURN_THRESHOLD
+DEFAULT_COMPACTION_MESSAGE_THRESHOLD = config.DEFAULT_COMPACTION_MESSAGE_THRESHOLD
 DEFAULT_KEEP_RECENT_MESSAGES = 6
 
 # Tool output clearing configuration
-CLEARED_TOOL_OUTPUT_PLACEHOLDER = "[Tool output cleared: historical call, details can be refetched if needed]"
+CLEARED_TOOL_OUTPUT_PLACEHOLDER = (
+    "[Tool output cleared: historical call, details can be refetched if needed]"
+)
 
 
 def clear_historical_tool_outputs(
@@ -278,32 +282,11 @@ def assert_summary_valid(
 
 
 def get_workspace_compaction_thresholds(workspace_id: str) -> dict[str, int]:
-    """Retrieve workspace-specific compaction thresholds from environment configuration."""
-    turn_threshold = DEFAULT_COMPACTION_TURN_THRESHOLD
-    msg_threshold = DEFAULT_COMPACTION_MESSAGE_THRESHOLD
-
-    env_turn = os.getenv("COMPACTION_TURN_THRESHOLD")
-    if env_turn and env_turn.isdigit():
-        turn_threshold = int(env_turn)
-
-    env_msg = os.getenv("COMPACTION_MESSAGE_THRESHOLD")
-    if env_msg and env_msg.isdigit():
-        msg_threshold = int(env_msg)
-
-    ws_configs_raw = os.getenv("WORKSPACE_COMPACTION_CONFIG")
-    if ws_configs_raw:
-        try:
-            ws_configs = json.loads(ws_configs_raw)
-            if workspace_id in ws_configs:
-                cfg = ws_configs[workspace_id]
-                turn_threshold = cfg.get("turn_threshold", turn_threshold)
-                msg_threshold = cfg.get("message_threshold", msg_threshold)
-        except Exception:  # noqa: BLE001
-            pass
-
+    """Compaction thresholds of a workspace: its agent.yaml, else COMPACTION_*_THRESHOLD in .env, else 30 / 40."""
+    cfg = config.load_agent_config(workspace_id)
     return {
-        "turn_threshold": turn_threshold,
-        "message_threshold": msg_threshold,
+        "turn_threshold": cfg.compaction_turn_threshold,
+        "message_threshold": cfg.compaction_message_threshold,
     }
 
 
@@ -375,26 +358,36 @@ def build_compaction_prompt(
 
     # Re-compaction: merge previous summary block
     previous_block = (
-        "PREVIOUS CONTEXT SUMMARY (merge and retain all valid points):\n"
-        f"{previous_summary}\n\n"
+        "<previous_summary>\n"
+        f"{previous_summary}\n"
+        "</previous_summary>\n"
+        "Merge it in: keep every point that is still true.\n\n"
         if previous_summary
         else ""
     )
+    # Same layout as ContextSummary.to_formatted_text(), the fallback used when no LLM is configured.
+    skeleton = "### BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI\n" + "\n".join(
+        f"{i}. **{name}**: ..."
+        for i, name in enumerate(MANDATORY_SUMMARY_SECTIONS, start=1)
+    )
 
-    return f"""You are the BizCare Conversation Compaction Assistant (BẢN TÓM TẮT NGỮ CẢNH). Summarize the long conversation history below into a standard, structured 6-section context summary adhering strictly to all 6 mandatory sections (ĐÚNG VÀ ĐỦ 6 MỤC).
+    return f"""Summarise the customer-service conversation below so the assistant can continue without the old \
+messages: this summary replaces them. Code checks it and keeps the full history instead if a heading is missing \
+or a verified value or pending ticket is lost.
 
-YOU MUST INCLUDE ALL 6 MANDATORY SECTION HEADERS (exact names below):
-1. **Nhu cầu hiện tại của khách**: (describe primary customer request and current objective)
-2. **Thông tin đã xác minh**: (you MUST preserve verified customer and order details: {verified_str})
-3. **Việc đã làm**: (actions taken, tools executed, info provided to customer)
-4. **Việc đang chờ**: (you MUST explicitly record pending tickets, issues, or approvals: {tickets_str})
-5. **Việc đang làm**: (in-progress actions or active tasks)
-6. **Bước tiếp theo**: (expected next step for the customer or system)
+Rules:
+- Use only what the conversation (and the previous summary) says; write "Không có" for an empty section. \
+Never invent.
+- Section 2 must contain every verified value exactly as written: {verified_str}
+- Section 4 must contain every pending ticket ID: {tickets_str}
+- Short Vietnamese bullet points.
 
-{previous_block}CONVERSATION HISTORY TO COMPACT:
+{previous_block}<conversation>
 {convo_text}
+</conversation>
 
-OUTPUT THE EXACT 6-SECTION FORMAT ABOVE:"""
+Reply with exactly this title and these 6 headings, in this order, each followed by its content:
+{skeleton}"""
 
 
 def compact_conversation(
