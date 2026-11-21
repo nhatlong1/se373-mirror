@@ -6,12 +6,15 @@ If unavailable -> available() returns (False, reason) and the suite records 'not
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from pathlib import Path
 from typing import Any
 
 from evals.harness import config
+
+logger = logging.getLogger(__name__)
 
 _CORPUS_ROOT = Path(
     os.getenv("EVAL_CORPUS_ROOT", config.ROOT / "backend" / "brain" / "synthetic-business-documents")
@@ -108,9 +111,14 @@ class KBReset:
     def _delete_storage(self, ns: str) -> None:
         pipe = self._pipe()
         try:
-            pipe.vector_store._client.delete_collection(pipe.vector_store.get_workspace_collection_name(ns))
-        except Exception:  # noqa: BLE001, S110
-            pass
+            collection = pipe.vector_store.get_workspace_collection_name(ns)
+            pipe.vector_store._client.delete_collection(collection)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "KBReset cleanup failed for Qdrant namespace '%s': %s",
+                ns,
+                exc,
+            )
         try:
             store = pipe.document_store
             bucket = store.get_workspace_bucket(ns)
@@ -120,5 +128,9 @@ class KBReset:
                 if keys:
                     store._s3.delete_objects(Bucket=bucket, Delete={"Objects": keys})
             store._s3.delete_bucket(Bucket=bucket)
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "KBReset cleanup failed for S3 namespace '%s': %s",
+                ns,
+                exc,
+            )

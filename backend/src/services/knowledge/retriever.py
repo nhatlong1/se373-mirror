@@ -1,6 +1,7 @@
 """Knowledge base retriever supporting hybrid search and dense relevance gating."""
 
 import logging
+import time
 from collections.abc import Sequence
 from typing import Any, Literal
 
@@ -316,7 +317,7 @@ class KnowledgeRetriever:
             )
 
         masked_query = mask_for_log(query_text)
-        logger.info(
+        logger.debug(
             "Executing knowledge query for workspace '%s' (method='%s', masked_query='%s', top_k=%d, threshold=%.2f)",
             valid_ws,
             method,
@@ -325,36 +326,46 @@ class KnowledgeRetriever:
             relevance_threshold,
         )
 
-        needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
-        dense_query_vec: list[float] | None = (
-            self.embedder.embed_query(query_text, task=task)
-            if needs_dense_query
-            else None
-        )
+        t0 = time.perf_counter()
+        try:
+            needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
+            dense_query_vec: list[float] | None = (
+                self.embedder.embed_query(query_text, task=task)
+                if needs_dense_query
+                else None
+            )
 
-        if method == "dense":
-            assert dense_query_vec is not None
-            candidates = self.vector_store.dense_query(
-                workspace_id=valid_ws,
-                dense_vector=dense_query_vec,
-                limit=prefetch_limit,
+            if method == "dense":
+                assert dense_query_vec is not None
+                candidates = self.vector_store.dense_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    limit=prefetch_limit,
+                )
+            elif method == "sparse":
+                sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+                candidates = self.vector_store.sparse_query(
+                    workspace_id=valid_ws,
+                    sparse_vector=sparse_query_vec,
+                    limit=prefetch_limit,
+                )
+            else:  # hybrid
+                assert dense_query_vec is not None
+                sparse_query_vec = self.embedder.embed_sparse_query(query_text)
+                candidates = self.vector_store.hybrid_query(
+                    workspace_id=valid_ws,
+                    dense_vector=dense_query_vec,
+                    sparse_vector=sparse_query_vec,
+                    prefetch_limit=prefetch_limit,
+                )
+        except Exception:
+            logger.error(
+                "Knowledge query failed for workspace '%s' (method='%s')",
+                valid_ws,
+                method,
+                exc_info=True,
             )
-        elif method == "sparse":
-            sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-            candidates = self.vector_store.sparse_query(
-                workspace_id=valid_ws,
-                sparse_vector=sparse_query_vec,
-                limit=prefetch_limit,
-            )
-        else:  # hybrid
-            assert dense_query_vec is not None
-            sparse_query_vec = self.embedder.embed_sparse_query(query_text)
-            candidates = self.vector_store.hybrid_query(
-                workspace_id=valid_ws,
-                dense_vector=dense_query_vec,
-                sparse_vector=sparse_query_vec,
-                prefetch_limit=prefetch_limit,
-            )
+            raise
 
         kept_chunks: list[RetrievedChunk] = []
         for fused_rank, point in enumerate(candidates):
@@ -402,6 +413,15 @@ class KnowledgeRetriever:
             QueryStatus.RETRIEVED
             if final_chunks
             else QueryStatus.INSUFFICIENT_KNOWLEDGE
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        logger.debug(
+            "Completed knowledge query for workspace '%s' (status=%s, candidates=%d, returned=%d, elapsed_ms=%.1f)",
+            valid_ws,
+            status.value,
+            len(candidates),
+            len(final_chunks),
+            elapsed_ms,
         )
 
         return KnowledgeQueryResult(

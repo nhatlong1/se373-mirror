@@ -21,18 +21,34 @@ logger = logging.getLogger(__name__)
 RETRY_DELAY_SECONDS = 0.5
 
 
-def _retry_transport_call[R](operation_name: str, call: Callable[[], R]) -> R:
+def _retry_transport_call[R](
+    operation_name: str,
+    call: Callable[[], R],
+    *,
+    target_label: str = "unknown",
+) -> R:
     """Retry one Qdrant transport or timeout failure after the pool drops the dead connection."""
     try:
         return call()
     except (ResponseHandlingException, httpx.TimeoutException) as exc:
         logger.warning(
-            "Qdrant transport failure in '%s': %s. Retrying once on a new connection.",
+            "Qdrant transport retry (op=%s, target=%s, attempt=1): %s",
             operation_name,
+            target_label,
             exc,
         )
         time.sleep(RETRY_DELAY_SECONDS)
-        return call()
+        try:
+            return call()
+        except (ResponseHandlingException, httpx.TimeoutException) as retry_exc:
+            logger.error(
+                "Qdrant transport retry exhausted (op=%s, target=%s, attempt=2): %s",
+                operation_name,
+                target_label,
+                retry_exc,
+                exc_info=True,
+            )
+            raise
 
 
 def _retry_transport[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
@@ -40,9 +56,14 @@ def _retry_transport[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
 
     @wraps(operation)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        target = kwargs.get("workspace_id")
+        if target is None and len(args) > 1 and isinstance(args[1], str):
+            target = args[1]
+        target_label = f"ws-{target}" if isinstance(target, str) and target else "unknown"
         return _retry_transport_call(
             operation.__name__,
             lambda: operation(*args, **kwargs),
+            target_label=target_label,
         )
 
     return wrapper
@@ -235,7 +256,7 @@ class VectorStore:
             )
             total_upserted += len(batch)
 
-        logger.info(
+        logger.debug(
             "Upserted %d points into Qdrant collection '%s'",
             total_upserted,
             collection_name,
@@ -264,7 +285,7 @@ class VectorStore:
             wait=True,
             timeout=self.INGEST_TIMEOUT,
         )
-        logger.info(
+        logger.debug(
             "Purged existing vector points for doc_id '%s' in collection '%s'",
             doc_id,
             collection_name,
@@ -373,7 +394,7 @@ class VectorStore:
             wait=True,
             timeout=self.INGEST_TIMEOUT,
         )
-        logger.info(
+        logger.debug(
             "Purged stale vector points for doc_id '%s' (keep content_sha256=%s, index_generation=%s) in '%s'",
             doc_id,
             current_sha256,
@@ -387,7 +408,7 @@ class VectorStore:
         collection_name = self.get_workspace_collection_name(workspace_id)
         info = self._client.get_collection(collection_name)
         count = info.points_count if info.points_count is not None else 0
-        logger.info(
+        logger.debug(
             "Retrieved point count %d for collection '%s'",
             count,
             collection_name,
@@ -633,7 +654,7 @@ class VectorStore:
             return list(response.points)
         except UnexpectedResponse as exc:
             if exc.status_code == 404:
-                logger.info(
+                logger.debug(
                     "Collection '%s' does not exist for workspace '%s' (HTTP 404), returning empty candidate list",
                     collection_name,
                     valid_id,
@@ -642,7 +663,7 @@ class VectorStore:
             raise
         except ValueError as exc:
             if "not found" in str(exc).lower():
-                logger.info(
+                logger.debug(
                     "Collection '%s' not found for workspace '%s', returning empty candidate list",
                     collection_name,
                     valid_id,

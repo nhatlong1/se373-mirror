@@ -259,6 +259,7 @@ class KnowledgeEmbedder:
         self._http_client = httpx.Client(
             transport=httpx.HTTPTransport(retries=0, verify=False),
             timeout=httpx.Timeout(timeout=30.0, connect=30.0),
+            event_hooks={"response": [self._on_http_response]},
         )
         self._client = OpenAIEmbeddings(
             base_url=self.endpoint_url,
@@ -286,6 +287,15 @@ class KnowledgeEmbedder:
     def close(self) -> None:
         """Close underlying HTTP client pool cleanly."""
         self._http_client.close()
+
+    def _on_http_response(self, response: httpx.Response) -> None:
+        """Log WARNING on retryable HTTP responses from the embedding endpoint."""
+        if response.status_code >= 500 or response.status_code == 429:
+            logger.warning(
+                "Embedding HTTP retryable response (op=embed, target=%s, status=%d)",
+                self.endpoint_url,
+                response.status_code,
+            )
 
     def _format_indexing_texts(
         self,
@@ -316,7 +326,11 @@ class KnowledgeEmbedder:
         if (not titles) or ("{title}" not in tmpl):
             try:
                 return [tmpl.format(title="none", content=t) for t in texts]
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Indexing prompt template formatting failed (%s), falling back to raw texts",
+                    exc,
+                )
                 return list(texts)
 
         # General path: {title} placeholder exists and titles list was provided
@@ -328,7 +342,11 @@ class KnowledgeEmbedder:
                 tmpl.format(title=title, content=text)
                 for title, text in zip(raw_titles, texts)
             ]
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Indexing prompt template formatting failed (%s), falling back to raw texts",
+                exc,
+            )
             return texts
 
         assert len(formatted) == len(texts), (
@@ -356,7 +374,12 @@ class KnowledgeEmbedder:
             raise ValueError(f"No prompt template defined for task '{task}'")
         try:
             return template.format(query=query)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Query prompt template formatting failed for task '%s' (%s), falling back to raw query",
+                task,
+                exc,
+            )
             return query
 
     def embed_texts(
@@ -381,8 +404,26 @@ class KnowledgeEmbedder:
         all_embeddings: list[list[float]] = []
         for i in range(0, len(formatted_texts), self.batch_size):
             batch = formatted_texts[i : i + self.batch_size]
-            with self.slot_gate.batch_slot():
-                batch_vectors = self._client.embed_documents(batch)
+            t0 = time.perf_counter()
+            try:
+                with self.slot_gate.batch_slot():
+                    batch_vectors = self._client.embed_documents(batch)
+            except Exception:
+                logger.error(
+                    "Embedding batch failed (op=embed_texts, target=%s, batch_size=%d)",
+                    self.endpoint_url,
+                    len(batch),
+                    exc_info=True,
+                )
+                raise
+            elapsed = time.perf_counter() - t0
+            if elapsed > 5.0:
+                logger.warning(
+                    "Slow embedding batch (op=embed_texts, target=%s, batch_size=%d, elapsed_s=%.2f)",
+                    self.endpoint_url,
+                    len(batch),
+                    elapsed,
+                )
             for vec in batch_vectors:
                 if len(vec) != TARGET_VECTOR_DIMENSION:
                     logger.error(
@@ -464,5 +505,24 @@ class KnowledgeEmbedder:
         Returns:
             768-dimensional dense vector coordinates.
         """
-        with self.slot_gate.query_slot():
-            return self._client.embed_query(self._format_query_text(query, task=task))
+        t0 = time.perf_counter()
+        try:
+            with self.slot_gate.query_slot():
+                vec = self._client.embed_query(self._format_query_text(query, task=task))
+        except Exception:
+            logger.error(
+                "Embedding query failed (op=embed_query, target=%s, task=%s)",
+                self.endpoint_url,
+                task,
+                exc_info=True,
+            )
+            raise
+        elapsed = time.perf_counter() - t0
+        if elapsed > 5.0:
+            logger.warning(
+                "Slow embedding query (op=embed_query, target=%s, task=%s, elapsed_s=%.2f)",
+                self.endpoint_url,
+                task,
+                elapsed,
+            )
+        return vec

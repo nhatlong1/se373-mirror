@@ -99,6 +99,7 @@ class IngestionPipeline:
                 doc_id,
                 message,
                 exc,
+                exc_info=exc if isinstance(exc, BaseException) else False,
             )
         else:
             logger.warning(

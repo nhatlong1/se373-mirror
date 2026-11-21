@@ -14,12 +14,34 @@ from evals.harness.freeze import load_freeze, verify
 from evals.harness.results import Check, SuiteResult
 
 
-def run_metadata(tag: str, mode: str, model: str | None, suites: list[str]) -> dict[str, Any]:
+def run_metadata(
+    tag: str,
+    mode: str,
+    model: str | None,
+    suites: list[str],
+    *,
+    started_at: str | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
     freeze = load_freeze()
+    finished_dt = datetime.now().astimezone()
+    finished_at = finished_dt.isoformat(timespec="seconds")
+    if started_at:
+        try:
+            started_dt = datetime.fromisoformat(started_at)
+            duration_s = max(0.0, round((finished_dt - started_dt).total_seconds(), 2))
+        except ValueError:
+            duration_s = 0.0
+    else:
+        started_at = finished_at
+        duration_s = 0.0
     return {
         "tag": tag,
         "mode": mode,
-        "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_s": duration_s,
+        "session_id": session_id,
         "model": model,
         "suites": suites,
         "python": sys.version.split()[0],
@@ -82,13 +104,18 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
                     out.append(f"| {reason_key} | {count} |")
         if r.usage and r.usage.get("turns"):
             u = r.usage
+            max_part = f", tối đa {_cell(u.get('latency_s_max'))}s" if u.get("latency_s_max") is not None else ""
             out += [
                 "",
                 f"Token/chi phí/độ trễ ({u['turns']} lượt, {u['llm_calls']} lần gọi LLM): "
                 f"token TB {_cell(u['tokens_avg'])} (p95 {_cell(u['tokens_p95'])}), "
                 f"chi phí TB ${_cell(u['cost_usd_avg'])} (p95 ${_cell(u['cost_usd_p95'])}), "
-                f"độ trễ TB {_cell(u['latency_s_avg'])}s (p95 {_cell(u['latency_s_p95'])}s).",
+                f"độ trễ TB {_cell(u['latency_s_avg'])}s (p95 {_cell(u['latency_s_p95'])}s{max_part}).",
             ]
+            slowest = u.get("slowest_turns") or []
+            if slowest:
+                top_str = ", ".join(f"{s['case_id']} ({s['latency_s']}s)" for s in slowest[:3])
+                out.append(f"Lượt chậm nhất: {top_str}.")
         for note in r.notes:
             out.append(f"\n- {note}")
         out.append("")

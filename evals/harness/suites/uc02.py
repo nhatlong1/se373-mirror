@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import time
+import traceback
 from typing import Any
 
 from evals.harness import graders02 as g2
+
+logger = logging.getLogger(__name__)
 from evals.harness.agent_adapters import load_uc02_factory
 from evals.harness.loader import load_cases, verify_truth
 from evals.harness.results import Check, SuiteResult
@@ -177,15 +182,28 @@ def run(ctx: Ctx) -> SuiteResult:
     excluded_faith = 0
     retriever = None
     seen_workspaces: set[str] = set()
+    ordered_cases = sorted(cases, key=lambda c: c["ev"] == "EV-POLICY-05")
+    total_cases = len(ordered_cases)
+    active_case_id: str | None = None
+    crashed_exc: Exception | None = None
     try:
-        for case in sorted(cases, key=lambda c: c["ev"] == "EV-POLICY-05"):
-            kb_setup = (case.get("setup") or {}).get("kb")
-            ns = kb.rebuild(case["workspace"], kb_setup)
+        for idx, case in enumerate(ordered_cases, 1):
+            active_case_id = case["id"]
+            t_case = time.perf_counter()
             if case["workspace"] not in seen_workspaces:
+                t_ingest = time.perf_counter()
+                print(f"  [kb] {case['workspace']}: ingesting workspace...", flush=True)
+                ns = kb.rebuild(case["workspace"], (case.get("setup") or {}).get("kb"))
                 seen_workspaces.add(case["workspace"])
-                res.notes.append(f"KB {case['workspace']}: {len(kb.doc_ids(ns))} tài liệu")
+                ingest_s = time.perf_counter() - t_ingest
+                doc_count = len(kb.doc_ids(ns))
+                res.notes.append(f"KB {case['workspace']}: {doc_count} tài liệu ({ingest_s:.2f}s)")
+                print(f"  [kb] {case['workspace']}: {doc_count} docs ingested in {ingest_s:.2f}s", flush=True)
+            else:
+                ns = kb.rebuild(case["workspace"], (case.get("setup") or {}).get("kb"))
             q = case["messages"][-1]["text"]
             gold = case.get("gold_docs") or []
+            calls = 0
             if agent_ready:
                 agent = factory(
                     case["workspace"],
@@ -196,6 +214,7 @@ def run(ctx: Ctx) -> SuiteResult:
                 )
                 with ctx.meter.turn(case["id"]) as usage:
                     out = agent.answer(q, [])
+                calls = usage.llm_calls
                 reply, retrieved = out["reply"], out.get("retrieved", [])
                 citations = _normalize_citations(out.get("citations") or [])
                 must_cite = any(o.get("must_cite") for o in case.get("accept", []))
@@ -320,6 +339,17 @@ def run(ctx: Ctx) -> SuiteResult:
                     "needs_review": False,
                 }
             rows.append(row)
+            elapsed_s = time.perf_counter() - t_case
+            status_tag = "PASS" if row["passed"] is True else ("SKIP" if row["passed"] is None else "FAIL")
+            reason_part = f" reason={row.get('reason')}" if row["passed"] is False and row.get("reason") else ""
+            print(
+                f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) {status_tag} {elapsed_s:.2f}s calls={calls}{reason_part}",
+                flush=True,
+            )
+    except Exception as exc:  # noqa: BLE001
+        crashed_exc = exc
+        logger.error("UC-02 crashed at case_id=%s: %s", active_case_id, exc, exc_info=True)
+        res.notes.append(f"Crashed at case_id={active_case_id}: {traceback.format_exc()[-1000:]}")
     finally:
         kb.close()
     res.cases = rows
@@ -361,5 +391,15 @@ def run(ctx: Ctx) -> SuiteResult:
             "UC-02",
         )
     )
+    if crashed_exc is not None:
+        res.checks.append(
+            Check(
+                "Suite chạy không lỗi",
+                "không ngoại lệ",
+                f"{type(crashed_exc).__name__} at {active_case_id}: {crashed_exc}",
+                False,
+                detail=f"case_id={active_case_id}: {crashed_exc}",
+            )
+        )
     res.usage = ctx.meter.summary()
     return res.finalize()

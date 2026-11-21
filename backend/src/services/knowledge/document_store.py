@@ -116,6 +116,7 @@ class DocumentStore:
 
     WORKSPACE_BUCKET_PREFIX: str = "ws-"
     DEFAULT_TIMEOUT: float = 30.0
+    DEFAULT_MAX_ATTEMPTS: int = 3
 
     def __init__(
         self,
@@ -125,6 +126,7 @@ class DocumentStore:
         region_name: str | None = None,
         max_pool_connections: int = 10,
         timeout: float = DEFAULT_TIMEOUT,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     ) -> None:
         settings = get_settings()
         self.endpoint_url = endpoint_url or settings.fs_s3_endpoint
@@ -133,6 +135,7 @@ class DocumentStore:
         self.region_name = region_name or settings.fs_s3_region
         self.max_pool_connections = max(max_pool_connections, 10)
         self.timeout = timeout
+        self.max_attempts = max_attempts
 
         if (
             not self.endpoint_url
@@ -154,7 +157,46 @@ class DocumentStore:
                 max_pool_connections=self.max_pool_connections,
                 connect_timeout=self.timeout,
                 read_timeout=self.timeout,
+                retries={"mode": "standard", "max_attempts": self.max_attempts},
             ),
+        )
+        self._s3.meta.events.register("needs-retry.s3.*", self._on_s3_retry)
+
+    def _on_s3_retry(
+        self,
+        attempts: int = 0,
+        operation: Any = None,
+        response: Any = None,
+        caught_exception: BaseException | None = None,
+        request_dict: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Emit a WARNING log whenever botocore schedules an S3 retry."""
+        if attempts >= self.max_attempts:
+            return
+        status_code: int | None = None
+        if response is not None:
+            http_resp, _ = response
+            status_code = http_resp.status_code
+        is_retryable_status = status_code is not None and (
+            status_code >= 500 or status_code == 429
+        )
+        if caught_exception is None and not is_retryable_status:
+            return
+        op_name = operation.name if operation is not None else "unknown"
+        url = (request_dict or {}).get("url", "")
+        bucket = url.split("/")[3] if url.count("/") >= 3 else "unknown"
+        err_summary = (
+            str(caught_exception)
+            if caught_exception is not None
+            else f"HTTP {status_code}"
+        )
+        logger.warning(
+            "S3 retry (op=%s, bucket=%s, attempt=%d): %s",
+            op_name,
+            bucket,
+            attempts,
+            err_summary,
         )
 
     @classmethod
@@ -200,6 +242,12 @@ class DocumentStore:
             status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
             if error_code in ("404", "NoSuchBucket", "NotFound") or status_code == 404:
                 return False
+            logger.error(
+                "S3 head_bucket failed for bucket '%s': %s",
+                bucket,
+                exc,
+                exc_info=True,
+            )
             raise
 
     def list_workspaces(self) -> list[str]:
@@ -683,6 +731,13 @@ class DocumentStore:
             detail={"chunk_count": chunk_count},
         )
         self._write_audit_event(bucket, doc_key, audit_event)
+        logger.info(
+            "Document '%s' transitioned to ACTIVE (version=%d, chunks=%d, ws=%s)",
+            norm_doc_id,
+            version,
+            chunk_count,
+            workspace_id,
+        )
         return manifest
 
     def record_index_failed(
@@ -746,6 +801,13 @@ class DocumentStore:
             detail={"error": error_message},
         )
         self._write_audit_event(bucket, doc_key, audit_event)
+        logger.info(
+            "Document '%s' recorded INDEX_FAILED (version=%d, ws=%s): %s",
+            norm_doc_id,
+            version,
+            workspace_id,
+            error_message,
+        )
         return manifest
 
     def rollback(
@@ -835,6 +897,13 @@ class DocumentStore:
             },
         )
         self._write_audit_event(bucket, doc_key, audit_event)
+        logger.info(
+            "Document '%s' rollback to version %d (ws=%s, actor=%s)",
+            norm_doc_id,
+            target_version,
+            workspace_id,
+            actor,
+        )
         return manifest
 
     def retract(
@@ -897,6 +966,12 @@ class DocumentStore:
             detail={"reason": reason},
         )
         self._write_audit_event(bucket, doc_key, audit_event)
+        logger.info(
+            "Document '%s' transitioned to RETRACTED (ws=%s, actor=%s)",
+            norm_doc_id,
+            workspace_id,
+            actor,
+        )
         return manifest
 
     def delete_document(
@@ -966,6 +1041,12 @@ class DocumentStore:
             detail={"reason": reason},
         )
         self._write_audit_event(bucket, doc_key, audit_event)
+        logger.info(
+            "Document '%s' transitioned to DELETED (ws=%s, actor=%s)",
+            norm_doc_id,
+            workspace_id,
+            actor,
+        )
         return manifest
 
     def read_version_content(

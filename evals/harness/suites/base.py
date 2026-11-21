@@ -21,12 +21,14 @@ class Ctx:
         tmp_root: Path | None = None,
         coalesce: bool | None = None,
         max_chunks_per_doc: int | None = None,
+        session_id: str | None = None,
     ):
         self.offline = offline
         self.only = only
         self.tmp_root = tmp_root or Path(tempfile.gettempdir())
         self.coalesce = coalesce
         self.max_chunks_per_doc = max_chunks_per_doc
+        self.session_id = session_id
         self.meter = Meter()
         self._model: tuple[Any, str] | None = None
         self.llm_error = ""
@@ -34,7 +36,7 @@ class Ctx:
             self.llm_error = "chạy --offline: bỏ qua mọi phần cần LLM"
         else:
             try:
-                self._model = make_model(self.meter.collector)
+                self._model = make_model(self.meter.collector, session_id=session_id)
             except LLMUnavailable as exc:
                 self.llm_error = str(exc)
 

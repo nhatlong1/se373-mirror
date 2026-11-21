@@ -301,7 +301,7 @@ def test_get_collection_point_count_logs_info_and_propagates_error(
     workspace_id = "tenant-info"
     chunk = _make_chunk("c1", "doc1", "sha1")
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         vector_store.upsert_chunks(workspace_id, [chunk])
         count = vector_store.get_collection_point_count(workspace_id)
         assert count == 1
@@ -1018,6 +1018,85 @@ def test_legacy_points_without_is_staging_remain_queryable(
     assert len(vector_store.sparse_query(ws, sparse_vec, limit=5)) == 1
     assert len(vector_store.hybrid_query(ws, dense_vec, sparse_vec, prefetch_limit=5)) == 1
     assert vector_store.count_points(ws, doc_id="legacy.md") == 1
+
+
+def test_vector_store_mundane_ops_log_at_debug_not_info(caplog: pytest.LogCaptureFixture):
+    """Mundane reads, 404 empty checks, and per-doc sub-steps log at DEBUG; collection creation logs at INFO."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    mock_client.get_collection.return_value = SimpleNamespace(points_count=42)
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    store = VectorStore(client=mock_client)
+    chunk = _make_chunk("c1", "doc1", "sha1")
+
+    with caplog.at_level(logging.INFO, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        assert store.get_collection_point_count("tenant-log") == 42
+        assert store.upsert_chunks("tenant-log", [chunk]) == 1
+        store.delete_document_chunks("tenant-log", "doc1")
+        store.delete_stale_chunks("tenant-log", "doc1", "sha1")
+        assert store.hybrid_query(
+            "tenant-log",
+            dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+            sparse_vector=SparseVector(indices=[1], values=[1.0]),
+        ) == []
+        assert [r for r in caplog.records if r.levelno == logging.INFO] == []
+
+    mock_client.collection_exists.return_value = False
+    with caplog.at_level(logging.INFO, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        store.ensure_collection_exists("tenant-new")
+        info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        assert any("Created Qdrant collection" in m for m in info_msgs)
+
+
+def test_vector_store_retry_transport_logs_warning_and_exhaustion_error(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """Transport retry logs WARNING with op, target, attempt, error; exhaustion logs ERROR."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0.0)
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+
+    mock_client.query_points.side_effect = [
+        ResponseHandlingException(RuntimeError("conn reset")),
+        SimpleNamespace(points=[]),
+    ]
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        res = store.hybrid_query(
+            "tenant-retry",
+            dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+            sparse_vector=SparseVector(indices=[1], values=[1.0]),
+        )
+        assert res == []
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warn_msgs) == 1
+        assert "hybrid_query" in warn_msgs[0]
+        assert "tenant-retry" in warn_msgs[0]
+        assert "attempt=1" in warn_msgs[0]
+        assert "conn reset" in warn_msgs[0]
+
+    mock_client.query_points.side_effect = [
+        ResponseHandlingException(RuntimeError("conn reset 1")),
+        ResponseHandlingException(RuntimeError("conn reset 2")),
+    ]
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        with pytest.raises(ResponseHandlingException):
+            store.hybrid_query(
+                "tenant-retry",
+                dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+                sparse_vector=SparseVector(indices=[1], values=[1.0]),
+            )
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(error_records) == 1
+        assert error_records[0].exc_info is not None
+        assert "hybrid_query" in error_records[0].getMessage()
+        assert "tenant-retry" in error_records[0].getMessage()
+        assert "attempt=2" in error_records[0].getMessage()
 
 
 

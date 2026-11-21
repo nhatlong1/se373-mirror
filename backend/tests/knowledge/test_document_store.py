@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -873,3 +874,96 @@ def test_rebuild_index_acquires_workspace_index_lock(doc_store: DocumentStore):
         mock_lock_fn.assert_called_with(ws)
         mock_lock.__enter__.assert_called_once()
         mock_lock.__exit__.assert_called_once()
+
+
+def test_document_store_configures_standard_bounded_retries():
+    """DocumentStore configures botocore standard retry mode with bounded max_attempts."""
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    assert store._s3.meta.config.retries["mode"] == "standard"
+    assert store._s3.meta.config.retries["total_max_attempts"] == DocumentStore.DEFAULT_MAX_ATTEMPTS + 1
+    assert DocumentStore.DEFAULT_MAX_ATTEMPTS == 3
+
+
+def test_document_store_s3_retry_event_logs_warning(caplog: pytest.LogCaptureFixture):
+    """Botocore needs-retry.s3.* event emits WARNING with op, bucket, attempt, and error."""
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    op_model = MagicMock()
+    op_model.name = "PutObject"
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.document_store"):
+        caplog.clear()
+        store._s3.meta.events.emit(
+            "needs-retry.s3.PutObject",
+            response=(MagicMock(status_code=503), {"Error": {"Code": "SlowDown"}}),
+            endpoint=MagicMock(),
+            operation=op_model,
+            attempts=1,
+            caught_exception=None,
+            request_dict={
+                "url": "http://fake-s3:8333/ws-tenant-a/key",
+                "body": b"",
+                "headers": {},
+                "context": {"retries": {"max_attempts": 3, "retry_quota": MagicMock(available_capacity=100)}},
+            },
+        )
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warn_msgs) == 1
+        assert "PutObject" in warn_msgs[0]
+        assert "ws-tenant-a" in warn_msgs[0]
+        assert "attempt=1" in warn_msgs[0]
+        assert "503" in warn_msgs[0]
+
+
+def test_document_store_lifecycle_audit_logs_and_client_error(
+    doc_store: DocumentStore, caplog: pytest.LogCaptureFixture
+):
+    """Lifecycle transitions emit INFO audit logs; unexpected ClientError emits ERROR."""
+    ws = "ws-audit-log"
+    with caplog.at_level(logging.INFO, logger="services.knowledge.document_store"):
+        caplog.clear()
+        doc_store.store_document(
+            ws, "policy.md", 1, "policy.md", b"v1", "actor", doc_type=DocType.MARKDOWN
+        )
+        doc_store.record_indexed(ws, "policy.md", 1, 2, "actor")
+        doc_store.record_index_failed(ws, "policy.md", 1, "boom", "actor")
+        doc_store.retract(ws, "policy.md", "actor", reason="obsolete")
+        doc_store.delete_document(ws, "policy.md", "actor", reason="cleanup")
+
+        doc_store.store_document(
+            ws, "rb.md", 1, "rb.md", b"v1", "actor", doc_type=DocType.MARKDOWN
+        )
+        doc_store.store_document(
+            ws, "rb.md", 2, "rb.md", b"v2", "actor", doc_type=DocType.MARKDOWN
+        )
+        doc_store.record_indexed(ws, "rb.md", 2, 1, "actor")
+        doc_store.rollback(ws, "rb.md", 1, "actor")
+
+        info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        assert any("ACTIVE" in m and "policy.md" in m for m in info_msgs)
+        assert any("INDEX_FAILED" in m and "policy.md" in m for m in info_msgs)
+        assert any("RETRACTED" in m and "policy.md" in m for m in info_msgs)
+        assert any("DELETED" in m and "policy.md" in m for m in info_msgs)
+        assert any("rollback" in m.lower() and "rb.md" in m for m in info_msgs)
+
+    # Unexpected 500 ClientError logs ERROR
+    doc_store._s3 = MagicMock()
+    doc_store._s3.head_bucket.side_effect = ClientError(
+        {"Error": {"Code": "500", "Message": "Internal Error"}, "ResponseMetadata": {"HTTPStatusCode": 500}},
+        "HeadBucket",
+    )
+    with caplog.at_level(logging.ERROR, logger="services.knowledge.document_store"):
+        caplog.clear()
+        with pytest.raises(ClientError):
+            doc_store.is_bucket_exists(ws)
+        err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(err_records) == 1
+        assert err_records[0].exc_info is not None

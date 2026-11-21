@@ -2,8 +2,11 @@
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+
+logger = logging.getLogger(__name__)
 
 
 class QueueFullError(Exception):
@@ -162,6 +165,12 @@ class AdmissionGate:
         if key in self._active_docs:
             waiters = self._doc_waiters.setdefault(key, [])
             if len(waiters) >= self._queue_limit:
+                logger.warning(
+                    "Admission queue full for doc_id='%s' in workspace='%s' (limit=%d)",
+                    doc_id,
+                    workspace_id,
+                    self._queue_limit,
+                )
                 raise QueueFullError(
                     workspace_id=workspace_id,
                     doc_id=doc_id,
@@ -275,6 +284,12 @@ class AdmissionGate:
         # Workspace wait queue saturation fast-fail before holding document gate or slots
         ws_waiters = self._ws_waiters.setdefault(workspace_id, [])
         if len(ws_waiters) >= self._ws_limit:
+            logger.warning(
+                "Workspace admission queue full for doc_id='%s' in workspace='%s' (limit=%d)",
+                doc_id,
+                workspace_id,
+                self._ws_limit,
+            )
             raise QueueFullError(
                 workspace_id=workspace_id,
                 doc_id=doc_id,
@@ -294,6 +309,11 @@ class AdmissionGate:
             # 2. Workspace Slot
             await self._acquire_ws_slot(workspace_id)
             ws_acquired = True
+            logger.debug(
+                "Admission acquired for doc_id='%s' in workspace='%s'",
+                doc_id,
+                workspace_id,
+            )
 
             # Successfully acquired workspace slot; no longer waiting in workspace queue
             if waiter_token in ws_waiters:

@@ -842,7 +842,7 @@ class KnowledgeService:
                         )
                         purged_retracted += 1
 
-        return {
+        summary = {
             "workspaces": workspaces,
             "documents_checked": documents_checked,
             "resumed_stored": resumed_stored,
@@ -850,3 +850,13 @@ class KnowledgeService:
             "skipped_in_flight": skipped_in_flight,
             "purged_retracted": purged_retracted,
         }
+        logger.info(
+            "Knowledge reconciliation completed across %d workspace(s): checked=%d resumed=%d repaired=%d skipped=%d purged=%d",
+            len(workspaces),
+            documents_checked,
+            resumed_stored,
+            repaired_active,
+            skipped_in_flight,
+            purged_retracted,
+        )
+        return summary

@@ -1019,3 +1019,47 @@ def test_retriever_query_pins_single_version_during_shrinking_replacement_cutove
             "other.md",
         ]
         assert [c.chunk_metadata.chunk_index for c in policy_chunks] == [0, 1]
+
+
+def test_retriever_query_logging_severity_info_vs_debug(caplog: pytest.LogCaptureFixture):
+    """Normal query emits zero INFO logs; DEBUG emits start and completion with elapsed time and status."""
+    mock_vs = MagicMock()
+    mock_vs.hybrid_query.return_value = []
+    mock_embedder = MagicMock()
+    mock_embedder.embed_query.return_value = [0.1] * 4
+    mock_embedder.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_embedder)
+
+    with caplog.at_level(logging.INFO, logger="services.knowledge.retriever"):
+        caplog.clear()
+        res = retriever.query("ws-test", "giờ mở cửa")
+        assert res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+        assert [r for r in caplog.records if r.levelno == logging.INFO] == []
+
+    with caplog.at_level(logging.DEBUG, logger="services.knowledge.retriever"):
+        caplog.clear()
+        res = retriever.query("ws-test", "giờ mở cửa")
+        assert res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+        debug_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+        assert len(debug_msgs) >= 2
+        assert any("Executing knowledge query" in m for m in debug_msgs)
+        assert any("Completed knowledge query" in m and "INSUFFICIENT_KNOWLEDGE" in m and "ms" in m for m in debug_msgs)
+
+
+def test_retriever_query_logs_error_with_exc_info_on_failure(caplog: pytest.LogCaptureFixture):
+    """Unexpected failure during query emits ERROR with exc_info and re-raises."""
+    mock_vs = MagicMock()
+    mock_embedder = MagicMock()
+    mock_embedder.embed_query.side_effect = RuntimeError("embed boom")
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_embedder)
+
+    with caplog.at_level(logging.ERROR, logger="services.knowledge.retriever"):
+        caplog.clear()
+        with pytest.raises(RuntimeError, match="embed boom"):
+            retriever.query("ws-test", "giờ mở cửa")
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(error_records) == 1
+        assert error_records[0].exc_info is not None
+        assert "ws-test" in error_records[0].getMessage()

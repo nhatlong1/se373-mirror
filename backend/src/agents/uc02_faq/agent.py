@@ -48,12 +48,28 @@ MAX_ATTEMPTS = 2  # 1 lần viết + tối đa 1 lần sửa theo lỗi của va
 SHORT_FOLLOWUP_WORDS = 5
 
 
+DEFAULT_LLM_TIMEOUT_S = 120.0
+DEFAULT_LLM_MAX_RETRIES = 2
+
+
 def _default_llm():
     from langchain_openai import ChatOpenAI
+
+    raw_timeout = os.getenv("UC02_LLM_TIMEOUT_S") or os.getenv("EVAL_LLM_TIMEOUT_S")
+    timeout = float(raw_timeout) if raw_timeout else DEFAULT_LLM_TIMEOUT_S
+    if timeout <= 0:
+        raise ValueError(f"UC02 LLM timeout must be > 0, got {timeout!r}")
+
+    raw_retries = os.getenv("UC02_LLM_MAX_RETRIES") or os.getenv("EVAL_LLM_MAX_RETRIES")
+    max_retries = int(raw_retries) if raw_retries else DEFAULT_LLM_MAX_RETRIES
+    if max_retries <= 0:
+        raise ValueError(f"UC02 LLM max_retries must be > 0, got {max_retries!r}")
 
     kwargs: dict[str, Any] = {
         "model": os.getenv("UC02_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         "temperature": 0.0,
+        "timeout": timeout,
+        "max_retries": max_retries,
     }
     if os.getenv("OPENAI_BASE_URL"):
         kwargs["base_url"] = os.getenv("OPENAI_BASE_URL")
