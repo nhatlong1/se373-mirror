@@ -539,3 +539,101 @@ async def test_knowledge_service_query_bypasses_admission_gate():
     mock_gate.can_admit.assert_not_called()
     await service.close()
 
+
+@pytest.mark.asyncio
+async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path):
+    """Saturating all ingestion worker threads must not block KnowledgeService.query()."""
+    import threading
+    from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
+
+    workers_entered = threading.Barrier(3)  # 2 ingestion workers + test thread
+    release_ingestion = threading.Event()
+
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    def blocking_ingest(file_path, workspace_id, actor, ingestion_root, reporter=None):
+        workers_entered.wait(timeout=2.0)
+        release_ingestion.wait(timeout=5.0)
+        if reporter:
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.ACTIVE,
+                doc_state=DocumentState.ACTIVE,
+                version=1,
+            )
+        return DocumentIngestionStatus(
+            doc_id=Path(file_path).name,
+            uri="documents/key",
+            status=IngestionStatus.ACTIVE,
+            chunks_count=1,
+        )
+
+    mock_pipeline.ingest.side_effect = blocking_ingest
+
+    mock_retriever = MagicMock()
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-test",
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.65,
+        chunks=[],
+    )
+    mock_retriever.query.return_value = expected_result
+
+    f1 = tmp_path / "doc1.md"
+    f2 = tmp_path / "doc2.md"
+    f1.write_text("# Doc 1", encoding="utf-8")
+    f2.write_text("# Doc 2", encoding="utf-8")
+
+    gate = AdmissionGate(global_limit=2, ws_limit=2, queue_limit=2)
+    service = KnowledgeService(
+        pipeline=mock_pipeline,
+        retriever=mock_retriever,
+        gate=gate,
+        max_workers=2,
+    )
+    try:
+        await service.ingest_file("ws-test", f1, ingestion_root=tmp_path)
+        await service.ingest_file("ws-test", f2, ingestion_root=tmp_path)
+
+        # Wait until both ingestion workers are occupying the entire ingestion pool
+        await asyncio.to_thread(workers_entered.wait, 2.0)
+
+        # Query must still complete immediately on its dedicated read executor
+        result = await asyncio.wait_for(
+            service.query(workspace_id="ws-test", query_text="chính sách đổi trả"),
+            timeout=1.0,
+        )
+        assert result == expected_result
+        mock_retriever.query.assert_called_once()
+    finally:
+        release_ingestion.set()
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_close_shuts_down_both_executors_and_closes_embedder():
+    """Closing KnowledgeService shuts down both executors and closes embedder and vector store."""
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    service = KnowledgeService(pipeline=mock_pipeline)
+    assert isinstance(service.query_executor, ThreadPoolExecutor)
+    assert service.query_executor is not service.executor
+
+    await service.close()
+
+    mock_pipeline.vector_store.close.assert_called_once()
+    mock_pipeline.embedder.close.assert_called_once()
+    with pytest.raises(RuntimeError):
+        service.executor.submit(lambda: None)
+    with pytest.raises(RuntimeError):
+        service.query_executor.submit(lambda: None)
+
+

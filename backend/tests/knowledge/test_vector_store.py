@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import httpx
 from httpx import Headers
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
@@ -732,6 +733,107 @@ def test_delete_document_chunks_uses_ingest_timeout_for_write():
     assert (
         mock_client.delete.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
     )
+
+
+def test_upsert_chunks_retries_only_failed_batch_without_reupserting_previous_batches(
+    monkeypatch, caplog
+):
+    """A mid-upsert disconnect retries only the failed batch without re-running earlier batches or collection checks."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+
+    upserted_batches: list[list[str]] = []
+    call_idx = 0
+
+    def flaky_upsert(*, collection_name, points, wait, timeout):
+        nonlocal call_idx
+        call_idx += 1
+        upserted_batches.append([p.id for p in points])
+        if call_idx == 2:
+            raise ResponseHandlingException(
+                "Server disconnected without sending a response."
+            )
+
+    mock_client.upsert.side_effect = flaky_upsert
+    store = VectorStore(client=mock_client)
+    chunks = [_make_chunk(f"c{i}", "doc1", "sha1", chunk_index=i, chunk_count=5) for i in range(5)]
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        total = store.upsert_chunks("tenant-batch", chunks, batch_size=2)
+
+    assert total == 5
+    # Batch 0 (1 call) + Batch 1 (fail + 1 retry = 2 calls) + Batch 2 (1 call) = 4 calls
+    assert mock_client.upsert.call_count == 4
+    assert len(upserted_batches) == 4
+    # Batch 0 was NOT re-upserted; call 2 and call 3 are identical (batch 1 retry)
+    assert upserted_batches[1] == upserted_batches[2]
+    assert upserted_batches[0] != upserted_batches[1]
+    assert len(upserted_batches[3]) == 1
+    # ensure_collection_exists was NOT re-run
+    assert mock_client.collection_exists.call_count == 1
+    assert any(
+        rec.levelno == logging.WARNING and "upsert_chunks" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_transport_retry_handles_httpx_timeout_and_logs_operation_name(
+    monkeypatch, caplog
+):
+    """Transport retries handle httpx.TimeoutException alongside ResponseHandlingException with operation name logged."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.get_collection.side_effect = [
+        httpx.ReadTimeout("timed out reading Qdrant response"),
+        SimpleNamespace(points_count=42),
+    ]
+    store = VectorStore(client=mock_client)
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        count = store.get_collection_point_count("tenant-timeout-retry")
+
+    assert count == 42
+    assert mock_client.get_collection.call_count == 2
+    assert any(
+        rec.levelno == logging.WARNING
+        and "get_collection_point_count" in rec.message
+        for rec in caplog.records
+    )
+
+    # Second consecutive timeout must propagate
+    mock_client.get_collection.reset_mock()
+    mock_client.get_collection.side_effect = httpx.ConnectTimeout("connect timed out")
+    with pytest.raises(httpx.ConnectTimeout):
+        store.get_collection_point_count("tenant-timeout-retry")
+    assert mock_client.get_collection.call_count == 2
+
+
+def test_ensure_collection_exists_caches_payload_index_readiness_per_collection():
+    """create_payload_index is cached per collection within the client lifetime instead of called on every upsert."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    store = VectorStore(client=mock_client)
+
+    store.ensure_collection_exists("tenant-a")
+    assert mock_client.create_payload_index.call_count == 2
+
+    # Second call and upsert on same collection skip create_payload_index
+    store.ensure_collection_exists("tenant-a")
+    store.upsert_chunks("tenant-a", [_make_chunk("c1", "doc1", "sha1")])
+    assert mock_client.create_payload_index.call_count == 2
+
+    # Different collection still initializes its own payload indexes once
+    store.ensure_collection_exists("tenant-b")
+    assert mock_client.create_payload_index.call_count == 4
+    store.ensure_collection_exists("tenant-b")
+    assert mock_client.create_payload_index.call_count == 4
+
+    # If collection disappears and is recreated, payload indexes are recreated
+    mock_client.collection_exists.return_value = False
+    store.ensure_collection_exists("tenant-a")
+    assert mock_client.create_payload_index.call_count == 6
+
 
 
 

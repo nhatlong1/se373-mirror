@@ -59,16 +59,18 @@ class KnowledgeService:
         gate: AdmissionGate | None = None,
         operations: OperationsRegistry | None = None,
         max_workers: int | None = None,
+        query_max_workers: int | None = None,
         thread_name_prefix: str = "kb-worker",
     ) -> None:
-        """Initialize KnowledgeService facade, dedicated worker thread pool, and concurrency gates.
+        """Initialize KnowledgeService facade, dedicated worker thread pools, and concurrency gates.
 
         Args:
             pipeline: Optional IngestionPipeline instance. If None, default pipeline is created.
             retriever: Optional KnowledgeRetriever instance. If None, default retriever is created.
             gate: Optional AdmissionGate instance. If None, default gate is created.
             operations: Optional OperationsRegistry instance. If None, default registry is created.
-            max_workers: ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
+            max_workers: Ingestion/mutation ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
+            query_max_workers: Dedicated read/query ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
             thread_name_prefix: Thread name prefix for worker threads.
         """
         self._gate = gate or AdmissionGate()
@@ -100,12 +102,22 @@ class KnowledgeService:
             max_workers=pool_workers,
             thread_name_prefix=thread_name_prefix,
         )
+        query_pool_workers = query_max_workers or max(self._gate.global_limit, 10)
+        self._query_executor = ThreadPoolExecutor(
+            max_workers=query_pool_workers,
+            thread_name_prefix=f"{thread_name_prefix}-query",
+        )
         self._background_tasks: set[asyncio.Task] = set()
 
     @property
     def executor(self) -> ThreadPoolExecutor:
         """Expose internal worker thread pool."""
         return self._executor
+
+    @property
+    def query_executor(self) -> ThreadPoolExecutor:
+        """Expose dedicated read/query worker thread pool."""
+        return self._query_executor
 
     @property
     def gate(self) -> AdmissionGate:
@@ -164,7 +176,9 @@ class KnowledgeService:
             await asyncio.gather(*self._background_tasks, return_exceptions=True)
             self._background_tasks.clear()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._query_executor.shutdown(wait=False, cancel_futures=True)
         self._vector_store.close()
+        self._embedder.close()
 
     def _track_task(self, task: asyncio.Task) -> None:
         """Track background task to avoid premature garbage collection."""
@@ -658,7 +672,7 @@ class KnowledgeService:
         """
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            self._executor,
+            self._query_executor,
             partial(
                 self._retriever.query,
                 workspace_id=workspace_id,

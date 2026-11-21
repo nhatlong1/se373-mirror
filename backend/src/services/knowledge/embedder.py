@@ -14,6 +14,7 @@
 import logging
 import re
 import threading
+import time
 import unicodedata
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TARGET_VECTOR_DIMENSION = 768
+SLOW_SLOT_WAIT_WARNING_SECONDS = 30.0
 
 _HYPHENATED_TOKEN_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
 
@@ -44,18 +46,28 @@ class EmbeddingSlotGate:
     Ingestion batches acquire and release slots per HTTP batch (batch_size=32).
     """
 
-    def __init__(self, capacity: int = 5) -> None:
+    def __init__(
+        self,
+        capacity: int = 5,
+        slow_wait_warning_s: float = SLOW_SLOT_WAIT_WARNING_SECONDS,
+    ) -> None:
         """Initializes the EmbeddingSlotGate with maximum concurrent slots.
 
         Args:
             capacity: Maximum concurrent dense embedding calls allowed (E >= 1).
+            slow_wait_warning_s: Threshold in seconds after which a queued waiter emits a WARNING log.
 
         Raises:
-            ValueError: If capacity is less than 1.
+            ValueError: If capacity is less than 1 or slow_wait_warning_s is <= 0.
         """
         if capacity < 1:
             raise ValueError(f"Capacity must be >= 1, got {capacity}")
+        if slow_wait_warning_s <= 0:
+            raise ValueError(
+                f"slow_wait_warning_s must be > 0, got {slow_wait_warning_s}"
+            )
         self.capacity = capacity
+        self._slow_wait_warning_s = slow_wait_warning_s
         self.active: int = 0
         self.query_waiters: int = 0
         self._lock = threading.Lock()
@@ -69,9 +81,24 @@ class EmbeddingSlotGate:
         """
         with self._lock:
             self.query_waiters += 1
+            wait_start = time.monotonic()
+            warned = False
             try:
                 while self.active >= self.capacity:
-                    self._condition.wait()
+                    self._condition.wait(timeout=self._slow_wait_warning_s)
+                    if (
+                        not warned
+                        and self.active >= self.capacity
+                        and (time.monotonic() - wait_start) >= self._slow_wait_warning_s
+                    ):
+                        logger.warning(
+                            "EmbeddingSlotGate query waiter queued for %.1fs (active=%d/%d, query_waiters=%d)",
+                            time.monotonic() - wait_start,
+                            self.active,
+                            self.capacity,
+                            self.query_waiters,
+                        )
+                        warned = True
                 self.active += 1
             finally:
                 self.query_waiters -= 1
@@ -91,8 +118,23 @@ class EmbeddingSlotGate:
         Waits until active < capacity AND query_waiters == 0.
         """
         with self._lock:
+            wait_start = time.monotonic()
+            warned = False
             while self.active >= self.capacity or self.query_waiters > 0:
-                self._condition.wait()
+                self._condition.wait(timeout=self._slow_wait_warning_s)
+                if (
+                    not warned
+                    and (self.active >= self.capacity or self.query_waiters > 0)
+                    and (time.monotonic() - wait_start) >= self._slow_wait_warning_s
+                ):
+                    logger.warning(
+                        "EmbeddingSlotGate batch waiter queued for %.1fs (active=%d/%d, query_waiters=%d)",
+                        time.monotonic() - wait_start,
+                        self.active,
+                        self.capacity,
+                        self.query_waiters,
+                    )
+                    warned = True
             self.active += 1
 
     def release_batch(self) -> None:
@@ -214,15 +256,15 @@ class KnowledgeEmbedder:
         if not self.model_name:
             raise ValueError("Embedding model name is required and cannot be empty.")
 
-        http_client = httpx.Client(
-            transport=httpx.HTTPTransport(retries=3, verify=False),
+        self._http_client = httpx.Client(
+            transport=httpx.HTTPTransport(retries=0, verify=False),
             timeout=httpx.Timeout(timeout=30.0, connect=30.0),
         )
         self._client = OpenAIEmbeddings(
             base_url=self.endpoint_url,
             api_key=self.api_key,
             model=self.model_name,
-            http_client=http_client,
+            http_client=self._http_client,
             check_embedding_ctx_length=False,
             max_retries=3,
         )
@@ -240,6 +282,10 @@ class KnowledgeEmbedder:
         # do not pay model deserialization latency on first request.
         ViTokenizer._ensure_model()
         ViTokenizer._get_patterns()
+
+    def close(self) -> None:
+        """Close underlying HTTP client pool cleanly."""
+        self._http_client.close()
 
     def _format_indexing_texts(
         self,

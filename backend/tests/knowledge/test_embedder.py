@@ -1,9 +1,14 @@
 """Tests for KnowledgeEmbedder and sparse text preparation."""
 
+import logging
 import threading
 import time
 import unicodedata
+from typing import Any
 from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
 
 from services.knowledge.embedder import (
     EmbeddingSlotGate,
@@ -199,21 +204,26 @@ def test_sparse_encoding_isolates_compounds_and_hyphen_dropped_skus():
 
 def test_embedder_sparse_methods_bypass_slot_gate(monkeypatch: pytest.MonkeyPatch):
     """Verify embed_sparse_texts and embed_sparse_query bypass EmbeddingSlotGate ($E$)."""
-    from services.knowledge.embedder import EmbeddingSlotGate
-
     gate_acquired: list[str] = []
-    original_acquire = EmbeddingSlotGate.acquire
+    original_acquire_query = EmbeddingSlotGate.acquire_query
+    original_acquire_batch = EmbeddingSlotGate.acquire_batch
 
-    def tracking_acquire(self: Any, timeout: float | None = None) -> bool:
-        gate_acquired.append("acquired")
-        return original_acquire(self, timeout)
+    def tracking_acquire_query(self: Any) -> None:
+        gate_acquired.append("query")
+        original_acquire_query(self)
 
-    monkeypatch.setattr(EmbeddingSlotGate, "acquire", tracking_acquire)
+    def tracking_acquire_batch(self: Any) -> None:
+        gate_acquired.append("batch")
+        original_acquire_batch(self)
+
+    monkeypatch.setattr(EmbeddingSlotGate, "acquire_query", tracking_acquire_query)
+    monkeypatch.setattr(EmbeddingSlotGate, "acquire_batch", tracking_acquire_batch)
 
     embedder = KnowledgeEmbedder(
         endpoint_url="http://fake-embed:8000/v1",
         model_name="fake-model",
         api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
     )
     embedder.embed_sparse_texts(["Chính sách BH-06"])
     embedder.embed_sparse_query("BH-06")
@@ -600,3 +610,82 @@ def test_embedding_slot_gate_three_waves_schedule():
 
     assert max(wave1_acq) < min(wave2_acq)
     assert max(wave2_acq) < min(wave3_acq)
+
+
+def test_embedder_uses_single_layer_retries_and_bounded_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """KnowledgeEmbedder sets HTTPTransport(retries=0) and makes at most 1 + max_retries HTTP attempts."""
+    transport_retries: list[int | None] = []
+    attempts = 0
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectError("connection refused", request=request)
+
+    def capturing_transport(*args: Any, **kwargs: Any) -> httpx.MockTransport:
+        transport_retries.append(kwargs.get("retries"))
+        return httpx.MockTransport(failing_handler)
+
+    monkeypatch.setattr(httpx, "HTTPTransport", capturing_transport)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
+    )
+    try:
+        assert transport_retries == [0]
+        with pytest.raises(Exception):
+            embedder.embed_query("test query")
+        # OpenAIEmbeddings defaults to max_retries=3 -> 1 initial + 3 retries = 4 attempts
+        assert attempts == 1 + embedder._client.max_retries
+        assert attempts == 4
+    finally:
+        embedder.close()
+
+
+def test_embedder_close_closes_underlying_http_client():
+    """KnowledgeEmbedder.close() cleanly closes the underlying httpx.Client pool."""
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
+    )
+    assert not embedder._http_client.is_closed
+    embedder.close()
+    assert embedder._http_client.is_closed
+
+
+def test_embedding_slot_gate_logs_warning_on_slow_wait_without_aborting(
+    caplog: pytest.LogCaptureFixture,
+):
+    """EmbeddingSlotGate keeps queuing without aborting and emits a WARNING past slow-wait threshold."""
+    gate = EmbeddingSlotGate(capacity=1, slow_wait_warning_s=0.05)
+    gate.acquire_batch()
+
+    acquired = threading.Event()
+
+    def waiter() -> None:
+        with gate.query_slot():
+            acquired.set()
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"):
+        t = threading.Thread(target=waiter)
+        t.start()
+        time.sleep(0.12)
+        assert not acquired.is_set()
+        gate.release_batch()
+        t.join(timeout=2.0)
+
+    assert acquired.is_set()
+    assert gate.active == 0
+    assert any(
+        rec.levelno == logging.WARNING and "EmbeddingSlotGate" in rec.message
+        for rec in caplog.records
+    )
+

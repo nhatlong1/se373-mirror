@@ -1,11 +1,13 @@
 """Qdrant vector store adapter for tenant collection management and chunk indexing."""
 
 import logging
+import threading
 import time
 import uuid
 from functools import wraps
 from typing import Any, Callable
 
+import httpx
 from qdrant_client import QdrantClient, models
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
@@ -19,20 +21,29 @@ logger = logging.getLogger(__name__)
 RETRY_DELAY_SECONDS = 0.5
 
 
+def _retry_transport_call[R](operation_name: str, call: Callable[[], R]) -> R:
+    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection."""
+    try:
+        return call()
+    except (ResponseHandlingException, httpx.TimeoutException) as exc:
+        logger.warning(
+            "Qdrant transport failure in '%s': %s. Retrying once on a new connection.",
+            operation_name,
+            exc,
+        )
+        time.sleep(RETRY_DELAY_SECONDS)
+        return call()
+
+
 def _retry_transport[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
-    """Retry one Qdrant transport failure after the pool drops the dead connection."""
+    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection."""
 
     @wraps(operation)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        try:
-            return operation(*args, **kwargs)
-        except ResponseHandlingException as exc:
-            logger.warning(
-                "Qdrant transport failure: %s. Retrying once on a new connection.",
-                exc,
-            )
-            time.sleep(RETRY_DELAY_SECONDS)
-            return operation(*args, **kwargs)
+        return _retry_transport_call(
+            operation.__name__,
+            lambda: operation(*args, **kwargs),
+        )
 
     return wrapper
 
@@ -65,6 +76,9 @@ class VectorStore:
                 api_key=self.api_key,
                 timeout=self.timeout,
             )
+
+        self._indexed_collections: set[str] = set()
+        self._index_cache_lock = threading.Lock()
 
     @property
     def client(self) -> QdrantClient:
@@ -104,25 +118,32 @@ class VectorStore:
                 collection_name,
                 TARGET_VECTOR_DIMENSION,
             )
+            with self._index_cache_lock:
+                self._indexed_collections.discard(collection_name)
 
-        # Ensure payload keyword indexes on doc_id and content_sha256 exist (self-healing after crash)
-        indexed_fields = ["doc_id", "content_sha256"]
-        for field in indexed_fields:
-            self._client.create_payload_index(
-                collection_name=collection_name,
-                field_name=field,
-                field_schema=models.PayloadSchemaType.KEYWORD,
-                timeout=self.INGEST_TIMEOUT,
-            )
-            logger.debug(
-                "Ensured payload index on field '%s' in '%s'",
-                field,
-                collection_name,
-            )
+        # Ensure payload keyword indexes on doc_id and content_sha256 exist (cached per collection)
+        with self._index_cache_lock:
+            indexes_ready = collection_name in self._indexed_collections
+
+        if not indexes_ready:
+            indexed_fields = ["doc_id", "content_sha256"]
+            for field in indexed_fields:
+                self._client.create_payload_index(
+                    collection_name=collection_name,
+                    field_name=field,
+                    field_schema=models.PayloadSchemaType.KEYWORD,
+                    timeout=self.INGEST_TIMEOUT,
+                )
+                logger.debug(
+                    "Ensured payload index on field '%s' in '%s'",
+                    field,
+                    collection_name,
+                )
+            with self._index_cache_lock:
+                self._indexed_collections.add(collection_name)
 
         return collection_name
 
-    @_retry_transport
     def upsert_chunks(
         self,
         workspace_id: str,
@@ -175,15 +196,18 @@ class VectorStore:
                 )
             )
 
-        # Batch upsert
+        # Batch upsert with per-batch transport retry
         total_upserted = 0
         for i in range(0, len(points), batch_size):
             batch = points[i : i + batch_size]
-            self._client.upsert(
-                collection_name=collection_name,
-                points=batch,
-                wait=True,
-                timeout=self.INGEST_TIMEOUT,
+            _retry_transport_call(
+                "upsert_chunks",
+                lambda current_batch=batch: self._client.upsert(
+                    collection_name=collection_name,
+                    points=current_batch,
+                    wait=True,
+                    timeout=self.INGEST_TIMEOUT,
+                ),
             )
             total_upserted += len(batch)
 
