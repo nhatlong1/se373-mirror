@@ -1,11 +1,13 @@
 """Qdrant vector store adapter for tenant collection management and chunk indexing."""
 
 import logging
+import time
 import uuid
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 from qdrant_client import QdrantClient, models
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from core.config import get_settings
 from services.knowledge.document_store import validate_workspace_id
@@ -14,11 +16,32 @@ from services.knowledge.schemas import ProcessedChunk, SparseVector
 
 logger = logging.getLogger(__name__)
 
+RETRY_DELAY_SECONDS = 0.5
+
+
+def _retry_transport[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
+    """Retry one Qdrant transport failure after the pool drops the dead connection."""
+
+    @wraps(operation)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return operation(*args, **kwargs)
+        except ResponseHandlingException as exc:
+            logger.warning(
+                "Qdrant transport failure: %s. Retrying once on a new connection.",
+                exc,
+            )
+            time.sleep(RETRY_DELAY_SECONDS)
+            return operation(*args, **kwargs)
+
+    return wrapper
+
 
 class VectorStore:
     """Manages workspace-isolated Qdrant vector collections and chunk upserts."""
 
     DEFAULT_TIMEOUT: int = 30
+    INGEST_TIMEOUT: int = 120
 
     def __init__(
         self,
@@ -58,6 +81,7 @@ class VectorStore:
         valid_id = validate_workspace_id(workspace_id)
         return f"ws-{valid_id}"
 
+    @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:
         """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs."""
         collection_name = self.get_workspace_collection_name(workspace_id)
@@ -73,6 +97,7 @@ class VectorStore:
                 sparse_vectors_config={
                     "sparse": models.SparseVectorParams(modifier=models.Modifier.IDF),
                 },
+                timeout=self.INGEST_TIMEOUT,
             )
             logger.info(
                 "Created Qdrant collection '%s' (dense dim=%d Cosine, sparse BM25)",
@@ -87,6 +112,7 @@ class VectorStore:
                 collection_name=collection_name,
                 field_name=field,
                 field_schema=models.PayloadSchemaType.KEYWORD,
+                timeout=self.INGEST_TIMEOUT,
             )
             logger.debug(
                 "Ensured payload index on field '%s' in '%s'",
@@ -96,6 +122,7 @@ class VectorStore:
 
         return collection_name
 
+    @_retry_transport
     def upsert_chunks(
         self,
         workspace_id: str,
@@ -156,6 +183,7 @@ class VectorStore:
                 collection_name=collection_name,
                 points=batch,
                 wait=True,
+                timeout=self.INGEST_TIMEOUT,
             )
             total_upserted += len(batch)
 
@@ -166,6 +194,7 @@ class VectorStore:
         )
         return total_upserted
 
+    @_retry_transport
     def delete_document_chunks(self, workspace_id: str, doc_id: str) -> None:
         """Delete all points associated with a specific doc_id in the workspace collection."""
         collection_name = self.get_workspace_collection_name(workspace_id)
@@ -185,6 +214,7 @@ class VectorStore:
                 )
             ),
             wait=True,
+            timeout=self.INGEST_TIMEOUT,
         )
         logger.info(
             "Purged existing vector points for doc_id '%s' in collection '%s'",
@@ -192,6 +222,7 @@ class VectorStore:
             collection_name,
         )
 
+    @_retry_transport
     def delete_stale_chunks(
         self, workspace_id: str, doc_id: str, current_sha256: str
     ) -> None:
@@ -219,6 +250,7 @@ class VectorStore:
                 )
             ),
             wait=True,
+            timeout=self.INGEST_TIMEOUT,
         )
         logger.info(
             "Purged stale vector points for doc_id '%s' (content_sha256 != %s) in '%s'",
@@ -227,6 +259,7 @@ class VectorStore:
             collection_name,
         )
 
+    @_retry_transport
     def get_collection_point_count(self, workspace_id: str) -> int:
         """Return total point count in the workspace collection."""
         collection_name = self.get_workspace_collection_name(workspace_id)
@@ -239,6 +272,7 @@ class VectorStore:
         )
         return count
 
+    @_retry_transport
     def count_points(
         self,
         workspace_id: str,
@@ -283,6 +317,7 @@ class VectorStore:
                 return 0
             raise
 
+    @_retry_transport
     def dense_query(
         self,
         workspace_id: str,
@@ -328,6 +363,7 @@ class VectorStore:
                 return []
             raise
 
+    @_retry_transport
     def sparse_query(
         self,
         workspace_id: str,
@@ -376,6 +412,7 @@ class VectorStore:
                 return []
             raise
 
+    @_retry_transport
     def hybrid_query(
         self,
         workspace_id: str,

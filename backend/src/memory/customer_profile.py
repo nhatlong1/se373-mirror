@@ -69,7 +69,7 @@ def log_profile_audit_event(
     audit_file = audit_directory / f"{clean_ws}_profile_audit.jsonl"
 
     record = {
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
         "workspace_id": clean_ws,
         "customer_id": customer_id,
         "event_type": event_type,
@@ -276,7 +276,7 @@ class CustomerProfileStore:
         # Enforce allowlist filtering and sanitize data through pii_mask (P2-T2, BizCare §3.7.a, §4.2)
         sanitized_data = profile.filter_to_allowlist()
         sanitized_data = mask_for_profile(sanitized_data)
-        now_dt = datetime.datetime.now(datetime.timezone.utc)
+        now_dt = datetime.datetime.now(datetime.UTC)
         sanitized_data["updated_at"] = now_dt.isoformat()
 
         # Resolve retention days
@@ -329,7 +329,7 @@ class CustomerProfileStore:
         if not profile:
             return None
 
-        current_dt = now or datetime.datetime.now(datetime.timezone.utc)
+        current_dt = now or datetime.datetime.now(datetime.UTC)
         profile.last_interaction_at = current_dt.isoformat()
         return self.save_profile(profile)
 
@@ -384,7 +384,7 @@ class CustomerProfileStore:
         base_dir: str | Path | None = None,
     ) -> list[str]:
         """Scan and permanently remove all expired profiles across workspaces or for a specific workspace."""
-        current_time = now or datetime.datetime.now(datetime.timezone.utc)
+        current_time = now or datetime.datetime.now(datetime.UTC)
         current_iso = current_time.isoformat()
 
         def _find_expired(conn: sqlite3.Connection):
@@ -441,15 +441,15 @@ def default_profile_store(db_path: str | Path | None = None) -> CustomerProfileS
 __all__ = [
     "CUSTOMER_PROFILES_SCHEMA",
     "CUSTOMER_PROFILES_TABLE",
-    "CustomerProfile",
-    "CustomerProfileStore",
-    "CustomerProfileStoreUnavailable",
     "DEFAULT_DB_TIMEOUT",
     "DEFAULT_MAX_RETRIES",
     "DEFAULT_PROFILE_RETENTION_DAYS",
     "FORBIDDEN_SENSITIVE_KEYS",
     "PROFILE_ALLOWLIST_KEYS",
     "SCHEMA",
+    "CustomerProfile",
+    "CustomerProfileStore",
+    "CustomerProfileStoreUnavailable",
     "default_profile_store",
     "get_default_profile_db_path",
     "get_workspace_profile_retention_days",

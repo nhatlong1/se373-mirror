@@ -16,7 +16,7 @@ import re
 import threading
 import unicodedata
 from contextlib import contextmanager
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from langchain_openai import OpenAIEmbeddings
@@ -26,8 +26,9 @@ from core.config import get_settings
 from services.knowledge.schemas import SparseVector
 
 if TYPE_CHECKING:
-    from fastembed import SparseEmbedding
     from collections.abc import Generator, Iterable, Sequence
+
+    from fastembed import SparseEmbedding
 
 logger = logging.getLogger(__name__)
 
@@ -402,7 +403,7 @@ class KnowledgeEmbedder:
         Returns:
             SparseVector with unit weights per distinct token.
         """
-        results: "Iterable[SparseEmbedding]" = self._sparse_client.query_embed(
+        results: Iterable[SparseEmbedding] = self._sparse_client.query_embed(
             prepare_sparse_text(query)
         )
         return self._to_sparse_vector(results.__iter__().__next__())

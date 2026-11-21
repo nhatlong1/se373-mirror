@@ -1,13 +1,14 @@
 """Unit tests for Qdrant VectorStore hybrid BM25 dual-vector and stale cleanup."""
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from httpx import Headers
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from services.knowledge.embedder import TARGET_VECTOR_DIMENSION, KnowledgeEmbedder
 from services.knowledge.schemas import (
@@ -660,6 +661,77 @@ def test_dense_and_sparse_query_in_memory_integration(in_memory_qdrant, vector_s
     assert len(sparse_hits) == 1
     assert sparse_hits[0].payload["doc_id"] == "doc1"
     assert len(sparse_hits[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
+
+
+def test_transport_failure_is_retried_once_on_the_same_client(monkeypatch):
+    """A single transport failure is retried once without rebuilding the client."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.get_collection.side_effect = [
+        ResponseHandlingException("Server disconnected without sending a response."),
+        SimpleNamespace(points_count=7),
+    ]
+    store = VectorStore(client=mock_client)
+
+    assert store.get_collection_point_count("tenant-retry") == 7
+    assert mock_client.get_collection.call_count == 2
+    mock_client.close.assert_not_called()
+
+
+def test_transport_failure_propagates_after_one_retry(monkeypatch):
+    """A second transport failure is not swallowed."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.get_collection.side_effect = ResponseHandlingException("boom")
+    store = VectorStore(client=mock_client)
+
+    with pytest.raises(ResponseHandlingException):
+        store.get_collection_point_count("tenant-retry")
+    assert mock_client.get_collection.call_count == 2
+
+
+def test_ensure_collection_exists_uses_ingest_timeout_for_writes():
+    """Collection and payload index writes use the 120s ingest timeout."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = False
+    store = VectorStore(client=mock_client)
+
+    store.ensure_collection_exists("tenant-timeout")
+
+    assert (
+        mock_client.create_collection.call_args.kwargs["timeout"]
+        == VectorStore.INGEST_TIMEOUT
+    )
+    index_calls = mock_client.create_payload_index.call_args_list
+    assert len(index_calls) == 2
+    assert all(
+        call.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT for call in index_calls
+    )
+
+
+def test_upsert_chunks_uses_ingest_timeout_for_write():
+    """Chunk upserts use the 120s ingest timeout."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    store = VectorStore(client=mock_client)
+    chunk = _make_chunk("c1", "doc1", "sha1")
+
+    assert store.upsert_chunks("tenant-timeout", [chunk]) == 1
+    assert (
+        mock_client.upsert.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
+    )
+
+
+def test_delete_document_chunks_uses_ingest_timeout_for_write():
+    """Document deletes use the 120s ingest timeout."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    store = VectorStore(client=mock_client)
+
+    store.delete_document_chunks("tenant-timeout", "doc1")
+    assert (
+        mock_client.delete.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
+    )
 
 
 

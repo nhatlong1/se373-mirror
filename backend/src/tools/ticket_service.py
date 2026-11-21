@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from functools import cache, wraps
 
 from pydantic import ValidationError
+
 from schemas.ticket import (
     PRIORITY_RANK,
     STATUS_LABELS,
@@ -39,14 +40,13 @@ from schemas.ticket import (
     TicketDraft,
     TicketStatus,
 )
-from utils.pii_mask import mask_text
-from utils.text import mask_phone
-
 from tools.confirmation import TurnContext
 from tools.result import ToolResult, ToolStatus
 from tools.ticket_notify import TicketNotifier
 from tools.ticket_rules import STAFF_ONLY, blocked_reason, check_ticket
 from tools.ticket_store import TicketStore, TicketStoreUnavailable
+from utils.pii_mask import mask_text
+from utils.text import mask_phone
 
 logger = logging.getLogger("bizcare.tickets")
 
