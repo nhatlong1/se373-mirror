@@ -10,6 +10,7 @@ STRICT CONSTRAINTS:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import secrets
@@ -29,6 +30,7 @@ from schemas.auth import (
 logger = logging.getLogger("bizcare.auth")
 
 DEFAULT_AUTH_DB = Path(__file__).resolve().parents[3] / "data" / "auth.db"
+AUTH_FIXTURES_PATH = Path(__file__).resolve().with_name("auth_fixtures.json")
 
 AUTH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -112,51 +114,21 @@ class AuthService:
                 conn.commit()
 
     def _seed_default_fixtures(self, conn: sqlite3.Connection) -> None:
-        """Seed preconfigured workspace fixtures for Moc Mien and Iron Viet if absent."""
+        """Seed preconfigured workspace fixtures from auth_fixtures.json if absent."""
+        if not AUTH_FIXTURES_PATH.is_file():
+            return
+        fixtures = json.loads(AUTH_FIXTURES_PATH.read_text(encoding="utf-8"))
         cursor = conn.cursor()
         now_iso = datetime.now(UTC).isoformat()
 
         # Seed pre-configured business owners
-        default_users = [
-            (
-                "usr_owner_mocmien",
-                "owner_mocmien",
-                "owner@mocmien.vn",
-                "salt_mocmien_01",
-                "Chủ tiệm Mộc Miên Florist",
-                UserRole.OWNER.value,
-                "moc-mien-florist",
-            ),
-            (
-                "usr_owner_ironviet",
-                "owner_ironviet",
-                "owner@ironviet.vn",
-                "salt_ironviet_01",
-                "Chủ phòng Iron Việt Fitness",
-                UserRole.OWNER.value,
-                "iron-viet-fitness",
-            ),
-            (
-                "usr_staff_mocmien",
-                "staff_mocmien",
-                "staff@mocmien.vn",
-                "salt_staff_01",
-                "Nhân viên CSKH Mộc Miên",
-                UserRole.STAFF.value,
-                "moc-mien-florist",
-            ),
-            (
-                "usr_customer_mocmien",
-                "customer_mocmien",
-                "customer@gmail.com",
-                "salt_customer_01",
-                "Khách hàng Mộc Miên",
-                UserRole.CUSTOMER.value,
-                None,
-            ),
-        ]
-
-        for user_id, uname, email, salt, name, role, ws_id in default_users:
+        for u in fixtures.get("users", []):
+            user_id = u["user_id"]
+            uname = u["username"]
+            email = u["email"]
+            salt = u["salt"]
+            name = u["full_name"]
+            role = u["role"]
             cursor.execute("SELECT user_id FROM users WHERE username = ?", (uname,))
             if not cursor.fetchone():
                 pw_hash = hash_password("password123", salt)
@@ -169,24 +141,12 @@ class AuthService:
                 )
 
         # Seed default workspaces
-        default_workspaces = [
-            (
-                "moc-mien-florist",
-                "Mộc Miên Florist",
-                "usr_owner_mocmien",
-                "Dạ, Mộc Miên xin chào anh/chị ạ! Em là trợ lý AI của tiệm.",
-                "0292 3 868 186",
-            ),
-            (
-                "iron-viet-fitness",
-                "Iron Việt Fitness",
-                "usr_owner_ironviet",
-                "Dạ, Iron Việt xin chào anh/chị ạ! Em là IronBot, trợ lý AI của phòng tập.",
-                "1900 8686 88",
-            ),
-        ]
-
-        for ws_id, ws_name, owner_id, greeting, hotline in default_workspaces:
+        for ws in fixtures.get("workspaces", []):
+            ws_id = ws["workspace_id"]
+            ws_name = ws["name"]
+            owner_id = ws["owner_id"]
+            greeting = ws["greeting"]
+            hotline = ws["hotline"]
             cursor.execute(
                 "SELECT workspace_id FROM workspaces WHERE workspace_id = ?", (ws_id,)
             )
@@ -207,14 +167,15 @@ class AuthService:
                     (owner_id, ws_id, UserRole.OWNER.value),
                 )
 
-        # Ensure staff has binding to moc-mien-florist
-        cursor.execute(
-            """
-            INSERT OR IGNORE INTO user_workspaces (user_id, workspace_id, role)
-            VALUES (?, ?, ?)
-            """,
-            ("usr_staff_mocmien", "moc-mien-florist", UserRole.STAFF.value),
-        )
+        # Ensure configured staff/member bindings are applied
+        for binding in fixtures.get("user_workspaces", []):
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO user_workspaces (user_id, workspace_id, role)
+                VALUES (?, ?, ?)
+                """,
+                (binding["user_id"], binding["workspace_id"], binding["role"]),
+            )
 
     def register_user(
         self,
