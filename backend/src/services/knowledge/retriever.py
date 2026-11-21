@@ -7,6 +7,7 @@ from typing import Literal
 import numpy as np
 from pydantic import ValidationError
 
+from core.config import DEFAULT_KB_RELEVANCE_THRESHOLD
 from security import mask_for_log
 from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.embedder import KnowledgeEmbedder
@@ -19,7 +20,8 @@ from services.knowledge.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RELEVANCE_THRESHOLD: float = 0.65
+# Default only; the threshold the agent uses comes from the workspace config (BizCare §2.2.b).
+DEFAULT_RELEVANCE_THRESHOLD: float = DEFAULT_KB_RELEVANCE_THRESHOLD
 DEFAULT_PREFETCH_LIMIT: int = 50
 
 

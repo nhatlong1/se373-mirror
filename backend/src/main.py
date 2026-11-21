@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.v1.endpoints.health import router as health_router
 from api.v1.router import api_v1_router
-from core.config import SETTINGS
+from core.config import SETTINGS, validate_config_on_startup
 from core.exceptions import register_exception_handlers
 from core.logging import setup_logging
 from core.middleware import (
@@ -33,6 +33,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         SETTINGS.app_env,
         SETTINGS.debug,
     )
+    # Fail fast on a bad .env value or a bad agent.yaml / policy.yaml of any workspace.
+    configs = validate_config_on_startup()
+    logger.info("Agent config valid for %d scope(s): %s", len(configs), configs[0])
     from services.knowledge.service import KnowledgeService
 
     knowledge_service = getattr(app.state, "knowledge_service", None)

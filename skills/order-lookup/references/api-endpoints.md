@@ -1,129 +1,65 @@
-# Read-Only API Endpoints Reference
+# Read-Only Endpoints of the Standard Business API
 
-This reference details the available read-only query endpoints, base URLs, and request/response specifications across both tenants.
+Every business implements the same contract (`docs/business-api/openapi.yaml`): endpoint path = tool name,
+`POST` with a JSON body = the tool arguments. The platform finds each business's API address in its own config
+(`WORKSPACE_API_URLS`, later the portal); a skill never contains an address or a port. Every call has the
+platform timeout and retry limits (`TOOL_TIMEOUT_SECONDS`, `TOOL_MAX_RETRIES`, `backend/src/core/config.py`).
 
-## 1. Unified Contract & Base URLs
+> Phone numbers and codes travel in the JSON body, never in the URL, so they do not end up in access logs.
 
-All API calls are scoped per workspace based on environment configuration (`WORKSPACE_API_URLS`):
-- **`iron-viet-fitness`:** Default port `8001`
-- **`moc-mien-florist`:** Default port `8010`
+All values below are fictional.
 
-> **Note on Security & Privacy:** All business endpoints use `POST` with JSON bodies to ensure customer phone numbers and sensitive data are not leaked into URL query strings or web access logs.
-
----
-
-## 2. Endpoints
-
-### 2.1 Order & Registration Lookup
-- **Method & Path:** `POST /get_order`
-- **Request Body:**
-  ```json
-  {
-    "order_code": "MM10001",
-    "phone": "0912345678"
+## 1. `POST /get_order`
+Request:
+```json
+{"order_code": "ORD1234", "phone": "0911000111"}
+```
+Response `200`:
+```json
+{
+  "order": {
+    "code": "ORD1234",
+    "status": "delivering",
+    "status_label": "Đang giao",
+    "customer": {"full_name": "Khách Demo", "phone_masked": "0911 xxx 111"},
+    "fulfillment": {"window_label": "08:00–10:00"},
+    "total_vnd": 450000
   }
-  ```
-- **Success Response (200 OK):**
-  ```json
-  {
-    "order": {
-      "code": "MM10001",
-      "status": "delivering",
-      "status_label": "Đang giao",
-      "customer": {
-        "full_name": "Nguyễn Văn A",
-        "phone_masked": "0912 xxx 678"
-      },
-      "fulfillment": {
-        "window_label": "08:00–10:00"
-      },
-      "total_amount": 450000
-    }
-  }
-  ```
+}
+```
 
-### 2.2 Appointment & Class Booking Lookup
-- **Method & Path:** `POST /get_booking`
-- **Request Body:**
-  ```json
-  {
-    "booking_code": "BKS001",
-    "phone": "0901234567"
+## 2. `POST /get_booking`
+Request:
+```json
+{"booking_code": "BKG2001", "phone": "0911000111"}
+```
+Response `200`:
+```json
+{
+  "booking": {
+    "code": "BKG2001",
+    "status": "confirmed",
+    "status_label": "Đã xác nhận",
+    "service_label": "Dịch vụ A",
+    "start_at": "2026-10-22T18:00:00+07:00",
+    "location_id": "LOC1"
   }
-  ```
-- **Success Response (200 OK):**
-  ```json
-  {
-    "booking": {
-      "code": "BKS001",
-      "status": "confirmed",
-      "status_label": "Đã xác nhận",
-      "service_label": "Lớp tập nhóm Yoga",
-      "date": "2026-10-22",
-      "time_slot": "18:00–19:00",
-      "location": "Chi nhánh Quận 7"
-    }
-  }
-  ```
+}
+```
 
-### 2.3 Available Slots Lookup
-- **Method & Path:** `POST /list_available_slots`
-- **Request Body:**
-  ```json
-  {
-    "date": "2026-10-23",
-    "service_id": "class",
-    "location_id": "quan-7"
-  }
-  ```
-- **Success Response (200 OK):**
-  ```json
-  {
-    "slots": [
-      {
-        "slot_id": "slot-01",
-        "time_slot": "08:00–09:00",
-        "available_capacity": 5,
-        "service_label": "Yoga buổi sáng"
-      }
-    ]
-  }
-  ```
+## 3. `POST /list_available_slots`
+Request: `{"date": "2026-10-23", "service_id": "service-a", "location_id": "LOC1"}` →
+`{"slots": [{"slot_id": "slot-01", "service_id": "service-a", "service_label": "Dịch vụ A",
+"start_at": "2026-10-23T08:00:00+07:00", "location_id": "LOC1"}]}`. The agent passes `slot_id` back unchanged
+when booking.
 
-### 2.4 Stock & Product Lookup
-- **Method & Path:** `POST /check_stock`
-- **Request Body:**
-  ```json
-  {
-    "query": "hoa hồng",
-    "sku": null,
-    "location_id": "CN01"
-  }
-  ```
-- **Success Response (200 OK):**
-  ```json
-  {
-    "items": [
-      {
-        "sku": "BH01",
-        "name": "Bó Hồng Đỏ",
-        "in_stock": true,
-        "quantity": 12,
-        "price_vnd": 350000
-      }
-    ]
-  }
-  ```
+## 4. `POST /check_stock`
+Request: `{"query": "sản phẩm A", "sku": null, "location_id": null}` →
+`{"items": [{"sku": "SKU01", "name": "Sản phẩm A", "price_vnd": 350000,
+"stock": [{"location_id": "LOC1", "status": "in_stock", "quantity": 12}]}]}`.
 
----
-
-## 3. Error Handling & Identity Verification Responses
-
-- **Verification Mismatch:** When the code and phone number do not match store records, the API returns:
-  ```json
-  {
-    "status": "not_verified",
-    "message": "Mã tra cứu và số điện thoại chưa khớp với dữ liệu của tiệm (còn 2 lần thử)."
-  }
-  ```
-  The agent must NOT confirm or deny the existence of the order to prevent data probing.
+## 5. Errors and Identity Verification
+- Code and phone do not match → `not_verified`. The tool returns a fixed message (it never repeats the API
+  text), so the agent cannot confirm or deny that the code exists. After `max_failed_verifications` (from
+  `/meta`) failures in one conversation, lookups are locked.
+- Timeout / 5xx after the retries → `api_unavailable`: apologise and offer a ticket; never invent a status.

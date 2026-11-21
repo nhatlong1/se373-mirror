@@ -126,8 +126,8 @@ Check **When to Use**. If the assistant can solve the request in this chat, answ
 ## Concrete Examples
 
 ### Example 1: Wrong-Color Complaint (create a ticket)
-- **Customer Query:** *"Đơn ORD1234 mình đặt hoa hồng đỏ mà giao toàn hồng trắng, sđt 0912 345 678. Đổi lại giúp mình."*
-- **Tool Invoked:** `create_ticket(phone="0912345678", category="order_problem", priority="normal",
+- **Customer Query:** *"Đơn ORD1234 mình đặt hoa hồng đỏ mà giao toàn hồng trắng, sđt 0911 000 222. Đổi lại giúp mình."*
+- **Tool Invoked:** `create_ticket(phone="0911000222", category="order_problem", priority="normal",
   priority_reason="Wrong color, no urgent deadline mentioned", summary="Order ORD1234 arrived with white roses
   instead of the red roses ordered; customer wants the correct color.", details="...",
   related_order_or_booking="ORD1234")`
@@ -151,8 +151,8 @@ Check **When to Use**. If the assistant can solve the request in this chat, answ
 - **Agent Output:** *"Dạ em đã ghi nhận, nhân viên sẽ xác nhận và đóng ticket giúp anh/chị ạ."*
 
 ### Example 5: Progress Question With Several Tickets
-- **Customer Query:** *"Cái yêu cầu xuất hoá đơn của mình tới đâu rồi? Sđt 0912 345 678."*
-- **Tool Invoked:** `list_tickets(phone="0912345678")` → pick the `billing` ticket whose summary is about the
+- **Customer Query:** *"Cái yêu cầu xuất hoá đơn của mình tới đâu rồi? Sđt 0911 000 222."*
+- **Tool Invoked:** `list_tickets(phone="0911000222")` → pick the `billing` ticket whose summary is about the
   invoice; if two invoice tickets match, report both or ask which one.
 
 ---
