@@ -95,6 +95,18 @@ class VectorStore:
         valid_id = validate_workspace_id(workspace_id)
         return f"ws-{valid_id}"
 
+    @staticmethod
+    def _active_points_filter() -> models.Filter:
+        """Return Qdrant filter excluding staged points while keeping legacy points without is_staging."""
+        return models.Filter(
+            must_not=[
+                models.FieldCondition(
+                    key="is_staging",
+                    match=models.MatchValue(value=True),
+                )
+            ]
+        )
+
     @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:
         """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs."""
@@ -121,22 +133,28 @@ class VectorStore:
             with self._index_cache_lock:
                 self._indexed_collections.discard(collection_name)
 
-        # Ensure payload keyword indexes on doc_id and content_sha256 exist (cached per collection)
+        # Ensure payload indexes exist (cached per collection, self-healing after crash)
         with self._index_cache_lock:
             indexes_ready = collection_name in self._indexed_collections
 
         if not indexes_ready:
-            indexed_fields = ["doc_id", "content_sha256"]
-            for field in indexed_fields:
+            payload_indexes: list[tuple[str, models.PayloadSchemaType]] = [
+                ("doc_id", models.PayloadSchemaType.KEYWORD),
+                ("content_sha256", models.PayloadSchemaType.KEYWORD),
+                ("index_generation", models.PayloadSchemaType.KEYWORD),
+                ("is_staging", models.PayloadSchemaType.BOOL),
+            ]
+            for field, schema_type in payload_indexes:
                 self._client.create_payload_index(
                     collection_name=collection_name,
                     field_name=field,
-                    field_schema=models.PayloadSchemaType.KEYWORD,
+                    field_schema=schema_type,
                     timeout=self.INGEST_TIMEOUT,
                 )
                 logger.debug(
-                    "Ensured payload index on field '%s' in '%s'",
+                    "Ensured payload index on field '%s' (%s) in '%s'",
                     field,
+                    schema_type,
                     collection_name,
                 )
             with self._index_cache_lock:
@@ -149,6 +167,8 @@ class VectorStore:
         workspace_id: str,
         chunks: list[ProcessedChunk],
         batch_size: int = 50,
+        *,
+        staging: bool = False,
     ) -> int:
         """Upsert a list of embedded processed chunks into the workspace collection.
 
@@ -156,6 +176,8 @@ class VectorStore:
             workspace_id: Tenant workspace ID.
             chunks: List of ProcessedChunk objects with non-None embeddings.
             batch_size: Number of points to upsert per request.
+            staging: When True, writes points with is_staging=True so they stay hidden
+                from active queries until activate_document_chunks is called.
 
         Returns:
             Number of points successfully upserted.
@@ -180,6 +202,8 @@ class VectorStore:
             # Note: chunk's own metadata is not modified. Location breadcrumb is injected to
             # *ProcessedChunk*'s text field.
             payload = chunk.metadata.model_dump(mode="json")
+            if staging:
+                payload["is_staging"] = True
 
             vector: dict[str, Any] = {"dense": chunk.embedding}
             if chunk.sparse_embedding is not None:
@@ -247,13 +271,91 @@ class VectorStore:
         )
 
     @_retry_transport
-    def delete_stale_chunks(
-        self, workspace_id: str, doc_id: str, current_sha256: str
+    def activate_document_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        content_sha256: str,
+        index_generation: str | None = None,
     ) -> None:
-        """Delete points for doc_id where content_sha256 differs from current_sha256."""
+        """Flip staged points for a document version/generation to active (is_staging=False)."""
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             return
+
+        must_conditions: list[models.FieldCondition] = [
+            models.FieldCondition(
+                key="doc_id",
+                match=models.MatchValue(value=doc_id),
+            ),
+            models.FieldCondition(
+                key="content_sha256",
+                match=models.MatchValue(value=content_sha256),
+            ),
+            models.FieldCondition(
+                key="is_staging",
+                match=models.MatchValue(value=True),
+            ),
+        ]
+        if index_generation is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="index_generation",
+                    match=models.MatchValue(value=index_generation),
+                )
+            )
+
+        self._client.set_payload(
+            collection_name=collection_name,
+            payload={"is_staging": False},
+            points=models.FilterSelector(filter=models.Filter(must=must_conditions)),
+            wait=True,
+            timeout=self.INGEST_TIMEOUT,
+        )
+        logger.info(
+            "Activated staged vector points for doc_id '%s' (content_sha256=%s, index_generation=%s) in '%s'",
+            doc_id,
+            content_sha256,
+            index_generation,
+            collection_name,
+        )
+
+    @_retry_transport
+    def delete_stale_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        current_sha256: str,
+        current_generation: str | None = None,
+    ) -> None:
+        """Delete outdated, superseded-generation, and stranded staging points for doc_id."""
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        if not self._client.collection_exists(collection_name):
+            return
+
+        keep_must: list[models.FieldCondition] = [
+            models.FieldCondition(
+                key="content_sha256",
+                match=models.MatchValue(value=current_sha256),
+            )
+        ]
+        if current_generation is not None:
+            keep_must.append(
+                models.FieldCondition(
+                    key="index_generation",
+                    match=models.MatchValue(value=current_generation),
+                )
+            )
+
+        keep_filter = models.Filter(
+            must=keep_must,
+            must_not=[
+                models.FieldCondition(
+                    key="is_staging",
+                    match=models.MatchValue(value=True),
+                )
+            ],
+        )
 
         self._client.delete(
             collection_name=collection_name,
@@ -265,21 +367,17 @@ class VectorStore:
                             match=models.MatchValue(value=doc_id),
                         )
                     ],
-                    must_not=[
-                        models.FieldCondition(
-                            key="content_sha256",
-                            match=models.MatchValue(value=current_sha256),
-                        )
-                    ],
+                    must_not=[keep_filter],
                 )
             ),
             wait=True,
             timeout=self.INGEST_TIMEOUT,
         )
         logger.info(
-            "Purged stale vector points for doc_id '%s' (content_sha256 != %s) in '%s'",
+            "Purged stale vector points for doc_id '%s' (keep content_sha256=%s, index_generation=%s) in '%s'",
             doc_id,
             current_sha256,
+            current_generation,
             collection_name,
         )
 
@@ -302,8 +400,14 @@ class VectorStore:
         workspace_id: str,
         doc_id: str | None = None,
         content_sha256: str | None = None,
+        *,
+        include_staging: bool = False,
     ) -> int:
-        """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection."""
+        """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection.
+
+        By default excludes staged points (is_staging=True) so completeness checks count
+        only active indexed points (including legacy points lacking is_staging).
+        """
         valid_id = validate_workspace_id(workspace_id)
         collection_name = self.get_workspace_collection_name(valid_id)
 
@@ -323,7 +427,23 @@ class VectorStore:
                 )
             )
 
-        count_filter = models.Filter(must=must_conditions) if must_conditions else None
+        must_not_conditions: list[models.FieldCondition] = []
+        if not include_staging:
+            must_not_conditions.append(
+                models.FieldCondition(
+                    key="is_staging",
+                    match=models.MatchValue(value=True),
+                )
+            )
+
+        count_filter = (
+            models.Filter(
+                must=must_conditions or None,
+                must_not=must_not_conditions or None,
+            )
+            if (must_conditions or must_not_conditions)
+            else None
+        )
 
         try:
             res = self._client.count(
@@ -373,6 +493,7 @@ class VectorStore:
                 collection_name=collection_name,
                 query=dense_vector,
                 using="dense",
+                query_filter=self._active_points_filter(),
                 limit=limit,
                 with_payload=True,
                 with_vectors=["dense"],
@@ -422,6 +543,7 @@ class VectorStore:
                 collection_name=collection_name,
                 query=sparse_query_obj,
                 using="sparse",
+                query_filter=self._active_points_filter(),
                 limit=limit,
                 with_payload=True,
                 with_vectors=["dense"],
@@ -484,6 +606,7 @@ class VectorStore:
             values=sparse_vector.values,
         )
 
+        active_filter = self._active_points_filter()
         try:
             response = self._client.query_points(
                 collection_name=collection_name,
@@ -491,15 +614,18 @@ class VectorStore:
                     models.Prefetch(
                         query=dense_vector,
                         using="dense",
+                        filter=active_filter,
                         limit=prefetch_limit,
                     ),
                     models.Prefetch(
                         query=sparse_query_obj,
                         using="sparse",
+                        filter=active_filter,
                         limit=prefetch_limit,
                     ),
                 ],
                 query=models.FusionQuery(fusion=models.Fusion.RRF),
+                query_filter=active_filter,
                 limit=prefetch_limit,
                 with_payload=True,
                 with_vectors=["dense"],

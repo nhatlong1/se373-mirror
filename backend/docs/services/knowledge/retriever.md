@@ -69,13 +69,14 @@ To resolve overcrowding without introducing slow rerankers (such as cross-encode
 4. **Metadata propagation and coalesced indices**: The resulting synthesized chunk adopts the highest similarity score in the document group, the best fused rank, inherits metadata fields from the primary (highest-ranked) chunk, and populates retrieval-only `RetrievedChunk.coalesced_chunk_indices` with every merged chunk index in seam order (`list[int]`, defaulting to `[]` when uncoalesced) without modifying Qdrant-stored `ChunkMetadata`.
 5. **Configurable toggle**: Coalescing is enabled by default (`coalesce=True`). Callers may bypass coalescing (`coalesce=False`) to receive raw, unmerged individual chunks up to `top_k`.
 
-## Stale window and expired documents
+## Single-version isolation and expired documents
 
-The retriever does not apply version filters at query time; lifecycle consistency is guaranteed by storage invariants:
+Single-version isolation is enforced across both storage and retrieval so a concurrent Knowledge Query never surfaces chunks from two versions of the same document simultaneously and never exposes a partially upserted version:
 
-- Retraction: Retracting a document executes `VectorStore.delete_document_chunks`, immediately purging all points for that `doc_id` from Qdrant.
-- Replacement: Indexing a new document version executes `VectorStore.delete_stale_chunks`, purging previous vector points whose `content_sha256` differs from the active version.
-- Stale window: During an in-flight re-index, new points are upserted before stale points are purged. A knowledge query executing precisely inside this window may see both versions. Once indexing finishes, only the active version with the latest `content_sha256` remains visible.
+- **Staged visibility gate**: `VectorStore` query methods (`dense_query`, `sparse_query`, and `hybrid_query`, including both `Prefetch` branches in hybrid search) apply a `must_not` filter on `is_staging == True`. Newly upserted points remain hidden while staging and legacy points lacking the `is_staging` payload field remain queryable without collection backfill.
+- **Activate-before-purge cutover**: `IngestionPipeline._index_and_activate` writes disjoint version- and generation-scoped point IDs with `staging=True`, activates the complete new generation via `VectorStore.activate_document_chunks` (`is_staging=False`, `wait=True`), and then purges obsolete versions, prior generations, and orphaned staging points via `VectorStore.delete_stale_chunks`. This eliminates mid-upsert partial exposure and avoids any dark window during replacement, rollback, or same-content reindex.
+- **Retriever-side single-version pinning**: During the brief window between activation and `delete_stale_chunks` (or after an interrupted purge), both versions may temporarily have `is_staging=False`. Before coalescing and `top_k` truncation, `KnowledgeRetriever.query` runs `pin_single_version_per_doc` to pin each `doc_id` to the version identity `(content_sha256, index_generation)` of its highest-ranked passing candidate and discard chunks from any other version of that `doc_id`. `coalesce_retrieved_chunks` enforces the same pinning invariant defensively so contradictory passages from two versions are never merged into one `RetrievedChunk`.
+- **Retraction**: Retracting a document executes `VectorStore.delete_document_chunks`, immediately purging all active and staged points for that `doc_id` from Qdrant.
 
 ## KnowledgeService integration and HTTP route
 

@@ -830,6 +830,7 @@ class KnowledgeService:
                             self.vector_store.count_points,
                             ws,
                             doc_id=manifest.doc_id,
+                            include_staging=True,
                         ),
                     )
                     if pt_count > 0:

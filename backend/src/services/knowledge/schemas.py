@@ -223,6 +223,14 @@ class ChunkMetadata(BaseSchema):
     page_content: str = Field(
         description="Clean raw chunk text content without prepended breadcrumb.",
     )
+    is_staging: bool = Field(
+        default=False,
+        description="Whether this chunk is staged and excluded from active retrieval queries (Bool index).",
+    )
+    index_generation: str | None = Field(
+        default=None,
+        description="Per-indexing-run generation identifier for same-content reindex isolation (Keyword index).",
+    )
 
 
 class SparseVector(BaseSchema):
@@ -232,24 +240,50 @@ class SparseVector(BaseSchema):
     values: list[float] = Field(description="Sparse dimension values.")
 
 
-def make_chunk_id(doc_key: str, index: int) -> str:
-    """Generate a deterministic chunk identifier from document key and chunk index.
+def make_chunk_id(
+    doc_key: str,
+    index: int,
+    content_sha256: str | None = None,
+    index_generation: str | None = None,
+) -> str:
+    """Generate a deterministic chunk identifier scoped by document key, version, and run generation.
 
     Args:
-        doc_key: Document content or identity key (e.g. SHA-256 hex digest).
+        doc_key: Document identity key (e.g. SHA-256 hex digest of doc_id).
         index: Zero-based sequence index of the chunk within the document.
+        content_sha256: Optional content SHA-256 hex digest for version-disjoint point IDs.
+        index_generation: Optional per-run generation identifier for same-content reindex isolation.
 
     Returns:
-        Deterministic string identifier formatted as '{doc_key}_{index}'.
+        Deterministic string identifier:
+        - '{doc_key}_{index}' when neither content_sha256 nor index_generation is supplied.
+        - '{doc_key}_{content_sha256}_{index}' when only content_sha256 is supplied.
+        - '{doc_key}_{content_sha256}_{index_generation}_{index}' when both are supplied.
+        - '{doc_key}_{index_generation}_{index}' when only index_generation is supplied.
 
     Raises:
-        ValueError: If doc_key is empty or index is negative.
+        ValueError: If doc_key is empty, index is negative, or an optional scope argument is blank.
     """
     if not doc_key or not doc_key.strip():
         raise ValueError("doc_key must be a non-empty string.")
     if index < 0:
         raise ValueError("Chunk index must be non-negative.")
-    return f"{doc_key.strip()}_{index}"
+
+    parts = [doc_key.strip()]
+    if content_sha256 is not None:
+        clean_sha = content_sha256.strip()
+        if not clean_sha:
+            raise ValueError("content_sha256 must be a non-empty string when provided.")
+        parts.append(clean_sha)
+    if index_generation is not None:
+        clean_gen = index_generation.strip()
+        if not clean_gen:
+            raise ValueError(
+                "index_generation must be a non-empty string when provided."
+            )
+        parts.append(clean_gen)
+    parts.append(str(index))
+    return "_".join(parts)
 
 
 class RawChunk(BaseSchema):

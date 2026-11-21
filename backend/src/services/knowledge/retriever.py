@@ -24,6 +24,35 @@ DEFAULT_PREFETCH_LIMIT: int = 50
 DEFAULT_MAX_CHUNKS_PER_DOC: int = 2
 
 
+def _chunk_version_identity(chunk: RetrievedChunk) -> tuple[str, str | None]:
+    """Return the single-version identity key (content_sha256, index_generation) for a chunk."""
+    meta = chunk.chunk_metadata
+    return (meta.content_sha256, meta.index_generation)
+
+
+def pin_single_version_per_doc(
+    chunks: Sequence[RetrievedChunk],
+) -> list[RetrievedChunk]:
+    """Pin each doc_id to the version identity of its highest-ranked candidate.
+
+    Preserves input rank order and drops chunks belonging to any other version
+    identity (content_sha256, index_generation) of the same doc_id.
+    """
+    pinned_version: dict[str, tuple[str, str | None]] = {}
+    pinned: list[RetrievedChunk] = []
+
+    for chunk in chunks:
+        doc_id = chunk.chunk_metadata.doc_id
+        version_id = _chunk_version_identity(chunk)
+        if doc_id not in pinned_version:
+            pinned_version[doc_id] = version_id
+            pinned.append(chunk)
+        elif pinned_version[doc_id] == version_id:
+            pinned.append(chunk)
+
+    return pinned
+
+
 def coalesce_retrieved_chunks(
     chunks: Sequence[RetrievedChunk],
     max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
@@ -31,6 +60,8 @@ def coalesce_retrieved_chunks(
     """Coalesce chunks of the same document, capping at max_chunks_per_doc and dropping excess.
 
     Maintains document rank by first occurrence of any chunk from that document.
+    Enforces single-version isolation per doc_id so chunks with mismatched
+    (content_sha256, index_generation) are never merged into one RetrievedChunk.
     Chunks within each document are ordered by chunk_index, their text is merged
     with visible seam delimiters for RAG LLM comprehension, and coalesced_chunk_indices
     records every merged chunk index in seam order.
@@ -45,10 +76,11 @@ def coalesce_retrieved_chunks(
     if not chunks:
         return []
 
+    pinned_chunks = pin_single_version_per_doc(chunks)
     doc_chunks: dict[str, list[RetrievedChunk]] = {}
     doc_order: list[str] = []
 
-    for chunk in chunks:
+    for chunk in pinned_chunks:
         doc_id = chunk.chunk_metadata.doc_id
         if doc_id not in doc_chunks:
             doc_chunks[doc_id] = []
@@ -357,13 +389,14 @@ class KnowledgeRetriever:
                 )
                 continue
 
+        pinned_chunks = pin_single_version_per_doc(kept_chunks)
         if coalesce:
             coalesced = coalesce_retrieved_chunks(
-                kept_chunks, max_chunks_per_doc=max_chunks_per_doc
+                pinned_chunks, max_chunks_per_doc=max_chunks_per_doc
             )
             final_chunks = coalesced[:top_k]
         else:
-            final_chunks = kept_chunks[:top_k]
+            final_chunks = pinned_chunks[:top_k]
 
         status = (
             QueryStatus.RETRIEVED

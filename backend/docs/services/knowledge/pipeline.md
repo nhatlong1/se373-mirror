@@ -100,12 +100,12 @@ def ingest_file(
      - HTML / PDF: Normalizes to Markdown then chunks hierarchically.
      - CSV / XLSX: Normalizes delimiters and batches rows with table headers.
      - TXT: Passed through as a single raw chunk without AST or row splitting. If an oversized TXT document exceeds the context window of the embedding model, the embedder invocation fails and is recorded as an ingestion failure.
-  5. Chunk metadata stamping: Pipeline serves as single owner of `ProcessedChunk` and `ChunkMetadata`, assigning deterministic IDs via `make_chunk_id(doc_key, i)` and prepending hierarchical section breadcrumbs to `ProcessedChunk.text`.
+  5. Chunk metadata stamping: Pipeline serves as single owner of `ProcessedChunk` and `ChunkMetadata`, generating a per-run `index_generation`, assigning version- and generation-disjoint deterministic IDs via `make_chunk_id(doc_key, i, content_sha256=content_sha256, index_generation=run_generation)`, and prepending hierarchical section breadcrumbs to `ProcessedChunk.text`.
   6. Dry run branch: Returns `status=ACTIVE` with chunk counts without writing to S3 or Qdrant.
   7. Dual embedding: Generates 768-dimensional dense vectors and BM25 sparse vectors.
   8. S3 upload: Calls `document_store.store_document(...)` to commit raw content and audit log in `STORED` state.
-  9. Vector indexing: Upserts points to Qdrant, calls `delete_stale_chunks` to purge older versions, and transitions document state to `ACTIVE` via `record_indexed`.
-  10. Error recovery: If Qdrant indexing fails, calls `document_store.record_index_failed` to record failure telemetry.
+  9. Vector indexing (staged cutover): Upserts points to Qdrant with `staging=True` (`is_staging=True`), activates the complete new generation via `activate_document_chunks` (`is_staging=False`, `wait=True`), purges obsolete versions, prior generations, and orphaned staging points via `delete_stale_chunks(..., current_generation=index_generation)`, and transitions document state to `ACTIVE` via `record_indexed`.
+  10. Error recovery: If Qdrant indexing fails partway through, existing active points remain intact and servable while partial staged points remain hidden; `document_store.record_index_failed` records failure telemetry.
 
 #### Method: ingest_directory
 

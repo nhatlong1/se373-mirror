@@ -480,3 +480,126 @@ def test_hybrid_retrieval_coalesces_multi_chunk_doc_and_gates_threshold(
     assert gated_out.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
     assert gated_out.chunks == []
 
+
+def test_partial_v2_ingest_failure_leaves_v1_intact_and_v2_hidden(
+    tmp_path: Path, test_env
+):
+    """Interrupting v2 upsert mid-batch leaves v1 100% queryable and hides partial v2 across all query methods."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+    vector_store: VectorStore = test_env["vector_store"]
+    ws = "ws-partial-v2"
+
+    doc_file = tmp_path / "policy.md"
+    doc_file.write_text(
+        "# Return Policy\n\n"
+        "## Section 1\nV1 allows 7 days.\n\n"
+        "## Section 2\nV1 requires original receipt.\n",
+        encoding="utf-8",
+    )
+    res_v1 = pipeline.ingest(doc_file, ws, "admin", tmp_path)
+    assert res_v1.status == IngestionStatus.ACTIVE
+    v1_count = vector_store.count_points(ws, doc_id="policy.md")
+    assert v1_count >= 2
+
+    # Write v2 with 3 sections; force batch_size=1 and fail on batch 2
+    doc_file.write_text(
+        "# Return Policy\n\n"
+        "## Section 1\nV2 allows 30 days.\n\n"
+        "## Section 2\nV2 accepts digital receipt.\n\n"
+        "## Section 3\nV2 covers free shipping.\n",
+        encoding="utf-8",
+    )
+
+    original_upsert = vector_store.upsert_chunks
+
+    def _partial_fail_upsert(workspace_id, chunks, batch_size=50, *, staging=False):
+        qdrant = vector_store.client
+        real_qdrant_upsert = qdrant.upsert
+        calls = 0
+
+        def _fail_second_batch(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("Simulated mid-batch Qdrant failure")
+            return real_qdrant_upsert(*args, **kwargs)
+
+        qdrant.upsert = _fail_second_batch
+        try:
+            return original_upsert(
+                workspace_id, chunks, batch_size=1, staging=staging
+            )
+        finally:
+            qdrant.upsert = real_qdrant_upsert
+
+    vector_store.upsert_chunks = _partial_fail_upsert
+    try:
+        res_v2 = pipeline.ingest(doc_file, ws, "admin", tmp_path)
+    finally:
+        vector_store.upsert_chunks = original_upsert
+
+    assert res_v2.status == IngestionStatus.FAILED
+    # Active count still equals v1_count; total count includes 1 hidden v2 staging point
+    assert vector_store.count_points(ws, doc_id="policy.md") == v1_count
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == v1_count + 1
+
+    for method in ("hybrid", "dense", "sparse"):
+        qres = retriever.query(
+            workspace_id=ws,
+            query_text="return policy",
+            top_k=10,
+            relevance_threshold=0.5,
+            method=method,
+            coalesce=False,
+        )
+        assert qres.status == QueryStatus.RETRIEVED
+        assert len(qres.chunks) == v1_count
+        assert {c.chunk_metadata.version for c in qres.chunks} == {1}
+        assert all("V2" not in c.chunk_metadata.page_content for c in qres.chunks)
+
+
+def test_rollback_and_same_content_reindex_preserve_single_version_isolation(
+    tmp_path: Path, test_env
+):
+    """Rollback (v2 -> v1) and same-content reindex use disjoint generations and purge obsolete points."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+    vector_store: VectorStore = test_env["vector_store"]
+    ws = "ws-rollback-reindex"
+
+    doc_file = tmp_path / "policy.md"
+    doc_file.write_text("# Policy\n\n## A\nV1 text.\n\n## B\nV1 extra.\n", encoding="utf-8")
+    res_v1 = pipeline.ingest(doc_file, ws, "admin", tmp_path)
+    assert res_v1.status == IngestionStatus.ACTIVE
+    v1_count = res_v1.chunks_count
+
+    # Shrinking update to v2
+    doc_file.write_text("# Policy\n\n## A\nV2 shorter text.\n", encoding="utf-8")
+    res_v2 = pipeline.ingest(doc_file, ws, "admin", tmp_path)
+    assert res_v2.status == IngestionStatus.ACTIVE
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == res_v2.chunks_count
+
+    # Rollback to v1
+    rb_status = pipeline.rollback(ws, "policy.md", target_version=1, actor="admin")
+    assert rb_status.status == IngestionStatus.ACTIVE
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == v1_count
+
+    q_after_rb = retriever.query(ws, "policy", top_k=10, relevance_threshold=0.5, coalesce=False)
+    assert q_after_rb.status == QueryStatus.RETRIEVED
+    assert {c.chunk_metadata.version for c in q_after_rb.chunks} == {1}
+    gen_before_reindex = {c.chunk_metadata.index_generation for c in q_after_rb.chunks}
+    assert len(gen_before_reindex) == 1
+    assert None not in gen_before_reindex
+
+    # Same-content reindex must produce a fresh generation and purge the old generation
+    re_status = pipeline.reindex(ws, "policy.md", actor="admin")
+    assert re_status.status == IngestionStatus.ACTIVE
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == v1_count
+
+    q_after_re = retriever.query(ws, "policy", top_k=10, relevance_threshold=0.5, coalesce=False)
+    assert q_after_re.status == QueryStatus.RETRIEVED
+    gen_after_reindex = {c.chunk_metadata.index_generation for c in q_after_re.chunks}
+    assert len(gen_after_reindex) == 1
+    assert gen_after_reindex != gen_before_reindex
+

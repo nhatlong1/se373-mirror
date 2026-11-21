@@ -562,6 +562,7 @@ def test_dense_query_calls_query_points_with_correct_parameters():
         collection_name="ws-tenant-dense",
         query=dense_vec,
         using="dense",
+        query_filter=VectorStore._active_points_filter(),
         limit=25,
         with_payload=True,
         with_vectors=["dense"],
@@ -704,10 +705,19 @@ def test_ensure_collection_exists_uses_ingest_timeout_for_writes():
         == VectorStore.INGEST_TIMEOUT
     )
     index_calls = mock_client.create_payload_index.call_args_list
-    assert len(index_calls) == 2
+    assert len(index_calls) == 4
     assert all(
         call.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT for call in index_calls
     )
+    index_schemas = {
+        call.kwargs["field_name"]: call.kwargs["field_schema"] for call in index_calls
+    }
+    assert index_schemas == {
+        "doc_id": models.PayloadSchemaType.KEYWORD,
+        "content_sha256": models.PayloadSchemaType.KEYWORD,
+        "index_generation": models.PayloadSchemaType.KEYWORD,
+        "is_staging": models.PayloadSchemaType.BOOL,
+    }
 
 
 def test_upsert_chunks_uses_ingest_timeout_for_write():
@@ -816,24 +826,198 @@ def test_ensure_collection_exists_caches_payload_index_readiness_per_collection(
     store = VectorStore(client=mock_client)
 
     store.ensure_collection_exists("tenant-a")
-    assert mock_client.create_payload_index.call_count == 2
+    assert mock_client.create_payload_index.call_count == 4
 
     # Second call and upsert on same collection skip create_payload_index
     store.ensure_collection_exists("tenant-a")
     store.upsert_chunks("tenant-a", [_make_chunk("c1", "doc1", "sha1")])
-    assert mock_client.create_payload_index.call_count == 2
+    assert mock_client.create_payload_index.call_count == 4
 
     # Different collection still initializes its own payload indexes once
     store.ensure_collection_exists("tenant-b")
-    assert mock_client.create_payload_index.call_count == 4
+    assert mock_client.create_payload_index.call_count == 8
     store.ensure_collection_exists("tenant-b")
-    assert mock_client.create_payload_index.call_count == 4
+    assert mock_client.create_payload_index.call_count == 8
 
     # If collection disappears and is recreated, payload indexes are recreated
     mock_client.collection_exists.return_value = False
     store.ensure_collection_exists("tenant-a")
-    assert mock_client.create_payload_index.call_count == 6
+    assert mock_client.create_payload_index.call_count == 12
 
+
+def test_staged_upsert_hides_partial_v2_and_preserves_v1_across_all_query_methods(
+    in_memory_qdrant, vector_store
+):
+    """Partial v2 staging upsert leaves v1 100% intact and hides v2 from dense, sparse, and hybrid queries."""
+    ws = "tenant-staging-partial"
+    v1_chunks = [
+        _make_chunk(
+            chunk_id=f"doc_v1_gen1_{i}",
+            doc_id="policy.md",
+            content_sha256="sha-v1",
+            clean_text=f"V1 chunk {i}",
+            chunk_index=i,
+            chunk_count=3,
+        )
+        for i in range(3)
+    ]
+    for c in v1_chunks:
+        c.metadata.index_generation = "gen-v1"
+    vector_store.upsert_chunks(ws, v1_chunks, staging=False)
+
+    v2_chunks = [
+        _make_chunk(
+            chunk_id=f"doc_v2_gen2_{i}",
+            doc_id="policy.md",
+            content_sha256="sha-v2",
+            clean_text=f"V2 chunk {i}",
+            chunk_index=i,
+            chunk_count=3,
+        )
+        for i in range(3)
+    ]
+    for c in v2_chunks:
+        c.metadata.index_generation = "gen-v2"
+
+    # Simulate partial batch failure: batch 1 (2 points) succeeds, batch 2 raises
+    original_upsert = in_memory_qdrant.upsert
+    upsert_calls = 0
+
+    def failing_upsert(*args, **kwargs):
+        nonlocal upsert_calls
+        upsert_calls += 1
+        if upsert_calls == 2:
+            raise RuntimeError("Simulated mid-upsert Qdrant failure")
+        return original_upsert(*args, **kwargs)
+
+    in_memory_qdrant.upsert = failing_upsert
+    with pytest.raises(RuntimeError, match="Simulated mid-upsert"):
+        vector_store.upsert_chunks(ws, v2_chunks, batch_size=2, staging=True)
+    in_memory_qdrant.upsert = original_upsert
+
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[100, 200], values=[0.75, 0.25])
+
+    for method_name, points in [
+        ("dense", vector_store.dense_query(ws, dense_vec, limit=10)),
+        ("sparse", vector_store.sparse_query(ws, sparse_vec, limit=10)),
+        ("hybrid", vector_store.hybrid_query(ws, dense_vec, sparse_vec, prefetch_limit=10)),
+    ]:
+        assert len(points) == 3, f"{method_name} should return all 3 v1 chunks"
+        assert {p.payload["content_sha256"] for p in points} == {"sha-v1"}
+
+    # Active count excludes staged points; include_staging=True sees all 5
+    assert vector_store.count_points(ws, doc_id="policy.md") == 3
+    assert vector_store.count_points(ws, doc_id="policy.md", content_sha256="sha-v2") == 0
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 5
+
+
+def test_activate_document_chunks_and_delete_stale_generation(
+    in_memory_qdrant, vector_store
+):
+    """Activating staged points makes them visible; delete_stale_chunks purges old versions, old generations, and orphans."""
+    ws = "tenant-activate"
+    v1_chunk = _make_chunk("doc_v1_g1_0", "policy.md", "sha-v1", clean_text="Old v1")
+    v1_chunk.metadata.index_generation = "gen-1"
+    vector_store.upsert_chunks(ws, [v1_chunk], staging=False)
+
+    # Orphaned staging point from an earlier failed run
+    orphan_chunk = _make_chunk(
+        "doc_v2_orphan_0", "policy.md", "sha-v2", clean_text="Orphan staged"
+    )
+    orphan_chunk.metadata.index_generation = "gen-orphan"
+    vector_store.upsert_chunks(ws, [orphan_chunk], staging=True)
+
+    # New staged v2 run
+    v2_chunk = _make_chunk("doc_v2_g2_0", "policy.md", "sha-v2", clean_text="New v2")
+    v2_chunk.metadata.index_generation = "gen-2"
+    vector_store.upsert_chunks(ws, [v2_chunk], staging=True)
+
+    # Before activation: only v1 is visible
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    before = vector_store.dense_query(ws, dense_vec, limit=10)
+    assert [p.payload["index_generation"] for p in before] == ["gen-1"]
+
+    # Activate gen-2: both gen-1 and gen-2 are visible, orphan remains hidden
+    vector_store.activate_document_chunks(
+        ws, "policy.md", "sha-v2", index_generation="gen-2"
+    )
+    during_cutover = vector_store.dense_query(ws, dense_vec, limit=10)
+    assert {p.payload["index_generation"] for p in during_cutover} == {"gen-1", "gen-2"}
+
+    # Purge stale points for gen-2: removes gen-1 AND orphan staging point
+    vector_store.delete_stale_chunks(
+        ws, "policy.md", "sha-v2", current_generation="gen-2"
+    )
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 1
+    after = vector_store.dense_query(ws, dense_vec, limit=10)
+    assert [p.payload["index_generation"] for p in after] == ["gen-2"]
+
+
+def test_delete_stale_chunks_without_generation_purges_outdated_and_stranded_staging(
+    vector_store,
+):
+    """delete_stale_chunks without current_generation purges mismatched sha256 AND stranded is_staging=True points."""
+    ws = "tenant-stale-nogen"
+    active_v2 = _make_chunk("doc_v2_active_0", "policy.md", "sha-v2", clean_text="Active v2")
+    staged_v2 = _make_chunk("doc_v2_staged_0", "policy.md", "sha-v2", clean_text="Staged v2")
+    old_v1 = _make_chunk("doc_v1_active_0", "policy.md", "sha-v1", clean_text="Old v1")
+    other_doc = _make_chunk("other_0", "other.md", "sha-other", clean_text="Other doc")
+
+    vector_store.upsert_chunks(ws, [active_v2, old_v1, other_doc], staging=False)
+    vector_store.upsert_chunks(ws, [staged_v2], staging=True)
+
+    vector_store.delete_stale_chunks(ws, "policy.md", "sha-v2")
+
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 1
+    assert vector_store.count_points(ws, doc_id="policy.md", content_sha256="sha-v2") == 1
+    assert vector_store.count_points(ws, doc_id="other.md") == 1
+
+
+def test_legacy_points_without_is_staging_remain_queryable(
+    in_memory_qdrant, vector_store
+):
+    """Legacy Qdrant points lacking is_staging remain queryable across dense, sparse, and hybrid queries."""
+    ws = "tenant-legacy"
+    col_name = vector_store.ensure_collection_exists(ws)
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[100, 200], values=[0.75, 0.25])
+
+    legacy_payload = {
+        "doc_id": "legacy.md",
+        "content_sha256": "sha-legacy",
+        "version": 1,
+        "title": "Legacy Policy",
+        "doc_type": "markdown",
+        "location": "Legacy",
+        "heading_path": ["Legacy"],
+        "chunk_index": 0,
+        "chunk_count": 1,
+        "embedding_model": "dense",
+        "indexed_at": "2026-10-26T12:00:00Z",
+        "page_content": "Legacy content without is_staging field.",
+    }
+    in_memory_qdrant.upsert(
+        collection_name=col_name,
+        points=[
+            models.PointStruct(
+                id=1,
+                vector={
+                    "dense": dense_vec,
+                    "sparse": models.SparseVector(
+                        indices=sparse_vec.indices, values=sparse_vec.values
+                    ),
+                },
+                payload=legacy_payload,
+            )
+        ],
+        wait=True,
+    )
+
+    assert len(vector_store.dense_query(ws, dense_vec, limit=5)) == 1
+    assert len(vector_store.sparse_query(ws, sparse_vec, limit=5)) == 1
+    assert len(vector_store.hybrid_query(ws, dense_vec, sparse_vec, prefetch_limit=5)) == 1
+    assert vector_store.count_points(ws, doc_id="legacy.md") == 1
 
 
 

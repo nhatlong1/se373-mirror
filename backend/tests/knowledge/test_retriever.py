@@ -860,3 +860,162 @@ def test_coalesce_retrieved_chunks_tracks_coalesced_chunk_indices_and_defaults_e
     assert len(coalesced) == 1
     assert coalesced[0].chunk_metadata.chunk_index == 9
     assert coalesced[0].coalesced_chunk_indices == [2, 9]
+
+
+def test_coalesce_retrieved_chunks_never_merges_mismatched_versions_or_generations():
+    """coalesce_retrieved_chunks pins each doc_id to its highest-ranked version identity and drops other versions."""
+    v2_chunk0 = RetrievedChunk(
+        similarity=0.92,
+        fused_rank=0,
+        chunk_metadata=ChunkMetadata(
+            doc_id="policy.md",
+            content_sha256="sha-v2",
+            index_generation="gen-2",
+            version=2,
+            title="Policy",
+            doc_type=DocType.MARKDOWN,
+            location="Section 1",
+            heading_path=["Section 1"],
+            chunk_index=0,
+            chunk_count=2,
+            embedding_model="emb",
+            indexed_at="2026-11-21T00:00:00Z",
+            page_content="New v2 policy: 30 days.",
+        ),
+    )
+    v1_chunk1 = RetrievedChunk(
+        similarity=0.90,
+        fused_rank=1,
+        chunk_metadata=ChunkMetadata(
+            doc_id="policy.md",
+            content_sha256="sha-v1",
+            index_generation="gen-1",
+            version=1,
+            title="Policy",
+            doc_type=DocType.MARKDOWN,
+            location="Section 2",
+            heading_path=["Section 2"],
+            chunk_index=1,
+            chunk_count=4,
+            embedding_model="emb",
+            indexed_at="2026-11-20T00:00:00Z",
+            page_content="Old v1 policy: 7 days.",
+        ),
+    )
+    v2_chunk1 = RetrievedChunk(
+        similarity=0.85,
+        fused_rank=2,
+        chunk_metadata=v2_chunk0.chunk_metadata.model_copy(
+            update={"chunk_index": 1, "page_content": "New v2 appendix."}
+        ),
+    )
+    # Same content_sha256, different index_generation (same-content reindex cutover)
+    v2_old_gen = RetrievedChunk(
+        similarity=0.88,
+        fused_rank=3,
+        chunk_metadata=v2_chunk0.chunk_metadata.model_copy(
+            update={
+                "index_generation": "gen-old",
+                "chunk_index": 2,
+                "page_content": "Stale generation text.",
+            }
+        ),
+    )
+
+    coalesced = coalesce_retrieved_chunks(
+        [v2_chunk0, v1_chunk1, v2_chunk1, v2_old_gen], max_chunks_per_doc=3
+    )
+    assert len(coalesced) == 1
+    merged = coalesced[0]
+    assert merged.chunk_metadata.content_sha256 == "sha-v2"
+    assert merged.chunk_metadata.index_generation == "gen-2"
+    assert merged.coalesced_chunk_indices == [0, 1]
+    assert "New v2 policy: 30 days." in merged.chunk_metadata.page_content
+    assert "New v2 appendix." in merged.chunk_metadata.page_content
+    assert "Old v1 policy: 7 days." not in merged.chunk_metadata.page_content
+    assert "Stale generation text." not in merged.chunk_metadata.page_content
+
+
+@pytest.mark.parametrize("method", ["hybrid", "dense", "sparse"])
+@pytest.mark.parametrize("coalesce", [True, False])
+def test_retriever_query_pins_single_version_during_shrinking_replacement_cutover(
+    method, coalesce
+):
+    """During cutover when both v2 and trailing v1 points are active, query returns only one version per doc_id."""
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+
+    def _pt(pid, doc_id, sha, ver, idx, count, text, gen):
+        return qdrant_models.ScoredPoint(
+            id=pid,
+            version=1,
+            score=0.95,
+            vector={"dense": query_vec},
+            payload={
+                "doc_id": doc_id,
+                "content_sha256": sha,
+                "index_generation": gen,
+                "version": ver,
+                "title": "Policy",
+                "doc_type": "markdown",
+                "location": f"Sec {idx}",
+                "heading_path": [f"Sec {idx}"],
+                "chunk_index": idx,
+                "chunk_count": count,
+                "embedding_model": "emb",
+                "indexed_at": "2026-11-21T00:00:00Z",
+                "page_content": text,
+            },
+        )
+
+    # Shrinking replacement: v2 has 2 chunks (0, 1), v1 had 4 chunks (trailing 2, 3 still active)
+    candidates = [
+        _pt(1, "policy.md", "sha-v2", 2, 0, 2, "V2 chunk 0", "gen-2"),
+        _pt(2, "policy.md", "sha-v1", 1, 2, 4, "V1 trailing chunk 2", "gen-1"),
+        _pt(3, "policy.md", "sha-v1", 1, 3, 4, "V1 trailing chunk 3", "gen-1"),
+        _pt(4, "policy.md", "sha-v2", 2, 1, 2, "V2 chunk 1", "gen-2"),
+        _pt(5, "other.md", "sha-other", 1, 0, 1, "Other doc chunk 0", "gen-other"),
+    ]
+    mock_vs.hybrid_query.return_value = candidates
+    mock_vs.dense_query.return_value = candidates
+    mock_vs.sparse_query.return_value = candidates
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-cutover",
+        query_text="return policy",
+        top_k=3,
+        relevance_threshold=0.65,
+        prefetch_limit=10,
+        method=method,
+        coalesce=coalesce,
+        max_chunks_per_doc=2,
+    )
+
+    assert result.status == QueryStatus.RETRIEVED
+    policy_chunks = [
+        c for c in result.chunks if c.chunk_metadata.doc_id == "policy.md"
+    ]
+    assert len(policy_chunks) >= 1
+    assert {c.chunk_metadata.content_sha256 for c in policy_chunks} == {"sha-v2"}
+    for c in policy_chunks:
+        assert "V1 trailing" not in c.chunk_metadata.page_content
+
+    if coalesce:
+        assert len(result.chunks) == 2
+        assert policy_chunks[0].coalesced_chunk_indices == [0, 1]
+    else:
+        # V1 trailing chunks were dropped BEFORE top_k=3 truncation, so v2 chunk 1 & other.md enter top_k
+        assert len(result.chunks) == 3
+        assert [c.chunk_metadata.doc_id for c in result.chunks] == [
+            "policy.md",
+            "policy.md",
+            "other.md",
+        ]
+        assert [c.chunk_metadata.chunk_index for c in policy_chunks] == [0, 1]

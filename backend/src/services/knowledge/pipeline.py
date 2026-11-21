@@ -11,6 +11,7 @@
 import hashlib
 import logging
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -250,6 +251,7 @@ class IngestionPipeline:
             )
 
         # Pipeline is the single owner of ProcessedChunk and ChunkMetadata
+        run_generation = uuid.uuid4().hex
         normalized_chunks: list[ProcessedChunk] = []
         for i, raw in enumerate(raw_chunks):
             breadcrumb = raw.location
@@ -271,10 +273,16 @@ class IngestionPipeline:
                 embedding_model="",
                 indexed_at="",
                 page_content=raw.page_content,
+                index_generation=run_generation,
             )
             normalized_chunks.append(
                 ProcessedChunk(
-                    chunk_id=make_chunk_id(doc_key, i),
+                    chunk_id=make_chunk_id(
+                        doc_key,
+                        i,
+                        content_sha256=content_sha256,
+                        index_generation=run_generation,
+                    ),
                     text=embed_text,
                     metadata=chunk_meta,
                 )
@@ -421,10 +429,26 @@ class IngestionPipeline:
         assert self.vector_store is not None, "vector_store cannot be empty"
         assert self.document_store is not None, "document_store cannot be empty"
 
+        index_generation = (
+            normalized_chunks[0].metadata.index_generation
+            if normalized_chunks
+            else None
+        )
         try:
-            self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
+            self.vector_store.upsert_chunks(
+                workspace_id, normalized_chunks, staging=True
+            )
+            self.vector_store.activate_document_chunks(
+                workspace_id,
+                doc_id,
+                content_sha256,
+                index_generation=index_generation,
+            )
             self.vector_store.delete_stale_chunks(
-                workspace_id, doc_id, content_sha256
+                workspace_id,
+                doc_id,
+                content_sha256,
+                current_generation=index_generation,
             )
             self.document_store.record_indexed(
                 workspace_id=workspace_id,

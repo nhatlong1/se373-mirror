@@ -1495,3 +1495,54 @@ def test_pipeline_failure_s3_write_failed(tmp_path: Path, fake_s3: "FakeS3Client
     assert rep.terminals[0][1]["failed_stage"] == OperationStage.STORED
     assert rep.terminals[0][1]["error"].code == OperationErrorCode.S3_WRITE_FAILED
     assert "documents/abc/content" not in rep.terminals[0][1]["error"].message
+
+
+def test_pipeline_staged_cutover_order_and_generation_scoped_ids(
+    tmp_path: Path, fake_s3: "FakeS3Client"
+):
+    """Pipeline stages upsert, activates staged points, purges stale points with generation, then records indexed."""
+    pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
+
+    call_order: list[str] = []
+    captured_staging: list[bool] = []
+    captured_generations: list[str | None] = []
+
+    def _upsert(ws, chunks, *args, **kwargs):
+        call_order.append("upsert")
+        captured_staging.append(bool(kwargs.get("staging", False)))
+        captured_generations.append(chunks[0].metadata.index_generation)
+        return len(chunks)
+
+    def _activate(ws, doc_id, sha, *args, **kwargs):
+        call_order.append("activate")
+        captured_generations.append(kwargs.get("index_generation"))
+
+    def _delete_stale(ws, doc_id, sha, *args, **kwargs):
+        call_order.append("delete_stale")
+        captured_generations.append(kwargs.get("current_generation"))
+
+    original_record_indexed = doc_store.record_indexed
+
+    def _record_indexed(*args, **kwargs):
+        call_order.append("record_indexed")
+        return original_record_indexed(*args, **kwargs)
+
+    mock_vector_store.upsert_chunks.side_effect = _upsert
+    mock_vector_store.activate_document_chunks.side_effect = _activate
+    mock_vector_store.delete_stale_chunks.side_effect = _delete_stale
+    doc_store.record_indexed = _record_indexed
+
+    test_file = tmp_path / "policy.md"
+    test_file.write_text("# Policy\nVersion 1 content.", encoding="utf-8")
+
+    status = pipeline.ingest(test_file, "ws-staged", "tester", tmp_path)
+    assert status.status == IngestionStatus.ACTIVE
+    assert call_order == ["upsert", "activate", "delete_stale", "record_indexed"]
+    assert captured_staging == [True]
+    gen = captured_generations[0]
+    assert isinstance(gen, str) and len(gen) > 0
+    assert captured_generations == [gen, gen, gen]
+
+    upserted_chunks = mock_vector_store.upsert_chunks.call_args[0][1]
+    assert gen in upserted_chunks[0].chunk_id
+    assert upserted_chunks[0].metadata.content_sha256 in upserted_chunks[0].chunk_id
