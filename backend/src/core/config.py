@@ -268,6 +268,22 @@ class Settings(BaseSchema):
         description="Google Cloud region/location when using Vertex AI.",
     )
 
+    # Messenger Webhook (optional, fail-closed when secret is unset)
+    messenger_app_secret: str | None = Field(
+        default=None,
+        repr=False,
+        description="Meta/Facebook App Secret for verifying X-Hub-Signature-256 webhook headers.",
+    )
+    messenger_verify_token: str | None = Field(
+        default=None,
+        repr=False,
+        description="Meta/Facebook Webhook verification challenge token.",
+    )
+    messenger_default_workspace_id: str | None = Field(
+        default=None,
+        description="Optional default workspace ID for verified Messenger webhook events.",
+    )
+
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
         """Strict fail-fast validation for infrastructure endpoints, credentials, and model provider settings."""
@@ -463,6 +479,13 @@ def load_settings() -> Settings:
             os.getenv("GOOGLE_LOCATION")
             or os.getenv("GOOGLE_CLOUD_LOCATION")
             or "global"
+        ),
+        messenger_app_secret=(
+            os.getenv("MESSENGER_APP_SECRET") or os.getenv("APP_SECRET") or None
+        ),
+        messenger_verify_token=os.getenv("MESSENGER_VERIFY_TOKEN") or None,
+        messenger_default_workspace_id=(
+            os.getenv("MESSENGER_DEFAULT_WORKSPACE_ID") or None
         ),
     )
 
