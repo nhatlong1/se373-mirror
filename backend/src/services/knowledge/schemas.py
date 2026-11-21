@@ -327,7 +327,7 @@ class DocumentIngestionStatus(BaseSchema):
 
 
 class IngestionReport(BaseSchema):
-    """Comprehensive summary of an ingestion run"""
+    """Comprehensive summary of an ingestion run."""
 
     workspace_id: str
     total_documents: int = 0

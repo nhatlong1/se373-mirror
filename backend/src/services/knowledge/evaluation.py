@@ -134,7 +134,12 @@ class PolicyEvalCase(BaseSchema):
 
     @property
     def latest_customer_message(self) -> str:
-        """Returns the text of the most recent customer turn."""
+        """Returns the text of the most recent customer turn.
+
+        Returns:
+            Text of the last customer message, or the final message when no
+            customer turn exists.
+        """
         for msg in reversed(self.messages):
             if msg.role == "customer":
                 return msg.text
@@ -173,7 +178,14 @@ def load_cases_from_jsonl(path: str | Path) -> list[PolicyEvalCase]:
 
 
 def _extract_coalesced_chunk_indices(chunk: RetrievedChunk) -> list[int]:
-    """Extract ordered chunk indices from RetrievedChunk, falling back to primary chunk_index."""
+    """Extract ordered chunk indices from RetrievedChunk, falling back to primary chunk_index.
+
+    Args:
+        chunk: Retrieved chunk that may carry coalesced chunk indices.
+
+    Returns:
+        Ordered chunk indices, or an empty list when none can be resolved.
+    """
     raw_indices = getattr(chunk, "coalesced_chunk_indices", None)
     if isinstance(raw_indices, Sequence) and not isinstance(raw_indices, (str, bytes)):
         extracted = [
@@ -292,7 +304,15 @@ def is_negative_query_accurate(query_result: KnowledgeQueryResult) -> bool:
 
 
 def format_chunk_for_trace(chunk: Any, rank: int) -> dict[str, Any]:
-    """Format a retrieved chunk object or dict into a standard trace representation."""
+    """Format a retrieved chunk object or dict into a standard trace representation.
+
+    Args:
+        chunk: Retrieved chunk object or equivalent dictionary.
+        rank: One-based display rank assigned to the chunk.
+
+    Returns:
+        Dictionary of trace fields including rank, identifiers, scores, and content.
+    """
     meta = getattr(chunk, "chunk_metadata", None)
     if meta is not None:
         doc_id = getattr(meta, "doc_id", "")
@@ -461,6 +481,9 @@ class EvaluationHarness:
 
         Returns:
             EvaluationReport containing overall metrics and categorical breakdowns.
+
+        Raises:
+            Exception: If a retriever query fails for any evaluation case.
         """
         recalls: list[float] = []
         multi_doc_covers: list[bool] = []
@@ -587,6 +610,15 @@ class EvaluationHarness:
         neg_accuracy = sum(negative_accuracies) / len(negative_accuracies) if negative_accuracies else 1.0
 
         def _aggregate_group(records: list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]]) -> MetricSummary:
+            """Aggregate per-case metrics into one MetricSummary.
+
+            Args:
+                records: Per-case tuples of (case, result, recall, multi-doc
+                    coverage, negative accuracy).
+
+            Returns:
+                MetricSummary with averaged metrics for the group.
+            """
             ans_recalls = [r[2] for r in records if r[2] is not None]
             multi_covs = [r[3] for r in records if r[3] is not None]
             neg_accs = [r[4] for r in records if r[4] is not None]

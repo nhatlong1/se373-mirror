@@ -173,7 +173,15 @@ class EmbeddingSlotGate:
 
 
 def _normalize_sku_hyphen(match: re.Match[str]) -> str:
-    """Normalize '-' to '_' strictly on hyphenated tokens with both letters and digits."""
+    """Normalize '-' to '_' strictly on hyphenated tokens with both letters and digits.
+
+    Args:
+        match: Regex match for a hyphenated token.
+
+    Returns:
+        Token with hyphens replaced by underscores when it mixes letters and
+        digits, otherwise the original token.
+    """
     token = match.group(0)
     if any(ch.isalpha() for ch in token) and any(ch.isdigit() for ch in token):
         return token.replace("-", "_")
@@ -228,6 +236,24 @@ class KnowledgeEmbedder:
         task_prompts: dict[str, str | None] | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
+        """Initialize the dense and sparse embedding clients.
+
+        Args:
+            endpoint_url: Optional embedding endpoint URL; defaults to settings.
+            model_name: Optional embedding model name; defaults to settings.
+            api_key: Optional provider API key; defaults to settings.
+            batch_size: Number of chunk texts embedded per request batch.
+            sparse_model: Optional preconstructed FastEmbed sparse model.
+            slot_gate: Optional embedding slot gate shared across callers.
+            embedding_limit: Capacity used when constructing a default slot gate.
+            use_task_prompting: Optional override for task prompt interpolation.
+            indexing_prompt: Optional override for the indexing prompt template.
+            task_prompts: Optional mapping of task identifiers to prompt templates.
+            max_retries: Maximum retry attempts per embedding call.
+
+        Raises:
+            ValueError: If the endpoint URL or model name resolves to empty.
+        """
         settings = get_settings()
         self.endpoint_url = (endpoint_url or settings.embedding_endpoint).strip()
         self.model_name = (model_name or settings.embedding_model).strip()
@@ -299,7 +325,21 @@ class KnowledgeEmbedder:
         operation_name: str,
         call: Callable[[], R],
     ) -> R:
-        """Execute an embedding call with explicit single-layer retries and structured logging."""
+        """Execute an embedding call with explicit single-layer retries and structured logging.
+
+        Args:
+            operation_name: Log label identifying the embedding operation.
+            call: Zero-argument callable performing the embedding request.
+
+        Returns:
+            Value returned by the first successful call attempt.
+
+        Raises:
+            Exception: The original exception when the failure is not retryable.
+            httpx.TimeoutException: If retries are exhausted on a timeout.
+            httpx.TransportError: If retries are exhausted on a transport error.
+            openai.APIStatusError: If retries are exhausted on a retryable API status.
+        """
         for attempt in range(1, self.max_retries + 2):
             try:
                 return call()
@@ -467,6 +507,9 @@ class KnowledgeEmbedder:
 
         Returns:
             List of embedding coordinate vectors (each length 768).
+
+        Raises:
+            ValueError: If the provider returns a vector whose length is not 768.
         """
         if not texts:
             return []

@@ -27,7 +27,20 @@ def _retry_transport_call[R](
     *,
     target_label: str = "unknown",
 ) -> R:
-    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection."""
+    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection.
+
+    Args:
+        operation_name: Log label identifying the Qdrant operation.
+        call: Zero-argument callable performing the request.
+        target_label: Collection or target label used in retry logs.
+
+    Returns:
+        Value returned by the first or retried successful call.
+
+    Raises:
+        ResponseHandlingException: If the retried request also fails at transport level.
+        httpx.TimeoutException: If the retried request also times out.
+    """
     try:
         return call()
     except (ResponseHandlingException, httpx.TimeoutException) as exc:
@@ -54,10 +67,28 @@ def _retry_transport_call[R](
 def _retry_transport[S, **P, R](
     operation: Callable[Concatenate[S, str, P], R],
 ) -> Callable[Concatenate[S, str, P], R]:
-    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection."""
+    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection.
+
+    Args:
+        operation: Workspace-scoped VectorStore method to wrap.
+
+    Returns:
+        Wrapped method applying one transport retry.
+    """
 
     @wraps(operation)
     def wrapper(self: S, workspace_id: str, *args: P.args, **kwargs: P.kwargs) -> R:
+        """Invoke the wrapped operation through one transport retry.
+
+        Args:
+            self: VectorStore instance bound to the method.
+            workspace_id: Tenant workspace identifier for the collection.
+            *args: Positional arguments forwarded to the wrapped method.
+            **kwargs: Keyword arguments forwarded to the wrapped method.
+
+        Returns:
+            Value returned by the wrapped method.
+        """
         target_label = f"ws-{workspace_id}" if workspace_id else "unknown"
         return _retry_transport_call(
             operation.__name__,
@@ -81,6 +112,17 @@ class VectorStore:
         client: QdrantClient | None = None,
         timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
+        """Initialize the Qdrant adapter for a workspace-scoped endpoint.
+
+        Args:
+            url: Optional Qdrant URL; defaults to settings.
+            api_key: Optional Qdrant API key; defaults to settings.
+            client: Optional preconstructed Qdrant client.
+            timeout: Client timeout in seconds.
+
+        Raises:
+            ValueError: If no client is supplied and URL or API key is missing.
+        """
         settings = get_settings()
         self.url = url or settings.qdrant_url
         self.api_key = api_key or settings.qdrant_api_key
@@ -102,7 +144,11 @@ class VectorStore:
 
     @property
     def client(self) -> QdrantClient:
-        """Expose underlying Qdrant client instance."""
+        """Expose underlying Qdrant client instance.
+
+        Returns:
+            QdrantClient used by this adapter.
+        """
         return self._client
 
     def close(self) -> None:
@@ -111,13 +157,24 @@ class VectorStore:
 
     @staticmethod
     def get_workspace_collection_name(workspace_id: str) -> str:
-        """Derive standard Qdrant collection name for a tenant workspace matching ws- prefix."""
+        """Derive standard Qdrant collection name for a tenant workspace matching ws- prefix.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            Validated collection name in the form ws-{workspace_id}.
+        """
         valid_id = validate_workspace_id(workspace_id)
         return f"ws-{valid_id}"
 
     @staticmethod
     def _active_points_filter() -> models.Filter:
-        """Return Qdrant filter excluding staged points while keeping legacy points without is_staging."""
+        """Return Qdrant filter excluding staged points while keeping legacy points without is_staging.
+
+        Returns:
+            Filter that rejects points whose is_staging flag is true.
+        """
         return models.Filter(
             must_not=[
                 models.FieldCondition(
@@ -129,7 +186,14 @@ class VectorStore:
 
     @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:
-        """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs."""
+        """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            Qdrant collection name backing the workspace.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             self._client.create_collection(
@@ -201,6 +265,9 @@ class VectorStore:
 
         Returns:
             Number of points successfully upserted.
+
+        Raises:
+            ValueError: If a chunk lacks an embedding or has the wrong dimension.
         """
         if not chunks:
             return 0
@@ -265,7 +332,12 @@ class VectorStore:
 
     @_retry_transport
     def delete_document_chunks(self, workspace_id: str, doc_id: str) -> None:
-        """Delete all points associated with a specific doc_id in the workspace collection."""
+        """Delete all points associated with a specific doc_id in the workspace collection.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier whose points are purged.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             return
@@ -299,7 +371,14 @@ class VectorStore:
         content_sha256: str,
         index_generation: str | None = None,
     ) -> None:
-        """Flip staged points for a document version/generation to active (is_staging=False)."""
+        """Flip staged points for a document version/generation to active (is_staging=False).
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier whose staged points are activated.
+            content_sha256: Content hash identifying the document version.
+            index_generation: Optional index generation restricting the activation.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             return
@@ -349,7 +428,14 @@ class VectorStore:
         current_sha256: str,
         current_generation: str | None = None,
     ) -> None:
-        """Delete outdated, superseded-generation, and stranded staging points for doc_id."""
+        """Delete outdated, superseded-generation, and stranded staging points for doc_id.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier whose stale points are purged.
+            current_sha256: Content hash of the version that must be kept.
+            current_generation: Optional index generation that must be kept.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             return
@@ -404,7 +490,14 @@ class VectorStore:
 
     @_retry_transport
     def get_collection_point_count(self, workspace_id: str) -> int:
-        """Return total point count in the workspace collection."""
+        """Return total point count in the workspace collection.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            Total point count reported by Qdrant, or 0 when absent.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         info = self._client.get_collection(collection_name)
         count = info.points_count if info.points_count is not None else 0
@@ -428,6 +521,19 @@ class VectorStore:
 
         By default excludes staged points (is_staging=True) so completeness checks count
         only active indexed points (including legacy points lacking is_staging).
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Optional document identifier filter.
+            content_sha256: Optional content hash filter.
+            include_staging: Whether staged points are included in the count.
+
+        Returns:
+            Exact number of matching points, or 0 when the collection is missing.
+
+        Raises:
+            UnexpectedResponse: If Qdrant returns an unhandled non-404 response.
+            ValueError: If an unhandled ValueError occurs during counting.
         """
         valid_id = validate_workspace_id(workspace_id)
         collection_name = self.get_workspace_collection_name(valid_id)
@@ -498,6 +604,9 @@ class VectorStore:
 
         Returns:
             List of ScoredPoint candidates ordered by cosine similarity descending.
+
+        Raises:
+            ValueError: If limit is not an integer >= 1 or the dense vector dimension is invalid.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
@@ -545,6 +654,10 @@ class VectorStore:
 
         Returns:
             List of ScoredPoint candidates ordered by BM25 score descending.
+
+        Raises:
+            ValueError: If limit is not an integer >= 1 or the workspace ID is invalid.
+            TypeError: If sparse_vector is not a SparseVector instance.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError(f"limit must be an integer >= 1, got {limit!r}")

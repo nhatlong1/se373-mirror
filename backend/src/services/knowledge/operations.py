@@ -122,6 +122,11 @@ class OperationsRegistry:
         return handle
 
     def _notify(self, event: OperationEvent) -> None:
+        """Fan out an event to matching subscribers, logging callback failures.
+
+        Args:
+            event: OperationEvent delivered to every matching subscription.
+        """
         callbacks: list[Callable[[OperationEvent], None]] = []
         with self._lock:
             for cb, target_op_id, target_ws_id in self._subscribers:
@@ -228,7 +233,14 @@ class OperationsRegistry:
             return self._prune_finished(now)
 
     def _prune_finished(self, now: float | None = None) -> int:
-        """Internal helper for pruning finished operations. Must hold self._lock."""
+        """Internal helper for pruning finished operations. Must hold self._lock.
+
+        Args:
+            now: Optional reference timestamp in monotonic seconds for testing.
+
+        Returns:
+            Count of pruned operations.
+        """
         if now is None:
             now = time.monotonic()
 
@@ -306,6 +318,7 @@ class OperationsRegistry:
                 )
 
         def unsubscribe() -> None:
+            """Deregister this subscription from the registry."""
             with self._lock:
                 if sub_entry in self._subscribers:
                     self._subscribers.remove(sub_entry)
@@ -335,11 +348,16 @@ class CoalescingQueue:
     """Async event queue with per-operation intermediate progress event coalescing."""
 
     def __init__(self) -> None:
+        """Initialize an empty coalescing event queue."""
         self._events: list[OperationEvent] = []
         self._event_ready = asyncio.Event()
 
     def put(self, event: OperationEvent) -> None:
-        """Add an event, coalescing intermediate progress events for the same operation."""
+        """Add an event, coalescing intermediate progress events for the same operation.
+
+        Args:
+            event: OperationEvent to enqueue or coalesce into a pending event.
+        """
         is_terminal = event.status in TERMINAL_STATUSES
 
         if not is_terminal:
@@ -361,7 +379,11 @@ class CoalescingQueue:
         self._event_ready.set()
 
     async def get(self) -> OperationEvent:
-        """Retrieve next event from the queue."""
+        """Retrieve next event from the queue.
+
+        Returns:
+            Oldest queued OperationEvent, waiting until one is available.
+        """
         while not self._events:
             self._event_ready.clear()
             await self._event_ready.wait()
@@ -382,8 +404,8 @@ async def stream_operation_events(
         registry: OperationsRegistry instance to observe.
         op_id: Operation identifier to stream events for.
 
-    Returns:
-        Async iterator yielding SSE formatted text chunks.
+    Yields:
+        SSE formatted text chunks for every event of the operation.
 
     Raises:
         OperationNotFoundError: If op_id does not exist in the registry.
@@ -395,6 +417,11 @@ async def stream_operation_events(
     queue = CoalescingQueue()
 
     def on_event(event: OperationEvent) -> None:
+        """Enqueue an event on the loop thread unless the loop is closed.
+
+        Args:
+            event: OperationEvent forwarded from the registry subscription.
+        """
         try:
             if not loop.is_closed():
                 loop.call_soon_threadsafe(queue.put, event)
@@ -426,13 +453,18 @@ async def stream_workspace_operations(
         workspace_id: Workspace identifier to stream events for.
         keepalive_interval: Inactivity timeout in seconds before sending keepalive comments.
 
-    Returns:
-        Async iterator yielding persistent SSE formatted event chunks and comments.
+    Yields:
+        SSE formatted event chunks and keepalive comments.
     """
     loop = asyncio.get_running_loop()
     queue = CoalescingQueue()
 
     def on_event(event: OperationEvent) -> None:
+        """Enqueue an event on the loop thread unless the loop is closed.
+
+        Args:
+            event: OperationEvent forwarded from the registry subscription.
+        """
         try:
             if not loop.is_closed():
                 loop.call_soon_threadsafe(queue.put, event)

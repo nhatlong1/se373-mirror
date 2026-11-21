@@ -72,6 +72,9 @@ class KnowledgeService:
             max_workers: Ingestion/mutation ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
             query_max_workers: Dedicated read/query ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
             thread_name_prefix: Thread name prefix for worker threads.
+
+        Raises:
+            ValueError: If the supplied pipeline is in dry-run mode.
         """
         self._gate = gate or AdmissionGate()
         self._pipeline = pipeline or IngestionPipeline(
@@ -111,60 +114,110 @@ class KnowledgeService:
 
     @property
     def executor(self) -> ThreadPoolExecutor:
-        """Expose internal worker thread pool."""
+        """Expose internal worker thread pool.
+
+        Returns:
+            Thread pool executing ingestion and mutation work.
+        """
         return self._executor
 
     @property
     def query_executor(self) -> ThreadPoolExecutor:
-        """Expose dedicated read/query worker thread pool."""
+        """Expose dedicated read/query worker thread pool.
+
+        Returns:
+            Thread pool executing read and query work.
+        """
         return self._query_executor
 
     @property
     def gate(self) -> AdmissionGate:
-        """Expose admission concurrency gate."""
+        """Expose admission concurrency gate.
+
+        Returns:
+            Admission gate regulating ingestion concurrency.
+        """
         return self._gate
 
     @property
     def operations(self) -> OperationsRegistry:
-        """Expose operations registry."""
+        """Expose operations registry.
+
+        Returns:
+            Registry holding operation snapshots and subscribers.
+        """
         return self._operations
 
     @property
     def pipeline(self) -> IngestionPipeline:
-        """Expose underlying ingestion pipeline."""
+        """Expose underlying ingestion pipeline.
+
+        Returns:
+            Ingestion pipeline owned by the service.
+        """
         return self._pipeline
 
     @property
     def document_store(self) -> DocumentStore:
-        """Expose underlying document store."""
+        """Expose underlying document store.
+
+        Returns:
+            S3 document store owned by the pipeline.
+        """
         return self._document_store
 
     @property
     def vector_store(self) -> VectorStore:
-        """Expose underlying vector store."""
+        """Expose underlying vector store.
+
+        Returns:
+            Qdrant vector store owned by the pipeline.
+        """
         return self._vector_store
 
     @property
     def embedder(self) -> KnowledgeEmbedder:
-        """Expose underlying embedder."""
+        """Expose underlying embedder.
+
+        Returns:
+            Embedder owned by the pipeline.
+        """
         return self._embedder
 
     @property
     def retriever(self) -> KnowledgeRetriever:
-        """Expose underlying knowledge retriever."""
+        """Expose underlying knowledge retriever.
+
+        Returns:
+            Retriever used for knowledge queries.
+        """
         return self._retriever
 
     @property
     def qdrant_client(self) -> QdrantClient:
-        """Expose underlying shared Qdrant client."""
+        """Expose underlying shared Qdrant client.
+
+        Returns:
+            Qdrant client held by the vector store.
+        """
         return self._vector_store.client
 
     async def __aenter__(self) -> Self:
-        """Support async context manager entry."""
+        """Support async context manager entry.
+
+        Returns:
+            This service instance.
+        """
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        """Support async context manager exit with clean shutdown."""
+        """Support async context manager exit with clean shutdown.
+
+        Args:
+            exc_type: Exception type raised inside the context, if any.
+            exc_val: Exception instance raised inside the context, if any.
+            exc_tb: Traceback of the exception raised inside the context, if any.
+        """
         await self.close()
 
     async def close(self) -> None:
@@ -181,12 +234,24 @@ class KnowledgeService:
         self._embedder.close()
 
     def _track_task(self, task: asyncio.Task) -> None:
-        """Track background task to avoid premature garbage collection."""
+        """Track background task to avoid premature garbage collection.
+
+        Args:
+            task: Background task retained until completion.
+        """
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
     def _assert_admissible(self, workspace_id: str, doc_id: str | None = None) -> None:
-        """Validate admission capacity using boolean check, raising QueueFullError if saturated."""
+        """Validate admission capacity using boolean check, raising QueueFullError if saturated.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Optional document identifier included in the rejection.
+
+        Raises:
+            QueueFullError: If the workspace or document queue is saturated.
+        """
         if not self._gate.can_admit(workspace_id, doc_id):
             limit = (
                 self._gate.workspace_limit
@@ -241,6 +306,7 @@ class KnowledgeService:
         )
 
         async def _run() -> None:
+            """Execute the admitted operation on the worker pool."""
             try:
                 async with self._gate.admit(workspace_id, doc_id):
                     loop = asyncio.get_running_loop()
@@ -305,6 +371,7 @@ class KnowledgeService:
         )
 
         async def _run_dir() -> None:
+            """Execute the admitted directory ingestion across its child tasks."""
             try:
                 async with self._gate.admit_directory(
                     workspace_id, parent_handle.op_id
@@ -354,6 +421,12 @@ class KnowledgeService:
                         async def _process_child(
                             f: Path = file, c_id: str = child_doc_id
                         ) -> None:
+                            """Ingest one child document under the directory session.
+
+                            Args:
+                                f: Child file to ingest.
+                                c_id: Normalized document identifier for the child.
+                            """
                             c_handle = self._operations.register(
                                 kind=OperationKind.INGEST,
                                 workspace_id=workspace_id,
@@ -404,7 +477,16 @@ class KnowledgeService:
         doc_id: str,
         actor: str = "system",
     ) -> OperationHandle:
-        """Schedule discrete reindex operation through admission and worker pool."""
+        """Schedule discrete reindex operation through admission and worker pool.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            actor: Identity of the actor initiating re-indexing.
+
+        Returns:
+            OperationHandle recording the queued reindex operation.
+        """
         norm_doc_id = normalize_doc_id(doc_id)
         self._assert_admissible(workspace_id, norm_doc_id)
 
@@ -415,6 +497,7 @@ class KnowledgeService:
         )
 
         async def _run() -> None:
+            """Execute the admitted operation on the worker pool."""
             try:
                 async with self._gate.admit(workspace_id, norm_doc_id):
                     loop = asyncio.get_running_loop()
@@ -449,7 +532,17 @@ class KnowledgeService:
         target_version: int,
         actor: str = "system",
     ) -> OperationHandle:
-        """Schedule discrete rollback operation through admission and worker pool."""
+        """Schedule discrete rollback operation through admission and worker pool.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            target_version: Version to restore as the active version.
+            actor: Identity of the actor initiating the rollback.
+
+        Returns:
+            OperationHandle recording the queued rollback operation.
+        """
         norm_doc_id = normalize_doc_id(doc_id)
         self._assert_admissible(workspace_id, norm_doc_id)
 
@@ -460,6 +553,7 @@ class KnowledgeService:
         )
 
         async def _run() -> None:
+            """Execute the admitted operation on the worker pool."""
             try:
                 async with self._gate.admit(workspace_id, norm_doc_id):
                     loop = asyncio.get_running_loop()
@@ -494,7 +588,16 @@ class KnowledgeService:
         doc_id: str,
         actor: str = "system",
     ) -> OperationHandle:
-        """Schedule discrete retract operation through admission and worker pool."""
+        """Schedule discrete retract operation through admission and worker pool.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            actor: Identity of the actor initiating the retraction.
+
+        Returns:
+            OperationHandle recording the queued retract operation.
+        """
         norm_doc_id = normalize_doc_id(doc_id)
         self._assert_admissible(workspace_id, norm_doc_id)
 
@@ -505,6 +608,7 @@ class KnowledgeService:
         )
 
         async def _run() -> None:
+            """Execute the admitted operation on the worker pool."""
             try:
                 async with self._gate.admit(workspace_id, norm_doc_id):
                     loop = asyncio.get_running_loop()
@@ -538,7 +642,16 @@ class KnowledgeService:
         doc_id: str,
         actor: str = "system",
     ) -> OperationHandle:
-        """Schedule discrete delete operation through admission and worker pool."""
+        """Schedule discrete delete operation through admission and worker pool.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            actor: Identity of the actor initiating the deletion.
+
+        Returns:
+            OperationHandle recording the queued delete operation.
+        """
         norm_doc_id = normalize_doc_id(doc_id)
         self._assert_admissible(workspace_id, norm_doc_id)
 
@@ -549,6 +662,7 @@ class KnowledgeService:
         )
 
         async def _run() -> None:
+            """Execute the admitted operation on the worker pool."""
             try:
                 async with self._gate.admit(workspace_id, norm_doc_id):
                     loop = asyncio.get_running_loop()
@@ -581,7 +695,14 @@ class KnowledgeService:
     # -------------------------------------------------------------------------
 
     async def list_documents(self, workspace_id: str) -> DirectoryIndex:
-        """Fetch fast directory index cache directly from S3, bypassing admission gate."""
+        """Fetch fast directory index cache directly from S3, bypassing admission gate.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+
+        Returns:
+            DirectoryIndex describing the workspace documents.
+        """
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             self._executor,
@@ -592,7 +713,15 @@ class KnowledgeService:
     async def get_document(
         self, workspace_id: str, doc_id: str
     ) -> DocumentManifest | None:
-        """Fetch document manifest directly, bypassing admission gate."""
+        """Fetch document manifest directly, bypassing admission gate.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+
+        Returns:
+            DocumentManifest for the document, or None when it does not exist.
+        """
         doc_key = self.document_store.get_doc_key(doc_id)
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -605,7 +734,15 @@ class KnowledgeService:
     async def list_versions(
         self, workspace_id: str, doc_id: str
     ) -> list[DocumentMetadata]:
-        """Fetch version history and metadata directly, bypassing admission gate."""
+        """Fetch version history and metadata directly, bypassing admission gate.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+
+        Returns:
+            Metadata for each stored version, ordered by version number.
+        """
         manifest = await self.get_document(workspace_id, doc_id)
         if manifest is None or manifest.latest_version <= 0:
             return []
@@ -614,6 +751,11 @@ class KnowledgeService:
         loop = asyncio.get_running_loop()
 
         def _fetch() -> list[DocumentMetadata]:
+            """Fetch metadata for every stored version of the document.
+
+            Returns:
+                Metadata records for versions 1 through the latest version.
+            """
             results = []
             for v in range(1, manifest.latest_version + 1):
                 meta = self.document_store.get_version_metadata(
@@ -631,7 +773,16 @@ class KnowledgeService:
         doc_id: str,
         version: int,
     ) -> bytes | None:
-        """Stream raw stored content bytes directly, bypassing admission gate."""
+        """Stream raw stored content bytes directly, bypassing admission gate.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            version: Version whose content bytes are read.
+
+        Returns:
+            Raw content bytes of the requested version.
+        """
         doc_key = self.document_store.get_doc_key(doc_id)
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -692,11 +843,25 @@ class KnowledgeService:
     # -------------------------------------------------------------------------
 
     def get_operation(self, op_id: str) -> OperationEvent | None:
-        """Retrieve latest snapshot of an operation from memory registry."""
+        """Retrieve latest snapshot of an operation from memory registry.
+
+        Args:
+            op_id: Operation identifier to look up.
+
+        Returns:
+            Latest OperationEvent snapshot, or None when unknown.
+        """
         return self._operations.get(op_id)
 
     async def subscribe(self, op_id: str) -> AsyncIterator[str]:
-        """Subscribe to SSE stream for a single operation until it terminates."""
+        """Subscribe to SSE stream for a single operation until it terminates.
+
+        Args:
+            op_id: Operation identifier to stream.
+
+        Yields:
+            SSE formatted text chunks for each operation event.
+        """
         async for chunk in stream_operation_events(self._operations, op_id):
             yield chunk
 
@@ -705,14 +870,29 @@ class KnowledgeService:
         workspace_id: str,
         keepalive_interval: float = 15.0,
     ) -> AsyncIterator[str]:
-        """Subscribe to persistent workspace-wide SSE stream."""
+        """Subscribe to persistent workspace-wide SSE stream.
+
+        Args:
+            workspace_id: Workspace identifier to stream.
+            keepalive_interval: Inactivity timeout in seconds before a keepalive comment.
+
+        Yields:
+            SSE formatted event chunks and keepalive comments.
+        """
         async for chunk in stream_workspace_operations(
             self._operations, workspace_id, keepalive_interval=keepalive_interval
         ):
             yield chunk
 
     async def cancel(self, op_id: str) -> bool:
-        """Signal cooperative cancellation for an operation."""
+        """Signal cooperative cancellation for an operation.
+
+        Args:
+            op_id: Operation identifier to cancel.
+
+        Returns:
+            True if a cancellable directory session was signalled.
+        """
         return self._gate.cancel_directory(op_id)
 
     async def startup(self) -> None:
@@ -738,6 +918,13 @@ class KnowledgeService:
         concurrency limits, repairs ACTIVE documents with point count desynchronization,
         purges stale vectors, and cleans up lingering points for RETRACTED documents.
         Yields cleanly to any documents actively executing in AdmissionGate.
+
+        Args:
+            workspace_id: Optional workspace to reconcile; all workspaces when None.
+            actor: Identity recorded in audit events for recovery actions.
+
+        Returns:
+            Dictionary of reconciliation counters describing the actions taken.
         """
         loop = asyncio.get_running_loop()
 

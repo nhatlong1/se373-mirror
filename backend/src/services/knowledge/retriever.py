@@ -26,7 +26,14 @@ DEFAULT_MAX_CHUNKS_PER_DOC: int = 2
 
 
 def _chunk_version_identity(chunk: RetrievedChunk) -> tuple[str, str | None]:
-    """Return the single-version identity key (content_sha256, index_generation) for a chunk."""
+    """Return the single-version identity key (content_sha256, index_generation) for a chunk.
+
+    Args:
+        chunk: Retrieved chunk carrying version metadata.
+
+    Returns:
+        Tuple of content hash and index generation identifying the chunk version.
+    """
     meta = chunk.chunk_metadata
     return (meta.content_sha256, meta.index_generation)
 
@@ -38,6 +45,12 @@ def pin_single_version_per_doc(
 
     Preserves input rank order and drops chunks belonging to any other version
     identity (content_sha256, index_generation) of the same doc_id.
+
+    Args:
+        chunks: Candidate chunks ordered by retrieval rank.
+
+    Returns:
+        Chunks restricted to one version identity per document, in rank order.
     """
     pinned_version: dict[str, tuple[str, str | None]] = {}
     pinned: list[RetrievedChunk] = []
@@ -149,7 +162,16 @@ def _extract_candidate_dense_vector(
     point: Any,
     expected_dim: int,
 ) -> list[float] | None:
-    """Validate and extract the named dense vector coordinates from a Qdrant ScoredPoint."""
+    """Validate and extract the named dense vector coordinates from a Qdrant ScoredPoint.
+
+    Args:
+        point: Qdrant scored point carrying the named "dense" vector.
+        expected_dim: Query vector dimension the candidate must match.
+
+    Returns:
+        Dense coordinates as floats, or None when the vector is missing,
+        non-numeric, or dimensionally incompatible.
+    """
     point_id = getattr(point, "id", None)
     if not isinstance(point.vector, dict) or "dense" not in point.vector:
         logger.warning(

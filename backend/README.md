@@ -99,7 +99,7 @@ This table catalogues core service subsystems and identifies their async interfa
 
 | # | Name | Description | Interface Entry Point |
 |---|---|---|---|
-| 1 | KnowledgeBase | Multi-tenant document ingestion, structural chunking, dense/sparse indexing, retrieval, rollback, retraction, and deletion | [KnowledgeService](src/services/knowledge/service.py#L52-L862) (Unified async domain facade managing document lifecycles, background worker execution, admission control, query retrieval, and crash recovery) |
+| 1 | KnowledgeBase | Multi-tenant document ingestion, structural chunking, dense/sparse indexing, retrieval, rollback, retraction, and deletion | [KnowledgeService](src/services/knowledge/service.py#L52-L1049) (Unified async domain facade managing document lifecycles, background worker execution, admission control, query retrieval, and crash recovery) |
 | 2 | AgentService (UC03Agent) | Multi-turn conversational agent loop binding business tools, confirmation gating, identity guard, and trace recording | [UC03Agent](src/agents/uc03_agent/agent.py#L33-L72) (Synchronous run(); native async entry point arun() TBD) |
 | 3 | ToolService | Unified dispatch pipeline for business operations (order/booking lookup, slot discovery, gated writes with dry-run preview, PII masking) | [ToolService](src/tools/service.py#L53-L74) (Synchronous run(); native async interface TBD) |
 | 4 | IntentExtractionService (UC01Workflow) | LangGraph state graph for intent classification, entity extraction, missing field clarification, and routing | [UC01Workflow](src/agents/uc01_intent_extraction/workflow.py#L30-L82) (Supports ainvoke() and invoke()) |

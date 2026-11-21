@@ -22,12 +22,27 @@ CITE_MARK = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
 def strip_cite_marks(text: str) -> str:
-    """Remove [1], [1, 2] markers the LLM slipped into the answer."""
+    """Remove [1], [1, 2] markers the LLM slipped into the answer.
+
+    Args:
+        text: Answer text possibly containing inline citation markers.
+
+    Returns:
+        Answer text with citation markers removed and outer whitespace stripped.
+    """
     return CITE_MARK.sub("", text).strip()
 
 
 def match_quote(quote: str, source_text: str) -> str | None:
-    """Return the verbatim source passage if the quote matches (ignoring whitespace differences)."""
+    """Return the verbatim source passage if the quote matches (ignoring whitespace differences).
+
+    Args:
+        quote: Quote emitted by the model.
+        source_text: Retrieved chunk text the quote must come from.
+
+    Returns:
+        Verbatim source passage, or None when no match is found.
+    """
     q = squash(quote).strip(" .\"'“”")
     if len(q) < 3:
         return None
@@ -43,6 +58,14 @@ def match_quote(quote: str, source_text: str) -> str | None:
 
 
 def candidate_lines(source_text: str) -> list[str]:
+    """Collect non-separator source lines long enough to serve as a quote.
+
+    Args:
+        source_text: Retrieved chunk text to scan.
+
+    Returns:
+        Stripped candidate lines, excluding table rules and short fragments.
+    """
     out = []
     for raw in nfc(source_text).splitlines():
         line = raw.strip().strip("|").strip()
@@ -52,7 +75,16 @@ def candidate_lines(source_text: str) -> list[str]:
 
 
 def repair_quote(quote: str, answer: str, source_text: str) -> str | None:
-    """Pick the source line sharing the most words / figures with the quote + answer."""
+    """Pick the source line sharing the most words / figures with the quote + answer.
+
+    Args:
+        quote: Quote emitted by the model.
+        answer: Full answer text providing additional grounding signal.
+        source_text: Retrieved chunk text to search.
+
+    Returns:
+        Best matching source line, or None when the overlap is too weak.
+    """
     want = set(words(quote)) | set(words(answer))
     want_nums = numbers(quote) | numbers(answer)
     best, best_score = None, 0.0
@@ -75,7 +107,16 @@ def repair_quote(quote: str, answer: str, source_text: str) -> str | None:
 def unsupported_numbers(
     answer: str, supporting_texts: list[str], question: str = ""
 ) -> list[str]:
-    """Return figures in `answer` that do not appear in `supporting_texts` or `question`."""
+    """Return figures in `answer` that do not appear in `supporting_texts` or `question`.
+
+    Args:
+        answer: Answer text whose figures must be grounded.
+        supporting_texts: Retrieved chunk texts accepted as evidence.
+        question: Original customer question, whose figures are also allowed.
+
+    Returns:
+        Sorted figures present in the answer but absent from the allowed text.
+    """
     allowed = numbers(question)
     for t in supporting_texts:
         allowed |= numbers(t)
@@ -83,14 +124,30 @@ def unsupported_numbers(
 
 
 def display_section(title: str, section: str) -> str:
-    """Strip repeated document title prefix from a chunk section breadcrumb."""
+    """Strip repeated document title prefix from a chunk section breadcrumb.
+
+    Args:
+        title: Document title expected at the head of the breadcrumb.
+        section: Full section breadcrumb.
+
+    Returns:
+        Breadcrumb without the redundant title prefix, or an empty string when
+        nothing but the title remains.
+    """
     if title and section.startswith(title):
         section = section[len(title) :].lstrip(" >›·-")
     return "" if section == title else section
 
 
 def format_sources(sources: list[tuple[int, str, str, str]]) -> str:
-    """Format sanitized retrieved chunks for the LLM prompt."""
+    """Format sanitized retrieved chunks for the LLM prompt.
+
+    Args:
+        sources: Tuples of (citation number, title, section, chunk text).
+
+    Returns:
+        Prompt blocks separated by blank lines, each headed by its citation number.
+    """
     blocks = []
     for i, title, section, text in sources:
         head = f"[{i}] {title}" + (
@@ -101,7 +158,14 @@ def format_sources(sources: list[tuple[int, str, str, str]]) -> str:
 
 
 def format_citations(citations: list[dict[str, Any]]) -> str:
-    """Format deduplicated source citations appended to the customer reply."""
+    """Format deduplicated source citations appended to the customer reply.
+
+    Args:
+        citations: Citation dictionaries carrying title, doc_id, and section.
+
+    Returns:
+        Rendered "Nguồn:" footer, or an empty string when no citation survives.
+    """
     lines: list[str] = []
     for c in citations:
         name = c.get("title") or c.get("doc_id")
@@ -121,7 +185,17 @@ def check_citations(
     answer: str,
     by_num: dict[int, tuple[RetrievedChunk, str]],
 ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
-    """Validate draft citations against retrieved chunks and return (citations, cited_texts, errors)."""
+    """Validate draft citations against retrieved chunks and return (citations, cited_texts, errors).
+
+    Args:
+        draft: Structured answer draft containing the model's citations.
+        answer: Answer text used to repair imprecise quotes.
+        by_num: Mapping of citation number to retrieved chunk and clean text.
+
+    Returns:
+        Tuple of accepted citation dictionaries, cited chunk texts, and
+        validation error messages.
+    """
     cites: list[dict[str, Any]] = []
     texts: list[str] = []
     errors: list[str] = []
@@ -160,7 +234,17 @@ def verify_draft(
     by_num: dict[int, tuple[RetrievedChunk, str]],
     question: str = "",
 ) -> CitationVerificationResult:
-    """Verify a structured answer draft against retrieved chunks and numerical grounding rules."""
+    """Verify a structured answer draft against retrieved chunks and numerical grounding rules.
+
+    Args:
+        draft: Structured answer draft to verify.
+        by_num: Mapping of citation number to retrieved chunk and clean text.
+        question: Original customer question, whose figures are also allowed.
+
+    Returns:
+        CitationVerificationResult describing validity, accepted citations,
+        cited texts, and errors.
+    """
     answer = strip_cite_marks(draft.answer)
     cites, cited_texts, errors = check_citations(draft, answer, by_num)
     bad_numbers = unsupported_numbers(answer, cited_texts, question)
@@ -182,18 +266,51 @@ class CitationVerifier:
 
     @staticmethod
     def display_section(title: str, section: str) -> str:
+        """Strip the repeated document title prefix from a section breadcrumb.
+
+        Args:
+            title: Document title expected at the head of the breadcrumb.
+            section: Full section breadcrumb.
+
+        Returns:
+            Breadcrumb without the redundant title prefix.
+        """
         return display_section(title, section)
 
     @staticmethod
     def format_sources(sources: list[tuple[int, str, str, str]]) -> str:
+        """Format sanitized retrieved chunks for the LLM prompt.
+
+        Args:
+            sources: Tuples of (citation number, title, section, chunk text).
+
+        Returns:
+            Prompt blocks separated by blank lines.
+        """
         return format_sources(sources)
 
     @staticmethod
     def format_citations(citations: list[dict[str, Any]]) -> str:
+        """Format the deduplicated citation footer for the customer reply.
+
+        Args:
+            citations: Citation dictionaries carrying title, doc_id, and section.
+
+        Returns:
+            Rendered "Nguồn:" footer, or an empty string.
+        """
         return format_citations(citations)
 
     @staticmethod
     def strip_cite_marks(text: str) -> str:
+        """Remove inline citation markers from answer text.
+
+        Args:
+            text: Answer text possibly containing citation markers.
+
+        Returns:
+            Answer text with citation markers removed.
+        """
         return strip_cite_marks(text)
 
     @staticmethod
@@ -202,6 +319,16 @@ class CitationVerifier:
         answer: str,
         by_num: dict[int, tuple[RetrievedChunk, str]],
     ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+        """Validate draft citations against retrieved chunks.
+
+        Args:
+            draft: Structured answer draft containing the model's citations.
+            answer: Answer text used to repair imprecise quotes.
+            by_num: Mapping of citation number to retrieved chunk and clean text.
+
+        Returns:
+            Tuple of accepted citations, cited chunk texts, and error messages.
+        """
         return check_citations(draft, answer, by_num)
 
     @staticmethod
@@ -210,6 +337,16 @@ class CitationVerifier:
         by_num: dict[int, tuple[RetrievedChunk, str]],
         question: str = "",
     ) -> CitationVerificationResult:
+        """Verify a structured answer draft against retrieved chunks.
+
+        Args:
+            draft: Structured answer draft to verify.
+            by_num: Mapping of citation number to retrieved chunk and clean text.
+            question: Original customer question, whose figures are also allowed.
+
+        Returns:
+            CitationVerificationResult describing the verification outcome.
+        """
         return verify_draft(draft, by_num, question=question)
 
 
