@@ -16,12 +16,35 @@ interface AuthModalProps {
   onLogout: () => void;
 }
 
+function slugifyWorkspaceName(name: string): string {
+  const replaced = name.replaceAll("đ", "d").replaceAll("Đ", "D");
+  const decomposed = replaced.normalize("NFD").toLowerCase();
+  const parts: string[] = [];
+  let current = "";
+  for (const ch of decomposed) {
+    const code = ch.charCodeAt(0);
+    // Skip combining diacritic marks (U+0300..U+036F)
+    if (code >= 0x0300 && code <= 0x036f) {
+      continue;
+    }
+    const isAlphaNum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+    if (isAlphaNum) {
+      current += ch;
+    } else if (current.length > 0) {
+      parts.push(current);
+      current = "";
+    }
+  }
+  if (current.length > 0) {
+    parts.push(current);
+  }
+  return parts.join("-").slice(0, 54);
+}
+
 export function AuthModal({
   isOpen,
   onClose,
   currentUser,
-  workspaces,
-  activeWorkspaceId,
   onAuthSuccess,
   onWorkspaceChange,
   onLogout,
@@ -42,9 +65,13 @@ export function AuthModal({
   const [regRole, setRegRole] = useState<UserRole>("owner");
   const [regFullName, setRegFullName] = useState("");
   const [regWsName, setRegWsName] = useState("");
+  const [regWsId, setRegWsId] = useState("");
+  const [regWsIdEdited, setRegWsIdEdited] = useState(false);
 
   // Create workspace state
   const [newWsName, setNewWsName] = useState("");
+  const [newWsId, setNewWsId] = useState("");
+  const [newWsIdEdited, setNewWsIdEdited] = useState(false);
   const [newWsGreeting, setNewWsGreeting] = useState("");
   const [newWsHotline, setNewWsHotline] = useState("");
 
@@ -64,7 +91,7 @@ export function AuthModal({
       setTimeout(() => {
         onClose();
         setSuccessMsg(null);
-      }, 700);
+      }, 600);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Đăng nhập thất bại");
     } finally {
@@ -89,14 +116,15 @@ export function AuthModal({
         regPassword,
         regRole,
         regFullName,
-        regWsName || undefined
+        regWsName || undefined,
+        regWsId || undefined
       );
       setSuccessMsg(`Đăng ký tài khoản thành công! Quyền: ${res.user.role}`);
       onAuthSuccess(res.user, res.workspaces);
       setTimeout(() => {
         onClose();
         setSuccessMsg(null);
-      }, 700);
+      }, 600);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Đăng ký thất bại");
     } finally {
@@ -109,19 +137,35 @@ export function AuthModal({
     setError(null);
     setLoading(true);
     try {
+      const slug = (newWsId || slugifyWorkspaceName(newWsName)).trim().toLowerCase();
       if (!newWsName.trim()) {
         throw new Error("Tên workspace không được để trống.");
       }
-      const newWs = await authService.createWorkspace(newWsName, newWsGreeting, newWsHotline);
+      if (slug.length < 3 || slug.length > 60) {
+        throw new Error("Mã workspace (slug) phải dài 3-60 ký tự chữ thường, số hoặc dấu gạch ngang.");
+      }
+      const newWs = await authService.createWorkspace(
+        slug,
+        newWsName,
+        newWsGreeting,
+        newWsHotline
+      );
       const updatedList = await authService.getWorkspaces();
       onWorkspaceChange(newWs.workspace_id);
-      onAuthSuccess(currentUser!, updatedList);
-      setSuccessMsg(`Tạo workspace '${newWs.name}' thành công!`);
+      if (currentUser) {
+        onAuthSuccess(currentUser, updatedList);
+      }
+      setSuccessMsg(`Tạo workspace '${newWs.name}' (${newWs.workspace_id}) thành công!`);
       setTimeout(() => {
         setTab("login");
+        setNewWsName("");
+        setNewWsId("");
+        setNewWsIdEdited(false);
+        setNewWsGreeting("");
+        setNewWsHotline("");
         setSuccessMsg(null);
         onClose();
-      }, 700);
+      }, 600);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Tạo workspace thất bại");
     } finally {
@@ -131,7 +175,7 @@ export function AuthModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 text-zinc-900 dark:text-zinc-100">
+      <div className="relative w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 text-zinc-900 dark:text-zinc-100 max-h-[90vh] overflow-y-auto">
         <button
           onClick={onClose}
           className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-lg font-bold"
@@ -200,7 +244,9 @@ export function AuthModal({
         {currentUser && (
           <div className="mb-4 p-3 bg-zinc-50 dark:bg-zinc-800/60 rounded-xl flex items-center justify-between text-xs">
             <div>
-              <span className="font-semibold">{currentUser.full_name || currentUser.username}</span>
+              <span className="font-semibold">
+                {currentUser.full_name || currentUser.username}
+              </span>
               <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 uppercase">
                 {currentUser.role}
               </span>
@@ -219,13 +265,13 @@ export function AuthModal({
           <form onSubmit={handleLogin} className="space-y-4 text-sm">
             <div>
               <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
-                Tên đăng nhập
+                Tên đăng nhập hoặc Email
               </label>
               <input
                 type="text"
                 value={loginUsername}
                 onChange={(e) => setLoginUsername(e.target.value)}
-                placeholder="VD: mocmien_owner hoặc iron_owner"
+                placeholder="VD: owner_mocmien hoặc owner_ironviet"
                 className="w-full px-3 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -248,8 +294,27 @@ export function AuthModal({
                 {loading ? "Đang xử lý..." : "Đăng nhập Portal"}
               </Button>
             </div>
-            <div className="text-[11px] text-zinc-500 text-center pt-2">
-              Tài khoản mẫu: <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">mocmien_owner</code> / <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">Owner@123</code>
+            <div className="text-[11px] text-zinc-500 text-center pt-2 space-y-1">
+              <div>
+                Owner mẫu:{" "}
+                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                  owner_mocmien
+                </code>{" "}
+                /{" "}
+                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                  password123
+                </code>
+              </div>
+              <div>
+                Thử RBAC Staff:{" "}
+                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                  staff_mocmien
+                </code>{" "}
+                /{" "}
+                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                  password123
+                </code>
+              </div>
             </div>
           </form>
         )}
@@ -329,17 +394,42 @@ export function AuthModal({
             </div>
 
             {regRole === "owner" && (
-              <div>
-                <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
-                  Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
-                </label>
-                <input
-                  type="text"
-                  value={regWsName}
-                  onChange={(e) => setRegWsName(e.target.value)}
-                  placeholder="VD: Tiệm Cà Phê Mùa Thu"
-                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
-                />
+              <div className="space-y-2 pt-1 border-t border-zinc-200 dark:border-zinc-800">
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+                    Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={regWsName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRegWsName(val);
+                      if (!regWsIdEdited) {
+                        setRegWsId(slugifyWorkspaceName(val));
+                      }
+                    }}
+                    placeholder="VD: Tiệm Cà Phê Mùa Thu"
+                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                {regWsName.trim().length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+                      Mã Workspace (Slug)
+                    </label>
+                    <input
+                      type="text"
+                      value={regWsId}
+                      onChange={(e) => {
+                        setRegWsIdEdited(true);
+                        setRegWsId(e.target.value);
+                      }}
+                      placeholder="tiem-ca-phe-mua-thu"
+                      className="w-full px-3 py-1.5 text-xs font-mono rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -361,9 +451,31 @@ export function AuthModal({
               <input
                 type="text"
                 value={newWsName}
-                onChange={(e) => setNewWsName(e.target.value)}
-                placeholder="VD: Highlands Coffee Landmark"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewWsName(val);
+                  if (!newWsIdEdited) {
+                    setNewWsId(slugifyWorkspaceName(val));
+                  }
+                }}
+                placeholder="VD: Tiệm Hoa Lan"
                 className="w-full px-3 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+                Mã Workspace (Slug chữ thường &amp; gạch ngang) *
+              </label>
+              <input
+                type="text"
+                value={newWsId}
+                onChange={(e) => {
+                  setNewWsIdEdited(true);
+                  setNewWsId(e.target.value);
+                }}
+                placeholder="VD: tiem-hoa-lan"
+                className="w-full px-3 py-2 font-mono text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 required
               />
             </div>

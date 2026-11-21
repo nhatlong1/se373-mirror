@@ -27,13 +27,11 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 
 from api.deps import (
-    get_auth_service_dep,
-    get_current_user_optional,
     get_knowledge_service,
     get_tenant_context,
     require_portal_owner,
 )
-from core.exceptions import BadRequestError, ForbiddenError, NotFoundError
+from core.exceptions import BadRequestError, NotFoundError
 from schemas.auth import User
 from schemas.common import TenantContext
 from schemas.kb import (
@@ -44,14 +42,18 @@ from schemas.kb import (
     ReconcileResponse,
     RollbackRequest,
 )
-from services.auth import AuthService
+from services.knowledge.document_store import normalize_doc_id
+from services.knowledge.operations import OperationsRegistry
 from services.knowledge.schemas import (
+    AuditEvent,
     DirectoryIndex,
     DocumentManifest,
     DocumentMetadata,
+    DocumentState,
     KnowledgeQueryResult,
     OperationEvent,
     OperationHandle,
+    OperationStatus,
 )
 from services.knowledge.service import KnowledgeService
 
@@ -73,22 +75,6 @@ SUPPORTED_KB_EXTENSIONS = {
 }
 
 
-def _verify_workspace_access(
-    user: User | None,
-    tenant_ws: str,
-    auth_service: AuthService,
-) -> None:
-    """Validate that authenticated user belongs to the requested workspace (BizCare §6)."""
-    if user is None:
-        return
-    if user.user_id.startswith("mock_") or user.user_id.startswith("system_"):
-        return
-    if not auth_service.check_workspace_access(user, tenant_ws):
-        raise ForbiddenError(
-            detail=f"Truy cập chéo workspace bị từ chối: Tài khoản '{user.username}' không có quyền truy cập trên workspace '{tenant_ws}'."
-        )
-
-
 async def _resolve_manifest_safely(
     service: KnowledgeService,
     workspace_id: str,
@@ -103,6 +89,68 @@ async def _resolve_manifest_safely(
     return None
 
 
+def _resolve_portal_status(
+    service: KnowledgeService,
+    workspace_id: str,
+    doc_id: str,
+    state: DocumentState,
+    manifest: DocumentManifest | None = None,
+) -> tuple[str, str | None]:
+    """Derive portal-friendly index status (pending/indexing/indexed/failed/retracted) without regex."""
+    ops_reg = getattr(service, "operations", None)
+    if isinstance(ops_reg, OperationsRegistry):
+        matching_ops = [
+            op for op in ops_reg.list_operations(workspace_id) if op.doc_id == doc_id
+        ]
+        if matching_ops:
+            latest_op = max(matching_ops, key=lambda o: (o.at, o.seq))
+            if latest_op.status == OperationStatus.QUEUED:
+                return "pending", None
+            if latest_op.status == OperationStatus.RUNNING:
+                return "indexing", None
+            if latest_op.status == OperationStatus.FAILED:
+                msg = (
+                    latest_op.error.message
+                    if latest_op.error
+                    else (
+                        manifest.last_error.message
+                        if manifest and manifest.last_error
+                        else "Index thất bại"
+                    )
+                )
+                return "failed", msg
+
+    if manifest and manifest.last_error and state != DocumentState.ACTIVE:
+        return "failed", manifest.last_error.message
+
+    if state == DocumentState.ACTIVE:
+        return "indexed", None
+    if state == DocumentState.RETRACTED:
+        return "retracted", None
+    if state == DocumentState.STORED:
+        return "pending", None
+    if state == DocumentState.DELETED:
+        return "deleted", None
+    return state.value.lower(), None
+
+
+def _normalize_rel_doc_id(raw_doc_id: str) -> str:
+    """Normalize a document ID into a safe relative POSIX path without regex."""
+    stripped = raw_doc_id.strip()
+    clean_path = Path(stripped)
+    if (
+        stripped.startswith("/")
+        or stripped.startswith("\\")
+        or clean_path.is_absolute()
+        or ".." in clean_path.parts
+    ):
+        raise BadRequestError(detail="Path traversal or absolute doc_id not permitted")
+    try:
+        return normalize_doc_id(clean_path.as_posix())
+    except ValueError as exc:
+        raise BadRequestError(detail=str(exc)) from exc
+
+
 @router.get(
     "/documents",
     response_model=DirectoryIndex,
@@ -111,12 +159,31 @@ async def _resolve_manifest_safely(
 async def list_documents(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    user: Annotated[User | None, Depends(get_current_user_optional)] = None,
-    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)] = None,
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> DirectoryIndex:
     """Fetch directory index listing for workspace directly from storage."""
-    _verify_workspace_access(user, tenant.workspace_id, auth_service)
-    return await service.list_documents(tenant.workspace_id)
+    directory_index = await service.list_documents(tenant.workspace_id)
+    for entry in directory_index.documents:
+        if entry.index_status is not None:
+            continue
+        manifest: DocumentManifest | None = None
+        if entry.state == DocumentState.STORED and isinstance(
+            service, KnowledgeService
+        ):
+            manifest = await _resolve_manifest_safely(
+                service, tenant.workspace_id, entry.doc_id
+            )
+        status_label, err_reason = _resolve_portal_status(
+            service,
+            tenant.workspace_id,
+            entry.doc_id,
+            entry.state,
+            manifest=manifest,
+        )
+        entry.index_status = status_label
+        if err_reason and not entry.error_reason:
+            entry.error_reason = err_reason
+    return directory_index
 
 
 @router.post(
@@ -154,11 +221,13 @@ async def ingest_document(
     upload_staging_dir.mkdir(parents=True, exist_ok=True)
 
     filename = doc_id or file.filename or "uploaded_document"
-    clean_path = Path(filename)
-    if clean_path.is_absolute() or ".." in clean_path.parts:
+    try:
+        normalized_doc_id = _normalize_rel_doc_id(filename)
+    except Exception:
         shutil.rmtree(upload_staging_dir, ignore_errors=True)
-        raise BadRequestError(detail="Path traversal or absolute doc_id not permitted")
+        raise
 
+    clean_path = Path(normalized_doc_id)
     dest_path = (upload_staging_dir / clean_path).resolve()
     if not dest_path.is_relative_to(upload_staging_dir.resolve()):
         shutil.rmtree(upload_staging_dir, ignore_errors=True)
@@ -188,23 +257,29 @@ async def ingest_document(
             detail="Tệp tải lên rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c."
         )
 
-    # Duplicate check: compare content SHA-256 against active document version in workspace
+    # Duplicate check: compare content SHA-256 against active/latest non-deleted document in workspace
     raw_bytes = dest_path.read_bytes()
     content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-    normalized_doc_id = clean_path.as_posix()
     manifest = await _resolve_manifest_safely(
         service, tenant.workspace_id, normalized_doc_id
     )
-    if manifest is not None and manifest.active_sha256 == content_sha256:
+    if (
+        manifest is not None
+        and manifest.state != DocumentState.DELETED
+        and content_sha256 in (manifest.active_sha256, manifest.latest_sha256)
+    ):
         shutil.rmtree(upload_staging_dir, ignore_errors=True)
         raise BadRequestError(
-            detail=f"Tệp tải lên bị trùng với phiên bản hiện tại của tài liệu '{normalized_doc_id}' trong workspace (SHA-256 trùng khớp)."
+            detail=(
+                f"Tệp tải lên bị trùng với phiên bản hiện tại của tài liệu "
+                f"'{normalized_doc_id}' trong workspace (SHA-256 trùng khớp)."
+            )
         )
 
     effective_actor = actor if actor != "system" else owner.username
     logger.info(
         "Scheduling ingestion of file '%s' for workspace '%s' by '%s'",
-        filename,
+        normalized_doc_id,
         tenant.workspace_id,
         effective_actor,
     )
@@ -247,13 +322,13 @@ async def edit_document(
     if not content or not content.strip():
         raise BadRequestError(detail="Nội dung tài liệu không được để trống (0 bytes).")
 
-    clean_path = Path(doc_id)
-    if clean_path.is_absolute() or ".." in clean_path.parts:
-        raise BadRequestError(detail="Path traversal or absolute doc_id not permitted")
+    normalized_doc_id = _normalize_rel_doc_id(doc_id)
+    clean_path = Path(normalized_doc_id)
 
     ext = clean_path.suffix.lower()
     if not ext:
-        clean_path = Path(f"{doc_id}.md")
+        normalized_doc_id = f"{normalized_doc_id}.md"
+        clean_path = Path(normalized_doc_id)
         ext = ".md"
 
     if ext not in SUPPORTED_KB_EXTENSIONS:
@@ -267,10 +342,16 @@ async def edit_document(
     new_bytes = content.encode("utf-8")
     new_sha256 = hashlib.sha256(new_bytes).hexdigest()
 
-    manifest = await _resolve_manifest_safely(service, tenant.workspace_id, doc_id)
-    if manifest is not None and manifest.active_sha256 == new_sha256:
+    manifest = await _resolve_manifest_safely(
+        service, tenant.workspace_id, normalized_doc_id
+    )
+    if (
+        manifest is not None
+        and manifest.state != DocumentState.DELETED
+        and new_sha256 in (manifest.active_sha256, manifest.latest_sha256)
+    ):
         raise BadRequestError(
-            detail=f"Nội dung chỉnh sửa trùng khớp với phiên bản hiện tại của tài liệu '{doc_id}' (SHA-256 trùng khớp)."
+            detail=f"Nội dung chỉnh sửa trùng khớp với phiên bản hiện tại của tài liệu '{normalized_doc_id}' (SHA-256 trùng khớp)."
         )
 
     upload_staging_dir = (
@@ -281,13 +362,18 @@ async def edit_document(
     )
     upload_staging_dir.mkdir(parents=True, exist_ok=True)
     dest_path = (upload_staging_dir / clean_path).resolve()
+    if not dest_path.is_relative_to(upload_staging_dir.resolve()):
+        shutil.rmtree(upload_staging_dir, ignore_errors=True)
+        raise BadRequestError(
+            detail="Path traversal outside staging directory not permitted"
+        )
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     dest_path.write_bytes(new_bytes)
 
     effective_actor = payload.actor if payload.actor != "system" else owner.username
     logger.info(
         "Scheduling ingestion of edited document '%s' for workspace '%s' by '%s'",
-        doc_id,
+        normalized_doc_id,
         tenant.workspace_id,
         effective_actor,
     )
@@ -341,11 +427,9 @@ async def read_version_content(
     v: int,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    user: Annotated[User | None, Depends(get_current_user_optional)] = None,
-    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)] = None,
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> Response:
     """Stream raw content bytes for a document version directly from object storage."""
-    _verify_workspace_access(user, tenant.workspace_id, auth_service)
     content = await service.read_version(tenant.workspace_id, doc_id, v)
     if content is None:
         raise NotFoundError(detail=f"Version {v} of document '{doc_id}' not found")
@@ -361,15 +445,31 @@ async def list_document_versions(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    user: Annotated[User | None, Depends(get_current_user_optional)] = None,
-    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)] = None,
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> list[DocumentMetadata]:
     """Fetch complete version metadata history for a document."""
-    _verify_workspace_access(user, tenant.workspace_id, auth_service)
     manifest = await service.get_document(tenant.workspace_id, doc_id)
     if manifest is None:
         raise NotFoundError(detail=f"Document '{doc_id}' not found")
     return await service.list_versions(tenant.workspace_id, doc_id)
+
+
+@router.get(
+    "/documents/{doc_id:path}/audit",
+    response_model=list[AuditEvent],
+    summary="List append-only audit trail events for a document",
+)
+async def list_document_audit(
+    doc_id: str,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
+) -> list[AuditEvent]:
+    """Fetch complete audit log trail for a document from S3 object storage."""
+    manifest = await service.get_document(tenant.workspace_id, doc_id)
+    if manifest is None:
+        raise NotFoundError(detail=f"Document '{doc_id}' not found")
+    return await service.list_audit_events(tenant.workspace_id, doc_id)
 
 
 @router.get(
@@ -381,14 +481,23 @@ async def get_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    user: Annotated[User | None, Depends(get_current_user_optional)] = None,
-    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)] = None,
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> DocumentManifest:
     """Fetch document manifest for workspace directly from storage."""
-    _verify_workspace_access(user, tenant.workspace_id, auth_service)
     manifest = await service.get_document(tenant.workspace_id, doc_id)
     if manifest is None:
         raise NotFoundError(detail=f"Document '{doc_id}' not found")
+    if manifest.index_status is None:
+        status_label, err_reason = _resolve_portal_status(
+            service,
+            tenant.workspace_id,
+            manifest.doc_id,
+            manifest.state,
+            manifest=manifest,
+        )
+        manifest.index_status = status_label
+        if err_reason and not manifest.error_reason:
+            manifest.error_reason = err_reason
     return manifest
 
 
@@ -531,6 +640,7 @@ async def delete_document(
 async def subscribe_workspace_events(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> StreamingResponse:
     """Subscribe to persistent workspace-wide operation event stream with keepalive pings."""
     return StreamingResponse(
@@ -552,6 +662,7 @@ async def subscribe_operation_events(
     op_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> StreamingResponse:
     """Subscribe to SSE stream for a single operation until terminal event is emitted."""
     op = service.get_operation(op_id)
@@ -578,6 +689,7 @@ async def cancel_operation(
     op_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> CancelOperationResponse:
     """Signal cooperative cancellation for a running directory task."""
     op = service.get_operation(op_id)
@@ -597,6 +709,7 @@ async def get_operation_snapshot(
     op_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> OperationEvent:
     """Fetch the latest status snapshot of an operation."""
     op = service.get_operation(op_id)
@@ -613,6 +726,7 @@ async def get_operation_snapshot(
 async def reconcile_workspace(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
         str, Query(description="Identity of actor initiating reconciliation")
     ] = "reconcile",
@@ -637,6 +751,7 @@ async def query_knowledge_base(
     payload: KnowledgeQueryRequest,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> KnowledgeQueryResult:
     """Execute knowledge retrieval query using hybrid search and relevance gate."""
     return await service.query(

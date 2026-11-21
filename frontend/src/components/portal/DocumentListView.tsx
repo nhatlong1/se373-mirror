@@ -16,9 +16,17 @@ interface DocumentListViewProps {
   onReindexDoc: (docId: string) => void;
 }
 
-function getFormatGroup(docId: string): { label: string; group: "plaintext" | "pdf" | "table" | "other" } {
+function getFormatGroup(docId: string): {
+  label: string;
+  group: "plaintext" | "pdf" | "table" | "other";
+} {
   const lower = docId.toLowerCase();
-  if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".html")) {
+  if (
+    lower.endsWith(".txt") ||
+    lower.endsWith(".md") ||
+    lower.endsWith(".markdown") ||
+    lower.endsWith(".html")
+  ) {
     return { label: "Plaintext", group: "plaintext" };
   }
   if (lower.endsWith(".pdf")) {
@@ -28,6 +36,18 @@ function getFormatGroup(docId: string): { label: string; group: "plaintext" | "p
     return { label: "Bảng", group: "table" };
   }
   return { label: "Khác", group: "other" };
+}
+
+export function resolvePortalIndexStatus(doc: IndexDocumentEntry): string {
+  if (doc.index_status && doc.index_status.length > 0) {
+    return doc.index_status.toLowerCase();
+  }
+  const s = (doc.state || "").toUpperCase();
+  if (s === "ACTIVE") return "indexed";
+  if (s === "RETRACTED") return "retracted";
+  if (s === "STORED") return "pending";
+  if (s === "DELETED") return "deleted";
+  return s.toLowerCase() || "pending";
 }
 
 export function DocumentListView({
@@ -59,8 +79,9 @@ export function DocumentListView({
       return false;
     }
 
-    // Status filter
-    if (statusFilter !== "all" && doc.state !== statusFilter) {
+    // Status filter using unified S4 index_status
+    const portalStatus = resolvePortalIndexStatus(doc);
+    if (statusFilter !== "all" && portalStatus !== statusFilter) {
       return false;
     }
 
@@ -71,13 +92,13 @@ export function DocumentListView({
     <div className="space-y-4">
       {/* Control bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white dark:bg-zinc-900 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-sm">
-        <div className="flex flex-1 items-center gap-2">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="🔍 Tìm kiếm tài liệu theo tên..."
-            className="flex-1 px-3 py-2 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="flex-1 min-w-[180px] px-3 py-2 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           <select
             value={formatFilter}
@@ -99,6 +120,7 @@ export function DocumentListView({
             <option value="indexing">Đang xử lý (indexing)</option>
             <option value="pending">Chờ xử lý (pending)</option>
             <option value="failed">Lỗi (failed)</option>
+            <option value="retracted">Đã thu hồi (retracted)</option>
           </select>
         </div>
 
@@ -167,6 +189,8 @@ export function DocumentListView({
                 {filteredDocs.map((doc) => {
                   const fmt = getFormatGroup(doc.doc_id);
                   const isPlaintext = fmt.group === "plaintext";
+                  const portalStatus = resolvePortalIndexStatus(doc);
+                  const targetVer = doc.active_version || doc.latest_version || 1;
 
                   return (
                     <tr
@@ -207,26 +231,32 @@ export function DocumentListView({
                         )}
                       </td>
                       <td className="py-3 px-3">
-                        {doc.state === "indexed" ? (
-                          <Badge variant="success">Đã index (v{doc.active_version})</Badge>
-                        ) : doc.state === "indexing" ? (
+                        {portalStatus === "indexed" ? (
+                          <Badge variant="success">
+                            Đã index (v{doc.active_version})
+                          </Badge>
+                        ) : portalStatus === "indexing" ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20">
                             <span className="animate-spin text-xs">⏳</span> Đang index...
                           </span>
-                        ) : doc.state === "failed" ? (
-                          <div className="inline-flex items-center gap-1">
+                        ) : portalStatus === "failed" ? (
+                          <div className="inline-flex items-center gap-1.5">
                             <Badge variant="danger">Lỗi index</Badge>
                             {doc.error_reason && (
                               <span
                                 title={doc.error_reason}
-                                className="text-[10px] text-red-500 max-w-[120px] truncate"
+                                className="text-[10px] text-red-500 max-w-[160px] truncate"
                               >
                                 ({doc.error_reason})
                               </span>
                             )}
                           </div>
+                        ) : portalStatus === "pending" ? (
+                          <Badge variant="warning">Chờ index (pending)</Badge>
+                        ) : portalStatus === "retracted" ? (
+                          <Badge variant="warning">Đã thu hồi</Badge>
                         ) : (
-                          <Badge variant="info">{doc.state}</Badge>
+                          <Badge variant="info">{portalStatus}</Badge>
                         )}
                       </td>
                       <td className="py-3 px-3 text-zinc-500">
@@ -244,7 +274,7 @@ export function DocumentListView({
                         </button>
                         {isPlaintext && (
                           <button
-                            onClick={() => onEditDoc(doc.doc_id, doc.active_version)}
+                            onClick={() => onEditDoc(doc.doc_id, targetVer)}
                             className="text-blue-600 hover:text-blue-800 dark:text-blue-400 font-semibold text-xs"
                           >
                             Sửa FAQ

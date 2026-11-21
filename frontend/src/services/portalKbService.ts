@@ -1,6 +1,7 @@
 import { ENV } from "@/config/env";
 import { authService } from "./authService";
 import {
+  AuditEvent,
   DirectoryIndex,
   DocumentManifest,
   DocumentMetadata,
@@ -8,9 +9,12 @@ import {
   OperationEvent,
 } from "@/types/portal";
 
-function getHeaders(workspaceId: string, extraHeaders?: Record<string, string>): Record<string, string> {
+function getHeaders(
+  workspaceId: string,
+  extraHeaders?: Record<string, string>
+): Record<string, string> {
   const headers: Record<string, string> = {
-    "X-Workspace-Id": workspaceId,
+    "X-Workspace-ID": workspaceId,
     ...extraHeaders,
   };
   const token = authService.getToken();
@@ -20,61 +24,103 @@ function getHeaders(workspaceId: string, extraHeaders?: Record<string, string>):
   return headers;
 }
 
+function encodeDocPath(docId: string): string {
+  const trimmed = docId.startsWith("/") ? docId.slice(1) : docId;
+  return trimmed
+    .split("/")
+    .filter((seg) => seg.length > 0)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+async function parseKbError(response: Response, fallback: string): Promise<string> {
+  try {
+    const data = await response.json();
+    if (data && typeof data === "object") {
+      const errObj = (data as { error?: { detail?: unknown }; detail?: unknown }).error;
+      if (errObj && typeof errObj.detail === "string" && errObj.detail.trim()) {
+        return errObj.detail;
+      }
+      const directDetail = (data as { detail?: unknown }).detail;
+      if (typeof directDetail === "string" && directDetail.trim()) {
+        return directDetail;
+      }
+    }
+  } catch {
+    // Ignore non-JSON error body
+  }
+  return `${fallback} (${response.status})`;
+}
+
 export const portalKbService = {
   async listDocuments(workspaceId: string): Promise<DirectoryIndex> {
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents?workspace_id=${encodeURIComponent(workspaceId)}`;
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents`;
     const response = await fetch(url, {
       headers: getHeaders(workspaceId),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Không thể lấy danh sách tài liệu" }));
-      throw new Error(err.detail || `Lỗi tải danh mục: ${response.status}`);
+      throw new Error(await parseKbError(response, "Không thể lấy danh sách tài liệu"));
     }
 
     return await response.json();
   },
 
   async getDocument(workspaceId: string, docId: string): Promise<DocumentManifest> {
-    const cleanDocId = docId.startsWith("/") ? docId.slice(1) : docId;
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${cleanDocId}?workspace_id=${encodeURIComponent(workspaceId)}`;
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}`;
     const response = await fetch(url, {
       headers: getHeaders(workspaceId),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Không thể xem thông tin tài liệu" }));
-      throw new Error(err.detail || `Lỗi tải tài liệu: ${response.status}`);
+      throw new Error(await parseKbError(response, "Không thể xem thông tin tài liệu"));
     }
 
     return await response.json();
   },
 
   async listVersions(workspaceId: string, docId: string): Promise<DocumentMetadata[]> {
-    const cleanDocId = docId.startsWith("/") ? docId.slice(1) : docId;
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${cleanDocId}/versions?workspace_id=${encodeURIComponent(workspaceId)}`;
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/versions`;
     const response = await fetch(url, {
       headers: getHeaders(workspaceId),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Không thể tải lịch sử phiên bản" }));
-      throw new Error(err.detail || `Lỗi lịch sử phiên bản: ${response.status}`);
+      throw new Error(await parseKbError(response, "Không thể tải lịch sử phiên bản"));
     }
 
     return await response.json();
   },
 
-  async readVersionContent(workspaceId: string, docId: string, version: number): Promise<string> {
-    const cleanDocId = docId.startsWith("/") ? docId.slice(1) : docId;
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${cleanDocId}/versions/${version}/content?workspace_id=${encodeURIComponent(workspaceId)}`;
+  async listAuditEvents(workspaceId: string, docId: string): Promise<AuditEvent[]> {
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/audit`;
     const response = await fetch(url, {
       headers: getHeaders(workspaceId),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Không thể tải nội dung phiên bản" }));
-      throw new Error(err.detail || `Lỗi tải nội dung: ${response.status}`);
+      throw new Error(await parseKbError(response, "Không thể tải nhật ký kiểm toán"));
+    }
+
+    return await response.json();
+  },
+
+  async readVersionContent(
+    workspaceId: string,
+    docId: string,
+    version: number
+  ): Promise<string> {
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/versions/${version}/content`;
+    const response = await fetch(url, {
+      headers: getHeaders(workspaceId),
+    });
+
+    if (!response.ok) {
+      throw new Error(await parseKbError(response, "Không thể tải nội dung phiên bản"));
     }
 
     return await response.text();
@@ -86,7 +132,7 @@ export const portalKbService = {
     actor: string = "owner",
     docId?: string
   ): Promise<OperationHandle> {
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/ingest?workspace_id=${encodeURIComponent(workspaceId)}`;
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/ingest`;
     const formData = new FormData();
     formData.append("file", file);
     formData.append("actor", actor);
@@ -94,18 +140,14 @@ export const portalKbService = {
       formData.append("doc_id", docId.trim());
     }
 
-    const headers = getHeaders(workspaceId);
-    // Don't set Content-Type header so browser sets multipart boundary automatically
-
     const response = await fetch(url, {
       method: "POST",
-      headers,
+      headers: getHeaders(workspaceId),
       body: formData,
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Tải tệp lên thất bại" }));
-      throw new Error(err.detail || `Lỗi tải tệp: ${response.status}`);
+      throw new Error(await parseKbError(response, "Tải tệp lên thất bại"));
     }
 
     return await response.json();
@@ -117,8 +159,8 @@ export const portalKbService = {
     content: string,
     actor: string = "owner"
   ): Promise<OperationHandle> {
-    const cleanDocId = docId.startsWith("/") ? docId.slice(1) : docId;
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${cleanDocId}/edit?workspace_id=${encodeURIComponent(workspaceId)}`;
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/edit`;
     const response = await fetch(url, {
       method: "POST",
       headers: getHeaders(workspaceId, {
@@ -131,38 +173,39 @@ export const portalKbService = {
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Lưu chỉnh sửa thất bại" }));
-      throw new Error(err.detail || `Lỗi chỉnh sửa: ${response.status}`);
+      throw new Error(await parseKbError(response, "Lưu chỉnh sửa thất bại"));
     }
 
     return await response.json();
   },
 
-  async reindexDocument(workspaceId: string, docId: string, actor: string = "owner"): Promise<OperationHandle> {
-    const cleanDocId = docId.startsWith("/") ? docId.slice(1) : docId;
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${cleanDocId}/index?workspace_id=${encodeURIComponent(workspaceId)}&actor=${encodeURIComponent(actor)}`;
+  async reindexDocument(
+    workspaceId: string,
+    docId: string,
+    actor: string = "owner"
+  ): Promise<OperationHandle> {
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/index?actor=${encodeURIComponent(actor)}`;
     const response = await fetch(url, {
       method: "POST",
       headers: getHeaders(workspaceId),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Kích hoạt index lại thất bại" }));
-      throw new Error(err.detail || `Lỗi reindex: ${response.status}`);
+      throw new Error(await parseKbError(response, "Kích hoạt index lại thất bại"));
     }
 
     return await response.json();
   },
 
   async getOperation(workspaceId: string, opId: string): Promise<OperationEvent> {
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/${encodeURIComponent(opId)}?workspace_id=${encodeURIComponent(workspaceId)}`;
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/${encodeURIComponent(opId)}`;
     const response = await fetch(url, {
       headers: getHeaders(workspaceId),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Không thể lấy thông tin tiến trình" }));
-      throw new Error(err.detail || `Lỗi tác vụ: ${response.status}`);
+      throw new Error(await parseKbError(response, "Không thể lấy thông tin tiến trình"));
     }
 
     return await response.json();

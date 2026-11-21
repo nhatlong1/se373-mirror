@@ -16,10 +16,11 @@ from schemas.auth import (
     LoginRequest,
     RegisterRequest,
     User,
+    UserRole,
     WorkspaceCreateRequest,
     WorkspaceInfo,
 )
-from services.auth import AuthService
+from services.auth import AuthService, slugify_workspace_name
 
 logger = logging.getLogger("bizcare.api.auth")
 router = APIRouter()
@@ -35,7 +36,7 @@ async def register(
     payload: RegisterRequest,
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> AuthResponse:
-    """Register a new user account with specified role and return active session token."""
+    """Register a new user account, optionally provision an initial owner workspace, and return active session."""
     user = auth_service.register_user(
         username=payload.username,
         email=payload.email,
@@ -43,6 +44,22 @@ async def register(
         role=payload.role,
         full_name=payload.full_name,
     )
+
+    if user.role == UserRole.OWNER and (
+        payload.initial_workspace_name or payload.initial_workspace_id
+    ):
+        ws_name = (
+            payload.initial_workspace_name or payload.initial_workspace_id or ""
+        ).strip()
+        ws_id = payload.initial_workspace_id or slugify_workspace_name(ws_name)
+        auth_service.create_workspace(
+            user=user,
+            payload=WorkspaceCreateRequest(
+                workspace_id=ws_id,
+                name=ws_name,
+            ),
+        )
+
     token, _, workspaces = auth_service.authenticate(
         username_or_email=payload.username,
         password=payload.password,

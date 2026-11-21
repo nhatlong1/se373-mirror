@@ -7,7 +7,10 @@ import { IndexDocumentEntry, OperationHandle } from "@/types/portal";
 import { authService } from "@/services/authService";
 import { portalKbService } from "@/services/portalKbService";
 import { AuthModal } from "@/components/portal/AuthModal";
-import { DocumentListView } from "@/components/portal/DocumentListView";
+import {
+  DocumentListView,
+  resolvePortalIndexStatus,
+} from "@/components/portal/DocumentListView";
 import { DocumentUploadModal } from "@/components/portal/DocumentUploadModal";
 import { DocumentDetailDrawer } from "@/components/portal/DocumentDetailDrawer";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
@@ -16,7 +19,7 @@ import { Button } from "@/components/ui/Button";
 export default function PortalPage() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("moc-mien-florist");
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
   // Documents state
@@ -30,81 +33,106 @@ export default function PortalPage() {
   const [editorDocId, setEditorDocId] = useState<string | null>(null);
   const [editorDocVersion, setEditorDocVersion] = useState<number>(1);
 
-  // Operation notifications
+  // Operation notifications & live status tracking
   const [activeOpMessage, setActiveOpMessage] = useState<string | null>(null);
+  const [trackedOpId, setTrackedOpId] = useState<string | null>(null);
 
-  // Initialize Auth
+  // Initialize Auth from persisted session only (never auto-login hardcoded passwords)
   useEffect(() => {
     const user = authService.getCurrentUser();
     const token = authService.getToken();
     const storedWs = authService.getActiveWorkspaceId();
-    setActiveWorkspaceId(storedWs);
 
     if (user && token) {
       setCurrentUser(user);
+      setActiveWorkspaceId(storedWs);
       authService
         .getWorkspaces()
         .then((wsList) => {
           setWorkspaces(wsList);
-          if (wsList.length > 0 && !wsList.some((w) => w.workspace_id === storedWs)) {
+          if (
+            wsList.length > 0 &&
+            !wsList.some((w) => w.workspace_id === storedWs)
+          ) {
             setActiveWorkspaceId(wsList[0].workspace_id);
             authService.setActiveWorkspaceId(wsList[0].workspace_id);
           }
         })
         .catch(() => {
-          // Fallback if session expired
           authService.logout();
           setCurrentUser(null);
-        });
-    } else {
-      // Auto-login default owner in development or open modal
-      authService
-        .login("mocmien_owner", "Owner@123")
-        .then((auth) => {
-          setCurrentUser(auth.user);
-          setWorkspaces(auth.workspaces);
-          if (auth.workspaces.length > 0) {
-            setActiveWorkspaceId(auth.workspaces[0].workspace_id);
-          }
-        })
-        .catch(() => {
+          setWorkspaces([]);
+          setActiveWorkspaceId("");
           setAuthModalOpen(true);
         });
+    } else {
+      setAuthModalOpen(true);
     }
   }, []);
 
-  // Fetch documents for active workspace
+  // Fetch documents for active workspace when authenticated as owner
   const fetchDocuments = useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
       const idx = await portalKbService.listDocuments(activeWorkspaceId);
       setDocuments(idx.documents);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Không thể tải danh sách tài liệu");
+      setError(
+        err instanceof Error ? err.message : "Không thể tải danh sách tài liệu"
+      );
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspaceId]);
+  }, [currentUser, activeWorkspaceId]);
 
   useEffect(() => {
     fetchDocuments();
   }, [fetchDocuments]);
 
-  // Periodic polling for indexing status (S4)
+  // Periodic polling for in-flight operations & indexing status (S4)
   useEffect(() => {
-    const hasActiveIndexing = documents.some(
-      (d) => d.state === "indexing" || d.state === "pending"
-    );
+    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
+      return;
+    }
+    const hasActiveIndexing =
+      Boolean(trackedOpId) ||
+      documents.some((d) => {
+        const s = resolvePortalIndexStatus(d);
+        return s === "indexing" || s === "pending";
+      });
     if (!hasActiveIndexing) return;
 
-    const interval = setInterval(() => {
+    const interval = setInterval(async () => {
+      if (trackedOpId) {
+        try {
+          const ev = await portalKbService.getOperation(
+            activeWorkspaceId,
+            trackedOpId
+          );
+          if (ev.status === "SUCCEEDED") {
+            setActiveOpMessage(
+              `Hoàn tất tác vụ ${ev.op_id.slice(0, 8)}: tài liệu đã index (${ev.stage}).`
+            );
+            setTrackedOpId(null);
+          } else if (ev.status === "FAILED") {
+            setActiveOpMessage(
+              `Tác vụ ${ev.op_id.slice(0, 8)} thất bại: ${ev.error?.message || ev.stage}`
+            );
+            setTrackedOpId(null);
+          }
+        } catch {
+          setTrackedOpId(null);
+        }
+      }
       fetchDocuments();
     }, 2500);
 
     return () => clearInterval(interval);
-  }, [documents, fetchDocuments]);
+  }, [currentUser, activeWorkspaceId, documents, trackedOpId, fetchDocuments]);
 
   const handleWorkspaceChange = (wsId: string) => {
     setActiveWorkspaceId(wsId);
@@ -115,9 +143,14 @@ export default function PortalPage() {
     setCurrentUser(user);
     setWorkspaces(wsList);
     if (wsList.length > 0) {
-      const target = wsList[0].workspace_id;
+      const stillValid = wsList.some(
+        (w) => w.workspace_id === activeWorkspaceId
+      );
+      const target = stillValid ? activeWorkspaceId : wsList[0].workspace_id;
       setActiveWorkspaceId(target);
       authService.setActiveWorkspaceId(target);
+    } else {
+      setActiveWorkspaceId("");
     }
   };
 
@@ -125,20 +158,26 @@ export default function PortalPage() {
     authService.logout();
     setCurrentUser(null);
     setWorkspaces([]);
+    setActiveWorkspaceId("");
     setDocuments([]);
+    setTrackedOpId(null);
     setAuthModalOpen(true);
   };
 
   const handleUploadSuccess = (handle: OperationHandle) => {
-    setActiveOpMessage(`Tác vụ ${handle.op_id.slice(0, 8)} đã được lập lịch index.`);
+    setTrackedOpId(handle.op_id);
+    setActiveOpMessage(
+      `Tác vụ ${handle.op_id.slice(0, 8)} đã được lập lịch index.`
+    );
     fetchDocuments();
-    setTimeout(() => setActiveOpMessage(null), 4000);
   };
 
   const handleSaveEditSuccess = (handle: OperationHandle) => {
-    setActiveOpMessage(`Đã lưu phiên bản mới và lập lịch index (Tác vụ ${handle.op_id.slice(0, 8)}).`);
+    setTrackedOpId(handle.op_id);
+    setActiveOpMessage(
+      `Đã lưu phiên bản mới và lập lịch index (Tác vụ ${handle.op_id.slice(0, 8)}).`
+    );
     fetchDocuments();
-    setTimeout(() => setActiveOpMessage(null), 4000);
   };
 
   const handleReindex = async (docId: string) => {
@@ -148,15 +187,16 @@ export default function PortalPage() {
         docId,
         currentUser?.username || "owner"
       );
-      setActiveOpMessage(`Đã gửi yêu cầu reindex cho ${docId} (Tác vụ: ${handle.op_id.slice(0, 8)}).`);
+      setTrackedOpId(handle.op_id);
+      setActiveOpMessage(
+        `Đã gửi yêu cầu reindex cho ${docId} (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      );
       fetchDocuments();
-      setTimeout(() => setActiveOpMessage(null), 4000);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Reindex thất bại");
+      setError(err instanceof Error ? err.message : "Reindex thất bại");
     }
   };
 
-  // RBAC Access Guard: check if role is staff or customer
   const isForbiddenRole = currentUser && currentUser.role !== "owner";
 
   return (
@@ -166,7 +206,9 @@ export default function PortalPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <Link href="/" className="font-bold text-base flex items-center gap-2">
-              <span className="p-1.5 rounded-xl bg-blue-600 text-white text-sm">🏢</span>
+              <span className="p-1.5 rounded-xl bg-blue-600 text-white text-sm">
+                🏢
+              </span>
               <span>BizCare Portal</span>
             </Link>
             <span className="text-zinc-300 dark:text-zinc-700">|</span>
@@ -179,7 +221,9 @@ export default function PortalPage() {
             {/* Workspace selector dropdown */}
             {currentUser && currentUser.role === "owner" && (
               <div className="flex items-center gap-2">
-                <span className="text-xs text-zinc-400 hidden sm:inline">Workspace:</span>
+                <span className="text-xs text-zinc-400 hidden sm:inline">
+                  Workspace:
+                </span>
                 <select
                   value={activeWorkspaceId}
                   onChange={(e) => handleWorkspaceChange(e.target.value)}
@@ -231,18 +275,33 @@ export default function PortalPage() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-6">
-        {/* RBAC Violation Notice (403 Forbidden) */}
-        {isForbiddenRole ? (
+        {!currentUser ? (
+          <div className="py-16 text-center max-w-lg mx-auto">
+            <div className="text-5xl mb-4">🔐</div>
+            <h2 className="text-xl font-bold mb-2">
+              Yêu cầu đăng nhập Portal Khối Tri thức
+            </h2>
+            <p className="text-sm text-zinc-500 mb-6">
+              Vui lòng đăng nhập hoặc đăng ký tài khoản Chủ doanh nghiệp (Owner)
+              để quản lý Workspace và Khối Tri thức.
+            </p>
+            <Button onClick={() => setAuthModalOpen(true)}>
+              Đăng nhập / Đăng ký Doanh nghiệp
+            </Button>
+          </div>
+        ) : isForbiddenRole ? (
           <div className="py-16 text-center max-w-lg mx-auto">
             <div className="text-6xl mb-4">🚫</div>
             <h2 className="text-2xl font-bold text-red-600 dark:text-red-400 mb-2">
               403 - Quyền truy cập bị từ chối
             </h2>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-6 leading-relaxed">
-              Trang <strong>Portal Khối Tri thức</strong> được thiết kế dành riêng cho{" "}
-              <strong>Chủ doanh nghiệp (Owner)</strong> để quản lý tài liệu và chính sách. Tài khoản
-              của bạn mang vai trò <strong>&apos;{currentUser.role}&apos;</strong>, do đó không có quyền
-              truy cập hoặc sửa đổi kho tri thức theo quy định RBAC BizCare §1.4 &amp; §6.
+              Trang <strong>Portal Khối Tri thức</strong> được thiết kế dành
+              riêng cho <strong>Chủ doanh nghiệp (Owner)</strong> để quản lý
+              tài liệu và chính sách. Tài khoản của bạn mang vai trò{" "}
+              <strong>&apos;{currentUser.role}&apos;</strong>, do đó không có
+              quyền truy cập hoặc sửa đổi kho tri thức theo quy định RBAC
+              BizCare §1.4 &amp; §6.
             </p>
             <div className="flex justify-center gap-3">
               <Button onClick={() => setAuthModalOpen(true)}>
@@ -253,11 +312,25 @@ export default function PortalPage() {
               </Link>
             </div>
           </div>
+        ) : !activeWorkspaceId ? (
+          <div className="py-16 text-center max-w-lg mx-auto">
+            <div className="text-5xl mb-4">🏢</div>
+            <h2 className="text-xl font-bold mb-2">
+              Chưa có Workspace nào được chọn
+            </h2>
+            <p className="text-sm text-zinc-500 mb-6">
+              Tạo Workspace đầu tiên cho doanh nghiệp của bạn để bắt đầu tải
+              tài liệu tri thức.
+            </p>
+            <Button onClick={() => setAuthModalOpen(true)}>
+              + Tạo Workspace mới
+            </Button>
+          </div>
         ) : (
           <>
             {/* Active Operation Banner (S4 status) */}
             {activeOpMessage && (
-              <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl text-xs text-blue-700 dark:text-blue-300 flex items-center justify-between animate-pulse">
+              <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl text-xs text-blue-700 dark:text-blue-300 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <span>ℹ️</span>
                   <span>{activeOpMessage}</span>

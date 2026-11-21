@@ -5,6 +5,7 @@ STRICT CONSTRAINTS:
 - SQLite-backed with thread-safety and in-memory test support.
 - PBKDF2-HMAC-SHA256 password hashing.
 - Enforces multi-tenant workspace isolation and role boundaries (BizCare §5.1, §6).
+- Provisions standard workspace config files and S3 bucket on workspace creation.
 """
 
 from __future__ import annotations
@@ -16,9 +17,20 @@ import os
 import secrets
 import sqlite3
 import threading
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import yaml
+
+from core.config import (
+    AGENT_FILE,
+    BRAND_VOICE_FILE,
+    DEFAULT_BRAND_VOICE,
+    DEFAULT_KB_RELEVANCE_THRESHOLD,
+    POLICY_FILE,
+    workspace_config_dir,
+)
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from schemas.auth import (
     User,
@@ -85,6 +97,31 @@ def hash_password(password: str, salt: str) -> str:
     ).hex()
 
 
+def slugify_workspace_name(name: str) -> str:
+    """Derive an S3-compatible lowercase workspace slug from a display name without regex."""
+    replaced = name.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFD", replaced)
+    folded = "".join(c for c in decomposed if unicodedata.category(c) != "Mn").lower()
+
+    parts: list[str] = []
+    current: list[str] = []
+    for ch in folded:
+        if ("a" <= ch <= "z") or ("0" <= ch <= "9"):
+            current.append(ch)
+        else:
+            if current:
+                parts.append("".join(current))
+                current = []
+    if current:
+        parts.append("".join(current))
+
+    slug = "-".join(parts)[:54].strip("-")
+    if len(slug) < 3:
+        suffix = secrets.token_hex(3)
+        slug = f"ws-{slug}-{suffix}".strip("-") if slug else f"ws-{suffix}"
+    return slug
+
+
 class AuthService:
     """Authentication, authorization, and workspace provisioning service."""
 
@@ -121,7 +158,7 @@ class AuthService:
         cursor = conn.cursor()
         now_iso = datetime.now(UTC).isoformat()
 
-        # Seed pre-configured business owners
+        # Seed pre-configured business owners, staff, and customers
         for u in fixtures.get("users", []):
             user_id = u["user_id"]
             uname = u["username"]
@@ -175,6 +212,76 @@ class AuthService:
                 VALUES (?, ?, ?)
                 """,
                 (binding["user_id"], binding["workspace_id"], binding["role"]),
+            )
+
+    def _provision_workspace_resources(
+        self,
+        workspace_id: str,
+        name: str,
+        greeting: str | None,
+        hotline: str | None,
+    ) -> None:
+        """Provision standard workspace config folder and S3 bucket for the new tenant."""
+        ws_dir = workspace_config_dir() / workspace_id
+        ws_dir.mkdir(parents=True, exist_ok=True)
+
+        agent_path = ws_dir / AGENT_FILE
+        if not agent_path.exists():
+            agent_payload = {
+                "kb_relevance_threshold": DEFAULT_KB_RELEVANCE_THRESHOLD,
+            }
+            agent_path.write_text(
+                yaml.safe_dump(agent_payload, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+
+        policy_path = ws_dir / POLICY_FILE
+        if not policy_path.exists():
+            policy_payload: dict[str, str] = {
+                "workspace_id": workspace_id,
+                "name": name,
+            }
+            if hotline:
+                policy_payload["hotline"] = hotline
+            policy_path.write_text(
+                yaml.safe_dump(policy_payload, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+
+        voice_path = ws_dir / BRAND_VOICE_FILE
+        if not voice_path.exists():
+            voice_path.write_text(
+                f"# Giọng thương hiệu — {name}\n\n{DEFAULT_BRAND_VOICE}\n",
+                encoding="utf-8",
+            )
+
+        widget_path = ws_dir / "widget.json"
+        if not widget_path.exists():
+            widget_payload = {
+                "workspace_id": workspace_id,
+                "brand_name": name,
+                "greeting": greeting
+                or f"Dạ, {name} xin chào anh/chị ạ! Em có thể hỗ trợ gì cho mình ạ?",
+                "hotline": hotline or "",
+                "allowed_domains": [],
+                "enabled": True,
+            }
+            widget_path.write_text(
+                json.dumps(widget_payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        # Best-effort S3 bucket provisioning aligned with DocumentStore (`ws-<workspace_id>`)
+        try:
+            from services.knowledge.document_store import DocumentStore
+
+            store = DocumentStore()
+            store.ensure_bucket_exists(workspace_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "S3 bucket provisioning deferred for workspace '%s': %s",
+                workspace_id,
+                exc,
             )
 
     def register_user(
@@ -327,7 +434,6 @@ class AuthService:
 
                 expires_at = datetime.fromisoformat(row["expires_at"])
                 if datetime.now(UTC) > expires_at:
-                    # Session expired, purge it
                     cursor.execute(
                         "DELETE FROM sessions WHERE token = ?", (cleaned_token,)
                     )
@@ -382,13 +488,14 @@ class AuthService:
         user: User,
         payload: WorkspaceCreateRequest,
     ) -> WorkspaceInfo:
-        """Create a new workspace owned by the authenticated business owner."""
+        """Create a new workspace owned by the authenticated business owner and provision its files/bucket."""
         if user.role != UserRole.OWNER:
             raise ForbiddenError(
                 detail="Quyền truy cập bị từ chối: Chỉ tài khoản Chủ doanh nghiệp (owner) mới có quyền tạo workspace mới."
             )
 
         ws_id = payload.workspace_id.strip().lower()
+        ws_name = payload.name.strip()
         now_iso = datetime.now(UTC).isoformat()
 
         with self._lock:
@@ -410,7 +517,7 @@ class AuthService:
                     """,
                     (
                         ws_id,
-                        payload.name.strip(),
+                        ws_name,
                         user.user_id,
                         payload.greeting,
                         payload.hotline,
@@ -426,12 +533,17 @@ class AuthService:
                 )
                 conn.commit()
 
-        logger.info(
-            "User %s created workspace %s (%s)", user.username, ws_id, payload.name
+        self._provision_workspace_resources(
+            workspace_id=ws_id,
+            name=ws_name,
+            greeting=payload.greeting,
+            hotline=payload.hotline,
         )
+
+        logger.info("User %s created workspace %s (%s)", user.username, ws_id, ws_name)
         return WorkspaceInfo(
             workspace_id=ws_id,
-            name=payload.name.strip(),
+            name=ws_name,
             owner_id=user.user_id,
             greeting=payload.greeting,
             hotline=payload.hotline,

@@ -20,6 +20,8 @@ from fastapi.testclient import TestClient
 from main import app
 from services.auth import AuthService
 from services.knowledge.schemas import (
+    AuditEvent,
+    AuditEventType,
     DirectoryIndex,
     DocType,
     DocumentManifest,
@@ -40,9 +42,11 @@ def test_auth_service(tmp_path):
 
 
 @pytest.fixture
-def e2e_portal_context(test_auth_service):
-    """Provide TestClient with test auth service and simulated document store."""
+def e2e_portal_context(test_auth_service, monkeypatch, tmp_path):
+    """Provide TestClient with isolated auth service, config dir, and simulated document store."""
     from api.deps import get_auth_service_dep, get_knowledge_service
+
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path / "ws_configs"))
 
     # Simulated in-memory storage for document versions
     doc_store: dict[str, dict[str, Any]] = {}
@@ -85,6 +89,12 @@ def e2e_portal_context(test_auth_service):
         if key not in doc_store:
             return None
         return doc_store[key]["contents"].get(v)
+
+    async def mock_list_audit_events(workspace_id: str, doc_id: str):
+        key = f"{workspace_id}::{doc_id}"
+        if key not in doc_store:
+            return []
+        return doc_store[key].get("audits", [])
 
     async def mock_ingest_file(
         workspace_id: str,
@@ -146,10 +156,23 @@ def e2e_portal_context(test_auth_service):
                 created_at="2026-11-01T00:00:00Z",
                 created_by=actor,
             )
+            audit_evt = AuditEvent(
+                event_id=f"evt-{doc_id}-v1",
+                at="2026-11-01T00:00:00Z",
+                actor=actor,
+                doc_id=doc_id,
+                event=AuditEventType.INGEST,
+                from_state=DocumentState.NONE,
+                to_state=DocumentState.ACTIVE,
+                version=1,
+                sha256=sha,
+                detail={},
+            )
             doc_store[key] = {
                 "manifest": manifest,
                 "versions": [meta],
                 "contents": {1: raw_bytes},
+                "audits": [audit_evt],
             }
         else:
             # New version (S5 Edit)
@@ -174,8 +197,21 @@ def e2e_portal_context(test_auth_service):
                 created_at="2026-11-02T00:00:00Z",
                 created_by=actor,
             )
+            audit_evt = AuditEvent(
+                event_id=f"evt-{doc_id}-v{new_v}",
+                at="2026-11-02T00:00:00Z",
+                actor=actor,
+                doc_id=doc_id,
+                event=AuditEventType.INGEST,
+                from_state=DocumentState.ACTIVE,
+                to_state=DocumentState.ACTIVE,
+                version=new_v,
+                sha256=sha,
+                detail={"edit": True},
+            )
             old_data["versions"].append(meta)
             old_data["contents"][new_v] = raw_bytes
+            old_data["audits"].append(audit_evt)
 
         return OperationHandle(
             op_id=f"op_{doc_id}_{len(raw_bytes)}",
@@ -191,14 +227,17 @@ def e2e_portal_context(test_auth_service):
     mock_svc.list_documents = mock_list_documents
     mock_svc.list_versions = mock_list_versions
     mock_svc.read_version = mock_read_version
+    mock_svc.list_audit_events = mock_list_audit_events
     mock_svc.ingest_file = mock_ingest_file
 
     app.dependency_overrides[get_auth_service_dep] = lambda: test_auth_service
     app.dependency_overrides[get_knowledge_service] = lambda: mock_svc
 
     client = TestClient(app)
-    yield client
-    app.dependency_overrides.clear()
+    try:
+        yield client
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
@@ -211,7 +250,7 @@ def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
         json={
             "username": "chudn_florist",
             "email": "chudn@mocmien.vn",
-            "password": "owner_secure_pwd",
+            "password": "owner_secure_pwd",  # pragma: allowlist secret
             "role": "owner",
             "full_name": "Chủ DN Mộc Miên",
         },
@@ -277,6 +316,7 @@ def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
     assert list_res.status_code == 200
     docs = list_res.json()["documents"]
     assert len(docs) == 5
+    assert all(d["index_status"] == "indexed" for d in docs)
     doc_ids = [d["doc_id"] for d in docs]
     assert "chinh_sach_doi_tra.md" in doc_ids
     assert "bang_gia_hoa.csv" in doc_ids
@@ -302,7 +342,19 @@ def test_full_portal_owner_e2e_lifecycle(e2e_portal_context):
     versions = versions_res.json()
     assert len(versions) == 2
     assert versions[0]["version"] == 1
+    assert versions[0]["created_by"] == "chudn_florist"
     assert versions[1]["version"] == 2
+    assert versions[1]["created_by"] == "chudn_florist"
+
+    # Kiểm tra audit trail ghi nhận đủ 2 sự kiện kèm người thực hiện
+    audit_res = client.get(
+        "/api/v1/kb/documents/chinh_sach_doi_tra.md/audit", headers=auth_headers
+    )
+    assert audit_res.status_code == 200
+    audits = audit_res.json()
+    assert len(audits) == 2
+    assert audits[0]["actor"] == "chudn_florist"
+    assert audits[1]["version"] == 2
 
     # Bản cũ v1 vẫn còn nguyên nội dung trong lịch sử
     v1_content = client.get(

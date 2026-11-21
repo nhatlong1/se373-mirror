@@ -6,9 +6,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service
+from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service, require_portal_owner
 from api.v1.endpoints.kb import router as kb_router
 from core.exceptions import register_exception_handlers
+from schemas.auth import User, UserRole
 from services.knowledge.schemas import (
     ChunkMetadata,
     DocType,
@@ -24,7 +25,16 @@ def create_test_app(mock_service: MagicMock) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(kb_router, prefix="/api/v1/kb")
     app.include_router(kb_router, prefix="/api/kb")
+    mock_owner = User(
+        user_id="usr_test_owner",
+        username="test_owner",
+        email="owner@test.local",
+        role=UserRole.OWNER,
+        full_name="Test Owner",
+        created_at="2026-11-01T00:00:00Z",
+    )
     app.dependency_overrides[get_knowledge_service] = lambda: mock_service
+    app.dependency_overrides[require_portal_owner] = lambda: mock_owner
     return app
 
 

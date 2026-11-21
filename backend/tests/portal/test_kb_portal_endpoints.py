@@ -15,10 +15,14 @@ from fastapi.testclient import TestClient
 from main import app
 from schemas.auth import User, UserRole
 from services.knowledge.schemas import (
+    AuditEvent,
+    AuditEventType,
     DirectoryIndex,
     DocType,
+    DocumentError,
     DocumentManifest,
     DocumentState,
+    IndexDocumentEntry,
     OperationHandle,
     OperationKind,
     OperationStatus,
@@ -37,6 +41,7 @@ def mock_knowledge_service():
             documents=[],
         )
     )
+    svc.list_audit_events = AsyncMock(return_value=[])
     svc.ingest_file = AsyncMock(
         return_value=OperationHandle(
             op_id="op_test_123",
@@ -229,3 +234,130 @@ def test_edit_faq_succeeds_and_triggers_reindex(portal_client, mock_knowledge_se
     assert data["op_id"] == "op_test_123"
     assert data["status"] == "QUEUED"
     mock_knowledge_service.ingest_file.assert_called_once()
+
+
+def test_list_documents_exposes_index_status_and_error_reason(
+    portal_client, mock_knowledge_service
+):
+    """S4: list_documents derives index_status and error_reason from manifest/state."""
+    mock_knowledge_service.list_documents = AsyncMock(
+        return_value=DirectoryIndex(
+            workspace_id="moc-mien-florist",
+            updated_at="2026-11-01T00:00:00Z",
+            documents=[
+                IndexDocumentEntry(
+                    doc_id="active.md",
+                    doc_key="k1",
+                    state=DocumentState.ACTIVE,
+                    active_version=1,
+                    latest_version=1,
+                    updated_at="2026-11-01T00:00:00Z",
+                ),
+                IndexDocumentEntry(
+                    doc_id="failed.md",
+                    doc_key="k2",
+                    state=DocumentState.STORED,
+                    active_version=1,
+                    latest_version=1,
+                    updated_at="2026-11-01T00:00:00Z",
+                    index_status="failed",
+                    error_reason="Qdrant connection refused",
+                ),
+            ],
+        )
+    )
+    res = portal_client.get(
+        "/api/v1/kb/documents",
+        headers={"X-Workspace-ID": "moc-mien-florist"},
+    )
+    assert res.status_code == 200
+    docs = res.json()["documents"]
+    assert docs[0]["index_status"] == "indexed"
+    assert docs[1]["index_status"] == "failed"
+    assert docs[1]["error_reason"] == "Qdrant connection refused"
+
+
+def test_get_document_audit_log_endpoint(portal_client, mock_knowledge_service):
+    """S5: GET /documents/{doc_id}/audit returns actor + timestamp audit events."""
+    manifest = DocumentManifest(
+        doc_id="policy.md",
+        doc_key="policy-key",
+        doc_type=DocType.MARKDOWN,
+        workspace_id="moc-mien-florist",
+        state=DocumentState.ACTIVE,
+        latest_version=1,
+        latest_sha256="abc",
+        active_version=1,
+        active_sha256="abc",
+        created_at="2026-11-01T00:00:00Z",
+        updated_at="2026-11-01T00:00:00Z",
+        last_error=DocumentError(
+            stage="index",
+            message="Previously retried",
+            at="2026-11-01T00:00:00Z",
+        ),
+    )
+    mock_knowledge_service.get_document = AsyncMock(return_value=manifest)
+    mock_knowledge_service.list_audit_events = AsyncMock(
+        return_value=[
+            AuditEvent(
+                event_id="evt-1",
+                at="2026-11-01T00:00:00Z",
+                actor="owner_mocmien",
+                doc_id="policy.md",
+                event=AuditEventType.INGEST,
+                from_state=DocumentState.NONE,
+                to_state=DocumentState.STORED,
+                version=1,
+                sha256="abc",
+                detail={},
+            )
+        ]
+    )
+
+    res = portal_client.get(
+        "/api/v1/kb/documents/policy.md/audit",
+        headers={"X-Workspace-ID": "moc-mien-florist"},
+    )
+    assert res.status_code == 200
+    events = res.json()
+    assert len(events) == 1
+    assert events[0]["actor"] == "owner_mocmien"
+    assert events[0]["event"] == "ingest"
+
+
+def test_document_store_list_audit_events_chronological(fake_s3):
+    """DocumentStore.list_audit_events retrieves ingest & index audit trail chronologically."""
+    from services.knowledge.document_store import DocumentStore
+
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+    )
+    store._s3 = fake_s3  # type: ignore[assignment]
+
+    ws = "test-audit-ws"
+    doc_id = "policies/return.md"
+    store.store_document(
+        workspace_id=ws,
+        doc_id=doc_id,
+        version=1,
+        filename="return.md",
+        content_bytes=b"# Return policy",
+        actor="owner_alice",
+    )
+    store.record_indexed(
+        workspace_id=ws,
+        doc_id=doc_id,
+        version=1,
+        chunk_count=2,
+        actor="owner_alice",
+    )
+    events = store.list_audit_events(ws, doc_id)
+    assert len(events) == 2
+    assert events[0].event.value == "ingest"
+    assert events[0].actor == "owner_alice"
+    assert events[1].event.value == "index"
+    assert events[1].detail.get("chunk_count") == 2

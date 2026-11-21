@@ -6,7 +6,9 @@ All validations rely on standard string and character operations.
 
 from __future__ import annotations
 
+import string
 from enum import Enum
+
 from pydantic import Field, field_validator
 
 from schemas.base import BaseSchema
@@ -18,6 +20,10 @@ class UserRole(str, Enum):
     OWNER = "owner"
     STAFF = "staff"
     CUSTOMER = "customer"
+
+
+_VALID_USERNAME_CHARS = string.ascii_letters + string.digits + "-_"
+_VALID_WORKSPACE_SLUG_CHARS = string.ascii_lowercase + string.digits + "-"
 
 
 def validate_identifier_string(
@@ -33,12 +39,34 @@ def validate_identifier_string(
             f"{field_name} must be between {min_len} and {max_len} characters."
         )
 
-    valid_allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
     for char in cleaned:
-        if char not in valid_allowed:
+        if char not in _VALID_USERNAME_CHARS:
             raise ValueError(
                 f"{field_name} contains invalid character '{char}'. "
                 "Only alphanumeric, dash, and underscore are permitted."
+            )
+    return cleaned
+
+
+def validate_workspace_slug(value: str, field_name: str = "Workspace ID") -> str:
+    """Validate workspace ID against S3 bucket & config rules (3-60 lowercase alphanumeric/hyphen).
+
+    Matches DocumentStore.validate_workspace_id without using regular expressions.
+    """
+    cleaned = value.strip().lower()
+    if len(cleaned) < 3 or len(cleaned) > 60:
+        raise ValueError(
+            f"{field_name} '{value}' must be 3-60 characters, lowercase alphanumeric and hyphens only."
+        )
+    if cleaned[0] == "-" or cleaned[-1] == "-":
+        raise ValueError(
+            f"{field_name} '{value}' must start and end with a lowercase letter or digit."
+        )
+    for char in cleaned:
+        if char not in _VALID_WORKSPACE_SLUG_CHARS:
+            raise ValueError(
+                f"{field_name} contains invalid character '{char}'. "
+                "Only lowercase letters, digits, and hyphens '-' are permitted."
             )
     return cleaned
 
@@ -68,6 +96,15 @@ class RegisterRequest(BaseSchema):
         default=UserRole.OWNER, description="Account role (default: owner)"
     )
     full_name: str = Field(default="", description="Display name")
+    initial_workspace_id: str | None = Field(
+        default=None,
+        description="Optional initial workspace slug to provision on owner registration",
+    )
+    initial_workspace_name: str | None = Field(
+        default=None,
+        max_length=100,
+        description="Optional initial business display name to provision on owner registration",
+    )
 
     @field_validator("username")
     @classmethod
@@ -81,6 +118,13 @@ class RegisterRequest(BaseSchema):
         if "@" not in cleaned or "." not in cleaned.split("@")[-1] or len(cleaned) < 5:
             raise ValueError("Email format is invalid.")
         return cleaned
+
+    @field_validator("initial_workspace_id")
+    @classmethod
+    def validate_initial_ws_id(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        return validate_workspace_slug(v, "Initial workspace ID")
 
 
 class LoginRequest(BaseSchema):
@@ -105,7 +149,10 @@ class WorkspaceCreateRequest(BaseSchema):
     """Request payload to create a new workspace."""
 
     workspace_id: str = Field(
-        ..., min_length=2, max_length=64, description="Unique slug for workspace"
+        ...,
+        min_length=3,
+        max_length=60,
+        description="Unique lowercase slug for workspace (3-60 chars)",
     )
     name: str = Field(
         ..., min_length=1, max_length=100, description="Business display name"
@@ -116,9 +163,7 @@ class WorkspaceCreateRequest(BaseSchema):
     @field_validator("workspace_id")
     @classmethod
     def validate_workspace_id(cls, v: str) -> str:
-        return validate_identifier_string(
-            v.lower(), "Workspace ID", min_len=2, max_len=64
-        )
+        return validate_workspace_slug(v, "Workspace ID")
 
 
 class AuthResponse(BaseSchema):

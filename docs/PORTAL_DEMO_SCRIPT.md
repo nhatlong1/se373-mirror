@@ -7,11 +7,11 @@ Tài liệu này hướng dẫn chạy thử nghiệm và kiểm tra nghiệm th
 ## 1. Tổng quan 5 màn hình Portal (S1 – S5)
 
 Hệ thống cung cấp giao diện Portal tại đường dẫn `/portal` dành riêng cho **Chủ doanh nghiệp (Owner)**:
-- **S1 (Đăng ký / Workspace / RBAC)**: Đăng ký tài khoản, Đăng nhập, Tạo Workspace doanh nghiệp, chuyển đổi workspace, kiểm soát phân quyền RBAC (chặn nghiêm ngặt các vai trò `staff` và `customer` truy cập portal với mã lỗi HTTP 403 Forbidden).
-- **S2 (Danh sách & Chi tiết tài liệu)**: Xem danh mục tài liệu phân lập theo workspace, tìm kiếm không dùng regex, lọc theo 4 nhóm định dạng và trạng thái index, xem chi tiết metadata và lịch sử các phiên bản.
-- **S3 (Tải tài liệu)**: Tải lên tài liệu thuộc đúng 4 nhóm định dạng (`Plaintext`: `.txt`, `.md`, `.html`; `PDF`: `.pdf`; `Bảng`: `.csv`, `.xlsx`). Từ chối tệp rỗng (0 bytes) và từ chối tệp trùng lặp mã băm SHA-256; ghi nhận người tải và thời điểm.
-- **S4 (Trạng thái Index)**: Theo dõi tiến trình chỉ mục thời gian thực (`pending`, `indexing`, `indexed`, `failed` kèm mã lỗi và lý do).
-- **S5 (Sửa FAQ / Chính sách)**: Trình soạn thảo trực quan cho phép chỉnh sửa nội dung FAQ/chính sách, tự động sinh phiên bản mới, chuyển phiên bản cũ sang `superseded`, kích hoạt tái lập chỉ mục (reindex) tự động và lưu audit log đầy đủ.
+- **S1 (Đăng ký / Workspace / RBAC)**: Đăng ký tài khoản, Đăng nhập (Bearer token thực, không có auto-login hay header bypass), Tạo Workspace doanh nghiệp (tự động khởi tạo `agent.yaml`, `policy.yaml`, `brand_voice.md`, `widget.json` và S3 bucket `ws-<workspace_id>`), chuyển đổi workspace, kiểm soát phân quyền RBAC (chặn truy cập chưa xác thực với HTTP 401, chặn `staff`/`customer` và truy cập chéo workspace với HTTP 403 Forbidden trên toàn bộ `/api/v1/kb/*`).
+- **S2 (Danh sách & Chi tiết tài liệu)**: Xem danh mục tài liệu phân lập theo workspace, tìm kiếm không dùng regex, lọc theo 4 nhóm định dạng và trạng thái index, xem chi tiết metadata (`DocumentManifest` + `DocumentMetadata` theo từng version) và lịch sử các phiên bản.
+- **S3 (Tải tài liệu)**: Tải lên tài liệu thuộc đúng 4 nhóm định dạng (`Plaintext`: `.txt`, `.md`, `.html`; `PDF`: `.pdf`; `Bảng`: `.csv`, `.xlsx`). Từ chối tệp rỗng (0 bytes) và từ chối tệp trùng lặp mã băm SHA-256; ghi nhận người tải (`actor`) và thời điểm (`created_at`).
+- **S4 (Trạng thái Index)**: Theo dõi tiến trình chỉ mục thời gian thực (`pending`, `indexing`, `indexed`, `failed`, `retracted`) cùng `error_reason` khi lỗi và poll `/api/v1/kb/operations/{op_id}`.
+- **S5 (Sửa FAQ / Chính sách)**: Trình soạn thảo trực quan cho phép chỉnh sửa nội dung FAQ/chính sách, tự động sinh phiên bản mới, giữ nguyên phiên bản cũ trong lịch sử (`superseded`), kích hoạt tái lập chỉ mục (reindex) tự động và truy vấn nhật ký kiểm toán qua `GET /api/v1/kb/documents/{doc_id}/audit`.
 
 ---
 
@@ -19,17 +19,17 @@ Hệ thống cung cấp giao diện Portal tại đường dẫn `/portal` dành
 
 ### 2.1. Khởi động Backend
 ```bash
-# Tại thư mục gốc dự án D:\P1-T7
-.\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000
+# Tại thư mục gốc dự án D:\P1-T7 (từ thư mục backend/ hoặc đặt PYTHONPATH=backend/src)
+.venv\Scripts\python.exe -m uvicorn --app-dir backend/src main:app --reload --port 8000
 ```
-Backend Swagger Docs sẽ sẵn sàng tại: `http://localhost:8000/docs`.
+Backend Swagger Docs sẵn sàng tại: `http://localhost:8000/docs`.
 
 ### 2.2. Khởi động Frontend
 ```bash
 cd frontend
-npm run dev
+npm.cmd run dev
 ```
-Giao diện BizCare sẽ sẵn sàng tại: `http://localhost:3000`.
+Giao diện BizCare sẵn sàng tại: `http://localhost:3000`.
 
 ---
 
@@ -37,86 +37,56 @@ Giao diện BizCare sẽ sẵn sàng tại: `http://localhost:3000`.
 
 ### Kịch bản 1: S1 — Kiểm tra Đăng nhập, Đăng ký & RBAC
 1. Truy cập `http://localhost:3000/portal`.
-2. Mở hộp thoại Đăng nhập/Đăng ký:
-   - **Tài khoản mẫu Owner có sẵn**:
-     - Tên đăng nhập: `mocmien_owner`
-     - Mật khẩu: `Owner@123`
-     - Workspace: `moc-mien-florist`
-   - **Thử đăng nhập tài khoản Staff**:
-     - Tên đăng nhập: `mocmien_staff`
-     - Mật khẩu: `Staff@123`
-     - **Kết quả**: Giao diện hiển thị màn hình **403 - Quyền truy cập bị từ chối** ("Portal Khối Tri thức chỉ dành riêng cho Chủ doanh nghiệp...").
+2. Hộp thoại Đăng nhập/Đăng ký mở ra (không auto-login):
+   - **Tài khoản mẫu Owner có sẵn (`backend/src/services/auth_fixtures.json`)**:
+     - Tên đăng nhập: `owner_mocmien` (hoặc `owner_ironviet`)
+     - Mật khẩu: `password123`
+     - Workspace mặc định: `moc-mien-florist` (hoặc `iron-viet-fitness`)
+   - **Thử đăng nhập tài khoản Staff / Customer**:
+     - Tên đăng nhập: `staff_mocmien` (hoặc `customer_mocmien`) / Mật khẩu: `password123`
+     - **Kết quả**: Giao diện hiển thị màn hình **403 - Quyền truy cập bị từ chối** và mọi request API `/api/v1/kb/*` trả về HTTP 403.
    - **Đăng ký tài khoản Owner mới**:
      - Chọn tab "Đăng ký Doanh nghiệp".
-     - Nhập Username, Email, Mật khẩu, Chọn vai trò `owner`, nhập tên Doanh nghiệp ban đầu (VD: `Tiệm Cà Phê Mùa Thu`).
-     - Bấm "Hoàn tất đăng ký": Hệ thống tự động tạo tài khoản, sinh workspace và chuyển phiên làm việc.
+     - Nhập Username, Email, Mật khẩu, Chọn vai trò `owner`, nhập tên Doanh nghiệp ban đầu (VD: `Tiệm Cà Phê Mùa Thu`) — hệ thống tự gợi ý slug `tiem-ca-phe-mua-thu` (không dùng regex).
+     - Bấm "Hoàn tất đăng ký": Hệ thống tự động tạo tài khoản, sinh workspace + cấu hình `mock_apis/data/<workspace_id>/` và chuyển phiên làm việc.
    - **Tạo thêm Workspace**:
      - Chọn tab "+ Tạo Workspace".
-     - Nhập tên: `Chi nhánh Quận 1`, hotline: `0909123456`.
-     - Bấm "Khởi tạo Workspace": Danh sách dropdown workspace cập nhật ngay lập tức.
+     - Nhập tên: `Tiệm Hoa Lan`, slug: `tiem-hoa-lan`, hotline: `0909123456`.
+     - Bấm "Khởi tạo Workspace": Gọi `POST /api/v1/workspaces`, cấp phát file cấu hình và cập nhật dropdown workspace.
 
 ### Kịch bản 2: S2 & S4 — Xem danh sách tài liệu & Trạng thái Index
 1. Trên thanh tiêu đề Portal, chọn workspace `moc-mien-florist`.
-2. Quan sát bảng tài liệu:
-   - Hiển thị danh mục tài liệu gồm: Mã tài liệu, Nhóm định dạng (badge tím: Plaintext, badge đỏ: PDF, badge xanh lá: Bảng), Phiên bản hiện tại (`v1`, `v2`), Trạng thái index (`Đã index`, `Đang index`, `Lỗi index`).
-3. Sử dụng thanh tìm kiếm và bộ lọc định dạng:
-   - Gõ từ khóa tìm kiếm (lọc pure string, không dùng regex).
-   - Lọc theo định dạng `Plaintext` hoặc `Bảng`.
-4. Nhấn **"Chi tiết"** của một tài liệu (ví dụ: `menu/bang-gia.md` hoặc `policy/doi-tra.txt`):
-   - Mở ngăn kéo chi tiết (Drawer) hiển thị metadata: Kích thước tệp, mã băm SHA-256, người khởi tạo, thời điểm tạo.
-   - Bảng lịch sử phiên bản hiển thị các bản ghi với trạng thái `active` và `superseded`.
-   - Bấm "Xem" tại từng phiên bản để xem trước nội dung văn bản tương ứng.
+2. Quan sát bảng tài liệu (`GET /api/v1/kb/documents`):
+   - Hiển thị Mã tài liệu, Nhóm định dạng (Plaintext, PDF, Bảng), Phiên bản (`v1`, `v2`), Trạng thái index S4 (`indexed`, `indexing`, `pending`, `failed` kèm `error_reason`).
+3. Sử dụng thanh tìm kiếm (lọc pure string, không regex), bộ lọc định dạng và bộ lọc trạng thái index.
+4. Nhấn **"Chi tiết"** của một tài liệu:
+   - Ngăn kéo (Drawer) gọi song song `/documents/{doc_id}`, `/documents/{doc_id}/versions` và `/documents/{doc_id}/audit`.
+   - Hiển thị metadata (`filename`, `size_bytes`, `created_by`, `updated_at`, `sha256`), bảng lịch sử phiên bản (`active`/`superseded`/`retracted`), xem trước nội dung từng phiên bản và dòng thời gian **Nhật ký kiểm toán (Audit Log)**.
 
 ### Kịch bản 3: S3 — Tải tài liệu & Kiểm tra ràng buộc tệp rỗng/trùng lặp
-1. Nhấn nút **"➕ Tải tài liệu"**.
-2. **Thử tải tệp rỗng (0 bytes)**:
-   - Chọn một tệp có dung lượng 0 bytes.
-   - **Kết quả**: Hệ thống chặn ngay lập tức và báo lỗi: `"Tệp rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c."`
-3. **Thử tải tệp định dạng không được hỗ trợ** (ví dụ: `.exe`, `.zip`, `.py`):
-   - Chọn tệp `.zip`.
-   - **Kết quả**: Hệ thống từ chối: `"Định dạng tệp '.zip' không được hỗ trợ. Chỉ chấp nhận 4 nhóm: Plaintext, PDF, Bảng."`
-4. **Tải tệp hợp lệ**:
-   - Chọn một tệp `.md`, `.txt`, `.pdf` hoặc `.csv`.
-   - Nhập đường dẫn: `policy/quy-dinh-giao-hang.md`.
-   - Nhấn "Tải lên & Khởi tạo Index": Tác vụ chuyển vào hàng đợi, hiển thị mã tiến trình `op_id` và cập nhật danh sách.
-5. **Thử tải lại chính tệp đó (Trùng lặp SHA-256)**:
-   - Chọn lại tệp vừa tải với cùng đường dẫn.
-   - **Kết quả**: Hệ thống trả về lỗi 400 Bad Request: `"Tệp tải lên có nội dung trùng khớp hoàn toàn với phiên bản hiện tại (SHA-256 trùng khớp)."`
+1. Nhấn **"➕ Tải tài liệu"**.
+2. **Thử tải tệp rỗng (0 bytes)**: Hệ thống chặn ngay với thông báo từ chối tệp rỗng.
+3. **Thử tải tệp định dạng không được hỗ trợ** (`.exe`, `.zip`, ...): Bị từ chối rõ ràng ở cả UI và `POST /api/v1/kb/documents/ingest`.
+4. **Tải tệp hợp lệ** (`.txt`, `.md`, `.html`, `.pdf`, `.csv`, `.xlsx`): Trả về `202 Accepted` kèm `OperationHandle` (`op_id`), Portal tự poll `/operations/{op_id}` và cập nhật trạng thái index S4.
+5. **Thử tải lại chính tệp đó (Trùng lặp SHA-256)**: Backend trả về `400 Bad Request` kèm thông báo trùng SHA-256.
 
 ### Kịch bản 4: S5 — Xem & Sửa nội dung FAQ/Chính sách, Reindex tự động
-1. Tại danh sách tài liệu, chọn một tài liệu Plaintext/Markdown (ví dụ: `faq/chinh-sach.md`).
-2. Bấm nút **"Sửa FAQ"**:
-   - Modal soạn thảo văn bản hiện lên với nội dung hiện tại của phiên bản `v1`.
-3. Thử không sửa gì và bấm lưu:
-   - Hệ thống cảnh báo: `"Nội dung chỉnh sửa trùng khớp với phiên bản hiện tại (chưa có thay đổi)."`
-4. Thêm một dòng mới:
-   - Thêm câu hỏi: `### Q: Có giao hàng hỏa tốc trong 2 giờ không? \n A: Có, hỗ trợ hỏa tốc tại nội thành.`
-5. Bấm **"💾 Lưu thay đổi & Kích hoạt Index lại"**:
-   - Hệ thống ghi nhận người sửa là Owner đang đăng nhập.
-   - Tự động tạo phiên bản mới `v2`, chuyển `v1` sang trạng thái `superseded`.
-   - Kích hoạt quy trình reindex tài liệu với nội dung mới.
-6. Mở lại **"Chi tiết"**:
-   - Kiểm tra bảng lịch sử: Đã có thêm phiên bản `v2` (`active`) và phiên bản `v1` (`superseded`).
-   - Có thể bấm xem lại nội dung cũ của `v1` và nội dung mới của `v2` trực quan.
+1. Tại danh sách tài liệu, chọn tài liệu Plaintext/Markdown và bấm **"Sửa FAQ"**.
+2. Thử lưu khi chưa sửa gì: Cảnh báo trùng nội dung (SHA-256 trùng khớp).
+3. Chỉnh sửa nội dung mới và bấm **"💾 Lưu thay đổi & Kích hoạt Index lại"**:
+   - Ghi nhận người sửa (`actor`), tạo version mới `v(k+1)`, giữ nguyên bản cũ trong lịch sử và kích hoạt reindex.
+4. Mở lại **"Chi tiết"**:
+   - Kiểm tra cả phiên bản cũ `v1` và bản mới `v2` trong bảng lịch sử, đối chiếu nội dung từng bản và xác nhận **Audit Log** ghi nhận đầy đủ sự kiện kèm người thực hiện & thời điểm.
 
-### Kịch bản 5: Kiểm tra Cô lập Workspace (Cross-Workspace Denial)
-1. Đăng nhập với tài khoản `mocmien_owner` (sở hữu workspace `moc-mien-florist`).
-2. Thử truy cập tài liệu hoặc gọi API sửa tài liệu thuộc workspace khác (`iron-viet-fitness`):
-   - Kết quả: Hệ thống chặn với lỗi HTTP 403 Forbidden: `"Truy cập chéo workspace bị từ chối: Tài khoản 'mocmien_owner' không có quyền truy cập trên workspace 'iron-viet-fitness'."`
+### Kịch bản 5: Kiểm tra Cô lập Workspace & Chặn Spoof Header
+1. Gửi request tới `/api/v1/kb/documents` không kèm Bearer token (kể cả khi gửi giả header `X-User-Role: owner`): Backend từ chối với **HTTP 401 Unauthorized**.
+2. Đăng nhập với `owner_mocmien`, gửi request với `X-Workspace-ID: iron-viet-fitness`: Backend từ chối cả route đọc lẫn route ghi với **HTTP 403 Forbidden**.
 
 ---
 
 ## 4. Chạy Tự động Toàn bộ Test Suite
 
-Chạy 14 kịch bản kiểm thử tự động của Portal:
 ```bash
-.\.venv\Scripts\pytest.exe backend/tests/portal -v
+.venv\Scripts\pytest.exe backend/tests/portal/ backend/tests/knowledge/test_knowledge_routes_read.py backend/tests/knowledge/test_knowledge_routes_mutating.py backend/tests/knowledge/test_knowledge_routes_query.py backend/tests/knowledge/test_document_store.py -v
 ```
-Kết quả kiểm tra:
-- `backend/tests/portal/test_auth_rbac.py`: 6/6 tests PASS (Đăng ký, Đăng nhập, Tạo Workspace, Chặn vai trò Staff/Customer, Chặn truy cập chéo Workspace).
-- `backend/tests/portal/test_kb_portal_endpoints.py`: 7/7 tests PASS (Từ chối tệp rỗng, Từ chối định dạng lạ, Từ chối tệp trùng lặp SHA-256, Tải 4 nhóm định dạng, Từ chối sửa rỗng, Từ chối sửa không đổi, Sửa FAQ thành công sinh phiên bản mới & reindex).
-- `backend/tests/portal/test_e2e_portal_lifecycle.py`: 1/1 test PASS (Vòng đời hoàn chỉnh từ Đăng ký -> Tạo workspace -> Tải 4 nhóm tệp -> Kiểm tra trạng thái index -> Sửa chính sách -> Tái lập chỉ mục -> Kiểm tra lịch sử v1 & v2 -> Chặn truy cập chéo).
-
-Toàn bộ **14/14 tests Portal** và **27/27 tests Knowledge Base** đều vượt qua 100%.
-Build Next.js Frontend (`npm run build`) biên dịch thành công 100% không có cảnh báo hay lỗi kiểu dữ liệu.
-Mã nguồn tuân thủ nghiêm ngặt **ZERO REGEX** theo yêu cầu của Reviewer.
+- Tất cả mã nguồn mới/sửa đổi trên nhánh `P3-T10` tuân thủ **ZERO REGEX**, qua kiểm tra `check_hardcoded_config.py`, `detect-secrets-hook.exe`, `ruff check`, `pytest` và `next build`.

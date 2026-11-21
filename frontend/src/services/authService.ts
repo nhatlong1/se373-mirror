@@ -5,6 +5,25 @@ const TOKEN_KEY = "bizcare_auth_token";
 const USER_KEY = "bizcare_auth_user";
 const WORKSPACE_KEY = "bizcare_active_workspace";
 
+async function parseApiError(response: Response, fallback: string): Promise<string> {
+  try {
+    const data = await response.json();
+    if (data && typeof data === "object") {
+      const errObj = (data as { error?: { detail?: unknown }; detail?: unknown }).error;
+      if (errObj && typeof errObj.detail === "string" && errObj.detail.trim()) {
+        return errObj.detail;
+      }
+      const directDetail = (data as { detail?: unknown }).detail;
+      if (typeof directDetail === "string" && directDetail.trim()) {
+        return directDetail;
+      }
+    }
+  } catch {
+    // Ignore non-JSON error body
+  }
+  return `${fallback} (${response.status})`;
+}
+
 export const authService = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
@@ -37,8 +56,12 @@ export const authService = {
     if (typeof window === "undefined") return;
     localStorage.setItem(TOKEN_KEY, auth.token);
     localStorage.setItem(USER_KEY, JSON.stringify(auth.user));
-    const targetWorkspace = preferredWorkspaceId || (auth.workspaces.length > 0 ? auth.workspaces[0].workspace_id : ENV.DEFAULT_WORKSPACE_ID);
-    localStorage.setItem(WORKSPACE_KEY, targetWorkspace);
+    const targetWorkspace =
+      preferredWorkspaceId ||
+      (auth.workspaces.length > 0 ? auth.workspaces[0].workspace_id : "");
+    if (targetWorkspace) {
+      localStorage.setItem(WORKSPACE_KEY, targetWorkspace);
+    }
   },
 
   logout(): void {
@@ -48,21 +71,20 @@ export const authService = {
     localStorage.removeItem(WORKSPACE_KEY);
   },
 
-  async login(username: string, password: string): Promise<AuthResponse> {
+  async login(usernameOrEmail: string, password: string): Promise<AuthResponse> {
     const response = await fetch(`${ENV.API_BASE_URL}/api/v1/auth/login`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        username: username.trim(),
+        username_or_email: usernameOrEmail.trim(),
         password,
       }),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Đăng nhập thất bại" }));
-      throw new Error(err.detail || `Lỗi đăng nhập: ${response.status}`);
+      throw new Error(await parseApiError(response, "Đăng nhập thất bại"));
     }
 
     const data: AuthResponse = await response.json();
@@ -76,7 +98,8 @@ export const authService = {
     password: string,
     role: UserRole = "owner",
     fullName: string = "",
-    initialWorkspaceName?: string
+    initialWorkspaceName?: string,
+    initialWorkspaceId?: string
   ): Promise<AuthResponse> {
     const response = await fetch(`${ENV.API_BASE_URL}/api/v1/auth/register`, {
       method: "POST",
@@ -90,12 +113,12 @@ export const authService = {
         role,
         full_name: fullName.trim(),
         initial_workspace_name: initialWorkspaceName?.trim() || null,
+        initial_workspace_id: initialWorkspaceId?.trim().toLowerCase() || null,
       }),
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Đăng ký thất bại" }));
-      throw new Error(err.detail || `Lỗi đăng ký: ${response.status}`);
+      throw new Error(await parseApiError(response, "Đăng ký thất bại"));
     }
 
     const data: AuthResponse = await response.json();
@@ -115,7 +138,7 @@ export const authService = {
     });
 
     if (!response.ok) {
-      throw new Error(`Phiên đăng nhập không hợp lệ hoặc đã hết hạn (${response.status})`);
+      throw new Error(await parseApiError(response, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn"));
     }
 
     const user: User = await response.json();
@@ -132,18 +155,23 @@ export const authService = {
       headers["Authorization"] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`${ENV.API_BASE_URL}/api/v1/auth/workspaces`, {
+    const response = await fetch(`${ENV.API_BASE_URL}/api/v1/workspaces`, {
       headers,
     });
 
     if (!response.ok) {
-      throw new Error(`Không thể lấy danh sách workspace (${response.status})`);
+      throw new Error(await parseApiError(response, "Không thể lấy danh sách workspace"));
     }
 
     return await response.json();
   },
 
-  async createWorkspace(name: string, greeting?: string, hotline?: string): Promise<WorkspaceInfo> {
+  async createWorkspace(
+    workspaceId: string,
+    name: string,
+    greeting?: string,
+    hotline?: string
+  ): Promise<WorkspaceInfo> {
     const token = this.getToken();
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -152,10 +180,11 @@ export const authService = {
       headers["Authorization"] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`${ENV.API_BASE_URL}/api/v1/auth/workspaces`, {
+    const response = await fetch(`${ENV.API_BASE_URL}/api/v1/workspaces`, {
       method: "POST",
       headers,
       body: JSON.stringify({
+        workspace_id: workspaceId.trim().toLowerCase(),
         name: name.trim(),
         greeting: greeting?.trim() || null,
         hotline: hotline?.trim() || null,
@@ -163,8 +192,7 @@ export const authService = {
     });
 
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ detail: "Tạo workspace thất bại" }));
-      throw new Error(err.detail || `Lỗi tạo workspace: ${response.status}`);
+      throw new Error(await parseApiError(response, "Tạo workspace thất bại"));
     }
 
     return await response.json();
