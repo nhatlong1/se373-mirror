@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.harness.kb import CORPUS_DIRS
-from evals.schemas import UC02EvalCase
+from evals.schemas import KBSetup, UC02EvalCase
 
 CASES_PATH = Path(__file__).resolve().parents[2] / "evals" / "uc02" / "cases.jsonl"
 
@@ -26,9 +26,19 @@ EXPECTED_EV_COUNTS = {
     "EV-POLICY-07": 5,
     "EV-POLICY-08": 5,
 }
-EXPECTED_NO_INFO = 14
-EXPECTED_NO_INFO_EVS = {"EV-POLICY-04", "EV-POLICY-06"}
-EXPECTED_ANSWERABLE = 90
+EXPECTED_NO_INFO = 15
+EXPECTED_NO_INFO_EVS = {"EV-POLICY-04", "EV-POLICY-06", "EV-POLICY-07"}
+EXPECTED_ANSWERABLE = 89
+EXPECTED_KB_SETUP_IDS = {
+    "EV-POLICY-05-MM-01",
+    "EV-POLICY-05-MM-02",
+    "EV-POLICY-05-MM-03",
+    "EV-POLICY-05-IV-03",
+    "EV-POLICY-07-MM-03",
+    "EV-POLICY-07-IV-02",
+    "EV-POLICY-08-MM-02",
+    "EV-POLICY-08-IV-03",
+}
 DROPPED_FIELDS = (
     "scenario_type",
     "difficulty",
@@ -61,9 +71,23 @@ def _assert_gold_docs_exist(rows: list[dict[str, Any]]) -> None:
     missing: list[str] = []
     for row in rows:
         corpus = CORPUS_DIRS[row["workspace"]]
-        for doc in row["gold_docs"]:
-            if not (corpus / doc).is_file():
-                missing.append(f"{row['id']}: {row['workspace']}/{doc}")
+        raw_kb = (row.get("setup") or {}).get("kb")
+        if raw_kb is not None:
+            kb_setup = KBSetup.model_validate(raw_kb)
+            active_fixtures = {
+                doc.doc_id for doc in kb_setup.fixture_docs if doc.status == "active"
+            }
+            if kb_setup.reindex_edit is not None:
+                active_fixtures.add(kb_setup.reindex_edit.doc_id)
+            for doc in row["gold_docs"]:
+                in_fixture = doc in active_fixtures
+                in_corpus = kb_setup.base_corpus and (corpus / doc).is_file()
+                if not (in_fixture or in_corpus):
+                    missing.append(f"{row['id']}: {row['workspace']}/{doc}")
+        else:
+            for doc in row["gold_docs"]:
+                if not (corpus / doc).is_file():
+                    missing.append(f"{row['id']}: {row['workspace']}/{doc}")
     assert not missing, f"gold_docs missing from the corpus: {missing}"
 
 
@@ -124,9 +148,20 @@ def test_dropped_fields_are_absent() -> None:
 
 
 def test_no_setup_block() -> None:
-    for row in _load_rows():
-        assert "setup" not in row, f"{row['id']} carries a setup block"
-        assert not (row.get("setup") or {}).get("kb"), f"{row['id']} carries setup.kb"
+    """Only the designated EV-05/07/08 lifecycle cases carry valid setup.kb blocks."""
+    rows = _load_rows()
+    setup_ids: set[str] = set()
+    for row in rows:
+        raw_setup = row.get("setup")
+        if raw_setup is None:
+            continue
+        assert set(raw_setup.keys()) == {"kb"}, f"{row['id']} carries unexpected setup keys: {sorted(raw_setup)}"
+        kb_setup = KBSetup.model_validate(raw_setup["kb"])
+        assert kb_setup.fixture_docs or kb_setup.reindex_edit is not None, (
+            f"{row['id']} has empty setup.kb"
+        )
+        setup_ids.add(row["id"])
+    assert setup_ids == EXPECTED_KB_SETUP_IDS
 
 
 def test_no_must_contain_all() -> None:

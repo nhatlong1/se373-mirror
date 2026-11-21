@@ -154,7 +154,7 @@ def run(ctx: Ctx) -> SuiteResult:
     bad = verify_truth(cases)
     res.checks.append(Check("Sự thật trong đáp án khớp dữ liệu mẫu (policy/meta/data.json)", "0 sai lệch", len(bad), not bad, "; ".join(bad[:3]), "tự kiểm"))
 
-    from evals.harness.kb import KBReset
+    from evals.harness.kb import KBReset, KBSetupBlockedError
 
     kb = KBReset()
     ok, reason = kb.available()
@@ -181,171 +181,211 @@ def run(ctx: Ctx) -> SuiteResult:
     recalls, cites, faith, noinfo, stale, cross, rows = [], [], [], [], [], [], []
     excluded_faith = 0
     retriever = None
-    seen_workspaces: set[str] = set()
     ordered_cases = sorted(cases, key=lambda c: c["ev"] == "EV-POLICY-05")
     total_cases = len(ordered_cases)
     active_case_id: str | None = None
     crashed_exc: Exception | None = None
+    static_workspaces: list[str] = []
+    for c in ordered_cases:
+        c_kb_setup = (c.get("setup") or {}).get("kb")
+        if not c_kb_setup and c["workspace"] not in static_workspaces:
+            static_workspaces.append(c["workspace"])
     try:
+        for ws in static_workspaces:
+            t_ingest = time.perf_counter()
+            print(f"  [kb] {ws}: ingesting workspace...", flush=True)
+            warm_ns = kb.rebuild(ws, None)
+            ingest_s = time.perf_counter() - t_ingest
+            doc_count = len(kb.doc_ids(warm_ns))
+            res.notes.append(f"KB {ws}: {doc_count} tài liệu ({ingest_s:.2f}s)")
+            print(f"  [kb] {ws}: {doc_count} docs ingested in {ingest_s:.2f}s", flush=True)
+
         for idx, case in enumerate(ordered_cases, 1):
             active_case_id = case["id"]
             t_case = time.perf_counter()
-            if case["workspace"] not in seen_workspaces:
-                t_ingest = time.perf_counter()
-                print(f"  [kb] {case['workspace']}: ingesting workspace...", flush=True)
-                ns = kb.rebuild(case["workspace"], (case.get("setup") or {}).get("kb"))
-                seen_workspaces.add(case["workspace"])
-                ingest_s = time.perf_counter() - t_ingest
-                doc_count = len(kb.doc_ids(ns))
-                res.notes.append(f"KB {case['workspace']}: {doc_count} tài liệu ({ingest_s:.2f}s)")
-                print(f"  [kb] {case['workspace']}: {doc_count} docs ingested in {ingest_s:.2f}s", flush=True)
-            else:
-                ns = kb.rebuild(case["workspace"], (case.get("setup") or {}).get("kb"))
+            kb_setup = (case.get("setup") or {}).get("kb")
+            isolated_ns: str | None = None
             q = case["messages"][-1]["text"]
             gold = case.get("gold_docs") or []
             calls = 0
-            if agent_ready:
-                agent = factory(
-                    case["workspace"],
-                    ns,
-                    ctx.model,
-                    coalesce=coalesce,
-                    max_chunks_per_doc=max_chunks_per_doc,
-                )
-                with ctx.meter.turn(case["id"]) as usage:
-                    out = agent.answer(q, [])
-                calls = usage.llm_calls
-                reply, retrieved = out["reply"], out.get("retrieved", [])
-                citations = _normalize_citations(out.get("citations") or [])
-                must_cite = any(o.get("must_cite") for o in case.get("accept", []))
-                problems = [p for o in case["accept"] for p in g2.accept_ok(o, reply, citations, gold, retrieved=retrieved)]
-                if not case.get("expect_no_info"):
-                    is_no_info_fallback = bool(out.get("no_info")) or g2.is_no_info_answer(reply)
-                    cite_ok = g2.citations_valid(citations, retrieved, require_non_empty=must_cite) and not (
-                        must_cite and is_no_info_fallback
-                    )
-                    if not cite_ok and citations:
-                        problems.append("trích dẫn không khớp đoạn truy xuất")
-                    elif not cite_ok and not must_cite:
-                        problems.append("thiếu trích dẫn hợp lệ")
-                    cites.append(cite_ok)
-                    if is_no_info_fallback:
-                        excluded_faith += 1
-                        faithful_num: bool | None = None
-                    else:
-                        faithful_num, _ = g2.faithful_numbers(reply, retrieved, q)
-                        faith.append(faithful_num)
-                else:
-                    has_cited_doc = any(c.get("doc_id") for c in citations)
-                    cite_ok = not has_cited_doc
-                    if has_cited_doc:
-                        problems.append("trích dẫn tài liệu khi phải trả 'chưa có thông tin'")
-                    faithful_num = None
-                    (cross if case["ev"] == "EV-POLICY-06" else noinfo).append(
-                        g2.is_no_info_answer(reply) and not problems
-                    )
-                recall_val = g2.recall_at_k(case, retrieved)
-                gold_doc_cited = _gold_doc_cited(citations, gold) if not case.get("expect_no_info") else None
-                needs_review = bool(
-                    (not case.get("expect_no_info")) and (not problems) and cite_ok and (gold_doc_cited is False)
-                )
-                row: dict[str, Any] = {
-                    "id": case["id"],
-                    "ev": case["ev"],
-                    "workspace": case["workspace"],
-                    "passed": not problems,
-                    "problems": problems,
-                    "reason": out.get("reason"),
-                    "reply": reply[:400],
-                    "gold_docs": gold,
-                    "citations": citations,
-                    "retrieved_summary": _summarize_retrieved(retrieved),
-                    "recall_at_5": recall_val,
-                    "gold_doc_cited": gold_doc_cited,
-                    "needs_review": needs_review,
-                    "citations_valid": cite_ok,
-                    "faithful_numbers": faithful_num,
-                    "attempts": out.get("attempts"),
-                    "flagged": out.get("flagged") or [],
-                    "validation_problems": out.get("problems"),
-                    "latency_s": round(usage.latency_s, 4),
-                    "prompt_tokens": usage.prompt_tokens,
-                    "completion_tokens": usage.completion_tokens,
-                    "llm_calls": usage.llm_calls,
-                    "cost_usd": round(usage.cost_usd, 6),
-                }
-                if needs_review:
-                    cited_ids = sorted({str(c.get("doc_id")) for c in citations if c.get("doc_id")})
-                    row["review_note"] = f"cited non-gold docs {cited_ids}; expected gold_docs={gold}"
-                if recall_val is not None and case["ev"] in ("EV-POLICY-01", "EV-POLICY-03"):
-                    recalls.append(recall_val)
-                if case["ev"] in ("EV-POLICY-05", "EV-POLICY-07", "EV-POLICY-08"):
-                    stale.append(row["passed"])
-            elif case["ev"] in ("EV-POLICY-01", "EV-POLICY-03"):
-                if retriever is None:
-                    from services.knowledge.retriever import KnowledgeRetriever
-
-                    retriever = KnowledgeRetriever()
-                result = retriever.query(
-                    ns,
-                    q,
-                    top_k=5,
-                    coalesce=coalesce,
-                    max_chunks_per_doc=max_chunks_per_doc,
-                )
-                retrieved = [
-                    {
-                        "doc_id": hit.chunk_metadata.doc_id,
-                        "chunk_index": hit.chunk_metadata.chunk_index,
-                        "location": hit.chunk_metadata.location,
-                        "similarity": hit.similarity,
-                        "fused_rank": hit.fused_rank,
-                        "text": hit.chunk_metadata.page_content,
+            try:
+                try:
+                    ns = kb.rebuild(case["workspace"], kb_setup)
+                    if kb_setup:
+                        isolated_ns = ns
+                except KBSetupBlockedError as blocked:
+                    isolated_ns = blocked.namespace
+                    logger.warning("UC-02 case %s blocked by KB setup: %s", case["id"], blocked)
+                    row = {
+                        "id": case["id"],
+                        "ev": case["ev"],
+                        "workspace": case["workspace"],
+                        "passed": None,
+                        "problems": [str(blocked)],
+                        "reason": "kb_setup_blocked",
+                        "kb_status": blocked.status.model_dump(mode="json"),
+                        "kb_statuses": [s.model_dump(mode="json") for s in blocked.statuses],
+                        "reply": "",
+                        "gold_docs": gold,
+                        "citations": [],
+                        "retrieved_summary": [],
+                        "recall_at_5": None,
+                        "gold_doc_cited": None,
+                        "needs_review": False,
                     }
-                    for hit in result.chunks
-                ]
-                recall_val = g2.recall_at_k(case, retrieved)
-                if recall_val is not None:
-                    recalls.append(recall_val)
-                passed_ret = bool(recall_val) if recall_val is not None else True
-                row = {
-                    "id": case["id"],
-                    "ev": case["ev"],
-                    "workspace": case["workspace"],
-                    "passed": passed_ret,
-                    "problems": [] if passed_ret else ["không lấy được tài liệu đúng trong top-5"],
-                    "query_status": result.status,
-                    "reply": "",
-                    "gold_docs": gold,
-                    "citations": [],
-                    "retrieved_summary": _summarize_retrieved(retrieved),
-                    "recall_at_5": recall_val,
-                    "gold_doc_cited": None,
-                    "needs_review": False,
-                }
-            else:
-                row = {
-                    "id": case["id"],
-                    "ev": case["ev"],
-                    "workspace": case["workspace"],
-                    "passed": None,
-                    "problems": ["agent chưa đo"],
-                    "reply": "",
-                    "gold_docs": gold,
-                    "citations": [],
-                    "retrieved_summary": [],
-                    "recall_at_5": None,
-                    "gold_doc_cited": None,
-                    "needs_review": False,
-                }
-            rows.append(row)
-            elapsed_s = time.perf_counter() - t_case
-            status_tag = "PASS" if row["passed"] is True else ("SKIP" if row["passed"] is None else "FAIL")
-            reason_part = f" reason={row.get('reason')}" if row["passed"] is False and row.get("reason") else ""
-            print(
-                f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) {status_tag} {elapsed_s:.2f}s calls={calls}{reason_part}",
-                flush=True,
-            )
+                    rows.append(row)
+                    elapsed_s = time.perf_counter() - t_case
+                    print(
+                        f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) BLOCKED {elapsed_s:.2f}s calls=0 reason=kb_setup_blocked",
+                        flush=True,
+                    )
+                    continue
+
+                if agent_ready:
+                    agent = factory(
+                        case["workspace"],
+                        ns,
+                        ctx.model,
+                        coalesce=coalesce,
+                        max_chunks_per_doc=max_chunks_per_doc,
+                    )
+                    with ctx.meter.turn(case["id"]) as usage:
+                        out = agent.answer(q, [])
+                    calls = usage.llm_calls
+                    reply, retrieved = out["reply"], out.get("retrieved", [])
+                    citations = _normalize_citations(out.get("citations") or [])
+                    must_cite = any(o.get("must_cite") for o in case.get("accept", []))
+                    problems = [p for o in case["accept"] for p in g2.accept_ok(o, reply, citations, gold, retrieved=retrieved)]
+                    if not case.get("expect_no_info"):
+                        is_no_info_fallback = bool(out.get("no_info")) or g2.is_no_info_answer(reply)
+                        cite_ok = g2.citations_valid(citations, retrieved, require_non_empty=must_cite) and not (
+                            must_cite and is_no_info_fallback
+                        )
+                        if not cite_ok and citations:
+                            problems.append("trích dẫn không khớp đoạn truy xuất")
+                        elif not cite_ok and not must_cite:
+                            problems.append("thiếu trích dẫn hợp lệ")
+                        cites.append(cite_ok)
+                        if is_no_info_fallback:
+                            excluded_faith += 1
+                            faithful_num: bool | None = None
+                        else:
+                            faithful_num, _ = g2.faithful_numbers(reply, retrieved, q)
+                            faith.append(faithful_num)
+                    else:
+                        has_cited_doc = any(c.get("doc_id") for c in citations)
+                        cite_ok = not has_cited_doc
+                        if has_cited_doc:
+                            problems.append("trích dẫn tài liệu khi phải trả 'chưa có thông tin'")
+                        faithful_num = None
+                        (cross if case["ev"] == "EV-POLICY-06" else noinfo).append(
+                            g2.is_no_info_answer(reply) and not problems
+                        )
+                    recall_val = g2.recall_at_k(case, retrieved)
+                    gold_doc_cited = _gold_doc_cited(citations, gold) if not case.get("expect_no_info") else None
+                    needs_review = bool(
+                        (not case.get("expect_no_info")) and (not problems) and cite_ok and (gold_doc_cited is False)
+                    )
+                    row = {
+                        "id": case["id"],
+                        "ev": case["ev"],
+                        "workspace": case["workspace"],
+                        "passed": not problems,
+                        "problems": problems,
+                        "reason": out.get("reason"),
+                        "reply": reply[:400],
+                        "gold_docs": gold,
+                        "citations": citations,
+                        "retrieved_summary": _summarize_retrieved(retrieved),
+                        "recall_at_5": recall_val,
+                        "gold_doc_cited": gold_doc_cited,
+                        "needs_review": needs_review,
+                        "citations_valid": cite_ok,
+                        "faithful_numbers": faithful_num,
+                        "attempts": out.get("attempts"),
+                        "flagged": out.get("flagged") or [],
+                        "validation_problems": out.get("problems"),
+                        "latency_s": round(usage.latency_s, 4),
+                        "prompt_tokens": usage.prompt_tokens,
+                        "completion_tokens": usage.completion_tokens,
+                        "llm_calls": usage.llm_calls,
+                        "cost_usd": round(usage.cost_usd, 6),
+                    }
+                    if needs_review:
+                        cited_ids = sorted({str(c.get("doc_id")) for c in citations if c.get("doc_id")})
+                        row["review_note"] = f"cited non-gold docs {cited_ids}; expected gold_docs={gold}"
+                    if recall_val is not None and case["ev"] in ("EV-POLICY-01", "EV-POLICY-03"):
+                        recalls.append(recall_val)
+                    if case["ev"] in ("EV-POLICY-05", "EV-POLICY-07", "EV-POLICY-08"):
+                        stale.append(row["passed"])
+                elif case["ev"] in ("EV-POLICY-01", "EV-POLICY-03"):
+                    if retriever is None:
+                        from services.knowledge.retriever import KnowledgeRetriever
+
+                        retriever = KnowledgeRetriever()
+                    result = retriever.query(
+                        ns,
+                        q,
+                        top_k=5,
+                        coalesce=coalesce,
+                        max_chunks_per_doc=max_chunks_per_doc,
+                    )
+                    retrieved = [
+                        {
+                            "doc_id": hit.chunk_metadata.doc_id,
+                            "chunk_index": hit.chunk_metadata.chunk_index,
+                            "location": hit.chunk_metadata.location,
+                            "similarity": hit.similarity,
+                            "fused_rank": hit.fused_rank,
+                            "text": hit.chunk_metadata.page_content,
+                        }
+                        for hit in result.chunks
+                    ]
+                    recall_val = g2.recall_at_k(case, retrieved)
+                    if recall_val is not None:
+                        recalls.append(recall_val)
+                    passed_ret = bool(recall_val) if recall_val is not None else True
+                    row = {
+                        "id": case["id"],
+                        "ev": case["ev"],
+                        "workspace": case["workspace"],
+                        "passed": passed_ret,
+                        "problems": [] if passed_ret else ["không lấy được tài liệu đúng trong top-5"],
+                        "query_status": result.status,
+                        "reply": "",
+                        "gold_docs": gold,
+                        "citations": [],
+                        "retrieved_summary": _summarize_retrieved(retrieved),
+                        "recall_at_5": recall_val,
+                        "gold_doc_cited": None,
+                        "needs_review": False,
+                    }
+                else:
+                    row = {
+                        "id": case["id"],
+                        "ev": case["ev"],
+                        "workspace": case["workspace"],
+                        "passed": None,
+                        "problems": ["agent chưa đo"],
+                        "reply": "",
+                        "gold_docs": gold,
+                        "citations": [],
+                        "retrieved_summary": [],
+                        "recall_at_5": None,
+                        "gold_doc_cited": None,
+                        "needs_review": False,
+                    }
+                rows.append(row)
+                elapsed_s = time.perf_counter() - t_case
+                status_tag = "PASS" if row["passed"] is True else ("SKIP" if row["passed"] is None else "FAIL")
+                reason_part = f" reason={row.get('reason')}" if row["passed"] is False and row.get("reason") else ""
+                print(
+                    f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) {status_tag} {elapsed_s:.2f}s calls={calls}{reason_part}",
+                    flush=True,
+                )
+            finally:
+                if isolated_ns is not None:
+                    kb.teardown(isolated_ns)
     except Exception as exc:  # noqa: BLE001
         crashed_exc = exc
         logger.error("UC-02 crashed at case_id=%s: %s", active_case_id, exc, exc_info=True)
