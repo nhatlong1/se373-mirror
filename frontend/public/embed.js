@@ -1,17 +1,16 @@
 /*!
- * BizCare – mã nhúng chat widget.
+ * BizCare – mã nhúng chat widget (de_tai_03 §1.5, §5.b; BizCare §5.2, §6).
  *
  * Doanh nghiệp dán 1 dòng vào website (trong <head> hoặc trước </body>):
- *   <script src="http://localhost:3000/embed.js" data-workspace-id="moc-mien-florist" async></script>
+ *   <script src="http://localhost:3000/embed.js" data-workspace-id="moc-mien-florist" data-public-key="pk_live_moc_mien_florist_98f12" async></script>
  *
  * File này sẽ:
- *   1. Tạo 1 iframe trỏ tới <địa chỉ widget>/widget?workspace_id=... ở góc phải dưới.
- *      Địa chỉ widget lấy từ chính src của thẻ script → khi deploy chỉ cần đổi src.
- *   2. Nghe widget báo đóng/mở (postMessage) để co iframe về cỡ nút tròn hoặc mở ra.
- *   3. Màn hình hẹp (< 480px): mở toàn màn hình và báo cho widget biết để bỏ lề, bỏ bo góc.
+ *   1. Đọc workspace_id, public_key và hostname của trang nhúng (host_domain).
+ *   2. Tạo iframe trỏ tới <địa chỉ widget>/widget?workspace_id=...&public_key=...&host_domain=...
+ *   3. Nghe widget báo đóng/mở (postMessage) để co iframe về cỡ nút tròn hoặc mở ra.
+ *   4. Màn hình hẹp (< 480px): mở toàn màn hình và báo cho widget biết để bỏ lề, bỏ bo góc.
  *
- * Không dùng thư viện ngoài, không thêm CSS vào trang (chỉ đặt style cho chính iframe),
- * dán 2 lần cũng chỉ có 1 widget. Không chứa khoá bí mật: chỉ có workspace_id công khai.
+ * Chỉ dùng public key và workspace_id công khai, tuyệt đối không chứa secret key.
  */
 (function () {
   "use strict";
@@ -35,17 +34,26 @@
     document.currentScript ||
     document.querySelector('script[src*="embed.js"][data-workspace-id]');
   var workspaceId = script && script.getAttribute("data-workspace-id");
+  var publicKey = (script && script.getAttribute("data-public-key")) || "";
+
   if (!script || !script.src || !workspaceId) {
     console.warn("[BizCare] Không nhúng được widget: thẻ <script> cần có src và data-workspace-id.");
     return;
   }
   window.__BIZCARE_WIDGET_LOADED__ = true;
 
+  var hostDomain = window.location.hostname || "localhost";
   var widgetOrigin = new URL(script.src, window.location.href).origin;
   var iframe = document.createElement("iframe");
   iframe.id = IFRAME_ID;
   iframe.title = "Chat hỗ trợ khách hàng";
-  iframe.src = widgetOrigin + "/widget?workspace_id=" + encodeURIComponent(workspaceId);
+
+  var targetSrc = widgetOrigin + "/widget?workspace_id=" + encodeURIComponent(workspaceId);
+  if (publicKey) {
+    targetSrc += "&public_key=" + encodeURIComponent(publicKey);
+  }
+  targetSrc += "&host_domain=" + encodeURIComponent(hostDomain);
+  iframe.src = targetSrc;
 
   var style = iframe.style;
   style.position = "fixed";

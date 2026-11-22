@@ -3,6 +3,9 @@ import {
   ChatResponsePayload,
   ChatUpdate,
   TicketNotificationPayload,
+  CreateSupportTicketPayload,
+  CreateSupportTicketResponse,
+  WidgetConfigResponse,
 } from "@/types";
 import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
@@ -91,4 +94,49 @@ export async function fetchApiChatUpdates(workspaceId: string, sessionId: string
   }
   const data = (await response.json()) as { updates?: ChatUpdate[] };
   return data.updates ?? [];
+}
+
+/**
+ * POST /api/chat/tickets: Khách hàng gửi yêu cầu hỗ trợ tạo ticket từ widget (W4).
+ */
+export async function createSupportTicketApi(
+  payload: CreateSupportTicketPayload
+): Promise<CreateSupportTicketResponse> {
+  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/tickets`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errJson = await response.json().catch(() => ({}));
+    const detail = errJson?.error?.detail || errJson?.detail || "Gửi yêu cầu hỗ trợ thất bại";
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+
+  return await response.json();
+}
+
+/**
+ * GET /api/chat/widget-config: Xác thực public key và domain allowlist trước khi nhúng (BizCare §6, de_tai_03 §1.5).
+ */
+export async function fetchWidgetConfig(
+  workspaceId: string,
+  publicKey?: string,
+  domain?: string
+): Promise<WidgetConfigResponse> {
+  const query = new URLSearchParams({ workspace_id: workspaceId });
+  if (publicKey) query.append("public_key", publicKey);
+  if (domain) query.append("domain", domain);
+
+  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/widget-config?${query.toString()}`);
+  if (!response.ok) {
+    const errJson = await response.json().catch(() => ({}));
+    const detail = errJson?.error?.detail || errJson?.detail || "Không thể tải cấu hình bảo mật widget";
+    throw new Error(typeof detail === "string" ? detail : `Lỗi ${response.status}: ${response.statusText}`);
+  }
+
+  return await response.json();
 }

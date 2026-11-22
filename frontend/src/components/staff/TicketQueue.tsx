@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  CHANNEL_LABELS_VI,
   PRIORITY_COLORS,
   PRIORITY_LABELS_VI,
   STATUS_COLORS,
@@ -128,6 +129,9 @@ export function TicketQueue({
             const isSelected = selectedTicketId === t.ticket_id;
             const pColor = PRIORITY_COLORS[t.priority] || PRIORITY_COLORS.normal;
             const sColor = STATUS_COLORS[t.status] || STATUS_COLORS.open;
+            const channelText = t.channel
+              ? CHANNEL_LABELS_VI[t.channel] || `Kênh: ${t.channel}`
+              : null;
 
             return (
               <div
@@ -168,6 +172,11 @@ export function TicketQueue({
                 <div className="flex items-center justify-between text-[11px] text-zinc-500">
                   <div className="flex items-center gap-2">
                     <span className="font-mono">{t.customer_phone}</span>
+                    {channelText && (
+                      <span className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/70 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                        {channelText}
+                      </span>
+                    )}
                     {t.related_order_or_booking && (
                       <span className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 font-mono text-[10px] text-zinc-700 dark:text-zinc-300">
                         {t.related_order_or_booking}
@@ -189,4 +198,3 @@ export function TicketQueue({
     </div>
   );
 }
-

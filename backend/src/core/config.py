@@ -58,6 +58,7 @@ DEFAULT_LANGSMITH_PROJECT = "helpdesk-agent-se373"
 DEFAULT_EMBEDDING_TIMEOUT_SECONDS = 30.0
 DEFAULT_EMBEDDING_MAX_RETRIES = 3
 DEFAULT_WORKSPACE_CONFIG_DIR = REPO_ROOT / "mock_apis" / "data"
+DEFAULT_WIDGET_HOST_DOMAIN = "localhost"
 
 # Used only when a workspace has no brand_voice.md yet.
 DEFAULT_BRAND_VOICE = (
@@ -68,6 +69,7 @@ DEFAULT_BRAND_VOICE = (
 AGENT_FILE = "agent.yaml"
 POLICY_FILE = "policy.yaml"
 BRAND_VOICE_FILE = "brand_voice.md"
+WIDGET_FILE = "widget.json"
 SEALED_PREFIX = "sealed:"
 WORKSPACE_ID_RE = re.compile(r"^[a-z0-9-]+$")
 
