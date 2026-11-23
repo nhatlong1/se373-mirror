@@ -1131,6 +1131,16 @@ def test_vector_store_retry_transport_logs_warning_and_exhaustion_error(
         assert "attempt=2" in error_records[0].getMessage()
 
 
+def test_deterministic_point_order_breaks_equal_fusion_scores():
+    """Equal RRF scores are ordered by doc_id and chunk_index, independent of input order."""
+    pricing = SimpleNamespace(score=0.5, payload={"doc_id": "pricing_classes.pdf", "chunk_index": "5"})
+    branches = SimpleNamespace(score=0.5, payload={"doc_id": "branches_info.pdf", "chunk_index": "12"})
+    higher = SimpleNamespace(score=0.6, payload={"doc_id": "z.pdf", "chunk_index": "0"})
+
+    assert VectorStore._deterministic_point_order([pricing, branches, higher]) == [higher, branches, pricing]
+    assert VectorStore._deterministic_point_order([branches, pricing, higher]) == [higher, branches, pricing]
+
+
 
 
 

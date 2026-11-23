@@ -184,6 +184,27 @@ class VectorStore:
             ]
         )
 
+    @staticmethod
+    def _deterministic_point_order(
+        points: list[models.ScoredPoint],
+    ) -> list[models.ScoredPoint]:
+        """Break equal fusion scores by doc_id and chunk_index so RRF ties are stable.
+
+        Args:
+            points: Scored candidates from a Qdrant query.
+
+        Returns:
+            Candidates ordered by score descending, then doc_id and chunk_index.
+        """
+        return sorted(
+            points,
+            key=lambda point: (
+                -float(point.score or 0.0),
+                str((point.payload or {}).get("doc_id") or ""),
+                int((point.payload or {}).get("chunk_index") or 0),
+            ),
+        )
+
     @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:
         """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs.
@@ -628,7 +649,7 @@ class VectorStore:
                 with_payload=True,
                 with_vectors=["dense"],
             )
-            return list(response.points)
+            return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
             if exc.status_code == 404:
                 return []
@@ -682,7 +703,7 @@ class VectorStore:
                 with_payload=True,
                 with_vectors=["dense"],
             )
-            return list(response.points)
+            return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
             if exc.status_code == 404:
                 return []
@@ -764,7 +785,7 @@ class VectorStore:
                 with_payload=True,
                 with_vectors=["dense"],
             )
-            return list(response.points)
+            return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
             if exc.status_code == 404:
                 logger.debug(
