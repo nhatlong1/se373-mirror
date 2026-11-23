@@ -387,6 +387,31 @@ class Settings(BaseSchema):
         return self
 
 
+def _env(
+    primary: str,
+    alias: str | None = None,
+    *,
+    allow_empty: bool = False,
+) -> str | None:
+    """Read an env var with an optional legacy alias.
+
+    Returns the first non-empty value among primary and alias.
+    When neither has a non-empty value:
+    - allow_empty=True returns None so Pydantic applies the field default.
+    - allow_empty=False returns "" if either key is set empty (so Pydantic
+      rejects it), or None if both are unset.
+    """
+    first = os.getenv(primary)
+    if first is not None and first.strip():
+        return first
+    second = os.getenv(alias) if alias is not None else None
+    if second is not None and second.strip():
+        return second
+    if allow_empty:
+        return None
+    return first if first is not None else second
+
+
 def load_settings() -> Settings:
     """Build Settings from the environment; unset variables fall back to the model defaults.
 
@@ -397,10 +422,10 @@ def load_settings() -> Settings:
         "app_name": os.getenv("APP_NAME"),
         "app_version": os.getenv("APP_VERSION"),
         "app_env": os.getenv("APP_ENV"),
-        "debug": os.getenv("APP_DEBUG", os.getenv("DEBUG")),
+        "debug": _env("APP_DEBUG", "DEBUG", allow_empty=True),
         "host": os.getenv("APP_HOST"),
-        "port": os.getenv("APP_PORT", os.getenv("PORT")),
-        "cors_origins": os.getenv("APP_CORS_ORIGINS", os.getenv("CORS_ORIGINS")),
+        "port": _env("APP_PORT", "PORT", allow_empty=True),
+        "cors_origins": _env("APP_CORS_ORIGINS", "CORS_ORIGINS", allow_empty=True),
         "docs_url": os.getenv("DOCS_URL"),
         "redoc_url": os.getenv("REDOC_URL"),
         "openapi_url": os.getenv("OPENAPI_URL"),
@@ -416,7 +441,9 @@ def load_settings() -> Settings:
         "embedding_model": os.getenv("EMBEDDING_MODEL", ""),
         "embedding_timeout_seconds": os.getenv("EMBEDDING_TIMEOUT_SECONDS"),
         "embedding_max_retries": os.getenv("EMBEDDING_MAX_RETRIES"),
-        "embedding_use_task_prompting": os.getenv("EMBEDDING_USE_TASK_PROMPTING"),
+        "embedding_use_task_prompting": _env(
+            "EMBEDDING_USE_TASK_PROMPTING", allow_empty=True
+        ),
         "embedding_task_indexing_prompt": os.getenv("EMBEDDING_TASK_INDEXING_PROMPT"),
         "embedding_task_search_prompt": os.getenv("EMBEDDING_TASK_SEARCH_PROMPT"),
         "embedding_task_qa_prompt": os.getenv("EMBEDDING_TASK_QA_PROMPT"),
@@ -432,21 +459,19 @@ def load_settings() -> Settings:
         "embedding_task_similarity_prompt": os.getenv(
             "EMBEDDING_TASK_SIMILARITY_PROMPT"
         ),
-        "knowledge_reconcile_on_startup": os.getenv("KNOWLEDGE_RECONCILE_ON_STARTUP"),
+        "knowledge_reconcile_on_startup": _env(
+            "KNOWLEDGE_RECONCILE_ON_STARTUP", allow_empty=True
+        ),
         "model_provider": os.getenv("MODEL_PROVIDER"),
         "model_id": os.getenv("MODEL_ID", ""),
         "openai_api_key": os.getenv("OPENAI_API_KEY"),
-        "openai_base_url": os.getenv("OPENAI_BASE_URL", os.getenv("OPENAI_API_BASE")),
+        "openai_base_url": _env("OPENAI_BASE_URL", "OPENAI_API_BASE"),
         "google_api_key": os.getenv("GOOGLE_API_KEY"),
-        "google_project_id": os.getenv(
-            "GOOGLE_PROJECT_ID", os.getenv("GOOGLE_CLOUD_PROJECT")
+        "google_project_id": _env("GOOGLE_PROJECT_ID", "GOOGLE_CLOUD_PROJECT"),
+        "google_location": _env(
+            "GOOGLE_LOCATION", "GOOGLE_CLOUD_LOCATION", allow_empty=True
         ),
-        "google_location": os.getenv(
-            "GOOGLE_LOCATION", os.getenv("GOOGLE_CLOUD_LOCATION")
-        ),
-        "messenger_app_secret": os.getenv(
-            "MESSENGER_APP_SECRET", os.getenv("APP_SECRET")
-        ),
+        "messenger_app_secret": _env("MESSENGER_APP_SECRET", "APP_SECRET"),
         "messenger_verify_token": os.getenv("MESSENGER_VERIFY_TOKEN"),
         "messenger_default_workspace_id": os.getenv("MESSENGER_DEFAULT_WORKSPACE_ID"),
     }
@@ -613,9 +638,9 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
     """
     values: dict[str, Any] = {
         "workspace_id": workspace_id,
-        "llm_model": os.getenv("OPENAI_MODEL", os.getenv("MODEL_ID")),
+        "llm_model": _env("OPENAI_MODEL", "MODEL_ID"),
         "uc02_model": os.getenv("UC02_MODEL"),
-        "llm_base_url": os.getenv("OPENAI_BASE_URL", os.getenv("OPENAI_API_BASE")),
+        "llm_base_url": _env("OPENAI_BASE_URL", "OPENAI_API_BASE"),
         "llm_api_key": os.getenv("OPENAI_API_KEY"),
         "tool_timeout_seconds": os.getenv("TOOL_TIMEOUT_SECONDS"),
         "tool_max_retries": os.getenv("TOOL_MAX_RETRIES"),

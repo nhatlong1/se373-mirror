@@ -173,3 +173,30 @@ def test_settings_fs_s3_region_default():
     with patch.dict(os.environ, env, clear=True):
         settings = load_settings()
         assert settings.fs_s3_region == "us-east-1"
+
+
+def test_settings_empty_optional_runtime_env_vars_fall_back_to_defaults():
+    """Verify empty values for restored runtime keys fall back to defaults without crashing."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env.update(
+        {
+            "APP_PORT": "",
+            "PORT": "",
+            "APP_DEBUG": "",
+            "DEBUG": "",
+            "APP_CORS_ORIGINS": "",
+            "CORS_ORIGINS": "",
+            "GOOGLE_LOCATION": "",
+            "GOOGLE_CLOUD_LOCATION": "",
+            "EMBEDDING_USE_TASK_PROMPTING": "",
+            "KNOWLEDGE_RECONCILE_ON_STARTUP": "",
+        }
+    )
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.port == 8000
+        assert settings.debug is False
+        assert settings.cors_origins == ["*"]
+        assert settings.google_location == "global"
+        assert settings.embedding_use_task_prompting is True
+        assert settings.knowledge_reconcile_on_startup is True

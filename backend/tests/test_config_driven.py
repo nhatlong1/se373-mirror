@@ -369,3 +369,15 @@ def test_hardcode_check_catches_each_rule(tmp_path):
 def test_skills_pass_contract_and_business_data_check():
     problems = _load_script("check_skills").run()
     assert problems == [], "\n".join(problems)
+
+
+def test_empty_primary_env_falls_back_to_secondary_env(monkeypatch):
+    monkeypatch.setenv("OPENAI_MODEL", "")
+    monkeypatch.setenv("MODEL_ID", "gpt-4.1-mini")
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    monkeypatch.setenv("OPENAI_API_BASE", "http://fallback:11434/v1")
+
+    cfg = load_agent_config()
+
+    assert cfg.llm_model == "gpt-4.1-mini"
+    assert cfg.llm_base_url == "http://fallback:11434/v1"
