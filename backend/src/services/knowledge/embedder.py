@@ -250,8 +250,8 @@ class KnowledgeEmbedder:
             use_task_prompting: Optional override for task prompt interpolation.
             indexing_prompt: Optional override for the indexing prompt template.
             task_prompts: Optional mapping of task identifiers to prompt templates.
-            max_retries: Maximum retry attempts per embedding call; defaults to settings.
-            timeout_seconds: Per-call timeout; defaults to settings.
+            max_retries: Maximum retry attempts per embedding call; defaults to DEFAULT_MAX_RETRIES.
+            timeout_seconds: Unused compatibility parameter; HTTP client uses a fixed 30.0-second timeout.
 
         Raises:
             ValueError: If the endpoint URL or model name resolves to empty.

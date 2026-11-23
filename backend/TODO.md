@@ -223,3 +223,15 @@ Scan findings of values that are currently hardcoded in source instead of driven
 * **Problem:** Without a registration check, `POST /api/v1/chat/message` accepted any well-formed workspace ID. `load_agent_config()` returned platform defaults for an ID with no workspace directory, `load_policy()` returned `{}`, and `load_brand_voice()` returned `DEFAULT_BRAND_VOICE`. The request was therefore served, never validated, with fail-open semantics. Only the Messenger webhook consulted `configured_workspaces()`.
 * **Mitigation:** `require_configured_workspace()` rejects IDs without a workspace directory, logs the rejection, and `get_orchestrator()` maps it to `ForbiddenError`. Directory presence is the only registration signal today, so a business that creates `<WORKSPACE_CONFIG_DIR>/<id>/` is accepted immediately and a removed directory revokes access on the next request.
 * **Target Fix:** Replace the directory check with a workspace registry once self-serve onboarding exists. The registry must own creation, ownership, and config writes, and `require_configured_workspace()` is the single call site to switch.
+
+---
+
+## Task 13: Split Divergent Responsibilities in `core/config.py`
+
+* **Status:** Deferred
+* **Affected Component:** `src/core/config.py`
+
+### Scope & Description
+
+* **Problem:** `src/core/config.py` exhibits Divergent Change by combining unrelated responsibilities in a single module: platform `Settings`, per-workspace `AgentConfig`, YAML and Markdown file loaders (`load_policy`, `load_brand_voice`), secret unsealing (`_unseal`), and workspace registration checks (`configured_workspaces`, `require_configured_workspace`).
+* **Target Enhancement:** Split `core/config.py` into focused modules with a single reason to change (e.g., platform settings, workspace agent config and asset loaders, secret unsealing, and workspace registration).

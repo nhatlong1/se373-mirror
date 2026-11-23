@@ -11,7 +11,7 @@ def query(
     workspace_id: str,
     query_text: str,
     top_k: int = 5,
-    relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
+    relevance_threshold: float | None = None,
     prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
     method: Literal["hybrid", "dense", "sparse"] = "hybrid",
     task: str = "search",
@@ -47,7 +47,7 @@ As documented in [docs/adr/0004-relevance-gate-on-dense-similarity.md](../../adr
 The retriever separates ranking from admission (unless bypassed by `method="sparse"` with `relevance_threshold == 0.0`):
 
 1. Cosine similarity computation: For every candidate (at pre-gate zero-based position `fused_rank`), the retriever computes the cosine similarity between the query dense vector and the candidate stored dense vector. This calculation applies to all hybrid and sparse-gated candidates, including those discovered exclusively through sparse BM25 matching.
-2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (default `0.65`, `DEFAULT_RELEVANCE_THRESHOLD`).
+2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (when `None`, resolved from `load_agent_config(workspace_id).kb_relevance_threshold`, default `0.65`).
 3. Order preservation and truncation: Retained candidates maintain their pre-gate RRF/branch ordering and are truncated to `top_k`.
 4. Typed outcome: If at least one candidate passes the gate, status `RETRIEVED` is returned with the compact list of `RetrievedChunk` models. If no candidate satisfies the threshold, status `INSUFFICIENT_KNOWLEDGE` is returned with an empty chunk list.
 

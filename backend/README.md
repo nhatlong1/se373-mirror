@@ -95,7 +95,7 @@ The API router is assembled in [src/main.py](src/main.py). All tenant endpoints 
 | # | Method | Endpoint | Description | Request Schema | Response Schema |
 |---|---|---|---|---|---|
 | 1 | GET | /health | Application liveness probe returning service health, version, and UTC timestamp | None | [HealthResponse](src/schemas/common.py#L11-L17) |
-| 2 | POST | /api/v1/chat/message | Conversational customer turn processing via UC-03 agent loop (Canonical; /api/chat/message mounted as alias) | [ChatRequest](src/api/v1/endpoints/chat.py#L20-L26) | [ChatResponse](src/api/v1/endpoints/chat.py#L28-L37) |
+| 2 | POST | /api/v1/chat/message | Conversational customer turn processing via UC-03 agent loop (Canonical; /api/chat/message mounted as alias) | [ChatRequest](src/api/v1/endpoints/chat.py#L47-L52) | [ChatResponse](src/api/v1/endpoints/chat.py#L55-L77) |
 | 3 | GET | /api/v1/kb/documents | Fast directory index listing of documents in workspace (Canonical; /api/kb/documents mounted as alias) | None | [DirectoryIndex](src/services/knowledge/schemas.py#L132-L140) |
 | 4 | POST | /api/v1/kb/documents/ingest | Schedule upload and ingestion of a single document file (Canonical; /api/kb/documents/ingest mounted as alias) | Multipart Form Data | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
 | 5 | POST | /api/v1/kb/documents/ingest-directory | Schedule batch ingestion for a directory of documents (Canonical; /api/kb/documents/ingest-directory mounted as alias) | [IngestDirectoryRequest](src/schemas/kb.py#L74-L89) | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
@@ -112,6 +112,11 @@ The API router is assembled in [src/main.py](src/main.py). All tenant endpoints 
 | 16 | GET | /api/v1/kb/operations/{op_id} | Fetch current status snapshot of an operation (Canonical; /api/kb/operations/{op_id} mounted as alias) | None | [OperationEvent](src/services/knowledge/schemas.py#L437-L485) |
 | 17 | POST | /api/v1/kb/reconcile | Trigger administrative crash recovery and reconciliation pass (Canonical; /api/kb/reconcile mounted as alias) | None | [ReconcileResponse](src/schemas/kb.py#L118-L132) |
 | 18 | POST | /api/v1/kb/query | Execute knowledge retrieval query using hybrid, dense, or sparse search and dense relevance gate (Canonical; /api/kb/query mounted as alias) | [KnowledgeQueryRequest](src/schemas/kb.py#L17-L71) | [KnowledgeQueryResult](src/services/knowledge/schemas.py#L570-L581) |
+| 19 | GET | /api/v1/chat/updates | Poll staff-approved reply updates for a chat session (Canonical; /api/chat/updates mounted as alias) | None | [ChatUpdatesResponse](src/api/v1/endpoints/chat.py#L87-L88) |
+| 20 | GET | /api/v1/chat/widget-config | Validate widget workspace public key and host domain allowlist (Canonical; /api/chat/widget-config mounted as alias) | None | [WidgetConfigResponse](src/api/v1/endpoints/chat.py#L91-L95) |
+| 21 | POST | /api/v1/chat/tickets | Create an asynchronous support ticket from the widget handoff button (Canonical; /api/chat/tickets mounted as alias) | [CreateSupportTicketRequest](src/api/v1/endpoints/chat.py#L98-L107) | [CreateSupportTicketResponse](src/api/v1/endpoints/chat.py#L110-L114) |
+| 22 | POST | /api/v1/webhook/messenger | Receive Meta Messenger webhook events with HMAC-SHA256 signature verification (Canonical; /api/webhook/messenger mounted as alias) | Raw JSON payload | JSON object (status, processed, replies) |
+| 23 | GET | /api/v1/webhook/messenger | Respond to Meta Messenger webhook subscription verification challenge (Canonical; /api/webhook/messenger mounted as alias) | None | Plain text challenge (text/plain) |
 
 ---
 
