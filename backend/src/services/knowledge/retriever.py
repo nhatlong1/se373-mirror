@@ -8,6 +8,7 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import ValidationError
 
+from core.config import load_agent_config
 from security import mask_for_log
 from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.embedder import KnowledgeEmbedder
@@ -20,7 +21,6 @@ from services.knowledge.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RELEVANCE_THRESHOLD: float = 0.65
 DEFAULT_PREFETCH_LIMIT: int = 50
 DEFAULT_MAX_CHUNKS_PER_DOC: int = 2
 
@@ -275,7 +275,7 @@ class KnowledgeRetriever:
         workspace_id: str,
         query_text: str,
         top_k: int = 5,
-        relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
+        relevance_threshold: float | None = None,
         prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
         method: Literal["hybrid", "dense", "sparse"] = "hybrid",
         task: str = "search",
@@ -304,6 +304,9 @@ class KnowledgeRetriever:
             ValueError: If inputs fail validation constraints.
         """
         valid_ws = validate_workspace_id(workspace_id)
+        if relevance_threshold is None:
+            # Calibration of the runtime embedding model, overridable per workspace (BizCare §2.2.b).
+            relevance_threshold = load_agent_config(valid_ws).kb_relevance_threshold
 
         if not isinstance(query_text, str) or not query_text.strip():
             raise ValueError("query_text must be a non-empty string.")
@@ -350,7 +353,9 @@ class KnowledgeRetriever:
 
         t0 = time.perf_counter()
         try:
-            needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
+            needs_dense_query = (
+                method in ("hybrid", "dense") or relevance_threshold > 0.0
+            )
             dense_query_vec: list[float] | None = (
                 self.embedder.embed_query(query_text, task=task)
                 if needs_dense_query
@@ -401,9 +406,7 @@ class KnowledgeRetriever:
                 )
                 if candidate_dense is None:
                     continue
-                similarity = compute_cosine_similarity(
-                    dense_query_vec, candidate_dense
-                )
+                similarity = compute_cosine_similarity(dense_query_vec, candidate_dense)
                 if similarity < relevance_threshold:
                     continue
 

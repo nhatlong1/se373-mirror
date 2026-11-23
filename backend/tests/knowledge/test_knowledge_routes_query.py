@@ -86,7 +86,7 @@ def test_query_knowledge_base_retrieved_200(mock_knowledge_service: MagicMock) -
         workspace_id="ws-test",
         query_text="chính sách đổi trả",
         top_k=5,
-        relevance_threshold=0.65,
+        relevance_threshold=None,
         prefetch_limit=50,
         method="hybrid",
         task="search",

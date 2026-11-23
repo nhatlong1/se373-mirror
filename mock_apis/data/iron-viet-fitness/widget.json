@@ -1,0 +1,11 @@
+{
+  "workspace_id": "iron-viet-fitness",
+  "public_key": "pk_live_iron_viet_fitness_42e61",
+  "allowed_domains": [
+    "localhost",
+    "127.0.0.1",
+    "ironviet.vn",
+    "ironvietfitness.com",
+    "demo.bizcare.vn"
+  ]
+}

@@ -5,8 +5,8 @@ business's tickets (BizCare §6). The blocked_transitions table keeps every inva
 The notifications table is the outbox of ticket updates for customers, and last_inbound keeps when each
 conversation's customer last wrote (Messenger may only reply within 24 hours of that, de_tai_03 §1.5).
 
-Timeout + retry like every other tool (BizCare §4.3): wait at most 5 seconds for a DB lock and retry
-at most 2 times on DB errors. Each operation runs in one transaction, so a failure is rolled back and
+Timeout + retry like every other tool (BizCare §4.3): wait at most TOOL_TIMEOUT_SECONDS for a DB lock and
+retry at most TOOL_MAX_RETRIES times on DB errors (core/config.py: 5 seconds, 2 retries by default). Each operation runs in one transaction, so a failure is rolled back and
 a retry never writes twice. Still failing -> TicketStoreUnavailable, which the tool reports as
 api_unavailable.
 
@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from core.config import load_agent_config
 from schemas.ticket import (
     BlockedTransition,
     Channel,
@@ -37,8 +38,6 @@ from schemas.ticket import (
 )
 
 DEFAULT_DB = Path(__file__).resolve().parents[3] / "data" / "tickets.db"
-DEFAULT_TIMEOUT_SECONDS = 5.0
-DEFAULT_MAX_RETRIES = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
     ticket_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, customer_ref TEXT NOT NULL,
@@ -65,14 +64,17 @@ class TicketStore:
         self,
         path: str | Path | None = None,
         *,
-        timeout: float = DEFAULT_TIMEOUT_SECONDS,
-        max_retries: int = DEFAULT_MAX_RETRIES,
+        timeout: float | None = None,
+        max_retries: int | None = None,
         backoff_seconds: float = 0.2,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.path = str(path or os.getenv("TICKETS_DB_PATH") or DEFAULT_DB)
-        self.timeout = timeout
-        self.max_retries = max_retries
+        cfg = (
+            load_agent_config()
+        )  # BizCare §4.3: the same timeout / retry limits as every other tool
+        self.timeout = cfg.tool_timeout_seconds if timeout is None else timeout
+        self.max_retries = cfg.tool_max_retries if max_retries is None else max_retries
         self.backoff_seconds = backoff_seconds
         self._sleep = sleep
         self._lock = threading.Lock()

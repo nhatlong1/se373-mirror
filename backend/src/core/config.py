@@ -1,14 +1,66 @@
-"""Application configuration and immutable module-level settings."""
+"""Application configuration: platform settings and per-workspace agent configuration.
 
+Three layers:
+
+1. Pydantic model defaults (`Settings`, `AgentConfig`, `WorkspaceAgentFile`) are the only place a
+   default is declared.
+2. `.env` supplies platform secrets, endpoints, model names, and limits; see `.env.example`.
+3. `<WORKSPACE_CONFIG_DIR>/<workspace_id>/agent.yaml` lets a business override workspace policy
+   (relevance threshold, compaction thresholds, retention, staff hours, sealed API token). Next to
+   it live the workspace's `policy.yaml` and `brand_voice.md`.
+
+`load_settings()` maps the environment to `Settings`; `load_agent_config(workspace_id)` maps the
+environment plus the workspace file to `AgentConfig`. Values are passed through unmodified so
+Pydantic rejects invalid input instead of silently substituting a default.
+"""
+
+import logging
 import os
+import re
+from datetime import datetime, time
 from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
 
 import dotenv
-from pydantic import Field, model_validator
+import yaml
+from pydantic import (
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 
 dotenv.load_dotenv()
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------------------------------------
+# Structural constants only. Policy defaults live in the Pydantic models below (`Settings`, `AgentConfig`,
+# `WorkspaceAgentFile`), so each default has one declaration and the loaders only map inputs to fields.
+# ---------------------------------------------------------------------------------------------------------
+DEFAULT_WORKSPACE_CONFIG_DIR = REPO_ROOT / "mock_apis" / "data"
+DEFAULT_WIDGET_HOST_DOMAIN = "localhost"
+
+# Used only when a workspace has no brand_voice.md yet.
+DEFAULT_BRAND_VOICE = (
+    "- Xưng 'em', gọi khách là 'anh/chị', mở đầu câu trả lời bằng 'Dạ' và kết thúc lịch sự ('ạ').\n"
+    "- Câu trả lời rõ ràng, ngắn gọn, không hứa ngoài chính sách."
+)
+
+AGENT_FILE = "agent.yaml"
+POLICY_FILE = "policy.yaml"
+BRAND_VOICE_FILE = "brand_voice.md"
+WIDGET_FILE = "widget.json"
+SEALED_PREFIX = "sealed:"
+# Storage invariant shared by Qdrant collections and SeaweedFS buckets.
+WORKSPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$")
 
 
 class ModelProvider(StrEnum):
@@ -34,14 +86,17 @@ class Settings(BaseSchema):
     # Application metadata
     app_name: str = Field(
         default="BizCare API",
+        min_length=1,
         description="Application display name.",
     )
     app_version: str = Field(
         default="0.1.0",
+        min_length=1,
         description="Semantic version of the backend API.",
     )
     app_env: str = Field(
         default="development",
+        min_length=1,
         description="Runtime environment: development, staging, or production.",
     )
     debug: bool = Field(
@@ -52,6 +107,7 @@ class Settings(BaseSchema):
     # Server binding
     host: str = Field(
         default="0.0.0.0",
+        min_length=1,
         description="Network interface for Uvicorn server.",
     )
     port: int = Field(
@@ -90,6 +146,7 @@ class Settings(BaseSchema):
         description="Qdrant vector store gRPC endpoint.",
     )
     qdrant_api_key: str = Field(
+        repr=False,
         description="API key for Qdrant authentication.",
     )
     fs_s3_endpoint: str = Field(
@@ -100,9 +157,11 @@ class Settings(BaseSchema):
         description="Region name for S3-compatible document store.",
     )
     seaweedfs_access_key: str = Field(
+        repr=False,
         description="Access key for S3-compatible document store.",
     )
     seaweedfs_secret_key: str = Field(
+        repr=False,
         description="Secret key for S3-compatible document store.",
     )
 
@@ -112,6 +171,16 @@ class Settings(BaseSchema):
     )
     embedding_model: str = Field(
         description="Designated text-only embedding model identifier.",
+    )
+    embedding_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description="Timeout of one call to the embedding service.",
+    )
+    embedding_max_retries: int = Field(
+        default=3,
+        ge=0,
+        description="Retries of the OpenAI client for the embedding service.",
     )
 
     # Embedding Task Prompting Configuration (defaults aligned with embeddinggemma-2-text-270m)
@@ -164,6 +233,7 @@ class Settings(BaseSchema):
     )
     openai_api_key: str | None = Field(
         default=None,
+        repr=False,
         description="API key for OpenAI or OpenAI-compatible provider.",
     )
     openai_base_url: str | None = Field(
@@ -172,6 +242,7 @@ class Settings(BaseSchema):
     )
     google_api_key: str | None = Field(
         default=None,
+        repr=False,
         description="API key for Google Gemini / Vertex AI API.",
     )
     google_project_id: str | None = Field(
@@ -180,8 +251,36 @@ class Settings(BaseSchema):
     )
     google_location: str | None = Field(
         default="global",
+        min_length=1,
         description="Google Cloud region/location when using Vertex AI.",
     )
+
+    # Messenger Webhook (optional, fail-closed when secret is unset)
+    messenger_app_secret: str | None = Field(
+        default=None,
+        repr=False,
+        description="Meta/Facebook App Secret for verifying X-Hub-Signature-256 webhook headers.",
+    )
+    messenger_verify_token: str | None = Field(
+        default=None,
+        repr=False,
+        description="Meta/Facebook Webhook verification challenge token.",
+    )
+    messenger_default_workspace_id: str | None = Field(
+        default=None,
+        description="Optional default workspace ID for verified Messenger webhook events.",
+    )
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_cors_origins(cls, value: object) -> object:
+        """Accept a comma-separated APP_CORS_ORIGINS value; reject an empty one."""
+        if isinstance(value, str):
+            origins = [item.strip() for item in value.split(",") if item.strip()]
+            if not origins:
+                raise ValueError("APP_CORS_ORIGINS must contain at least one origin")
+            return origins
+        return value
 
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
@@ -228,21 +327,39 @@ class Settings(BaseSchema):
             query_prompts = [
                 ("EMBEDDING_TASK_SEARCH_PROMPT", self.embedding_task_search_prompt),
                 ("EMBEDDING_TASK_QA_PROMPT", self.embedding_task_qa_prompt),
-                ("EMBEDDING_TASK_FACTCHECKING_PROMPT", self.embedding_task_factchecking_prompt),
-                ("EMBEDDING_TASK_CLASSIFICATION_PROMPT", self.embedding_task_classification_prompt),
-                ("EMBEDDING_TASK_CLUSTERING_PROMPT", self.embedding_task_clustering_prompt),
-                ("EMBEDDING_TASK_SIMILARITY_PROMPT", self.embedding_task_similarity_prompt),
+                (
+                    "EMBEDDING_TASK_FACTCHECKING_PROMPT",
+                    self.embedding_task_factchecking_prompt,
+                ),
+                (
+                    "EMBEDDING_TASK_CLASSIFICATION_PROMPT",
+                    self.embedding_task_classification_prompt,
+                ),
+                (
+                    "EMBEDDING_TASK_CLUSTERING_PROMPT",
+                    self.embedding_task_clustering_prompt,
+                ),
+                (
+                    "EMBEDDING_TASK_SIMILARITY_PROMPT",
+                    self.embedding_task_similarity_prompt,
+                ),
             ]
             for name, tmpl in query_prompts:
                 if tmpl:
                     if "{query}" not in tmpl:
-                        raise ValueError(f"{name} must contain '{{query}}' placeholder.")
+                        raise ValueError(
+                            f"{name} must contain '{{query}}' placeholder."
+                        )
                     try:
                         tmpl.format(query="test")
                     except KeyError as exc:
-                        raise ValueError(f"{name} contains unexpected placeholder: {exc}") from exc
+                        raise ValueError(
+                            f"{name} contains unexpected placeholder: {exc}"
+                        ) from exc
                     except Exception as exc:
-                        raise ValueError(f"{name} formatting validation failed: {exc}") from exc
+                        raise ValueError(
+                            f"{name} formatting validation failed: {exc}"
+                        ) from exc
 
         if not self.model_id or not self.model_id.strip():
             raise ValueError("MODEL_ID is required and cannot be empty.")
@@ -270,96 +387,322 @@ class Settings(BaseSchema):
         return self
 
 
-def _parse_bool(val: str | None, default: bool = False) -> bool:
-    """Helper to parse a boolean string from environment variables."""
-    if val is None:
-        return default
-    return val.strip().lower() in ("true", "1", "yes", "t", "y")
-
-
-def _parse_list(val: str | None, default: list[str]) -> list[str]:
-    """Helper to parse a comma-separated string into a list of strings."""
-    if not val:
-        return default
-    return [item.strip() for item in val.split(",") if item.strip()]
-
-
 def load_settings() -> Settings:
-    """Read environment variables into a validated Settings object."""
-    dotenv.load_dotenv()
-    port_str = os.getenv("APP_PORT") or os.getenv("PORT")
-    port = int(port_str) if port_str is not None else 8000
+    """Build Settings from the environment; unset variables fall back to the model defaults.
 
-    cors_env = os.getenv("APP_CORS_ORIGINS") or os.getenv("CORS_ORIGINS")
-    cors_origins = _parse_list(cors_env, default=["*"])
-
+    Values are passed through unmodified so Pydantic validates them: a misspelled boolean or an
+    empty number raises instead of silently becoming the default.
+    """
+    values: dict[str, Any] = {
+        "app_name": os.getenv("APP_NAME"),
+        "app_version": os.getenv("APP_VERSION"),
+        "app_env": os.getenv("APP_ENV"),
+        "debug": os.getenv("APP_DEBUG", os.getenv("DEBUG")),
+        "host": os.getenv("APP_HOST"),
+        "port": os.getenv("APP_PORT", os.getenv("PORT")),
+        "cors_origins": os.getenv("APP_CORS_ORIGINS", os.getenv("CORS_ORIGINS")),
+        "docs_url": os.getenv("DOCS_URL"),
+        "redoc_url": os.getenv("REDOC_URL"),
+        "openapi_url": os.getenv("OPENAPI_URL"),
+        # Required infrastructure: "" when absent so the model validator names the variable.
+        "qdrant_url": os.getenv("QDRANT_URL", ""),
+        "qdrant_grpc_url": os.getenv("QDRANT_GRPC_URL"),
+        "qdrant_api_key": os.getenv("QDRANT_API_KEY", ""),
+        "fs_s3_endpoint": os.getenv("FS_S3_ENDPOINT", ""),
+        "fs_s3_region": os.getenv("FS_S3_REGION"),
+        "seaweedfs_access_key": os.getenv("SEAWEEDFS_ACCESS_KEY", ""),
+        "seaweedfs_secret_key": os.getenv("SEAWEEDFS_SECRET_KEY", ""),
+        "embedding_endpoint": os.getenv("EMBEDDING_ENDPOINT", ""),
+        "embedding_model": os.getenv("EMBEDDING_MODEL", ""),
+        "embedding_timeout_seconds": os.getenv("EMBEDDING_TIMEOUT_SECONDS"),
+        "embedding_max_retries": os.getenv("EMBEDDING_MAX_RETRIES"),
+        "embedding_use_task_prompting": os.getenv("EMBEDDING_USE_TASK_PROMPTING"),
+        "embedding_task_indexing_prompt": os.getenv("EMBEDDING_TASK_INDEXING_PROMPT"),
+        "embedding_task_search_prompt": os.getenv("EMBEDDING_TASK_SEARCH_PROMPT"),
+        "embedding_task_qa_prompt": os.getenv("EMBEDDING_TASK_QA_PROMPT"),
+        "embedding_task_factchecking_prompt": os.getenv(
+            "EMBEDDING_TASK_FACTCHECKING_PROMPT"
+        ),
+        "embedding_task_classification_prompt": os.getenv(
+            "EMBEDDING_TASK_CLASSIFICATION_PROMPT"
+        ),
+        "embedding_task_clustering_prompt": os.getenv(
+            "EMBEDDING_TASK_CLUSTERING_PROMPT"
+        ),
+        "embedding_task_similarity_prompt": os.getenv(
+            "EMBEDDING_TASK_SIMILARITY_PROMPT"
+        ),
+        "knowledge_reconcile_on_startup": os.getenv("KNOWLEDGE_RECONCILE_ON_STARTUP"),
+        "model_provider": os.getenv("MODEL_PROVIDER"),
+        "model_id": os.getenv("MODEL_ID", ""),
+        "openai_api_key": os.getenv("OPENAI_API_KEY"),
+        "openai_base_url": os.getenv("OPENAI_BASE_URL", os.getenv("OPENAI_API_BASE")),
+        "google_api_key": os.getenv("GOOGLE_API_KEY"),
+        "google_project_id": os.getenv(
+            "GOOGLE_PROJECT_ID", os.getenv("GOOGLE_CLOUD_PROJECT")
+        ),
+        "google_location": os.getenv(
+            "GOOGLE_LOCATION", os.getenv("GOOGLE_CLOUD_LOCATION")
+        ),
+        "messenger_app_secret": os.getenv(
+            "MESSENGER_APP_SECRET", os.getenv("APP_SECRET")
+        ),
+        "messenger_verify_token": os.getenv("MESSENGER_VERIFY_TOKEN"),
+        "messenger_default_workspace_id": os.getenv("MESSENGER_DEFAULT_WORKSPACE_ID"),
+    }
     return Settings(
-        app_name=os.getenv("APP_NAME", "BizCare API"),
-        app_version=os.getenv("APP_VERSION", "0.1.0"),
-        app_env=os.getenv("APP_ENV", "development"),
-        debug=_parse_bool(os.getenv("APP_DEBUG") or os.getenv("DEBUG"), False),
-        host=os.getenv("APP_HOST", "0.0.0.0"),
-        port=port,
-        cors_origins=cors_origins,
-        docs_url=os.getenv("DOCS_URL", "/docs"),
-        redoc_url=os.getenv("REDOC_URL", "/redoc"),
-        openapi_url=os.getenv("OPENAPI_URL", "/openapi.json"),
-        qdrant_url=os.getenv("QDRANT_URL", ""),
-        qdrant_grpc_url=os.getenv("QDRANT_GRPC_URL"),
-        qdrant_api_key=os.getenv("QDRANT_API_KEY", ""),
-        fs_s3_endpoint=os.getenv("FS_S3_ENDPOINT", ""),
-        fs_s3_region=os.getenv("FS_S3_REGION", "us-east-1"),
-        seaweedfs_access_key=os.getenv("SEAWEEDFS_ACCESS_KEY", ""),
-        seaweedfs_secret_key=os.getenv("SEAWEEDFS_SECRET_KEY", ""),
-        embedding_endpoint=os.getenv("EMBEDDING_ENDPOINT", ""),
-        embedding_model=os.getenv("EMBEDDING_MODEL", ""),
-        embedding_use_task_prompting=_parse_bool(
-            os.getenv("EMBEDDING_USE_TASK_PROMPTING"), True
-        ),
-        embedding_task_indexing_prompt=os.getenv(
-            "EMBEDDING_TASK_INDEXING_PROMPT", "title: {title} | text: {content}"
-        ),
-        embedding_task_search_prompt=os.getenv(
-            "EMBEDDING_TASK_SEARCH_PROMPT", "task: search result | query: {query}"
-        ),
-        embedding_task_qa_prompt=os.getenv(
-            "EMBEDDING_TASK_QA_PROMPT", "task: question answering | query: {query}"
-        ),
-        embedding_task_factchecking_prompt=os.getenv(
-            "EMBEDDING_TASK_FACTCHECKING_PROMPT", "task: fact checking | query: {query}"
-        ),
-        embedding_task_classification_prompt=os.getenv(
-            "EMBEDDING_TASK_CLASSIFICATION_PROMPT", "task: classification | query: {query}"
-        ),
-        embedding_task_clustering_prompt=os.getenv(
-            "EMBEDDING_TASK_CLUSTERING_PROMPT", "task: clustering | query: {query}"
-        ),
-        embedding_task_similarity_prompt=os.getenv(
-            "EMBEDDING_TASK_SIMILARITY_PROMPT", "task: sentence similarity | query: {query}"
-        ),
-        knowledge_reconcile_on_startup=_parse_bool(
-            os.getenv("KNOWLEDGE_RECONCILE_ON_STARTUP"), True
-        ),
-        model_provider=os.getenv("MODEL_PROVIDER", "openai"),
-        openai_api_key=os.getenv("OPENAI_API_KEY"),
-        openai_base_url=(os.getenv("OPENAI_BASE_URL") or os.getenv("OPENAI_API_BASE")),
-        model_id=os.getenv("MODEL_ID", ""),
-        google_api_key=os.getenv("GOOGLE_API_KEY"),
-        google_project_id=(
-            os.getenv("GOOGLE_PROJECT_ID") or os.getenv("GOOGLE_CLOUD_PROJECT")
-        ),
-        google_location=(
-            os.getenv("GOOGLE_LOCATION")
-            or os.getenv("GOOGLE_CLOUD_LOCATION")
-            or "global"
-        ),
+        **{key: value for key, value in values.items() if value is not None}
     )
 
 
-# Module-level singleton instance
-SETTINGS: Settings = load_settings()
-
-
+@lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Dependency provider returning the module-level SETTINGS singleton."""
-    return SETTINGS
+    """Return the validated platform settings, built once per process."""
+    return load_settings()
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Agent configuration (platform .env + per-workspace agent.yaml)
+# ---------------------------------------------------------------------------------------------------------
+class ConfigError(ValueError):
+    """A configuration value is missing or invalid. Raised at startup so the backend does not run half-configured."""
+
+
+class StaffHours(BaseSchema):
+    """Hours when staff answer tickets / handoffs, e.g. "08:00-21:00" (local time of the workspace)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    opens: time
+    closes: time
+
+    @classmethod
+    def parse(cls, value: str) -> "StaffHours":
+        try:
+            start, end = (part.strip() for part in value.split("-", 1))
+            hours = cls(opens=time.fromisoformat(start), closes=time.fromisoformat(end))
+        except (ValueError, ValidationError) as exc:
+            raise ValueError(
+                f"staff_hours must look like 08:00-21:00, got {value!r}"
+            ) from exc
+        if hours.opens >= hours.closes:
+            raise ValueError(f"staff_hours must open before it closes, got {value!r}")
+        return hours
+
+    def is_open(self, at: datetime) -> bool:
+        return self.opens <= at.time() < self.closes
+
+    def __str__(self) -> str:
+        return f"{self.opens:%H:%M}-{self.closes:%H:%M}"
+
+
+class WorkspaceAgentFile(BaseSchema):
+    """Schema of `<workspace>/agent.yaml`: only what a business owner may set. Unknown keys are rejected."""
+
+    kb_relevance_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    compaction_turn_threshold: int | None = Field(default=None, ge=1)
+    compaction_message_threshold: int | None = Field(default=None, ge=2)
+    profile_retention_days: int | None = Field(default=None, ge=1, le=90)
+    staff_hours: str | None = None
+    # A secret is never stored in plain text: run `python backend/scripts/seal_secret.py <value>` and paste
+    # the "sealed:..." output here (de_tai_03 §1.5, BizCare §6).
+    business_api_token: str | None = Field(default=None, repr=False)
+
+    @field_validator("staff_hours")
+    @classmethod
+    def _check_hours(cls, value: str | None) -> str | None:
+        if value is not None:
+            StaffHours.parse(value)
+        return value
+
+    @field_validator("business_api_token")
+    @classmethod
+    def _must_be_sealed(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(SEALED_PREFIX):
+            raise ValueError(
+                "business_api_token must be sealed (run backend/scripts/seal_secret.py), never plain text"
+            )
+        return value
+
+
+class AgentConfig(BaseSchema):
+    """Everything the agent code reads instead of writing a literal. Build it with load_agent_config()."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    workspace_id: str | None = None
+    # LLM
+    llm_model: str = Field(default="gpt-4o-mini", min_length=1)
+    uc02_model: str | None = None
+    llm_base_url: str | None = None
+    llm_api_key: str | None = Field(default=None, repr=False)
+    # Tools (BizCare §3.5.a, §4.3)
+    tool_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    tool_max_retries: int = Field(default=2, ge=0, le=5)
+    max_tool_calls: int = Field(default=6, ge=1, le=20)
+    # Self-repair (BizCare §3.3.a)
+    max_repair_rounds: int = Field(default=2, ge=0, le=5)
+    # Per workspace (BizCare §2.2.b, §3.7.a)
+    kb_relevance_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
+    compaction_turn_threshold: int = Field(default=30, ge=1)
+    compaction_message_threshold: int = Field(default=40, ge=2)
+    profile_retention_days: int = Field(default=30, ge=1, le=90)
+    staff_hours: StaffHours | None = None
+    business_api_token: str | None = Field(default=None, repr=False)
+    # Platform services
+    pii_tracer_url: str = Field(default="http://oracle-vps-arm-1:8980", min_length=1)
+    pii_tracer_timeout_seconds: float = Field(default=15.0, gt=0)
+    langsmith_endpoint: str = Field(
+        default="https://api.smith.langchain.com", min_length=1
+    )
+    langsmith_project: str = Field(default="helpdesk-agent-se373", min_length=1)
+
+    @field_validator("staff_hours", mode="before")
+    @classmethod
+    def _parse_hours(cls, value: Any) -> Any:
+        return StaffHours.parse(value) if isinstance(value, str) else value
+
+
+def workspace_config_dir() -> Path:
+    """Folder holding one sub-folder per workspace (agent.yaml, policy.yaml, brand_voice.md)."""
+    raw = os.getenv("WORKSPACE_CONFIG_DIR")
+    if raw is None:
+        return DEFAULT_WORKSPACE_CONFIG_DIR.resolve()
+    if not raw.strip():
+        raise ConfigError("WORKSPACE_CONFIG_DIR must not be empty.")
+    return Path(raw).resolve()
+
+
+def workspace_file(workspace_id: str, name: str) -> Path:
+    """Path of one workspace file; refuses ids that could escape the config folder."""
+    if not WORKSPACE_ID_RE.match(workspace_id or ""):
+        raise ConfigError(
+            f"Invalid workspace_id {workspace_id!r}: must match {WORKSPACE_ID_RE.pattern}"
+        )
+    return workspace_config_dir() / workspace_id / name
+
+
+def _read_agent_file(workspace_id: str) -> WorkspaceAgentFile:
+    path = workspace_file(workspace_id, AGENT_FILE)
+    if not path.is_file():
+        return WorkspaceAgentFile()
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return WorkspaceAgentFile.model_validate(data)
+    except (yaml.YAMLError, ValidationError) as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+
+
+def _unseal(value: str) -> str:
+    # Imported here: security.sealed imports memory.config, which must stay importable without this module.
+    from security.sealed import SealBroken, unseal
+
+    try:
+        return str(unseal(value.removeprefix(SEALED_PREFIX)))
+    except SealBroken as exc:
+        raise ConfigError(
+            "business_api_token cannot be unsealed (was it sealed with another PENDING_ACTION_KEY?)"
+        ) from exc
+
+
+def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
+    """Model defaults, then .env, then the workspace's agent.yaml.
+
+    Read on every call (a few env lookups and one small file), so a changed workspace value applies to
+    the next conversation without a code change, and tests can override it with monkeypatch.setenv.
+    """
+    values: dict[str, Any] = {
+        "workspace_id": workspace_id,
+        "llm_model": os.getenv("OPENAI_MODEL", os.getenv("MODEL_ID")),
+        "uc02_model": os.getenv("UC02_MODEL"),
+        "llm_base_url": os.getenv("OPENAI_BASE_URL", os.getenv("OPENAI_API_BASE")),
+        "llm_api_key": os.getenv("OPENAI_API_KEY"),
+        "tool_timeout_seconds": os.getenv("TOOL_TIMEOUT_SECONDS"),
+        "tool_max_retries": os.getenv("TOOL_MAX_RETRIES"),
+        "max_tool_calls": os.getenv("MAX_TOOL_CALLS"),
+        "max_repair_rounds": os.getenv("MAX_REPAIR_ROUNDS"),
+        "kb_relevance_threshold": os.getenv("KB_RELEVANCE_THRESHOLD"),
+        "compaction_turn_threshold": os.getenv("COMPACTION_TURN_THRESHOLD"),
+        "compaction_message_threshold": os.getenv("COMPACTION_MESSAGE_THRESHOLD"),
+        "profile_retention_days": os.getenv("CUSTOMER_PROFILE_RETENTION_DAYS"),
+        "staff_hours": os.getenv("STAFF_HOURS"),
+        "pii_tracer_url": os.getenv("PII_TRACER_URL"),
+        "pii_tracer_timeout_seconds": os.getenv("PII_TRACER_TIMEOUT"),
+        "langsmith_endpoint": os.getenv("LANGCHAIN_ENDPOINT"),
+        "langsmith_project": os.getenv("LANGCHAIN_PROJECT"),
+    }
+    values = {key: value for key, value in values.items() if value is not None}
+    if workspace_id is not None:
+        overrides = _read_agent_file(workspace_id).model_dump(exclude_none=True)
+        if "business_api_token" in overrides:
+            overrides["business_api_token"] = _unseal(overrides["business_api_token"])
+        values.update(overrides)
+    try:
+        return AgentConfig.model_validate(values)
+    except ValidationError as exc:
+        where = f"workspace {workspace_id!r}" if workspace_id else ".env"
+        raise ConfigError(f"Invalid agent config ({where}): {exc}") from exc
+
+
+def require_configured_workspace(workspace_id: str) -> None:
+    """Reject an id that has no workspace directory.
+
+    Stopgap until a workspace registry exists: directory presence is the only registration signal
+    today, so an unknown id must not be served with platform defaults.
+    """
+    if workspace_id in configured_workspaces():
+        return
+    logger.warning("Rejected unknown workspace_id %r", workspace_id)
+    raise ConfigError(
+        f"Unknown workspace_id {workspace_id!r}: no workspace directory is configured"
+    )
+
+
+def load_policy(workspace_id: str) -> dict[str, Any]:
+    """The workspace's machine-readable policy (policy.yaml); {} when the business has not written one."""
+    path = workspace_file(workspace_id, POLICY_FILE)
+    if not path.is_file():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: must be a YAML mapping")
+    return data
+
+
+def load_brand_voice(workspace_id: str) -> str:
+    """The workspace's brand voice (brand_voice.md), or the platform default voice."""
+    path = workspace_file(workspace_id, BRAND_VOICE_FILE)
+    if path.is_file():
+        text = path.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    return DEFAULT_BRAND_VOICE
+
+
+def configured_workspaces() -> list[str]:
+    """Workspaces that have a config folder or an API address in WORKSPACE_API_URLS."""
+    found: set[str] = set()
+    root = workspace_config_dir()
+    if root.is_dir():
+        found.update(
+            p.name
+            for p in root.iterdir()
+            if p.is_dir() and WORKSPACE_ID_RE.match(p.name)
+        )
+    for item in (os.getenv("WORKSPACE_API_URLS") or "").split(","):
+        workspace_id = item.split("=", 1)[0].strip()
+        if workspace_id:
+            found.add(workspace_id)
+    return sorted(found)
+
+
+def validate_config_on_startup() -> list[AgentConfig]:
+    """Fail fast: check .env and every workspace's agent.yaml / policy.yaml before serving any chat."""
+    configs = [load_agent_config()]
+    for workspace_id in configured_workspaces():
+        configs.append(load_agent_config(workspace_id))
+        load_policy(workspace_id)
+    return configs

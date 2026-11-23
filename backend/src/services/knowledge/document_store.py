@@ -21,7 +21,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from core.config import get_settings
+from core.config import WORKSPACE_ID_RE, get_settings
 from services.knowledge.schemas import (
     AuditEvent,
     AuditEventType,
@@ -35,8 +35,6 @@ from services.knowledge.schemas import (
 )
 
 logger = logging.getLogger(__name__)
-
-WORKSPACE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$")
 
 _INDEX_LOCKS_GUARD = threading.Lock()
 _WORKSPACE_INDEX_LOCKS: dict[str, threading.Lock] = {}
@@ -69,9 +67,7 @@ def validate_workspace_id(workspace_id: str) -> str:
     Raises:
         ValueError: If workspace_id does not conform to ^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$.
     """
-    if not isinstance(workspace_id, str) or not WORKSPACE_ID_PATTERN.match(
-        workspace_id
-    ):
+    if not isinstance(workspace_id, str) or not WORKSPACE_ID_RE.match(workspace_id):
         raise ValueError(
             f"Invalid workspace_id '{workspace_id}'. Must be 3-60 characters, "
             "lowercase alphanumeric and hyphens only, starting and ending with alphanumeric."

@@ -24,7 +24,7 @@
 
 ### 2.2. Giải pháp tích hợp chuẩn
 Hệ thống thiết lập cơ chế cấu hình phân tầng ưu tiên (hierarchical resolution):
-1. **Ưu tiên 1 (Cấu hình từng workspace):** Đọc từ biến môi trường `WORKSPACE_RETENTION_CONFIG` (JSON mapping `{"workspace_id": days}`) để cho phép từng tenant tùy chỉnh thời hạn lưu trữ từ 30 đến 90 ngày.
+1. **Ưu tiên 1 (Cấu hình từng workspace):** `profile_retention_days` trong `<WORKSPACE_CONFIG_DIR>/<workspace_id>/agent.yaml` (tối đa 90 ngày, kiểm tra lúc khởi động).
 2. **Ưu tiên 2 (Cấu hình hệ thống):** Biến môi trường `CUSTOMER_PROFILE_RETENTION_DAYS`.
 3. **Mặc định (Fallback chuẩn BizCare):** **30 ngày** không tương tác (`DEFAULT_PROFILE_RETENTION_DAYS = 30`).
 

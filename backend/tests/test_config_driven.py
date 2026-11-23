@@ -1,0 +1,371 @@
+"""Config is the single source of truth: change a value in .env / agent.yaml and the agent behaves differently.
+
+Covers the DoD of the config audit task:
+- BizCare defaults (5s / 2 retries / 6 tool calls / 2 repair rounds / 30 days) declared once in core/config.py;
+- overriding the retrieval threshold, retries, timeout, tool-call limit, repair rounds, compaction threshold and
+  retention changes behaviour (no code change);
+- invalid config fails at startup; secrets in a workspace file must be sealed;
+- brand voice / staff hours reach the prompts from the workspace files;
+- no hardcoded value left in backend/src (scripts/check_hardcoded_config.py).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from langchain_core.messages import AIMessage
+
+from agents.uc02_faq.agent import FaqAgent
+from agents.uc03_agent.agent import UC03Agent
+from agents.uc03_agent.prompt import build_uc03_system_prompt
+from business_api.contract import BusinessMeta
+from core import config
+from core.config import ConfigError, load_agent_config, validate_config_on_startup
+from memory.compaction import should_compact
+from memory.customer_profile import get_workspace_profile_retention_days
+from security.sealed import seal
+from tools.api_client import BusinessApiClient
+from tools.workspace import api_client_for
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WS = "moc-mien-florist"
+KNOBS = (
+    "TOOL_TIMEOUT_SECONDS",
+    "TOOL_MAX_RETRIES",
+    "MAX_TOOL_CALLS",
+    "MAX_REPAIR_ROUNDS",
+    "KB_RELEVANCE_THRESHOLD",
+    "COMPACTION_TURN_THRESHOLD",
+    "COMPACTION_MESSAGE_THRESHOLD",
+    "CUSTOMER_PROFILE_RETENTION_DAYS",
+    "STAFF_HOURS",
+)
+
+
+@pytest.fixture(autouse=True)
+def clean_knobs(monkeypatch):
+    """Start every test from the BizCare defaults, whatever the developer's .env says."""
+    for name in KNOBS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def ws_dir(monkeypatch, tmp_path):
+    """An empty WORKSPACE_CONFIG_DIR; write(<ws>, <file>, <text>) adds a workspace file."""
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+
+    def write(workspace_id: str, name: str, text: str) -> Path:
+        path = tmp_path / workspace_id / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    return write
+
+
+# ------------------------------------------------------------------------------------------- defaults
+def test_bizcare_defaults_are_declared_once_in_core_config():
+    cfg = load_agent_config()
+    assert (cfg.tool_timeout_seconds, cfg.tool_max_retries, cfg.max_tool_calls) == (
+        5.0,
+        2,
+        6,
+    )
+    assert (cfg.max_repair_rounds, cfg.profile_retention_days) == (2, 30)
+    assert cfg.kb_relevance_threshold == load_agent_config().kb_relevance_threshold
+
+
+# ------------------------------------------------------------------------------------- retries / timeout
+def _always_503():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(503)
+
+    return httpx.Client(
+        base_url="http://mock", transport=httpx.MockTransport(handler)
+    ), calls
+
+
+@pytest.mark.parametrize(("retries", "expected_calls"), [(None, 3), ("0", 1), ("4", 5)])
+def test_retry_count_follows_config(monkeypatch, retries, expected_calls):
+    if retries is not None:
+        monkeypatch.setenv("TOOL_MAX_RETRIES", retries)
+    http, calls = _always_503()
+    client = BusinessApiClient("http://mock", http_client=http, sleep=lambda _: None)
+    resp = client.get("/meta")
+    assert not resp.ok and resp.attempts == expected_calls
+    assert len(calls) == expected_calls
+
+
+def test_timeout_follows_config(monkeypatch):
+    assert BusinessApiClient("http://mock").timeout == 5.0
+    monkeypatch.setenv("TOOL_TIMEOUT_SECONDS", "1.5")
+    client = BusinessApiClient("http://mock")
+    assert client.timeout == 1.5 and client._http.timeout == httpx.Timeout(1.5)
+
+
+def test_workspace_client_uses_config_limits_and_sealed_token(monkeypatch, ws_dir):
+    monkeypatch.setenv("TOOL_MAX_RETRIES", "1")
+    ws_dir(WS, "agent.yaml", f"business_api_token: sealed:{seal('tok-123')}\n")
+    client = api_client_for(WS, "http://mock")
+    assert client.max_retries == 1
+    assert client._http.headers["Authorization"] == "Bearer tok-123"
+
+
+# ------------------------------------------------------------------------------ retrieval threshold
+class ThresholdRetriever:
+    """Fake retriever that records the threshold it receives; nothing passes it."""
+
+    def __init__(self):
+        self.thresholds: list[float] = []
+
+    def query(self, *, workspace_id, query_text, top_k, relevance_threshold, **_):
+        from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
+
+        self.thresholds.append(relevance_threshold)
+        return KnowledgeQueryResult(
+            workspace_id=workspace_id,
+            status=QueryStatus.INSUFFICIENT_KNOWLEDGE,
+            relevance_threshold=relevance_threshold,
+            chunks=[],
+        )
+
+
+def _faq(retriever) -> FaqAgent:
+    return FaqAgent(WS, None, MagicMock(), retriever=retriever, business_name="Demo")
+
+
+def test_retrieval_threshold_comes_from_workspace_agent_yaml(ws_dir):
+    retriever = ThresholdRetriever()
+    assert (
+        _faq(retriever).relevance_threshold
+        == load_agent_config().kb_relevance_threshold
+    )
+
+    ws_dir(WS, "agent.yaml", "kb_relevance_threshold: 0.9\n")
+    agent = _faq(retriever)
+    assert agent.relevance_threshold == 0.9
+    out = agent.answer("Giờ mở cửa?", [])
+    assert (
+        retriever.thresholds[-1] == 0.9
+    )  # the owner's threshold reached the retriever
+    assert out["no_info"] is True and out["reason"] == "below_threshold"
+
+
+def test_env_threshold_applies_when_workspace_sets_none(monkeypatch, ws_dir):
+    monkeypatch.setenv("KB_RELEVANCE_THRESHOLD", "0.8")
+    assert _faq(ThresholdRetriever()).relevance_threshold == 0.8
+    ws_dir(WS, "agent.yaml", "kb_relevance_threshold: 0.3\n")  # workspace beats .env
+    assert _faq(ThresholdRetriever()).relevance_threshold == 0.3
+
+
+def test_uc02_repair_rounds_follow_config(monkeypatch):
+    assert _faq(ThresholdRetriever()).max_attempts == 3  # 1 draft + 2 repairs
+    monkeypatch.setenv("MAX_REPAIR_ROUNDS", "0")
+    assert _faq(ThresholdRetriever()).max_attempts == 1
+
+
+# ---------------------------------------------------------------------------------- UC-01 repairs
+class AlwaysInvalidClassifier:
+    """Every classification fails validation, so the workflow repairs until the configured limit."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def classify(self, message, profile, **_):
+        from agents.uc01_intent_extraction.classifier import ClassificationFailure
+
+        self.calls += 1
+        raise ClassificationFailure("bad")
+
+
+@pytest.mark.parametrize(("rounds", "expected_calls"), [(None, 3), ("1", 2), ("0", 1)])
+def test_uc01_repair_rounds_follow_config(monkeypatch, rounds, expected_calls):
+    from agents.uc01_intent_extraction.tenant import TenantProfile
+    from agents.uc01_intent_extraction.workflow import UC01Workflow
+
+    if rounds is not None:
+        monkeypatch.setenv("MAX_REPAIR_ROUNDS", rounds)
+    profile = TenantProfile.from_meta(
+        BusinessMeta(workspace_id="demo", name="Demo", industry="test")
+    )
+    clf = AlwaysInvalidClassifier()
+    wf = UC01Workflow(
+        classifier=clf,
+        lookup=MagicMock(),
+        profile_loader=lambda ws: profile,
+        ticket_creator=lambda *a, **k: {
+            "ok": True,
+            "ticket_id": "TK0001",
+            "status": "done",
+        },
+    )
+    res = wf.invoke("không hiểu gì hết, sđt 0901234567", "demo")
+    assert clf.calls == expected_calls  # 1 lần đầu + MAX_REPAIR_ROUNDS lần tự sửa
+    assert res["route"] == "ticket"
+
+
+# ----------------------------------------------------------------------------- UC-03 tool-call limit
+def _looping_llm():
+    """An LLM that asks for a tool on every turn."""
+    llm, bound = MagicMock(), MagicMock()
+    llm.bind_tools.return_value = bound
+    bound.invoke.side_effect = lambda *a, **k: AIMessage(
+        content="",
+        tool_calls=[{"name": "check_stock", "args": {"query": "hoa"}, "id": "c"}],
+    )
+    return llm
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(None, 6), ("2", 2)])
+def test_uc03_tool_call_limit_follows_config(monkeypatch, limit, expected):
+    if limit is not None:
+        monkeypatch.setenv("MAX_TOOL_CALLS", limit)
+    agent = UC03Agent(workspace_id=WS, llm=_looping_llm())
+    assert agent.max_tool_calls == expected
+    assert (
+        agent.run("còn hoa không", session_id=f"cfg-{expected}")["tool_calls_count"]
+        == expected
+    )
+
+
+# ------------------------------------------------------------------------ compaction / retention
+def test_compaction_threshold_per_workspace(monkeypatch, ws_dir):
+    assert not should_compact(WS, turn_count=5, message_count=10)
+    ws_dir(WS, "agent.yaml", "compaction_turn_threshold: 4\n")
+    assert should_compact(WS, turn_count=5, message_count=10)
+    assert not should_compact("iron-viet-fitness", turn_count=5, message_count=10)
+
+
+def test_retention_per_workspace(monkeypatch, ws_dir):
+    assert get_workspace_profile_retention_days(WS) == 30
+    monkeypatch.setenv("CUSTOMER_PROFILE_RETENTION_DAYS", "45")
+    ws_dir("iron-viet-fitness", "agent.yaml", "profile_retention_days: 90\n")
+    assert get_workspace_profile_retention_days("iron-viet-fitness") == 90
+    assert get_workspace_profile_retention_days(WS) == 45
+
+
+# ------------------------------------------------------------------------------------- validation
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("TOOL_TIMEOUT_SECONDS", "abc"),
+        ("TOOL_TIMEOUT_SECONDS", "0"),
+        ("MAX_TOOL_CALLS", "0"),
+        ("KB_RELEVANCE_THRESHOLD", "1.5"),
+        ("CUSTOMER_PROFILE_RETENTION_DAYS", "365"),
+        ("STAFF_HOURS", "21:00-08:00"),
+    ],
+)
+def test_invalid_env_fails_at_startup(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError):
+        validate_config_on_startup()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kb_relevance_threshold: 2\n",
+        "profile_retention_days: 120\n",
+        "unknown_key: 1\n",
+        "staff_hours: 8h-21h\n",
+        "business_api_token: plain-text-token\n",  # pragma: allowlist secret
+        "max_tool_calls: 50\n",  # a business cannot raise the platform tool-call limit
+    ],
+)
+def test_invalid_workspace_file_fails_at_startup(ws_dir, text):
+    ws_dir(WS, "agent.yaml", text)
+    with pytest.raises(ConfigError):
+        validate_config_on_startup()
+
+
+def test_repo_workspace_config_is_valid():
+    """The agent.yaml / policy.yaml files committed for the sample businesses pass validation."""
+    configs = validate_config_on_startup()
+    by_ws = {c.workspace_id: c for c in configs}
+    assert {WS, "iron-viet-fitness"} <= set(by_ws)
+    assert all(c.staff_hours is not None for ws, c in by_ws.items() if ws)
+
+
+def test_secrets_never_appear_in_repr(monkeypatch, ws_dir):
+    monkeypatch.setenv(
+        "OPENAI_API_KEY", "sk-should-not-leak"
+    )  # pragma: allowlist secret
+    ws_dir(WS, "agent.yaml", f"business_api_token: sealed:{seal('tok-secret')}\n")
+    text = repr(load_agent_config(WS)) + str(load_agent_config(WS))
+    assert "sk-should-not-leak" not in text and "tok-secret" not in text
+    assert "test-mock-qdrant-key" not in repr(config.get_settings())
+
+
+def test_workspace_id_cannot_escape_config_dir():
+    with pytest.raises(ConfigError):
+        load_agent_config("../secrets")
+
+
+# ----------------------------------------------------------------------- brand voice / staff hours
+def test_brand_voice_and_staff_hours_reach_the_prompts(ws_dir):
+    ws_dir(WS, "brand_voice.md", "Xưng 'mình', gọi khách là 'bạn'.")
+    ws_dir(WS, "agent.yaml", "staff_hours: '09:00-17:30'\n")
+    cfg = load_agent_config(WS)
+    meta = BusinessMeta(workspace_id=WS, name="Demo", industry="test")
+    prompt = build_uc03_system_prompt(
+        meta,
+        today="2026-11-17",
+        brand_voice=config.load_brand_voice(WS),
+        staff_hours=cfg.staff_hours,
+    )
+    assert "Xưng 'mình'" in prompt and "09:00-17:30" in prompt
+
+    llm = MagicMock()
+    agent = FaqAgent(
+        WS, None, llm, retriever=ThresholdRetriever(), business_name="Demo"
+    )
+    assert agent.brand_voice == "Xưng 'mình', gọi khách là 'bạn'."
+
+
+def test_missing_brand_voice_falls_back_to_platform_default(ws_dir):
+    assert config.load_brand_voice(WS) == config.DEFAULT_BRAND_VOICE
+    assert config.load_policy(WS) == {}
+
+
+# ------------------------------------------------------------------------------ hardcode / skills check
+def _load_script(name: str):
+    path = REPO_ROOT / "backend" / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_no_hardcoded_values_left_in_backend_src():
+    findings = _load_script("check_hardcoded_config").run()
+    assert findings == [], "\n".join(map(str, findings))
+
+
+def test_hardcode_check_catches_each_rule(tmp_path):
+    checker = _load_script("check_hardcoded_config")
+    bad = tmp_path / "bad.py"
+    bad.write_text(
+        "ws = 'moc-mien-florist'\n"
+        "URL = 'http://127.0.0.1:8001'\n"
+        "MODEL = 'gpt-4o-mini'\n",
+        encoding="utf-8",
+    )
+    rules = sorted(
+        f.rule for f in checker.check_file(bad, checker.business_terms(), root=tmp_path)
+    )
+    assert rules == ["model", "url", "workspace"]
+
+
+def test_skills_pass_contract_and_business_data_check():
+    problems = _load_script("check_skills").run()
+    assert problems == [], "\n".join(problems)

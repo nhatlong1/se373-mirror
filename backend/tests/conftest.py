@@ -40,7 +40,7 @@ TEST_MOCK_ENV = {
     "WORKSPACE_API_URLS": "",
 }
 
-# Apply default mock environment at test collection time so module-level SETTINGS initialization succeeds
+# Apply default mock environment at test collection time so the settings cache initializes cleanly
 for _key, _val in TEST_MOCK_ENV.items():
     if _key not in os.environ or not os.environ[_key]:
         os.environ[_key] = _val

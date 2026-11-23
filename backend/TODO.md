@@ -78,7 +78,9 @@ Scan findings of values that are currently hardcoded in source instead of driven
 * **Problem:** `DEFAULT_ENDPOINT = os.getenv("PII_TRACER_URL", "http://oracle-vps-arm-1:8980")`. The fallback hostname `oracle-vps-arm-1` is a team VPS; anyone without that env var will silently fall back to an unreachable host and get the regex-degraded masker. The endpoint should have no magic default (require the env var, or read from `core.config.Settings`).
 * **Fix:** Add `pii_tracer_url` to `core/config.Settings` (required, like `qdrant_url`), and have `pii_mask.py` read it via `get_settings()` instead of a module-level `os.getenv` with a baked-in host.
 
-### 4.4 Eval default model names hardcoded
+### 4.4 Eval default model names hardcoded — ✅ Done for backend/src
+
+> Resolved in backend/src: one LLM factory `core/llm.py` and the `AgentConfig.llm_model` default in `core/config.py`; tracer / cost calculator read the configured model. `evals/` still has its own defaults.
 
 * **Files:**
   * `backend/src/agents/uc01_intent_extraction/classifier.py:23` — `os.getenv("OPENAI_MODEL", "gpt-4o-mini")`
@@ -208,3 +210,16 @@ Scan findings of values that are currently hardcoded in source instead of driven
   1. Remove all mutating calls (`ensure_bucket_exists`, `_upsert_index_entry`) from `check_ingest_candidate()`.
   2. Let `check_ingest_candidate` fail with clearer errors.
   3. Relocate directory index repair rebuild procedures (`rebuild_index`) or post-check step.
+
+---
+
+## Task 12: Defect — Unknown Workspace IDs Served with Platform Defaults
+
+* **Status:** Mitigated (directory allowlist), open until a workspace registry exists
+* **Affected Components:** `src/api/v1/endpoints/chat.py` (`get_orchestrator`), `src/core/config.py` (`load_agent_config`, `configured_workspaces`)
+
+### Scope & Description
+
+* **Problem:** Without a registration check, `POST /api/v1/chat/message` accepted any well-formed workspace ID. `load_agent_config()` returned platform defaults for an ID with no workspace directory, `load_policy()` returned `{}`, and `load_brand_voice()` returned `DEFAULT_BRAND_VOICE`. The request was therefore served, never validated, with fail-open semantics. Only the Messenger webhook consulted `configured_workspaces()`.
+* **Mitigation:** `require_configured_workspace()` rejects IDs without a workspace directory, logs the rejection, and `get_orchestrator()` maps it to `ForbiddenError`. Directory presence is the only registration signal today, so a business that creates `<WORKSPACE_CONFIG_DIR>/<id>/` is accepted immediately and a removed directory revokes access on the next request.
+* **Target Fix:** Replace the directory check with a workspace registry once self-serve onboarding exists. The registry must own creation, ownership, and config writes, and `require_configured_workspace()` is the single call site to switch.

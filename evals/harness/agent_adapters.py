@@ -26,7 +26,7 @@ def load_uc02_factory() -> Any | None:
 
 
 def profile_store_available() -> tuple[bool, str]:
-    """Long-term customer profile store (UC-06 section 3.7.a) — there is no module for it in backend/src/memory yet."""
+    """Long-term customer profile store (UC-06 section 3.7.a) — checks availability of customer profile module."""
     for name in ("memory.profile", "memory.profiles", "memory.customer_profile"):
         try:
             if importlib.util.find_spec(name):
@@ -40,6 +40,9 @@ def messenger_webhook_route(path: str) -> bool:
     try:
         from main import app
 
-        return any(getattr(r, "path", None) == path for r in app.routes)
+        # Direct route check or openapi registered path check for FastAPI >= 0.110
+        if any(getattr(r, "path", None) == path for r in app.routes):
+            return True
+        return path in app.openapi().get("paths", {})
     except Exception:  # noqa: BLE001
         return False

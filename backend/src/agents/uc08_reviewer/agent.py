@@ -22,6 +22,8 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from core.config import load_agent_config
+from core.llm import build_chat_model
 from schemas.reply_review import (
     CoordinationRound,
     CoordinationTrace,
@@ -46,6 +48,7 @@ from .permissions import (
 )
 from .prompt import (
     REVIEWER_SYSTEM_PROMPT,
+    REVISION_SYSTEM_PROMPT,
     SAFE_FALLBACK_REPLY,
     build_reviewer_user_prompt,
     build_revision_prompt,
@@ -89,20 +92,11 @@ OFF_PURPOSE_MARKERS: tuple[str, ...] = (
 
 
 def make_reviewer_llm() -> BaseChatModel | None:
-    """Build the Reviewer LLM from `.env` (`OPENAI_MODEL`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`)."""
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
+    """Build the Reviewer LLM via core/llm.py (model, endpoint and key from `.env`); None without an API key."""
+    cfg = load_agent_config()
+    if not cfg.llm_api_key:
         return None
-    from langchain_openai import ChatOpenAI
-
-    kwargs: dict[str, Any] = {
-        "model": os.getenv("OPENAI_MODEL", "openai/gpt-4o-mini"),
-        "temperature": 0.0,
-        "api_key": api_key,
-    }
-    if os.getenv("OPENAI_BASE_URL"):
-        kwargs["base_url"] = os.getenv("OPENAI_BASE_URL")
-    return ChatOpenAI(**kwargs)
+    return build_chat_model(cfg)
 
 
 def _find_exact_slice(draft: str, needle: str) -> str | None:
@@ -956,19 +950,25 @@ def default_reviser(
     min_chars = voice_rules.min_chars or 15
 
     def _revise(current_draft: str, review: ReplyReview, _round_idx: int) -> str:
-        updated_ctx = ctx.model_copy(update={"draft": current_draft})
+        # The loop's ctx may come without brand_voice: the rewrite needs the same guide the review used.
+        voice_md = ctx.brand_voice or load_workspace_brand_voice(ctx.workspace_id)
+        prompt_voice = (
+            voice_rules
+            if voice_rules.polite_words or voice_rules.forbidden_phrases
+            else extract_brand_voice_rules(ctx.workspace_id, voice_md)
+        )
+        updated_ctx = ctx.model_copy(
+            update={
+                "draft": current_draft,
+                "brand_voice": voice_md,
+                "extracted_brand_voice": prompt_voice,
+            }
+        )
         if llm is not None:
             try:
                 ai_msg = llm.invoke(
                     [
-                        SystemMessage(
-                            content=(
-                                "You are BizCare's primary Customer Service Assistant. "
-                                "Rewrite the candidate draft following the structured feedback "
-                                "(ReplyReview.findings) from the Reviewer Agent. "
-                                "Respond in polite, natural Vietnamese."
-                            )
-                        ),
+                        SystemMessage(content=REVISION_SYSTEM_PROMPT),
                         HumanMessage(
                             content=build_revision_prompt(updated_ctx, review)
                         ),

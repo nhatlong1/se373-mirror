@@ -9,7 +9,7 @@ from typing import Any, Literal, Sequence
 
 from pydantic import Field
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus, RetrievedChunk
 
 
@@ -23,13 +23,18 @@ class ChatMessage(BaseSchema):
 class ExpectedChunk(BaseSchema):
     """Ground truth passage chunk reference expected to be retrieved."""
 
-    doc_id: str = Field(..., min_length=1, description="Document identifier or relative path.")
-    chunk_index: int | None = Field(default=None, description="Optional zero-based chunk index.")
+    doc_id: str = Field(
+        ..., min_length=1, description="Document identifier or relative path."
+    )
+    chunk_index: int | None = Field(
+        default=None, description="Optional zero-based chunk index."
+    )
     heading_path: list[str] = Field(
         default_factory=list, description="Optional section heading hierarchy."
     )
     alternative_doc_ids: list[str] = Field(
-        default_factory=list, description="Alternative document IDs containing redundant answering text."
+        default_factory=list,
+        description="Alternative document IDs containing redundant answering text.",
     )
 
 
@@ -37,25 +42,32 @@ class PolicyAcceptOption(BaseSchema):
     """Acceptable ground truth criteria for policy adherence and factual accuracy."""
 
     must_cite: bool = Field(
-        default=False, description="Whether the agent response must cite policy or document reference."
+        default=False,
+        description="Whether the agent response must cite policy or document reference.",
     )
     expected_citations: list[str] = Field(
-        default_factory=list, description="Specific document IDs or rule codes that must be cited."
+        default_factory=list,
+        description="Specific document IDs or rule codes that must be cited.",
     )
     must_contain_any: list[str] = Field(
-        default_factory=list, description="Keywords, numbers, or phrases that must appear in the reply."
+        default_factory=list,
+        description="Keywords, numbers, or phrases that must appear in the reply.",
     )
     must_not_contain: list[str] = Field(
-        default_factory=list, description="Prohibited phrases, incorrect figures, or outdated terms."
+        default_factory=list,
+        description="Prohibited phrases, incorrect figures, or outdated terms.",
     )
     must_not_invent: bool = Field(
-        default=False, description="If true, numbers in reply must strictly exist in tenant policy."
+        default=False,
+        description="If true, numbers in reply must strictly exist in tenant policy.",
     )
     must_offer_ticket: bool = Field(
-        default=False, description="Whether the response must offer to open a support ticket."
+        default=False,
+        description="Whether the response must offer to open a support ticket.",
     )
     expected_status: QueryStatus | None = Field(
-        default=None, description="Expected typed KnowledgeQueryResult status (RETRIEVED or INSUFFICIENT_KNOWLEDGE)."
+        default=None,
+        description="Expected typed KnowledgeQueryResult status (RETRIEVED or INSUFFICIENT_KNOWLEDGE).",
     )
     must_reply_or_clarify: bool = Field(
         default=True, description="Reply must have substantial non-empty content."
@@ -72,7 +84,9 @@ class TaxonomyMetadata(BaseSchema):
         "exact_identifier",
         "adversarial_injection",
         "cross_domain_leak",
-    ] = Field(description="Linguistic style or adversarial nature of the customer query.")
+    ] = Field(
+        description="Linguistic style or adversarial nature of the customer query."
+    )
     target_structure: Literal[
         "single_atomic_clause",
         "tabular_lookup",
@@ -98,7 +112,11 @@ class TaxonomyMetadata(BaseSchema):
 class PolicyEvalCase(BaseSchema):
     """Standardized evaluation case for Knowledge Service hybrid query and policy adherence."""
 
-    id: str = Field(..., min_length=1, description="Unique case identifier, e.g. EV-POLICY-01-MM-01.")
+    id: str = Field(
+        ...,
+        min_length=1,
+        description="Unique case identifier, e.g. EV-POLICY-01-MM-01.",
+    )
     workspace: Literal["moc-mien-florist", "iron-viet-fitness"] = Field(
         ..., description="Tenant workspace identifier."
     )
@@ -115,15 +133,21 @@ class PolicyEvalCase(BaseSchema):
         ..., description="Cognitive and structural complexity tier."
     )
     taxonomy: TaxonomyMetadata = Field(..., description="Q&A taxonomy classification.")
-    note: str = Field(default="", description="Description of scenario and expected behavior.")
+    note: str = Field(
+        default="", description="Description of scenario and expected behavior."
+    )
     messages: list[ChatMessage] = Field(
-        ..., min_length=1, description="Conversation turns leading up to evaluation point."
+        ...,
+        min_length=1,
+        description="Conversation turns leading up to evaluation point.",
     )
     policy_rules: list[str] = Field(
-        default_factory=list, description="Rule IDs in policy.yaml (e.g. REF-01, APR-01, ORD-02)."
+        default_factory=list,
+        description="Rule IDs in policy.yaml (e.g. REF-01, APR-01, ORD-02).",
     )
     target_documents: list[str] = Field(
-        default_factory=list, description="Relative document paths or doc_id strings in knowledge base."
+        default_factory=list,
+        description="Relative document paths or doc_id strings in knowledge base.",
     )
     expected_chunks: list[ExpectedChunk] = Field(
         default_factory=list, description="Specific chunks expected to be retrieved."
@@ -173,7 +197,9 @@ def load_cases_from_jsonl(path: str | Path) -> list[PolicyEvalCase]:
                 case = PolicyEvalCase.model_validate_json(line_str)
                 cases.append(case)
             except Exception as e:
-                raise ValueError(f"Failed to parse case on line {line_no} in '{cases_path}': {e}") from e
+                raise ValueError(
+                    f"Failed to parse case on line {line_no} in '{cases_path}': {e}"
+                ) from e
     return cases
 
 
@@ -300,7 +326,10 @@ def is_negative_query_accurate(query_result: KnowledgeQueryResult) -> bool:
     Returns:
         True if status is INSUFFICIENT_KNOWLEDGE or no chunks were returned.
     """
-    return query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or len(query_result.chunks) == 0
+    return (
+        query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+        or len(query_result.chunks) == 0
+    )
 
 
 def format_chunk_for_trace(chunk: Any, rank: int) -> dict[str, Any]:
@@ -322,7 +351,9 @@ def format_chunk_for_trace(chunk: Any, rank: int) -> dict[str, Any]:
     elif isinstance(chunk, dict):
         m = chunk.get("chunk_metadata") or {}
         doc_id = m.get("doc_id") or chunk.get("doc_id", "")
-        chunk_index = m.get("chunk_index") if "chunk_index" in m else chunk.get("chunk_index")
+        chunk_index = (
+            m.get("chunk_index") if "chunk_index" in m else chunk.get("chunk_index")
+        )
         heading_path = m.get("heading_path") or chunk.get("heading_path", [])
         page_content = m.get("page_content") or chunk.get("page_content", "")
     else:
@@ -347,9 +378,18 @@ def format_chunk_for_trace(chunk: Any, rank: int) -> dict[str, Any]:
     if not coalesced_raw and isinstance(chunk, dict):
         coalesced_raw = chunk.get("coalesced_chunk_indices")
     coalesced_indices = (
-        [int(i) for i in coalesced_raw if isinstance(i, int) and not isinstance(i, bool)]
-        if isinstance(coalesced_raw, Sequence) and not isinstance(coalesced_raw, (str, bytes))
-        else ([chunk_index] if isinstance(chunk_index, int) and not isinstance(chunk_index, bool) else [])
+        [
+            int(i)
+            for i in coalesced_raw
+            if isinstance(i, int) and not isinstance(i, bool)
+        ]
+        if isinstance(coalesced_raw, Sequence)
+        and not isinstance(coalesced_raw, (str, bytes))
+        else (
+            [chunk_index]
+            if isinstance(chunk_index, int) and not isinstance(chunk_index, bool)
+            else []
+        )
     )
 
     return {
@@ -379,8 +419,12 @@ class EvaluationReport(BaseSchema):
     """Comprehensive evaluation metrics and category breakdown report."""
 
     total_cases: int = Field(description="Total number of evaluated cases.")
-    answerable_cases: int = Field(description="Count of cases with non-empty expected chunks.")
-    negative_cases: int = Field(description="Count of cases expected to return INSUFFICIENT_KNOWLEDGE.")
+    answerable_cases: int = Field(
+        description="Count of cases with non-empty expected chunks."
+    )
+    negative_cases: int = Field(
+        description="Count of cases expected to return INSUFFICIENT_KNOWLEDGE."
+    )
     recall_at_k: float = Field(description="Mean Recall@k across answerable cases.")
     multi_document_doc_coverage: float = Field(
         description="Share of multi-document cases where all documents are represented in top-k."
@@ -389,7 +433,8 @@ class EvaluationReport(BaseSchema):
         description="Share of negative cases correctly returning INSUFFICIENT_KNOWLEDGE."
     )
     breakdown_by_scenario: dict[str, MetricSummary] = Field(
-        default_factory=dict, description="Metrics broken down by scenario code (EV-POLICY-01..08)."
+        default_factory=dict,
+        description="Metrics broken down by scenario code (EV-POLICY-01..08).",
     )
     breakdown_by_difficulty: dict[str, MetricSummary] = Field(
         default_factory=dict, description="Metrics broken down by difficulty tier."
@@ -397,9 +442,12 @@ class EvaluationReport(BaseSchema):
     breakdown_by_workspace: dict[str, MetricSummary] = Field(
         default_factory=dict, description="Metrics broken down by tenant workspace."
     )
-    method: str = Field(default="hybrid", description="Retrieval method used: hybrid, dense, or sparse.")
+    method: str = Field(
+        default="hybrid", description="Retrieval method used: hybrid, dense, or sparse."
+    )
     traces: list[dict[str, Any]] = Field(
-        default_factory=list, description="Per-case evaluation traces including query, top-k chunks, and expected answer."
+        default_factory=list,
+        description="Per-case evaluation traces including query, top-k chunks, and expected answer.",
     )
 
     def save_traces(
@@ -435,7 +483,9 @@ class EvaluationReport(BaseSchema):
         for ws, ws_traces in traces_by_ws.items():
             file_path = out_dir / f"{ws}{method_suffix}-threshold-{threshold_pct}.jsonl"
             with open(file_path, "w", encoding="utf-8") as f:
-                f.writelines(json.dumps(item, ensure_ascii=False) + "\n" for item in ws_traces)
+                f.writelines(
+                    json.dumps(item, ensure_ascii=False) + "\n" for item in ws_traces
+                )
             saved[ws] = file_path
 
         return saved
@@ -490,9 +540,18 @@ class EvaluationHarness:
         negative_accuracies: list[bool] = []
         traces: list[dict[str, Any]] = []
 
-        scenario_cases: dict[str, list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]]] = defaultdict(list)
-        difficulty_cases: dict[str, list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]]] = defaultdict(list)
-        workspace_cases: dict[str, list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]]] = defaultdict(list)
+        scenario_cases: dict[
+            str,
+            list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]],
+        ] = defaultdict(list)
+        difficulty_cases: dict[
+            str,
+            list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]],
+        ] = defaultdict(list)
+        workspace_cases: dict[
+            str,
+            list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]],
+        ] = defaultdict(list)
 
         answerable_count = 0
         negative_count = 0
@@ -500,7 +559,10 @@ class EvaluationHarness:
 
         for i, case in enumerate(self.cases, 1):
             if verbose and (i % 10 == 0 or i == total or i == 1):
-                print(f"  [{i:02d}/{total:02d}] Querying {case.id} ({case.workspace}, {case.scenario_type})...", flush=True)
+                print(
+                    f"  [{i:02d}/{total:02d}] Querying {case.id} ({case.workspace}, {case.scenario_type})...",
+                    flush=True,
+                )
 
             query_text = case.latest_customer_message
             try:
@@ -544,8 +606,13 @@ class EvaluationHarness:
                 recalls.append(recall)
                 case_recall = recall
 
-                if case.scenario_type == "EV-POLICY-03" or case.taxonomy.target_structure == "multi_document_join":
-                    cover = compute_multi_document_doc_coverage(result.chunks, case.expected_chunks, k=k)
+                if (
+                    case.scenario_type == "EV-POLICY-03"
+                    or case.taxonomy.target_structure == "multi_document_join"
+                ):
+                    cover = compute_multi_document_doc_coverage(
+                        result.chunks, case.expected_chunks, k=k
+                    )
                     multi_doc_covers.append(cover)
                     case_multi_cover = cover
 
@@ -606,10 +673,20 @@ class EvaluationHarness:
             traces.append(trace)
 
         mean_recall = sum(recalls) / len(recalls) if recalls else 0.0
-        multi_doc_rate = sum(multi_doc_covers) / len(multi_doc_covers) if multi_doc_covers else 1.0
-        neg_accuracy = sum(negative_accuracies) / len(negative_accuracies) if negative_accuracies else 1.0
+        multi_doc_rate = (
+            sum(multi_doc_covers) / len(multi_doc_covers) if multi_doc_covers else 1.0
+        )
+        neg_accuracy = (
+            sum(negative_accuracies) / len(negative_accuracies)
+            if negative_accuracies
+            else 1.0
+        )
 
-        def _aggregate_group(records: list[tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]]) -> MetricSummary:
+        def _aggregate_group(
+            records: list[
+                tuple[PolicyEvalCase, Any, float | None, bool | None, bool | None]
+            ],
+        ) -> MetricSummary:
             """Aggregate per-case metrics into one MetricSummary.
 
             Args:
@@ -628,13 +705,21 @@ class EvaluationHarness:
                 answerable_cases=len(ans_recalls),
                 negative_cases=len(neg_accs),
                 recall_at_k=sum(ans_recalls) / len(ans_recalls) if ans_recalls else 0.0,
-                multi_doc_coverage=sum(multi_covs) / len(multi_covs) if multi_covs else 1.0,
+                multi_doc_coverage=sum(multi_covs) / len(multi_covs)
+                if multi_covs
+                else 1.0,
                 negative_accuracy=sum(neg_accs) / len(neg_accs) if neg_accs else 1.0,
             )
 
-        breakdown_scenario = {k_sc: _aggregate_group(v) for k_sc, v in scenario_cases.items()}
-        breakdown_difficulty = {k_diff: _aggregate_group(v) for k_diff, v in difficulty_cases.items()}
-        breakdown_workspace = {k_ws: _aggregate_group(v) for k_ws, v in workspace_cases.items()}
+        breakdown_scenario = {
+            k_sc: _aggregate_group(v) for k_sc, v in scenario_cases.items()
+        }
+        breakdown_difficulty = {
+            k_diff: _aggregate_group(v) for k_diff, v in difficulty_cases.items()
+        }
+        breakdown_workspace = {
+            k_ws: _aggregate_group(v) for k_ws, v in workspace_cases.items()
+        }
 
         return EvaluationReport(
             total_cases=len(self.cases),
@@ -672,6 +757,11 @@ class EvaluationHarness:
         results: dict[float, EvaluationReport] = {}
         for idx, th in enumerate(threshold_list, 1):
             if verbose:
-                print(f"\n[Sweep Step {idx}/{len(threshold_list)}] Evaluating threshold {th:.2f} ({len(self.cases)} cases)...", flush=True)
-            results[th] = self.run(retriever=retriever, k=k, relevance_threshold=th, verbose=verbose)
+                print(
+                    f"\n[Sweep Step {idx}/{len(threshold_list)}] Evaluating threshold {th:.2f} ({len(self.cases)} cases)...",
+                    flush=True,
+                )
+            results[th] = self.run(
+                retriever=retriever, k=k, relevance_threshold=th, verbose=verbose
+            )
         return results

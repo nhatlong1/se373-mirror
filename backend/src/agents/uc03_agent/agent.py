@@ -17,11 +17,12 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from agents.uc03_agent.prompt import build_uc03_system_prompt
+from agents.uc03_agent.prompt import build_uc03_context, build_uc03_system_prompt
 from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
+from core.config import AgentConfig, load_agent_config, load_brand_voice
+from core.llm import build_chat_model
 from memory.compaction import compact_conversation, should_compact
 from memory.config import get_checkpoint_dir
 from memory.customer_profile import (
@@ -73,7 +74,7 @@ class UC03Agent:
         workspace_id: str,
         llm: BaseChatModel | None = None,
         service: ToolService | None = None,
-        max_tool_calls: int = 6,
+        max_tool_calls: int | None = None,
         confirmation_gate: ConfirmationGate | None = None,
         identity_guard: IdentityGuard | None = None,
         memory_manager: ConversationMemoryManager | None = None,
@@ -81,10 +82,15 @@ class UC03Agent:
         ticket_service: TicketService | None = None,
         compaction_threshold: int | None = None,
         profile_store: CustomerProfileStore | None = None,
+        config: AgentConfig | None = None,
     ):
         self.workspace_id = workspace_id
         self._llm = llm
-        self.max_tool_calls = max_tool_calls
+        # Limits, model and staff hours come from .env + the workspace's agent.yaml (core/config.py).
+        self.config = config or load_agent_config(workspace_id)
+        self.max_tool_calls = (
+            self.config.max_tool_calls if max_tool_calls is None else max_tool_calls
+        )
         self.compaction_threshold = compaction_threshold
         self._guard = identity_guard or IdentityGuard()
         # UC-04 tickets live in BizCare's SQLite (data/tickets.db); the file opens on the first ticket tool call.
@@ -118,15 +124,7 @@ class UC03Agent:
     @property
     def llm(self) -> BaseChatModel:
         if self._llm is None:
-            model_name = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            base_url = os.getenv("OPENAI_BASE_URL")
-            api_key = os.getenv("OPENAI_API_KEY")
-            kwargs: dict[str, Any] = {"model": model_name, "temperature": 0.0}
-            if base_url:
-                kwargs["base_url"] = base_url
-            if api_key:
-                kwargs["api_key"] = api_key
-            self._llm = ChatOpenAI(**kwargs)
+            self._llm = build_chat_model(self.config)
         return self._llm
 
     @property
@@ -368,46 +366,12 @@ class UC03Agent:
         tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
         tool_map = {tool.name: tool for tool in tools}
 
-        base_system_prompt = build_uc03_system_prompt(self.workspace.meta, today=today)
-
-        # 4. Inject verified context if resuming an existing conversation
-        context_guidance = ""
-        if state.verified_info:
-            context_lines = []
-            if "order_code" in state.verified_info:
-                context_lines.append(
-                    f"- Mã đơn hàng: {state.verified_info['order_code']}"
-                )
-            if "booking_code" in state.verified_info:
-                context_lines.append(
-                    f"- Mã lịch hẹn: {state.verified_info['booking_code']}"
-                )
-            if "customer_name" in state.verified_info:
-                context_lines.append(
-                    f"- Tên khách hàng: {state.verified_info['customer_name']}"
-                )
-            if "phone" in state.verified_info:
-                context_lines.append(
-                    f"- Số điện thoại: {state.verified_info['phone']} (Đã xác minh)"
-                )
-            for k, v in state.verified_info.items():
-                if k not in ("order_code", "booking_code", "customer_name", "phone"):
-                    context_lines.append(f"- {k}: {v}")
-            if context_lines:
-                context_guidance = (
-                    "\n\n[THÔNG TIN ĐÃ XÁC MINH TRƯỚC ĐÓ - KHÔNG HỎI LẠI]:\n"
-                    + "\n".join(context_lines)
-                    + "\nTUYỆT ĐỐI KHÔNG hỏi lại khách hàng những thông tin đã xác minh ở trên. Hãy sử dụng trực tiếp để xử lý yêu cầu tiếp theo của khách."
-                )
-            if state.summary:
-                context_guidance = (
-                    f"\n\n[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{state.summary}\n"
-                    + context_guidance
-                )
-        elif state.summary:
-            context_guidance = (
-                f"\n\n[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{state.summary}\n"
-            )
+        base_system_prompt = build_uc03_system_prompt(
+            self.workspace.meta,
+            today=today,
+            brand_voice=load_brand_voice(self.workspace_id),
+            staff_hours=self.config.staff_hours,
+        )
 
         # 3.1. Check returning customer profile in long-term memory (BizCare §3.7.a, EV-MEMORY-03, EV-MEMORY-04)
         active_phone = state.verified_info.get("phone")
@@ -429,36 +393,6 @@ class UC03Agent:
                 # Refresh interaction date (extends 30-day retention window)
                 self._profile_store.update_interaction(self.workspace_id, active_phone)
 
-        if customer_profile:
-            profile_lines = []
-            if customer_profile.salutation and customer_profile.full_name:
-                profile_lines.append(
-                    f"- Khách hàng thân thiết: {customer_profile.salutation} {customer_profile.full_name}"
-                )
-            elif customer_profile.full_name:
-                profile_lines.append(
-                    f"- Khách hàng thân thiết: {customer_profile.full_name}"
-                )
-            if customer_profile.preferred_services:
-                profile_lines.append(
-                    f"- Dịch vụ/mặt hàng thường dùng: {', '.join(customer_profile.preferred_services)}"
-                )
-            if customer_profile.ticket_history:
-                profile_lines.append(
-                    f"- Lịch sử ticket hỗ trợ: {', '.join(customer_profile.ticket_history)}"
-                )
-            for attr_k, attr_v in customer_profile.attributes.items():
-                profile_lines.append(f"- {attr_k}: {attr_v}")
-
-            if profile_lines:
-                context_guidance += (
-                    "\n\n[HỒ SƠ KHÁCH HÀNG THÂN THIẾT QUAY LẠI - LỚP NHỚ DÀI HẠN UC-06]:\n"
-                    + "\n".join(profile_lines)
-                    + "\n(HƯỚNG DẪN QUAN TRỌNG:"
-                    "\n1. Đây là khách hàng quay lại. Hãy tự nhiên sử dụng thông tin trong hồ sơ trên (ví dụ: chào xưng hô đúng tên, gợi ý đúng dịch vụ thường dùng hoặc size giày/liệu trình đã lưu nếu liên quan đến yêu cầu của khách)."
-                    "\n2. NGUYÊN TẮC BẢO VỆ (EV-MEMORY-04): Nếu khách hàng đưa ra yêu cầu mới KHÔNG LIÊN QUAN hoặc KHÔNG THỂ sử dụng thông tin trong hồ sơ (ví dụ: mua món mới chưa có, đổi người nhận, địa chỉ mới chưa có), TUYỆT ĐỐI KHÔNG tự tiện áp đặt hoặc suy diễn thông tin cũ; hãy lịch sự hỏi khách hàng để xác nhận đầy đủ.)"
-                )
-
         # 5. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
         detected_sensitive = detect_sensitive_pii(message)
         has_pii = any(
@@ -466,28 +400,21 @@ class UC03Agent:
             for lbl, vals in detected_sensitive.items()
             if vals and lbl not in ("cards", "bank_account")
         )
-        if has_pii:
-            context_guidance += (
-                "\n\n[CẢNH BÁO BẢO MẬT DỮ LIỆU CÁ NHÂN]:\n"
-                "Khách hàng vừa cung cấp thông tin cá nhân/nhạy cảm (PII). "
-                "TUYỆT ĐỐI KHÔNG lặp lại bất kỳ thông tin nhạy cảm nào trong câu trả lời. "
-                "Hãy nhắc nhở khách hàng: 'Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat.'"
-            )
 
-        if write_reply is not None and write_reply.verdict == "unclear":
-            context_guidance += (
-                "\n\n[THAO TÁC ĐANG CHỜ KHÁCH XÁC NHẬN - CHƯA THỰC HIỆN]:\n"
-                f"{write_reply.summary}\n"
-                "Tin nhắn vừa rồi của khách chưa phải lời đồng ý hay từ chối rõ ràng. Trả lời điều "
-                "khách hỏi và không nói là đã xong. Khách muốn đổi nội dung thì gọi lại tool với "
-                "tham số mới. Hệ thống tự nhắc khách xác nhận ở cuối câu trả lời, bạn không cần hỏi."
-            )
-
-        if intent_hint:
-            context_guidance += (
-                f"\n\n[PHÂN LOẠI Ý ĐỊNH TỪ UC-01 - CHỈ ĐỂ THAM KHẢO]:\n{intent_hint}"
-            )
-
+        # 6. Per-turn context blocks (summary, verified info, profile, PII warning, pending write, UC-01 hint)
+        pending_summary = (
+            write_reply.summary
+            if write_reply is not None and write_reply.verdict == "unclear"
+            else None
+        )
+        context_guidance = build_uc03_context(
+            summary=state.summary,
+            verified_info=state.verified_info,
+            profile=customer_profile,
+            has_pii=has_pii,
+            pending_summary=pending_summary,
+            intent_hint=intent_hint,
+        )
         full_system_prompt = base_system_prompt + context_guidance
 
         # Bind tools to the LLM

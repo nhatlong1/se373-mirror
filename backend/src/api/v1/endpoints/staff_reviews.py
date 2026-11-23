@@ -16,7 +16,7 @@ from agents.orchestrator import Review, ReviewStatus
 from api.v1.endpoints import chat
 from api.v1.endpoints.staff_tickets import get_current_workspace_id
 from core.exceptions import BadRequestError, NotFoundError
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 
 router = APIRouter()
 

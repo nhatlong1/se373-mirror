@@ -63,6 +63,28 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 33 | EMBEDDING_TASK_CLUSTERING_PROMPT | string with {query} | task: clustering \| query: {query} | false | Template prepended to clustering queries. |
 | 34 | EMBEDDING_TASK_SIMILARITY_PROMPT | string with {query} | task: sentence similarity \| query: {query} | false | Template prepended to sentence similarity queries. |
 | 35 | KNOWLEDGE_RECONCILE_ON_STARTUP | boolean string (true/1/yes or false/0/no) | true | false | Controls automated startup crash recovery and document reconciliation scan across active workspaces. |
+| 36 | EMBEDDING_TIMEOUT_SECONDS | number of seconds (greater than 0) | 30 | false | Timeout of one call to the embedding service. |
+| 37 | EMBEDDING_MAX_RETRIES | integer (0 or greater) | 3 | false | Retry attempts of the embedding client per call. |
+| 38 | MESSENGER_APP_SECRET | string | - | false | Meta app secret used to verify webhook signatures; an empty value disables the webhook. |
+| 39 | MESSENGER_VERIFY_TOKEN | string | - | false | Meta webhook verification challenge token. |
+| 40 | MESSENGER_DEFAULT_WORKSPACE_ID | workspace id | - | false | Workspace used for verified webhook events that carry no workspace identifier. |
+| 41 | TOOL_TIMEOUT_SECONDS | number of seconds (greater than 0, at most 60) | 5 | false | Timeout of one business API call. |
+| 42 | TOOL_MAX_RETRIES | integer [0-5] | 2 | false | Retry attempts of a business API call. |
+| 43 | MAX_TOOL_CALLS | integer [1-20] | 6 | false | Tool calls allowed per customer message. |
+| 44 | MAX_REPAIR_ROUNDS | integer [0-5] | 2 | false | Self-repair rounds after an invalid agent output. |
+| 45 | KB_RELEVANCE_THRESHOLD | number [0.0-1.0] | 0.65 | false | Retrieval threshold applied to workspaces that do not set kb_relevance_threshold in agent.yaml. |
+| 46 | COMPACTION_TURN_THRESHOLD | integer (1 or greater) | 30 | false | Turns between context compactions. |
+| 47 | COMPACTION_MESSAGE_THRESHOLD | integer (2 or greater) | 40 | false | Messages between context compactions. |
+| 48 | CUSTOMER_PROFILE_RETENTION_DAYS | integer [1-90] | 30 | false | Idle days before a customer profile expires. |
+| 49 | STAFF_HOURS | HH:MM-HH:MM | - | false | Staffed hours used when the workspace does not set staff_hours in agent.yaml. |
+| 50 | WORKSPACE_CONFIG_DIR | directory path | mock_apis/data | false | Root directory holding one folder per workspace. |
+| 51 | WORKSPACE_API_URLS | workspace_id=url pairs separated by commas | - | false | Business API address per workspace. |
+| 52 | PII_TRACER_URL | HTTP URL | http://oracle-vps-arm-1:8980 | false | Self-hosted PII masking service endpoint. |
+| 53 | PII_TRACER_TIMEOUT | number of seconds (greater than 0) | 15 | false | Timeout of one PII masking call. |
+| 54 | LANGCHAIN_ENDPOINT | HTTP URL | https://api.smith.langchain.com | false | LangSmith trace ingestion endpoint. |
+| 55 | LANGCHAIN_PROJECT | string | helpdesk-agent-se373 | false | LangSmith project name. |
+| 56 | OPENAI_MODEL | model identifier | - | false | Overrides MODEL_ID for agent chat models. |
+| 57 | UC02_MODEL | model identifier | - | false | Chat model used by UC-02 when set. |
 
 ---
 

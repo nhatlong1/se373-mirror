@@ -27,10 +27,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from core.config import load_agent_config
 from memory.config import get_checkpoint_base_dir
 from schemas.customer_profile import (
-    DEFAULT_DB_TIMEOUT,
-    DEFAULT_MAX_RETRIES,
     DEFAULT_PROFILE_RETENTION_DAYS,
     FORBIDDEN_SENSITIVE_KEYS,
     PROFILE_ALLOWLIST_KEYS,
@@ -47,12 +46,17 @@ from security.hook import mask_for_profile
 
 logger = logging.getLogger("bizcare.memory.customer_profile")
 
+# SQLite transport policy of this store; not a product knob.
+DEFAULT_DB_TIMEOUT = 5.0
+DEFAULT_MAX_RETRIES = 2
+
 _audit_lock = threading.Lock()
 
 
 # -----------------------------------------------------------------------------
 # 1. Audit Trail Logging (BizCare §3.7.a, §3.7.b gạch 5)
 # -----------------------------------------------------------------------------
+
 
 def log_profile_audit_event(
     workspace_id: str,
@@ -89,6 +93,7 @@ def log_profile_audit_event(
 # 2. SQLite Customer Profile Store
 # -----------------------------------------------------------------------------
 
+
 class CustomerProfileStoreUnavailable(Exception):
     """Database still unavailable after retries."""
 
@@ -104,27 +109,11 @@ def get_default_profile_db_path() -> Path:
 
 
 def get_workspace_profile_retention_days(workspace_id: str) -> int:
-    """Resolve retention period for a given workspace (resolves Contradiction D).
-
-    Default: 30 days (BizCare §3.7.a).
-    Supports custom configuration up to 90 days (de_tai_03 §UC-06).
+    """Retention period of a workspace: `profile_retention_days` in its agent.yaml, else
+    CUSTOMER_PROFILE_RETENTION_DAYS, else 30 days (BizCare §3.7.a). At most 90 days (de_tai_03 §UC-06),
+    checked by core/config.py.
     """
-    ws_config_raw = os.getenv("WORKSPACE_RETENTION_CONFIG")
-    if ws_config_raw:
-        try:
-            ws_cfg = json.loads(ws_config_raw)
-            if workspace_id in ws_cfg:
-                val = ws_cfg[workspace_id]
-                if isinstance(val, int) and val > 0:
-                    return val
-        except Exception:
-            pass
-
-    env_days = os.getenv("CUSTOMER_PROFILE_RETENTION_DAYS")
-    if env_days and env_days.isdigit():
-        return int(env_days)
-
-    return DEFAULT_PROFILE_RETENTION_DAYS
+    return load_agent_config(workspace_id).profile_retention_days
 
 
 class CustomerProfileStore:
@@ -134,14 +123,17 @@ class CustomerProfileStore:
         self,
         db_path: str | Path | None = None,
         *,
-        timeout: float = DEFAULT_DB_TIMEOUT,
-        max_retries: int = DEFAULT_MAX_RETRIES,
+        timeout: float | None = None,
+        max_retries: int | None = None,
         backoff_seconds: float = 0.2,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self.db_path = str(db_path or get_default_profile_db_path())
-        self.timeout = timeout
-        self.max_retries = max_retries
+        cfg = (
+            load_agent_config()
+        )  # BizCare §4.3: same timeout / retry limits as every other tool
+        self.timeout = cfg.tool_timeout_seconds if timeout is None else timeout
+        self.max_retries = cfg.tool_max_retries if max_retries is None else max_retries
         self.backoff_seconds = backoff_seconds
         self._sleep = sleep_fn
         self._lock = threading.Lock()
@@ -171,7 +163,9 @@ class CustomerProfileStore:
 
         self._execute_with_retry(_init)
 
-    def _execute_with_retry(self, operation: Callable[[sqlite3.Connection], Any]) -> Any:
+    def _execute_with_retry(
+        self, operation: Callable[[sqlite3.Connection], Any]
+    ) -> Any:
         attempts = 0
         last_error: Exception | None = None
 
@@ -243,7 +237,9 @@ class CustomerProfileStore:
             profile_data = json.loads(data_json)
             profile = CustomerProfile(**profile_data)
         except Exception as err:
-            logger.warning("Failed to deserialize customer profile for %s: %s", clean_cust, err)
+            logger.warning(
+                "Failed to deserialize customer profile for %s: %s", clean_cust, err
+            )
             return None
 
         # Enforce automated 30-day retention expiration (BizCare §3.7.a, EV-MEMORY-08)
@@ -280,7 +276,9 @@ class CustomerProfileStore:
         sanitized_data["updated_at"] = now_dt.isoformat()
 
         # Resolve retention days
-        retention_days = profile.retention_days or get_workspace_profile_retention_days(workspace_id)
+        retention_days = profile.retention_days or get_workspace_profile_retention_days(
+            workspace_id
+        )
         sanitized_data["retention_days"] = retention_days
 
         # Expiration is strictly calculated from last interaction + retention
@@ -301,7 +299,13 @@ class CustomerProfileStore:
                     last_interaction_at = excluded.last_interaction_at,
                     expires_at = excluded.expires_at
                 """,
-                (workspace_id, customer_id, data_json, last_interaction_str, expires_at_str),
+                (
+                    workspace_id,
+                    customer_id,
+                    data_json,
+                    last_interaction_str,
+                    expires_at_str,
+                ),
             )
 
         self._execute_with_retry(_upsert)
@@ -325,7 +329,9 @@ class CustomerProfileStore:
         now: datetime.datetime | None = None,
     ) -> CustomerProfile | None:
         """Update last_interaction_at for a returning customer, refreshing the 30-day retention window."""
-        profile = self.get_profile(workspace_id, customer_id, check_retention=True, now=now)
+        profile = self.get_profile(
+            workspace_id, customer_id, check_retention=True, now=now
+        )
         if not profile:
             return None
 

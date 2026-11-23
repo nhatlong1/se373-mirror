@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 from fastapi import Header, Request
 
+from core.config import WORKSPACE_ID_RE
 from core.exceptions import BadRequestError
 from schemas.common import TenantContext
 
@@ -14,7 +14,6 @@ if TYPE_CHECKING:
     from services.knowledge.service import KnowledgeService
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
-WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 
 
 def _validate_workspace_id(raw_id: str) -> str:
@@ -27,19 +26,20 @@ def _validate_workspace_id(raw_id: str) -> str:
         Stripped valid workspace identifier.
 
     Raises:
-        BadRequestError: If the format fails WORKSPACE_ID_REGEX validation.
+        BadRequestError: If the format fails WORKSPACE_ID_RE validation.
     """
     cleaned_id = raw_id.strip()
-    if not WORKSPACE_ID_REGEX.match(cleaned_id):
+    if not WORKSPACE_ID_RE.match(cleaned_id):
         raise BadRequestError(
             detail=(
                 f"Invalid '{HEADER_WORKSPACE_ID}' format. "
-                "Must be 1-64 alphanumeric, dash, or underscore characters."
+                "Must be 3-60 characters, lowercase alphanumeric and hyphens only, "
+                "starting and ending with alphanumeric."
             ),
             invalid_params=[
                 {
                     "name": f"header.{HEADER_WORKSPACE_ID}",
-                    "reason": "Must match regex ^[a-zA-Z0-9_-]{1,64}$",
+                    "reason": f"Must match regex {WORKSPACE_ID_RE.pattern}",
                 }
             ],
         )

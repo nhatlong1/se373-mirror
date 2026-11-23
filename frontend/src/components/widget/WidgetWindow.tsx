@@ -7,6 +7,8 @@ import { WidgetHeader } from "./WidgetHeader";
 import { AiNoticeBanner } from "./AiNoticeBanner";
 import { MessageList } from "./MessageList";
 import { ChatInput } from "./ChatInput";
+import { QuickReplies } from "./QuickReplies";
+import { SupportTicketModal } from "./SupportTicketModal";
 
 interface WidgetWindowProps {
   chatState: ReturnType<typeof import("@/hooks/useChat").useChat>;
@@ -16,18 +18,32 @@ interface WidgetWindowProps {
 
 /**
  * Chat window container encapsulating header, AI notice banner,
- * message list (with typing indicator), and input area.
+ * message list (with typing indicator), Telegram-style quick popup menu, and input area.
  * Features a springy open/collapse transition with multi-layer shadow and rounded borders.
  */
 export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWindowProps) {
-  const { workspace, messages, isOpen, isReady, isLoading, sendMessage, requestHumanEscalation } =
-    chatState;
+  const {
+    workspace,
+    workspaceId,
+    sessionId,
+    messages,
+    isOpen,
+    isReady,
+    isLoading,
+    sendMessage,
+    selectQuickMenuItem,
+    requestHumanEscalation,
+    startNewChat,
+    supportModalOpen,
+    setSupportModalOpen,
+    handleSupportTicketCreated,
+  } = chatState;
 
   return (
     <section
       aria-label={UI_TEXT.CHAT_WINDOW_LABEL}
       className={cn(
-        "pointer-events-auto w-full h-full bg-white dark:bg-zinc-900 flex flex-col overflow-hidden",
+        "relative pointer-events-auto w-full h-full bg-white dark:bg-zinc-900 flex flex-col overflow-hidden",
         "origin-bottom-right transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
         isFullscreen
           ? "rounded-none shadow-none"
@@ -42,10 +58,28 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
         isOnline={true}
         onMinimize={onMinimize}
         onTalkToHuman={requestHumanEscalation}
+        onNewChat={startNewChat}
       />
       <AiNoticeBanner />
       <MessageList messages={messages} isLoading={isLoading} />
+      <QuickReplies
+        replies={workspace.quickReplies || []}
+        menuItems={workspace.quickMenu || []}
+        onSelect={sendMessage}
+        onSelectMenuItem={selectQuickMenuItem}
+        onOpenSupportTicket={() => setSupportModalOpen(true)}
+        disabled={isLoading || !isReady}
+      />
       <ChatInput onSend={sendMessage} disabled={isLoading || !isReady} />
+
+      {/* Support ticket creation modal (W4, BizCare §1.4.3) */}
+      <SupportTicketModal
+        isOpen={supportModalOpen}
+        onClose={() => setSupportModalOpen(false)}
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+        onTicketCreated={handleSupportTicketCreated}
+      />
     </section>
   );
 }

@@ -6,11 +6,10 @@ from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from services.knowledge.retriever import (
     DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
-    DEFAULT_RELEVANCE_THRESHOLD,
 )
 
 
@@ -26,11 +25,11 @@ class KnowledgeQueryRequest(BaseSchema):
         ge=1,
         description="Maximum number of relevant chunks to return.",
     )
-    relevance_threshold: float = Field(
-        default=DEFAULT_RELEVANCE_THRESHOLD,
+    relevance_threshold: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
-        description="Minimum cosine similarity threshold score.",
+        description="Minimum cosine similarity threshold score; None uses the workspace's configured calibration.",
     )
     prefetch_limit: int = Field(
         default=DEFAULT_PREFETCH_LIMIT,

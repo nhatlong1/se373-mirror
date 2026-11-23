@@ -6,11 +6,9 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import ValidationError
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from services.knowledge.retriever import (
-    DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
-    DEFAULT_RELEVANCE_THRESHOLD,
     KnowledgeRetriever,
     coalesce_retrieved_chunks,
 )
@@ -80,8 +78,10 @@ def test_retrieval_schemas_inherit_base_schema_and_roundtrip_json():
 
 
 def test_knowledge_retriever_default_constants():
-    """DEFAULT_RELEVANCE_THRESHOLD is 0.65 and DEFAULT_PREFETCH_LIMIT is 50."""
-    assert DEFAULT_RELEVANCE_THRESHOLD == 0.65
+    """The relevance default lives on AgentConfig (0.65 until calibrated); prefetch limit is 50."""
+    from core.config import load_agent_config
+
+    assert load_agent_config().kb_relevance_threshold == 0.65
     assert DEFAULT_PREFETCH_LIMIT == 50
 
 
@@ -844,8 +844,12 @@ def test_coalesce_retrieved_chunks_tracks_coalesced_chunk_indices_and_defaults_e
         }
     )
 
-    chunk_9 = RetrievedChunk(similarity=0.88, fused_rank=0, chunk_metadata=meta_a_primary)
-    chunk_2 = RetrievedChunk(similarity=0.79, fused_rank=2, chunk_metadata=meta_a_secondary)
+    chunk_9 = RetrievedChunk(
+        similarity=0.88, fused_rank=0, chunk_metadata=meta_a_primary
+    )
+    chunk_2 = RetrievedChunk(
+        similarity=0.79, fused_rank=2, chunk_metadata=meta_a_secondary
+    )
     assert chunk_9.coalesced_chunk_indices == []
 
     legacy_json = (
@@ -999,9 +1003,7 @@ def test_retriever_query_pins_single_version_during_shrinking_replacement_cutove
     )
 
     assert result.status == QueryStatus.RETRIEVED
-    policy_chunks = [
-        c for c in result.chunks if c.chunk_metadata.doc_id == "policy.md"
-    ]
+    policy_chunks = [c for c in result.chunks if c.chunk_metadata.doc_id == "policy.md"]
     assert len(policy_chunks) >= 1
     assert {c.chunk_metadata.content_sha256 for c in policy_chunks} == {"sha-v2"}
     for c in policy_chunks:
@@ -1021,13 +1023,17 @@ def test_retriever_query_pins_single_version_during_shrinking_replacement_cutove
         assert [c.chunk_metadata.chunk_index for c in policy_chunks] == [0, 1]
 
 
-def test_retriever_query_logging_severity_info_vs_debug(caplog: pytest.LogCaptureFixture):
+def test_retriever_query_logging_severity_info_vs_debug(
+    caplog: pytest.LogCaptureFixture,
+):
     """Normal query emits zero INFO logs; DEBUG emits start and completion with elapsed time and status."""
     mock_vs = MagicMock()
     mock_vs.hybrid_query.return_value = []
     mock_embedder = MagicMock()
     mock_embedder.embed_query.return_value = [0.1] * 4
-    mock_embedder.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+    mock_embedder.embed_sparse_query.return_value = SparseVector(
+        indices=[1], values=[1.0]
+    )
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_embedder)
 
@@ -1041,13 +1047,22 @@ def test_retriever_query_logging_severity_info_vs_debug(caplog: pytest.LogCaptur
         caplog.clear()
         res = retriever.query("ws-test", "giờ mở cửa")
         assert res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
-        debug_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+        debug_msgs = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG
+        ]
         assert len(debug_msgs) >= 2
         assert any("Executing knowledge query" in m for m in debug_msgs)
-        assert any("Completed knowledge query" in m and "INSUFFICIENT_KNOWLEDGE" in m and "ms" in m for m in debug_msgs)
+        assert any(
+            "Completed knowledge query" in m
+            and "INSUFFICIENT_KNOWLEDGE" in m
+            and "ms" in m
+            for m in debug_msgs
+        )
 
 
-def test_retriever_query_logs_error_with_exc_info_on_failure(caplog: pytest.LogCaptureFixture):
+def test_retriever_query_logs_error_with_exc_info_on_failure(
+    caplog: pytest.LogCaptureFixture,
+):
     """Unexpected failure during query emits ERROR with exc_info and re-raises."""
     mock_vs = MagicMock()
     mock_embedder = MagicMock()

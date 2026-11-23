@@ -18,19 +18,17 @@ Contract shared by the app (orchestrator/uc02.py, UC02_AGENT variable) and evals
 from __future__ import annotations
 
 import logging
-import os
 import time
 from functools import lru_cache
 from typing import Any
 
+from core.config import load_agent_config, load_brand_voice
+from core.llm import build_chat_model
 from services.knowledge.citation import (
     CitationVerifier,
     CitedAnswerDraft,
 )
-from services.knowledge.retriever import (
-    DEFAULT_RELEVANCE_THRESHOLD,
-    KnowledgeRetriever,
-)
+from services.knowledge.retriever import KnowledgeRetriever
 from services.knowledge.schemas import QueryStatus, RetrievedChunk
 
 from .prompt import RETRY_FEEDBACK, SYSTEM_PROMPT, USER_TEMPLATE
@@ -40,45 +38,16 @@ logger = logging.getLogger("bizcare.uc02")
 
 NO_INFO_REPLY = (
     "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "
-    "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để shop liên hệ lại thì cứ nhắn em nhé."
+    "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
 )
 
 TOP_K = 5  # số chunk trả về (Recall@5) và cũng là số nguồn đưa cho LLM, nên mọi trích dẫn đều nằm trong top-5
-MAX_ATTEMPTS = 2  # 1 lần viết + tối đa 1 lần sửa theo lỗi của validator
 SHORT_FOLLOWUP_WORDS = 5
 
 
-DEFAULT_LLM_TIMEOUT_S = 120.0
-DEFAULT_LLM_MAX_RETRIES = 2
-
-_RAW_LLM_TIMEOUT_S = os.getenv("UC02_LLM_TIMEOUT_S") or os.getenv("EVAL_LLM_TIMEOUT_S")
-LLM_TIMEOUT_S = float(_RAW_LLM_TIMEOUT_S) if _RAW_LLM_TIMEOUT_S else DEFAULT_LLM_TIMEOUT_S
-_RAW_LLM_MAX_RETRIES = os.getenv("UC02_LLM_MAX_RETRIES") or os.getenv("EVAL_LLM_MAX_RETRIES")
-LLM_MAX_RETRIES = int(_RAW_LLM_MAX_RETRIES) if _RAW_LLM_MAX_RETRIES else DEFAULT_LLM_MAX_RETRIES
-LLM_MODEL = os.getenv("UC02_MODEL") or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-LLM_BASE_URL = os.getenv("OPENAI_BASE_URL") or None
-LLM_API_KEY = os.getenv("OPENAI_API_KEY") or None
-
-
 def _default_llm():
-    from langchain_openai import ChatOpenAI
-
-    if LLM_TIMEOUT_S <= 0:
-        raise ValueError(f"UC02 LLM timeout must be > 0, got {LLM_TIMEOUT_S!r}")
-    if LLM_MAX_RETRIES <= 0:
-        raise ValueError(f"UC02 LLM max_retries must be > 0, got {LLM_MAX_RETRIES!r}")
-
-    kwargs: dict[str, Any] = {
-        "model": LLM_MODEL,
-        "temperature": 0.0,
-        "timeout": LLM_TIMEOUT_S,
-        "max_retries": LLM_MAX_RETRIES,
-    }
-    if LLM_BASE_URL:
-        kwargs["base_url"] = LLM_BASE_URL
-    if LLM_API_KEY:
-        kwargs["api_key"] = LLM_API_KEY
-    return ChatOpenAI(**kwargs)
+    cfg = load_agent_config()
+    return build_chat_model(cfg, model=cfg.uc02_model or cfg.llm_model)
 
 
 @lru_cache(maxsize=1)
@@ -126,8 +95,8 @@ class FaqAgent:
         verifier: CitationVerifier | None = None,
         business_name: str | None = None,
         top_k: int = TOP_K,
-        relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
-        max_attempts: int = MAX_ATTEMPTS,
+        relevance_threshold: float | None = None,
+        max_attempts: int | None = None,
         coalesce: bool = True,
         max_chunks_per_doc: int = 3,
     ) -> None:
@@ -136,6 +105,8 @@ class FaqAgent:
                 f"max_chunks_per_doc must be >= 1, got {max_chunks_per_doc!r}"
             )
         self.workspace_id = workspace_id
+        # Threshold set by the business owner (agent.yaml, BizCare §2.2.b); repair rounds from MAX_REPAIR_ROUNDS.
+        cfg = load_agent_config(workspace_id)
         # Eval dùng namespace riêng (eval-<run>-<ws>); app dùng chính workspace_id.
         self.namespace = kb_namespace or workspace_id
         if retriever is None:
@@ -147,10 +118,18 @@ class FaqAgent:
         self._structured = None
         self._business_name = business_name
         self.top_k = top_k
-        self.relevance_threshold = relevance_threshold
-        self.max_attempts = max_attempts
+        self.relevance_threshold = (
+            cfg.kb_relevance_threshold
+            if relevance_threshold is None
+            else relevance_threshold
+        )
+        # 1 lần viết + tối đa max_repair_rounds lần sửa theo lỗi của validator
+        self.max_attempts = (
+            1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
+        )
         self.coalesce = coalesce
         self.max_chunks_per_doc = max_chunks_per_doc
+        self._brand_voice: str | None = None
 
     # ------------------------------------------------------------------ parts
     @property
@@ -158,6 +137,12 @@ class FaqAgent:
         if self._business_name is None:
             self._business_name = _business_name(self.workspace_id)
         return self._business_name
+
+    @property
+    def brand_voice(self) -> str:
+        if self._brand_voice is None:
+            self._brand_voice = load_brand_voice(self.workspace_id)
+        return self._brand_voice
 
     @property
     def structured(self):
@@ -182,7 +167,12 @@ class FaqAgent:
         problems: str,
     ) -> CitedAnswerDraft | None:
         messages = [
-            ("system", SYSTEM_PROMPT.format(business_name=self.business_name)),
+            (
+                "system",
+                SYSTEM_PROMPT.format(
+                    business_name=self.business_name, brand_voice=self.brand_voice
+                ),
+            ),
             (
                 "human",
                 USER_TEMPLATE.format(

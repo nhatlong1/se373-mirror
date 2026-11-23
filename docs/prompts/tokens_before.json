@@ -1,0 +1,62 @@
+{
+ "uc01_classify/moc-mien-florist": {
+  "system": 609,
+  "user": 58,
+  "schema": 416,
+  "total": 1083
+ },
+ "uc01_classify/iron-viet-fitness": {
+  "system": 614,
+  "user": 58,
+  "schema": 416,
+  "total": 1088
+ },
+ "uc02_draft/moc-mien-florist": {
+  "system": 330,
+  "user": 230,
+  "schema": 182,
+  "total": 742
+ },
+ "uc02_draft/iron-viet-fitness": {
+  "system": 327,
+  "user": 230,
+  "schema": 182,
+  "total": 739
+ },
+ "uc03_cold_turn/moc-mien-florist": {
+  "system": 765,
+  "user": 3,
+  "schema": 3934,
+  "total": 4702
+ },
+ "uc03_cold_turn/iron-viet-fitness": {
+  "system": 738,
+  "user": 3,
+  "schema": 3629,
+  "total": 4370
+ },
+ "uc03_warm_turn/moc-mien-florist": {
+  "system": 1230,
+  "user": 42,
+  "schema": 3934,
+  "total": 5206
+ },
+ "uc03_warm_turn/iron-viet-fitness": {
+  "system": 1203,
+  "user": 42,
+  "schema": 3629,
+  "total": 4874
+ },
+ "uc06_compaction/moc-mien-florist": {
+  "system": 457,
+  "user": 0,
+  "schema": 0,
+  "total": 457
+ },
+ "uc06_compaction/iron-viet-fitness": {
+  "system": 457,
+  "user": 0,
+  "schema": 0,
+  "total": 457
+ }
+}

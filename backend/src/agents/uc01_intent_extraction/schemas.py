@@ -13,7 +13,7 @@ from enum import StrEnum
 
 from pydantic import Field
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 
 
 class Intent(StrEnum):
@@ -77,12 +77,14 @@ class Entities(BaseSchema):
 class LLMIntentOutput(BaseSchema):
     """Structured output of the model."""
 
+    # `rationale` comes FIRST: structured output is generated in field order, so the model states what the
+    # customer wants before it picks labels (a one-sentence chain of thought).
+    rationale: str = ""
     intents: list[Intent] = Field(min_length=1, max_length=3)
     primary_intent: Intent
     entities: Entities = Field(default_factory=Entities)
     sentiment: Sentiment = Sentiment.NEUTRAL
     confidence: float = Field(ge=0.0, le=1.0)
-    rationale: str = ""
 
 
 class IntentResult(BaseSchema):

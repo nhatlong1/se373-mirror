@@ -235,6 +235,7 @@ class KnowledgeEmbedder:
         indexing_prompt: str | None = None,
         task_prompts: dict[str, str | None] | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
+        timeout_seconds: float | None = None,
     ) -> None:
         """Initialize the dense and sparse embedding clients.
 
@@ -249,7 +250,8 @@ class KnowledgeEmbedder:
             use_task_prompting: Optional override for task prompt interpolation.
             indexing_prompt: Optional override for the indexing prompt template.
             task_prompts: Optional mapping of task identifiers to prompt templates.
-            max_retries: Maximum retry attempts per embedding call.
+            max_retries: Maximum retry attempts per embedding call; defaults to settings.
+            timeout_seconds: Per-call timeout; defaults to settings.
 
         Raises:
             ValueError: If the endpoint URL or model name resolves to empty.
@@ -523,7 +525,9 @@ class KnowledgeEmbedder:
             with self.slot_gate.batch_slot():
                 batch_vectors = self._retry_embed_call(
                     "embed_texts",
-                    lambda current_batch=batch: self._client.embed_documents(current_batch),
+                    lambda current_batch=batch: self._client.embed_documents(
+                        current_batch
+                    ),
                 )
             elapsed = time.perf_counter() - t0
             if elapsed > 5.0:

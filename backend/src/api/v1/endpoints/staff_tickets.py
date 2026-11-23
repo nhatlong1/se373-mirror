@@ -19,9 +19,10 @@ from pydantic import Field
 
 from core.exceptions import BadRequestError, NotFoundError
 from observability.storage import get_run_trace
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from schemas.ticket import (
     STATUS_LABELS,
+    Channel,
     HistoryEntry,
     Priority,
     Ticket,
@@ -47,6 +48,7 @@ class StaffTicketSummary(BaseSchema):
     summary: str
     status: TicketStatus
     status_label: str
+    channel: Channel = Channel.WIDGET
     customer_ref: str
     customer_phone: str
     related_order_or_booking: str | None = None
@@ -72,6 +74,7 @@ class StaffTicketDetail(BaseSchema):
     related_order_or_booking: str | None = None
     status: TicketStatus
     status_label: str
+    channel: Channel = Channel.WIDGET
     customer_ref: str
     customer_phone: str
     verified_customer_info: dict[str, Any] = Field(default_factory=dict)
@@ -152,6 +155,7 @@ def list_staff_tickets(
             summary=t.summary,
             status=t.status,
             status_label=STATUS_LABELS.get(t.status, str(t.status)),
+            channel=t.channel,
             customer_ref=t.customer_ref,
             customer_phone=mask_phone(t.customer_ref),
             related_order_or_booking=t.related_order_or_booking,
@@ -212,6 +216,7 @@ def get_staff_ticket_detail(
         related_order_or_booking=ticket.related_order_or_booking,
         status=ticket.status,
         status_label=STATUS_LABELS.get(ticket.status, str(ticket.status)),
+        channel=ticket.channel,
         customer_ref=ticket.customer_ref,
         customer_phone=mask_phone(ticket.customer_ref),
         verified_customer_info=verified_info,
@@ -275,6 +280,7 @@ def transition_staff_ticket(
         related_order_or_booking=updated.related_order_or_booking,
         status=updated.status,
         status_label=STATUS_LABELS.get(updated.status, str(updated.status)),
+        channel=updated.channel,
         customer_ref=updated.customer_ref,
         customer_phone=mask_phone(updated.customer_ref),
         verified_customer_info=verified_info,

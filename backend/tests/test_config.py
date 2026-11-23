@@ -160,7 +160,7 @@ def test_settings_invalid_port():
 
 
 def test_get_settings_cached():
-    """Verify get_settings returns the singleton SETTINGS constant."""
+    """Verify get_settings returns the cached settings instance."""
     s1 = get_settings()
     s2 = get_settings()
     assert s1 is s2

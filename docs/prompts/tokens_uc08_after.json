@@ -1,0 +1,50 @@
+{
+ "uc08_extract_policy/moc-mien-florist": {
+  "system": 387,
+  "user": 388,
+  "schema": 311,
+  "total": 1086
+ },
+ "uc08_extract_policy/iron-viet-fitness": {
+  "system": 387,
+  "user": 408,
+  "schema": 311,
+  "total": 1106
+ },
+ "uc08_extract_voice/moc-mien-florist": {
+  "system": 369,
+  "user": 323,
+  "schema": 286,
+  "total": 978
+ },
+ "uc08_extract_voice/iron-viet-fitness": {
+  "system": 369,
+  "user": 306,
+  "schema": 286,
+  "total": 961
+ },
+ "uc08_review/moc-mien-florist": {
+  "system": 479,
+  "user": 1138,
+  "schema": 389,
+  "total": 2006
+ },
+ "uc08_review/iron-viet-fitness": {
+  "system": 479,
+  "user": 1102,
+  "schema": 389,
+  "total": 1970
+ },
+ "uc08_revise/moc-mien-florist": {
+  "system": 161,
+  "user": 392,
+  "schema": 0,
+  "total": 553
+ },
+ "uc08_revise/iron-viet-fitness": {
+  "system": 161,
+  "user": 396,
+  "schema": 0,
+  "total": 557
+ }
+}

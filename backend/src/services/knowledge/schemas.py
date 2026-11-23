@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import Field
 from qdrant_client import models
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 
 
 class DocType(StrEnum):
@@ -428,9 +428,7 @@ class OperationErrorCode(StrEnum):
 class ErrorInfo(BaseSchema):
     """Stable error details for failed operation events."""
 
-    code: OperationErrorCode = Field(
-        description="Stable machine-readable error code."
-    )
+    code: OperationErrorCode = Field(description="Stable machine-readable error code.")
     message: str = Field(description="Human-readable safe error message.")
 
 
@@ -628,5 +626,3 @@ class CitationVerificationResult(BaseSchema):
         default_factory=list,
         description="Verification errors in Vietnamese for retry feedback.",
     )
-
-

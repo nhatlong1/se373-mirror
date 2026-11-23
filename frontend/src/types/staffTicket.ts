@@ -11,6 +11,8 @@ export type TicketStatus =
 
 export type TicketPriority = "urgent" | "high" | "normal" | "low";
 
+export type TicketChannel = "widget" | "messenger" | string;
+
 export interface HistoryEntry {
   at: string;
   actor: "agent" | "staff" | "system" | "customer";
@@ -29,6 +31,7 @@ export interface StaffTicketSummary {
   summary: string;
   status: TicketStatus;
   status_label: string;
+  channel?: TicketChannel;
   customer_ref: string;
   customer_phone: string;
   related_order_or_booking?: string | null;
@@ -87,6 +90,11 @@ export const PRIORITY_LABELS_VI: Record<TicketPriority, string> = {
   low: "Thấp",
 };
 
+export const CHANNEL_LABELS_VI: Record<string, string> = {
+  widget: "Kênh: widget",
+  messenger: "Kênh: messenger",
+};
+
 export const PRIORITY_COLORS: Record<TicketPriority, { bg: string; text: string; border: string }> = {
   urgent: { bg: "bg-red-500/10", text: "text-red-600 dark:text-red-400", border: "border-red-500/30" },
   high: { bg: "bg-amber-500/10", text: "text-amber-600 dark:text-amber-400", border: "border-amber-500/30" },
@@ -112,4 +120,3 @@ export const ALLOWED_STAFF_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
   resolved: ["closed", "in_progress"],
   closed: [], // Final state
 };
-

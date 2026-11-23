@@ -24,6 +24,14 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
 
+      # Config audit: no hardcoded workspace id / limit / URL / model in backend/src (outside core/config.py)
+      - name: No hardcoded config
+        run: python backend/scripts/check_hardcoded_config.py
+
+      # 5 skills: full contract, no business data, no arbitrary-command scripts (BizCare §4.2)
+      - name: Skills contract
+        run: python backend/scripts/check_skills.py
+
       - name: Detect secrets
         run: |
           git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline --exclude-files '.*\.lock$' --exclude-files '.*-lock\.yaml$' --exclude-files 'package-lock\.json'
@@ -47,4 +55,4 @@ jobs:
         env:
           OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
         run: |
-          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc01_workflow.py backend/tests/test_uc03_agent.py backend/tests/tools/test_ticket_*.py backend/tests/orchestrator backend/tests/integration/test_orchestrator_e2e.py backend/tests/uc02
+          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc01_workflow.py backend/tests/test_uc03_agent.py backend/tests/tools/test_ticket_*.py backend/tests/orchestrator backend/tests/integration/test_orchestrator_e2e.py backend/tests/uc02 backend/tests/test_config_driven.py backend/tests/widget

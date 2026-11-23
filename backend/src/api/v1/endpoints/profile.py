@@ -16,7 +16,7 @@ from memory.customer_profile import (
     default_profile_store,
     log_profile_audit_event,
 )
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from schemas.common import TenantContext
 
 logger = logging.getLogger("bizcare.api.profile")
@@ -29,13 +29,23 @@ class CustomerProfileResponse(BaseSchema):
     workspace_id: str = Field(..., description="Tenant workspace identifier")
     customer_id: str = Field(..., description="Customer phone number or ID")
     full_name: str | None = Field(default=None, description="Customer full name")
-    salutation: str | None = Field(default=None, description="Customer preferred salutation")
-    preferred_services: list[str] = Field(default_factory=list, description="Frequent services / preferences")
-    ticket_history: list[str] = Field(default_factory=list, description="Associated support tickets")
-    attributes: dict[str, Any] = Field(default_factory=dict, description="Allowlisted custom attributes")
+    salutation: str | None = Field(
+        default=None, description="Customer preferred salutation"
+    )
+    preferred_services: list[str] = Field(
+        default_factory=list, description="Frequent services / preferences"
+    )
+    ticket_history: list[str] = Field(
+        default_factory=list, description="Associated support tickets"
+    )
+    attributes: dict[str, Any] = Field(
+        default_factory=dict, description="Allowlisted custom attributes"
+    )
     created_at: str = Field(..., description="Profile creation timestamp")
     updated_at: str = Field(..., description="Profile update timestamp")
-    last_interaction_at: str = Field(..., description="Most recent interaction timestamp")
+    last_interaction_at: str = Field(
+        ..., description="Most recent interaction timestamp"
+    )
     retention_days: int = Field(..., description="Retention window in days")
 
     @classmethod
@@ -87,7 +97,9 @@ def get_customer_profile(
             detail=f"Cross-tenant access forbidden: caller workspace '{tenant.workspace_id}' cannot access workspace '{workspace_id}'."
         )
 
-    profile = profile_store.get_profile(workspace_id=workspace_id, customer_id=customer_id, check_retention=True)
+    profile = profile_store.get_profile(
+        workspace_id=workspace_id, customer_id=customer_id, check_retention=True
+    )
     if profile is None:
         raise NotFoundError(
             detail=f"Customer profile for '{customer_id}' was not found or has expired after retention window in workspace '{workspace_id}'."

@@ -7,7 +7,7 @@ This document specifies the request and response data validation models used by 
 The `schemas.kb` module defines structured payload schemas for batch directory ingestion, document version rollback, operation cancellation, and administrative state reconciliation. All models inherit from `BaseSchema`, enforcing whitespace stripping, alias population, and strict rejection of undocumented fields.
 
 - Source path: [src/schemas/kb.py](../../../src/schemas/kb.py)
-- Dependencies: `typing.Any`, `pydantic.Field`, [src/schemas/base.py](../../../src/schemas/base.py)
+- Dependencies: `typing.Any`, `pydantic.Field`, [src/core/base_schema.py](../../../src/core/base_schema.py)
 
 ## Class specification: IngestDirectoryRequest
 

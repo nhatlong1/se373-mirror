@@ -25,7 +25,6 @@ from services.knowledge.reporter import ThreadSafeReporter
 from services.knowledge.retriever import (
     DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
-    DEFAULT_RELEVANCE_THRESHOLD,
     KnowledgeRetriever,
 )
 from services.knowledge.schemas import (
@@ -798,7 +797,7 @@ class KnowledgeService:
         workspace_id: str,
         query_text: str,
         top_k: int = 5,
-        relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
+        relevance_threshold: float | None = None,
         prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
         method: Literal["hybrid", "dense", "sparse"] = "hybrid",
         task: str = "search",
@@ -811,7 +810,8 @@ class KnowledgeService:
             workspace_id: Tenant workspace identifier.
             query_text: Raw user question/query text.
             top_k: Maximum number of relevant chunks to return (>= 1).
-            relevance_threshold: Minimum cosine similarity score in [0.0, 1.0].
+            relevance_threshold: Minimum cosine similarity score in [0.0, 1.0]; None uses the
+                workspace's configured calibration.
             prefetch_limit: Number of candidates to prefetch per branch (>= top_k).
             method: Retrieval method: 'hybrid', 'dense', or 'sparse'.
             task: Task prompting prefix identifier.

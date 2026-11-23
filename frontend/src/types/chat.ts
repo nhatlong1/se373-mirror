@@ -1,7 +1,21 @@
 /**
  * Standardized API Data Contract for BizCare AI Helpdesk
- * Task P1-T3: Minimal Web Chat Widget & Mock Client Placeholder
+ * Task P1-T3, P3-T13: Widget Streaming/Typing, Support Ticket, Domain Allowlist, Telegram-style Quick Menu
  */
+
+export interface QuickMenuItem {
+  id: string;
+  label: string;
+  description?: string;
+  /** Menu con (nhánh chọn tiếp kiểu Telegram inline keyboard) */
+  children?: QuickMenuItem[];
+  /** Câu trả lời cố định đã kiểm chứng (fix cứng để không phải đi qua regex phân tích) */
+  answer?: string;
+  /** Hành động trực tiếp khi chọn mục */
+  action?: "open_support_ticket" | "ask_agent";
+  /** Câu gợi ý gửi lên agent nếu chọn action = "ask_agent" */
+  agentPrompt?: string;
+}
 
 export interface ChatRequestPayload {
   workspace_id: string;
@@ -54,4 +68,28 @@ export interface ChatSessionState {
   isReady: boolean;
   isLoading: boolean;
   error: string | null;
+}
+
+export interface CreateSupportTicketPayload {
+  workspace_id: string;
+  session_id: string;
+  phone: string;
+  customer_name?: string | null;
+  summary: string;
+  details?: string | null;
+  category?: string;
+}
+
+export interface CreateSupportTicketResponse {
+  ticket_id: string;
+  message: string;
+  status: string;
+  created_at: string;
+}
+
+export interface WidgetConfigResponse {
+  workspace_id: string;
+  public_key: string;
+  allowed: boolean;
+  allowed_domains: string[];
 }

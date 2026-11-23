@@ -10,9 +10,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+import httpx
 from pydantic import ValidationError
 
 from business_api.contract import BusinessMeta, Endpoint
+from core.config import load_agent_config, workspace_file
 from tools.api_client import BusinessApiClient
 
 
@@ -28,16 +30,68 @@ class Workspace:
 
 
 _loaded: dict[str, Workspace] = {}
+META_FILE = "meta.json"
 
 
 def workspace_urls() -> dict[str, str]:
-    """WORKSPACE_API_URLS="moc-mien-florist=http://127.0.0.1:8010,iron-viet-fitness=http://..."."""
+    """WORKSPACE_API_URLS="<workspace_id>=<base url>,<workspace_id>=<base url>" (see .env.example)."""
     pairs = (
         item.split("=", 1)
         for item in os.getenv("WORKSPACE_API_URLS", "").split(",")
-        if item
+        if "=" in item
     )
     return {ws.strip(): url.strip() for ws, url in pairs}
+
+
+def api_client_for(workspace_id: str, url: str) -> BusinessApiClient:
+    """Client with the workspace's limits and (unsealed) API token from the agent config."""
+    cfg = load_agent_config(workspace_id)
+    return BusinessApiClient(
+        url,
+        timeout=cfg.tool_timeout_seconds,
+        max_retries=cfg.tool_max_retries,
+        token=cfg.business_api_token,
+    )
+
+
+def _offline_client() -> BusinessApiClient:
+    """No API address configured: every call fails as 'cannot connect' without touching the network."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no API address configured", request=request)
+
+    return BusinessApiClient(
+        "http://offline.invalid",
+        max_retries=0,
+        http_client=httpx.Client(
+            base_url="http://offline.invalid", transport=httpx.MockTransport(refuse)
+        ),
+    )
+
+
+def _local_meta(workspace_id: str) -> BusinessMeta | None:
+    """The business's own description saved next to its config (used when its API is down)."""
+    path = workspace_file(workspace_id, META_FILE)
+    if not path.is_file():
+        return None
+    try:
+        return BusinessMeta.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError:
+        return None
+
+
+def _read_meta(
+    workspace_id: str, api: BusinessApiClient
+) -> tuple[BusinessMeta | None, str]:
+    resp = api.get(f"/{Endpoint.META}")
+    if not resp.ok:
+        return None, resp.message or ""
+    try:
+        return BusinessMeta.model_validate(resp.data), ""
+    except ValidationError as exc:
+        raise WorkspaceUnavailable(
+            f"/meta của {workspace_id!r} sai chuẩn: {exc}"
+        ) from exc
 
 
 def load_workspace(
@@ -48,81 +102,24 @@ def load_workspace(
     if cache and not refresh and workspace_id in _loaded:
         return _loaded[workspace_id]
 
-    meta: BusinessMeta | None = None
-    url = workspace_urls().get(workspace_id)
-
     if api is not None:
-        resp = api.get(f"/{Endpoint.META}")
-        if not resp.ok:
+        meta, error = _read_meta(workspace_id, api)
+        if meta is None:
             raise WorkspaceUnavailable(
-                f"Không đọc được /meta của {workspace_id!r}: {resp.message}"
+                f"Không đọc được /meta của {workspace_id!r}: {error}"
             )
-        try:
-            meta = BusinessMeta.model_validate(resp.data)
-        except ValidationError as exc:
-            raise WorkspaceUnavailable(
-                f"/meta của {workspace_id!r} sai chuẩn: {exc}"
-            ) from exc
-    elif url is not None:
-        api = BusinessApiClient(url)
-        resp = api.get(f"/{Endpoint.META}")
-        if resp.ok:
-            try:
-                meta = BusinessMeta.model_validate(resp.data)
-            except ValidationError as exc:
-                raise WorkspaceUnavailable(
-                    f"/meta của {workspace_id!r} sai chuẩn: {exc}"
-                ) from exc
-        else:
-            from pathlib import Path
-
-            candidates = [
-                Path(__file__).resolve().parents[3]
-                / "mock_apis"
-                / "data"
-                / workspace_id
-                / "meta.json",
-                Path("mock_apis/data") / workspace_id / "meta.json",
-            ]
-            for p in candidates:
-                if p.exists():
-                    try:
-                        meta = BusinessMeta.model_validate_json(
-                            p.read_text(encoding="utf-8")
-                        )
-                        break
-                    except Exception:  # noqa: BLE001, S110
-                        pass
-            if meta is None:
-                raise WorkspaceUnavailable(
-                    f"Không đọc được /meta của {workspace_id!r}: {resp.message}"
-                )
     else:
-        # Fallback to local meta.json file only if no server is configured
-        from pathlib import Path
-
-        candidates = [
-            Path(__file__).resolve().parents[3]
-            / "mock_apis"
-            / "data"
-            / workspace_id
-            / "meta.json",
-            Path("mock_apis/data") / workspace_id / "meta.json",
-        ]
-        for p in candidates:
-            if p.exists():
-                try:
-                    meta = BusinessMeta.model_validate_json(
-                        p.read_text(encoding="utf-8")
-                    )
-                    api = BusinessApiClient("http://127.0.0.1:8001")
-                    break
-                except Exception:  # noqa: BLE001, S110
-                    pass
-
-        if meta is None or api is None:
+        url = workspace_urls().get(workspace_id)
+        if url is not None:
+            api = api_client_for(workspace_id, url)
+            meta, error = _read_meta(workspace_id, api)
+        else:
+            api, meta, error = _offline_client(), None, "chưa cấu hình địa chỉ API"
+        # API tắt / chưa cấu hình: vẫn dùng được mô tả doanh nghiệp đã lưu (tool sẽ báo api_unavailable).
+        meta = meta or _local_meta(workspace_id)
+        if meta is None:
             raise WorkspaceUnavailable(
-                f"Chưa cấu hình địa chỉ API cho workspace {workspace_id!r}."
+                f"Không đọc được /meta của {workspace_id!r}: {error}"
             )
 
     if meta.workspace_id != workspace_id:

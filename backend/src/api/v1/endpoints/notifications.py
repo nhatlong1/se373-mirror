@@ -12,7 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from api.deps import _validate_workspace_id
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from tools.ticket_service import default_ticket_service
 
 router = APIRouter()

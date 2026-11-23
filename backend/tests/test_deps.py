@@ -46,10 +46,10 @@ def test_tenant_context_success():
     client = TestClient(create_deps_app())
     response = client.get(
         "/tenant-protected",
-        headers={HEADER_WORKSPACE_ID: "tenant_abc_123"},
+        headers={HEADER_WORKSPACE_ID: "tenant-abc-123"},
     )
     assert response.status_code == 200
-    assert response.json() == {"workspace_id": "tenant_abc_123"}
+    assert response.json() == {"workspace_id": "tenant-abc-123"}
 
 
 def test_tenant_context_missing_header():
@@ -103,10 +103,10 @@ def test_optional_tenant_context_provided():
     client = TestClient(create_deps_app())
     response = client.get(
         "/tenant-optional",
-        headers={HEADER_WORKSPACE_ID: "tenant_opt_999"},
+        headers={HEADER_WORKSPACE_ID: "tenant-opt-999"},
     )
     assert response.status_code == 200
-    assert response.json() == {"workspace_id": "tenant_opt_999"}
+    assert response.json() == {"workspace_id": "tenant-opt-999"}
 
 
 def test_optional_tenant_context_omitted():
