@@ -12,6 +12,7 @@ from typing import Any
 from services.knowledge.schemas import (
     CitationVerificationResult,
     CitedAnswerDraft,
+    DocType,
     DraftCitation,
     FaqDraft,
     RetrievedChunk,
@@ -214,7 +215,9 @@ def check_citations(
         if key in seen:
             continue
         seen.add(key)
-        texts.append(clean)
+        # CSV rows use commas as field separators, not digit separators. Replace them
+        # before numeric grounding so adjacent numeric fields stay distinct.
+        texts.append(clean.replace(",", " ") if meta.doc_type == DocType.CSV else clean)
         cites.append(
             {
                 "doc_id": meta.doc_id,

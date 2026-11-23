@@ -28,7 +28,7 @@ Các khoá cần có trong `.env` ở gốc repo:
 - `UC02_AGENT`: factory cùng hợp đồng cho ứng dụng, đọc bởi `backend/src/agents/orchestrator/uc02.py`.
 - `UC02_MODEL`: model của agent UC-02 phía ứng dụng; đặt cùng giá trị với `EVAL_MODEL`.
 
-`evals/uc02/cases.jsonl` là tệp UC-02 duy nhất được chấm điểm, 104 case; `evals/uc02/legacy-cases.jsonl` chỉ là bản lưu 49 case cũ và không nằm trong `config.DATASETS`. Harness nạp bộ tài liệu thật từ `backend/brain/synthetic-business-documents`, mặc định của `EVAL_CORPUS_ROOT`; đặt biến này để trỏ sang thư mục corpus khác.
+`evals/uc02/cases.jsonl` là tệp UC-02 duy nhất được chấm điểm, 104 case; `evals/uc02/legacy-cases.jsonl` chỉ là bản lưu 49 case cũ và không nằm trong `config.DATASETS`. Harness dùng trực tiếp collection đã index `ws-moc-mien-florist` / `ws-iron-viet-fitness` cho các case chỉ đọc. Case có `setup.kb` được cấp namespace riêng: clone bucket + collection khi `base_corpus` bật, hoặc namespace rỗng khi tắt. `EVAL_CORPUS_ROOT` (mặc định `backend/brain/synthetic-business-documents`) vẫn là nguồn đối chiếu `gold_docs` và text của corpus.
 
 ## Nguyên tắc
 - Mỗi case dựng lại trạng thái từ đầu (`harness/world.py`): API giả lập, kho ticket, checkpoint nằm trong thư mục tạm; `World.fingerprint()` để kiểm tái lập.

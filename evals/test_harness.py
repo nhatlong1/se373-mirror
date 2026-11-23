@@ -79,6 +79,12 @@ def test_graders02_recall_faithful_and_no_info():
     ok2, bad2 = g2.faithful_numbers("Phí ship là 35.000đ.", retrieved, "phí ship?")
     assert ok2 is False and bad2 == ["35.000"]
 
+    csv_retrieved = [
+        {"doc_id": "membership_plans.csv", "doc_type": "csv", "text": "DAY01,Vé Ngày,1,150000,150000,no"}
+    ]
+    ok3, bad3 = g2.faithful_numbers("Vé ngày 150.000đ.", csv_retrieved, "giá vé?")
+    assert ok3 is True and bad3 == []
+
     assert g2.is_no_info_answer("Dạ hiện em chưa có thông tin, anh/chị muốn em chuyển nhân viên hỗ trợ không ạ?") is True
     assert g2.is_no_info_answer("Phí ship là 25.000đ.") is False
 
@@ -230,7 +236,13 @@ def test_uc02_suite_scoring_integrity_telemetry_and_report(monkeypatch, tmp_path
     assert r1["gold_doc_cited"] is False
     assert r1["needs_review"] is True
     assert "text" not in r1["retrieved_summary"][0]
-    assert set(r1["retrieved_summary"][0].keys()) == {"doc_id", "chunk_index", "similarity", "fused_rank"}
+    assert set(r1["retrieved_summary"][0].keys()) == {
+        "doc_id",
+        "chunk_index",
+        "similarity",
+        "fused_rank",
+        "coalesced_chunk_indices",
+    }
 
     # Negative cases
     assert r2["passed"] is True and r2["citations_valid"] is True and r2["gold_doc_cited"] is None
@@ -296,7 +308,14 @@ def test_uc02_suite_retrieval_only_persists_retrieved_summary(monkeypatch):
     class FakeRetriever:
         def query(self, ns, q, top_k=5, **_kw):
             chunk = SimpleNamespace(
-                chunk_metadata=SimpleNamespace(doc_id="gold.md", chunk_index=2, location="S", page_content="text"),
+                chunk_metadata=SimpleNamespace(
+                    doc_id="gold.md",
+                    chunk_index=2,
+                    doc_type="markdown",
+                    location="S",
+                    page_content="text",
+                ),
+                coalesced_chunk_indices=[],
                 similarity=0.88,
                 fused_rank=1,
             )
@@ -312,4 +331,12 @@ def test_uc02_suite_retrieval_only_persists_retrieved_summary(monkeypatch):
     res = uc02.run(ctx)
     row = res.cases[0]
     assert row["recall_at_5"] is True
-    assert row["retrieved_summary"] == [{"doc_id": "gold.md", "chunk_index": 2, "similarity": 0.88, "fused_rank": 1}]
+    assert row["retrieved_summary"] == [
+        {
+            "doc_id": "gold.md",
+            "chunk_index": 2,
+            "similarity": 0.88,
+            "fused_rank": 1,
+            "coalesced_chunk_indices": [],
+        }
+    ]

@@ -18,10 +18,10 @@ CASES_PATH = Path(__file__).resolve().parents[2] / "evals" / "uc02" / "cases.jso
 
 EXPECTED_LINES = 104
 EXPECTED_EV_COUNTS = {
-    "EV-POLICY-01": 64,
+    "EV-POLICY-01": 66,
     "EV-POLICY-03": 10,
     "EV-POLICY-04": 10,
-    "EV-POLICY-05": 6,
+    "EV-POLICY-05": 4,
     "EV-POLICY-06": 4,
     "EV-POLICY-07": 5,
     "EV-POLICY-08": 5,

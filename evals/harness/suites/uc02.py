@@ -67,6 +67,7 @@ def _summarize_retrieved(retrieved: list[dict[str, Any]]) -> list[dict[str, Any]
             "chunk_index": r.get("chunk_index"),
             "similarity": r.get("similarity"),
             "fused_rank": r.get("fused_rank"),
+            "coalesced_chunk_indices": r.get("coalesced_chunk_indices"),
         }
         for r in retrieved
     ]
@@ -192,20 +193,20 @@ def run(ctx: Ctx) -> SuiteResult:
             static_workspaces.append(c["workspace"])
     try:
         for ws in static_workspaces:
-            t_ingest = time.perf_counter()
-            logger.info("UC-02 workspace ingestion started (workspace=%s)", ws)
-            print(f"  [kb] {ws}: ingesting workspace...", flush=True)
+            t_warm = time.perf_counter()
+            logger.info("UC-02 workspace preparation started (workspace=%s)", ws)
+            print(f"  [kb] {ws}: using pre-indexed workspace...", flush=True)
             warm_ns = kb.rebuild(ws, None)
-            ingest_s = time.perf_counter() - t_ingest
+            warm_s = time.perf_counter() - t_warm
             doc_count = len(kb.doc_ids(warm_ns))
             logger.info(
-                "UC-02 workspace ingestion completed (workspace=%s, docs=%d, elapsed_s=%.2f)",
+                "UC-02 workspace preparation completed (workspace=%s, docs=%d, elapsed_s=%.2f)",
                 ws,
                 doc_count,
-                ingest_s,
+                warm_s,
             )
-            res.notes.append(f"KB {ws}: {doc_count} tài liệu ({ingest_s:.2f}s)")
-            print(f"  [kb] {ws}: {doc_count} docs ingested in {ingest_s:.2f}s", flush=True)
+            res.notes.append(f"KB {ws}: {doc_count} tài liệu ({warm_s:.2f}s)")
+            print(f"  [kb] {ws}: {doc_count} docs ready in {warm_s:.2f}s", flush=True)
 
         for idx, case in enumerate(ordered_cases, 1):
             active_case_id = case["id"]
@@ -341,6 +342,8 @@ def run(ctx: Ctx) -> SuiteResult:
                         {
                             "doc_id": hit.chunk_metadata.doc_id,
                             "chunk_index": hit.chunk_metadata.chunk_index,
+                            "doc_type": hit.chunk_metadata.doc_type,
+                            "coalesced_chunk_indices": hit.coalesced_chunk_indices,
                             "location": hit.chunk_metadata.location,
                             "similarity": hit.similarity,
                             "fused_rank": hit.fused_rank,

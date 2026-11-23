@@ -70,7 +70,7 @@ def test_kb_reset_executes_isolated_kb_setup_lifecycle_without_mutating_shared_n
     kb._pipeline = pipe
 
     shared_ns = kb.rebuild("moc-mien-florist")
-    assert shared_ns == f"eval-{kb.run}-moc-mien-florist"
+    assert shared_ns == "moc-mien-florist"
     assert kb.doc_ids(shared_ns) == {"base-doc.md"}
 
     calls.clear()
@@ -226,16 +226,10 @@ def test_kb_reset_readiness_gating_raises_blocked_error_on_non_ready_statuses() 
     assert exc_info3.value.status == failed_retract
 
 
-def test_kb_reset_mid_ingest_exception_cleans_up_qdrant_and_s3_and_logs_warnings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_kb_reset_mid_fixture_ingest_exception_cleans_up_qdrant_and_s3_and_logs_warnings(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Mid-ingest exceptions still register the namespace so close() deletes Qdrant + S3 and logs WARNING on cleanup errors."""
-    corpus_dir = tmp_path / "corpus"
-    corpus_dir.mkdir()
-    (corpus_dir / "a.md").write_text("# A\n\nhello\n", encoding="utf-8")
-    (corpus_dir / "b.md").write_text("# B\n\nworld\n", encoding="utf-8")
-    monkeypatch.setattr("evals.harness.kb.CORPUS_DIRS", {"moc-mien-florist": corpus_dir})
-
     kb = KBReset()
     pipe, _ = _make_mock_pipeline()
     seen = {"count": 0}
@@ -250,9 +244,18 @@ def test_kb_reset_mid_ingest_exception_cleans_up_qdrant_and_s3_and_logs_warnings
     kb._pipeline = pipe
 
     with pytest.raises(RuntimeError, match="mid-ingest network failure"):
-        kb.rebuild("moc-mien-florist")
+        kb.rebuild(
+            "moc-mien-florist",
+            {
+                "base_corpus": False,
+                "fixture_docs": [
+                    {"doc_id": "a.md", "title": "A", "content": "# A\n\nhello\n"},
+                    {"doc_id": "b.md", "title": "B", "content": "# B\n\nworld\n"},
+                ],
+            },
+        )
 
-    expected_ns = f"eval-{kb.run}-moc-mien-florist"
+    expected_ns = kb._all_namespaces[0]
     kb.close()
     pipe.vector_store._client.delete_collection.assert_called_once_with(f"ws-{expected_ns}")
     pipe.document_store._s3.delete_bucket.assert_called_once_with(Bucket=f"ws-{expected_ns}")
@@ -321,7 +324,7 @@ def test_uc02_prewarms_only_selected_static_workspaces_before_first_case(
         def rebuild(self, workspace, kb_setup=None):
             if kb_setup is None and workspace not in self.warmed:
                 self.warmed.append(workspace)
-                events.append(("ingest", workspace))
+                events.append(("prepare", workspace))
             return f"eval-1-{workspace}"
 
         def doc_ids(self, ns):
@@ -349,26 +352,26 @@ def test_uc02_prewarms_only_selected_static_workspaces_before_first_case(
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
     monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent(ws)))
 
-    # 1. Both workspaces selected -> both ingested BEFORE first answer
+    # 1. Both workspaces selected -> both prepared BEFORE first answer
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")
     res = uc02.run(ctx)
     assert len(res.cases) == 2
     assert events[:4] == [
-        ("ingest", "moc-mien-florist"),
-        ("ingest", "iron-viet-fitness"),
+        ("prepare", "moc-mien-florist"),
+        ("prepare", "iron-viet-fitness"),
         ("answer", "moc-mien-florist"),
         ("answer", "iron-viet-fitness"),
     ]
 
-    # 2. --only selects only moc-mien-florist -> iron-viet-fitness is NOT ingested
+    # 2. --only selects only moc-mien-florist -> iron-viet-fitness is NOT prepared
     events.clear()
     ctx_only = Ctx(offline=True, only="CASE-MM-1", tmp_root=tmp_path)
     ctx_only._model = (MagicMock(), "openai:fake")
     res_only = uc02.run(ctx_only)
     assert len(res_only.cases) == 1
-    assert ("ingest", "moc-mien-florist") in events
-    assert ("ingest", "iron-viet-fitness") not in events
+    assert ("prepare", "moc-mien-florist") in events
+    assert ("prepare", "iron-viet-fitness") not in events
 
 
 def test_uc02_blocks_case_on_kb_setup_blocked_error_without_querying_or_scoring(
@@ -460,7 +463,7 @@ def test_uc02_blocks_case_on_kb_setup_blocked_error_without_querying_or_scoring(
 def test_uc02_prewarm_logs_info_milestones(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """uc02.run emits INFO milestone logs on workspace ingestion start and completion."""
+    """uc02.run emits INFO milestone logs on workspace preparation start and completion."""
     from evals.harness.suites import uc02
     from evals.harness.suites.base import Ctx
 
@@ -510,7 +513,7 @@ def test_uc02_prewarm_logs_info_milestones(
         uc02.run(ctx)
 
     info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
-    assert any("moc-mien-florist" in m and "ingest" in m.lower() for m in info_msgs)
+    assert any("moc-mien-florist" in m and "preparation" in m.lower() for m in info_msgs)
     assert any("moc-mien-florist" in m and "2" in m and "s" in m for m in info_msgs)
     assert len(info_msgs) >= 2
 

@@ -1,7 +1,13 @@
-"""Cache one eval namespace per workspace and ingest the real corpus once.
+"""Reuse the pre-indexed workspace collections; clone only when a case needs isolation.
 
-Needs Qdrant + S3 (SeaweedFS) + an embedding endpoint running (backend/compose.yml, variables in deployment.env.example).
-If unavailable -> available() returns (False, reason) and the suite records 'not measured'.
+Read-only cases run directly against ``ws-<workspace>``, so nothing is copied.
+Cases with ``setup.kb`` get an isolated namespace: cloned from the real workspace
+when ``base_corpus`` is true, empty otherwise. Only namespaces created here are
+deleted at teardown; the real workspace is never written to.
+
+Needs Qdrant + S3 (SeaweedFS) with ``ws-moc-mien-florist`` and
+``ws-iron-viet-fitness`` already indexed. If unavailable -> available() returns
+(False, reason) and the suite records 'not measured'.
 """
 
 from __future__ import annotations
@@ -10,6 +16,7 @@ import logging
 import os
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +36,7 @@ CORPUS_DIRS = {
 TEXT_SUFFIXES = (".md", ".txt", ".html", ".csv")
 BINARY_SUFFIXES = (".pdf", ".xlsx")
 SUPPORTED_FIXTURE_SUFFIXES = (".md", ".markdown", ".html", ".pdf", ".csv", ".xlsx", ".txt")
+CLONE_WORKERS = 8
 
 
 class KBSetupBlockedError(RuntimeError):
@@ -76,7 +84,7 @@ class KBReset:
     def __init__(self) -> None:
         self.run = uuid.uuid4().hex[:6]
         self._namespaces: dict[str, str] = {}
-        self._all_namespaces: list[str] = []
+        self._all_namespaces: list[str] = []  # namespaces created by this run
         self._texts: dict[str, dict[str, str]] = {}
         self._statuses: dict[str, list[Any]] = {}
         self._pipeline = None
@@ -85,6 +93,16 @@ class KBReset:
         missing = [v for v in ("QDRANT_URL", "QDRANT_API_KEY", "FS_S3_ENDPOINT") if not os.getenv(v)]
         if missing:
             return False, f"thiếu biến môi trường hạ tầng KB: {', '.join(missing)}"
+        try:
+            pipe = self._pipe()
+            for ws in config.WORKSPACES:
+                collection = pipe.vector_store.get_workspace_collection_name(ws)
+                if not pipe.document_store.is_bucket_exists(ws):
+                    return False, f"thiếu bucket ws-{ws} (chưa nạp kho)"
+                if not pipe.vector_store.client.collection_exists(collection):
+                    return False, f"thiếu collection {collection} (chưa index)"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"không kết nối được kho tri thức: {type(exc).__name__}: {exc}"
         return True, ""
 
     def _pipe(self):
@@ -98,6 +116,78 @@ class KBReset:
         if ns not in self._all_namespaces:
             self._all_namespaces.append(ns)
 
+    def _corpus_texts(self, workspace: str) -> dict[str, str]:
+        """Text of the standard corpus, keyed by doc_id (file name)."""
+        corpus = CORPUS_DIRS[workspace]
+        if not corpus.is_dir():
+            raise RuntimeError(f"UC-02 corpus directory not found: {corpus}")
+        texts: dict[str, str] = {}
+        for path in sorted(corpus.iterdir()):
+            suffix = path.suffix.lower()
+            if suffix in TEXT_SUFFIXES:
+                texts[path.name] = path.read_text(encoding="utf-8")
+            elif suffix in BINARY_SUFFIXES:
+                texts[path.name] = _binary_text(path)
+        return texts
+
+    def _clone(self, workspace: str, ns: str) -> None:
+        """Clone the real bucket + collection of `workspace` into `ns`."""
+        pipe = self._pipe()
+        src_bucket = pipe.document_store.get_workspace_bucket(workspace)
+        dst_bucket = pipe.document_store.ensure_bucket_exists(ns)
+        self._copy_bucket(src_bucket, dst_bucket)
+        pipe.vector_store.ensure_collection_exists(ns)
+        self._copy_points(workspace, ns)
+
+    def _copy_bucket(self, src: str, dst: str) -> None:
+        s3 = self._pipe().document_store._s3
+        keys: list[str] = []
+        token = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": src, "MaxKeys": 1000}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = s3.list_objects_v2(**kwargs)
+            keys += [o["Key"] for o in page.get("Contents", [])]
+            if not page.get("IsTruncated"):
+                break
+            token = page.get("NextContinuationToken")
+
+        def copy(key: str) -> None:
+            s3.copy_object(Bucket=dst, Key=key, CopySource={"Bucket": src, "Key": key})
+
+        with ThreadPoolExecutor(max_workers=CLONE_WORKERS) as pool:
+            list(pool.map(copy, keys))
+
+    def _copy_points(self, workspace: str, ns: str) -> None:
+        from qdrant_client.http import models
+
+        pipe = self._pipe()
+        client = pipe.vector_store.client
+        src = pipe.vector_store.get_workspace_collection_name(workspace)
+        dst = pipe.vector_store.get_workspace_collection_name(ns)
+        active = models.Filter(
+            must_not=[models.FieldCondition(key="is_staging", match=models.MatchValue(value=True))]
+        )
+        offset = None
+        while True:
+            points, offset = client.scroll(
+                collection_name=src,
+                scroll_filter=active,
+                limit=256,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
+            )
+            if points:
+                client.upsert(
+                    collection_name=dst,
+                    points=[models.PointStruct(id=p.id, vector=p.vector, payload=p.payload) for p in points],
+                    wait=True,
+                )
+            if offset is None:
+                break
+
     def rebuild(
         self,
         workspace: str,
@@ -105,82 +195,45 @@ class KBReset:
         *,
         verify_reindex: bool = False,
     ) -> str:
-        """Return a ready namespace for the workspace, executing KBSetup in an isolated namespace when provided."""
+        """Return a ready namespace for the workspace.
+
+        No setup -> the real pre-indexed workspace (read-only). Setup -> an
+        isolated namespace, cloned from the workspace when base_corpus is true.
+        """
         if kb_setup is None:
             if workspace not in self._namespaces:
-                corpus = CORPUS_DIRS[workspace]
-                if not corpus.is_dir():
-                    raise RuntimeError(f"UC-02 corpus directory not found: {corpus}")
-                ns = f"eval-{self.run}-{workspace}"
-                self._register_namespace(ns)
-                self._ingest(workspace, ns, corpus)
-                self._namespaces[workspace] = ns
+                self._texts[workspace] = self._corpus_texts(workspace)
+                self._namespaces[workspace] = workspace
             return self._namespaces[workspace]
 
         setup = KBSetup.model_validate(kb_setup)
         ns = f"eval-{self.run}-{workspace}-{uuid.uuid4().hex[:6]}"
         self._register_namespace(ns)
-        self._apply_setup(workspace, ns, setup, verify_reindex=verify_reindex)
+        pipe = self._pipe()
+        if setup.base_corpus:
+            self._clone(workspace, ns)
+            texts = self._corpus_texts(workspace)
+        else:
+            pipe.vector_store.ensure_collection_exists(ns)
+            pipe.document_store.ensure_bucket_exists(ns)
+            texts = {}
+        self._apply_fixtures(ns, setup, texts, verify_reindex=verify_reindex)
+        self._texts[ns] = texts
         return ns
 
-    def _ingest_directory(
+    def _apply_fixtures(
         self,
-        ns: str,
-        corpus: Path,
-        texts: dict[str, str],
-        statuses: list[Any],
-    ) -> None:
-        from services.knowledge.schemas import IngestionStatus
-
-        pipe = self._pipe()
-        for path in sorted(corpus.iterdir()):
-            suffix = path.suffix.lower()
-            if suffix in TEXT_SUFFIXES:
-                text = path.read_text(encoding="utf-8")
-            elif suffix in BINARY_SUFFIXES:
-                text = _binary_text(path)
-            else:
-                continue
-            status = pipe.ingest(path, ns, actor="eval", ingestion_root=corpus)
-            statuses.append(status)
-            if status.status not in (IngestionStatus.ACTIVE, IngestionStatus.UNCHANGED):
-                raise KBSetupBlockedError(
-                    namespace=ns,
-                    step="base_corpus_ingest",
-                    status=status,
-                    statuses=statuses,
-                )
-            texts[status.doc_id] = text
-
-    def _ingest(self, workspace: str, ns: str, corpus: Path) -> None:
-        pipe = self._pipe()
-        pipe.vector_store.ensure_collection_exists(ns)
-        texts: dict[str, str] = {}
-        statuses: list[Any] = []
-        self._ingest_directory(ns, corpus, texts, statuses)
-        self._texts[ns] = texts
-        self._statuses[ns] = statuses
-
-    def _apply_setup(
-        self,
-        workspace: str,
         ns: str,
         setup: KBSetup,
+        texts: dict[str, str],
         *,
         verify_reindex: bool = False,
     ) -> None:
+        """Ingest fixture documents, retract superseded ones, and apply the reindex edit."""
         from services.knowledge.schemas import IngestionStatus
 
         pipe = self._pipe()
-        pipe.vector_store.ensure_collection_exists(ns)
-        texts: dict[str, str] = {}
         statuses: list[Any] = []
-
-        if setup.base_corpus:
-            corpus = CORPUS_DIRS[workspace]
-            if not corpus.is_dir():
-                raise RuntimeError(f"UC-02 corpus directory not found: {corpus}")
-            self._ingest_directory(ns, corpus, texts, statuses)
 
         with tempfile.TemporaryDirectory(prefix=f"kb-{self.run}-") as tmp_dir:
             fixture_root = Path(tmp_dir)
@@ -267,7 +320,6 @@ class KBReset:
                         )
                 texts[edit_status.doc_id] = setup.reindex_edit.content
 
-        self._texts[ns] = texts
         self._statuses[ns] = statuses
 
     def reindex_document(self, ns: str, doc_id: str) -> Any:
@@ -297,35 +349,25 @@ class KBReset:
         return list(self._statuses.get(ns, []))
 
     def teardown(self, ns: str) -> None:
-        """Delete Qdrant and S3 storage for one eval namespace and unregister it."""
-        if self._pipeline is not None:
-            self._delete_storage(ns)
+        """Delete one eval namespace created by this run; never touch a real workspace."""
+        if ns not in self._all_namespaces:
+            return
+        self._delete_storage(ns)
+        self._all_namespaces.remove(ns)
         self._texts.pop(ns, None)
         self._statuses.pop(ns, None)
-        if ns in self._all_namespaces:
-            self._all_namespaces.remove(ns)
-        for ws, cached_ns in list(self._namespaces.items()):
-            if cached_ns == ns:
-                del self._namespaces[ws]
 
     def close(self) -> None:
-        """Delete the Qdrant collection and every S3 object for each eval namespace."""
-        if self._pipeline is None:
-            self._all_namespaces.clear()
-            self._namespaces.clear()
-            self._texts.clear()
-            self._statuses.clear()
-            return
-        targets: list[str] = list(self._all_namespaces)
-        for ns in self._namespaces.values():
-            if ns not in targets:
-                targets.append(ns)
-        for ns in targets:
-            self._delete_storage(ns)
-            self._texts.pop(ns, None)
-            self._statuses.pop(ns, None)
+        """Delete the Qdrant collection and every S3 object for each created namespace."""
+        if self._pipeline is not None:
+            for ns in list(self._all_namespaces):
+                self._delete_storage(ns)
+                self._texts.pop(ns, None)
+                self._statuses.pop(ns, None)
         self._all_namespaces.clear()
         self._namespaces.clear()
+        self._texts.clear()
+        self._statuses.clear()
 
     def _delete_storage(self, ns: str) -> None:
         pipe = self._pipe()

@@ -76,6 +76,8 @@ def _chunk_to_eval_dict(hit: RetrievedChunk) -> dict[str, Any]:
         "section": meta.location,
         "location": meta.location,
         "chunk_index": meta.chunk_index,
+        "doc_type": meta.doc_type,
+        "coalesced_chunk_indices": hit.coalesced_chunk_indices,
         "text": meta.page_content,
         "similarity": hit.similarity,
         "score": hit.similarity,

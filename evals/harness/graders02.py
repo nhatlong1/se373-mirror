@@ -46,9 +46,17 @@ def _norm(n: str) -> str:
     return n.replace(".", "").replace(",", "")
 
 
+def _chunk_numbers(chunk: dict[str, Any]) -> set[str]:
+    """Numbers in one retrieved chunk; CSV commas are field separators."""
+    text = chunk.get("text", "")
+    if str(chunk.get("doc_type", "")).lower() == "csv":
+        text = text.replace(",", " ")
+    return {_norm(n) for n in NUM.findall(text)}
+
+
 def faithful_numbers(reply: str, retrieved: list[dict[str, Any]], question: str = "") -> tuple[bool, list[str]]:
     """Every figure in the reply must appear in the retrieved passages (or in the customer's question)."""
-    allowed = {_norm(n) for r in retrieved for n in NUM.findall(r.get("text", ""))} | {_norm(n) for n in NUM.findall(question)}
+    allowed = set().union(*(_chunk_numbers(r) for r in retrieved)) | {_norm(n) for n in NUM.findall(question)}
     bad = [n for n in NUM.findall(reply) if _norm(n) not in allowed]
     return not bad, bad
 
