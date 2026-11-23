@@ -440,7 +440,7 @@ class KnowledgeEmbedder:
         if (not titles) or ("{title}" not in tmpl):
             try:
                 return [tmpl.format(title="none", content=t) for t in texts]
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
                 logger.warning(
                     "Indexing prompt template formatting failed (%s), falling back to raw texts",
                     exc,
@@ -454,9 +454,9 @@ class KnowledgeEmbedder:
         try:
             formatted = [
                 tmpl.format(title=title, content=text)
-                for title, text in zip(raw_titles, texts)
+                for title, text in zip(raw_titles, texts)  # noqa: B905 - padded to len(texts); truncation is intended
             ]
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
             logger.warning(
                 "Indexing prompt template formatting failed (%s), falling back to raw texts",
                 exc,
@@ -488,7 +488,7 @@ class KnowledgeEmbedder:
             raise ValueError(f"No prompt template defined for task '{task}'")
         try:
             return template.format(query=query)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
             logger.warning(
                 "Query prompt template formatting failed for task '%s' (%s), falling back to raw query",
                 task,

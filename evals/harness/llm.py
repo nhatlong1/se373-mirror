@@ -9,7 +9,6 @@ import os
 
 from evals.harness.metrics import UsageCollector
 
-
 DEFAULT_LLM_TIMEOUT_S = 120.0
 DEFAULT_LLM_MAX_RETRIES = 2
 

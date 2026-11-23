@@ -132,6 +132,7 @@ def test_meter_scoping_and_slowest_turns():
 def test_run_metadata_records_started_at_finished_at_duration_and_session_id():
     """run_metadata preserves started_at, computes finished_at and duration_s, and stores session_id."""
     from datetime import datetime, timedelta
+
     from evals.harness.report import run_metadata
 
     t0 = (datetime.now().astimezone() - timedelta(seconds=5)).isoformat(timespec="seconds")
@@ -147,6 +148,7 @@ def test_run_cli_creates_eval_log_and_clamps_third_party_loggers(
 ):
     """evals.run creates eval.log before completion, clamps third-party loggers, and writes session_id."""
     import json
+
     from evals import run as eval_run
 
     monkeypatch.setattr(eval_run, "dataset_report", lambda: ([], []))

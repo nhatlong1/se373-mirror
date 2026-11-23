@@ -3,8 +3,9 @@
 import asyncio
 import logging
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Callable, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from services.knowledge.schemas import (
     STAGE_SEQUENCES,

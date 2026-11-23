@@ -8,13 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
 
 from evals import run as eval_run
 from evals.harness.report import render_markdown, run_metadata, write_report
 from evals.harness.results import SuiteResult
 from evals.harness.suites import uc02 as uc02_suite
 from evals.harness.suites.base import Ctx
-from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
 
 
 def _fake_case(case_id: str = "EV-POLICY-01-TEST", ev: str = "EV-POLICY-01") -> dict:

@@ -8,9 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from services.knowledge.schemas import DocumentIngestionStatus, IngestionStatus
 
 from evals.harness.kb import KBReset, KBSetupBlockedError
-from services.knowledge.schemas import DocumentIngestionStatus, IngestionStatus
 
 
 def _make_mock_pipeline():

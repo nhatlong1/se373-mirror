@@ -544,6 +544,7 @@ async def test_knowledge_service_query_bypasses_admission_gate():
 async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path):
     """Saturating all ingestion worker threads must not block KnowledgeService.query()."""
     import threading
+
     from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
 
     workers_entered = threading.Barrier(3)  # 2 ingestion workers + test thread

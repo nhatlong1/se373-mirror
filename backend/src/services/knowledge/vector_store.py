@@ -4,8 +4,9 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from functools import wraps
-from typing import Any, Callable, Concatenate
+from typing import Any, Concatenate, Protocol
 
 import httpx
 from qdrant_client import QdrantClient, models
@@ -64,8 +65,39 @@ def _retry_transport_call[R](
             raise
 
 
+class _NamedOperation[S, **P, R](Protocol):
+    """Callable that exposes `__name__` alongside its workspace-scoped call signature.
+
+    The retry decorator logs the wrapped operation name, and `Callable` does not
+    guarantee a `__name__` attribute.
+    """
+
+    __name__: str
+
+    def __call__(
+        self,
+        instance: S,
+        /,
+        workspace_id: str,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> R:
+        """Invoke the wrapped operation for one workspace.
+
+        Args:
+            instance: Bound VectorStore instance.
+            workspace_id: Tenant workspace identifier for the collection.
+            *args: Positional arguments forwarded to the wrapped operation.
+            **kwargs: Keyword arguments forwarded to the wrapped operation.
+
+        Returns:
+            Value returned by the wrapped operation.
+        """
+        ...
+
+
 def _retry_transport[S, **P, R](
-    operation: Callable[Concatenate[S, str, P], R],
+    operation: _NamedOperation[S, P, R],
 ) -> Callable[Concatenate[S, str, P], R]:
     """Retry one Qdrant transport or timeout failure after the pool drops the dead connection.
 
@@ -609,7 +641,6 @@ class VectorStore:
                 return 0
             raise
 
-    @_retry_transport
     def dense_query(
         self,
         workspace_id: str,
@@ -629,6 +660,16 @@ class VectorStore:
         Raises:
             ValueError: If limit is not an integer >= 1 or the dense vector dimension is invalid.
         """
+        return self._dense_query(workspace_id, dense_vector, limit)
+
+    @_retry_transport
+    def _dense_query(
+        self,
+        workspace_id: str,
+        dense_vector: list[float],
+        limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Run dense vector search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
         if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
@@ -659,7 +700,6 @@ class VectorStore:
                 return []
             raise
 
-    @_retry_transport
     def sparse_query(
         self,
         workspace_id: str,
@@ -680,6 +720,16 @@ class VectorStore:
             ValueError: If limit is not an integer >= 1 or the workspace ID is invalid.
             TypeError: If sparse_vector is not a SparseVector instance.
         """
+        return self._sparse_query(workspace_id, sparse_vector, limit)
+
+    @_retry_transport
+    def _sparse_query(
+        self,
+        workspace_id: str,
+        sparse_vector: SparseVector,
+        limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Run sparse BM25 search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
         if not isinstance(sparse_vector, SparseVector):
@@ -713,7 +763,6 @@ class VectorStore:
                 return []
             raise
 
-    @_retry_transport
     def hybrid_query(
         self,
         workspace_id: str,
@@ -738,6 +787,19 @@ class VectorStore:
             TypeError: If sparse_vector is not a SparseVector instance.
             UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
         """
+        return self._hybrid_query(
+            workspace_id, dense_vector, sparse_vector, prefetch_limit
+        )
+
+    @_retry_transport
+    def _hybrid_query(
+        self,
+        workspace_id: str,
+        dense_vector: list[float],
+        sparse_vector: SparseVector,
+        prefetch_limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Run hybrid RRF fusion search through the transport retry seam."""
         if (
             isinstance(prefetch_limit, bool)
             or not isinstance(prefetch_limit, int)

@@ -12,6 +12,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import pytest
+
 from scripts.ingest_synthetic_docs import (
     async_main,
     ingest_workspace,

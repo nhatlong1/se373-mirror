@@ -5,8 +5,6 @@ for admission control, concurrency regulation, and parallelized execution across
 services and tenant workspaces.
 """
 
-from services.knowledge.vector_store import VectorStore
-
 import argparse
 import asyncio
 import re
@@ -14,6 +12,8 @@ import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from services.knowledge.vector_store import VectorStore
 
 # Add src/ to python path to resolve modules
 ROOT_DIR = Path(__file__).resolve().parent.parent

@@ -66,6 +66,14 @@ _Avoid_: Semantic search (when both signals are meant), Keyword search
 The minimum semantic similarity between a query and a passage for that passage to be returned; a parameter of each Knowledge Query, independent of fused rank.
 _Avoid_: Score cutoff, RRF threshold, Confidence
 
+**Document Coalescing**:
+The merge of a document's Retrieved Chunks into a single Retrieved Chunk, so each document occupies at most one slot in a Knowledge Query result.
+_Avoid_: Deduplication, Reranking, Chunk aggregation, Coalescing window
+
+**Chunk Cap**:
+The maximum number of Retrieved Chunks one document may contribute to Document Coalescing; chunks beyond the cap are discarded before merging and are never returned. It bounds the text carried per document, not the number of documents in a result.
+_Avoid_: Coalescing factor, Coalescing window, Diversity limit
+
 **Retrieved Chunk**:
 An indexed passage returned by a Knowledge Query that meets the Relevance Threshold, carrying the document identity and section location needed for a citation.
 _Avoid_: Hit, Search result, Point

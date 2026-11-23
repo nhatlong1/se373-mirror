@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -188,7 +189,7 @@ def load_cases_from_jsonl(path: str | Path) -> list[PolicyEvalCase]:
         raise FileNotFoundError(f"Evaluation dataset not found at '{cases_path}'")
 
     cases: list[PolicyEvalCase] = []
-    with open(cases_path, "r", encoding="utf-8") as f:
+    with open(cases_path, encoding="utf-8") as f:
         for line_no, line in enumerate(f, start=1):
             line_str = line.strip()
             if not line_str:

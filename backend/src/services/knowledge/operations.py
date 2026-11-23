@@ -4,9 +4,8 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
-from typing import Callable
 from uuid import uuid4
 
 from services.knowledge.schemas import (

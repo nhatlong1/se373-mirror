@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from pydantic import Field
 
 from api.deps import get_tenant_context
+from core.base_schema import BaseSchema
 from core.exceptions import ForbiddenError, NotFoundError
 from memory.customer_profile import (
     CustomerProfile,
@@ -16,7 +17,6 @@ from memory.customer_profile import (
     default_profile_store,
     log_profile_audit_event,
 )
-from core.base_schema import BaseSchema
 from schemas.common import TenantContext
 
 logger = logging.getLogger("bizcare.api.profile")

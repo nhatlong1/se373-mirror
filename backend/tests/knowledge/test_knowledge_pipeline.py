@@ -2,8 +2,8 @@
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
 
 import pytest
 from test_knowledge_reporter import MockReporter

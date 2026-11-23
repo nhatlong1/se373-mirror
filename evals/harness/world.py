@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 from fastapi.testclient import TestClient
 from schemas.ticket import TicketDraft, TicketStatus
+from tools.api_client import BusinessApiClient
 from utils.text import mask_phones
 
 from evals.harness import config  # noqa: F401  (đặt sys.path)
@@ -43,7 +44,6 @@ from tools import (
     TurnContext,
     Workspace,
 )
-from tools.api_client import BusinessApiClient
 
 CLOCK_START = datetime(2026, 10, 16, 1, 0, tzinfo=UTC)  # = 08:00 giờ VN của tiệm hoa trong data.json
 

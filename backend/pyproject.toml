@@ -45,8 +45,33 @@ dev = [
 pythonpath = ["src", ".."]
 testpaths = ["tests"]
 
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["vendored", "frontend", ".venv"]
+
 [tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "BLE"]
 extend-ignore = ["UP006", "UP035"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "agents",
+    "api",
+    "business_api",
+    "core",
+    "main",
+    "memory",
+    "observability",
+    "schemas",
+    "security",
+    "services",
+    "tools",
+    "utils",
+]
+
+[tool.ty.environment]
+extra-paths = ["vendored/pyvi"]
 
 [build-system]
 requires = ["setuptools>=61.0"]

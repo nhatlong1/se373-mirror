@@ -4,8 +4,8 @@ import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 import httpx
+import pytest
 from httpx import Headers
 from qdrant_client import QdrantClient
 from qdrant_client.http import models

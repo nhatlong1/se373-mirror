@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime
 import json
 
-
 from memory.customer_profile import (
     DEFAULT_PROFILE_RETENTION_DAYS,
     CustomerProfile,
