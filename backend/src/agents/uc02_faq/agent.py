@@ -41,7 +41,7 @@ NO_INFO_REPLY = (
     "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
 )
 
-TOP_K = 5  # số chunk trả về (Recall@5) và cũng là số nguồn đưa cho LLM, nên mọi trích dẫn đều nằm trong top-5
+TOP_K = 5  # Number of chunks returned (Recall@5) and passed to the LLM so all citations stay within top-5.
 SHORT_FOLLOWUP_WORDS = 5
 
 
@@ -64,7 +64,7 @@ def _business_name(workspace_id: str) -> str:
         from agents.uc01_intent_extraction.tenant import load_profile
 
         return load_profile(workspace_id).name
-    except Exception:  # noqa: BLE001 - API doanh nghiệp tắt thì vẫn trả lời được
+    except Exception:  # noqa: BLE001 - continue answering even if the business API is unavailable
         return workspace_id
 
 
@@ -107,7 +107,7 @@ class FaqAgent:
         self.workspace_id = workspace_id
         # Threshold set by the business owner (agent.yaml, BizCare §2.2.b); repair rounds from MAX_REPAIR_ROUNDS.
         cfg = load_agent_config(workspace_id)
-        # Eval dùng namespace riêng (eval-<run>-<ws>); app dùng chính workspace_id.
+        # Eval uses a dedicated namespace (eval-<run>-<ws>); the app uses workspace_id directly.
         self.namespace = kb_namespace or workspace_id
         if retriever is None:
             vector_store, embedder = _shared_kb_clients()
@@ -123,7 +123,7 @@ class FaqAgent:
             if relevance_threshold is None
             else relevance_threshold
         )
-        # 1 lần viết + tối đa max_repair_rounds lần sửa theo lỗi của validator
+        # 1 initial draft plus up to max_repair_rounds repair attempts based on validator errors
         self.max_attempts = (
             1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
         )
@@ -266,7 +266,7 @@ class FaqAgent:
         for attempt in range(1, self.max_attempts + 1):
             try:
                 draft = self._draft_with_retry(question, history, sources, problems)
-            except Exception as exc:  # noqa: BLE001 - LLM lỗi thì không bịa
+            except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
                 logger.warning("UC-02 LLM failed: %s", exc)
                 return no_info("llm_error", flagged=flagged, attempts=attempt)
             if draft is None or not draft.answerable or not draft.answer.strip():
