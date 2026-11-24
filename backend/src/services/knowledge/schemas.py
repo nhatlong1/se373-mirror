@@ -116,6 +116,14 @@ class DocumentManifest(BaseSchema):
     last_error: DocumentError | None = Field(
         default=None, description="Last recorded processing error."
     )
+    index_status: str | None = Field(
+        default=None,
+        description="Portal index status (pending, indexing, indexed, failed, retracted).",
+    )
+    error_reason: str | None = Field(
+        default=None,
+        description="Human-readable error reason when indexing failed.",
+    )
 
 
 class IndexDocumentEntry(BaseSchema):
@@ -127,6 +135,14 @@ class IndexDocumentEntry(BaseSchema):
     active_version: int = Field(ge=0, description="Active version number.")
     latest_version: int = Field(ge=0, description="Latest version number.")
     updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
+    index_status: str | None = Field(
+        default=None,
+        description="Portal index status (pending, indexing, indexed, failed, retracted).",
+    )
+    error_reason: str | None = Field(
+        default=None,
+        description="Human-readable error reason when indexing failed.",
+    )
 
 
 class DirectoryIndex(BaseSchema):
@@ -394,9 +410,7 @@ class OperationErrorCode(StrEnum):
 class ErrorInfo(BaseSchema):
     """Stable error details for failed operation events."""
 
-    code: OperationErrorCode = Field(
-        description="Stable machine-readable error code."
-    )
+    code: OperationErrorCode = Field(description="Stable machine-readable error code.")
     message: str = Field(description="Human-readable safe error message.")
 
 
@@ -584,5 +598,3 @@ class CitationVerificationResult(BaseSchema):
         default_factory=list,
         description="Verification errors in Vietnamese for retry feedback.",
     )
-
-

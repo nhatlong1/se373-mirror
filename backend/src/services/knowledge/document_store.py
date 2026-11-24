@@ -997,6 +997,40 @@ class DocumentStore:
             workspace_id, norm_doc_id, manifest.active_version
         )
 
+    def list_audit_events(self, workspace_id: str, doc_id: str) -> list[AuditEvent]:
+        """List append-only audit trail events for a document, sorted chronologically."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        if not self.is_bucket_exists(workspace_id):
+            return []
+        bucket = self.get_workspace_bucket(workspace_id)
+        prefix = f"audit/{doc_key}/"
+        events: list[AuditEvent] = []
+        continuation_token: str | None = None
+
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+            if continuation_token:
+                kwargs["ContinuationToken"] = continuation_token
+            resp = self._s3.list_objects_v2(**kwargs)
+            for obj in resp.get("Contents", []):
+                key = obj.get("Key", "")
+                if not key.endswith(".json"):
+                    continue
+                obj_resp = self._s3.get_object(Bucket=bucket, Key=key)
+                raw = obj_resp["Body"].read().decode("utf-8")
+                events.append(AuditEvent.model_validate_json(raw))
+
+            if resp.get("IsTruncated"):
+                continuation_token = resp.get("NextContinuationToken")
+                if not continuation_token:
+                    break
+            else:
+                break
+
+        events.sort(key=lambda e: (e.at, e.event_id))
+        return events
+
     def rebuild_index(self, workspace_id: str) -> DirectoryIndex:
         """Rebuild workspace index.json by scanning documents/*/manifest.json via Delimiter='/'."""
         bucket = self.ensure_bucket_exists(workspace_id)

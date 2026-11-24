@@ -8,9 +8,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service
+from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service, require_portal_owner
 from api.v1.endpoints.kb import router as kb_router
 from core.exceptions import register_exception_handlers
+from schemas.auth import User, UserRole
 from services.knowledge.admission import QueueFullError
 from services.knowledge.schemas import OperationHandle, OperationKind, OperationStatus
 
@@ -21,7 +22,16 @@ def create_test_app(mock_service: MagicMock) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(kb_router, prefix="/api/v1/kb")
 
+    mock_owner = User(
+        user_id="usr_test_owner",
+        username="test_owner",
+        email="owner@test.local",
+        role=UserRole.OWNER,
+        full_name="Test Owner",
+        created_at="2026-11-01T00:00:00Z",
+    )
     app.dependency_overrides[get_knowledge_service] = lambda: mock_service
+    app.dependency_overrides[require_portal_owner] = lambda: mock_owner
     return app
 
 
@@ -38,12 +48,16 @@ def mock_knowledge_service() -> MagicMock:
     return service
 
 
-def test_missing_workspace_header_returns_400(mock_knowledge_service: MagicMock) -> None:
+def test_missing_workspace_header_returns_400(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify missing X-Workspace-ID header returns RFC 9457 400 Bad Request."""
     app = create_test_app(mock_knowledge_service)
     client = TestClient(app)
 
-    response = client.post("/api/v1/kb/documents/ingest-directory", json={"dir_path": "/tmp/test"})
+    response = client.post(
+        "/api/v1/kb/documents/ingest-directory", json={"dir_path": "/tmp/test"}
+    )
     assert response.status_code == 400
     data = response.json()
     assert "error" in data
@@ -95,7 +109,9 @@ def test_ingest_file_returns_202_accepted(
     assert kwargs["actor"] == "admin-user"
 
 
-def test_ingest_directory_returns_202_accepted(mock_knowledge_service: MagicMock) -> None:
+def test_ingest_directory_returns_202_accepted(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify POST /documents/ingest-directory returns 202 Accepted with OperationHandle."""
     op_id = f"op-{uuid4().hex[:8]}"
     handle = OperationHandle(
@@ -282,7 +298,9 @@ def test_delete_returns_202_accepted(mock_knowledge_service: MagicMock) -> None:
     )
 
 
-def test_delete_post_alias_returns_202_accepted(mock_knowledge_service: MagicMock) -> None:
+def test_delete_post_alias_returns_202_accepted(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify POST /documents/{doc_id}/delete alias returns 202 Accepted with OperationHandle."""
     op_id = f"op-{uuid4().hex[:8]}"
     handle = OperationHandle(
@@ -311,12 +329,23 @@ def test_delete_post_alias_returns_202_accepted(mock_knowledge_service: MagicMoc
     assert data["kind"] == "delete"
 
 
-def test_main_app_mounts_kb_router_canonical_and_alias(mock_knowledge_service: MagicMock) -> None:
+def test_main_app_mounts_kb_router_canonical_and_alias(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify create_app mounts kb router at /api/v1/kb and /api/kb."""
     from main import create_app
 
+    mock_owner = User(
+        user_id="usr_test_owner",
+        username="test_owner",
+        email="owner@test.local",
+        role=UserRole.OWNER,
+        full_name="Test Owner",
+        created_at="2026-11-01T00:00:00Z",
+    )
     app = create_app()
     app.dependency_overrides[get_knowledge_service] = lambda: mock_knowledge_service
+    app.dependency_overrides[require_portal_owner] = lambda: mock_owner
 
     op_id = f"op-{uuid4().hex[:8]}"
     handle = OperationHandle(
@@ -343,7 +372,9 @@ def test_main_app_mounts_kb_router_canonical_and_alias(mock_knowledge_service: M
     assert res2.json()["op_id"] == op_id
 
 
-def test_queue_full_error_maps_to_http_429_rfc_9457(mock_knowledge_service: MagicMock) -> None:
+def test_queue_full_error_maps_to_http_429_rfc_9457(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify QueueFullError is mapped to HTTP 429 with Retry-After: 5 and RFC 9457 ErrorEnvelope."""
     mock_knowledge_service.reindex.side_effect = QueueFullError(
         workspace_id="test-workspace",
@@ -387,7 +418,9 @@ def test_kb_schemas_inherit_base_schema() -> None:
     assert req.actor == "admin"
 
     with pytest.raises(ValidationError):
-        IngestDirectoryRequest.model_validate({"dir_path": "/docs", "extra_field": "forbidden"})
+        IngestDirectoryRequest.model_validate(
+            {"dir_path": "/docs", "extra_field": "forbidden"}
+        )
 
     with pytest.raises(ValidationError):
         RollbackRequest(target_version=0)  # ge=1 violated

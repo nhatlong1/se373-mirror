@@ -92,6 +92,20 @@ class RollbackRequest(BaseSchema):
     )
 
 
+class EditDocumentRequest(BaseSchema):
+    """Payload for editing FAQ or policy text and triggering re-indexing (S5)."""
+
+    content: str = Field(
+        ...,
+        min_length=1,
+        description="New raw text content for the document.",
+    )
+    actor: str = Field(
+        default="owner",
+        description="Identity of actor editing the document.",
+    )
+
+
 class CancelOperationResponse(BaseSchema):
     """Response for operation cancellation."""
 

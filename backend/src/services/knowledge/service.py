@@ -28,6 +28,7 @@ from services.knowledge.retriever import (
     KnowledgeRetriever,
 )
 from services.knowledge.schemas import (
+    AuditEvent,
     DirectoryIndex,
     DocumentManifest,
     DocumentMetadata,
@@ -625,6 +626,18 @@ class KnowledgeService:
             workspace_id,
             doc_key,
             version,
+        )
+
+    async def list_audit_events(
+        self, workspace_id: str, doc_id: str
+    ) -> list[AuditEvent]:
+        """Fetch append-only audit trail events for a document directly, bypassing admission gate."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor,
+            self.document_store.list_audit_events,
+            workspace_id,
+            doc_id,
         )
 
     async def query(
