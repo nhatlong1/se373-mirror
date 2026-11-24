@@ -58,6 +58,7 @@ DEFAULT_LANGSMITH_PROJECT = "helpdesk-agent-se373"
 DEFAULT_EMBEDDING_TIMEOUT_SECONDS = 30.0
 DEFAULT_EMBEDDING_MAX_RETRIES = 3
 DEFAULT_WORKSPACE_CONFIG_DIR = REPO_ROOT / "mock_apis" / "data"
+DEFAULT_WIDGET_HOST_DOMAIN = "localhost"
 
 # Used only when a workspace has no brand_voice.md yet.
 DEFAULT_BRAND_VOICE = (
@@ -68,6 +69,7 @@ DEFAULT_BRAND_VOICE = (
 AGENT_FILE = "agent.yaml"
 POLICY_FILE = "policy.yaml"
 BRAND_VOICE_FILE = "brand_voice.md"
+WIDGET_FILE = "widget.json"
 SEALED_PREFIX = "sealed:"
 WORKSPACE_ID_RE = re.compile(r"^[a-z0-9-]+$")
 
@@ -268,6 +270,22 @@ class Settings(BaseSchema):
         description="Google Cloud region/location when using Vertex AI.",
     )
 
+    # Messenger Webhook (optional, fail-closed when secret is unset)
+    messenger_app_secret: str | None = Field(
+        default=None,
+        repr=False,
+        description="Meta/Facebook App Secret for verifying X-Hub-Signature-256 webhook headers.",
+    )
+    messenger_verify_token: str | None = Field(
+        default=None,
+        repr=False,
+        description="Meta/Facebook Webhook verification challenge token.",
+    )
+    messenger_default_workspace_id: str | None = Field(
+        default=None,
+        description="Optional default workspace ID for verified Messenger webhook events.",
+    )
+
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
         """Strict fail-fast validation for infrastructure endpoints, credentials, and model provider settings."""
@@ -463,6 +481,13 @@ def load_settings() -> Settings:
             os.getenv("GOOGLE_LOCATION")
             or os.getenv("GOOGLE_CLOUD_LOCATION")
             or "global"
+        ),
+        messenger_app_secret=(
+            os.getenv("MESSENGER_APP_SECRET") or os.getenv("APP_SECRET") or None
+        ),
+        messenger_verify_token=os.getenv("MESSENGER_VERIFY_TOKEN") or None,
+        messenger_default_workspace_id=(
+            os.getenv("MESSENGER_DEFAULT_WORKSPACE_ID") or None
         ),
     )
 

@@ -9,6 +9,7 @@ from api.v1.endpoints.notifications import router as notifications_router
 from api.v1.endpoints.profile import router as profile_router
 from api.v1.endpoints.staff_reviews import router as reviews_router
 from api.v1.endpoints.staff_tickets import router as staff_router
+from api.v1.endpoints.webhook import router as webhook_router
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(auth_router, prefix="/auth", tags=["Authentication"])
@@ -21,3 +22,4 @@ api_v1_router.include_router(notifications_router, tags=["Chat"])
 api_v1_router.include_router(profile_router, tags=["Customer Profile"])
 api_v1_router.include_router(staff_router, tags=["Staff Inbox"])
 api_v1_router.include_router(reviews_router, tags=["Staff Review"])
+api_v1_router.include_router(webhook_router, tags=["Webhooks"])

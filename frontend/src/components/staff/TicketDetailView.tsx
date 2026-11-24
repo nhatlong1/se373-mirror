@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  CHANNEL_LABELS_VI,
   PRIORITY_COLORS,
   PRIORITY_LABELS_VI,
   STATUS_COLORS,
@@ -49,13 +50,16 @@ export function TicketDetailView({
   const { ticket, agent_trace } = detailResponse;
   const pColor = PRIORITY_COLORS[ticket.priority] || PRIORITY_COLORS.normal;
   const sColor = STATUS_COLORS[ticket.status] || STATUS_COLORS.open;
+  const channelText = ticket.channel
+    ? CHANNEL_LABELS_VI[ticket.channel] || `Kênh: ${ticket.channel}`
+    : null;
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-y-auto bg-zinc-50/50 dark:bg-zinc-950 p-4 space-y-4">
       {/* 1. Header Card */}
       <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-base font-bold text-zinc-900 dark:text-zinc-100 font-mono">
               {ticket.ticket_id}
             </h1>
@@ -67,6 +71,11 @@ export function TicketDetailView({
             <span className="text-xs px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium">
               {ticket.category}
             </span>
+            {channelText && (
+              <span className="text-xs px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-medium">
+                {channelText}
+              </span>
+            )}
           </div>
 
           <span
@@ -202,4 +211,3 @@ export function TicketDetailView({
     </div>
   );
 }
-

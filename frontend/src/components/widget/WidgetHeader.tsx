@@ -8,6 +8,7 @@ interface WidgetHeaderProps {
   isOnline: boolean;
   onMinimize: () => void;
   onTalkToHuman: () => void;
+  onNewChat?: () => void;
 }
 
 /**
@@ -19,6 +20,7 @@ export function WidgetHeader({
   isOnline,
   onMinimize,
   onTalkToHuman,
+  onNewChat,
 }: WidgetHeaderProps) {
   return (
     <div className="flex items-center justify-between gap-2 px-4 py-3 bg-gradient-to-r from-zinc-900 via-zinc-900 to-zinc-950 text-white border-b border-zinc-800/80 select-none">
@@ -65,13 +67,13 @@ export function WidgetHeader({
       </div>
 
       {/* Action Buttons Section */}
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5">
         {/* "Gặp nhân viên" Button */}
         <button
           type="button"
           onClick={onTalkToHuman}
           title={UI_TEXT.TALK_TO_HUMAN_HINT}
-          className="cursor-pointer whitespace-nowrap text-xs font-medium px-2.5 py-1.5 rounded-lg bg-zinc-800/90 hover:bg-blue-600 active:bg-blue-700 text-zinc-200 hover:text-white border border-zinc-700/60 hover:border-blue-500 transition-all duration-200 ease-out hover:scale-105 active:scale-95 shadow-sm hover:shadow-blue-500/20 flex items-center gap-1.5"
+          className="cursor-pointer whitespace-nowrap text-xs font-medium px-2 py-1 rounded-lg bg-zinc-800/90 hover:bg-blue-600 active:bg-blue-700 text-zinc-200 hover:text-white border border-zinc-700/60 hover:border-blue-500 transition-all duration-200 ease-out hover:scale-105 active:scale-95 shadow-sm hover:shadow-blue-500/20 flex items-center gap-1"
         >
           <svg
             className="w-3.5 h-3.5 text-zinc-400 group-hover:text-white transition-colors"
@@ -87,8 +89,29 @@ export function WidgetHeader({
               d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z"
             />
           </svg>
-          {UI_TEXT.TALK_TO_HUMAN}
+          <span>{UI_TEXT.TALK_TO_HUMAN}</span>
         </button>
+
+        {/* New Chat Button */}
+        {onNewChat && (
+          <button
+            type="button"
+            onClick={onNewChat}
+            title="Bắt đầu cuộc trò chuyện mới"
+            aria-label="Cuộc trò chuyện mới"
+            className="cursor-pointer w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800/90 active:bg-zinc-700/90 transition-all duration-200"
+          >
+            <svg
+              className="w-3.5 h-3.5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+        )}
 
         {/* Minimize Button */}
         <button
@@ -96,7 +119,7 @@ export function WidgetHeader({
           onClick={onMinimize}
           aria-label={UI_TEXT.MINIMIZE}
           title={UI_TEXT.MINIMIZE}
-          className="cursor-pointer w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800/90 active:bg-zinc-700/90 transition-all duration-200 ease-out hover:scale-110 active:scale-90"
+          className="cursor-pointer w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800/90 active:bg-zinc-700/90 transition-all duration-200 ease-out hover:scale-110 active:scale-90"
         >
           <svg
             className="w-4 h-4"

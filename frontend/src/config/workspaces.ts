@@ -1,9 +1,10 @@
+import { QuickMenuItem } from "@/types";
 import { CHAT_TEXT, UI_TEXT } from "./constants";
 
 /**
  * Thông tin CÔNG KHAI của từng workspace (doanh nghiệp) mà widget được phép hiển thị.
- * Chỉ ghi những thông tin nhóm đã chốt — không tự thêm giá, chính sách, địa chỉ...
- * workspace_id đang chờ nhóm trưởng xác nhận: nếu đổi thì chỉ cần sửa ở file này.
+ * Chỉ ghi những thông tin nhóm đã chốt (từ agent.yaml / policy.yaml / widget.json) — không tự thêm giá, chính sách, địa chỉ...
+ * Bao gồm public_key, allowed_domains (de_tai_03 §1.5, BizCare §6) và popup menu trả lời cố định kiểu Telegram.
  */
 export interface WorkspaceProfile {
   /** Trùng với workspace_id gửi lên backend */
@@ -18,6 +19,14 @@ export interface WorkspaceProfile {
   /** Giờ hotline hỗ trợ (không phải giờ mở cửa) */
   hotlineHours?: string;
   zalo?: string;
+  /** Public key dùng cho script nhúng widget (de_tai_03 §1.5) */
+  publicKey?: string;
+  /** Danh sách domain được phép nhúng widget (BizCare §6) */
+  allowedDomains?: string[];
+  /** Danh sách nút câu trả lời / hành động nhanh (tương tự inline buttons Telegram) */
+  quickReplies?: string[];
+  /** Popup menu phân nhánh dạng fix cứng câu trả lời (giống menu Telegram bot, giảm phụ thuộc regex agent) */
+  quickMenu?: QuickMenuItem[];
 }
 
 const WORKSPACES = new Map<string, WorkspaceProfile>([
@@ -31,6 +40,68 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
       hotline: "0292 3 868 186",
       hotlineHours: "07:00–21:00",
       zalo: "0939 868 186",
+      publicKey: "pk_live_moc_mien_florist_98f12",
+      allowedDomains: [
+        "localhost",
+        "127.0.0.1",
+        "mocmien.vn",
+        "mocmienflorist.vn",
+        "tiemhoamocmien.com",
+        "demo.bizcare.vn",
+      ],
+      quickReplies: [
+        "📋 Chính sách đặt & cọc",
+        "📞 Hotline & Zalo",
+        "📦 Tra cứu đơn hàng",
+        "🙋 Gặp nhân viên hỗ trợ",
+      ],
+      quickMenu: [
+        {
+          id: "mm-policy",
+          label: "📋 Chính sách đặt lịch & hoàn cọc",
+          description: "Quy định đặt tư vấn, đổi lịch và hoàn cọc sự kiện",
+          children: [
+            {
+              id: "mm-policy-booking",
+              label: "📅 Đặt & đổi lịch tư vấn (TV)",
+              answer:
+                "Dạ, theo quy định của Mộc Miên Florist: lịch tư vấn cần đặt trước tối thiểu 24 giờ (tối đa trước 90 ngày). Anh/chị được đổi lịch miễn phí trước giờ hẹn ít nhất 12 giờ (tối đa 2 lần); đổi muộn hơn cần nhân viên phê duyệt ạ.",
+            },
+            {
+              id: "mm-policy-deposit",
+              label: "💳 Hoàn cọc sự kiện (CON-06)",
+              answer:
+                "Dạ, chính sách hoàn cọc sự kiện (CON-06) của Mộc Miên: hủy trước ≥ 30 ngày hoàn 100% cọc; trước 15–29 ngày hoàn 50% cọc; dưới 15 ngày không hoàn cọc. Mọi yêu cầu hoàn tiền đều cần tạo ticket để nhân viên CSKH xác nhận ạ.",
+            },
+            {
+              id: "mm-policy-refund",
+              label: "🔄 Yêu cầu đổi trả / hoàn tiền",
+              answer:
+                "Dạ, trợ lý AI không tự hứa hoàn tiền, giảm giá hay đổi trả ngoài quy định. Nếu đơn hoa có vấn đề, anh/chị vui lòng bấm nút 'Gặp nhân viên' để gửi ticket cho CSKH xử lý ngay ạ.",
+            },
+          ],
+        },
+        {
+          id: "mm-contact",
+          label: "📞 Hotline & Giờ trực CSKH",
+          description: "Thông tin liên hệ trực tiếp Mộc Miên Florist",
+          answer:
+            "Dạ, hotline Mộc Miên Florist là 0292 3 868 186 (nhân viên trực 07:00–21:00 hằng ngày) và Zalo 0939 868 186 ạ. Anh/chị cũng có thể bấm 'Gặp nhân viên' để tạo phiếu hỗ trợ bất cứ lúc nào.",
+        },
+        {
+          id: "mm-order-help",
+          label: "📦 Tra cứu đơn hoa / lịch tư vấn",
+          description: "Hướng dẫn cung cấp mã đơn hoặc gửi yêu cầu tra cứu",
+          answer:
+            "Dạ, để tra cứu đơn hoa (hoặc lịch tư vấn mã TV), anh/chị vui lòng nhắn giúp em mã đơn hàng và số điện thoại đặt hàng để hệ thống kiểm tra chính xác cho mình ạ.",
+        },
+        {
+          id: "mm-support",
+          label: "🙋 Gặp nhân viên (Tạo Ticket)",
+          description: "Mở biểu mẫu gửi yêu cầu hỗ trợ tới Inbox CSKH",
+          action: "open_support_ticket",
+        },
+      ],
     },
   ],
   [
@@ -43,6 +114,61 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
         "Dạ, Iron Việt xin chào anh/chị ạ! Em là IronBot, trợ lý AI của phòng tập.",
       hotline: "1900 8686 88",
       hotlineHours: "06:00–22:00",
+      publicKey: "pk_live_iron_viet_fitness_42e61",
+      allowedDomains: [
+        "localhost",
+        "127.0.0.1",
+        "ironviet.vn",
+        "ironvietfitness.com",
+        "demo.bizcare.vn",
+      ],
+      quickReplies: [
+        "🏋️ Quy định đặt/hủy lớp & PT",
+        "📞 Hotline CSKH",
+        "💳 Bảo lưu & hoàn phí",
+        "🙋 Gặp nhân viên hỗ trợ",
+      ],
+      quickMenu: [
+        {
+          id: "iv-booking",
+          label: "🏋️ Quy định đặt & hủy lịch tập",
+          description: "Lịch lớp tập nhóm (Class) và HLV cá nhân (PT)",
+          children: [
+            {
+              id: "iv-booking-class",
+              label: "🗓️ Lớp tập nhóm (Class)",
+              answer:
+                "Dạ, lớp tập nhóm tại Iron Việt cho phép đặt trước tối thiểu 1 giờ (tối đa 7 ngày) và đổi lịch tối đa 3 lần trước giờ học ít nhất 2 giờ. Hủy miễn phí trước 4 giờ; hủy muộn áp dụng phí 50.000đ hoặc cần quản lý duyệt ạ.",
+            },
+            {
+              id: "iv-booking-pt",
+              label: "💪 Buổi tập với PT cá nhân",
+              answer:
+                "Dạ, lịch tập với HLV cá nhân (PT) cần đặt, đổi hoặc hủy miễn phí trước ít nhất 12 giờ (tối đa 2 lần đổi). Hủy muộn hơn 12 giờ chịu phí 50% theo quy định và cần quản lý phòng tập xác nhận ạ.",
+            },
+          ],
+        },
+        {
+          id: "iv-contact",
+          label: "📞 Hotline & Giờ trực CSKH",
+          description: "Tổng đài hỗ trợ hội viên Iron Việt",
+          answer:
+            "Dạ, tổng đài hỗ trợ hội viên Iron Việt Fitness là 1900 8686 88 (nhân viên trực 06:00–22:00) ạ. Anh/chị cũng có thể bấm 'Gặp nhân viên' để tạo phiếu hỗ trợ ngay trên khung chat.",
+        },
+        {
+          id: "iv-refund",
+          label: "💳 Bảo lưu, hoàn phí & miễn phí hủy",
+          description: "Chính sách xét duyệt bởi quản lý phòng tập",
+          answer:
+            "Dạ, trợ lý AI không tự cam kết hoàn tiền gói tập, miễn phí hủy muộn hay tặng buổi PT ngoài quy định. Mọi yêu cầu bảo lưu/hoàn phí cần tạo ticket để quản lý phòng tập xem xét và phản hồi chính thức ạ.",
+        },
+        {
+          id: "iv-support",
+          label: "🙋 Gặp nhân viên (Tạo Ticket)",
+          description: "Mở biểu mẫu gửi yêu cầu hỗ trợ tới Inbox CSKH",
+          action: "open_support_ticket",
+        },
+      ],
     },
   ],
 ]);
@@ -57,6 +183,25 @@ export function getWorkspaceProfile(workspaceId: string): WorkspaceProfile {
       id: workspaceId,
       displayName: UI_TEXT.GENERIC_TITLE,
       greeting: CHAT_TEXT.GENERIC_GREETING,
+      publicKey: `pk_live_${workspaceId}`,
+      allowedDomains: ["localhost", "127.0.0.1"],
+      quickReplies: [
+        "❓ Hướng dẫn hỗ trợ",
+        "🙋 Gặp nhân viên hỗ trợ",
+      ],
+      quickMenu: [
+        {
+          id: "gen-guide",
+          label: "❓ Hướng dẫn sử dụng trợ lý AI",
+          answer:
+            "Dạ, anh/chị có thể nhắn mã đơn hàng/lịch hẹn kèm số điện thoại để em kiểm tra thông tin, hoặc bấm 'Gặp nhân viên' để gửi phiếu hỗ trợ cho CSKH ạ.",
+        },
+        {
+          id: "gen-support",
+          label: "🙋 Gặp nhân viên (Tạo Ticket)",
+          action: "open_support_ticket",
+        },
+      ],
     }
   );
 }

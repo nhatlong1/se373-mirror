@@ -1,0 +1,12 @@
+{
+  "workspace_id": "moc-mien-florist",
+  "public_key": "pk_live_moc_mien_florist_98f12",
+  "allowed_domains": [
+    "localhost",
+    "127.0.0.1",
+    "mocmien.vn",
+    "mocmienflorist.vn",
+    "tiemhoamocmien.com",
+    "demo.bizcare.vn"
+  ]
+}

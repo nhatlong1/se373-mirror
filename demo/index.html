@@ -20,10 +20,11 @@
 </head>
 <body>
   <h1>Demo nhúng chat widget</h1>
-  <p>Hai website mẫu của doanh nghiệp hư cấu. Mỗi trang chỉ dán 1 thẻ <code>&lt;script&gt;</code> để nhúng widget.</p>
+  <p>Website mẫu của doanh nghiệp hư cấu theo <code>de_tai_03 §5.b</code> và <code>BizCare §2.1</code>. Mỗi trang dán 1 thẻ <code>&lt;script&gt;</code> nhúng widget với <code>data-public-key</code>.</p>
   <ul>
-    <li><a href="moc-mien/">Mộc Miên Florist</a> – <code>moc-mien-florist</code></li>
-    <li><a href="iron-viet/">Iron Việt Fitness</a> – <code>iron-viet-fitness</code></li>
+    <li><a href="moc-mien/">Mộc Miên Florist</a> – <code>moc-mien-florist</code> (Được phép nhúng)</li>
+    <li><a href="iron-viet/">Iron Việt Fitness</a> – <code>iron-viet-fitness</code> (Được phép nhúng)</li>
+    <li><a href="unauthorized/">Trang Giả Mạo / Khóa Sai</a> – Thử nghiệm bảo mật chặn nhúng trái phép (<code>401 / 403</code>)</li>
   </ul>
   <p>Widget phải đang chạy ở cổng 3000 (<code>pnpm dev</code> trong thư mục <code>frontend/</code>). Xem thêm <code>demo/README.md</code>.</p>
 </body>
