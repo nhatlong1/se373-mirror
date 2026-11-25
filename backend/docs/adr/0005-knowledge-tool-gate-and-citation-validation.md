@@ -1,22 +1,27 @@
-# Knowledge Tool Gate and Dual Citation Validation Architecture
+# Structured draft citation verification and footer rendering
 
-## Context and Decision
+## Context
 
-The customer service agent needs to answer customer inquiries grounded in tenant policies and catalogue documents while preserving strict multi-tenant isolation, customer-facing readability, and factual accuracy. 
+Customer-facing policy and product answers must stay grounded in tenant documents while remaining readable inside compact support chatbox widgets and Messenger chatboxes, which are the primary integration surfaces. An earlier design proposed a `KnowledgeGate` middleware and inline `[Nguồn: {title} | Mục: {section}]` tags stripped post-hoc when ungrounded, but inline bracket annotations proved too clunky to read inside small chat widgets and Messenger threads.
 
-We decided to introduce a **Knowledge Gate** sitting between `KnowledgeRetriever` and the Agent loop at runtime, combined with a **Dual Citation Validation** model:
+## Decision
 
-1. **Inference Gate Transformation**: Raw retrieval results (`KnowledgeQueryResult`) contain internal storage paths (`doc_id`), raw dense embeddings, and chunk indices. The Gate intercepts this payload and emits a safe `ToolResult` DTO to the LLM:
-   - Formats customer-friendly document titles (`[Tài liệu: {title}]`) rather than internal storage filenames (`doc_id`).
-   - Retains per-chunk AST section location breadcrumbs inside seam delimiters (`=== CHUNK {idx} RELEVANCY SCORE {score} ===\n{location}\n\n{content}`).
-   - Prepends an isolated guidance block (`=== HƯỚNG DẪN XỬ LÝ ===`) instructing the model to verify passage substance and apply the "chưa có thông tin" fallback even when retrieval similarity is high.
-   - Registers retrieved candidate titles into the turn context.
-2. **Dual Citation Validation Strategy**:
-   - **Deterministic Provenance Gate / Validator**: Structural syntax and grounding verifier in `src/services/knowledge/citation.py` (`CitationVerifier` / `CitationValidator`), owned by Knowledge Service and consumed via contract interface by downstream agents, enforcing inline citations `[Nguồn: {title} | Mục: {section}]` (or `[Nguồn: {title}]` when section breadcrumbs are absent). At inference, it sanitizes ungrounded citations to maintain production chat resilience. In offline evaluation, it resolves `{title}` $\leftrightarrow$ `{doc_id}` against `cases.jsonl` ground truth.
-   - **Semantic LLM-as-a-Judge**: Evaluates answer faithfulness ($\ge 90\%$) against cited passages using `DualModelFactory` and structured `FaithfulnessVerdict` schemas in `evals/judge.py`, operating strictly locally without external SaaS evaluation dependencies or remote CI runners.
+Adopt structured draft generation paired with deterministic citation verification and footer rendering in `CitationVerifier` (`src/services/knowledge/citation.py`, aliased as `CitationValidator`), owned by Knowledge Service and consumed by `FaqAgent` (`src/agents/uc02_faq/agent.py`) and `FaqAnswerer` (`src/agents/orchestrator/uc02.py`):
+
+1. **Prompt source formatting and structured drafts**: `FaqAgent` queries `KnowledgeRetriever.query` directly, sanitizes retrieved chunk text (`sanitize_context`), formats numbered prompt source blocks via `CitationVerifier.format_sources` (heading each block with source index, document `title`, and optional `section` before the sanitized text), and constrains the LLM to emit a `CitedAnswerDraft` (`answerable`, `answer`, and `citations` of `DraftCitation(source, quote)`).
+2. **Deterministic verification (`CitationVerifier.verify_draft`)**:
+   - `strip_cite_marks` removes any accidental `[1]` or `[1, 2]` markers emitted inside `answer`.
+   - `check_citations` confirms each cited `source` exists and verifies `quote` verbatim (`match_quote`), falling back to line-level word and number overlap matching (`repair_quote`) when whitespace or minor phrasing differs.
+   - `unsupported_numbers` confirms every numeric figure in `answer` appears in verified `cited_texts` or in the customer `question`, replacing commas with spaces on CSV chunks so adjacent numeric cells do not merge.
+3. **Fail-closed repair loop and footer rendering**: Verification failure (`is_valid=False`) never ships a sanitized partial reply. `FaqAgent` feeds Vietnamese error reasons back for up to `max_repair_rounds` LLM retries and falls back to the `"chưa có thông tin"` reply (`NO_INFO_REPLY`) if validation still fails. When valid, `FaqAnswerer` appends a deduplicated numbered `Nguồn:` footer (`[1] {title} · {section}`, stripping redundant title prefixes via `display_section`) through `CitationVerifier.format_citations`.
+4. **Offline deterministic grading**: Offline evaluation in `evals/harness/graders02.py` and `evals/harness/suites/uc02.py` grades `evals/uc02/cases.jsonl` using pure-Python deterministic checks (`citations_valid` delegating to `services.knowledge.citation.match_quote` and `faithful_numbers` enforcing the `>= 0.90` numeric faithfulness bar), with no external evaluation service or LLM-as-a-Judge dependency.
+
+## Considered options
+
+- Inline `[Nguồn: {title} | Mục: {section}]` tags with post-hoc stripping of ungrounded tags: rejected because inline bracket annotations clutter compact chatbox widgets and Messenger threads, and shipping a reply after stripping ungrounded tags risks leaking unsupported claims.
 
 ## Consequences
 
-- End users never see internal repository file paths (e.g. `02-chi-nhanh-gio-mo-cua.md`); they see polished document titles (e.g. `Chi nhánh, giờ mở cửa và lịch nghỉ lễ`).
-- The evaluation dataset retains canonical relative POSIX paths (`doc_id`) without requiring manual synchronization whenever document titles change.
-- In-domain negative queries with high vocabulary overlap (0.68–0.76 cosine similarity) are caught reliably by the second-layer semantic exit without hallucinating.
+- Customer replies stay clean in narrow chat widgets and Messenger boxes while presenting readable document titles and sections in a compact footer instead of raw file paths (`doc_id`).
+- Strict fail-closed validation trades occasional extra LLM repair latency or fallback to `NO_INFO_REPLY` for zero ungrounded numeric figures and zero broken citations.
+- Evaluation datasets retain canonical `doc_id` paths independent of customer-facing title edits.

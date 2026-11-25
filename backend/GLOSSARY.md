@@ -82,13 +82,13 @@ _Avoid_: Hit, Search result, Point
 The Knowledge Query outcome in which no passage meets the Relevance Threshold; a normal outcome that leads to the "chưa có thông tin" reply and a ticket offer, not a fault.
 _Avoid_: No-results error, Out-of-domain error, Empty result
 
-**Knowledge Gate**:
-The runtime mediation component sitting between the retriever and the agent loop that bounds safe parameters, transforms internal retrieval payloads into customer-facing tool DTOs, and manages turn-level citation provenance.
-_Avoid_: Retrieval middleware, Search wrapper
+**Citation Verifier**:
+The deterministic validation component that checks a draft answer's source quotes and numeric figures against Retrieved Chunks and formats accepted provenance into a customer-facing footer.
+_Avoid_: Knowledge Gate, Citation sanitizer, Attribution filter
 
 **Citation**:
-An inline provenance anchor formatted as `[Nguồn: {title} | Mục: {section}]` (or `[Nguồn: {title}]` when section breadcrumbs are absent) appended to factual assertions in customer-facing replies, anchoring claims to indexed policy documents.
-_Avoid_: Reference, Source tag, Attribution
+A deduplicated source reference rendered in the customer reply footer as a numbered `Nguồn:` list (`[1] {title} · {section}`, or `[1] {title}` when no section applies), linking factual claims to indexed documents.
+_Avoid_: Inline source tag, Reference, Attribution
 
 **Expired Document**:
 A document version that can no longer be retrieved because the document was retracted or superseded by a newer indexed version; no date-based expiry exists.
