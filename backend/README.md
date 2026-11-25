@@ -63,28 +63,28 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 33 | EMBEDDING_TASK_CLUSTERING_PROMPT | string with {query} | task: clustering \| query: {query} | false | Template prepended to clustering queries. |
 | 34 | EMBEDDING_TASK_SIMILARITY_PROMPT | string with {query} | task: sentence similarity \| query: {query} | false | Template prepended to sentence similarity queries. |
 | 35 | KNOWLEDGE_RECONCILE_ON_STARTUP | boolean string (true/1/yes or false/0/no) | true | false | Controls automated startup crash recovery and document reconciliation scan across active workspaces. |
-| 36 | EMBEDDING_TIMEOUT_SECONDS | number of seconds (greater than 0) | 30 | false | Timeout of one call to the embedding service. |
-| 37 | EMBEDDING_MAX_RETRIES | integer (0 or greater) | 3 | false | Retry attempts of the embedding client per call. |
-| 38 | MESSENGER_APP_SECRET | string | - | false | Meta app secret used to verify webhook signatures; an empty value disables the webhook. |
-| 39 | MESSENGER_VERIFY_TOKEN | string | - | false | Meta webhook verification challenge token. |
-| 40 | MESSENGER_DEFAULT_WORKSPACE_ID | workspace id | - | false | Workspace used for verified webhook events that carry no workspace identifier. |
-| 41 | TOOL_TIMEOUT_SECONDS | number of seconds (greater than 0, at most 60) | 5 | false | Timeout of one business API call. |
-| 42 | TOOL_MAX_RETRIES | integer [0-5] | 2 | false | Retry attempts of a business API call. |
-| 43 | MAX_TOOL_CALLS | integer [1-20] | 6 | false | Tool calls allowed per customer message. |
-| 44 | MAX_REPAIR_ROUNDS | integer [0-5] | 2 | false | Self-repair rounds after an invalid agent output. |
-| 45 | KB_RELEVANCE_THRESHOLD | number [0.0-1.0] | 0.65 | false | Retrieval threshold applied to workspaces that do not set kb_relevance_threshold in agent.yaml. |
-| 46 | COMPACTION_TURN_THRESHOLD | integer (1 or greater) | 30 | false | Turns between context compactions. |
-| 47 | COMPACTION_MESSAGE_THRESHOLD | integer (2 or greater) | 40 | false | Messages between context compactions. |
-| 48 | CUSTOMER_PROFILE_RETENTION_DAYS | integer [1-90] | 30 | false | Idle days before a customer profile expires. |
-| 49 | STAFF_HOURS | HH:MM-HH:MM | - | false | Staffed hours used when the workspace does not set staff_hours in agent.yaml. |
-| 50 | WORKSPACE_CONFIG_DIR | directory path | mock_apis/data | false | Root directory holding one folder per workspace. |
-| 51 | WORKSPACE_API_URLS | workspace_id=url pairs separated by commas | - | false | Business API address per workspace. |
-| 52 | PII_TRACER_URL | HTTP URL | http://oracle-vps-arm-1:8980 | false | Self-hosted PII masking service endpoint. |
-| 53 | PII_TRACER_TIMEOUT | number of seconds (greater than 0) | 15 | false | Timeout of one PII masking call. |
-| 54 | LANGCHAIN_ENDPOINT | HTTP URL | https://api.smith.langchain.com | false | LangSmith trace ingestion endpoint. |
-| 55 | LANGCHAIN_PROJECT | string | helpdesk-agent-se373 | false | LangSmith project name. |
-| 56 | OPENAI_MODEL | model identifier | - | false | Overrides MODEL_ID for agent chat models. |
-| 57 | UC02_MODEL | model identifier | - | false | Chat model used by UC-02 when set. |
+| 36 | MESSENGER_APP_SECRET | string | - | false | Meta app secret used to verify webhook signatures; an empty value disables the webhook. |
+| 37 | MESSENGER_VERIFY_TOKEN | string | - | false | Meta webhook verification challenge token. |
+| 38 | MESSENGER_DEFAULT_WORKSPACE_ID | workspace id | - | false | Workspace used for verified webhook events that carry no workspace identifier. |
+| 39 | TOOL_TIMEOUT_SECONDS | number of seconds (greater than 0, at most 60) | 5 | false | Timeout of one business API call. |
+| 40 | TOOL_MAX_RETRIES | integer [0-5] | 2 | false | Retry attempts of a business API call. |
+| 41 | MAX_TOOL_CALLS | integer [1-20] | 6 | false | Tool calls allowed per customer message. |
+| 42 | MAX_REPAIR_ROUNDS | integer [0-5] | 2 | false | Self-repair rounds after an invalid agent output. |
+| 43 | KB_RELEVANCE_THRESHOLD | number [0.0-1.0] | 0.65 | false | Retrieval threshold applied to workspaces that do not set kb_relevance_threshold in agent.yaml. |
+| 44 | COMPACTION_TURN_THRESHOLD | integer (1 or greater) | 30 | false | Turns between context compactions. |
+| 45 | COMPACTION_MESSAGE_THRESHOLD | integer (2 or greater) | 40 | false | Messages between context compactions. |
+| 46 | CUSTOMER_PROFILE_RETENTION_DAYS | integer [1-90] | 30 | false | Idle days before a customer profile expires. |
+| 47 | STAFF_HOURS | HH:MM-HH:MM | - | false | Staffed hours used when the workspace does not set staff_hours in agent.yaml. |
+| 48 | WORKSPACE_CONFIG_DIR | directory path | mock_apis/data | false | Root directory holding one folder per workspace. |
+| 49 | WORKSPACE_API_URLS | workspace_id=url pairs separated by commas | - | false | Business API address per workspace. |
+| 50 | PII_TRACER_URL | HTTP URL | http://oracle-vps-arm-1:8980 | false | Self-hosted PII masking service endpoint. |
+| 51 | PII_TRACER_TIMEOUT | number of seconds (greater than 0) | 15 | false | Timeout of one PII masking call. |
+| 52 | LANGCHAIN_ENDPOINT | HTTP URL | https://api.smith.langchain.com | false | LangSmith trace ingestion endpoint. |
+| 53 | LANGCHAIN_PROJECT | string | helpdesk-agent-se373 | false | LangSmith project name. |
+| 54 | OPENAI_MODEL | model identifier | - | false | Overrides MODEL_ID for agent chat models. |
+| 55 | UC02_MODEL | model identifier | - | false | Chat model used by UC-02 when set. |
+| 56 | LLM_TIMEOUT_SECONDS | finite number of seconds (greater than 0) | 120 | false | Request timeout of one agent chat model call. |
+| 57 | LLM_MAX_RETRIES | integer [1-3] | 2 | false | Retry attempts of an agent chat model call. |
 
 ---
 
@@ -98,20 +98,20 @@ The API router is assembled in [src/main.py](src/main.py). All tenant endpoints 
 | 2 | POST | /api/v1/chat/message | Conversational customer turn processing via UC-03 agent loop (Canonical; /api/chat/message mounted as alias) | [ChatRequest](src/api/v1/endpoints/chat.py#L47-L52) | [ChatResponse](src/api/v1/endpoints/chat.py#L55-L77) |
 | 3 | GET | /api/v1/kb/documents | Fast directory index listing of documents in workspace (Canonical; /api/kb/documents mounted as alias) | None | [DirectoryIndex](src/services/knowledge/schemas.py#L132-L140) |
 | 4 | POST | /api/v1/kb/documents/ingest | Schedule upload and ingestion of a single document file (Canonical; /api/kb/documents/ingest mounted as alias) | Multipart Form Data | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
-| 5 | POST | /api/v1/kb/documents/ingest-directory | Schedule batch ingestion for a directory of documents (Canonical; /api/kb/documents/ingest-directory mounted as alias) | [IngestDirectoryRequest](src/schemas/kb.py#L74-L89) | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
+| 5 | POST | /api/v1/kb/documents/ingest-directory | Schedule batch ingestion for a directory of documents (Canonical; /api/kb/documents/ingest-directory mounted as alias) | [IngestDirectoryRequest](src/schemas/kb.py#L76-L90) | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
 | 6 | GET | /api/v1/kb/documents/{doc_id}/versions/{v}/content | Stream raw content bytes for a document version (Canonical; /api/kb/documents/{doc_id}/versions/{v}/content mounted as alias) | None | Binary Stream (application/octet-stream) |
 | 7 | GET | /api/v1/kb/documents/{doc_id}/versions | List complete version metadata history for a document (Canonical; /api/kb/documents/{doc_id}/versions mounted as alias) | None | [list[DocumentMetadata]](src/services/knowledge/schemas.py#L46-L70) |
 | 8 | GET | /api/v1/kb/documents/{doc_id} | Fetch document lifecycle manifest (Canonical; /api/kb/documents/{doc_id} mounted as alias) | None | [DocumentManifest](src/services/knowledge/schemas.py#L82-L119) |
 | 9 | POST | /api/v1/kb/documents/{doc_id}/index | Schedule discrete reindexing for a document (Canonical; /api/kb/documents/{doc_id}/index mounted as alias) | None | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
-| 10 | POST | /api/v1/kb/documents/{doc_id}/rollback | Schedule discrete rollback to previous version (Canonical; /api/kb/documents/{doc_id}/rollback mounted as alias) | [RollbackRequest](src/schemas/kb.py#L91-L103) | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
+| 10 | POST | /api/v1/kb/documents/{doc_id}/rollback | Schedule discrete rollback to previous version (Canonical; /api/kb/documents/{doc_id}/rollback mounted as alias) | [RollbackRequest](src/schemas/kb.py#L93-L104) | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
 | 11 | POST | /api/v1/kb/documents/{doc_id}/retract | Schedule discrete vector retraction from search index (Canonical; /api/kb/documents/{doc_id}/retract mounted as alias) | None | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
 | 12 | DELETE | /api/v1/kb/documents/{doc_id} | Schedule discrete document deletion (Canonical; POST .../delete and /api/kb/... mounted as aliases) | None | [OperationHandle](src/services/knowledge/schemas.py#L488-L505) |
 | 13 | GET | /api/v1/kb/operations/events | Persistent workspace-wide Server-Sent Events stream with keepalive pings (Canonical; /api/kb/operations/events mounted as alias) | None | SSE Stream (text/event-stream) |
 | 14 | GET | /api/v1/kb/operations/{op_id}/events | Single-operation Server-Sent Events stream auto-closing on terminal event (Canonical; /api/kb/operations/{op_id}/events mounted as alias) | None | SSE Stream (text/event-stream) |
-| 15 | POST | /api/v1/kb/operations/{op_id}/cancel | Request cooperative cancellation for directory batch job (Canonical; /api/kb/operations/{op_id}/cancel mounted as alias) | None | [CancelOperationResponse](src/schemas/kb.py#L105-L116) |
+| 15 | POST | /api/v1/kb/operations/{op_id}/cancel | Request cooperative cancellation for directory batch job (Canonical; /api/kb/operations/{op_id}/cancel mounted as alias) | None | [CancelOperationResponse](src/schemas/kb.py#L107-L117) |
 | 16 | GET | /api/v1/kb/operations/{op_id} | Fetch current status snapshot of an operation (Canonical; /api/kb/operations/{op_id} mounted as alias) | None | [OperationEvent](src/services/knowledge/schemas.py#L437-L485) |
-| 17 | POST | /api/v1/kb/reconcile | Trigger administrative crash recovery and reconciliation pass (Canonical; /api/kb/reconcile mounted as alias) | None | [ReconcileResponse](src/schemas/kb.py#L118-L132) |
-| 18 | POST | /api/v1/kb/query | Execute knowledge retrieval query using hybrid, dense, or sparse search and dense relevance gate (Canonical; /api/kb/query mounted as alias) | [KnowledgeQueryRequest](src/schemas/kb.py#L17-L71) | [KnowledgeQueryResult](src/services/knowledge/schemas.py#L570-L581) |
+| 17 | POST | /api/v1/kb/reconcile | Trigger administrative crash recovery and reconciliation pass (Canonical; /api/kb/reconcile mounted as alias) | None | [ReconcileResponse](src/schemas/kb.py#L120-L134) |
+| 18 | POST | /api/v1/kb/query | Execute knowledge retrieval query using hybrid, dense, or sparse search and dense relevance gate (Canonical; /api/kb/query mounted as alias) | [KnowledgeQueryRequest](src/schemas/kb.py#L16-L73) | [KnowledgeQueryResult](src/services/knowledge/schemas.py#L570-L581) |
 | 19 | GET | /api/v1/chat/updates | Poll staff-approved reply updates for a chat session (Canonical; /api/chat/updates mounted as alias) | None | [ChatUpdatesResponse](src/api/v1/endpoints/chat.py#L87-L88) |
 | 20 | GET | /api/v1/chat/widget-config | Validate widget workspace public key and host domain allowlist (Canonical; /api/chat/widget-config mounted as alias) | None | [WidgetConfigResponse](src/api/v1/endpoints/chat.py#L91-L95) |
 | 21 | POST | /api/v1/chat/tickets | Create an asynchronous support ticket from the widget handoff button (Canonical; /api/chat/tickets mounted as alias) | [CreateSupportTicketRequest](src/api/v1/endpoints/chat.py#L98-L107) | [CreateSupportTicketResponse](src/api/v1/endpoints/chat.py#L110-L114) |
