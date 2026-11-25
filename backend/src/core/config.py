@@ -9,9 +9,10 @@ Three layers:
    (relevance threshold, compaction thresholds, retention, staff hours, sealed API token). Next to
    it live the workspace's `policy.yaml` and `brand_voice.md`.
 
-`load_settings()` maps the environment to `Settings`; `load_agent_config(workspace_id)` maps the
-environment plus the workspace file to `AgentConfig`. Values are passed through unmodified so
-Pydantic rejects invalid input instead of silently substituting a default.
+`load_settings()` maps the environment to `Settings`;
+`load_agent_config(workspace_id)` maps the environment plus the workspace file to
+`AgentConfig`. Unset or blank optional variables fall back to model defaults;
+non-empty values pass through unmodified so Pydantic rejects invalid input.
 """
 
 import logging
@@ -409,11 +410,11 @@ def load_settings() -> Settings:
     non-empty values still fail fast at startup.
     """
     values: dict[str, Any] = {
-        "app_name": os.getenv("APP_NAME"),
-        "app_version": os.getenv("APP_VERSION"),
-        "app_env": os.getenv("APP_ENV"),
+        "app_name": _env("APP_NAME", allow_empty=True),
+        "app_version": _env("APP_VERSION", allow_empty=True),
+        "app_env": _env("APP_ENV", allow_empty=True),
         "debug": _env("APP_DEBUG", "DEBUG", allow_empty=True),
-        "host": os.getenv("APP_HOST"),
+        "host": _env("APP_HOST", allow_empty=True),
         "port": _env("APP_PORT", "PORT", allow_empty=True),
         "cors_origins": _env("APP_CORS_ORIGINS", "CORS_ORIGINS", allow_empty=True),
         "docs_url": os.getenv("DOCS_URL"),
@@ -421,10 +422,10 @@ def load_settings() -> Settings:
         "openapi_url": os.getenv("OPENAPI_URL"),
         # Required infrastructure: "" when absent so the model validator names the variable.
         "qdrant_url": os.getenv("QDRANT_URL", ""),
-        "qdrant_grpc_url": os.getenv("QDRANT_GRPC_URL"),
+        "qdrant_grpc_url": _env("QDRANT_GRPC_URL", allow_empty=True),
         "qdrant_api_key": os.getenv("QDRANT_API_KEY", ""),
         "fs_s3_endpoint": os.getenv("FS_S3_ENDPOINT", ""),
-        "fs_s3_region": os.getenv("FS_S3_REGION"),
+        "fs_s3_region": _env("FS_S3_REGION", allow_empty=True),
         "seaweedfs_access_key": os.getenv("SEAWEEDFS_ACCESS_KEY", ""),
         "seaweedfs_secret_key": os.getenv("SEAWEEDFS_SECRET_KEY", ""),
         "embedding_endpoint": os.getenv("EMBEDDING_ENDPOINT", ""),
@@ -450,7 +451,7 @@ def load_settings() -> Settings:
         "knowledge_reconcile_on_startup": _env(
             "KNOWLEDGE_RECONCILE_ON_STARTUP", allow_empty=True
         ),
-        "model_provider": os.getenv("MODEL_PROVIDER"),
+        "model_provider": _env("MODEL_PROVIDER", allow_empty=True),
         "model_id": os.getenv("MODEL_ID", ""),
         "openai_api_key": os.getenv("OPENAI_API_KEY"),
         "openai_base_url": _env("OPENAI_BASE_URL", "OPENAI_API_BASE"),
@@ -580,11 +581,9 @@ class AgentConfig(BaseSchema):
 
 def workspace_config_dir() -> Path:
     """Folder holding one sub-folder per workspace (agent.yaml, policy.yaml, brand_voice.md)."""
-    raw = os.getenv("WORKSPACE_CONFIG_DIR")
+    raw = _env("WORKSPACE_CONFIG_DIR", allow_empty=True)
     if raw is None:
         return DEFAULT_WORKSPACE_CONFIG_DIR.resolve()
-    if not raw.strip():
-        raise ConfigError("WORKSPACE_CONFIG_DIR must not be empty.")
     return Path(raw).resolve()
 
 
@@ -629,22 +628,28 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
     values: dict[str, Any] = {
         "workspace_id": workspace_id,
         "llm_model": _env("OPENAI_MODEL", "MODEL_ID"),
-        "uc02_model": os.getenv("UC02_MODEL"),
+        "uc02_model": _env("UC02_MODEL", allow_empty=True),
         "llm_base_url": _env("OPENAI_BASE_URL", "OPENAI_API_BASE"),
         "llm_api_key": os.getenv("OPENAI_API_KEY"),
-        "tool_timeout_seconds": os.getenv("TOOL_TIMEOUT_SECONDS"),
-        "tool_max_retries": os.getenv("TOOL_MAX_RETRIES"),
-        "max_tool_calls": os.getenv("MAX_TOOL_CALLS"),
-        "max_repair_rounds": os.getenv("MAX_REPAIR_ROUNDS"),
-        "kb_relevance_threshold": os.getenv("KB_RELEVANCE_THRESHOLD"),
-        "compaction_turn_threshold": os.getenv("COMPACTION_TURN_THRESHOLD"),
-        "compaction_message_threshold": os.getenv("COMPACTION_MESSAGE_THRESHOLD"),
-        "profile_retention_days": os.getenv("CUSTOMER_PROFILE_RETENTION_DAYS"),
-        "staff_hours": os.getenv("STAFF_HOURS"),
-        "pii_tracer_url": os.getenv("PII_TRACER_URL"),
-        "pii_tracer_timeout_seconds": os.getenv("PII_TRACER_TIMEOUT"),
-        "langsmith_endpoint": os.getenv("LANGCHAIN_ENDPOINT"),
-        "langsmith_project": os.getenv("LANGCHAIN_PROJECT"),
+        "llm_timeout_seconds": _env("LLM_TIMEOUT_SECONDS", allow_empty=True),
+        "llm_max_retries": _env("LLM_MAX_RETRIES", allow_empty=True),
+        "tool_timeout_seconds": _env("TOOL_TIMEOUT_SECONDS", allow_empty=True),
+        "tool_max_retries": _env("TOOL_MAX_RETRIES", allow_empty=True),
+        "max_tool_calls": _env("MAX_TOOL_CALLS", allow_empty=True),
+        "max_repair_rounds": _env("MAX_REPAIR_ROUNDS", allow_empty=True),
+        "kb_relevance_threshold": _env("KB_RELEVANCE_THRESHOLD", allow_empty=True),
+        "compaction_turn_threshold": _env("COMPACTION_TURN_THRESHOLD", allow_empty=True),
+        "compaction_message_threshold": _env(
+            "COMPACTION_MESSAGE_THRESHOLD", allow_empty=True
+        ),
+        "profile_retention_days": _env(
+            "CUSTOMER_PROFILE_RETENTION_DAYS", allow_empty=True
+        ),
+        "staff_hours": _env("STAFF_HOURS", allow_empty=True),
+        "pii_tracer_url": _env("PII_TRACER_URL", allow_empty=True),
+        "pii_tracer_timeout_seconds": _env("PII_TRACER_TIMEOUT", allow_empty=True),
+        "langsmith_endpoint": _env("LANGCHAIN_ENDPOINT", allow_empty=True),
+        "langsmith_project": _env("LANGCHAIN_PROJECT", allow_empty=True),
     }
     values = {key: value for key, value in values.items() if value is not None}
     if workspace_id is not None:
