@@ -40,19 +40,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        working-directory: backend
         run: |
           pip install uv
-          uv pip install --system -e ./backend
-          pip install pytest httpx
+          uv sync --frozen
 
       - name: Run unit and integration tests
+        working-directory: backend
         env:
           OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
         run: |
-          python -m pytest backend/tests/test_schemas.py backend/tests/tools/test_eval_schemas.py backend/tests/test_chat_endpoint.py backend/tests/test_uc01_workflow.py backend/tests/test_uc03_agent.py backend/tests/tools/test_ticket_*.py backend/tests/orchestrator backend/tests/integration/test_orchestrator_e2e.py backend/tests/uc02 backend/tests/test_config_driven.py backend/tests/widget
+          uv run pytest tests/test_schemas.py tests/tools/test_eval_schemas.py tests/test_chat_endpoint.py tests/test_uc01_workflow.py tests/test_uc03_agent.py tests/tools/test_ticket_*.py tests/orchestrator tests/integration/test_orchestrator_e2e.py tests/uc02 tests/test_config_driven.py tests/widget
