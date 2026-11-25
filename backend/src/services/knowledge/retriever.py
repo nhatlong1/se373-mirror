@@ -363,6 +363,8 @@ class KnowledgeRetriever:
             )
 
             if method == "dense":
+                # dense_query_vec cannot be None when method == "dense" (needs_dense_query is True).
+                # Assert is used to narrow typing inference for static type checkers.
                 assert dense_query_vec is not None
                 candidates = self.vector_store.dense_query(
                     workspace_id=valid_ws,
@@ -377,6 +379,8 @@ class KnowledgeRetriever:
                     limit=prefetch_limit,
                 )
             else:  # hybrid
+                # dense_query_vec cannot be None when method == "hybrid" (needs_dense_query is True).
+                # Assert is used to narrow typing inference for static type checkers.
                 assert dense_query_vec is not None
                 sparse_query_vec = self.embedder.embed_sparse_query(query_text)
                 candidates = self.vector_store.hybrid_query(
@@ -425,14 +429,13 @@ class KnowledgeRetriever:
                 )
                 continue
 
-        pinned_chunks = pin_single_version_per_doc(kept_chunks)
         if coalesce:
             coalesced = coalesce_retrieved_chunks(
-                pinned_chunks, max_chunks_per_doc=max_chunks_per_doc
+                kept_chunks, max_chunks_per_doc=max_chunks_per_doc
             )
             final_chunks = coalesced[:top_k]
         else:
-            final_chunks = pinned_chunks[:top_k]
+            final_chunks = pin_single_version_per_doc(kept_chunks)[:top_k]
 
         status = (
             QueryStatus.RETRIEVED

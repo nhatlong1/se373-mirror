@@ -103,9 +103,7 @@ class FaqAgent:
         max_chunks_per_doc: int = 3,
     ) -> None:
         if max_chunks_per_doc < 1:
-            raise ValueError(
-                f"max_chunks_per_doc must be >= 1, got {max_chunks_per_doc!r}"
-            )
+            raise ValueError(f"max_chunks_per_doc must be >= 1, got {max_chunks_per_doc!r}")
         self.workspace_id = workspace_id
         # Threshold set by the business owner (agent.yaml, BizCare §2.2.b); repair rounds from MAX_REPAIR_ROUNDS.
         cfg = load_agent_config(workspace_id)
@@ -120,15 +118,9 @@ class FaqAgent:
         self._structured = None
         self._business_name = business_name
         self.top_k = top_k
-        self.relevance_threshold = (
-            cfg.kb_relevance_threshold
-            if relevance_threshold is None
-            else relevance_threshold
-        )
+        self.relevance_threshold = cfg.kb_relevance_threshold if relevance_threshold is None else relevance_threshold
         # 1 initial draft plus up to max_repair_rounds repair attempts based on validator errors
-        self.max_attempts = (
-            1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
-        )
+        self.max_attempts = 1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
         self.coalesce = coalesce
         self.max_chunks_per_doc = max_chunks_per_doc
         self._brand_voice: str | None = None
@@ -171,9 +163,7 @@ class FaqAgent:
         messages = [
             (
                 "system",
-                SYSTEM_PROMPT.format(
-                    business_name=self.business_name, brand_voice=self.brand_voice
-                ),
+                SYSTEM_PROMPT.format(business_name=self.business_name, brand_voice=self.brand_voice),
             ),
             (
                 "human",
@@ -181,9 +171,7 @@ class FaqAgent:
                     history="\n".join(f"- {h}" for h in history[-4:]) or "(none)",
                     sources=self.verifier.format_sources(sources),
                     question=question,
-                    feedback=RETRY_FEEDBACK.format(problems=problems)
-                    if problems
-                    else "",
+                    feedback=RETRY_FEEDBACK.format(problems=problems) if problems else "",
                 ),
             ),
         ]
@@ -192,9 +180,7 @@ class FaqAgent:
             out = CitedAnswerDraft.model_validate(out)
         return out
 
-    def _draft_with_retry(
-        self, question, history, sources, problems
-    ) -> CitedAnswerDraft | None:
+    def _draft_with_retry(self, question, history, sources, problems) -> CitedAnswerDraft | None:
         """Transient errors (network, proxy, slow library loading) are retried exactly once; only a second failure returns 'no information yet'."""
         try:
             return self._draft(question, history, sources, problems)
@@ -202,9 +188,7 @@ class FaqAgent:
             logger.warning("UC-02 LLM call failed (%s), retrying once", exc)
             return self._draft(question, history, sources, problems)
 
-    def _result(
-        self, reply: str, retrieved: list[dict[str, Any]], **meta: Any
-    ) -> dict[str, Any]:
+    def _result(self, reply: str, retrieved: list[dict[str, Any]], **meta: Any) -> dict[str, Any]:
         return {
             "reply": reply,
             "citations": meta.pop("citations", []),
@@ -243,11 +227,7 @@ class FaqAgent:
                 **extra,
             )
 
-        if (
-            query_result is None
-            or query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
-            or not hits
-        ):
+        if query_result is None or query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or not hits:
             return no_info("below_threshold")
 
         flagged: list[str] = []
