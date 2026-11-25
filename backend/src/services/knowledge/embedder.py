@@ -235,7 +235,6 @@ class KnowledgeEmbedder:
         indexing_prompt: str | None = None,
         task_prompts: dict[str, str | None] | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
-        timeout_seconds: float | None = None,
     ) -> None:
         """Initialize the dense and sparse embedding clients.
 
@@ -251,7 +250,6 @@ class KnowledgeEmbedder:
             indexing_prompt: Optional override for the indexing prompt template.
             task_prompts: Optional mapping of task identifiers to prompt templates.
             max_retries: Maximum retry attempts per embedding call; defaults to DEFAULT_MAX_RETRIES.
-            timeout_seconds: Unused compatibility parameter; HTTP client uses a fixed 30.0-second timeout.
 
         Raises:
             ValueError: If the endpoint URL or model name resolves to empty.

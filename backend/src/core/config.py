@@ -172,16 +172,6 @@ class Settings(BaseSchema):
     embedding_model: str = Field(
         description="Designated text-only embedding model identifier.",
     )
-    embedding_timeout_seconds: float = Field(
-        default=30.0,
-        gt=0,
-        description="Timeout of one call to the embedding service.",
-    )
-    embedding_max_retries: int = Field(
-        default=3,
-        ge=0,
-        description="Retries of the OpenAI client for the embedding service.",
-    )
 
     # Embedding Task Prompting Configuration (defaults aligned with embeddinggemma-2-text-270m)
     embedding_use_task_prompting: bool = Field(
@@ -413,10 +403,10 @@ def _env(
 
 
 def load_settings() -> Settings:
-    """Build Settings from the environment; unset variables fall back to the model defaults.
+    """Build Settings from the environment; unset or blank optionals use defaults.
 
-    Values are passed through unmodified so Pydantic validates them: a misspelled boolean or an
-    empty number raises instead of silently becoming the default.
+    Required infrastructure keys, active-provider credentials, and malformed
+    non-empty values still fail fast at startup.
     """
     values: dict[str, Any] = {
         "app_name": os.getenv("APP_NAME"),
@@ -439,8 +429,6 @@ def load_settings() -> Settings:
         "seaweedfs_secret_key": os.getenv("SEAWEEDFS_SECRET_KEY", ""),
         "embedding_endpoint": os.getenv("EMBEDDING_ENDPOINT", ""),
         "embedding_model": os.getenv("EMBEDDING_MODEL", ""),
-        "embedding_timeout_seconds": os.getenv("EMBEDDING_TIMEOUT_SECONDS"),
-        "embedding_max_retries": os.getenv("EMBEDDING_MAX_RETRIES"),
         "embedding_use_task_prompting": _env(
             "EMBEDDING_USE_TASK_PROMPTING", allow_empty=True
         ),
@@ -561,6 +549,8 @@ class AgentConfig(BaseSchema):
     uc02_model: str | None = None
     llm_base_url: str | None = None
     llm_api_key: str | None = Field(default=None, repr=False)
+    llm_timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
+    llm_max_retries: int = Field(default=2, ge=1, le=3)
     # Tools (BizCare §3.5.a, §4.3)
     tool_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     tool_max_retries: int = Field(default=2, ge=0, le=5)
