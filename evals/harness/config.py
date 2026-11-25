@@ -42,7 +42,8 @@ EXTRA_FROZEN = [
 # Yêu cầu số lượng (nhiệm vụ P2 mục 2 + BizCare §3.1).
 EV_CODES = {
     "uc01": [f"EV-INTENT-0{i}" for i in range(1, 9)],
-    "uc02": [f"EV-POLICY-0{i}" for i in (1, 3, 4, 5, 6, 7, 8)],  # BizCare §3.4.c có 7 mã (không có 02)
+    # BizCare §3.1: 8 loại; §3.4.c thiếu mã 02 -> EV-POLICY-02 = câu hỏi chính sách có điều kiện (P3-T7)
+    "uc02": [f"EV-POLICY-0{i}" for i in range(1, 9)],
     "uc03": [f"EV-ORDER-0{i}" for i in range(1, 8)],
     "uc04": [f"EV-TICKET-0{i}" for i in range(1, 9)],
     "uc06": [f"EV-MEMORY-0{i}" for i in range(1, 9)],

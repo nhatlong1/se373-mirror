@@ -279,7 +279,7 @@ class TruthFact(BaseModel):
 
 class UC02EvalCase(BaseEvalCase):
     ev: Literal[
-        "EV-POLICY-01", "EV-POLICY-03", "EV-POLICY-04", "EV-POLICY-05",
+        "EV-POLICY-01", "EV-POLICY-02", "EV-POLICY-03", "EV-POLICY-04", "EV-POLICY-05",
         "EV-POLICY-06", "EV-POLICY-07", "EV-POLICY-08",
     ]  # fmt: skip
     gold_docs: list[str] = Field(
