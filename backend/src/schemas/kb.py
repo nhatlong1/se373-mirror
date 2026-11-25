@@ -23,6 +23,7 @@ class KnowledgeQueryRequest(BaseSchema):
     top_k: int = Field(
         default=5,
         ge=1,
+        le=100,
         description="Maximum number of relevant chunks to return.",
     )
     relevance_threshold: float | None = Field(
@@ -34,6 +35,7 @@ class KnowledgeQueryRequest(BaseSchema):
     prefetch_limit: int = Field(
         default=DEFAULT_PREFETCH_LIMIT,
         ge=1,
+        le=200,
         description="Number of candidate points to prefetch per branch.",
     )
     method: Literal["hybrid", "dense", "sparse"] = Field(
@@ -51,6 +53,7 @@ class KnowledgeQueryRequest(BaseSchema):
     max_chunks_per_doc: int = Field(
         default=DEFAULT_MAX_CHUNKS_PER_DOC,
         ge=1,
+        le=10,
         description="Maximum chunks to merge per document when coalescing.",
     )
 
