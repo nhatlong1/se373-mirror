@@ -335,3 +335,78 @@ def test_query_knowledge_base_forwards_sparse_method_and_coalesced_indices(
         coalesce=True,
         max_chunks_per_doc=2,
     )
+
+
+def test_query_knowledge_base_accepts_upper_bound_parameters(
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify POST /api/v1/kb/query accepts exact maximum boundary values."""
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-bounds",
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.65,
+        chunks=[],
+    )
+    mock_knowledge_service.query.return_value = expected_result
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-bounds"},
+        json={
+            "query_text": "chính sách bảo hành",
+            "top_k": 100,
+            "prefetch_limit": 200,
+            "max_chunks_per_doc": 10,
+        },
+    )
+
+    assert response.status_code == 200
+    mock_knowledge_service.query.assert_awaited_once_with(
+        workspace_id="ws-bounds",
+        query_text="chính sách bảo hành",
+        top_k=100,
+        relevance_threshold=None,
+        prefetch_limit=200,
+        method="hybrid",
+        task="search",
+        coalesce=True,
+        max_chunks_per_doc=10,
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_field"),
+    [
+        ({"query_text": "chính sách bảo hành", "top_k": 101, "prefetch_limit": 200}, "top_k"),
+        ({"query_text": "chính sách bảo hành", "prefetch_limit": 201}, "prefetch_limit"),
+        ({"query_text": "chính sách bảo hành", "max_chunks_per_doc": 11}, "max_chunks_per_doc"),
+    ],
+)
+def test_query_knowledge_base_rejects_above_upper_bounds_with_rfc9457_422(
+    payload: dict[str, object],
+    expected_field: str,
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify out-of-range upper bound values return RFC 9457 422 without calling service."""
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/query",
+        headers={HEADER_WORKSPACE_ID: "ws-valid"},
+        json=payload,
+    )
+
+    assert response.status_code == 422
+    data = response.json()
+    assert "error" in data
+    assert data["error"]["status"] == 422
+    assert data["error"]["title"] == "Unprocessable Entity"
+    assert any(
+        param["name"] == f"body.{expected_field}" and param["type"] == "less_than_equal"
+        for param in data["error"]["invalid_params"]
+    )
+    mock_knowledge_service.query.assert_not_called()

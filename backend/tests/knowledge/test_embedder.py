@@ -1,5 +1,6 @@
 """Tests for KnowledgeEmbedder and sparse text preparation."""
 
+import inspect
 import logging
 import threading
 import time
@@ -690,4 +691,30 @@ def test_embedding_slot_gate_logs_warning_on_slow_wait_without_aborting(
         rec.levelno == logging.WARNING and "EmbeddingSlotGate" in rec.message
         for rec in caplog.records
     )
+
+
+def test_embedder_drops_timeout_seconds_parameter_and_keeps_fixed_30s_timeout():
+    """Verify KnowledgeEmbedder.__init__ removes timeout_seconds and retains fixed 30.0s HTTP timeout."""
+    assert "timeout_seconds" not in inspect.signature(KnowledgeEmbedder.__init__).parameters
+
+    unexpected_kwargs: dict[str, Any] = {"timeout_seconds": 10.0}
+    with pytest.raises(TypeError, match="timeout_seconds"):
+        KnowledgeEmbedder(
+            endpoint_url="http://fake-embed:8000/v1",
+            model_name="fake-model",
+            api_key="fake-key",
+            sparse_model=RecordingSparseModel(),
+            **unexpected_kwargs,
+        )
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
+    )
+    try:
+        assert embedder._http_client.timeout == httpx.Timeout(timeout=30.0, connect=30.0)
+    finally:
+        embedder.close()
 

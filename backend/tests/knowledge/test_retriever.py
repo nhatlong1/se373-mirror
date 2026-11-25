@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from core.base_schema import BaseSchema
+from services.knowledge import retriever as retriever_module
 from services.knowledge.retriever import (
     DEFAULT_PREFETCH_LIMIT,
     KnowledgeRetriever,
@@ -1078,3 +1079,72 @@ def test_retriever_query_logs_error_with_exc_info_on_failure(
         assert len(error_records) == 1
         assert error_records[0].exc_info is not None
         assert "ws-test" in error_records[0].getMessage()
+
+
+@pytest.mark.parametrize("coalesce", [True, False])
+def test_retriever_query_pins_single_version_once_per_query(
+    coalesce: bool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """KnowledgeRetriever.query runs pin_single_version_per_doc once for coalesced and non-coalesced queries."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+
+    def _make_versioned_point(
+        content: str, *, score: float, chunk_index: int, version: int
+    ):
+        point = _make_point(
+            "policy.md",
+            query_vec,
+            score=score,
+            content=content,
+            chunk_index=chunk_index,
+            version=version,
+        )
+        point.payload["content_sha256"] = f"sha-v{version}"
+        point.payload["index_generation"] = f"gen-{version}"
+        point.payload["chunk_count"] = 2
+        return point
+
+    p_v2_0 = _make_versioned_point(
+        "Chính sách phiên bản 2 đoạn 0", score=0.95, chunk_index=0, version=2
+    )
+    p_v1_1 = _make_versioned_point(
+        "Chính sách phiên bản 1 cũ đoạn 1", score=0.90, chunk_index=1, version=1
+    )
+    p_v2_1 = _make_versioned_point(
+        "Chính sách phiên bản 2 đoạn 1", score=0.85, chunk_index=1, version=2
+    )
+
+    mock_vs.hybrid_query.return_value = [p_v2_0, p_v1_1, p_v2_1]
+
+    pin_spy = MagicMock(wraps=retriever_module.pin_single_version_per_doc)
+    monkeypatch.setattr(retriever_module, "pin_single_version_per_doc", pin_spy)
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-pin-once",
+        query_text="chính sách đổi trả",
+        top_k=5,
+        relevance_threshold=0.65,
+        method="hybrid",
+        coalesce=coalesce,
+        max_chunks_per_doc=2,
+    )
+
+    assert pin_spy.call_count == 1
+    assert result.status == QueryStatus.RETRIEVED
+    assert {c.chunk_metadata.content_sha256 for c in result.chunks} == {"sha-v2"}
+    assert {c.chunk_metadata.index_generation for c in result.chunks} == {"gen-2"}
+    assert all("phiên bản 1 cũ" not in c.chunk_metadata.page_content for c in result.chunks)
+    if coalesce:
+        assert len(result.chunks) == 1
+        assert result.chunks[0].coalesced_chunk_indices == [0, 1]
+    else:
+        assert len(result.chunks) == 2
+        assert [c.chunk_metadata.chunk_index for c in result.chunks] == [0, 1]
+
