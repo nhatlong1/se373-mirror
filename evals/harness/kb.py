@@ -25,9 +25,7 @@ from evals.schemas import KBSetup
 
 logger = logging.getLogger(__name__)
 
-_CORPUS_ROOT = Path(
-    os.getenv("EVAL_CORPUS_ROOT", config.ROOT / "backend" / "brain" / "synthetic-business-documents")
-)
+_CORPUS_ROOT = Path(os.getenv("EVAL_CORPUS_ROOT", config.ROOT / "backend" / "brain" / "synthetic-business-documents"))
 CORPUS_DIRS = {
     "moc-mien-florist": _CORPUS_ROOT / "moc-mien-florist" / "knowledge",
     "iron-viet-fitness": _CORPUS_ROOT / "gym_center" / "knowledge_base",
@@ -55,8 +53,7 @@ class KBSetupBlockedError(RuntimeError):
         self.status = status
         self.statuses = list(statuses)
         super().__init__(
-            f"KB setup blocked at {step} for '{status.doc_id}' in '{namespace}': "
-            f"{status.status} ({status.error})"
+            f"KB setup blocked at {step} for '{status.doc_id}' in '{namespace}': {status.status} ({status.error})"
         )
 
 
@@ -166,9 +163,7 @@ class KBReset:
         client = pipe.vector_store.client
         src = pipe.vector_store.get_workspace_collection_name(workspace)
         dst = pipe.vector_store.get_workspace_collection_name(ns)
-        active = models.Filter(
-            must_not=[models.FieldCondition(key="is_staging", match=models.MatchValue(value=True))]
-        )
+        active = models.Filter(must_not=[models.FieldCondition(key="is_staging", match=models.MatchValue(value=True))])
         offset = None
         while True:
             points, offset = client.scroll(
@@ -238,11 +233,7 @@ class KBReset:
         with tempfile.TemporaryDirectory(prefix=f"kb-{self.run}-") as tmp_dir:
             fixture_root = Path(tmp_dir)
             relpaths = [_fixture_relpath(doc.doc_id) for doc in setup.fixture_docs]
-            edit_relpath = (
-                _fixture_relpath(setup.reindex_edit.doc_id)
-                if setup.reindex_edit is not None
-                else None
-            )
+            edit_relpath = _fixture_relpath(setup.reindex_edit.doc_id) if setup.reindex_edit is not None else None
             ingested_relpaths: set[str] = set()
 
             for idx, (doc, relpath) in enumerate(zip(setup.fixture_docs, relpaths, strict=True)):
@@ -254,9 +245,7 @@ class KBReset:
                 status = pipe.ingest(file_path, ns, actor="eval", ingestion_root=fixture_root)
                 statuses.append(status)
                 allowed = (
-                    (IngestionStatus.ACTIVE,)
-                    if replacing
-                    else (IngestionStatus.ACTIVE, IngestionStatus.UNCHANGED)
+                    (IngestionStatus.ACTIVE,) if replacing else (IngestionStatus.ACTIVE, IngestionStatus.UNCHANGED)
                 )
                 if status.status not in allowed:
                     raise KBSetupBlockedError(

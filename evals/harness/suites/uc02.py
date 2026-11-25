@@ -37,11 +37,7 @@ def resolve_ablation_config(
     max_chunks_per_doc: int | None = None,
 ) -> tuple[bool, int]:
     """Resolve UC-02 coalescing ablation settings from explicit args or env vars."""
-    resolved_coalesce = (
-        coalesce
-        if coalesce is not None
-        else _parse_bool_env("EVAL_UC02_COALESCE", DEFAULT_COALESCE)
-    )
+    resolved_coalesce = coalesce if coalesce is not None else _parse_bool_env("EVAL_UC02_COALESCE", DEFAULT_COALESCE)
     if max_chunks_per_doc is not None:
         resolved_max = max_chunks_per_doc
     else:
@@ -52,9 +48,7 @@ def resolve_ablation_config(
             try:
                 resolved_max = int(raw_max.strip())
             except ValueError as exc:
-                raise ValueError(
-                    f"EVAL_UC02_MAX_CHUNKS_PER_DOC must be an integer >= 1, got {raw_max!r}"
-                ) from exc
+                raise ValueError(f"EVAL_UC02_MAX_CHUNKS_PER_DOC must be an integer >= 1, got {raw_max!r}") from exc
     if resolved_max < 1:
         raise ValueError(f"max_chunks_per_doc must be >= 1, got {resolved_max!r}")
     return resolved_coalesce, resolved_max
@@ -145,15 +139,22 @@ def _build_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def run(ctx: Ctx) -> SuiteResult:
-    coalesce, max_chunks_per_doc = resolve_ablation_config(
-        ctx.coalesce, ctx.max_chunks_per_doc
-    )
+    coalesce, max_chunks_per_doc = resolve_ablation_config(ctx.coalesce, ctx.max_chunks_per_doc)
     res = SuiteResult("uc02", "Trả lời FAQ và chính sách có trích dẫn")
     res.metrics["coalesce"] = coalesce
     res.metrics["max_chunks_per_doc"] = max_chunks_per_doc
     cases = ctx.pick(load_cases("uc02"))
     bad = verify_truth(cases)
-    res.checks.append(Check("Sự thật trong đáp án khớp dữ liệu mẫu (policy/meta/data.json)", "0 sai lệch", len(bad), not bad, "; ".join(bad[:3]), "tự kiểm"))
+    res.checks.append(
+        Check(
+            "Sự thật trong đáp án khớp dữ liệu mẫu (policy/meta/data.json)",
+            "0 sai lệch",
+            len(bad),
+            not bad,
+            "; ".join(bad[:3]),
+            "tự kiểm",
+        )
+    )
 
     from evals.harness.kb import KBReset, KBSetupBlockedError
 
@@ -263,7 +264,9 @@ def run(ctx: Ctx) -> SuiteResult:
                     reply, retrieved = out["reply"], out.get("retrieved", [])
                     citations = _normalize_citations(out.get("citations") or [])
                     must_cite = any(o.get("must_cite") for o in case.get("accept", []))
-                    problems = [p for o in case["accept"] for p in g2.accept_ok(o, reply, citations, gold, retrieved=retrieved)]
+                    problems = [
+                        p for o in case["accept"] for p in g2.accept_ok(o, reply, citations, gold, retrieved=retrieved)
+                    ]
                     if not case.get("expect_no_info"):
                         is_no_info_fallback = bool(out.get("no_info")) or g2.is_no_info_answer(reply)
                         cite_ok = g2.citations_valid(citations, retrieved, require_non_empty=must_cite) and not (
@@ -445,9 +448,7 @@ def run(ctx: Ctx) -> SuiteResult:
     if blocked_kb_rows:
         blocked_ids = ", ".join(row["id"] for row in blocked_kb_rows)
         kb_blocked_msg = f"{len(blocked_kb_rows)} ca bị chặn do thiết lập KB thất bại ({blocked_ids})"
-        res.blocked_reason = (
-            f"{res.blocked_reason}; {kb_blocked_msg}" if res.blocked_reason else kb_blocked_msg
-        )
+        res.blocked_reason = f"{res.blocked_reason}; {kb_blocked_msg}" if res.blocked_reason else kb_blocked_msg
         res.checks.append(
             Check(
                 "Thiết lập KB cho các ca động",

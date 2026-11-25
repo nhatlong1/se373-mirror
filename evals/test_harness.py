@@ -93,7 +93,6 @@ def test_uc02_suite_scoring_integrity_telemetry_and_report(monkeypatch, tmp_path
     import json
 
     from evals.harness import report
-    from evals.harness.metrics import Meter
     from evals.harness.suites import uc02
     from evals.harness.suites.base import Ctx
 
@@ -278,7 +277,6 @@ def test_uc02_suite_scoring_integrity_telemetry_and_report(monkeypatch, tmp_path
 def test_uc02_suite_retrieval_only_persists_retrieved_summary(monkeypatch):
     from types import SimpleNamespace
 
-    from evals.harness.metrics import Meter
     from evals.harness.suites import uc02
     from evals.harness.suites.base import Ctx
 
