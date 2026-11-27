@@ -1,6 +1,8 @@
 """Unit tests for read, observability, and administrative knowledge HTTP routes under /api/v1/kb."""
 
+import ast
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -8,10 +10,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service
+from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service, require_portal_owner
+from api.v1 import ports as ports_module
+from api.v1.endpoints import kb as kb_module
 from api.v1.endpoints.kb import router as kb_router
 from core.exceptions import register_exception_handlers
+from schemas.auth import User, UserRole
 from services.knowledge.schemas import (
+    AuditEvent,
+    AuditEventType,
     DirectoryIndex,
     DocType,
     DocumentManifest,
@@ -31,7 +38,16 @@ def create_test_app(mock_service: MagicMock) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(kb_router, prefix="/api/v1/kb")
 
+    mock_owner = User(
+        user_id="usr_test_owner",
+        username="test_owner",
+        email="owner@test.local",
+        role=UserRole.OWNER,
+        full_name="Test Owner",
+        created_at="2026-11-01T00:00:00Z",
+    )
     app.dependency_overrides[get_knowledge_service] = lambda: mock_service
+    app.dependency_overrides[require_portal_owner] = lambda: mock_owner
     return app
 
 
@@ -43,6 +59,7 @@ def mock_knowledge_service() -> MagicMock:
     service.get_document = AsyncMock()
     service.list_versions = AsyncMock()
     service.read_version = AsyncMock()
+    service.list_audit_events = AsyncMock()
     service.get_operation = MagicMock()
     service.subscribe = MagicMock()
     service.subscribe_workspace = MagicMock()
@@ -58,7 +75,7 @@ def test_list_documents_success(mock_knowledge_service: MagicMock) -> None:
         documents=[
             IndexDocumentEntry(
                 doc_id="policy.md",
-                doc_key="abcdef123456",
+                doc_key="abcdef123456",  # pragma: allowlist secret
                 state=DocumentState.ACTIVE,
                 active_version=1,
                 latest_version=1,
@@ -81,6 +98,9 @@ def test_list_documents_success(mock_knowledge_service: MagicMock) -> None:
     assert data["workspace_id"] == "test-workspace"
     assert len(data["documents"]) == 1
     assert data["documents"][0]["doc_id"] == "policy.md"
+    assert data["documents"][0]["state"] == "ACTIVE"
+    assert "index_status" not in data["documents"][0]
+    assert "error_reason" not in data["documents"][0]
 
     mock_knowledge_service.list_documents.assert_awaited_once_with("test-workspace")
 
@@ -90,7 +110,7 @@ def test_get_document_success(mock_knowledge_service: MagicMock) -> None:
     manifest = DocumentManifest(
         workspace_id="test-workspace",
         doc_id="policies/refund.md",
-        doc_key="abcdef123456",
+        doc_key="abcdef123456",  # pragma: allowlist secret
         doc_type=DocType.MARKDOWN,
         state=DocumentState.ACTIVE,
         latest_version=2,
@@ -114,6 +134,8 @@ def test_get_document_success(mock_knowledge_service: MagicMock) -> None:
     assert data["doc_id"] == "policies/refund.md"
     assert data["state"] == "ACTIVE"
     assert data["active_version"] == 2
+    assert "index_status" not in data
+    assert "error_reason" not in data
 
     mock_knowledge_service.get_document.assert_awaited_once_with("test-workspace", "policies/refund.md")
 
@@ -134,13 +156,14 @@ def test_get_document_not_found(mock_knowledge_service: MagicMock) -> None:
     assert "error" in data
     assert data["error"]["status"] == 404
     assert "not found" in data["error"]["detail"].lower()
+    mock_knowledge_service.get_document.assert_awaited_once_with("test-workspace", "nonexistent.md")
 
 
 def test_list_versions_success(mock_knowledge_service: MagicMock) -> None:
     """Verify GET /documents/{doc_id}/versions returns 200 with list[DocumentMetadata]."""
     meta1 = DocumentMetadata(
         doc_id="policies/refund.md",
-        doc_key="abcdef123456",
+        doc_key="abcdef123456",  # pragma: allowlist secret
         version=1,
         filename="refund.md",
         doc_type=DocType.MARKDOWN,
@@ -287,6 +310,7 @@ def test_subscribe_operation_sse(mock_knowledge_service: MagicMock) -> None:
 
 def test_subscribe_workspace_sse(mock_knowledge_service: MagicMock) -> None:
     """Verify GET /operations/events returns text/event-stream for workspace."""
+
     async def _mock_events(*args, **kwargs):
         yield ": keepalive\n\n"
 
@@ -368,7 +392,9 @@ def test_reconcile_workspace_success(mock_knowledge_service: MagicMock) -> None:
     )
 
 
-def test_get_operation_cross_tenant_returns_404(mock_knowledge_service: MagicMock) -> None:
+def test_get_operation_cross_tenant_returns_404(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify GET /operations/{op_id} with foreign workspace returns 404."""
     op_id = f"op-{uuid4().hex[:8]}"
     foreign_event = OperationEvent(
@@ -396,7 +422,9 @@ def test_get_operation_cross_tenant_returns_404(mock_knowledge_service: MagicMoc
     assert "error" in response.json()
 
 
-def test_subscribe_operation_sse_cross_tenant_returns_404(mock_knowledge_service: MagicMock) -> None:
+def test_subscribe_operation_sse_cross_tenant_returns_404(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify GET /operations/{op_id}/events with foreign workspace returns 404."""
     op_id = f"op-{uuid4().hex[:8]}"
     foreign_event = OperationEvent(
@@ -424,7 +452,9 @@ def test_subscribe_operation_sse_cross_tenant_returns_404(mock_knowledge_service
     assert "error" in response.json()
 
 
-def test_cancel_operation_cross_tenant_returns_404(mock_knowledge_service: MagicMock) -> None:
+def test_cancel_operation_cross_tenant_returns_404(
+    mock_knowledge_service: MagicMock,
+) -> None:
     """Verify POST /operations/{op_id}/cancel with foreign workspace returns 404."""
     op_id = f"op-{uuid4().hex[:8]}"
     foreign_event = OperationEvent(
@@ -451,3 +481,128 @@ def test_cancel_operation_cross_tenant_returns_404(mock_knowledge_service: Magic
     assert response.status_code == 404
     assert "error" in response.json()
     mock_knowledge_service.cancel.assert_not_called()
+
+
+def test_list_audit_events_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify GET /documents/{doc_id}/audit returns 200 with list[AuditEvent]."""
+    manifest = DocumentManifest(
+        workspace_id="test-workspace",
+        doc_id="policies/refund.md",
+        doc_key="abcdef123456",  # pragma: allowlist secret
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.ACTIVE,
+        latest_version=1,
+        latest_sha256="sha-latest",
+        active_version=1,
+        active_sha256="sha-active",
+        created_at=datetime.now(UTC).isoformat(),
+        updated_at=datetime.now(UTC).isoformat(),
+    )
+    audit = AuditEvent(
+        event_id="evt-001",
+        at="2026-11-01T00:00:00Z",
+        actor="test_owner",
+        doc_id="policies/refund.md",
+        event=AuditEventType.INGEST,
+        from_state=DocumentState.NONE,
+        to_state=DocumentState.STORED,
+        version=1,
+        sha256="sha-active",
+        detail={},
+    )
+    mock_knowledge_service.get_document.return_value = manifest
+    mock_knowledge_service.list_audit_events.return_value = [audit]
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/policies/refund.md/audit",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) == 1
+    assert data[0]["actor"] == "test_owner"
+    assert data[0]["event"] == "ingest"
+    mock_knowledge_service.list_audit_events.assert_awaited_once_with("test-workspace", "policies/refund.md", limit=50)
+
+
+def test_list_audit_events_custom_limit_forwarded(
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify GET /documents/{doc_id}/audit forwards custom ?limit=5 to KnowledgeService."""
+    manifest = DocumentManifest(
+        workspace_id="test-workspace",
+        doc_id="policies/refund.md",
+        doc_key="abcdef123456",  # pragma: allowlist secret
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.ACTIVE,
+        latest_version=1,
+        latest_sha256="sha-latest",
+        active_version=1,
+        active_sha256="sha-active",
+        created_at=datetime.now(UTC).isoformat(),
+        updated_at=datetime.now(UTC).isoformat(),
+    )
+    mock_knowledge_service.get_document.return_value = manifest
+    mock_knowledge_service.list_audit_events.return_value = []
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/policies/refund.md/audit",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+        params={"limit": 5},
+    )
+    assert response.status_code == 200
+    assert response.json() == []
+    mock_knowledge_service.list_audit_events.assert_awaited_once_with("test-workspace", "policies/refund.md", limit=5)
+
+
+@pytest.mark.parametrize("invalid_limit", [0, -1, 201])
+def test_list_audit_events_invalid_limit_returns_422(
+    invalid_limit: int,
+    mock_knowledge_service: MagicMock,
+) -> None:
+    """Verify GET /documents/{doc_id}/audit rejects out-of-range limit values with HTTP 422."""
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.get(
+        "/api/v1/kb/documents/policies/refund.md/audit",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+        params={"limit": invalid_limit},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert data["error"]["status"] == 422
+    mock_knowledge_service.list_audit_events.assert_not_called()
+
+
+def test_kb_module_has_zero_getattr_isinstance_or_legacy_helpers() -> None:
+    """Verify kb.py uses KnowledgeServiceProtocol without getattr, isinstance, or legacy helpers."""
+    assert kb_module.__file__ is not None
+    source = Path(kb_module.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    forbidden_calls: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in (
+                "getattr",
+                "isinstance",
+            ):
+                forbidden_calls.append(f"{node.func.id}:{node.lineno}")
+            elif isinstance(node.func, ast.Attribute) and node.func.attr in (
+                "getattr",
+                "isinstance",
+            ):
+                forbidden_calls.append(f"{node.func.attr}:{node.lineno}")
+
+    assert forbidden_calls == []
+    assert "_resolve_manifest_safely" not in vars(kb_module)
+    assert "_resolve_portal_status" not in vars(kb_module)
+    assert "_normalize_rel_doc_id" not in vars(kb_module)
+    assert kb_module.KnowledgeServiceProtocol is ports_module.KnowledgeServiceProtocol

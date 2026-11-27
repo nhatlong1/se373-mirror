@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Annotated
 
-from fastapi import Header, Request
+from fastapi import Depends, Header, Request
 
+from api.v1.ports import KnowledgeServiceProtocol
 from core.config import WORKSPACE_ID_RE
-from core.exceptions import BadRequestError
+from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
+from schemas.auth import User, UserRole
 from schemas.common import TenantContext
-
-if TYPE_CHECKING:
-    from services.knowledge.service import KnowledgeService
+from services.auth import AuthService, get_auth_service
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
 
@@ -47,11 +47,13 @@ def _validate_workspace_id(raw_id: str) -> str:
 
 
 def get_tenant_context(
-    x_workspace_id: str | None = Header(
-        default=None,
-        alias=HEADER_WORKSPACE_ID,
-        description="Tenant workspace identifier header.",
-    ),
+    x_workspace_id: Annotated[
+        str | None,
+        Header(
+            alias=HEADER_WORKSPACE_ID,
+            description="Tenant workspace identifier header.",
+        ),
+    ] = None,
 ) -> TenantContext:
     """Extract and validate tenant workspace context from HTTP headers.
 
@@ -66,10 +68,7 @@ def get_tenant_context(
     """
     if not x_workspace_id or not x_workspace_id.strip():
         raise BadRequestError(
-            detail=(
-                f"Missing required '{HEADER_WORKSPACE_ID}' header for "
-                "multi-tenant workspace isolation."
-            ),
+            detail=(f"Missing required '{HEADER_WORKSPACE_ID}' header for multi-tenant workspace isolation."),
             invalid_params=[
                 {
                     "name": f"header.{HEADER_WORKSPACE_ID}",
@@ -82,11 +81,13 @@ def get_tenant_context(
 
 
 def get_optional_tenant_context(
-    x_workspace_id: str | None = Header(
-        default=None,
-        alias=HEADER_WORKSPACE_ID,
-        description="Optional tenant workspace identifier header.",
-    ),
+    x_workspace_id: Annotated[
+        str | None,
+        Header(
+            alias=HEADER_WORKSPACE_ID,
+            description="Optional tenant workspace identifier header.",
+        ),
+    ] = None,
 ) -> TenantContext | None:
     """Extract optional tenant workspace context when not strictly required."""
     if not x_workspace_id or not x_workspace_id.strip():
@@ -94,11 +95,71 @@ def get_optional_tenant_context(
     return TenantContext(workspace_id=_validate_workspace_id(x_workspace_id))
 
 
-_knowledge_service_instance: KnowledgeService | None = None
+def get_auth_service_dep() -> AuthService:
+    """Provide AuthService instance for route dependencies."""
+    return get_auth_service()
 
 
-def get_knowledge_service(request: Request) -> KnowledgeService:
-    """Dependency provider returning singleton or app-state KnowledgeService instance."""
+def get_current_user_optional(
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+    authorization: Annotated[str | None, Header(description="Bearer token")] = None,
+) -> User | None:
+    """Extract authenticated user strictly from Authorization Bearer token."""
+    token: str | None = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+
+    if not token:
+        return None
+
+    return auth_service.get_user_by_token(token)
+
+
+def get_current_user(
+    user: Annotated[User | None, Depends(get_current_user_optional)],
+) -> User:
+    """Require an authenticated user context."""
+    if user is None:
+        raise UnauthorizedError(detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token.")
+    return user
+
+
+def require_portal_owner(
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    user: Annotated[User, Depends(get_current_user)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+) -> User:
+    """Ensure caller is an authenticated business owner with access to the workspace.
+
+    Enforces portal access rules:
+    - Blocks unauthenticated access (401 Unauthorized).
+    - Blocks staff and customer accounts from accessing the portal (403 Forbidden).
+    - Rejects cross-workspace access (403 Forbidden).
+    """
+    if user.role != UserRole.OWNER:
+        raise ForbiddenError(
+            detail=(
+                f"Quyền truy cập bị từ chối: Tài khoản có vai trò '{user.role.value}'. "
+                "Chỉ tài khoản Chủ doanh nghiệp (owner) mới có quyền truy cập Portal Khối Tri thức."
+            )
+        )
+
+    if not auth_service.check_workspace_access(user, tenant.workspace_id):
+        raise ForbiddenError(
+            detail=(
+                f"Truy cập chéo workspace bị từ chối: Tài khoản '{user.username}' "
+                f"không có quyền truy cập trên workspace '{tenant.workspace_id}'."
+            )
+        )
+
+    return user
+
+
+_knowledge_service_instance: KnowledgeServiceProtocol | None = None
+
+
+def get_knowledge_service(request: Request) -> KnowledgeServiceProtocol:
+    """Dependency provider returning singleton or app-state KnowledgeServiceProtocol instance."""
     global _knowledge_service_instance
     if hasattr(request.app.state, "knowledge_service"):
         svc = request.app.state.knowledge_service

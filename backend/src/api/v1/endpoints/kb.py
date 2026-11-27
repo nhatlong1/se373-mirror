@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, BinaryIO
 from uuid import uuid4
 
 from fastapi import (
@@ -21,28 +23,129 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 
-from api.deps import get_knowledge_service, get_tenant_context
-from core.exceptions import BadRequestError, NotFoundError
+from api.deps import (
+    get_knowledge_service,
+    get_tenant_context,
+    require_portal_owner,
+)
+from api.v1.ports import KnowledgeServiceProtocol
+from core.exceptions import BadRequestError, NotFoundError, PayloadTooLargeError
+from schemas.auth import User
 from schemas.common import TenantContext
 from schemas.kb import (
     CancelOperationResponse,
+    EditDocumentRequest,
     IngestDirectoryRequest,
     KnowledgeQueryRequest,
     ReconcileResponse,
     RollbackRequest,
 )
+from services.knowledge.document_store import (
+    DEFAULT_AUDIT_EVENTS_LIMIT,
+    MAX_AUDIT_EVENTS_LIMIT,
+    normalize_doc_id,
+)
+from services.knowledge.pipeline import SUPPORTED_EXTENSIONS
 from services.knowledge.schemas import (
+    AuditEvent,
     DirectoryIndex,
+    DocType,
     DocumentManifest,
     DocumentMetadata,
+    DocumentState,
     KnowledgeQueryResult,
     OperationEvent,
     OperationHandle,
 )
-from services.knowledge.service import KnowledgeService
 
 logger = logging.getLogger("bizcare.api.kb")
-router = APIRouter()
+# Enforce workspace-owner RBAC and X-Workspace-ID validation on every route in this router.
+# Mutating routes still inject `owner` to read `owner.username` from FastAPI's per-request dependency cache.
+router = APIRouter(dependencies=[Depends(require_portal_owner)])
+
+EDITABLE_TEXT_DOC_TYPES: frozenset[DocType] = frozenset({DocType.TXT, DocType.MARKDOWN, DocType.HTML})
+EDITABLE_TEXT_EXTENSIONS: frozenset[str] = frozenset(
+    ext for ext, doc_type in SUPPORTED_EXTENSIONS.items() if doc_type in EDITABLE_TEXT_DOC_TYPES
+)
+UNSUPPORTED_FORMAT_MESSAGE_TEMPLATE = (
+    "Định dạng tệp '{ext}' không được hỗ trợ. "
+    "Chỉ hỗ trợ 4 nhóm định dạng: Plaintext (.txt, .md, .markdown, .html), "
+    "PDF (.pdf), CSV (.csv), XLSX (.xlsx)."
+)
+NON_EDITABLE_FORMAT_MESSAGE_TEMPLATE = (
+    "Định dạng tệp '{ext}' không hỗ trợ chỉnh sửa trực tiếp. "
+    "Chỉ hỗ trợ chỉnh sửa nội dung cho định dạng văn bản thuần "
+    "(.txt, .md, .markdown, .html)."
+)
+_STAGE_COPY_CHUNK_BYTES = 64 * 1024
+MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024  # 50 MiB
+
+
+async def _stage_and_ingest(
+    *,
+    service: KnowledgeServiceProtocol,
+    workspace_id: str,
+    doc_id: str,
+    actor: str,
+    action_label: str,
+    file_stream: BinaryIO,
+    empty_error_detail: str = "Tệp tải lên rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c.",
+) -> OperationHandle:
+    """Stage upload or edit content into a temporary directory and schedule ingestion."""
+    upload_staging_dir = Path(tempfile.gettempdir()) / "bizcare_uploads" / workspace_id / uuid4().hex
+
+    def _stage_to_disk() -> Path:
+        first_chunk = file_stream.read(_STAGE_COPY_CHUNK_BYTES)
+        if not first_chunk:
+            raise BadRequestError(detail=empty_error_detail)
+        if len(first_chunk) > MAX_UPLOAD_SIZE_BYTES:
+            raise PayloadTooLargeError(
+                detail=f"Kích thước tệp vượt quá giới hạn tối đa ({MAX_UPLOAD_SIZE_BYTES} bytes)."
+            )
+
+        upload_staging_dir.mkdir(parents=True, exist_ok=True)
+        staging_root = upload_staging_dir.resolve()
+        dest_path = (staging_root / Path(doc_id)).resolve()
+        if not dest_path.is_relative_to(staging_root):
+            raise BadRequestError(detail="Path traversal outside staging directory not permitted")
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        total_bytes = len(first_chunk)
+        with dest_path.open("wb") as buffer:
+            buffer.write(first_chunk)
+            while True:
+                chunk = file_stream.read(_STAGE_COPY_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_SIZE_BYTES:
+                    raise PayloadTooLargeError(
+                        detail=f"Kích thước tệp vượt quá giới hạn tối đa ({MAX_UPLOAD_SIZE_BYTES} bytes)."
+                    )
+                buffer.write(chunk)
+
+        return dest_path
+
+    try:
+        dest_path = await asyncio.to_thread(_stage_to_disk)
+
+        logger.info(
+            "Scheduling ingestion of %s '%s' for workspace '%s' by '%s'",
+            action_label,
+            doc_id,
+            workspace_id,
+            actor,
+        )
+        return await service.ingest_file(
+            workspace_id=workspace_id,
+            file_path=dest_path,
+            actor=actor,
+            ingestion_root=upload_staging_dir,
+            cleanup_on_completion=True,
+        )
+    except Exception:
+        await asyncio.to_thread(shutil.rmtree, upload_staging_dir, ignore_errors=True)
+        raise
 
 
 @router.get(
@@ -52,9 +155,9 @@ router = APIRouter()
 )
 async def list_documents(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> DirectoryIndex:
-    """Fetch directory index listing for workspace directly from storage."""
+    """Fetch workspace directory index from S3."""
     return await service.list_documents(tenant.workspace_id)
 
 
@@ -67,56 +170,66 @@ async def list_documents(
 async def ingest_document(
     file: Annotated[UploadFile, File(description="Document file to upload and ingest")],
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
-        str, Form(description="Identity of actor initiating ingestion")
-    ] = "system",
-    doc_id: Annotated[
-        str | None, Form(description="Optional custom document path identifier")
+        str | None,
+        Form(description="Deprecated ignored client actor; authenticated owner username is always used."),
     ] = None,
+    doc_id: Annotated[str | None, Form(description="Optional custom document path identifier")] = None,
 ) -> OperationHandle:
-    """Upload and schedule ingestion of a single document file."""
-    upload_staging_dir = (
-        Path(tempfile.gettempdir())
-        / "bizcare_uploads"
-        / tenant.workspace_id
-        / uuid4().hex
+    """Upload and schedule ingestion of a single document through KnowledgeService and AdmissionGate."""
+    raw_doc_id = doc_id or file.filename or "uploaded_document"
+    normalized_doc_id = normalize_doc_id(raw_doc_id)
+    ext = Path(normalized_doc_id).suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise BadRequestError(detail=UNSUPPORTED_FORMAT_MESSAGE_TEMPLATE.format(ext=ext))
+
+    return await _stage_and_ingest(
+        service=service,
+        workspace_id=tenant.workspace_id,
+        doc_id=normalized_doc_id,
+        actor=owner.username,
+        action_label="file",
+        file_stream=file.file,
     )
-    upload_staging_dir.mkdir(parents=True, exist_ok=True)
 
-    filename = doc_id or file.filename or "uploaded_document"
-    clean_path = Path(filename)
-    if clean_path.is_absolute() or ".." in clean_path.parts:
-        raise BadRequestError(detail="Path traversal or absolute doc_id not permitted")
 
-    dest_path = (upload_staging_dir / clean_path).resolve()
-    if not dest_path.is_relative_to(upload_staging_dir.resolve()):
-        raise BadRequestError(
-            detail="Path traversal outside staging directory not permitted"
-        )
+@router.post(
+    "/documents/{doc_id:path}/edit",
+    response_model=OperationHandle,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Edit FAQ or policy content and trigger re-indexing (S5)",
+)
+async def edit_document(
+    doc_id: str,
+    payload: EditDocumentRequest,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
+) -> OperationHandle:
+    """Edit an existing plaintext FAQ or policy document and schedule re-indexing."""
+    content = payload.content
+    normalized_doc_id = normalize_doc_id(doc_id)
+    manifest = await service.get_document(tenant.workspace_id, normalized_doc_id)
+    if manifest is None or manifest.state == DocumentState.DELETED:
+        raise NotFoundError(detail=f"Document '{normalized_doc_id}' not found")
 
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    ext = Path(normalized_doc_id).suffix.lower()
+    if ext not in EDITABLE_TEXT_EXTENSIONS or manifest.doc_type not in EDITABLE_TEXT_DOC_TYPES:
+        raise BadRequestError(detail=NON_EDITABLE_FORMAT_MESSAGE_TEMPLATE.format(ext=ext))
 
-    with dest_path.open("wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    new_bytes = content.encode("utf-8")
 
-    logger.info(
-        "Scheduling ingestion of file '%s' for workspace '%s'",
-        filename,
-        tenant.workspace_id,
+    return await _stage_and_ingest(
+        service=service,
+        workspace_id=tenant.workspace_id,
+        doc_id=normalized_doc_id,
+        actor=owner.username,
+        action_label="edited document",
+        file_stream=io.BytesIO(new_bytes),
+        empty_error_detail="Nội dung tài liệu không được để trống (0 bytes).",
     )
-    try:
-        handle = await service.ingest_file(
-            workspace_id=tenant.workspace_id,
-            file_path=dest_path,
-            actor=actor,
-            ingestion_root=upload_staging_dir,
-            cleanup_on_completion=True,
-        )
-    except Exception:
-        shutil.rmtree(upload_staging_dir, ignore_errors=True)
-        raise
-    return handle
 
 
 @router.post(
@@ -128,18 +241,20 @@ async def ingest_document(
 async def ingest_directory(
     payload: IngestDirectoryRequest,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> OperationHandle:
     """Schedule batch ingestion for an entire directory."""
     logger.info(
-        "Scheduling directory ingestion for workspace '%s', dir '%s'",
+        "Scheduling directory ingestion for workspace '%s', dir '%s' by '%s'",
         tenant.workspace_id,
         payload.dir_path,
+        owner.username,
     )
     handle = await service.ingest_directory(
         workspace_id=tenant.workspace_id,
         dir_path=payload.dir_path,
-        actor=payload.actor,
+        actor=owner.username,
         recursive=payload.recursive,
     )
     return handle
@@ -153,7 +268,7 @@ async def read_version_content(
     doc_id: str,
     v: int,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> Response:
     """Stream raw content bytes for a document version directly from object storage."""
     content = await service.read_version(tenant.workspace_id, doc_id, v)
@@ -170,13 +285,38 @@ async def read_version_content(
 async def list_document_versions(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> list[DocumentMetadata]:
     """Fetch complete version metadata history for a document."""
     manifest = await service.get_document(tenant.workspace_id, doc_id)
     if manifest is None:
         raise NotFoundError(detail=f"Document '{doc_id}' not found")
     return await service.list_versions(tenant.workspace_id, doc_id)
+
+
+@router.get(
+    "/documents/{doc_id:path}/audit",
+    response_model=list[AuditEvent],
+    summary="List recent append-only audit trail events for a document",
+)
+async def list_document_audit(
+    doc_id: str,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=MAX_AUDIT_EVENTS_LIMIT,
+            description="Maximum number of recent audit events to return.",
+        ),
+    ] = DEFAULT_AUDIT_EVENTS_LIMIT,
+) -> list[AuditEvent]:
+    """Fetch bounded recent audit log events for a document from S3 object storage."""
+    manifest = await service.get_document(tenant.workspace_id, doc_id)
+    if manifest is None:
+        raise NotFoundError(detail=f"Document '{doc_id}' not found")
+    return await service.list_audit_events(tenant.workspace_id, doc_id, limit=limit)
 
 
 @router.get(
@@ -187,9 +327,9 @@ async def list_document_versions(
 async def get_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> DocumentManifest:
-    """Fetch document manifest for workspace directly from storage."""
+    """Fetch document manifest from S3 for workspace."""
     manifest = await service.get_document(tenant.workspace_id, doc_id)
     if manifest is None:
         raise NotFoundError(detail=f"Document '{doc_id}' not found")
@@ -205,21 +345,24 @@ async def get_document(
 async def reindex_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
-        str, Query(description="Identity of actor initiating reindexing")
-    ] = "system",
+        str | None,
+        Query(description="Deprecated ignored client actor; authenticated owner username is always used."),
+    ] = None,
 ) -> OperationHandle:
     """Schedule discrete reindex operation for a stored document."""
     logger.info(
-        "Scheduling reindexing of document '%s' in workspace '%s'",
+        "Scheduling reindexing of document '%s' in workspace '%s' by '%s'",
         doc_id,
         tenant.workspace_id,
+        owner.username,
     )
     handle = await service.reindex(
         workspace_id=tenant.workspace_id,
         doc_id=doc_id,
-        actor=actor,
+        actor=owner.username,
     )
     return handle
 
@@ -234,20 +377,22 @@ async def rollback_document(
     doc_id: str,
     payload: RollbackRequest,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
 ) -> OperationHandle:
     """Schedule discrete rollback operation for a document."""
     logger.info(
-        "Scheduling rollback of document '%s' to version %d in workspace '%s'",
+        "Scheduling rollback of document '%s' to version %d in workspace '%s' by '%s'",
         doc_id,
         payload.target_version,
         tenant.workspace_id,
+        owner.username,
     )
     handle = await service.rollback(
         workspace_id=tenant.workspace_id,
         doc_id=doc_id,
         target_version=payload.target_version,
-        actor=payload.actor,
+        actor=owner.username,
     )
     return handle
 
@@ -261,21 +406,24 @@ async def rollback_document(
 async def retract_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
-        str, Query(description="Identity of actor initiating retraction")
-    ] = "system",
+        str | None,
+        Query(description="Deprecated ignored client actor; authenticated owner username is always used."),
+    ] = None,
 ) -> OperationHandle:
     """Schedule discrete retract operation for a document."""
     logger.info(
-        "Scheduling retraction of document '%s' in workspace '%s'",
+        "Scheduling retraction of document '%s' in workspace '%s' by '%s'",
         doc_id,
         tenant.workspace_id,
+        owner.username,
     )
     handle = await service.retract(
         workspace_id=tenant.workspace_id,
         doc_id=doc_id,
-        actor=actor,
+        actor=owner.username,
     )
     return handle
 
@@ -296,21 +444,24 @@ async def retract_document(
 async def delete_document(
     doc_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
     actor: Annotated[
-        str, Query(description="Identity of actor initiating deletion")
-    ] = "system",
+        str | None,
+        Query(description="Deprecated ignored client actor; authenticated owner username is always used."),
+    ] = None,
 ) -> OperationHandle:
     """Schedule discrete delete operation for a document."""
     logger.info(
-        "Scheduling deletion of document '%s' in workspace '%s'",
+        "Scheduling deletion of document '%s' in workspace '%s' by '%s'",
         doc_id,
         tenant.workspace_id,
+        owner.username,
     )
     handle = await service.delete(
         workspace_id=tenant.workspace_id,
         doc_id=doc_id,
-        actor=actor,
+        actor=owner.username,
     )
     return handle
 
@@ -326,7 +477,7 @@ async def delete_document(
 )
 async def subscribe_workspace_events(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> StreamingResponse:
     """Subscribe to persistent workspace-wide operation event stream with keepalive pings."""
     return StreamingResponse(
@@ -347,7 +498,7 @@ async def subscribe_workspace_events(
 async def subscribe_operation_events(
     op_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> StreamingResponse:
     """Subscribe to SSE stream for a single operation until terminal event is emitted."""
     op = service.get_operation(op_id)
@@ -373,7 +524,7 @@ async def subscribe_operation_events(
 async def cancel_operation(
     op_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> CancelOperationResponse:
     """Signal cooperative cancellation for a running directory task."""
     op = service.get_operation(op_id)
@@ -392,7 +543,7 @@ async def cancel_operation(
 async def get_operation_snapshot(
     op_id: str,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> OperationEvent:
     """Fetch the latest status snapshot of an operation."""
     op = service.get_operation(op_id)
@@ -408,10 +559,8 @@ async def get_operation_snapshot(
 )
 async def reconcile_workspace(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
-    actor: Annotated[
-        str, Query(description="Identity of actor initiating reconciliation")
-    ] = "reconcile",
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    actor: Annotated[str, Query(description="Identity of actor initiating reconciliation")] = "reconcile",
 ) -> ReconcileResponse:
     """Trigger administrative crash recovery and state reconciliation pass."""
     stats = await service.reconcile(workspace_id=tenant.workspace_id, actor=actor)
@@ -432,18 +581,9 @@ async def reconcile_workspace(
 async def query_knowledge_base(
     payload: KnowledgeQueryRequest,
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
-    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
 ) -> KnowledgeQueryResult:
-    """Execute knowledge retrieval query using hybrid search and relevance gate.
-
-    Args:
-        payload: KnowledgeQueryRequest containing query text and search parameters.
-        tenant: Validated tenant context extracted from X-Workspace-ID header.
-        service: Injected KnowledgeService domain facade.
-
-    Returns:
-        KnowledgeQueryResult with ranked retrieved chunks or INSUFFICIENT_KNOWLEDGE.
-    """
+    """Execute knowledge retrieval query using hybrid search and relevance gate."""
     return await service.query(
         workspace_id=tenant.workspace_id,
         query_text=payload.query_text,

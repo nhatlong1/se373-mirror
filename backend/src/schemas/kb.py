@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from core.base_schema import BaseSchema
 from services.knowledge.retriever import (
@@ -84,9 +84,9 @@ class IngestDirectoryRequest(BaseSchema):
         default=True,
         description="Whether to scan subdirectories recursively.",
     )
-    actor: str = Field(
-        default="system",
-        description="Identity of actor initiating ingestion.",
+    actor: str | None = Field(
+        default=None,
+        description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
 
 
@@ -98,10 +98,32 @@ class RollbackRequest(BaseSchema):
         ge=1,
         description="Target version number to rollback to.",
     )
-    actor: str = Field(
-        default="system",
-        description="Identity of actor initiating rollback.",
+    actor: str | None = Field(
+        default=None,
+        description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
+
+
+class EditDocumentRequest(BaseSchema):
+    """Payload for editing FAQ or policy text and triggering re-indexing (S5)."""
+
+    content: Annotated[str, StringConstraints(strip_whitespace=False)] = Field(
+        ...,
+        min_length=1,
+        description="New raw text content for the document.",
+    )
+    actor: str | None = Field(
+        default=None,
+        description="Deprecated ignored client actor field; authenticated owner username is always used.",
+    )
+
+    @field_validator("content")
+    @classmethod
+    def validate_content_not_blank(cls, v: str) -> str:
+        """Reject empty or whitespace-only document content while preserving surrounding whitespace."""
+        if not v or not v.strip():
+            raise ValueError("Nội dung tài liệu không được để trống.")
+        return v
 
 
 class CancelOperationResponse(BaseSchema):

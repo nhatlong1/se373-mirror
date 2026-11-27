@@ -1,14 +1,23 @@
 """Unit tests for knowledge query HTTP endpoint under /api/v1/kb/query."""
 
+from collections.abc import Iterator
+from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.deps import HEADER_WORKSPACE_ID, get_knowledge_service
+from api.deps import (
+    HEADER_WORKSPACE_ID,
+    get_auth_service_dep,
+    get_knowledge_service,
+    require_portal_owner,
+)
 from api.v1.endpoints.kb import router as kb_router
 from core.exceptions import register_exception_handlers
+from schemas.auth import User, UserRole, WorkspaceCreateRequest
+from services.auth import AuthService
 from services.knowledge.schemas import (
     ChunkMetadata,
     DocType,
@@ -24,7 +33,16 @@ def create_test_app(mock_service: MagicMock) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(kb_router, prefix="/api/v1/kb")
     app.include_router(kb_router, prefix="/api/kb")
+    mock_owner = User(
+        user_id="usr_test_owner",
+        username="test_owner",
+        email="owner@test.local",
+        role=UserRole.OWNER,
+        full_name="Test Owner",
+        created_at="2026-11-01T00:00:00Z",
+    )
     app.dependency_overrides[get_knowledge_service] = lambda: mock_service
+    app.dependency_overrides[require_portal_owner] = lambda: mock_owner
     return app
 
 
@@ -410,3 +428,205 @@ def test_query_knowledge_base_rejects_above_upper_bounds_with_rfc9457_422(
         for param in data["error"]["invalid_params"]
     )
     mock_knowledge_service.query.assert_not_called()
+
+
+class QueryAuthContext(NamedTuple):
+    """Auth-enforced query test context with isolated AuthService and mock KnowledgeService."""
+
+    client: TestClient
+    mock_service: MagicMock
+    workspace_id: str
+    owner_alpha_token: str
+    owner_beta_token: str
+    staff_alpha_token: str
+    customer_alpha_token: str
+
+
+def create_auth_query_app(mock_service: MagicMock, auth_service: AuthService) -> FastAPI:
+    """Create FastAPI app with kb_router enforcing real require_portal_owner authorization."""
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(kb_router, prefix="/api/v1/kb")
+    app.include_router(kb_router, prefix="/api/kb")
+    app.dependency_overrides[get_knowledge_service] = lambda: mock_service
+    app.dependency_overrides[get_auth_service_dep] = lambda: auth_service
+    return app
+
+
+@pytest.fixture
+def query_auth_ctx(
+    tmp_path,
+    monkeypatch,
+    mock_knowledge_service: MagicMock,
+) -> Iterator[QueryAuthContext]:
+    """Provide FastAPI TestClient exercising real auth and workspace isolation on /kb/query."""
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path / "ws_configs"))
+    monkeypatch.setattr(
+        "services.knowledge.document_store.DocumentStore.ensure_bucket_exists",
+        lambda self, ws_id: f"ws-{ws_id}",
+    )
+
+    auth_service = AuthService(db_path=tmp_path / "query_auth.db")
+    test_password = "test_password_123"  # pragma: allowlist secret
+
+    owner_alpha = auth_service.register_user(
+        username="owner_alpha",
+        email="owner_alpha@example.local",
+        password=test_password,
+        role=UserRole.OWNER,
+        full_name="Chủ cửa hàng Alpha",
+    )
+    auth_service.create_workspace(
+        owner_alpha,
+        WorkspaceCreateRequest(
+            workspace_id="ws-alpha",
+            name="Cửa hàng Alpha",
+            greeting="Xin chào từ Alpha!",
+            hotline="0901000001",
+        ),
+    )
+    owner_alpha_token, _, _ = auth_service.authenticate("owner_alpha", test_password)
+
+    owner_beta = auth_service.register_user(
+        username="owner_beta",
+        email="owner_beta@example.local",
+        password=test_password,
+        role=UserRole.OWNER,
+        full_name="Chủ cửa hàng Beta",
+    )
+    auth_service.create_workspace(
+        owner_beta,
+        WorkspaceCreateRequest(
+            workspace_id="ws-beta",
+            name="Cửa hàng Beta",
+            greeting="Xin chào từ Beta!",
+            hotline="0901000002",
+        ),
+    )
+    owner_beta_token, _, _ = auth_service.authenticate("owner_beta", test_password)
+
+    auth_service.register_user(
+        username="staff_alpha",
+        email="staff_alpha@example.local",
+        password=test_password,
+        role=UserRole.STAFF,
+        full_name="Nhân viên CSKH Alpha",
+    )
+    staff_alpha_token, _, _ = auth_service.authenticate("staff_alpha", test_password)
+
+    auth_service.register_user(
+        username="customer_alpha",
+        email="customer_alpha@example.local",
+        password=test_password,
+        role=UserRole.CUSTOMER,
+        full_name="Khách hàng Alpha",
+    )
+    customer_alpha_token, _, _ = auth_service.authenticate("customer_alpha", test_password)
+
+    app = create_auth_query_app(mock_knowledge_service, auth_service)
+    client = TestClient(app)
+    try:
+        yield QueryAuthContext(
+            client=client,
+            mock_service=mock_knowledge_service,
+            workspace_id="ws-alpha",
+            owner_alpha_token=owner_alpha_token,
+            owner_beta_token=owner_beta_token,
+            staff_alpha_token=staff_alpha_token,
+            customer_alpha_token=customer_alpha_token,
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("path", ["/api/v1/kb/query", "/api/kb/query"])
+def test_query_knowledge_base_unauthenticated_and_x_session_token_return_401(
+    path: str,
+    query_auth_ctx: QueryAuthContext,
+) -> None:
+    """Verify missing Bearer token or X-Session-Token header returns 401 on KB query routes."""
+    res_missing = query_auth_ctx.client.post(
+        path,
+        headers={HEADER_WORKSPACE_ID: query_auth_ctx.workspace_id},
+        json={"query_text": "chính sách đổi trả"},
+    )
+    assert res_missing.status_code == 401
+    assert res_missing.json()["error"]["status"] == 401
+
+    res_session_hdr = query_auth_ctx.client.post(
+        path,
+        headers={
+            HEADER_WORKSPACE_ID: query_auth_ctx.workspace_id,
+            "X-Session-Token": query_auth_ctx.owner_alpha_token,
+        },
+        json={"query_text": "chính sách đổi trả"},
+    )
+    assert res_session_hdr.status_code == 401
+    assert res_session_hdr.json()["error"]["status"] == 401
+    query_auth_ctx.mock_service.query.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/api/v1/kb/query", "/api/kb/query"])
+def test_query_knowledge_base_staff_and_customer_return_403(
+    path: str,
+    query_auth_ctx: QueryAuthContext,
+) -> None:
+    """Verify staff and customer accounts are rejected with 403 on KB query routes."""
+    for token in (query_auth_ctx.staff_alpha_token, query_auth_ctx.customer_alpha_token):
+        res = query_auth_ctx.client.post(
+            path,
+            headers={
+                HEADER_WORKSPACE_ID: query_auth_ctx.workspace_id,
+                "Authorization": f"Bearer {token}",
+            },
+            json={"query_text": "chính sách đổi trả"},
+        )
+        assert res.status_code == 403
+        assert res.json()["error"]["status"] == 403
+
+    query_auth_ctx.mock_service.query.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/api/v1/kb/query", "/api/kb/query"])
+def test_query_knowledge_base_cross_workspace_owner_returns_403(
+    path: str,
+    query_auth_ctx: QueryAuthContext,
+) -> None:
+    """Verify an owner of another workspace receives 403 when querying ws-alpha."""
+    res = query_auth_ctx.client.post(
+        path,
+        headers={
+            HEADER_WORKSPACE_ID: query_auth_ctx.workspace_id,
+            "Authorization": f"Bearer {query_auth_ctx.owner_beta_token}",
+        },
+        json={"query_text": "chính sách đổi trả"},
+    )
+    assert res.status_code == 403
+    assert res.json()["error"]["status"] == 403
+    query_auth_ctx.mock_service.query.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/api/v1/kb/query", "/api/kb/query"])
+def test_query_knowledge_base_owning_owner_returns_200(
+    path: str,
+    query_auth_ctx: QueryAuthContext,
+) -> None:
+    """Verify the owning owner receives 200 and executes KnowledgeService.query."""
+    query_auth_ctx.mock_service.query.return_value = KnowledgeQueryResult(
+        workspace_id=query_auth_ctx.workspace_id,
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.65,
+        chunks=[],
+    )
+
+    res = query_auth_ctx.client.post(
+        path,
+        headers={
+            HEADER_WORKSPACE_ID: query_auth_ctx.workspace_id,
+            "Authorization": f"Bearer {query_auth_ctx.owner_alpha_token}",
+        },
+        json={"query_text": "chính sách đổi trả"},
+    )
+    assert res.status_code == 200
+    assert res.json()["workspace_id"] == query_auth_ctx.workspace_id
+    query_auth_ctx.mock_service.query.assert_awaited_once()

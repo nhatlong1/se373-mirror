@@ -10,10 +10,10 @@ audit/{doc_key}/{utc_ts}-{event_id}.json
 
 import hashlib
 import logging
-import re
 import threading
 import unicodedata
 from datetime import UTC, datetime
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -35,6 +35,9 @@ from services.knowledge.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_AUDIT_EVENTS_LIMIT = 50
+MAX_AUDIT_EVENTS_LIMIT = 200
 
 _INDEX_LOCKS_GUARD = threading.Lock()
 _WORKSPACE_INDEX_LOCKS: dict[str, threading.Lock] = {}
@@ -75,6 +78,10 @@ def validate_workspace_id(workspace_id: str) -> str:
     return workspace_id
 
 
+class InvalidDocIdError(ValueError):
+    """Raised when a document identifier fails normalization or path-safety validation."""
+
+
 def normalize_doc_id(doc_id: str) -> str:
     """Normalize and validate doc_id as a relative NFC POSIX path.
 
@@ -85,31 +92,49 @@ def normalize_doc_id(doc_id: str) -> str:
         Normalized NFC POSIX path without leading or trailing slashes.
 
     Raises:
-        ValueError: If doc_id is empty, contains traversal segments ('..', '.'),
-            empty internal segments, or segment length > 255 UTF-8 bytes.
+        InvalidDocIdError: If doc_id is empty, contains NUL bytes, starts with a leading
+            slash or backslash, is an absolute or drive-qualified path, contains traversal
+            or empty segments ('.', '..'), or has any segment exceeding 255 UTF-8 bytes.
     """
-    normalized = (
-        unicodedata.normalize("NFC", doc_id).replace("\\", "/").strip().strip("/")
-    )
+    normalized = unicodedata.normalize("NFC", doc_id).strip()
     if not normalized or "\x00" in normalized:
-        raise ValueError(f"Invalid doc_id '{doc_id}': must be a non-empty path.")
+        raise InvalidDocIdError(f"Invalid doc_id '{doc_id}': must be a non-empty path.")
 
-    # Reject Windows drive letters like C:/foo
-    if re.match(r"^[A-Za-z]:", normalized):
-        raise ValueError(
-            f"Invalid doc_id '{doc_id}': absolute drive paths are not allowed."
-        )
+    # Reject prepending '/' and '\' after Unicode/whitespace normalization and before pathlib checks.
+    if normalized.startswith(("/", "\\")):
+        raise InvalidDocIdError(f"Invalid doc_id '{doc_id}': Path traversal or absolute path is not allowed.")
 
+    normalized = normalized.replace("\\", "/").rstrip("/")
+    if not normalized:
+        raise InvalidDocIdError(f"Invalid doc_id '{doc_id}': must be a non-empty path.")
+
+    # Keep BOTH PurePosixPath and PureWindowsPath (never replace with OS-dependent Path, and do not
+    # remove either check as an optimization without maintainer approval):
+    # - normalize_doc_id receives raw untrusted strings from HTTP path params, multipart form fields
+    #   before router staging, and direct DocumentStore or KnowledgeService callers.
+    # - Path instantiates WindowsPath on Windows (Path("/etc/passwd").is_absolute() is False) and
+    #   PosixPath on Linux (Path("C:/a/b").is_absolute() is False).
+    # - PureWindowsPath.anchor (drive and root) also catches Windows drive-relative paths ("C:foo.md",
+    #   "D:foo.md", "1:b") whose is_absolute() is False but which resolve against per-drive CWDs or
+    #   drop staging_root on Windows Path joins.
+    # - Checking both PurePosixPath.anchor and PureWindowsPath.anchor keeps the pathlib guard
+    #   self-contained across POSIX and Windows rules even if the leading-slash check above changes.
+    if PurePosixPath(normalized).anchor or PureWindowsPath(normalized).anchor:
+        raise InvalidDocIdError(f"Invalid doc_id '{doc_id}': Path traversal or absolute path is not allowed.")
+
+    # Strict '.' and empty-segment ('//') rejection:
+    # normalize_doc_id returns raw `normalized` (not PurePosixPath(normalized).as_posix()), and
+    # DocumentStore.get_doc_key hashes SHA-256(normalized) while Path.relative_to strips '.' and '//'.
+    # Leaving '.' or '//' uncollapsed would split S3 keys and diverge from staged paths.
+    # Observation for future impact: if strict '.' rejection causes caller friction or extra
+    # pre-normalization detours, evaluate returning canonical PurePosixPath(normalized).as_posix()
+    # instead (while still rejecting bare '.', './', empty strings, and '..' traversal).
     segments = normalized.split("/")
     for seg in segments:
         if not seg or seg in (".", ".."):
-            raise ValueError(
-                f"Invalid doc_id '{doc_id}': path traversal or empty segments are forbidden."
-            )
+            raise InvalidDocIdError(f"Invalid doc_id '{doc_id}': Path traversal or empty segments are forbidden.")
         if len(seg.encode("utf-8")) > 255:
-            raise ValueError(
-                f"Invalid doc_id '{doc_id}': path segment exceeds 255 UTF-8 bytes."
-            )
+            raise InvalidDocIdError(f"Invalid doc_id '{doc_id}': path segment exceeds 255 UTF-8 bytes.")
 
     return normalized
 
@@ -154,15 +179,8 @@ class DocumentStore:
         self.timeout = timeout
         self.max_attempts = max_attempts
 
-        if (
-            not self.endpoint_url
-            or not self.access_key
-            or not self.secret_key
-            or not self.region_name
-        ):
-            raise ValueError(
-                "S3 endpoint URL, credentials, and region must be provided."
-            )
+        if not self.endpoint_url or not self.access_key or not self.secret_key or not self.region_name:
+            raise ValueError("S3 endpoint URL, credentials, and region must be provided.")
 
         self._s3 = boto3.client(
             "s3",
@@ -202,19 +220,13 @@ class DocumentStore:
         if response is not None:
             http_resp, _ = response
             status_code = http_resp.status_code
-        is_retryable_status = status_code is not None and (
-            status_code >= 500 or status_code == 429
-        )
+        is_retryable_status = status_code is not None and (status_code >= 500 or status_code == 429)
         if caught_exception is None and not is_retryable_status:
             return
         op_name = operation.name if operation is not None else "unknown"
         url = (request_dict or {}).get("url", "")
         bucket = url.split("/")[3] if url.count("/") >= 3 else "unknown"
-        err_summary = (
-            str(caught_exception)
-            if caught_exception is not None
-            else f"HTTP {status_code}"
-        )
+        err_summary = str(caught_exception) if caught_exception is not None else f"HTTP {status_code}"
         if attempts >= self.max_attempts:
             logger.error(
                 "S3 retry exhausted (op=%s, bucket=%s, attempt=%d): %s",
@@ -376,15 +388,11 @@ class DocumentStore:
             if error_code in ("404", "NoSuchBucket", "NotFound") or status_code == 404:
                 kwargs: dict[str, Any] = {"Bucket": bucket}
                 if self.region_name != "us-east-1":
-                    kwargs["CreateBucketConfiguration"] = {
-                        "LocationConstraint": self.region_name
-                    }
+                    kwargs["CreateBucketConfiguration"] = {"LocationConstraint": self.region_name}
                 try:
                     self._s3.create_bucket(**kwargs)
                 except ClientError as create_exc:
-                    create_code = str(
-                        create_exc.response.get("Error", {}).get("Code", "")
-                    )
+                    create_code = str(create_exc.response.get("Error", {}).get("Code", ""))
                     if create_code not in (
                         "BucketAlreadyOwnedByYou",
                         "BucketAlreadyExists",
@@ -421,9 +429,7 @@ class DocumentStore:
                 return None
             raise
 
-    def get_version_metadata(
-        self, workspace_id: str, doc_key: str, version: int
-    ) -> DocumentMetadata | None:
+    def get_version_metadata(self, workspace_id: str, doc_key: str, version: int) -> DocumentMetadata | None:
         """Fetch and parse versions/{version:06d}/meta.json if it exists.
 
         Args:
@@ -465,9 +471,7 @@ class DocumentStore:
         """
         now_iso = datetime.now(UTC).isoformat()
         if not self.is_bucket_exists(workspace_id):
-            return DirectoryIndex(
-                workspace_id=workspace_id, updated_at=now_iso, documents=[]
-            )
+            return DirectoryIndex(workspace_id=workspace_id, updated_at=now_iso, documents=[])
         bucket = self.get_workspace_bucket(workspace_id)
         key = self.get_index_key()
         try:
@@ -477,14 +481,10 @@ class DocumentStore:
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
             if code in ("404", "NoSuchKey", "NotFound"):
-                return DirectoryIndex(
-                    workspace_id=workspace_id, updated_at=now_iso, documents=[]
-                )
+                return DirectoryIndex(workspace_id=workspace_id, updated_at=now_iso, documents=[])
             raise
 
-    def _upsert_index_entry(
-        self, bucket: str, workspace_id: str, entry: IndexDocumentEntry, now_iso: str
-    ) -> None:
+    def _upsert_index_entry(self, bucket: str, workspace_id: str, entry: IndexDocumentEntry, now_iso: str) -> None:
         """Update or insert a document entry in index.json.
 
         Args:
@@ -511,9 +511,7 @@ class DocumentStore:
                 if existing.updated_at > entry.updated_at:
                     return
 
-            updated_docs = [
-                d for d in directory_index.documents if d.doc_key != entry.doc_key
-            ]
+            updated_docs = [d for d in directory_index.documents if d.doc_key != entry.doc_key]
             updated_docs.append(entry)
             updated_docs.sort(key=lambda d: d.doc_id)
             directory_index.documents = updated_docs
@@ -526,9 +524,7 @@ class DocumentStore:
                 ContentType="application/json",
             )
 
-    def _remove_index_entry(
-        self, bucket: str, workspace_id: str, doc_key: str, now_iso: str
-    ) -> None:
+    def _remove_index_entry(self, bucket: str, workspace_id: str, doc_key: str, now_iso: str) -> None:
         """Remove a document entry from index.json.
 
         Args:
@@ -539,9 +535,7 @@ class DocumentStore:
         """
         with get_workspace_index_lock(workspace_id):
             directory_index = self.get_index(workspace_id)
-            directory_index.documents = [
-                d for d in directory_index.documents if d.doc_key != doc_key
-            ]
+            directory_index.documents = [d for d in directory_index.documents if d.doc_key != doc_key]
             directory_index.updated_at = now_iso
 
             self._s3.put_object(
@@ -598,9 +592,7 @@ class DocumentStore:
         if file_sha256 in (manifest.latest_sha256, manifest.active_sha256):
             if manifest.state != DocumentState.DELETED:
                 index = self.get_index(workspace_id)
-                existing = next(
-                    (e for e in index.documents if e.doc_key == doc_key), None
-                )
+                existing = next((e for e in index.documents if e.doc_key == doc_key), None)
                 if existing is None or existing.state != manifest.state:
                     bucket = self.ensure_bucket_exists(workspace_id)
                     entry = IndexDocumentEntry(
@@ -611,9 +603,7 @@ class DocumentStore:
                         latest_version=manifest.latest_version,
                         updated_at=manifest.updated_at,
                     )
-                    self._upsert_index_entry(
-                        bucket, workspace_id, entry, manifest.updated_at
-                    )
+                    self._upsert_index_entry(bucket, workspace_id, entry, manifest.updated_at)
             return manifest.active_version, True, manifest.state
 
         return manifest.latest_version + 1, False, manifest.state
@@ -656,9 +646,7 @@ class DocumentStore:
             ValueError: If version is not a positive integer or violates contiguity.
         """
         if not isinstance(version, int) or version < 1:
-            raise ValueError(
-                f"version must be a positive integer >= 1, got {version!r}"
-            )
+            raise ValueError(f"version must be a positive integer >= 1, got {version!r}")
 
         norm_doc_id = normalize_doc_id(doc_id)
         bucket = self.ensure_bucket_exists(workspace_id)
@@ -681,14 +669,10 @@ class DocumentStore:
                 latest_version=existing_manifest.latest_version,
                 updated_at=existing_manifest.updated_at,
             )
-            self._upsert_index_entry(
-                bucket, workspace_id, entry, existing_manifest.updated_at
-            )
+            self._upsert_index_entry(bucket, workspace_id, entry, existing_manifest.updated_at)
             return self.get_content_key(doc_key, version)
 
-        expected_version = (
-            1 if existing_manifest is None else existing_manifest.latest_version + 1
-        )
+        expected_version = 1 if existing_manifest is None else existing_manifest.latest_version + 1
         if version != expected_version:
             raise ValueError(
                 f"Version {version} violates contiguity: expected version {expected_version} "
@@ -737,9 +721,7 @@ class DocumentStore:
         )
 
         # 3. Write mutable manifest.json
-        from_state = (
-            existing_manifest.state if existing_manifest else DocumentState.NONE
-        )
+        from_state = existing_manifest.state if existing_manifest else DocumentState.NONE
         to_state = DocumentState.STORED
 
         manifest = DocumentManifest(
@@ -753,9 +735,7 @@ class DocumentStore:
             latest_sha256=file_sha256,
             active_version=version,
             active_sha256=file_sha256,
-            indexed_version=(
-                existing_manifest.indexed_version if existing_manifest else None
-            ),
+            indexed_version=(existing_manifest.indexed_version if existing_manifest else None),
             created_at=(existing_manifest.created_at if existing_manifest else now_iso),
             updated_at=now_iso,
         )
@@ -834,10 +814,7 @@ class DocumentStore:
         if manifest is None:
             raise ValueError(f"Document '{norm_doc_id}' does not exist.")
         if manifest.state != DocumentState.STORED:
-            if (
-                manifest.state == DocumentState.ACTIVE
-                and manifest.indexed_version == version
-            ):
+            if manifest.state == DocumentState.ACTIVE and manifest.indexed_version == version:
                 return manifest  # Idempotent re-run
             raise ValueError(
                 f"Cannot index document '{norm_doc_id}' in state {manifest.state}: only STORED is permitted."
@@ -845,14 +822,13 @@ class DocumentStore:
 
         if version != manifest.active_version:
             raise ValueError(
-                f"Cannot record indexed version {version} for '{norm_doc_id}': active_version is {manifest.active_version}."
+                f"Cannot record indexed version {version} for '{norm_doc_id}': "
+                f"active_version is {manifest.active_version}."
             )
 
         meta = self.get_version_metadata(workspace_id, doc_key, version)
         if meta is None:
-            raise ValueError(
-                f"Version {version} metadata not found for '{norm_doc_id}'."
-            )
+            raise ValueError(f"Version {version} metadata not found for '{norm_doc_id}'.")
 
         now_iso = datetime.now(UTC).isoformat()
         from_state = manifest.state
@@ -944,9 +920,7 @@ class DocumentStore:
         if manifest is None:
             raise ValueError(f"Document '{norm_doc_id}' does not exist.")
         if manifest.state in (DocumentState.DELETED, DocumentState.RETRACTED):
-            raise ValueError(
-                f"Cannot record index failure for document '{norm_doc_id}' in state {manifest.state}."
-            )
+            raise ValueError(f"Cannot record index failure for document '{norm_doc_id}' in state {manifest.state}.")
 
         now_iso = datetime.now(UTC).isoformat()
         from_state = manifest.state
@@ -1034,23 +1008,14 @@ class DocumentStore:
             raise ValueError(f"Cannot rollback DELETED document '{norm_doc_id}'.")
 
         if target_version < 1 or target_version > manifest.latest_version:
-            raise ValueError(
-                f"target_version {target_version} is out of range (1..{manifest.latest_version})."
-            )
+            raise ValueError(f"target_version {target_version} is out of range (1..{manifest.latest_version}).")
 
-        if (
-            target_version == manifest.active_version
-            and manifest.state == DocumentState.ACTIVE
-        ):
-            raise ValueError(
-                f"Version {target_version} is already active for '{norm_doc_id}'."
-            )
+        if target_version == manifest.active_version and manifest.state == DocumentState.ACTIVE:
+            raise ValueError(f"Version {target_version} is already active for '{norm_doc_id}'.")
 
         meta = self.get_version_metadata(workspace_id, doc_key, target_version)
         if meta is None or meta.content_deleted_at is not None:
-            raise ValueError(
-                f"Version {target_version} content has been deleted or is missing."
-            )
+            raise ValueError(f"Version {target_version} content has been deleted or is missing.")
 
         now_iso = datetime.now(UTC).isoformat()
         from_state = manifest.state
@@ -1059,7 +1024,8 @@ class DocumentStore:
         manifest.state = DocumentState.STORED
         manifest.active_version = target_version
         manifest.active_sha256 = meta.sha256
-        manifest.indexed_version = None  # Enforce STORED invariant: indexed_version is null or differs from active_version
+        # Enforce STORED invariant: indexed_version is null or differs from active_version
+        manifest.indexed_version = None
         manifest.retracted_at = None
         manifest.retracted_by = None
         manifest.last_error = None
@@ -1276,9 +1242,7 @@ class DocumentStore:
         )
         return manifest
 
-    def read_version_content(
-        self, workspace_id: str, doc_id: str, version: int
-    ) -> bytes:
+    def read_version_content(self, workspace_id: str, doc_id: str, version: int) -> bytes:
         """Read raw bytes of a specific document version from S3.
 
         Args:
@@ -1332,9 +1296,66 @@ class DocumentStore:
             raise FileNotFoundError(f"Document '{norm_doc_id}' not found.")
         if manifest.state == DocumentState.DELETED:
             raise FileNotFoundError(f"Document '{norm_doc_id}' has been deleted.")
-        return self.read_version_content(
-            workspace_id, norm_doc_id, manifest.active_version
-        )
+        return self.read_version_content(workspace_id, norm_doc_id, manifest.active_version)
+
+    def list_audit_events(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        *,
+        limit: int = DEFAULT_AUDIT_EVENTS_LIMIT,
+    ) -> list[AuditEvent]:
+        """List recent append-only audit trail events for a document, sorted chronologically.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            limit: Maximum number of most recent audit events to fetch (1..MAX_AUDIT_EVENTS_LIMIT).
+
+        Returns:
+            Chronologically sorted list of up to ``limit`` most recent AuditEvent records.
+
+        Raises:
+            ValueError: If limit is less than 1 or exceeds MAX_AUDIT_EVENTS_LIMIT.
+        """
+        if limit < 1 or limit > MAX_AUDIT_EVENTS_LIMIT:
+            raise ValueError(f"limit must be between 1 and {MAX_AUDIT_EVENTS_LIMIT}, got {limit!r}.")
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.get_doc_key(norm_doc_id)
+        if not self.is_bucket_exists(workspace_id):
+            return []
+        bucket = self.get_workspace_bucket(workspace_id)
+        prefix = f"audit/{doc_key}/"
+        audit_keys: list[str] = []
+        continuation_token: str | None = None
+
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+            if continuation_token:
+                kwargs["ContinuationToken"] = continuation_token
+            resp = self._s3.list_objects_v2(**kwargs)
+            for obj in resp.get("Contents", []):
+                key = obj.get("Key", "")
+                if key.endswith(".json"):
+                    audit_keys.append(key)
+
+            if resp.get("IsTruncated"):
+                continuation_token = resp.get("NextContinuationToken")
+                if not continuation_token:
+                    break
+            else:
+                break
+
+        audit_keys.sort()
+        selected_keys = audit_keys[-limit:]
+        events: list[AuditEvent] = []
+        for key in selected_keys:
+            obj_resp = self._s3.get_object(Bucket=bucket, Key=key)
+            raw = obj_resp["Body"].read().decode("utf-8")
+            events.append(AuditEvent.model_validate_json(raw))
+
+        events.sort(key=lambda e: (e.at, e.event_id))
+        return events
 
     def rebuild_index(self, workspace_id: str) -> DirectoryIndex:
         """Rebuild workspace index.json by scanning documents/*/manifest.json via Delimiter='/'.

@@ -7,9 +7,11 @@ from pydantic import BaseModel
 from core.exceptions import (
     BadRequestError,
     NotFoundError,
+    PayloadTooLargeError,
     UnauthorizedError,
     register_exception_handlers,
 )
+from services.knowledge.document_store import InvalidDocIdError
 
 
 class SamplePayload(BaseModel):
@@ -57,6 +59,14 @@ def create_app_with_handlers() -> FastAPI:
     @app.get("/crash")
     def trigger_crash():
         raise RuntimeError("Unexpected failure")
+
+    @app.get("/invalid-doc-id")
+    def trigger_invalid_doc_id():
+        raise InvalidDocIdError("Invalid doc_id '/root/secret.md': Path traversal or absolute path is not allowed.")
+
+    @app.get("/payload-too-large")
+    def trigger_payload_too_large():
+        raise PayloadTooLargeError(detail="Uploaded file exceeds limit.")
 
     return app
 
@@ -164,3 +174,27 @@ def test_routing_404_catches_http_exception():
     error = data["error"]
     assert error["status"] == 404
     assert error["title"] == "Not Found"
+
+
+def test_invalid_doc_id_error_rfc9457_400():
+    """Verify domain InvalidDocIdError maps to RFC 9457 400 Bad Request."""
+    client = TestClient(create_app_with_handlers())
+    response = client.get("/invalid-doc-id")
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["status"] == 400
+    assert error["title"] == "Bad Request"
+    assert "Invalid doc_id" in error["detail"]
+    assert error["instance"] == "/invalid-doc-id"
+
+
+def test_payload_too_large_error_rfc9457_413():
+    """Verify PayloadTooLargeError maps to RFC 9457 413 Payload Too Large."""
+    client = TestClient(create_app_with_handlers())
+    response = client.get("/payload-too-large")
+    assert response.status_code == 413
+    error = response.json()["error"]
+    assert error["status"] == 413
+    assert error["title"] == "Payload Too Large"
+    assert error["detail"] == "Uploaded file exceeds limit."
+    assert error["instance"] == "/payload-too-large"

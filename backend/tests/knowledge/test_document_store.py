@@ -10,7 +10,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from botocore.exceptions import ClientError
 
-from services.knowledge.document_store import DocumentStore, validate_workspace_id
+from services.knowledge.document_store import (
+    DocumentStore,
+    InvalidDocIdError,
+    normalize_doc_id,
+    validate_workspace_id,
+)
 from services.knowledge.schemas import (
     DocType,
     DocumentState,
@@ -1024,3 +1029,38 @@ def test_document_store_lifecycle_audit_logs_and_client_error(
         err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert len(err_records) == 1
         assert err_records[0].exc_info is not None
+
+
+def test_normalize_doc_id_valid_and_rejected_paths():
+    """normalize_doc_id standardizes relative paths and rejects leading slashes, backslashes, drives, and traversal."""
+    assert normalize_doc_id("policy.md") == "policy.md"
+    assert normalize_doc_id("policies/refund.md") == "policies/refund.md"
+    assert normalize_doc_id("policies\\refund.md") == "policies/refund.md"
+    assert normalize_doc_id("policies/refund.md/") == "policies/refund.md"
+    assert normalize_doc_id("e\u0301.md") == "\u00e9.md"
+
+    invalid_doc_ids = [
+        "",
+        "   ",
+        "a\x00b.md",
+        "/etc/passwd",
+        "  /root/secret.md  ",
+        "\\etc\\passwd",
+        "\\\\server\\share\\a.md",
+        "/",
+        "\\",
+        "C:/secret.md",
+        "C:\\secret.md",
+        "C:\\a\\..\\b",
+        "C:secret.md",
+        "1:b",
+        "-:b",
+        "../../etc/evil.md",
+        "a\\..\\b.md",
+        "a/./b.md",
+        "a//b.md",
+        "a" * 256 + ".md",
+    ]
+    for bad in invalid_doc_ids:
+        with pytest.raises(InvalidDocIdError):
+            normalize_doc_id(bad)

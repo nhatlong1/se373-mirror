@@ -13,7 +13,11 @@ from qdrant_client import QdrantClient
 
 from core.config import get_settings
 from services.knowledge.admission import AdmissionGate, QueueFullError
-from services.knowledge.document_store import DocumentStore, normalize_doc_id
+from services.knowledge.document_store import (
+    DEFAULT_AUDIT_EVENTS_LIMIT,
+    DocumentStore,
+    normalize_doc_id,
+)
 from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.operations import (
     OperationsRegistry,
@@ -28,6 +32,7 @@ from services.knowledge.retriever import (
     KnowledgeRetriever,
 )
 from services.knowledge.schemas import (
+    AuditEvent,
     DirectoryIndex,
     DocumentManifest,
     DocumentMetadata,
@@ -69,20 +74,17 @@ class KnowledgeService:
             gate: Optional AdmissionGate instance. If None, default gate is created.
             operations: Optional OperationsRegistry instance. If None, default registry is created.
             max_workers: Ingestion/mutation ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
-            query_max_workers: Dedicated read/query ThreadPoolExecutor capacity, defaulting to max(gate.global_limit, 10).
+            query_max_workers: Dedicated read/query ThreadPoolExecutor capacity,
+                defaulting to max(gate.global_limit, 10).
             thread_name_prefix: Thread name prefix for worker threads.
 
         Raises:
             ValueError: If the supplied pipeline is in dry-run mode.
         """
         self._gate = gate or AdmissionGate()
-        self._pipeline = pipeline or IngestionPipeline(
-            embedding_limit=self._gate.embed_limit
-        )
+        self._pipeline = pipeline or IngestionPipeline(embedding_limit=self._gate.embed_limit)
         if self._pipeline.dry_run:
-            raise ValueError(
-                "KnowledgeService requires an active IngestionPipeline (dry_run mode is not supported)."
-            )
+            raise ValueError("KnowledgeService requires an active IngestionPipeline (dry_run mode is not supported).")
         # Document store, vector store, and embedder cannot be None if the pipeline is active
         # Assert is used to narrow typing inference for static type checkers.
         assert self._pipeline.document_store is not None
@@ -254,8 +256,7 @@ class KnowledgeService:
         if not self._gate.can_admit(workspace_id, doc_id):
             limit = (
                 self._gate.workspace_limit
-                if self._gate.get_workspace_queue_depth(workspace_id)
-                >= self._gate.workspace_limit
+                if self._gate.get_workspace_queue_depth(workspace_id) >= self._gate.workspace_limit
                 else self._gate.queue_limit
             )
             raise QueueFullError(
@@ -332,7 +333,10 @@ class KnowledgeService:
                 logger.exception("Ingest file operation %s failed", handle.op_id)
             finally:
                 if cleanup_on_completion:
-                    shutil.rmtree(root, ignore_errors=True)
+                    try:
+                        await asyncio.to_thread(shutil.rmtree, root, ignore_errors=True)
+                    except asyncio.CancelledError:
+                        shutil.rmtree(root, ignore_errors=True)
 
         task = asyncio.create_task(_run())
         self._track_task(task)
@@ -372,9 +376,7 @@ class KnowledgeService:
         async def _run_dir() -> None:
             """Execute the admitted directory ingestion across its child tasks."""
             try:
-                async with self._gate.admit_directory(
-                    workspace_id, parent_handle.op_id
-                ) as session:
+                async with self._gate.admit_directory(workspace_id, parent_handle.op_id) as session:
                     loop = asyncio.get_running_loop()
                     reporter = ThreadSafeReporter(
                         op_id=parent_handle.op_id,
@@ -398,9 +400,7 @@ class KnowledgeService:
 
                     pattern = "**/*" if recursive else "*"
                     all_files = [
-                        p
-                        for p in path.glob(pattern)
-                        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+                        p for p in path.glob(pattern) if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
                     ]
 
                     if not all_files:
@@ -417,9 +417,7 @@ class KnowledgeService:
                         rel = file.relative_to(path).as_posix()
                         child_doc_id = normalize_doc_id(rel)
 
-                        async def _process_child(
-                            f: Path = file, c_id: str = child_doc_id
-                        ) -> None:
+                        async def _process_child(f: Path = file, c_id: str = child_doc_id) -> None:
                             """Ingest one child document under the directory session.
 
                             Args:
@@ -510,10 +508,13 @@ class KnowledgeService:
                     )
                     await loop.run_in_executor(
                         self._executor,
-                        self._pipeline.reindex,
-                        workspace_id,
-                        norm_doc_id,
-                        reporter,
+                        partial(
+                            self._pipeline.reindex,
+                            workspace_id,
+                            norm_doc_id,
+                            actor=actor,
+                            reporter=reporter,
+                        ),
                     )
             except asyncio.CancelledError:
                 logger.info("Reindex operation %s cancelled", handle.op_id)
@@ -566,11 +567,14 @@ class KnowledgeService:
                     )
                     await loop.run_in_executor(
                         self._executor,
-                        self._pipeline.rollback,
-                        workspace_id,
-                        norm_doc_id,
-                        target_version,
-                        reporter,
+                        partial(
+                            self._pipeline.rollback,
+                            workspace_id,
+                            norm_doc_id,
+                            target_version,
+                            actor=actor,
+                            reporter=reporter,
+                        ),
                     )
             except asyncio.CancelledError:
                 logger.info("Rollback operation %s cancelled", handle.op_id)
@@ -621,10 +625,13 @@ class KnowledgeService:
                     )
                     await loop.run_in_executor(
                         self._executor,
-                        self._pipeline.retract,
-                        workspace_id,
-                        norm_doc_id,
-                        reporter,
+                        partial(
+                            self._pipeline.retract,
+                            workspace_id,
+                            norm_doc_id,
+                            actor=actor,
+                            reporter=reporter,
+                        ),
                     )
             except asyncio.CancelledError:
                 logger.info("Retract operation %s cancelled", handle.op_id)
@@ -675,10 +682,13 @@ class KnowledgeService:
                     )
                     await loop.run_in_executor(
                         self._executor,
-                        self._pipeline.delete,
-                        workspace_id,
-                        norm_doc_id,
-                        reporter,
+                        partial(
+                            self._pipeline.delete,
+                            workspace_id,
+                            norm_doc_id,
+                            actor=actor,
+                            reporter=reporter,
+                        ),
                     )
             except asyncio.CancelledError:
                 logger.info("Delete operation %s cancelled", handle.op_id)
@@ -709,9 +719,7 @@ class KnowledgeService:
             workspace_id,
         )
 
-    async def get_document(
-        self, workspace_id: str, doc_id: str
-    ) -> DocumentManifest | None:
+    async def get_document(self, workspace_id: str, doc_id: str) -> DocumentManifest | None:
         """Fetch document manifest directly, bypassing admission gate.
 
         Args:
@@ -730,9 +738,7 @@ class KnowledgeService:
             doc_key,
         )
 
-    async def list_versions(
-        self, workspace_id: str, doc_id: str
-    ) -> list[DocumentMetadata]:
+    async def list_versions(self, workspace_id: str, doc_id: str) -> list[DocumentMetadata]:
         """Fetch version history and metadata directly, bypassing admission gate.
 
         Args:
@@ -757,9 +763,7 @@ class KnowledgeService:
             """
             results = []
             for v in range(1, manifest.latest_version + 1):
-                meta = self.document_store.get_version_metadata(
-                    workspace_id, doc_key, v
-                )
+                meta = self.document_store.get_version_metadata(workspace_id, doc_key, v)
                 if meta:
                     results.append(meta)
             return results
@@ -790,6 +794,34 @@ class KnowledgeService:
             workspace_id,
             doc_key,
             version,
+        )
+
+    async def list_audit_events(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        *,
+        limit: int = DEFAULT_AUDIT_EVENTS_LIMIT,
+    ) -> list[AuditEvent]:
+        """Fetch recent append-only audit trail events for a document directly, bypassing admission gate.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            limit: Maximum number of most recent audit events to return.
+
+        Returns:
+            Chronologically ordered list of up to ``limit`` recent AuditEvent records.
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor,
+            partial(
+                self.document_store.list_audit_events,
+                workspace_id,
+                doc_id,
+                limit=limit,
+            ),
         )
 
     async def query(
@@ -931,9 +963,7 @@ class KnowledgeService:
         workspaces = (
             [workspace_id]
             if workspace_id is not None
-            else await loop.run_in_executor(
-                self._executor, self.document_store.list_workspaces
-            )
+            else await loop.run_in_executor(self._executor, self.document_store.list_workspaces)
         )
         documents_checked = 0
         resumed_stored = 0
@@ -942,9 +972,7 @@ class KnowledgeService:
         purged_retracted = 0
 
         for ws in workspaces:
-            idx = await loop.run_in_executor(
-                self._executor, self.document_store.rebuild_index, ws
-            )
+            idx = await loop.run_in_executor(self._executor, self.document_store.rebuild_index, ws)
             for entry in idx.documents:
                 documents_checked += 1
                 manifest = await loop.run_in_executor(
@@ -1038,7 +1066,8 @@ class KnowledgeService:
             "purged_retracted": purged_retracted,
         }
         logger.info(
-            "Knowledge reconciliation completed across %d workspace(s): checked=%d resumed=%d repaired=%d skipped=%d purged=%d",
+            "Knowledge reconciliation completed across %d workspace(s): "
+            "checked=%d resumed=%d repaired=%d skipped=%d purged=%d",
             len(workspaces),
             documents_checked,
             resumed_stored,

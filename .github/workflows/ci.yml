@@ -58,4 +58,4 @@ jobs:
         env:
           OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
         run: |
-          uv run pytest tests/test_schemas.py tests/tools/test_eval_schemas.py tests/test_chat_endpoint.py tests/test_uc01_workflow.py tests/test_uc03_agent.py tests/tools/test_ticket_*.py tests/orchestrator tests/integration/test_orchestrator_e2e.py tests/uc02 tests/test_config_driven.py tests/widget
+          uv run pytest tests/test_schemas.py tests/tools/test_eval_schemas.py tests/test_chat_endpoint.py tests/test_uc01_workflow.py tests/test_uc03_agent.py tests/tools/test_ticket_*.py tests/orchestrator tests/integration/test_orchestrator_e2e.py tests/uc02 tests/test_config_driven.py tests/widget tests/portal
