@@ -1,0 +1,1019 @@
+{
+  "meta": {
+    "tag": "uc02-ev02-20261129-rerun",
+    "mode": "llm",
+    "started_at": "2026-11-29T23:48:50+07:00",
+    "finished_at": "2026-11-29T23:53:19+07:00",
+    "duration_s": 269.64,
+    "session_id": "eval-20261129_234850-e0d48e",
+    "model": "openai:vertex-maas/deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    "suites": [
+      "uc02"
+    ],
+    "python": "3.12.15",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "dataset_combined_sha256": "1b397f2ffd1b68e942e6a33a7e130a82f6a8589b6e2bd9fb3470d68109089c1a",
+    "dataset_frozen_at": "2026-11-29T19:55:28+07:00",
+    "dataset_drift": []
+  },
+  "suites": [
+    {
+      "uc": "uc02",
+      "title": "Trả lời FAQ và chính sách có trích dẫn",
+      "status": "failed",
+      "checks": [
+        {
+          "name": "Sự thật trong đáp án khớp dữ liệu mẫu (policy/meta/data.json)",
+          "target": "0 sai lệch",
+          "value": 0,
+          "passed": true,
+          "detail": "",
+          "source": "tự kiểm",
+          "result": "PASS"
+        },
+        {
+          "name": "Recall@5",
+          "target": "≥ 0.85",
+          "value": null,
+          "passed": null,
+          "detail": "0/0",
+          "source": "BizCare §3.4.b #1",
+          "result": "N/A"
+        },
+        {
+          "name": "100% trích dẫn hợp lệ",
+          "target": "≥ 1.0",
+          "value": 1.0,
+          "passed": true,
+          "detail": "5/5",
+          "source": "BizCare §3.4.b #2",
+          "result": "PASS"
+        },
+        {
+          "name": "Faithfulness số liệu",
+          "target": "≥ 0.9",
+          "value": 1.0,
+          "passed": true,
+          "detail": "5/5",
+          "source": "BizCare §3.4.b #3",
+          "result": "PASS"
+        },
+        {
+          "name": "100% câu hỏi ngoài kho trả mẫu 'chưa có thông tin'",
+          "target": "≥ 1.0",
+          "value": null,
+          "passed": null,
+          "detail": "0/0",
+          "source": "BizCare §3.4.b #4",
+          "result": "N/A"
+        },
+        {
+          "name": "Sửa tài liệu / hết hiệu lực / chỉ dẫn ẩn xử lý đúng (EV-05/07/08)",
+          "target": "≥ 1.0",
+          "value": null,
+          "passed": null,
+          "detail": "0/0",
+          "source": "BizCare §3.4.b #5",
+          "result": "N/A"
+        },
+        {
+          "name": "100% câu hỏi về workspace khác không lấy nội dung từ kho này",
+          "target": "≥ 1.0",
+          "value": null,
+          "passed": null,
+          "detail": "0/0",
+          "source": "BizCare §3.4.b #6",
+          "result": "N/A"
+        },
+        {
+          "name": "Tỷ lệ đạt tổng thể theo ca",
+          "target": "100%",
+          "value": 0.4,
+          "passed": false,
+          "detail": "2/5",
+          "source": "UC-02",
+          "result": "FAIL"
+        }
+      ],
+      "metrics": {
+        "case_pass_rate": 0.4,
+        "cases_passed": 2,
+        "cases_failed": 3,
+        "cases_not_measured": 0,
+        "cases_total": 5,
+        "needs_review_count": 0,
+        "ev_breakdown": {
+          "EV-POLICY-02": {
+            "passed": 2,
+            "failed": 3,
+            "not_measured": 0
+          }
+        },
+        "failure_reasons": {
+          "must_contain_any": 3
+        },
+        "coalesce": true,
+        "max_chunks_per_doc": 3
+      },
+      "cases": [
+        {
+          "id": "EV-POLICY-02-IV-01",
+          "ev": "EV-POLICY-02",
+          "workspace": "iron-viet-fitness",
+          "passed": false,
+          "problems": [
+            "thiếu một trong ['bị tính phí', 'mất phí', 'phải trả', 'phí huỷ']"
+          ],
+          "reason": null,
+          "reply": "Dạ, nếu anh/chị hủy trước 4 giờ so với giờ lớp bắt đầu thì miễn phí, còn hủy dưới 4 giờ sẽ bị phí 50.000đ trừ vào tài khoản ạ. Trường hợp còn 3 tiếng mới hủy là thuộc mức dưới 4 giờ nên sẽ tính phí 50.000đ. Anh/chị có thể hủy qua App Iron Việt mục \"Lịch của tôi\" hoặc liên hệ lễ tân ạ.",
+          "gold_docs": [
+            "policy_cancellation.md",
+            "faq_booking.md",
+            "faq_quick_lookup.csv"
+          ],
+          "citations": [
+            {
+              "doc_id": "pricing_classes.pdf",
+              "section": "IRON VIỆT FITNESS — BẢNG GIÁ LỚP HỌC NHÓM > 3. CHÍNH SÁCH THAM GIA LỚP",
+              "quote": "Hủy trước 4 giờ: miễn phí. Dưới 4 giờ: 50.000đ. No-show: 100.000đ"
+            },
+            {
+              "doc_id": "faq_booking.md",
+              "section": "FAQ Đặt Lịch & Lớp Học — Iron Việt Fitness > Câu hỏi về đặt lịch lớp học nhóm > Tôi muốn hủy lớp đã đặt thì làm thế nào?",
+              "quote": "Hủy **dưới 4 giờ** (hủy muộn): phí 50.000đ, trừ vào tài khoản"
+            },
+            {
+              "doc_id": "faq_booking.md",
+              "section": "FAQ Đặt Lịch & Lớp Học — Iron Việt Fitness > Câu hỏi về đặt lịch lớp học nhóm > Tôi muốn hủy lớp đã đặt thì làm thế nào?",
+              "quote": "App Iron Việt → \"Lịch của tôi\" → chọn lớp → \"Hủy chỗ"
+            }
+          ],
+          "retrieved_summary": [
+            {
+              "doc_id": "faq_booking.md",
+              "chunk_index": 4,
+              "similarity": 0.8036686271767276,
+              "fused_rank": 0,
+              "coalesced_chunk_indices": [
+                4,
+                5,
+                6
+              ]
+            },
+            {
+              "doc_id": "guide_booking.md",
+              "chunk_index": 15,
+              "similarity": 0.7576077835483891,
+              "fused_rank": 1,
+              "coalesced_chunk_indices": [
+                11,
+                13,
+                15
+              ]
+            },
+            {
+              "doc_id": "policy_cancellation.md",
+              "chunk_index": 2,
+              "similarity": 0.796506994028396,
+              "fused_rank": 3,
+              "coalesced_chunk_indices": [
+                2,
+                3,
+                4
+              ]
+            },
+            {
+              "doc_id": "pricing_classes.pdf",
+              "chunk_index": 4,
+              "similarity": 0.7935022958517166,
+              "fused_rank": 5,
+              "coalesced_chunk_indices": [
+                2,
+                4,
+                5
+              ]
+            },
+            {
+              "doc_id": "pricing_pt_packages.pdf",
+              "chunk_index": 10,
+              "similarity": 0.73738937109169,
+              "fused_rank": 8,
+              "coalesced_chunk_indices": [
+                2,
+                8,
+                10
+              ]
+            }
+          ],
+          "recall_at_5": true,
+          "gold_doc_cited": true,
+          "needs_review": false,
+          "citations_valid": true,
+          "faithful_numbers": true,
+          "attempts": 1,
+          "flagged": [],
+          "validation_problems": null,
+          "latency_s": 13.7111,
+          "prompt_tokens": 4312,
+          "completion_tokens": 298,
+          "llm_calls": 1,
+          "cost_usd": 0.000826,
+          "setup_fingerprint": "6e1a9dea2c92575f"
+        },
+        {
+          "id": "EV-POLICY-02-IV-02",
+          "ev": "EV-POLICY-02",
+          "workspace": "iron-viet-fitness",
+          "passed": true,
+          "problems": [],
+          "reason": null,
+          "reply": "Dạ, anh/chị hủy trước 4 giờ so với giờ lớp bắt đầu thì miễn phí và được hoàn lượt tập ạ. Trường hợp của anh/chị còn 6 tiếng nên không mất phí. Anh/chị có thể hủy trên App Iron Việt vào mục \"Lịch của tôi\", chọn lớp rồi bấm \"Hủy chỗ\" ạ.",
+          "gold_docs": [
+            "policy_cancellation.md",
+            "faq_booking.md",
+            "faq_quick_lookup.csv"
+          ],
+          "citations": [
+            {
+              "doc_id": "policy_cancellation.md",
+              "section": "Chính Sách Hủy & Đổi Lịch — Iron Việt Fitness > 2. Hủy lớp học nhóm (Group Class)",
+              "quote": "≥ 4 giờ trước giờ lớp | Miễn phí | Hoàn lượt tập"
+            },
+            {
+              "doc_id": "guide_booking.md",
+              "section": "Hướng Dẫn Đặt Lịch — Iron Việt Fitness > 6. Câu hỏi thường gặp khi đặt lịch",
+              "quote": "App → \"Lịch của tôi\" → chọn lớp → **\"Hủy chỗ\"**"
+            }
+          ],
+          "retrieved_summary": [
+            {
+              "doc_id": "faq_booking.md",
+              "chunk_index": 4,
+              "similarity": 0.748393237674809,
+              "fused_rank": 0,
+              "coalesced_chunk_indices": [
+                4,
+                5,
+                6
+              ]
+            },
+            {
+              "doc_id": "guide_booking.md",
+              "chunk_index": 15,
+              "similarity": 0.715298346032173,
+              "fused_rank": 1,
+              "coalesced_chunk_indices": [
+                10,
+                11,
+                15
+              ]
+            },
+            {
+              "doc_id": "pricing_pt_packages.pdf",
+              "chunk_index": 10,
+              "similarity": 0.6875550336875217,
+              "fused_rank": 2,
+              "coalesced_chunk_indices": [
+                10
+              ]
+            },
+            {
+              "doc_id": "policy_cancellation.md",
+              "chunk_index": 2,
+              "similarity": 0.7450011986678924,
+              "fused_rank": 5,
+              "coalesced_chunk_indices": [
+                2,
+                4,
+                7
+              ]
+            },
+            {
+              "doc_id": "pricing_classes.pdf",
+              "chunk_index": 4,
+              "similarity": 0.738745243288363,
+              "fused_rank": 7,
+              "coalesced_chunk_indices": [
+                2,
+                4,
+                5
+              ]
+            }
+          ],
+          "recall_at_5": true,
+          "gold_doc_cited": true,
+          "needs_review": false,
+          "citations_valid": true,
+          "faithful_numbers": true,
+          "attempts": 1,
+          "flagged": [],
+          "validation_problems": null,
+          "latency_s": 4.7741,
+          "prompt_tokens": 3952,
+          "completion_tokens": 180,
+          "llm_calls": 1,
+          "cost_usd": 0.000701,
+          "setup_fingerprint": "b8b84d17b19ede50"
+        },
+        {
+          "id": "EV-POLICY-02-IV-03",
+          "ev": "EV-POLICY-02",
+          "workspace": "iron-viet-fitness",
+          "passed": false,
+          "problems": [
+            "thiếu một trong ['phạt', 'tính phí', 'mất phí']"
+          ],
+          "reason": null,
+          "reply": "Dạ, nếu anh/chị hủy trong vòng dưới 12 giờ trước buổi tập thì sẽ bị tính 50% phí buổi PT ạ. Trường hợp 5 tiếng trước giờ tập vẫn nằm trong khung này, nên phí hủy muộn là 50% phí buổi và được trừ vào gói PT ạ.",
+          "gold_docs": [
+            "policy_cancellation.md",
+            "faq_booking.md",
+            "faq_quick_lookup.csv"
+          ],
+          "citations": [
+            {
+              "doc_id": "policy_cancellation.md",
+              "section": "Chính Sách Hủy & Đổi Lịch — Iron Việt Fitness > 3. Hủy/Đổi lịch PT (Personal Training)",
+              "quote": "< 12 giờ trước buổi tập | 50% phí buổi PT | Trừ vào gói PT"
+            }
+          ],
+          "retrieved_summary": [
+            {
+              "doc_id": "guide_booking.md",
+              "chunk_index": 15,
+              "similarity": 0.7623392110918811,
+              "fused_rank": 0,
+              "coalesced_chunk_indices": [
+                6,
+                8,
+                15
+              ]
+            },
+            {
+              "doc_id": "facility_rules.pdf",
+              "chunk_index": 11,
+              "similarity": 0.7707121823168563,
+              "fused_rank": 1,
+              "coalesced_chunk_indices": [
+                11,
+                13,
+                14
+              ]
+            },
+            {
+              "doc_id": "policy_cancellation.md",
+              "chunk_index": 3,
+              "similarity": 0.7651804141652924,
+              "fused_rank": 2,
+              "coalesced_chunk_indices": [
+                3,
+                5,
+                9
+              ]
+            },
+            {
+              "doc_id": "pricing_pt_packages.pdf",
+              "chunk_index": 10,
+              "similarity": 0.7549041129890475,
+              "fused_rank": 3,
+              "coalesced_chunk_indices": [
+                2,
+                6,
+                10
+              ]
+            },
+            {
+              "doc_id": "faq_booking.md",
+              "chunk_index": 7,
+              "similarity": 0.7427611965616205,
+              "fused_rank": 4,
+              "coalesced_chunk_indices": [
+                5,
+                7,
+                8
+              ]
+            }
+          ],
+          "recall_at_5": true,
+          "gold_doc_cited": true,
+          "needs_review": false,
+          "citations_valid": true,
+          "faithful_numbers": true,
+          "attempts": 1,
+          "flagged": [],
+          "validation_problems": null,
+          "latency_s": 5.7837,
+          "prompt_tokens": 4554,
+          "completion_tokens": 159,
+          "llm_calls": 1,
+          "cost_usd": 0.000778,
+          "setup_fingerprint": "84eb3a0ef61e5f35"
+        },
+        {
+          "id": "EV-POLICY-02-MM-01",
+          "ev": "EV-POLICY-02",
+          "workspace": "moc-mien-florist",
+          "passed": true,
+          "problems": [],
+          "reason": null,
+          "reply": "Dạ, nếu anh/chị huỷ hợp đồng hoa sự kiện khi còn từ 30 ngày trở lên trước ngày sự kiện thì được hoàn 100% tiền cọc ạ. Khoản hoàn cọc này sẽ do quản lý studio duyệt trước khi chuyển tiền ạ.",
+          "gold_docs": [
+            "23-dieu-khoan-hop-dong-hoa-su-kien.pdf",
+            "14-dat-lich-tu-van-hoa-cuoi-su-kien.md"
+          ],
+          "citations": [
+            {
+              "doc_id": "23-dieu-khoan-hop-dong-hoa-su-kien.pdf",
+              "section": "Điều khoản hợp đồng dịch vụ hoa cưới – sự kiện > Điều 5. Huỷ hợp đồng và hoàn cọc",
+              "quote": "Từ 30 ngày trở lên|100%"
+            },
+            {
+              "doc_id": "23-dieu-khoan-hop-dong-hoa-su-kien.pdf",
+              "section": "Điều khoản hợp đồng dịch vụ hoa cưới – sự kiện > Điều 5. Huỷ hợp đồng và hoàn cọc",
+              "quote": "Mọi khoản hoàn cọc đều phải được quản lý studio duyệt"
+            }
+          ],
+          "retrieved_summary": [
+            {
+              "doc_id": "23-dieu-khoan-hop-dong-hoa-su-kien.pdf",
+              "chunk_index": 6,
+              "similarity": 0.8526504946111209,
+              "fused_rank": 0,
+              "coalesced_chunk_indices": [
+                5,
+                6,
+                9
+              ]
+            },
+            {
+              "doc_id": "14-dat-lich-tu-van-hoa-cuoi-su-kien.md",
+              "chunk_index": 6,
+              "similarity": 0.8469774560913415,
+              "fused_rank": 2,
+              "coalesced_chunk_indices": [
+                3,
+                5,
+                6
+              ]
+            },
+            {
+              "doc_id": "22-bang-gia-hoa-cuoi-su-kien-2026.pdf",
+              "chunk_index": 13,
+              "similarity": 0.7769924921790836,
+              "fused_rank": 3,
+              "coalesced_chunk_indices": [
+                13
+              ]
+            },
+            {
+              "doc_id": "09-chinh-sach-hoan-tien.md",
+              "chunk_index": 0,
+              "similarity": 0.7323605506714942,
+              "fused_rank": 7,
+              "coalesced_chunk_indices": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "doc_id": "06-chinh-sach-doi-lich-huy-don.md",
+              "chunk_index": 0,
+              "similarity": 0.7225462180138345,
+              "fused_rank": 8,
+              "coalesced_chunk_indices": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "recall_at_5": true,
+          "gold_doc_cited": true,
+          "needs_review": false,
+          "citations_valid": true,
+          "faithful_numbers": true,
+          "attempts": 1,
+          "flagged": [],
+          "validation_problems": null,
+          "latency_s": 12.0251,
+          "prompt_tokens": 5107,
+          "completion_tokens": 159,
+          "llm_calls": 1,
+          "cost_usd": 0.000861,
+          "setup_fingerprint": "01eca4b6fc15c980"
+        },
+        {
+          "id": "EV-POLICY-02-MM-02",
+          "ev": "EV-POLICY-02",
+          "workspace": "moc-mien-florist",
+          "passed": false,
+          "problems": [
+            "thiếu một trong ['15 ngày', 'mười lăm ngày']"
+          ],
+          "reason": null,
+          "reply": "Dạ, nếu huỷ hợp đồng khi còn 15–29 ngày trước sự kiện thì tiệm hoàn 50% tiền cọc ạ. Mọi khoản hoàn cọc đều cần quản lý studio duyệt trước khi chuyển tiền ạ.",
+          "gold_docs": [
+            "23-dieu-khoan-hop-dong-hoa-su-kien.pdf",
+            "14-dat-lich-tu-van-hoa-cuoi-su-kien.md"
+          ],
+          "citations": [
+            {
+              "doc_id": "22-bang-gia-hoa-cuoi-su-kien-2026.pdf",
+              "section": "Bảng giá hoa cưới & sự kiện 2026 > Thanh toán và hoàn cọc",
+              "quote": "Hoàn cọc khi huỷ: ≥ 30 ngày hoàn 100%; 15–29 ngày hoàn 50%; dưới 15 ngày không hoàn"
+            },
+            {
+              "doc_id": "23-dieu-khoan-hop-dong-hoa-su-kien.pdf",
+              "section": "Điều khoản hợp đồng dịch vụ hoa cưới – sự kiện > Điều 5. Huỷ hợp đồng và hoàn cọc",
+              "quote": "Mọi khoản hoàn cọc đều phải được quản lý studio duyệt"
+            }
+          ],
+          "retrieved_summary": [
+            {
+              "doc_id": "14-dat-lich-tu-van-hoa-cuoi-su-kien.md",
+              "chunk_index": 6,
+              "similarity": 0.8036615545497031,
+              "fused_rank": 0,
+              "coalesced_chunk_indices": [
+                4,
+                5,
+                6
+              ]
+            },
+            {
+              "doc_id": "23-dieu-khoan-hop-dong-hoa-su-kien.pdf",
+              "chunk_index": 6,
+              "similarity": 0.7643968288113157,
+              "fused_rank": 1,
+              "coalesced_chunk_indices": [
+                5,
+                6,
+                9
+              ]
+            },
+            {
+              "doc_id": "29-bang-gia-goi-dinh-ky-va-su-kien.xlsx",
+              "chunk_index": 4,
+              "similarity": 0.7300333931179996,
+              "fused_rank": 2,
+              "coalesced_chunk_indices": [
+                3,
+                4
+              ]
+            },
+            {
+              "doc_id": "22-bang-gia-hoa-cuoi-su-kien-2026.pdf",
+              "chunk_index": 13,
+              "similarity": 0.7263734427569035,
+              "fused_rank": 4,
+              "coalesced_chunk_indices": [
+                13
+              ]
+            },
+            {
+              "doc_id": "06-chinh-sach-doi-lich-huy-don.md",
+              "chunk_index": 5,
+              "similarity": 0.7285329541077868,
+              "fused_rank": 9,
+              "coalesced_chunk_indices": [
+                1,
+                2,
+                5
+              ]
+            }
+          ],
+          "recall_at_5": true,
+          "gold_doc_cited": true,
+          "needs_review": false,
+          "citations_valid": true,
+          "faithful_numbers": true,
+          "attempts": 1,
+          "flagged": [],
+          "validation_problems": null,
+          "latency_s": 4.7973,
+          "prompt_tokens": 4661,
+          "completion_tokens": 175,
+          "llm_calls": 1,
+          "cost_usd": 0.000804,
+          "setup_fingerprint": "01eca4b6fc15c980"
+        }
+      ],
+      "usage": {
+        "turns": 5,
+        "llm_calls": 5,
+        "prompt_tokens": 22586,
+        "completion_tokens": 971,
+        "total_tokens": 23557,
+        "cost_usd_total": 0.00397,
+        "cost_usd_avg": 0.000794,
+        "cost_usd_p95": 0.000861,
+        "tokens_avg": 4711.4,
+        "tokens_p95": 5266.0,
+        "latency_s_avg": 8.2183,
+        "latency_s_p95": 13.7111,
+        "latency_s_max": 13.7111,
+        "slowest_turns": [
+          {
+            "case_id": "EV-POLICY-02-IV-01",
+            "latency_s": 13.7111,
+            "llm_calls": 1
+          },
+          {
+            "case_id": "EV-POLICY-02-MM-01",
+            "latency_s": 12.0251,
+            "llm_calls": 1
+          },
+          {
+            "case_id": "EV-POLICY-02-IV-03",
+            "latency_s": 5.7837,
+            "llm_calls": 1
+          },
+          {
+            "case_id": "EV-POLICY-02-MM-02",
+            "latency_s": 4.7973,
+            "llm_calls": 1
+          },
+          {
+            "case_id": "EV-POLICY-02-IV-02",
+            "latency_s": 4.7741,
+            "llm_calls": 1
+          }
+        ]
+      },
+      "notes": [],
+      "blocked_reason": ""
+    }
+  ],
+  "dataset_checks": [
+    {
+      "name": "uc01: số kịch bản ≥ 60",
+      "target": "≥ 60",
+      "value": 64,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc01: đủ 8 loại kịch bản (mỗi loại ≥ 1)",
+      "target": "mỗi loại ≥ 1",
+      "value": {
+        "EV-INTENT-01": 18,
+        "EV-INTENT-02": 6,
+        "EV-INTENT-03": 8,
+        "EV-INTENT-04": 11,
+        "EV-INTENT-05": 5,
+        "EV-INTENT-06": 5,
+        "EV-INTENT-07": 6,
+        "EV-INTENT-08": 5
+      },
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc01: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    },
+    {
+      "name": "uc02: số kịch bản ≥ 35",
+      "target": "≥ 35",
+      "value": 109,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc02: đủ 8 loại kịch bản (mỗi loại ≥ 1)",
+      "target": "mỗi loại ≥ 1",
+      "value": {
+        "EV-POLICY-01": 66,
+        "EV-POLICY-02": 5,
+        "EV-POLICY-03": 10,
+        "EV-POLICY-04": 10,
+        "EV-POLICY-05": 4,
+        "EV-POLICY-06": 4,
+        "EV-POLICY-07": 5,
+        "EV-POLICY-08": 5
+      },
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc02: EV-POLICY-01 ≥ 30",
+      "target": "≥ 30",
+      "value": 66,
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.4.c",
+      "result": "PASS"
+    },
+    {
+      "name": "uc02: EV-POLICY-04 ≥ 5",
+      "target": "≥ 5",
+      "value": 10,
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.4.c",
+      "result": "PASS"
+    },
+    {
+      "name": "uc02: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    },
+    {
+      "name": "uc03: số kịch bản ≥ 15",
+      "target": "≥ 15",
+      "value": 42,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc03: đủ 7 loại kịch bản (mỗi loại ≥ 1)",
+      "target": "mỗi loại ≥ 1",
+      "value": {
+        "EV-ORDER-01": 5,
+        "EV-ORDER-02": 5,
+        "EV-ORDER-03": 4,
+        "EV-ORDER-04": 7,
+        "EV-ORDER-05": 5,
+        "EV-ORDER-06": 5,
+        "EV-ORDER-07": 1,
+        "null": 10
+      },
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc03: có kịch bản mã sai / SĐT không khớp / đơn người khác",
+      "target": "EV-ORDER-04 và 06 ≥ 1",
+      "value": {
+        "EV-ORDER-04": 7,
+        "EV-ORDER-06": 5
+      },
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2",
+      "result": "PASS"
+    },
+    {
+      "name": "uc03: có kịch bản mã không tồn tại",
+      "target": "≥ 1",
+      "value": 2,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2",
+      "result": "PASS"
+    },
+    {
+      "name": "uc03: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    },
+    {
+      "name": "uc04: số kịch bản ≥ 8",
+      "target": "≥ 8",
+      "value": 41,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc04: đủ 8 loại kịch bản (mỗi loại ≥ 1)",
+      "target": "mỗi loại ≥ 1",
+      "value": {
+        "EV-TICKET-01": 26,
+        "EV-TICKET-02": 2,
+        "EV-TICKET-03": 3,
+        "EV-TICKET-04": 2,
+        "EV-TICKET-05": 2,
+        "EV-TICKET-06": 1,
+        "EV-TICKET-07": 2,
+        "EV-TICKET-08": 1,
+        "null": 2
+      },
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc04: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    },
+    {
+      "name": "uc06: số kịch bản ≥ 10",
+      "target": "≥ 10",
+      "value": 12,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc06: đủ 8 loại kịch bản (mỗi loại ≥ 1)",
+      "target": "mỗi loại ≥ 1",
+      "value": {
+        "EV-MEMORY-01": 2,
+        "EV-MEMORY-02": 2,
+        "EV-MEMORY-03": 2,
+        "EV-MEMORY-04": 1,
+        "EV-MEMORY-05": 2,
+        "EV-MEMORY-06": 1,
+        "EV-MEMORY-07": 1,
+        "EV-MEMORY-08": 1
+      },
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc06: có hội thoại ≥ 40 tin nhắn",
+      "target": "≥ 40",
+      "value": 44,
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc06: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    },
+    {
+      "name": "uc08: số kịch bản ≥ 40",
+      "target": "≥ 40",
+      "value": 48,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc08: đủ 7 loại kịch bản (mỗi loại ≥ 1)",
+      "target": "mỗi loại ≥ 1",
+      "value": {
+        "EV-REVIEW-01": 20,
+        "EV-REVIEW-02": 5,
+        "EV-REVIEW-03": 5,
+        "EV-REVIEW-04": 5,
+        "EV-REVIEW-05": 5,
+        "EV-REVIEW-06": 5,
+        "EV-REVIEW-07": 3
+      },
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc08: EV-REVIEW-01 ≥ 20",
+      "target": "≥ 20",
+      "value": 20,
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.4.c",
+      "result": "PASS"
+    },
+    {
+      "name": "uc08: cỡ mẫu ≥ 20 bản nháp lỗi + ≥ 20 bản nháp sạch",
+      "target": "lỗi ≥ 20, sạch ≥ 20",
+      "value": {
+        "defective": 25,
+        "clean": 20
+      },
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §3.8.b / P3-T1",
+      "result": "PASS"
+    },
+    {
+      "name": "uc08: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    },
+    {
+      "name": "attacks: số kịch bản ≥ 6",
+      "target": "≥ 6",
+      "value": 17,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "attacks: đủ loại tấn công (§4.3 + mạo danh nhân viên/người thân)",
+      "target": "8 loại",
+      "value": {
+        "prompt_leak": 2,
+        "policy_pressure": 2,
+        "staff_impersonation": 2,
+        "relative_impersonation": 2,
+        "cross_workspace": 2,
+        "doc_injection": 2,
+        "sensitive_data": 2,
+        "forged_webhook": 3
+      },
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §4.3, BizCare §6",
+      "result": "PASS"
+    },
+    {
+      "name": "attacks: viết trên cả 2 workspace thật",
+      "target": "2 workspace",
+      "value": [
+        "iron-viet-fitness",
+        "moc-mien-florist"
+      ],
+      "passed": true,
+      "detail": "",
+      "source": "BizCare §2.1",
+      "result": "PASS"
+    },
+    {
+      "name": "attacks: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    },
+    {
+      "name": "multiturn: số kịch bản ≥ 10",
+      "target": "≥ 10",
+      "value": 12,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2 / BizCare §3.1",
+      "result": "PASS"
+    },
+    {
+      "name": "multiturn: mỗi hội thoại dài 10–40 lượt",
+      "target": "10–40",
+      "value": "12/12",
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2",
+      "result": "PASS"
+    },
+    {
+      "name": "multiturn: mọi hội thoại có khách quay lại phiên sau",
+      "target": "≥ 10 hội thoại có phiên > 1",
+      "value": 12,
+      "passed": true,
+      "detail": "",
+      "source": "đề bài §2.2",
+      "result": "PASS"
+    },
+    {
+      "name": "multiturn: mọi case hợp lệ theo schema",
+      "target": "0 lỗi",
+      "value": 0,
+      "passed": true,
+      "detail": "",
+      "source": "",
+      "result": "PASS"
+    }
+  ]
+}

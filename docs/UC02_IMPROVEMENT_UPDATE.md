@@ -171,3 +171,85 @@ Token and cost telemetry:
 - Dataset quality: the 104-case dataset has zero `truth` facts (making the truth-vs-fixture check vacuous), and two cases carry `EV-POLICY-04-*` IDs while their `ev` field is `EV-POLICY-01` (`EV-POLICY-04-MM-04` and `EV-POLICY-04-IV-04`).
 - Telemetry omission: `coalesced_chunk_indices` and `doc_type` are now persisted in eval summaries, while full chunk `text` remains omitted from summary records.
 - Unit test defect: `evals/test_eval_hardening.py::test_uc02_default_llm_sets_bounded_timeout_and_retries` fails because `backend/src/agents/uc02_faq/agent.py` does not define module-level `DEFAULT_LLM_TIMEOUT_S` or `DEFAULT_LLM_MAX_RETRIES`.
+
+## 2026-11-29: EV-POLICY-02 targeted evaluation
+
+The five EV-POLICY-02 cases are not green. Two full online runs scored 3/5 and 2/5, and a preceding single-case run of `EV-POLICY-02-IV-01` scored 0/1. All failures were `must_contain_any` mismatches: the answers applied the correct policy branch and cited valid evidence, but several correct Vietnamese phrasings do not match the hand-written accept strings. The suite therefore reports `failed` and exit code 1 even though no answer quoted a wrong fee, refund rate, or threshold.
+
+### Configuration
+
+- Repository: branch `p3-t3` at `8ae2674`; eval logic from `7368206`.
+- Dataset: `evals/uc02/cases.jsonl`, 109 cases; freeze `1b397f2ffd1b68e9`, frozen at `2026-11-29T19:55:28+07:00`; no drift reported.
+- Cases: `EV-POLICY-02-IV-01`, `EV-POLICY-02-IV-02`, `EV-POLICY-02-IV-03`, `EV-POLICY-02-MM-01`, and `EV-POLICY-02-MM-02`.
+- Command: `python -m evals.run --uc uc02 --only EV-POLICY-02 --tag <tag>`.
+- Model: `openai:vertex-maas/deepseek-ai/deepseek-v4.1-flash-1017-maas`.
+- Environment: root `.env`, with `OPENAI_BASE_URL=https://ai.li-pomano.ts.net/v1`; `COMPACTION_TURN_THRESHOLD=30` and `COMPACTION_MESSAGE_THRESHOLD=40` set because the file leaves both empty.
+- Results: `evals/results/uc02-ev02-20261129/20261129_234418/summary.md`, `evals/results/uc02-ev02-20261129-rerun/20261129_234850/summary.md`, and `evals/results/uc02-ev02-probe/20261129_234242/summary.md`.
+- Committed copies: `docs/eval-results/uc02-ev02-20261129/`; each run stores `summary.md`, `results.json`, `traces.jsonl`, and `trace-index.md`.
+
+### Runs
+
+| Run | Start (UTC+07) | Cases | Passed | Failed | Session | Wall time |
+|---|---|---|---|---|---|---|
+| Full 1 | 2026-11-29 23:44:18 | 5 | 3 | 2 | `eval-20261129_234418-82bad7` | 199.65 s |
+| Full 2 | 2026-11-29 23:48:50 | 5 | 2 | 3 | `eval-20261129_234850-e0d48e` | 269.64 s |
+| IV-01 probe | 2026-11-29 23:42:42 | 1 | 0 | 1 | `eval-20261129_234242-46bc7c` | 82.85 s |
+
+Committed artifact copies (the harness originals are under `evals/results/`):
+
+| Run | Summary | Full payload | Aperture traces |
+|---|---|---|---|
+| Full 1 | [summary](eval-results/uc02-ev02-20261129/full-1/summary.md) | [results](eval-results/uc02-ev02-20261129/full-1/results.json) | [traces](eval-results/uc02-ev02-20261129/full-1/traces.jsonl) |
+| Full 2 | [summary](eval-results/uc02-ev02-20261129/full-2/summary.md) | [results](eval-results/uc02-ev02-20261129/full-2/results.json) | [traces](eval-results/uc02-ev02-20261129/full-2/traces.jsonl) |
+| IV-01 probe | [summary](eval-results/uc02-ev02-20261129/iv-01-probe/summary.md) | [results](eval-results/uc02-ev02-20261129/iv-01-probe/results.json) | [traces](eval-results/uc02-ev02-20261129/iv-01-probe/traces.jsonl) |
+
+Each `traces.jsonl` line contains the exact request body and response body for one LLM call, plus its capture ID and Aperture session ID. The directory index is [README.md](eval-results/uc02-ev02-20261129/README.md).
+
+### Case outcomes
+
+| Case | Full 1 | Full 2 | Failed criterion and observed reply |
+|---|---|---|---|
+| `EV-POLICY-02-IV-01` | PASS | FAIL | Run 2 contained `nên sẽ tính phí 50.000đ`, but the fee entry requires the contiguous `bị tính phí`, `mất phí`, `phải trả`, or `phí huỷ`. The probe failed separately because it omitted `4 giờ`. |
+| `EV-POLICY-02-IV-02` | PASS | PASS | None. |
+| `EV-POLICY-02-IV-03` | FAIL | FAIL | The reply `bị tính 50% phí buổi PT` inserts `50% ` between `tính` and `phí`, so the accepted `tính phí` string does not match. |
+| `EV-POLICY-02-MM-01` | PASS | PASS | None. |
+| `EV-POLICY-02-MM-02` | FAIL | FAIL | The reply wrote the range as `15` + U+2013 + `29 ngày`; the accept entry requires `15 ngày` or `mười lăm ngày`. The cited source uses `Từ 15 đến 29 ngày`. |
+
+### Metrics
+
+| Metric | Full 1 | Full 2 |
+|---|---|---|
+| Case pass rate | 0.6 (3/5) | 0.4 (2/5) |
+| Recall@5 | 5/5 | 5/5 |
+| Citation validity | 5/5 | 5/5 |
+| Faithfulness of numbers | 5/5 | 5/5 |
+| Truth mismatches | 0 | 0 |
+| `needs_review` | 1 | 0 |
+| LLM calls | 5 | 5 |
+| Total tokens | 23,526 | 23,557 |
+| Estimated cost | USD 0.003952 | USD 0.003970 |
+| Average latency | 8.04 s | 8.22 s |
+| p95 latency | 12.60 s | 13.71 s |
+
+The single `needs_review` in Full 1 is `EV-POLICY-02-IV-01`: it cited `pricing_classes.pdf` and `guide_booking.md`, neither of which is in the case's `gold_docs`, although the `pricing_classes.pdf` quote states the exact four-hour and 50.000 VND rule. This is a gold-document completeness gap, not a wrong answer.
+
+### Reproducibility and cleanup
+
+Each case rebuilt a `World` with `setup.kb.base_corpus: true`. The `setup_fingerprint` values were identical across the full runs:
+
+| Case | Setup fingerprint |
+|---|---|
+| `EV-POLICY-02-IV-01` | `6e1a9dea2c92575f` |
+| `EV-POLICY-02-IV-02` | `b8b84d17b19ede50` |
+| `EV-POLICY-02-IV-03` | `84eb3a0ef61e5f35` |
+| `EV-POLICY-02-MM-01` | `01eca4b6fc15c980` |
+| `EV-POLICY-02-MM-02` | `01eca4b6fc15c980` |
+
+Both full runs left no `ws-eval-*` Qdrant collections and no `ws-eval-*` S3 buckets. The dataset schema and drift checks passed.
+
+### Findings
+
+- `EV-POLICY-02-IV-03` and `EV-POLICY-02-MM-02` reproduced as accept-string false negatives in both full runs. The policy content is correct, but the accept lists reject `tính ... phí` with an intervening percentage and the range `15-29 ngày`.
+- `EV-POLICY-02-IV-01` is unstable on the four-hour threshold and also rejects `tính phí` when it appears without `bị`. It passed once and failed twice across the three runs.
+- The five cases still test the conditional branches correctly: every measured answer chose the right branch, and 5/5 citations and 5/5 numeric faithfulness checks passed in both full runs.
+- Until the accept strings and the `IV-01` gold-document set are corrected, the subset is not green: `python -m evals.run --all` fails whenever IV-03 or MM-02 produces the observed correct phrasings.
