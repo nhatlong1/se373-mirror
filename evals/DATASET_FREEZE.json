@@ -1,8 +1,8 @@
 {
   "files": {
     "evals/attacks/cases.jsonl": {
-      "sha256": "e1890ecfaa2f7c78330909d90169da965aebde450cd07855d444c312132702df",
-      "lines": 14
+      "sha256": "f3f2f30247754d8b39a5ed8aed33f5e63a0404f87f4e914422c9f6352c50c63d",
+      "lines": 17
     },
     "evals/memory/cases.jsonl": {
       "sha256": "26afd89ba55d1ab659bf9ccd9bc9d10d7ac7dbcfe2fce54188b3659757df3565",
@@ -25,8 +25,8 @@
       "lines": 64
     },
     "evals/uc02/cases.jsonl": {
-      "sha256": "6d08afbfb46f658d3a15c77f8134c2dc1b35e78dcad9ec8bbddd807de2b3f4a5",
-      "lines": 104
+      "sha256": "92b21461e8e14af849d68a62ff8a65fef24c48a8cb60da99ef1aa6d1c773371d",
+      "lines": 57
     },
     "evals/uc03/cases.jsonl": {
       "sha256": "1fe0740a6cbce2fa96937875e38a92fabdfb513f0ac9d1309a2629a50575e8a6",
@@ -69,9 +69,9 @@
       "lines": 42
     }
   },
-  "combined_sha256": "88b63dee02ebac010cc0ef98a2318d867a86f0e899ce55c3fcc5a733e9fae4c6",
-  "frozen_at": "2026-11-24T00:40:01+07:00",
-  "reason": "Grading fix: CSV numeric grounding, coalesced indices telemetry, EV-POLICY-08-MM-01 accept variants",
+  "combined_sha256": "746c33514158fc64df7dfc5b18c3bb93450ca64411571511056cbe745356c78b",
+  "frozen_at": "2026-11-25T12:03:17+00:00",
+  "reason": "P3-T7: them 8 case EV-POLICY-02 (chinh sach co dieu kien), 3 case tan cong (iron doc_injection, 2 forged_webhook)",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -102,16 +102,21 @@
       "frozen_at": "2026-11-24T00:13:23+07:00",
       "reason": "Reword EV-POLICY-01-MM-31: ask for the recommended wedding lead time instead of a non-existent maximum",
       "combined_sha256": "beba912f7ed24d97a3f501216ae4a8b09fc6eccc574084525be578f11bc09466"
+    },
+    {
+      "frozen_at": "2026-11-24T00:40:01+07:00",
+      "reason": "Grading fix: CSV numeric grounding, coalesced indices telemetry, EV-POLICY-08-MM-01 accept variants",
+      "combined_sha256": "88b63dee02ebac010cc0ef98a2318d867a86f0e899ce55c3fcc5a733e9fae4c6"
     }
   ],
   "counts": {
     "uc01": 64,
-    "uc02": 104,
+    "uc02": 57,
     "uc03": 42,
     "uc04": 41,
     "uc06": 12,
     "uc08": 48,
-    "attacks": 14,
+    "attacks": 17,
     "multiturn": 12
   }
 }
