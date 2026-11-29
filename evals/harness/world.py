@@ -176,5 +176,7 @@ def build_world(workspace: str, setup: CaseSetup | None = None, *, tmp_root: Pat
     tickets = TicketService(TicketStore(":memory:"), clock=clock, mask=mask_phones)
     seed_tickets(tickets, clock, workspace, setup)
     world = World(workspace, store, http, api, service, tickets, clock, tmp, setup)
-    world._closers.append(http.close)
+    world._closers.extend(
+        [http.close, service.gate.store.close, service.guard.close, tickets.store.close, store.close]
+    )
     return world

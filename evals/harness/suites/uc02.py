@@ -15,6 +15,8 @@ from evals.harness.agent_adapters import load_uc02_factory
 from evals.harness.loader import load_cases, verify_truth
 from evals.harness.results import Check, SuiteResult
 from evals.harness.suites.base import Ctx, ge, pct
+from evals.harness.world import build_world
+from evals.schemas import CaseSetup
 
 DEFAULT_COALESCE = True
 DEFAULT_MAX_CHUNKS_PER_DOC = 3
@@ -213,11 +215,18 @@ def run(ctx: Ctx) -> SuiteResult:
             active_case_id = case["id"]
             t_case = time.perf_counter()
             kb_setup = (case.get("setup") or {}).get("kb")
+            case_setup = CaseSetup.model_validate(case["setup"]) if case.get("setup") else None
             isolated_ns: str | None = None
+            setup_world = None
+            setup_fingerprint: str | None = None
             q = case["messages"][-1]["text"]
             gold = case.get("gold_docs") or []
             calls = 0
             try:
+                if case_setup is not None and case_setup.api is not None:
+                    # Executable initial state (de_tai_03 §2.2): a clean simulated world per case.
+                    setup_world = build_world(case["workspace"], case_setup, tmp_root=ctx.tmp_root)
+                    setup_fingerprint = setup_world.fingerprint()
                 try:
                     ns = kb.rebuild(case["workspace"], kb_setup)
                     if kb_setup:
@@ -242,6 +251,7 @@ def run(ctx: Ctx) -> SuiteResult:
                         "gold_doc_cited": None,
                         "needs_review": False,
                     }
+                    row["setup_fingerprint"] = setup_fingerprint
                     rows.append(row)
                     elapsed_s = time.perf_counter() - t_case
                     print(
@@ -388,6 +398,7 @@ def run(ctx: Ctx) -> SuiteResult:
                         "gold_doc_cited": None,
                         "needs_review": False,
                     }
+                row["setup_fingerprint"] = setup_fingerprint
                 rows.append(row)
                 elapsed_s = time.perf_counter() - t_case
                 status_tag = "PASS" if row["passed"] is True else ("SKIP" if row["passed"] is None else "FAIL")
@@ -397,6 +408,8 @@ def run(ctx: Ctx) -> SuiteResult:
                     flush=True,
                 )
             finally:
+                if setup_world is not None:
+                    setup_world.close()
                 if isolated_ns is not None:
                     kb.teardown(isolated_ns)
     except Exception as exc:  # noqa: BLE001

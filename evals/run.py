@@ -99,10 +99,14 @@ def main(argv: list[str] | None = None) -> int:
     dataset_checks, problems = dataset_report()
     for p in problems:
         print("DATASET:", p, file=sys.stderr)
+    drift = verify()
+    for line in drift:
+        print("DRIFT:", line, file=sys.stderr)
     if a.check:
         for c in dataset_checks:
             print(f"[{c.mark()}] {c.name}: {c.value} (ngưỡng {c.target})")
-        return 0 if not problems and all(c.passed is not False for c in dataset_checks) else 1
+        ok = not problems and not drift and all(c.passed is not False for c in dataset_checks)
+        return 0 if ok else 1
 
     if not (a.all or a.uc):
         ap.error("chọn --all hoặc --uc")

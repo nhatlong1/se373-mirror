@@ -1,6 +1,11 @@
-"""Generate the UC-02 scenarios (EV-POLICY-01…08). The facts (`truth`) are taken DIRECTLY from policy/meta/data.json so they are machine-verifiable.
+"""Legacy reference generator for the UC-02 scenarios (EV-POLICY-01…08).
 
-Run: python -m evals.tools.gen_datasets   (regenerates every dataset; idempotent)
+The facts (`truth`) are taken DIRECTLY from policy/meta/data.json so they are machine-verifiable.
+
+This module is NOT invoked by `python -m evals.tools.gen_datasets` and must not be used to
+regenerate the active dataset. `evals/uc02/cases.jsonl` is curated by hand (109 cases) and
+`evals/uc02/legacy-cases.jsonl` archives the original 49 generated rows. Running `build()`
+emits the legacy 49-row shape and would destroy the curated file.
 """
 
 from __future__ import annotations
