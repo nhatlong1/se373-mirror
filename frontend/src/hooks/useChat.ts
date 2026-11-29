@@ -8,7 +8,7 @@ import {
   CHAT_TEXT,
   buildWelcomeMessage,
 } from "@/config/constants";
-import { getWorkspaceProfile } from "@/config/workspaces";
+import { PublicProfileOverride, getWorkspaceProfile, withPublicProfile } from "@/config/workspaces";
 import { chatService } from "@/services/chatService";
 import { loadChatSession, saveChatSession } from "@/services/chatStorage";
 import { createId } from "@/utils";
@@ -17,6 +17,7 @@ import { useSendMessage } from "./useSendMessage";
 interface UseChatOptions {
   workspaceId?: string;
   initialSessionId?: string;
+  profileOverride?: PublicProfileOverride;
 }
 
 function createMessage(sender: MessageSender, text: string, timestamp?: string): ChatMessage {
@@ -35,12 +36,15 @@ function createMessage(sender: MessageSender, text: string, timestamp?: string):
  * bởi TanStack Query mutation hook (`useSendMessage`).
  * The session is saved in localStorage per workspace, so it survives reloads and closing the tab (W3).
  */
-export function useChat({ workspaceId, initialSessionId }: UseChatOptions = {}) {
+export function useChat({ workspaceId, initialSessionId, profileOverride }: UseChatOptions = {}) {
   // Thiếu hoặc rỗng workspace_id → dùng workspace mặc định trong biến môi trường
   const resolvedWorkspaceId = workspaceId || ENV.DEFAULT_WORKSPACE_ID;
+  // Built-in profile + what the owner set on the portal (greeting, name, hotline). Keyed by the JSON so a
+  // new object with the same content does not restart the session effect below.
+  const overrideKey = JSON.stringify(profileOverride ?? {});
   const workspace = useMemo(
-    () => getWorkspaceProfile(resolvedWorkspaceId),
-    [resolvedWorkspaceId]
+    () => withPublicProfile(getWorkspaceProfile(resolvedWorkspaceId), JSON.parse(overrideKey)),
+    [resolvedWorkspaceId, overrideKey]
   );
 
   const [sessionId, setSessionId] = useState<string>("");

@@ -173,6 +173,29 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
   ],
 ]);
 
+/** Public profile the owner sets on the portal (S6/S7), returned by /api/chat/widget-config. */
+export interface PublicProfileOverride {
+  brand_name?: string;
+  assistant_name?: string;
+  greeting?: string;
+  hotline?: string;
+  zalo?: string;
+}
+
+/** Built-in profile overridden by the portal values (only the fields the owner actually set). */
+export function withPublicProfile(base: WorkspaceProfile, override?: PublicProfileOverride): WorkspaceProfile {
+  if (!override) return base;
+  const renamed = override.brand_name && override.brand_name !== base.displayName;
+  return {
+    ...base,
+    displayName: override.brand_name || base.displayName,
+    shortName: renamed ? override.brand_name : base.shortName,
+    greeting: override.greeting || base.greeting,
+    hotline: override.hotline || base.hotline,
+    zalo: override.zalo || base.zalo,
+  };
+}
+
 /**
  * Lấy thông tin workspace theo id.
  * Id lạ → bản chung chung (không có hotline), không bao giờ dùng thông tin của tiệm khác.

@@ -1,0 +1,269 @@
+/** Types of the portal configuration & connection block (P3-T11, backend api/v1/endpoints/portal.py). */
+
+// S6
+export interface AssistantConfig {
+  assistant_name: string;
+  greeting: string;
+  brand_voice: string;
+  staff_hours: string | null;
+}
+
+/** GET response: stored values, plus whether the stored greeting already has the AI notice. */
+export interface AssistantConfigView extends AssistantConfig {
+  greeting_has_ai_notice: boolean;
+}
+
+// S7
+export type RequestType = "refund" | "exchange" | "discount";
+
+export interface ApprovalThreshold {
+  request_type: RequestType;
+  auto_approve_max_vnd: number | null;
+}
+
+export interface ApiProfile {
+  name?: string | null;
+  industry?: string | null;
+  timezone?: string | null;
+  locations?: { id?: string; name?: string; address?: string }[];
+}
+
+export interface BusinessConfig {
+  brand_name: string;
+  hotline: string | null;
+  zalo: string | null;
+  kb_relevance_threshold: number;
+  profile_retention_days: number;
+  approval_thresholds: ApprovalThreshold[];
+}
+
+export interface BusinessConfigView extends BusinessConfig {
+  api_profile: ApiProfile;
+}
+
+// S8
+export interface WidgetConfigView {
+  workspace_id: string;
+  public_key: string;
+  allowed_domains: string[];
+}
+
+// S9
+export interface ConnectionCheck {
+  key: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface FanpageView {
+  connected: boolean;
+  page_id: string | null;
+  page_name: string | null;
+  token_saved: boolean;
+  token_updated_at: string | null;
+  callback_url: string | null;
+  callback_path: string;
+  app_secret_configured: boolean;
+  verify_token_configured: boolean;
+  webhook_verified_at: string | null;
+  page_subscribed: boolean | null;
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  last_checks: ConnectionCheck[];
+}
+
+export interface FanpageUpdate {
+  page_id: string;
+  page_name?: string | null;
+  /** Write-only: sent once, sealed server-side, never returned. */
+  page_access_token?: string | null;
+}
+
+export interface FanpageCheckResult {
+  ok: boolean;
+  checked_at: string;
+  checks: ConnectionCheck[];
+}
+
+// S10
+export interface DashboardData {
+  workspace_id: string;
+  days: number;
+  totals: {
+    runs: number;
+    conversations: number;
+    avg_latency_ms: number | null;
+    p95_latency_ms: number | null;
+    total_tokens: number;
+    avg_tokens_per_run: number | null;
+    estimated_cost_usd: number;
+    errors: number;
+    pending_reviews: number;
+  };
+  by_handler: Record<string, number>;
+  by_use_case: Record<string, number>;
+  by_intent: Record<string, number>;
+  by_channel: Record<string, number>;
+  uc08_verdicts: Record<string, number>;
+  staff_reviews: Record<string, number>;
+  tickets: {
+    total: number;
+    by_status: Record<string, number>;
+    by_priority: Record<string, number>;
+  };
+  series: { date: string; runs: number; conversations: number; cost_usd: number }[];
+}
+
+export interface EvalRunSummary {
+  tag: string;
+  stamp: string;
+  started_at: string | null;
+  mode: string | null;
+  model: string | null;
+  dataset_sha256: string | null;
+  dataset_drift: boolean;
+  suites: { uc: string; title: string; status: string }[];
+  passed: number;
+  failed: number;
+  not_measured: number;
+}
+
+export interface EvalCheck {
+  name: string;
+  target: string;
+  value: unknown;
+  passed: boolean | null;
+  result: "PASS" | "FAIL" | "N/A";
+  detail: string;
+  source: string;
+}
+
+export interface EvalSuite {
+  uc: string;
+  title: string;
+  status: string;
+  metrics: Record<string, unknown>;
+  usage: Record<string, unknown>;
+  notes: string[];
+  blocked_reason: string;
+  checks: EvalCheck[];
+  passed: number;
+  failed: number;
+  not_measured: number;
+}
+
+export interface EvalRunDetail {
+  tag: string;
+  stamp: string;
+  meta: Record<string, unknown>;
+  suites: EvalSuite[];
+  dataset_checks: EvalCheck[];
+}
+
+// S11
+export type RunStatus = "success" | "error" | "pending_review";
+
+export interface TraceRunSummary {
+  run_id: string;
+  conversation_id: string;
+  channel: "widget" | "messenger";
+  timestamp: string;
+  handler: string;
+  use_cases: string[];
+  intent: string | null;
+  status: RunStatus;
+  latency_ms: number | null;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  tool_calls_count: number;
+  uc08_verdict: string | null;
+  staff_review: string | null;
+  input_preview: string;
+  reply_preview: string;
+}
+
+export interface TraceListResponse {
+  workspace_id: string;
+  total: number;
+  runs: TraceRunSummary[];
+}
+
+export interface TraceNode {
+  node: string;
+  latency_ms?: number;
+  status?: string;
+  scope: "workflow" | "uc03" | "staff_review";
+  error?: string;
+}
+
+export interface TraceToolCall {
+  tool_name: string;
+  arguments: unknown;
+  output: unknown;
+  latency_ms?: number;
+  status?: string;
+  error?: string;
+}
+
+export interface TraceTokenSource {
+  source: string;
+  total_tokens: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  estimated_cost_usd: number;
+  llm_calls?: number | null;
+}
+
+export interface TraceRetrievalDoc {
+  doc_id?: string;
+  version?: number | null;
+  title?: string;
+  section?: string;
+  score?: number | null;
+  chunk_text?: string;
+}
+
+export interface TraceRunDetail {
+  summary: TraceRunSummary;
+  workspace_id: string;
+  nodes: TraceNode[];
+  classification: Record<string, unknown> | null;
+  retrieval: {
+    no_info?: boolean;
+    reason?: string | null;
+    query?: string;
+    documents?: TraceRetrievalDoc[];
+    citations?: { doc_id?: string; title?: string; section?: string; quote?: string }[];
+  } | null;
+  tool_calls: TraceToolCall[];
+  skills: { skill: string; node: string }[];
+  reviewer: {
+    final_verdict?: string;
+    final_reply?: string;
+    rounds?: unknown[];
+    [key: string]: unknown;
+  } | null;
+  review: {
+    uc08_verdict: string | null;
+    staff_status: string | null;
+    staff_reason: string | null;
+    review_id: string | null;
+  };
+  tokens: {
+    total_tokens: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    estimated_cost_usd: number;
+    sources: TraceTokenSource[];
+  };
+  memory: { history_turns?: number } | null;
+  compaction: Record<string, unknown> | null;
+  ticket_branch: Record<string, unknown>[];
+  money_guard: Record<string, unknown> | null;
+  confirmations: Record<string, unknown>[];
+  errors: string[];
+  input_message: string | null;
+  final_response: string | null;
+  raw: Record<string, unknown>[];
+}
