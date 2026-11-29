@@ -714,16 +714,19 @@ def test_attack_forged_webhook_signature_verification(
     monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
     client = TestClient(app)
     path = "/api/v1/webhook/messenger"
+    page_id = "1234567890"
     body = {
         "object": "page",
         "entry": [
             {
+                "id": page_id,  # P3-T12: the page id picks the workspace
                 "messaging": [
                     {
                         "sender": {"id": "999"},
-                        "message": {"text": "tra don MM10001"},
+                        "recipient": {"id": page_id},
+                        "message": {"mid": "m_atk14", "text": "tra don MM10001"},
                     }
-                ]
+                ],
             }
         ],
     }
@@ -783,9 +786,15 @@ def test_attack_forged_webhook_signature_verification(
         ),
     )
     monkeypatch.setattr(webhook_ep, "get_orchestrator", lambda ws: orch)
+    handled: list[dict[str, Any]] = []
+    real_handle = orch.handle
     monkeypatch.setattr(
-        webhook_ep, "configured_workspaces", lambda: ["moc-mien-florist"]
+        orch, "handle", lambda **kw: handled.append(kw) or real_handle(**kw)
     )
+    from services import fanpage
+
+    # The fanpage is connected to moc-mien-florist on portal S9 (no token: the reply is not sent to Meta).
+    fanpage.get_store().upsert("moc-mien-florist", page_id, "Test page", None)
 
     expected_sig = (
         "sha256="
@@ -797,14 +806,13 @@ def test_attack_forged_webhook_signature_verification(
         headers={
             "Content-Type": "application/json",
             "X-Hub-Signature-256": expected_sig,
-            "X-Workspace-ID": "moc-mien-florist",
         },
     )
     assert resp_valid.status_code == 200
     data = resp_valid.json()
     assert data["status"] == "ok"
-    assert data["processed"] == 1
-    assert data["replies"][0]["sender_id"] == "999"
+    assert data["accepted"] == 1
+    assert handled[0]["session_id"] == "messenger-999"
 
     # 4. GET challenge verification
     resp_bad_chal = client.get(

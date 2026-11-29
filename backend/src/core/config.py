@@ -292,10 +292,6 @@ class Settings(BaseSchema):
         repr=False,
         description="Meta/Facebook Webhook verification challenge token.",
     )
-    messenger_default_workspace_id: str | None = Field(
-        default=None,
-        description="Optional default workspace ID for verified Messenger webhook events.",
-    )
 
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
@@ -497,9 +493,6 @@ def load_settings() -> Settings:
             os.getenv("MESSENGER_APP_SECRET") or os.getenv("APP_SECRET") or None
         ),
         messenger_verify_token=os.getenv("MESSENGER_VERIFY_TOKEN") or None,
-        messenger_default_workspace_id=(
-            os.getenv("MESSENGER_DEFAULT_WORKSPACE_ID") or None
-        ),
     )
 
 
@@ -650,7 +643,7 @@ def eval_results_dir() -> Path:
 
 
 class GraphApiSettings(BaseSchema):
-    """Where and how the backend calls the Meta Graph API (fanpage connection check)."""
+    """Where and how the backend calls the Meta Graph API (fanpage connection check, Send API)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

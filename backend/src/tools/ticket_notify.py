@@ -2,20 +2,21 @@
 
     staff_update() changes the status -> TicketNotifier.status_changed() -> one Notification row:
         widget     -> pending in the outbox; the widget fetches it (GET /chat/notifications)
-        messenger  -> pending only within 24 hours of the customer's last message, otherwise skipped
-                      with reason OUTSIDE_24H_WINDOW (Meta rule, de_tai_03 §1.5: no proactive messages)
+        messenger  -> only within 24 hours of the customer's last message, otherwise skipped
+                      with reason OUTSIDE_24H_WINDOW (Meta rule, de_tai_03 §1.5: no proactive messages);
+                      the channel sender (services/messenger.py, P3-T12) sends it right away and checks
+                      the window again just before the Send API call -> delivered | skipped | failed
         no conversation known -> skipped (NO_CONVERSATION): staff contact the customer by phone
 
 The text is written by code from fixed Vietnamese phrases, so it can never promise money, a refund
 or a deadline (BizCare §6), and it never repeats staff notes, which may be internal.
-A Messenger sender (not built yet) must check messenger_window_open() again right before sending.
 """
 
 from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 
 from schemas.ticket import (
@@ -62,23 +63,36 @@ def messenger_window_open(last_inbound: datetime | None, now: datetime) -> bool:
     return last_inbound is not None and now - last_inbound < MESSENGER_WINDOW
 
 
+# Pushes a pending notification out on its channel and returns it with the outcome
+# (delivered / skipped / failed). Gets the time of the customer's last message for the window check.
+ChannelSender = Callable[[Notification, datetime | None], Notification]
+
+
 class TicketNotifier:
     def __init__(
         self,
         store: TicketStore,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        senders: Mapping[Channel, ChannelSender] | None = None,
     ) -> None:
         self.store = store
         self._clock = clock
+        # Channels that push (Messenger). The widget has none: it fetches its outbox (fetch_pending).
+        self.senders = dict(senders or {})
 
     def status_changed(self, ticket: Ticket, from_status: TicketStatus) -> Notification:
         now = self._clock()
         status, reason = NotificationStatus.PENDING, None
+        last_inbound = (
+            self.store.last_inbound(ticket.workspace_id, ticket.conversation_id)
+            if ticket.conversation_id and ticket.channel == Channel.MESSENGER
+            else None
+        )
         if not ticket.conversation_id:
             status, reason = NotificationStatus.SKIPPED, NO_CONVERSATION
         elif ticket.channel == Channel.MESSENGER and not messenger_window_open(
-            self.store.last_inbound(ticket.workspace_id, ticket.conversation_id), now
+            last_inbound, now
         ):
             status, reason = NotificationStatus.SKIPPED, OUTSIDE_24H_WINDOW
         note = Notification(
@@ -94,6 +108,9 @@ class TicketNotifier:
             to_status=ticket.status,
             created_at=now,
         )
+        sender = self.senders.get(note.channel)
+        if sender is not None and note.status == NotificationStatus.PENDING:
+            note = sender(note, last_inbound)
         self.store.save_notification(note)
         logger.info(
             "Ticket %s %s -> %s: customer notification %s via %s%s",

@@ -38,6 +38,7 @@ from schemas.ticket import (
     Ticket,
     TicketDraft,
     TicketStatus,
+    conversation_channel,
 )
 from utils.pii_mask import mask_text
 from utils.text import mask_phone
@@ -178,9 +179,10 @@ class TicketService:
         draft: TicketDraft,
         *,
         entities: dict[str, str] | None = None,
-        channel: Channel = Channel.WIDGET,
+        channel: Channel | None = None,
     ) -> ToolResult:
-        """`entities` (UC-01's extraction) and `channel` come from code, never from the LLM."""
+        """`entities` (UC-01's extraction) and `channel` come from code, never from the LLM.
+        Without an explicit channel it is the conversation's (a Messenger conversation id -> MESSENGER)."""
         entities = {k: v for k, v in (entities or {}).items() if v and k != "phone"}
         problems = check_ticket(draft)
         if problems:
@@ -219,7 +221,7 @@ class TicketService:
             updated_at=now,
             history=[HistoryEntry(at=now, actor=Actor.AGENT, action="created")],
             entities=entities,
-            channel=channel,
+            channel=channel or conversation_channel(ctx.conversation_id),
         )
         self.store.save(ticket)
         logger.info(
@@ -380,12 +382,15 @@ class TicketService:
         )
 
     def record_inbound(
-        self, workspace_id: str, conversation_id: str, channel: Channel = Channel.WIDGET
+        self, workspace_id: str, conversation_id: str, channel: Channel | None = None
     ) -> None:
         """The customer just wrote: opens Messenger's 24-hour reply window. Never breaks the chat."""
         try:
             self.store.record_inbound(
-                workspace_id, conversation_id, channel, self._clock()
+                workspace_id,
+                conversation_id,
+                channel or conversation_channel(conversation_id),
+                self._clock(),
             )
         except TicketStoreUnavailable as err:
             logger.error("Could not record the customer's last message time: %s", err)
@@ -505,5 +510,14 @@ class TicketService:
 
 @cache
 def default_ticket_service() -> TicketService:
-    """One TicketService for the whole server (the agent is rebuilt per message, the DB is not)."""
-    return TicketService(TicketStore())
+    """One TicketService for the whole server (the agent is rebuilt per message, the DB is not).
+
+    Ticket updates for Messenger customers are pushed through the Send API (P3-T12) as soon as staff
+    change the status; the widget fetches its own.
+    """
+    # services imports tools: import here, not at the top of the module
+    from services.messenger import deliver_notification
+
+    store = TicketStore()
+    notifier = TicketNotifier(store, senders={Channel.MESSENGER: deliver_notification})
+    return TicketService(store, notifier=notifier)

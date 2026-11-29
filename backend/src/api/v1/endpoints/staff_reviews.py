@@ -3,6 +3,8 @@
 - GET  /staff/reviews                       : list (filter by status, pending by default)
 - GET  /staff/reviews/{review_id}           : details of one request
 - POST /staff/reviews/{review_id}/decision  : approve | edit | reject -> the graph resumes, the customer gets the reply
+                                              (widget: fetched by /chat/updates; Messenger: sent right away through the
+                                              Send API, only inside the 24-hour window, services/messenger.py)
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from api.v1.endpoints import chat
 from api.v1.endpoints.staff_tickets import get_current_workspace_id
 from core.exceptions import BadRequestError, NotFoundError
 from schemas.base import BaseSchema
+from schemas.ticket import Channel, conversation_channel
+from services import messenger
 
 router = APIRouter()
 
@@ -85,12 +89,16 @@ def decide_review(
     payload: ReviewDecisionRequest,
     workspace_id: str = Depends(get_current_workspace_id),
 ) -> ReviewOut:
+    orchestrator = chat.get_orchestrator(workspace_id)
     try:
-        review = chat.get_orchestrator(workspace_id).decide(
+        review = orchestrator.decide(
             review_id, payload.decision, payload.reply, payload.note
         )
     except LookupError as exc:
         raise NotFoundError(detail=str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(detail=str(exc)) from exc
+    if conversation_channel(review.session_id) == Channel.MESSENGER:
+        messenger.deliver_review_updates(workspace_id, review.session_id, orchestrator)
+        review = orchestrator.reviews.get(review_id) or review
     return ReviewOut.of(review)

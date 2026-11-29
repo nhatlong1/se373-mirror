@@ -396,7 +396,7 @@ class FakeGraph:
 def _use_graph(monkeypatch, graph: FakeGraph) -> None:
     monkeypatch.setattr(
         fanpage,
-        "_make_client",
+        "graph_client",
         lambda: httpx.Client(
             base_url="https://graph.test/v24.0", transport=httpx.MockTransport(graph)
         ),

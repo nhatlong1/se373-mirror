@@ -20,6 +20,7 @@ from fastapi import APIRouter, Query, status
 from pydantic import Field
 
 from agents.orchestrator import BizCareOrchestrator
+from api.deps import validate_widget_session_id
 from core.exceptions import AppException, BadRequestError
 from memory.thread import assert_tenant_access, build_thread_id
 from schemas.base import BaseSchema
@@ -130,6 +131,7 @@ def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
 
 @router.post("/chat/message", response_model=ChatResponse)
 def send_chat_message(payload: ChatRequest) -> ChatResponse:
+    validate_widget_session_id(payload.session_id)
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     thread_id = build_thread_id(payload.workspace_id, payload.session_id)
     assert_tenant_access(thread_id, payload.workspace_id)
@@ -161,6 +163,7 @@ def get_chat_updates(
     workspace_id: str = Query(..., description="Tenant workspace ID"),
     session_id: str = Query(..., description="Client session identifier"),
 ) -> ChatUpdatesResponse:
+    validate_widget_session_id(session_id)
     assert_tenant_access(build_thread_id(workspace_id, session_id), workspace_id)
     reviews = get_orchestrator(workspace_id).take_updates(session_id)
     return ChatUpdatesResponse(
@@ -225,6 +228,7 @@ def create_support_ticket(
     clean_ws = payload.workspace_id.strip()
     if not clean_ws:
         raise BadRequestError(detail="workspace_id không được để trống")
+    validate_widget_session_id(payload.session_id)
 
     clean_phone = _extract_digits(payload.phone.strip())
     if len(clean_phone) not in WIDGET_VALID_PHONE_LENGTHS or not clean_phone.startswith(
