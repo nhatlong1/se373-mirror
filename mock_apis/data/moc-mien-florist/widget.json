@@ -8,5 +8,10 @@
     "mocmienflorist.vn",
     "tiemhoamocmien.com",
     "demo.bizcare.vn"
-  ]
+  ],
+  "brand_name": "Mộc Miên Florist",
+  "assistant_name": "Trợ lý Mộc Miên",
+  "greeting": "Dạ, Mộc Miên xin chào anh/chị ạ! Em là trợ lý AI của tiệm.",
+  "hotline": "0292 3 868 186",
+  "zalo": "0939 868 186"
 }

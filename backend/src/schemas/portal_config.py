@@ -1,0 +1,262 @@
+"""Schemas of the portal configuration & connection block (P3-T11: S6 assistant, S7 business, S8 widget, S9 fanpage).
+
+STRICT CONSTRAINT: No regular expressions are used in this module.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import Field, field_validator
+
+from business_api.contract import RequestType
+from core.config import (
+    MAX_ALLOWED_DOMAINS,
+    MAX_BRAND_VOICE_CHARS,
+    MAX_GREETING_CHARS,
+    MAX_RETENTION_DAYS,
+    StaffHours,
+)
+from schemas.base import BaseSchema
+
+# de_tai_03 §1.5: the greeting must tell the customer they are talking to an AI assistant.
+# "AI" is matched as a whole word in upper case (so "ai" = "who" in Vietnamese does not count).
+AI_NOTICE_WORD = "AI"
+AI_NOTICE_PHRASES = ("trí tuệ nhân tạo", "trợ lý ảo", "chatbot")
+
+PHONE_CHARS = frozenset("0123456789 +.-()")
+MIN_PHONE_DIGITS = 8
+DOMAIN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789.-")
+MAX_DOMAIN_LENGTH = 253
+MAX_DOMAIN_LABEL = 63
+
+
+def words_of(text: str) -> list[str]:
+    """Split text into words on every non letter/digit character (Unicode aware, no regex)."""
+    words: list[str] = []
+    current: list[str] = []
+    for ch in text:
+        if ch.isalnum():
+            current.append(ch)
+        elif current:
+            words.append("".join(current))
+            current = []
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def has_ai_notice(text: str) -> bool:
+    """True when the text tells the customer they are chatting with an AI (de_tai_03 §1.5, BizCare §6)."""
+    if AI_NOTICE_WORD in words_of(text):
+        return True
+    lowered = text.lower()
+    return any(phrase in lowered for phrase in AI_NOTICE_PHRASES)
+
+
+def check_phone(value: str | None, field: str) -> str | None:
+    if value is None or not value.strip():
+        return None
+    cleaned = value.strip()
+    if any(ch not in PHONE_CHARS for ch in cleaned):
+        raise ValueError(f"{field} chỉ gồm chữ số, khoảng trắng và + . - ( )")
+    if sum(ch.isdigit() for ch in cleaned) < MIN_PHONE_DIGITS:
+        raise ValueError(f"{field} phải có ít nhất {MIN_PHONE_DIGITS} chữ số")
+    return cleaned
+
+
+def normalize_domain(raw: str) -> str:
+    """Clean one allowlist entry (scheme, port and path dropped, lower case) and reject anything that is not a host.
+
+    Subdomains are allowed automatically by the widget check, so wildcards ("*.shop.vn") are refused.
+    """
+    d = raw.strip().lower()
+    if "://" in d:
+        d = d.split("://", 1)[1]
+    d = d.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if ":" in d:
+        d = d.split(":", 1)[0]
+    if not d:
+        raise ValueError("Tên miền trống")
+    if len(d) > MAX_DOMAIN_LENGTH or any(ch not in DOMAIN_CHARS for ch in d):
+        raise ValueError(
+            f"Tên miền '{raw.strip()}' không hợp lệ: chỉ gồm chữ thường a-z, số, dấu chấm và gạch ngang "
+            "(không dùng *, subdomain được cho phép tự động)"
+        )
+    labels = d.split(".")
+    for label in labels:
+        if (
+            not label
+            or len(label) > MAX_DOMAIN_LABEL
+            or label[0] == "-"
+            or label[-1] == "-"
+        ):
+            raise ValueError(f"Tên miền '{raw.strip()}' không hợp lệ")
+    return d
+
+
+# ---------------------------------------------------------------------------------------------- S6 assistant
+class AssistantConfig(BaseSchema):
+    """S6: what the owner sets for the assistant. Lives in widget.json, brand_voice.md and agent.yaml."""
+
+    assistant_name: str = Field(..., min_length=1, max_length=60)
+    greeting: str = Field(..., min_length=10, max_length=MAX_GREETING_CHARS)
+    brand_voice: str = Field(..., min_length=20, max_length=MAX_BRAND_VOICE_CHARS)
+    staff_hours: str | None = Field(
+        default=None, description='Giờ nhân viên trực, dạng "08:00-21:00"'
+    )
+
+    @field_validator("greeting")
+    @classmethod
+    def _greeting_has_ai_notice(cls, value: str) -> str:
+        if not has_ai_notice(value):
+            raise ValueError(
+                "Lời chào phải cho khách biết đang trò chuyện với trợ lý AI "
+                '(vd. "Em là trợ lý AI của tiệm") — de_tai_03 §1.5'
+            )
+        return value
+
+    @field_validator("staff_hours")
+    @classmethod
+    def _check_hours(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return str(StaffHours.parse(value.strip()))
+
+
+class AssistantConfigView(BaseSchema):
+    """S6 response: what is stored now, without the write rules (a workspace created before P3-T11 may hold a
+    greeting with no AI notice; the portal shows it and asks the owner to fix it instead of failing)."""
+
+    assistant_name: str
+    greeting: str
+    brand_voice: str
+    staff_hours: str | None = None
+    greeting_has_ai_notice: bool
+
+
+# ---------------------------------------------------------------------------------------------- S7 business
+class ApprovalThreshold(BaseSchema):
+    """policy.yaml request_rules.<type>.auto_approve_max_vnd: requests above it need staff approval (None = always)."""
+
+    request_type: RequestType
+    auto_approve_max_vnd: int | None = Field(default=None, ge=0)
+
+
+class BusinessConfig(BaseSchema):
+    """S7: business info shown to customers + the thresholds the owner controls."""
+
+    brand_name: str = Field(..., min_length=1, max_length=100)
+    hotline: str | None = Field(default=None, max_length=30)
+    zalo: str | None = Field(default=None, max_length=30)
+    kb_relevance_threshold: float = Field(..., ge=0.0, le=1.0)
+    profile_retention_days: int = Field(..., ge=1, le=MAX_RETENTION_DAYS)
+    approval_thresholds: list[ApprovalThreshold] = Field(default_factory=list)
+
+    @field_validator("hotline")
+    @classmethod
+    def _hotline(cls, value: str | None) -> str | None:
+        return check_phone(value, "Hotline")
+
+    @field_validator("zalo")
+    @classmethod
+    def _zalo(cls, value: str | None) -> str | None:
+        return check_phone(value, "Zalo")
+
+
+class BusinessConfigView(BaseSchema):
+    """S7 response: stored values (not re-validated, see AssistantConfigView) + read-only facts from the business
+    API description (meta.json)."""
+
+    brand_name: str
+    hotline: str | None = None
+    zalo: str | None = None
+    kb_relevance_threshold: float
+    profile_retention_days: int
+    approval_thresholds: list[ApprovalThreshold] = Field(default_factory=list)
+    api_profile: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------------------------- S8 widget
+class WidgetConfigUpdate(BaseSchema):
+    allowed_domains: list[str] = Field(default_factory=list)
+
+    @field_validator("allowed_domains")
+    @classmethod
+    def _domains(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in value:
+            if not raw.strip():
+                continue
+            d = normalize_domain(raw)
+            if d not in cleaned:
+                cleaned.append(d)
+        if len(cleaned) > MAX_ALLOWED_DOMAINS:
+            raise ValueError(f"Tối đa {MAX_ALLOWED_DOMAINS} tên miền")
+        return cleaned
+
+
+class WidgetConfigView(BaseSchema):
+    workspace_id: str
+    public_key: str
+    allowed_domains: list[str]
+
+
+# ---------------------------------------------------------------------------------------------- S9 fanpage
+class FanpageUpdate(BaseSchema):
+    """S9 form. page_access_token is write-only: it is sealed server-side and never sent back."""
+
+    page_id: str = Field(..., min_length=5, max_length=32)
+    page_name: str | None = Field(default=None, max_length=100)
+    page_access_token: str | None = Field(default=None, max_length=1024, repr=False)
+
+    @field_validator("page_id")
+    @classmethod
+    def _page_id_digits(cls, value: str) -> str:
+        if not value.isdigit():
+            raise ValueError(
+                "Page ID chỉ gồm chữ số (xem mục About → Page transparency của fanpage)"
+            )
+        return value
+
+    @field_validator("page_access_token")
+    @classmethod
+    def _token(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if any(ch.isspace() for ch in cleaned):
+            raise ValueError("Page access token không được chứa khoảng trắng")
+        return cleaned
+
+
+class ConnectionCheck(BaseSchema):
+    key: str
+    label: str
+    ok: bool
+    detail: str = ""
+
+
+class FanpageView(BaseSchema):
+    """What the portal may show. Has no token field at all, only whether one is saved."""
+
+    connected: bool
+    page_id: str | None = None
+    page_name: str | None = None
+    token_saved: bool = False
+    token_updated_at: str | None = None
+    callback_url: str | None = None
+    callback_path: str
+    app_secret_configured: bool
+    verify_token_configured: bool
+    webhook_verified_at: str | None = None
+    page_subscribed: bool | None = None
+    last_check_at: str | None = None
+    last_check_ok: bool | None = None
+    last_checks: list[ConnectionCheck] = Field(default_factory=list)
+
+
+class FanpageCheckResult(BaseSchema):
+    ok: bool
+    checked_at: str
+    checks: list[ConnectionCheck]

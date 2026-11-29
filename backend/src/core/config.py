@@ -12,6 +12,7 @@ Agent code never writes these values itself: it calls `load_agent_config(workspa
 `validate_config_on_startup()` checks every layer when the backend starts, so a typo fails fast.
 """
 
+import json
 import os
 import re
 from datetime import datetime, time
@@ -59,6 +60,15 @@ DEFAULT_EMBEDDING_TIMEOUT_SECONDS = 30.0
 DEFAULT_EMBEDDING_MAX_RETRIES = 3
 DEFAULT_WORKSPACE_CONFIG_DIR = REPO_ROOT / "mock_apis" / "data"
 DEFAULT_WIDGET_HOST_DOMAIN = "localhost"
+# Portal (P3-T11): channel connections, Meta Graph API, eval results the dashboard reads.
+DEFAULT_CHANNELS_DB = REPO_ROOT / "data" / "channels.db"
+DEFAULT_EVAL_RESULTS_DIR = REPO_ROOT / "evals" / "results"
+DEFAULT_GRAPH_API_BASE = "https://graph.facebook.com"
+DEFAULT_GRAPH_API_VERSION = "v24.0"
+DEFAULT_GRAPH_TIMEOUT_SECONDS = 10.0
+MAX_BRAND_VOICE_CHARS = 4000
+MAX_GREETING_CHARS = 300
+MAX_ALLOWED_DOMAINS = 20
 
 # Used only when a workspace has no brand_voice.md yet.
 DEFAULT_BRAND_VOICE = (
@@ -70,6 +80,7 @@ AGENT_FILE = "agent.yaml"
 POLICY_FILE = "policy.yaml"
 BRAND_VOICE_FILE = "brand_voice.md"
 WIDGET_FILE = "widget.json"
+META_FILE_NAME = "meta.json"
 SEALED_PREFIX = "sealed:"
 WORKSPACE_ID_RE = re.compile(r"^[a-z0-9-]+$")
 
@@ -628,6 +639,44 @@ def workspace_config_dir() -> Path:
     ).resolve()
 
 
+def channels_db_path() -> Path:
+    """SQLite file of channel connections (fanpage id + sealed page token). Under data/, never committed."""
+    return Path(_env_value("CHANNELS_DB_PATH", DEFAULT_CHANNELS_DB)).resolve()
+
+
+def eval_results_dir() -> Path:
+    """Folder the eval runner writes to (evals/results/<tag>/<stamp>/results.json); read by the eval dashboard."""
+    return Path(_env_value("EVAL_RESULTS_DIR", DEFAULT_EVAL_RESULTS_DIR)).resolve()
+
+
+class GraphApiSettings(BaseSchema):
+    """Where and how the backend calls the Meta Graph API (fanpage connection check)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    base_url: str = Field(min_length=1)
+    version: str = Field(min_length=2)
+    timeout_seconds: float = Field(gt=0, le=60)
+
+
+def graph_api_settings() -> GraphApiSettings:
+    return GraphApiSettings(
+        base_url=str(_env_value("MESSENGER_GRAPH_API_BASE", DEFAULT_GRAPH_API_BASE)),
+        version=str(
+            _env_value("MESSENGER_GRAPH_API_VERSION", DEFAULT_GRAPH_API_VERSION)
+        ),
+        timeout_seconds=_env_value(
+            "MESSENGER_GRAPH_TIMEOUT", DEFAULT_GRAPH_TIMEOUT_SECONDS
+        ),
+    )
+
+
+def public_base_url() -> str | None:
+    """Public https address of this backend (e.g. a cloudflared / ngrok tunnel) that Meta calls for the webhook."""
+    value = _env_value("PUBLIC_BASE_URL", None)
+    return str(value).rstrip("/") if value else None
+
+
 def workspace_file(workspace_id: str, name: str) -> Path:
     """Path of one workspace file; refuses ids that could escape the config folder."""
     if not WORKSPACE_ID_RE.match(workspace_id or ""):
@@ -729,13 +778,35 @@ def load_policy(workspace_id: str) -> dict[str, Any]:
 
 
 def load_brand_voice(workspace_id: str) -> str:
-    """The workspace's brand voice (brand_voice.md), or the platform default voice."""
+    """The workspace's brand voice (brand_voice.md), or the platform default voice.
+
+    The assistant name the owner sets on the portal (widget.json `assistant_name`) is added as one more line,
+    so the agent introduces itself with that name. Read on every call: a portal change applies to the next reply.
+    """
     path = workspace_file(workspace_id, BRAND_VOICE_FILE)
+    voice = DEFAULT_BRAND_VOICE
     if path.is_file():
         text = path.read_text(encoding="utf-8").strip()
         if text:
-            return text
-    return DEFAULT_BRAND_VOICE
+            voice = text
+    name = assistant_name(workspace_id)
+    if name:
+        voice += f"\n- Tên trợ lý: {name} (dùng khi tự giới thiệu với khách)."
+    return voice
+
+
+def assistant_name(workspace_id: str) -> str:
+    """Assistant display name from the workspace's widget.json, or "" when unset/unreadable."""
+    path = workspace_file(workspace_id, WIDGET_FILE)
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("assistant_name") or "").strip()
 
 
 def configured_workspaces() -> list[str]:

@@ -257,11 +257,23 @@ class AuthService:
 
         widget_path = ws_dir / "widget.json"
         if not widget_path.exists():
+            # Imported here: portal_settings imports core/schemas modules that import this one indirectly.
+            from schemas.portal_config import has_ai_notice
+            from services.portal_settings import new_public_key
+
+            default_greeting = (
+                f"Dạ, {name} xin chào anh/chị ạ! Em là trợ lý AI của {name}, "
+                "em có thể hỗ trợ gì cho mình ạ?"
+            )
             widget_payload = {
                 "workspace_id": workspace_id,
+                "public_key": new_public_key(workspace_id),
                 "brand_name": name,
+                "assistant_name": f"Trợ lý {name}",
+                # de_tai_03 §1.5: the greeting must say the customer talks to an AI assistant
                 "greeting": greeting
-                or f"Dạ, {name} xin chào anh/chị ạ! Em có thể hỗ trợ gì cho mình ạ?",
+                if greeting and has_ai_notice(greeting)
+                else default_greeting,
                 "hotline": hotline or "",
                 "allowed_domains": [],
                 "enabled": True,

@@ -30,6 +30,7 @@ from schemas.ticket import (
     TicketDraft,
     TicketStatus,
 )
+from services.portal_settings import public_profile
 from services.widget_security import verify_widget_access
 from tools.confirmation import TurnContext
 from tools.ticket_rules import SUMMARY_MAX_CHARS, SUMMARY_MIN_CHARS
@@ -92,6 +93,8 @@ class WidgetConfigResponse(BaseSchema):
     public_key: str
     allowed: bool
     allowed_domains: list[str]
+    # Public profile set on the portal (S6/S7): brand_name, assistant_name, greeting, hotline, zalo.
+    profile: dict[str, str] = Field(default_factory=dict)
 
 
 class CreateSupportTicketRequest(BaseSchema):
@@ -192,6 +195,7 @@ def get_widget_config(
         public_key=cfg.public_key,
         allowed=True,
         allowed_domains=cfg.allowed_domains,
+        profile=public_profile(workspace_id),
     )
 
 

@@ -1,0 +1,235 @@
+"""Portal — configuration & connection block (P3-T11).
+
+S6  GET/PUT  /portal/assistant            assistant name, greeting (must say AI), brand voice, staff hours
+S7  GET/PUT  /portal/business             business info + relevance / retention / approval thresholds
+S8  GET/PUT  /portal/widget               public key + domain allowlist; POST /portal/widget/rotate-key
+S9  GET/PUT/DELETE /portal/fanpage        fanpage id + page token (write-only, sealed server-side)
+    POST /portal/fanpage/check | /subscribe | /webhook-self-test
+S10 GET      /portal/dashboard            stats from the workspace's traces + tickets
+    GET      /portal/evals, /portal/evals/{tag}/{stamp}   eval dashboard (structured runner output)
+S11 GET      /portal/traces, /portal/traces/{run_id}      trace explorer
+
+Every route needs a Bearer token of an owner who belongs to the X-Workspace-ID workspace
+(api.deps.require_portal_owner): 401 without login, 403 for staff/customer and for another workspace
+(de_tai_03 §4.4: "chủ workspace chỉ xem được trace của workspace mình").
+
+STRICT CONSTRAINT: No regular expressions are used in this module.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query
+
+from api.deps import get_tenant_context, require_portal_owner
+from core.exceptions import NotFoundError
+from schemas.auth import User
+from schemas.common import TenantContext
+from schemas.portal_config import (
+    AssistantConfig,
+    AssistantConfigView,
+    BusinessConfig,
+    BusinessConfigView,
+    ConnectionCheck,
+    FanpageCheckResult,
+    FanpageUpdate,
+    FanpageView,
+    WidgetConfigUpdate,
+    WidgetConfigView,
+)
+from services import eval_results, fanpage, portal_settings, trace_explorer
+from tools.ticket_service import default_ticket_service
+
+logger = logging.getLogger("bizcare.api.portal")
+router = APIRouter()
+
+Owner = Annotated[User, Depends(require_portal_owner)]
+Tenant = Annotated[TenantContext, Depends(get_tenant_context)]
+DASHBOARD_MAX_DAYS = 90
+DASHBOARD_TICKET_LIMIT = 1000
+TRACE_LIST_MAX = 1000
+
+
+# ---------------------------------------------------------------------------------------------- S6
+@router.get(
+    "/assistant", response_model=AssistantConfigView, summary="S6: cấu hình trợ lý"
+)
+def get_assistant(owner: Owner, tenant: Tenant) -> AssistantConfigView:
+    return portal_settings.get_assistant_config(tenant.workspace_id)
+
+
+@router.put(
+    "/assistant", response_model=AssistantConfigView, summary="S6: lưu cấu hình trợ lý"
+)
+def put_assistant(
+    payload: AssistantConfig, owner: Owner, tenant: Tenant
+) -> AssistantConfigView:
+    saved = portal_settings.save_assistant_config(tenant.workspace_id, payload)
+    logger.info(
+        "Assistant config of %s updated by %s", tenant.workspace_id, owner.username
+    )
+    return saved
+
+
+# ---------------------------------------------------------------------------------------------- S7
+@router.get(
+    "/business", response_model=BusinessConfigView, summary="S7: cấu hình doanh nghiệp"
+)
+def get_business(owner: Owner, tenant: Tenant) -> BusinessConfigView:
+    return portal_settings.get_business_config(tenant.workspace_id)
+
+
+@router.put(
+    "/business",
+    response_model=BusinessConfigView,
+    summary="S7: lưu cấu hình doanh nghiệp",
+)
+def put_business(
+    payload: BusinessConfig, owner: Owner, tenant: Tenant
+) -> BusinessConfigView:
+    saved = portal_settings.save_business_config(tenant.workspace_id, payload)
+    logger.info(
+        "Business config of %s updated by %s", tenant.workspace_id, owner.username
+    )
+    return saved
+
+
+# ---------------------------------------------------------------------------------------------- S8
+@router.get(
+    "/widget",
+    response_model=WidgetConfigView,
+    summary="S8: public key + allowlist domain",
+)
+def get_widget(owner: Owner, tenant: Tenant) -> WidgetConfigView:
+    return portal_settings.get_widget_config(tenant.workspace_id)
+
+
+@router.put(
+    "/widget", response_model=WidgetConfigView, summary="S8: lưu allowlist domain"
+)
+def put_widget(
+    payload: WidgetConfigUpdate, owner: Owner, tenant: Tenant
+) -> WidgetConfigView:
+    saved = portal_settings.save_widget_config(tenant.workspace_id, payload)
+    logger.info(
+        "Widget allowlist of %s set to %s by %s",
+        tenant.workspace_id,
+        saved.allowed_domains,
+        owner.username,
+    )
+    return saved
+
+
+@router.post(
+    "/widget/rotate-key", response_model=WidgetConfigView, summary="S8: đổi public key"
+)
+def rotate_widget_key(owner: Owner, tenant: Tenant) -> WidgetConfigView:
+    saved = portal_settings.rotate_public_key(tenant.workspace_id)
+    logger.info(
+        "Widget public key of %s rotated by %s", tenant.workspace_id, owner.username
+    )
+    return saved
+
+
+# ---------------------------------------------------------------------------------------------- S9
+@router.get(
+    "/fanpage", response_model=FanpageView, summary="S9: trạng thái kết nối fanpage"
+)
+def get_fanpage(owner: Owner, tenant: Tenant) -> FanpageView:
+    return fanpage.get_view(tenant.workspace_id)
+
+
+@router.put(
+    "/fanpage",
+    response_model=FanpageView,
+    summary="S9: lưu fanpage + token (mã hoá phía server)",
+)
+def put_fanpage(payload: FanpageUpdate, owner: Owner, tenant: Tenant) -> FanpageView:
+    return fanpage.save(tenant.workspace_id, payload)
+
+
+@router.delete("/fanpage", response_model=FanpageView, summary="S9: gỡ kết nối fanpage")
+def delete_fanpage(owner: Owner, tenant: Tenant) -> FanpageView:
+    return fanpage.disconnect(tenant.workspace_id)
+
+
+@router.post(
+    "/fanpage/check", response_model=FanpageCheckResult, summary="S9: kiểm tra kết nối"
+)
+def check_fanpage(owner: Owner, tenant: Tenant) -> FanpageCheckResult:
+    return fanpage.check_connection(tenant.workspace_id)
+
+
+@router.post(
+    "/fanpage/subscribe",
+    response_model=FanpageCheckResult,
+    summary="S9: đăng ký nhận tin nhắn",
+)
+def subscribe_fanpage(owner: Owner, tenant: Tenant) -> FanpageCheckResult:
+    return fanpage.subscribe_page(tenant.workspace_id)
+
+
+@router.post(
+    "/fanpage/webhook-self-test",
+    response_model=ConnectionCheck,
+    summary="S9: thử đường dẫn webhook",
+)
+def self_test_webhook(owner: Owner, tenant: Tenant) -> ConnectionCheck:
+    return fanpage.self_test_webhook()
+
+
+# ---------------------------------------------------------------------------------------------- S10
+@router.get("/dashboard", summary="S10: dashboard thống kê")
+def get_dashboard(
+    owner: Owner,
+    tenant: Tenant,
+    days: int = Query(14, ge=1, le=DASHBOARD_MAX_DAYS),
+) -> dict[str, Any]:
+    tickets = default_ticket_service().store.list_for_workspace(
+        tenant.workspace_id, limit=DASHBOARD_TICKET_LIMIT
+    )
+    return trace_explorer.dashboard(tenant.workspace_id, days, tickets)
+
+
+@router.get("/evals", summary="S10: danh sách lần chạy eval")
+def get_eval_runs(owner: Owner, tenant: Tenant) -> dict[str, Any]:
+    return {"runs": eval_results.list_runs()}
+
+
+@router.get("/evals/{tag}/{stamp}", summary="S10: chi tiết một lần chạy eval")
+def get_eval_run(tag: str, stamp: str, owner: Owner, tenant: Tenant) -> dict[str, Any]:
+    detail = eval_results.run_detail(tag, stamp)
+    if detail is None:
+        raise NotFoundError(detail=f"Không có kết quả eval {tag}/{stamp}")
+    return detail
+
+
+# ---------------------------------------------------------------------------------------------- S11
+@router.get("/traces", summary="S11: danh sách run của workspace")
+def get_traces(
+    owner: Owner,
+    tenant: Tenant,
+    conversation_id: str | None = Query(None, max_length=128),
+    use_case: str | None = Query(None, max_length=8),
+    q: str | None = Query(None, max_length=100),
+    limit: int = Query(300, ge=1, le=TRACE_LIST_MAX),
+) -> dict[str, Any]:
+    return trace_explorer.list_runs(
+        tenant.workspace_id,
+        conversation_id=conversation_id,
+        use_case=use_case,
+        query=q,
+        limit=limit,
+    )
+
+
+@router.get("/traces/{run_id}", summary="S11: chi tiết trace một run")
+def get_trace(run_id: str, owner: Owner, tenant: Tenant) -> dict[str, Any]:
+    detail = trace_explorer.run_detail(tenant.workspace_id, run_id)
+    if detail is None:
+        raise NotFoundError(
+            detail=f"Không có run {run_id} trong workspace {tenant.workspace_id}"
+        )
+    return detail

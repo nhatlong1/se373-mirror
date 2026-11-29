@@ -72,6 +72,7 @@ def _chunk_to_eval_dict(hit: RetrievedChunk) -> dict[str, Any]:
     meta = hit.chunk_metadata
     return {
         "doc_id": meta.doc_id,
+        "version": meta.version,
         "title": meta.title,
         "section": meta.location,
         "location": meta.location,
@@ -112,18 +113,25 @@ class FaqAgent:
         self._structured = None
         self._business_name = business_name
         self.top_k = top_k
-        self.relevance_threshold = (
-            cfg.kb_relevance_threshold
-            if relevance_threshold is None
-            else relevance_threshold
-        )
+        # None = read agent.yaml on every question, so a threshold the owner changes on the portal applies
+        # to the next question without a restart (the app keeps one FaqAgent per workspace).
+        self._relevance_threshold = relevance_threshold
         # 1 lần viết + tối đa max_repair_rounds lần sửa theo lỗi của validator
         self.max_attempts = (
             1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
         )
-        self._brand_voice: str | None = None
 
     # ------------------------------------------------------------------ parts
+    @property
+    def relevance_threshold(self) -> float:
+        if self._relevance_threshold is not None:
+            return self._relevance_threshold
+        return load_agent_config(self.workspace_id).kb_relevance_threshold
+
+    @relevance_threshold.setter
+    def relevance_threshold(self, value: float | None) -> None:
+        self._relevance_threshold = value
+
     @property
     def business_name(self) -> str:
         if self._business_name is None:
@@ -132,9 +140,8 @@ class FaqAgent:
 
     @property
     def brand_voice(self) -> str:
-        if self._brand_voice is None:
-            self._brand_voice = load_brand_voice(self.workspace_id)
-        return self._brand_voice
+        # Read on every answer (small file): a brand voice edited on the portal applies to the next reply.
+        return load_brand_voice(self.workspace_id)
 
     @property
     def structured(self):
