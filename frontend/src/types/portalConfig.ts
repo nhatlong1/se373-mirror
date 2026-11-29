@@ -71,6 +71,22 @@ export interface FanpageView {
   last_check_at: string | null;
   last_check_ok: boolean | null;
   last_checks: ConnectionCheck[];
+  /** P3-T12: real Messenger traffic (newest first). Never the message text, never the token. */
+  last_message_at: string | null;
+  recent_sends: MessengerSend[];
+}
+
+export type MessengerSendStatus = "sent" | "blocked" | "failed";
+
+export interface MessengerSend {
+  at: string;
+  kind: "greeting" | "reply" | "review_reply" | "ticket_update" | "notice" | "manual" | string;
+  status: MessengerSendStatus;
+  reason: string | null;
+  detail: string;
+  /** Last digits of the customer's page-scoped id */
+  recipient: string;
+  run_id: string | null;
 }
 
 export interface FanpageUpdate {
@@ -181,6 +197,17 @@ export interface TraceRunSummary {
   staff_review: string | null;
   input_preview: string;
   reply_preview: string;
+  /** Messenger only (P3-T12): did the answer reach the customer */
+  delivery?: MessengerSendStatus | null;
+}
+
+export interface TraceDelivery {
+  timestamp?: string;
+  kind?: string;
+  status: MessengerSendStatus;
+  reason?: string | null;
+  detail?: string;
+  message_ids?: string[];
 }
 
 export interface TraceListResponse {
@@ -237,6 +264,7 @@ export interface TraceRunDetail {
     citations?: { doc_id?: string; title?: string; section?: string; quote?: string }[];
   } | null;
   tool_calls: TraceToolCall[];
+  deliveries?: TraceDelivery[];
   skills: { skill: string; node: string }[];
   reviewer: {
     final_verdict?: string;

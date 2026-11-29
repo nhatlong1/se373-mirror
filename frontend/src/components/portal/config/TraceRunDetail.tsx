@@ -17,6 +17,13 @@ const NODE_LABELS: Record<string, string> = {
   deliver: "Gửi câu trả lời",
 };
 
+// P3-T12: result of the send_message tool call on Messenger
+const DELIVERY_LABEL: Record<string, string> = {
+  sent: "đã gửi",
+  blocked: "bị chặn (ngoài 24 giờ)",
+  failed: "lỗi",
+};
+
 export function JsonBlock({ value, max = 600 }: { value: unknown; max?: number }) {
   const [full, setFull] = useState(false);
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -105,7 +112,10 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
           ))}
         </div>
         <div className="text-xs text-zinc-500 flex flex-wrap gap-x-4 gap-y-1">
-          <span>Hội thoại: <code>{s.conversation_id}</code> ({s.channel})</span>
+          <span>
+            Hội thoại: <code>{s.conversation_id}</code> ({s.channel}
+            {s.delivery ? `, gửi qua Messenger: ${DELIVERY_LABEL[s.delivery] ?? s.delivery}` : ""})
+          </span>
           <span>{formatDateTime(s.timestamp)}</span>
           <span>Độ trễ: {s.latency_ms !== null ? `${formatNumber(Math.round(s.latency_ms))} ms` : "—"}</span>
           <span>Token: {formatNumber(detail.tokens.total_tokens)}</span>
