@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import Field
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 
 
 class HealthResponse(BaseSchema):

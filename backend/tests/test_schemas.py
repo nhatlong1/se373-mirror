@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from schemas.common import (
     ErrorEnvelope,
     HealthResponse,
@@ -131,4 +131,3 @@ def test_operation_schemas_and_validation():
                 "extra": "forbidden",
             }
         )
-

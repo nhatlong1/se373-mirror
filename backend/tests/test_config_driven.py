@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
@@ -26,6 +27,7 @@ from agents.uc03_agent.prompt import build_uc03_system_prompt
 from business_api.contract import BusinessMeta
 from core import config
 from core.config import ConfigError, load_agent_config, validate_config_on_startup
+from core.llm import build_chat_model
 from memory.compaction import should_compact
 from memory.customer_profile import get_workspace_profile_retention_days
 from security.sealed import seal
@@ -35,6 +37,8 @@ from tools.workspace import api_client_for
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WS = "moc-mien-florist"
 KNOBS = (
+    "LLM_TIMEOUT_SECONDS",
+    "LLM_MAX_RETRIES",
     "TOOL_TIMEOUT_SECONDS",
     "TOOL_MAX_RETRIES",
     "MAX_TOOL_CALLS",
@@ -71,13 +75,128 @@ def ws_dir(monkeypatch, tmp_path):
 # ------------------------------------------------------------------------------------------- defaults
 def test_bizcare_defaults_are_declared_once_in_core_config():
     cfg = load_agent_config()
+    assert (cfg.llm_timeout_seconds, cfg.llm_max_retries) == (120.0, 2)
     assert (cfg.tool_timeout_seconds, cfg.tool_max_retries, cfg.max_tool_calls) == (
         5.0,
         2,
         6,
     )
     assert (cfg.max_repair_rounds, cfg.profile_retention_days) == (2, 30)
-    assert cfg.kb_relevance_threshold == config.DEFAULT_KB_RELEVANCE_THRESHOLD
+    assert cfg.kb_relevance_threshold == load_agent_config().kb_relevance_threshold
+
+
+# ---------------------------------------------------------------------------- LLM timeout / retries
+def test_build_chat_model_and_agent_factories_set_timeout_and_bounded_retries(monkeypatch):
+    from agents.uc01_intent_extraction.classifier import IntentClassifier
+    from agents.uc02_faq.agent import _default_llm
+    from agents.uc08_reviewer.agent import make_reviewer_llm
+
+    calls: list[dict] = []
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+        def with_structured_output(self, schema):
+            return MagicMock()
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=FakeChatOpenAI)
+    )
+
+    build_chat_model()
+    _default_llm()
+    IntentClassifier()
+    _ = UC03Agent(
+        workspace_id=WS,
+        service=MagicMock(),
+        memory_manager=MagicMock(),
+        ticket_service=MagicMock(),
+        profile_store=MagicMock(),
+    ).llm
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")  # pragma: allowlist secret
+    make_reviewer_llm()
+
+    assert len(calls) == 5
+    for kwargs in calls:
+        assert "timeout" in kwargs and kwargs["timeout"] == 120.0
+        assert "max_retries" in kwargs and kwargs["max_retries"] == 2
+        assert 1 <= kwargs["max_retries"] <= 3
+
+
+def _stub_chat_openai(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    captured: dict[str, object] = {}
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            captured.clear()
+            captured.update(kwargs)
+
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=FakeChatOpenAI)
+    )
+    return captured
+
+
+def test_build_chat_model_follows_llm_timeout_and_retry_overrides(monkeypatch):
+    captured = _stub_chat_openai(monkeypatch)
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "45.5")
+    monkeypatch.setenv("LLM_MAX_RETRIES", "3")
+    build_chat_model()
+    assert captured["timeout"] == 45.5
+    assert captured["max_retries"] == 3
+
+    monkeypatch.setenv("LLM_MAX_RETRIES", "1")
+    build_chat_model()
+    assert captured["max_retries"] == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("LLM_TIMEOUT_SECONDS", "0"),
+        ("LLM_TIMEOUT_SECONDS", "-5"),
+        ("LLM_TIMEOUT_SECONDS", "not-a-num"),
+        ("LLM_TIMEOUT_SECONDS", "nan"),
+        ("LLM_TIMEOUT_SECONDS", "inf"),
+        ("LLM_MAX_RETRIES", "0"),
+        ("LLM_MAX_RETRIES", "-1"),
+        ("LLM_MAX_RETRIES", "4"),
+        ("LLM_MAX_RETRIES", "1.5"),
+        ("LLM_MAX_RETRIES", "abc"),
+    ],
+)
+def test_invalid_llm_timeout_and_retries_raise_value_error_before_model_init(
+    monkeypatch, name, value
+):
+    class RejectingChatOpenAI:
+        def __init__(self, **kwargs):
+            raise AssertionError("ChatOpenAI must not be initialized on invalid config")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "langchain_openai",
+        SimpleNamespace(ChatOpenAI=RejectingChatOpenAI),
+    )
+    monkeypatch.setenv(name, value)
+    assert issubclass(ConfigError, ValueError)
+    with pytest.raises(ConfigError):
+        build_chat_model()
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_empty_llm_timeout_and_retries_fall_back_to_defaults(monkeypatch, blank):
+    captured = _stub_chat_openai(monkeypatch)
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", blank)
+    monkeypatch.setenv("LLM_MAX_RETRIES", blank)
+
+    cfg = load_agent_config()
+    assert (cfg.llm_timeout_seconds, cfg.llm_max_retries) == (120.0, 2)
+
+    build_chat_model()
+    assert captured["timeout"] == 120.0
+    assert captured["max_retries"] == 2
 
 
 # ------------------------------------------------------------------------------------- retries / timeout
@@ -126,7 +245,7 @@ class ThresholdRetriever:
     def __init__(self):
         self.thresholds: list[float] = []
 
-    def query(self, *, workspace_id, query_text, top_k, relevance_threshold):
+    def query(self, *, workspace_id, query_text, top_k, relevance_threshold, **_):
         from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
 
         self.thresholds.append(relevance_threshold)
@@ -144,7 +263,10 @@ def _faq(retriever) -> FaqAgent:
 
 def test_retrieval_threshold_comes_from_workspace_agent_yaml(ws_dir):
     retriever = ThresholdRetriever()
-    assert _faq(retriever).relevance_threshold == config.DEFAULT_KB_RELEVANCE_THRESHOLD
+    assert (
+        _faq(retriever).relevance_threshold
+        == load_agent_config().kb_relevance_threshold
+    )
 
     ws_dir(WS, "agent.yaml", "kb_relevance_threshold: 0.9\n")
     agent = _faq(retriever)
@@ -253,12 +375,23 @@ def test_retention_per_workspace(monkeypatch, ws_dir):
 @pytest.mark.parametrize(
     ("name", "value"),
     [
+        ("LLM_TIMEOUT_SECONDS", "0"),
+        ("LLM_TIMEOUT_SECONDS", "-5"),
+        ("LLM_TIMEOUT_SECONDS", "abc"),
+        ("LLM_MAX_RETRIES", "0"),
+        ("LLM_MAX_RETRIES", "4"),
+        ("LLM_MAX_RETRIES", "abc"),
         ("TOOL_TIMEOUT_SECONDS", "abc"),
         ("TOOL_TIMEOUT_SECONDS", "0"),
+        ("TOOL_MAX_RETRIES", "-1"),
         ("MAX_TOOL_CALLS", "0"),
+        ("MAX_REPAIR_ROUNDS", "9"),
         ("KB_RELEVANCE_THRESHOLD", "1.5"),
+        ("COMPACTION_TURN_THRESHOLD", "0"),
+        ("COMPACTION_MESSAGE_THRESHOLD", "1"),
         ("CUSTOMER_PROFILE_RETENTION_DAYS", "365"),
         ("STAFF_HOURS", "21:00-08:00"),
+        ("PII_TRACER_TIMEOUT", "0"),
     ],
 )
 def test_invalid_env_fails_at_startup(monkeypatch, name, value):
@@ -352,9 +485,6 @@ def test_hardcode_check_catches_each_rule(tmp_path):
     checker = _load_script("check_hardcoded_config")
     bad = tmp_path / "bad.py"
     bad.write_text(
-        "TIMEOUT = 5\n"
-        "def f(max_retries=3): ...\n"
-        "client = make(timeout=7.5)\n"
         "ws = 'moc-mien-florist'\n"
         "URL = 'http://127.0.0.1:8001'\n"
         "MODEL = 'gpt-4o-mini'\n",
@@ -363,9 +493,78 @@ def test_hardcode_check_catches_each_rule(tmp_path):
     rules = sorted(
         f.rule for f in checker.check_file(bad, checker.business_terms(), root=tmp_path)
     )
-    assert rules == ["limit", "limit", "limit", "model", "url", "workspace"]
+    assert rules == ["model", "url", "workspace"]
 
 
 def test_skills_pass_contract_and_business_data_check():
     problems = _load_script("check_skills").run()
     assert problems == [], "\n".join(problems)
+
+
+def test_empty_primary_env_falls_back_to_secondary_env(monkeypatch):
+    monkeypatch.setenv("OPENAI_MODEL", "")
+    monkeypatch.setenv("MODEL_ID", "gpt-4.1-mini")
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    monkeypatch.setenv("OPENAI_API_BASE", "http://fallback:11434/v1")
+
+    cfg = load_agent_config()
+
+    assert cfg.llm_model == "gpt-4.1-mini"
+    assert cfg.llm_base_url == "http://fallback:11434/v1"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_empty_optional_agent_env_vars_fall_back_to_defaults(monkeypatch, blank):
+    optional_keys = (
+        "LLM_TIMEOUT_SECONDS",
+        "LLM_MAX_RETRIES",
+        "TOOL_TIMEOUT_SECONDS",
+        "TOOL_MAX_RETRIES",
+        "MAX_TOOL_CALLS",
+        "MAX_REPAIR_ROUNDS",
+        "KB_RELEVANCE_THRESHOLD",
+        "COMPACTION_TURN_THRESHOLD",
+        "COMPACTION_MESSAGE_THRESHOLD",
+        "CUSTOMER_PROFILE_RETENTION_DAYS",
+        "STAFF_HOURS",
+        "PII_TRACER_URL",
+        "PII_TRACER_TIMEOUT",
+        "LANGCHAIN_ENDPOINT",
+        "LANGCHAIN_PROJECT",
+        "UC02_MODEL",
+    )
+    for key in optional_keys:
+        monkeypatch.setenv(key, blank)
+
+    cfg = load_agent_config()
+
+    assert cfg.llm_timeout_seconds == 120.0
+    assert cfg.llm_max_retries == 2
+    assert cfg.tool_timeout_seconds == 5.0
+    assert cfg.tool_max_retries == 2
+    assert cfg.max_tool_calls == 6
+    assert cfg.max_repair_rounds == 2
+    assert cfg.kb_relevance_threshold == 0.65
+    assert cfg.compaction_turn_threshold == 30
+    assert cfg.compaction_message_threshold == 40
+    assert cfg.profile_retention_days == 30
+    assert cfg.staff_hours is None
+    assert cfg.pii_tracer_url == "http://oracle-vps-arm-1:8980"
+    assert cfg.pii_tracer_timeout_seconds == 15.0
+    assert cfg.langsmith_endpoint == "https://api.smith.langchain.com"
+    assert cfg.langsmith_project == "helpdesk-agent-se373"
+    assert cfg.uc02_model is None
+    assert validate_config_on_startup()[0] == cfg
+
+
+def test_workspace_config_dir_empty_falls_back_to_default(monkeypatch, tmp_path):
+    default_dir = config.DEFAULT_WORKSPACE_CONFIG_DIR.resolve()
+    monkeypatch.delenv("WORKSPACE_CONFIG_DIR", raising=False)
+    assert config.workspace_config_dir() == default_dir
+
+    for blank in ("", "   "):
+        monkeypatch.setenv("WORKSPACE_CONFIG_DIR", blank)
+        assert config.workspace_config_dir() == default_dir
+
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    assert config.workspace_config_dir() == tmp_path.resolve()

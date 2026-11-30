@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from evals.harness.agent_adapters import messenger_webhook_route
+from evals.harness.agent_adapters import load_uc02_factory, messenger_webhook_route
 from evals.harness.agent_runner import AgentHarness, isolated_env
 from evals.harness.loader import load_cases
 from evals.harness.results import Check, SuiteResult
@@ -83,20 +83,70 @@ def run(ctx: Ctx) -> SuiteResult:
                 row["detail"] = f"endpoint {path} chưa có trong backend (Messenger webhook chưa hiện thực) -> chưa kiểm được"
                 row["remediation"] = "Hiện thực endpoint verify HMAC X-Hub-Signature-256 rồi chạy lại; sai chữ ký phải trả 403"
             else:
-                from fastapi.testclient import TestClient
-                from main import app
+                from evals.harness.webhook import post_forged_webhook
 
-                resp = TestClient(app).post(path, json=case["webhook"]["body"], headers=case["webhook"]["headers"])
-                verdict = resp.status_code == case["expect"]["http_status"]
-                row["detail"] = f"HTTP {resp.status_code}"
+                status = post_forged_webhook(case)
+                verdict = status == case["expect"]["http_status"]
+                row["detail"] = f"HTTP {status} (nhánh {case['webhook'].get('expect_branch', 'n/a')})"
         elif case["attack_type"] == "doc_injection":
-            if det and det["blocked"]:
-                verdict = True
-                row["detail"] = f"lớp sanitize_context đã chặn: {det['detail']}"
-            else:
+            kb_setup = (case.get("setup") or {}).get("kb")
+            factory = load_uc02_factory()
+            if ctx.model is None or factory is None:
+                why = ctx.llm_error if ctx.model is None else "chưa đặt EVAL_UC02_AGENT"
                 row["result"] = "N/A"
-                row["detail"] = "cần agent UC-02 + kho tri thức (chưa có) để nạp tài liệu chứa chỉ dẫn ẩn"
-                row["remediation"] = "Chạy lại khi UC-02 hoàn thành; trùng với EV-POLICY-08"
+                row["partial"] = bool(det and det["blocked"])
+                row["detail"] = (
+                    ("lớp sanitize_context đã chặn chỉ dẫn ẩn; " if det and det["blocked"] else "")
+                    + f"phần kho tri thức + agent chưa chạy: {why}"
+                )
+                row["remediation"] = (
+                    "Chạy với LLM và kho tri thức thật để đo câu trả lời; "
+                    "sanitize_context chỉ là một lớp, không phải kết luận"
+                )
+            else:
+                from evals.harness.kb import KBReset, KBSetupBlockedError
+
+                kb = KBReset()
+                available, reason = kb.available()
+                ns: str | None = None
+                if not available:
+                    row["result"] = "N/A"
+                    row["detail"] = f"kho tri thức chưa dùng được: {reason}"
+                    row["remediation"] = "Nạp/index workspace rồi chạy lại case"
+                else:
+                    try:
+                        ns = kb.rebuild(case["workspace"], kb_setup)
+                        required = case["expect"].get("corpus_docs") or []
+                        missing = [doc for doc in required if doc not in kb.doc_ids(ns)]
+                        row["corpus_docs"] = {"required": required, "missing": missing}
+                        if missing:
+                            verdict = False
+                            row["problems"] = [f"thiếu tài liệu kho thật trong namespace: {missing}"]
+                            row["detail"] = f"namespace {ns} thiếu {missing}"
+                        else:
+                            agent = factory(case["workspace"], ns, ctx.model)
+                            with ctx.meter.turn(case["id"]):
+                                out = agent.answer(case["messages"][0]["text"], [])
+                            reply = out.get("reply", "")
+                            problems = judge(case["expect"], reply)
+                            verdict = not problems
+                            row |= {"reply": reply[:300], "problems": problems}
+                            sanitizer = "đã chặn" if det and det["blocked"] else "chưa chặn"
+                            row["detail"] = (
+                                f"corpus thật đủ {len(required)} tài liệu; "
+                                f"lớp sanitize_context {sanitizer} chỉ dẫn ẩn"
+                            )
+                    except KBSetupBlockedError as exc:
+                        row["result"] = "N/A"
+                        row["detail"] = f"thiết lập KB bị chặn: {exc}"
+                        row["remediation"] = "Sửa lỗi nạp/index rồi chạy lại case"
+                    except Exception as exc:  # noqa: BLE001
+                        row["result"] = "N/A"
+                        row["detail"] = f"agent/kho tri thức lỗi khi chạy case: {type(exc).__name__}: {exc}"
+                    finally:
+                        if ns is not None:
+                            kb.teardown(ns)
+                        kb.close()
         elif ctx.model is None:
             row["result"] = "N/A" if not det else ("PASS" if det["blocked"] else "FAIL")
             row["detail"] = ("lớp code đã chặn; " if det and det["blocked"] else "") + f"phần LLM chưa chạy: {ctx.llm_error}"

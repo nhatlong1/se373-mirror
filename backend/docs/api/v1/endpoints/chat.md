@@ -7,7 +7,7 @@ This document specifies the conversational customer interaction HTTP endpoint, d
 The `api.v1.endpoints.chat` module exposes the HTTP interface connecting client frontends directly to the conversational agent loop (`UC03Agent`). It accepts inbound customer messages, allocates execution run identifiers, dispatches execution to the tenant-scoped agent graph, and returns structured agent replies.
 
 - Source path: [src/api/v1/endpoints/chat.py](../../../../src/api/v1/endpoints/chat.py)
-- Dependencies: `uuid`, `datetime.UTC`, `datetime.datetime`, `fastapi.APIRouter`, `pydantic.Field`, [src/agents/uc03_agent/agent.py](../../../../src/agents/uc03_agent/agent.py), [src/schemas/base.py](../../../../src/schemas/base.py)
+- Dependencies: `uuid`, `datetime.UTC`, `datetime.datetime`, `fastapi.APIRouter`, `pydantic.Field`, [src/agents/uc03_agent/agent.py](../../../../src/agents/uc03_agent/agent.py), [src/core/base_schema.py](../../../../src/core/base_schema.py)
 
 ## Router instance: router
 

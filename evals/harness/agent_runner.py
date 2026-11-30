@@ -35,10 +35,9 @@ class AgentHarness:
 
     def restart(self) -> None:
         """Simulate a server restart: close the checkpoint connection and build a new agent from the SQLite file."""
+        from agents.uc03_agent.agent import UC03Agent
         from memory.checkpoint import close_checkpointer
         from memory.manager import ConversationMemoryManager
-
-        from agents.uc03_agent.agent import UC03Agent
 
         close_checkpointer(self.world.workspace)
         mgr = ConversationMemoryManager(self.world.workspace, db_path=self.world.memory_db())

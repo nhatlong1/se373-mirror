@@ -11,6 +11,7 @@
 import hashlib
 import logging
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -64,6 +65,17 @@ class IngestionPipeline:
         dry_run: bool = False,
         embedding_limit: int = 2,
     ) -> None:
+        """Initialize the pipeline with its collaborators and dry-run mode.
+
+        Args:
+            normalizer: Optional document normalizer; defaults to a new instance.
+            chunker: Optional structure-aware chunker; defaults to a new instance.
+            embedder: Optional embedder used when not in dry-run mode.
+            document_store: Optional S3 document store used when not in dry-run mode.
+            vector_store: Optional Qdrant vector store used when not in dry-run mode.
+            dry_run: Whether to skip constructing external service clients.
+            embedding_limit: Concurrency cap passed to a default embedder.
+        """
         self.normalizer = normalizer or DocumentNormalizer()
         self.chunker = chunker or StructureAwareChunker()
         self.dry_run = dry_run
@@ -87,9 +99,25 @@ class IngestionPipeline:
         failed_stage: OperationStage = OperationStage.ACCEPTED,
         doc_state: DocumentState | None = None,
         version: int | None = None,
-        exc: Exception | str | None = None,
+        exc: BaseException | None = None,
+        error_detail: str | None = None,
     ) -> DocumentIngestionStatus:
-        """Log failure, report terminal FAILED event, and construct DocumentIngestionStatus."""
+        """Log failure, report terminal FAILED event, and construct DocumentIngestionStatus.
+
+        Args:
+            doc_id: Document identifier recorded in the failure status.
+            code: OperationErrorCode classifying the failure.
+            message: Human-readable failure message.
+            reporter: Optional Reporter receiving the terminal FAILED event.
+            failed_stage: Stage at which the operation failed.
+            doc_state: Optional resulting DocumentState.
+            version: Optional revision number affected by the failure.
+            exc: Optional exception logged with its traceback.
+            error_detail: Optional detail logged when no exception is supplied.
+
+        Returns:
+            Failed DocumentIngestionStatus for the pipeline caller.
+        """
         if exc is not None:
             logger.error(
                 "Operation failed [code=%s stage=%s doc_id=%s]: %s (%s)",
@@ -98,6 +126,16 @@ class IngestionPipeline:
                 doc_id,
                 message,
                 exc,
+                exc_info=exc,
+            )
+        elif error_detail is not None:
+            logger.error(
+                "Operation failed [code=%s stage=%s doc_id=%s]: %s (%s)",
+                code,
+                failed_stage,
+                doc_id,
+                message,
+                error_detail,
             )
         else:
             logger.warning(
@@ -131,7 +169,18 @@ class IngestionPipeline:
         *,
         allow_deleted: bool = False,
     ) -> tuple[str, str, DocumentManifest] | DocumentIngestionStatus:
-        """Normalize doc_id and fetch non-deleted DocumentManifest, or return failure status."""
+        """Normalize doc_id and fetch non-deleted DocumentManifest, or return failure status.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Document identifier to normalize and resolve.
+            reporter: Optional Reporter receiving a failure event.
+            allow_deleted: Whether DELETED manifests are accepted.
+
+        Returns:
+            Tuple of normalized doc_id, document key, and manifest, or a failed
+            DocumentIngestionStatus.
+        """
         assert self.document_store is not None, "document_store cannot be empty"
         try:
             norm_doc_id = normalize_doc_id(doc_id)
@@ -170,7 +219,16 @@ class IngestionPipeline:
         doc_type: DocType,
         default_title: str,
     ) -> tuple[list[RawChunk], str]:
-        """Normalize and chunk a file on disk according to its DocType."""
+        """Normalize and chunk a file on disk according to its DocType.
+
+        Args:
+            file_path: Path to the source document.
+            doc_type: Document type selecting the normalizer and chunker.
+            default_title: Fallback title when the document declares none.
+
+        Returns:
+            Tuple of raw chunks and the resolved document title.
+        """
         title = default_title
         raw_chunks: list[RawChunk] = []
 
@@ -222,7 +280,23 @@ class IngestionPipeline:
         reporter: Reporter | None,
         zero_chunks_message: str,
     ) -> tuple[list[ProcessedChunk], str] | DocumentIngestionStatus:
-        """Normalize, chunk, stamp ChunkMetadata, and report PARSED stage."""
+        """Normalize, chunk, stamp ChunkMetadata, and report PARSED stage.
+
+        Args:
+            file_path: Path to the source document.
+            doc_id: Document identifier recorded in chunk metadata.
+            doc_key: Canonical document key used for chunk identifiers.
+            doc_type: Document type selecting the normalizer and chunker.
+            default_title: Fallback title when the document declares none.
+            target_version: Revision number assigned to the new chunks.
+            content_sha256: Content hash identifying the document version.
+            reporter: Optional Reporter receiving progress events.
+            zero_chunks_message: Failure message used when parsing yields no chunks.
+
+        Returns:
+            Tuple of processed chunks and resolved title, or a failed
+            DocumentIngestionStatus.
+        """
         try:
             raw_chunks, title = self._extract_raw_chunks(
                 file_path=file_path,
@@ -250,6 +324,7 @@ class IngestionPipeline:
             )
 
         # Pipeline is the single owner of ProcessedChunk and ChunkMetadata
+        run_generation = uuid.uuid4().hex
         normalized_chunks: list[ProcessedChunk] = []
         for i, raw in enumerate(raw_chunks):
             breadcrumb = raw.location
@@ -271,10 +346,16 @@ class IngestionPipeline:
                 embedding_model="",
                 indexed_at="",
                 page_content=raw.page_content,
+                index_generation=run_generation,
             )
             normalized_chunks.append(
                 ProcessedChunk(
-                    chunk_id=make_chunk_id(doc_key, i),
+                    chunk_id=make_chunk_id(
+                        doc_key,
+                        i,
+                        content_sha256=content_sha256,
+                        index_generation=run_generation,
+                    ),
                     text=embed_text,
                     metadata=chunk_meta,
                 )
@@ -294,7 +375,16 @@ class IngestionPipeline:
         normalized_chunks: list[ProcessedChunk],
         reporter: Reporter | None,
     ) -> DocumentIngestionStatus | None:
-        """Generate dense and sparse embeddings under semaphore cap E and report EMBEDDED."""
+        """Generate dense and sparse embeddings under semaphore cap E and report EMBEDDED.
+
+        Args:
+            doc_id: Document identifier used in failure messages.
+            normalized_chunks: Processed chunks to embed in place.
+            reporter: Optional Reporter receiving the EMBEDDED stage event.
+
+        Returns:
+            A failed DocumentIngestionStatus on embedding failure, otherwise None.
+        """
         assert self.embedder is not None, "embedder cannot be empty"
         total_chunks = len(normalized_chunks)
         texts_to_embed = [c.text for c in normalized_chunks]
@@ -311,7 +401,7 @@ class IngestionPipeline:
                     f"Embedding count mismatch for '{doc_id}'.",
                     reporter=reporter,
                     failed_stage=OperationStage.EMBEDDED,
-                    exc=msg,
+                    error_detail=msg,
                 )
             for emb in embeddings:
                 if len(emb) != 768:
@@ -322,7 +412,7 @@ class IngestionPipeline:
                         "Embedding dimension mismatch (expected 768).",
                         reporter=reporter,
                         failed_stage=OperationStage.EMBEDDED,
-                        exc=msg,
+                        error_detail=msg,
                     )
 
             sparse_embeddings = self.embedder.embed_sparse_texts(texts_to_embed)
@@ -334,7 +424,7 @@ class IngestionPipeline:
                     f"Sparse embedding count mismatch for '{doc_id}'.",
                     reporter=reporter,
                     failed_stage=OperationStage.EMBEDDED,
-                    exc=msg,
+                    error_detail=msg,
                 )
         except Exception as exc:  # noqa: BLE001
             return self._fail(
@@ -375,7 +465,23 @@ class IngestionPipeline:
         reporter: Reporter | None,
         zero_chunks_message: str,
     ) -> list[ProcessedChunk] | DocumentIngestionStatus:
-        """Write stored S3 bytes to a temporary file, parse, chunk, and embed."""
+        """Write stored S3 bytes to a temporary file, parse, chunk, and embed.
+
+        Args:
+            raw_bytes: Stored document bytes read from S3.
+            filename: Original filename used to derive the temporary suffix.
+            doc_id: Document identifier recorded in chunk metadata.
+            doc_key: Canonical document key used for chunk identifiers.
+            doc_type: Document type selecting the normalizer and chunker.
+            default_title: Fallback title when the document declares none.
+            target_version: Revision number assigned to the new chunks.
+            content_sha256: Content hash identifying the document version.
+            reporter: Optional Reporter receiving progress events.
+            zero_chunks_message: Failure message used when parsing yields no chunks.
+
+        Returns:
+            Embedded processed chunks, or a failed DocumentIngestionStatus.
+        """
         suffix = Path(filename).suffix or f".{doc_type.value}"
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp_f:
             tmp_f.write(raw_bytes)
@@ -417,14 +523,45 @@ class IngestionPipeline:
         stored_in_s3: bool = True,
         failure_doc_state: DocumentState | None = DocumentState.STORED,
     ) -> DocumentIngestionStatus:
-        """Upsert chunks to Qdrant, purge stale points, transition manifest to ACTIVE, and report ACTIVE."""
+        """Upsert chunks to Qdrant, purge stale points, transition manifest to ACTIVE, and report ACTIVE.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Document identifier being indexed.
+            target_version: Revision number being activated.
+            content_sha256: Content hash identifying the indexed version.
+            normalized_chunks: Embedded chunks written to Qdrant.
+            actor: Identity of the actor triggering the index.
+            reporter: Optional Reporter receiving progress events.
+            stored_in_s3: Whether the version content is already stored in S3.
+            failure_doc_state: Document state reported when indexing fails.
+
+        Returns:
+            DocumentIngestionStatus recording the outcome.
+        """
         assert self.vector_store is not None, "vector_store cannot be empty"
         assert self.document_store is not None, "document_store cannot be empty"
 
+        index_generation = (
+            normalized_chunks[0].metadata.index_generation
+            if normalized_chunks
+            else None
+        )
         try:
-            self.vector_store.upsert_chunks(workspace_id, normalized_chunks)
+            self.vector_store.upsert_chunks(
+                workspace_id, normalized_chunks, staging=True
+            )
+            self.vector_store.activate_document_chunks(
+                workspace_id,
+                doc_id,
+                content_sha256,
+                index_generation=index_generation,
+            )
             self.vector_store.delete_stale_chunks(
-                workspace_id, doc_id, content_sha256
+                workspace_id,
+                doc_id,
+                content_sha256,
+                current_generation=index_generation,
             )
             self.document_store.record_indexed(
                 workspace_id=workspace_id,
@@ -745,6 +882,9 @@ class IngestionPipeline:
 
         Returns:
             DocumentIngestionStatus recording the outcome.
+
+        Raises:
+            RuntimeError: If the document store, vector store, or embedder is not configured.
         """
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for reindex operation.")
@@ -870,6 +1010,9 @@ class IngestionPipeline:
 
         Returns:
             DocumentIngestionStatus recording the outcome.
+
+        Raises:
+            RuntimeError: If the document store, vector store, or embedder is not configured.
         """
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for rollback operation.")
@@ -1020,6 +1163,9 @@ class IngestionPipeline:
 
         Returns:
             DocumentIngestionStatus recording the outcome.
+
+        Raises:
+            RuntimeError: If the document store or vector store is not configured.
         """
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for retract operation.")
@@ -1105,6 +1251,9 @@ class IngestionPipeline:
 
         Returns:
             DocumentIngestionStatus recording the outcome.
+
+        Raises:
+            RuntimeError: If the document store is not configured.
         """
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for delete operation.")
@@ -1167,12 +1316,21 @@ class IngestionPipeline:
         workspace_id: str,
         actor: str,
     ) -> IngestionReport:
-        """Ingest all supported documents inside a directory for a workspace."""
+        """Ingest all supported documents inside a directory for a workspace.
+
+        Args:
+            directory_path: Directory scanned recursively for supported documents.
+            workspace_id: Tenant workspace ID.
+            actor: Identity of the actor triggering the ingestion.
+
+        Returns:
+            IngestionReport aggregating per-document outcomes.
+        """
         dir_path = directory_path
         report = IngestionReport(workspace_id=workspace_id)
 
         if not dir_path.is_dir():
-            logger.error("Directory not found: %s", directory_path)
+            logger.warning("Directory not found: %s", directory_path)
             report.total_documents = 1
             report.failed_documents = 1
             report.documents.append(

@@ -1,13 +1,15 @@
 """Unit tests for Qdrant VectorStore hybrid BM25 dual-vector and stale cleanup."""
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from httpx import Headers
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from services.knowledge.embedder import TARGET_VECTOR_DIMENSION, KnowledgeEmbedder
 from services.knowledge.schemas import (
@@ -299,7 +301,7 @@ def test_get_collection_point_count_logs_info_and_propagates_error(
     workspace_id = "tenant-info"
     chunk = _make_chunk("c1", "doc1", "sha1")
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         vector_store.upsert_chunks(workspace_id, [chunk])
         count = vector_store.get_collection_point_count(workspace_id)
         assert count == 1
@@ -521,6 +523,623 @@ def test_vector_store_client_property_and_close():
     assert store.client is mock_qdrant_client
     store.close()
     mock_qdrant_client.close.assert_called_once()
+
+
+def test_vector_store_default_timeout_passes_to_qdrant_client(monkeypatch):
+    """VectorStore passes default 30s timeout to QdrantClient."""
+    captured_kwargs = {}
+
+    def mock_qdrant_init(self, *args, **kwargs):
+        captured_kwargs.update(kwargs)
+
+    monkeypatch.setattr(QdrantClient, "__init__", mock_qdrant_init)
+    store = VectorStore(
+        url="http://fake-qdrant:6333",
+        api_key="fake-key",
+    )
+    assert store.timeout == 30.0
+    assert captured_kwargs.get("timeout") == 30.0
+
+
+def test_dense_query_calls_query_points_with_correct_parameters():
+    """dense_query sends dense vector query with payload and stored dense vectors."""
+    mock_client = MagicMock()
+    fake_point = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[fake_point])
+
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.2] * TARGET_VECTOR_DIMENSION
+
+    result = store.dense_query(
+        workspace_id="tenant-dense",
+        dense_vector=dense_vec,
+        limit=25,
+    )
+
+    assert result == [fake_point]
+    mock_client.collection_exists.assert_not_called()
+    mock_client.query_points.assert_called_once_with(
+        collection_name="ws-tenant-dense",
+        query=dense_vec,
+        using="dense",
+        query_filter=VectorStore._active_points_filter(),
+        limit=25,
+        with_payload=True,
+        with_vectors=["dense"],
+    )
+
+
+def test_dense_query_missing_collection_returns_empty_and_500_raises():
+    """dense_query returns [] on missing collection (404/ValueError) and re-raises 500."""
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.2] * TARGET_VECTOR_DIMENSION
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    assert store.dense_query("missing-ws", dense_vec) == []
+
+    mock_client.query_points.side_effect = ValueError("Collection ws-missing not found")
+    assert store.dense_query("missing-ws", dense_vec) == []
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=500, reason_phrase="Error", content=b"Error", headers=Headers()
+    )
+    with pytest.raises(UnexpectedResponse):
+        store.dense_query("err-ws", dense_vec)
+
+
+def test_sparse_query_calls_query_points_with_correct_parameters():
+    """sparse_query sends sparse vector query on 'sparse' index requesting stored dense vectors."""
+    mock_client = MagicMock()
+    fake_point = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[fake_point])
+
+    store = VectorStore(client=mock_client)
+    sparse_vec = SparseVector(indices=[7, 19], values=[1.5, 0.5])
+
+    result = store.sparse_query(
+        workspace_id="tenant-sparse",
+        sparse_vector=sparse_vec,
+        limit=30,
+    )
+
+    assert result == [fake_point]
+    mock_client.collection_exists.assert_not_called()
+    mock_client.query_points.assert_called_once()
+    kwargs = mock_client.query_points.call_args.kwargs
+    assert kwargs["collection_name"] == "ws-tenant-sparse"
+    assert kwargs["using"] == "sparse"
+    assert kwargs["limit"] == 30
+    assert kwargs["with_payload"] is True
+    assert kwargs["with_vectors"] == ["dense"]
+    assert isinstance(kwargs["query"], models.SparseVector)
+    assert kwargs["query"].indices == [7, 19]
+    assert kwargs["query"].values == [1.5, 0.5]
+
+
+def test_sparse_query_missing_collection_returns_empty_and_500_raises():
+    """sparse_query returns [] on missing collection (404/ValueError) and re-raises 500."""
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+    sparse_vec = SparseVector(indices=[1], values=[1.0])
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    assert store.sparse_query("missing-ws", sparse_vec) == []
+
+    mock_client.query_points.side_effect = ValueError("Collection ws-missing not found")
+    assert store.sparse_query("missing-ws", sparse_vec) == []
+
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=500, reason_phrase="Error", content=b"Error", headers=Headers()
+    )
+    with pytest.raises(UnexpectedResponse):
+        store.sparse_query("err-ws", sparse_vec)
+
+
+def test_dense_and_sparse_query_in_memory_integration(in_memory_qdrant, vector_store):
+    """dense_query and sparse_query retrieve stored chunks with dense vectors from in-memory Qdrant."""
+    ws = "tenant-single-branch"
+    chunk = _make_chunk("c1", "doc1", "sha1", clean_text="Single branch search.")
+    vector_store.upsert_chunks(ws, [chunk])
+
+    dense_hits = vector_store.dense_query(
+        workspace_id=ws,
+        dense_vector=[0.05] * TARGET_VECTOR_DIMENSION,
+        limit=5,
+    )
+    assert len(dense_hits) == 1
+    assert dense_hits[0].payload["doc_id"] == "doc1"
+    assert len(dense_hits[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
+
+    sparse_hits = vector_store.sparse_query(
+        workspace_id=ws,
+        sparse_vector=SparseVector(indices=[100], values=[1.0]),
+        limit=5,
+    )
+    assert len(sparse_hits) == 1
+    assert sparse_hits[0].payload["doc_id"] == "doc1"
+    assert len(sparse_hits[0].vector["dense"]) == TARGET_VECTOR_DIMENSION
+
+
+def test_transport_failure_is_retried_once_on_the_same_client(monkeypatch):
+    """A single transport failure is retried once without rebuilding the client."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.get_collection.side_effect = [
+        ResponseHandlingException("Server disconnected without sending a response."),
+        SimpleNamespace(points_count=7),
+    ]
+    store = VectorStore(client=mock_client)
+
+    assert store.get_collection_point_count("tenant-retry") == 7
+    assert mock_client.get_collection.call_count == 2
+    mock_client.close.assert_not_called()
+
+
+def test_transport_failure_propagates_after_one_retry(monkeypatch):
+    """A second transport failure is not swallowed."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.get_collection.side_effect = ResponseHandlingException("boom")
+    store = VectorStore(client=mock_client)
+
+    with pytest.raises(ResponseHandlingException):
+        store.get_collection_point_count("tenant-retry")
+    assert mock_client.get_collection.call_count == 2
+
+
+def test_ensure_collection_exists_uses_ingest_timeout_for_writes():
+    """Collection and payload index writes use the 120s ingest timeout."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = False
+    store = VectorStore(client=mock_client)
+
+    store.ensure_collection_exists("tenant-timeout")
+
+    assert (
+        mock_client.create_collection.call_args.kwargs["timeout"]
+        == VectorStore.INGEST_TIMEOUT
+    )
+    index_calls = mock_client.create_payload_index.call_args_list
+    assert len(index_calls) == 4
+    assert all(
+        call.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT for call in index_calls
+    )
+    index_schemas = {
+        call.kwargs["field_name"]: call.kwargs["field_schema"] for call in index_calls
+    }
+    assert index_schemas == {
+        "doc_id": models.PayloadSchemaType.KEYWORD,
+        "content_sha256": models.PayloadSchemaType.KEYWORD,
+        "index_generation": models.PayloadSchemaType.KEYWORD,
+        "is_staging": models.PayloadSchemaType.BOOL,
+    }
+
+
+def test_upsert_chunks_uses_ingest_timeout_for_write():
+    """Chunk upserts use the 120s ingest timeout."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    store = VectorStore(client=mock_client)
+    chunk = _make_chunk("c1", "doc1", "sha1")
+
+    assert store.upsert_chunks("tenant-timeout", [chunk]) == 1
+    assert (
+        mock_client.upsert.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
+    )
+
+
+def test_delete_document_chunks_uses_ingest_timeout_for_write():
+    """Document deletes use the 120s ingest timeout."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    store = VectorStore(client=mock_client)
+
+    store.delete_document_chunks("tenant-timeout", "doc1")
+    assert (
+        mock_client.delete.call_args.kwargs["timeout"] == VectorStore.INGEST_TIMEOUT
+    )
+
+
+def test_upsert_chunks_retries_only_failed_batch_without_reupserting_previous_batches(
+    monkeypatch, caplog
+):
+    """A mid-upsert disconnect retries only the failed batch without re-running earlier batches or collection checks."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+
+    upserted_batches: list[list[str]] = []
+    call_idx = 0
+
+    def flaky_upsert(*, collection_name, points, wait, timeout):
+        nonlocal call_idx
+        call_idx += 1
+        upserted_batches.append([p.id for p in points])
+        if call_idx == 2:
+            raise ResponseHandlingException(
+                "Server disconnected without sending a response."
+            )
+
+    mock_client.upsert.side_effect = flaky_upsert
+    store = VectorStore(client=mock_client)
+    chunks = [_make_chunk(f"c{i}", "doc1", "sha1", chunk_index=i, chunk_count=5) for i in range(5)]
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        total = store.upsert_chunks("tenant-batch", chunks, batch_size=2)
+
+    assert total == 5
+    # Batch 0 (1 call) + Batch 1 (fail + 1 retry = 2 calls) + Batch 2 (1 call) = 4 calls
+    assert mock_client.upsert.call_count == 4
+    assert len(upserted_batches) == 4
+    # Batch 0 was NOT re-upserted; call 2 and call 3 are identical (batch 1 retry)
+    assert upserted_batches[1] == upserted_batches[2]
+    assert upserted_batches[0] != upserted_batches[1]
+    assert len(upserted_batches[3]) == 1
+    # ensure_collection_exists was NOT re-run
+    assert mock_client.collection_exists.call_count == 1
+    assert any(
+        rec.levelno == logging.WARNING
+        and "upsert_chunks" in rec.message
+        and "target=ws-tenant-batch" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_upsert_chunks_retry_exhaustion_logs_collection_target(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """upsert_chunks retry and exhaustion logs include collection name as target."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0.0)
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    mock_client.upsert.side_effect = [
+        httpx.ReadTimeout("timeout 1"),
+        httpx.ReadTimeout("timeout 2"),
+    ]
+    store = VectorStore(client=mock_client)
+    chunk = _make_chunk("c0", "doc1", "sha1", chunk_index=0, chunk_count=1)
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        with pytest.raises(httpx.ReadTimeout):
+            store.upsert_chunks("tenant-upsert-err", [chunk])
+
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(warn_msgs) == 1
+    assert "upsert_chunks" in warn_msgs[0]
+    assert "target=ws-tenant-upsert-err" in warn_msgs[0]
+    assert len(err_records) == 1
+    assert err_records[0].exc_info is not None
+    assert "upsert_chunks" in err_records[0].getMessage()
+    assert "target=ws-tenant-upsert-err" in err_records[0].getMessage()
+
+
+def test_transport_retry_handles_httpx_timeout_and_logs_operation_name(
+    monkeypatch, caplog
+):
+    """Transport retries handle httpx.TimeoutException alongside ResponseHandlingException with operation name logged."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
+    mock_client = MagicMock()
+    mock_client.get_collection.side_effect = [
+        httpx.ReadTimeout("timed out reading Qdrant response"),
+        SimpleNamespace(points_count=42),
+    ]
+    store = VectorStore(client=mock_client)
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        count = store.get_collection_point_count("tenant-timeout-retry")
+
+    assert count == 42
+    assert mock_client.get_collection.call_count == 2
+    assert any(
+        rec.levelno == logging.WARNING
+        and "get_collection_point_count" in rec.message
+        for rec in caplog.records
+    )
+
+    # Second consecutive timeout must propagate
+    mock_client.get_collection.reset_mock()
+    mock_client.get_collection.side_effect = httpx.ConnectTimeout("connect timed out")
+    with pytest.raises(httpx.ConnectTimeout):
+        store.get_collection_point_count("tenant-timeout-retry")
+    assert mock_client.get_collection.call_count == 2
+
+
+def test_ensure_collection_exists_caches_payload_index_readiness_per_collection():
+    """create_payload_index is cached per collection within the client lifetime instead of called on every upsert."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    store = VectorStore(client=mock_client)
+
+    store.ensure_collection_exists("tenant-a")
+    assert mock_client.create_payload_index.call_count == 4
+
+    # Second call and upsert on same collection skip create_payload_index
+    store.ensure_collection_exists("tenant-a")
+    store.upsert_chunks("tenant-a", [_make_chunk("c1", "doc1", "sha1")])
+    assert mock_client.create_payload_index.call_count == 4
+
+    # Different collection still initializes its own payload indexes once
+    store.ensure_collection_exists("tenant-b")
+    assert mock_client.create_payload_index.call_count == 8
+    store.ensure_collection_exists("tenant-b")
+    assert mock_client.create_payload_index.call_count == 8
+
+    # If collection disappears and is recreated, payload indexes are recreated
+    mock_client.collection_exists.return_value = False
+    store.ensure_collection_exists("tenant-a")
+    assert mock_client.create_payload_index.call_count == 12
+
+
+def test_staged_upsert_hides_partial_v2_and_preserves_v1_across_all_query_methods(
+    in_memory_qdrant, vector_store
+):
+    """Partial v2 staging upsert leaves v1 100% intact and hides v2 from dense, sparse, and hybrid queries."""
+    ws = "tenant-staging-partial"
+    v1_chunks = [
+        _make_chunk(
+            chunk_id=f"doc_v1_gen1_{i}",
+            doc_id="policy.md",
+            content_sha256="sha-v1",
+            clean_text=f"V1 chunk {i}",
+            chunk_index=i,
+            chunk_count=3,
+        )
+        for i in range(3)
+    ]
+    for c in v1_chunks:
+        c.metadata.index_generation = "gen-v1"
+    vector_store.upsert_chunks(ws, v1_chunks, staging=False)
+
+    v2_chunks = [
+        _make_chunk(
+            chunk_id=f"doc_v2_gen2_{i}",
+            doc_id="policy.md",
+            content_sha256="sha-v2",
+            clean_text=f"V2 chunk {i}",
+            chunk_index=i,
+            chunk_count=3,
+        )
+        for i in range(3)
+    ]
+    for c in v2_chunks:
+        c.metadata.index_generation = "gen-v2"
+
+    # Simulate partial batch failure: batch 1 (2 points) succeeds, batch 2 raises
+    original_upsert = in_memory_qdrant.upsert
+    upsert_calls = 0
+
+    def failing_upsert(*args, **kwargs):
+        nonlocal upsert_calls
+        upsert_calls += 1
+        if upsert_calls == 2:
+            raise RuntimeError("Simulated mid-upsert Qdrant failure")
+        return original_upsert(*args, **kwargs)
+
+    in_memory_qdrant.upsert = failing_upsert
+    with pytest.raises(RuntimeError, match="Simulated mid-upsert"):
+        vector_store.upsert_chunks(ws, v2_chunks, batch_size=2, staging=True)
+    in_memory_qdrant.upsert = original_upsert
+
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[100, 200], values=[0.75, 0.25])
+
+    for method_name, points in [
+        ("dense", vector_store.dense_query(ws, dense_vec, limit=10)),
+        ("sparse", vector_store.sparse_query(ws, sparse_vec, limit=10)),
+        ("hybrid", vector_store.hybrid_query(ws, dense_vec, sparse_vec, prefetch_limit=10)),
+    ]:
+        assert len(points) == 3, f"{method_name} should return all 3 v1 chunks"
+        assert {p.payload["content_sha256"] for p in points} == {"sha-v1"}
+
+    # Active count excludes staged points; include_staging=True sees all 5
+    assert vector_store.count_points(ws, doc_id="policy.md") == 3
+    assert vector_store.count_points(ws, doc_id="policy.md", content_sha256="sha-v2") == 0
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 5
+
+
+def test_activate_document_chunks_and_delete_stale_generation(
+    in_memory_qdrant, vector_store
+):
+    """Activating staged points makes them visible; delete_stale_chunks purges old versions, old generations, and orphans."""
+    ws = "tenant-activate"
+    v1_chunk = _make_chunk("doc_v1_g1_0", "policy.md", "sha-v1", clean_text="Old v1")
+    v1_chunk.metadata.index_generation = "gen-1"
+    vector_store.upsert_chunks(ws, [v1_chunk], staging=False)
+
+    # Orphaned staging point from an earlier failed run
+    orphan_chunk = _make_chunk(
+        "doc_v2_orphan_0", "policy.md", "sha-v2", clean_text="Orphan staged"
+    )
+    orphan_chunk.metadata.index_generation = "gen-orphan"
+    vector_store.upsert_chunks(ws, [orphan_chunk], staging=True)
+
+    # New staged v2 run
+    v2_chunk = _make_chunk("doc_v2_g2_0", "policy.md", "sha-v2", clean_text="New v2")
+    v2_chunk.metadata.index_generation = "gen-2"
+    vector_store.upsert_chunks(ws, [v2_chunk], staging=True)
+
+    # Before activation: only v1 is visible
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    before = vector_store.dense_query(ws, dense_vec, limit=10)
+    assert [p.payload["index_generation"] for p in before] == ["gen-1"]
+
+    # Activate gen-2: both gen-1 and gen-2 are visible, orphan remains hidden
+    vector_store.activate_document_chunks(
+        ws, "policy.md", "sha-v2", index_generation="gen-2"
+    )
+    during_cutover = vector_store.dense_query(ws, dense_vec, limit=10)
+    assert {p.payload["index_generation"] for p in during_cutover} == {"gen-1", "gen-2"}
+
+    # Purge stale points for gen-2: removes gen-1 AND orphan staging point
+    vector_store.delete_stale_chunks(
+        ws, "policy.md", "sha-v2", current_generation="gen-2"
+    )
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 1
+    after = vector_store.dense_query(ws, dense_vec, limit=10)
+    assert [p.payload["index_generation"] for p in after] == ["gen-2"]
+
+
+def test_delete_stale_chunks_without_generation_purges_outdated_and_stranded_staging(
+    vector_store,
+):
+    """delete_stale_chunks without current_generation purges mismatched sha256 AND stranded is_staging=True points."""
+    ws = "tenant-stale-nogen"
+    active_v2 = _make_chunk("doc_v2_active_0", "policy.md", "sha-v2", clean_text="Active v2")
+    staged_v2 = _make_chunk("doc_v2_staged_0", "policy.md", "sha-v2", clean_text="Staged v2")
+    old_v1 = _make_chunk("doc_v1_active_0", "policy.md", "sha-v1", clean_text="Old v1")
+    other_doc = _make_chunk("other_0", "other.md", "sha-other", clean_text="Other doc")
+
+    vector_store.upsert_chunks(ws, [active_v2, old_v1, other_doc], staging=False)
+    vector_store.upsert_chunks(ws, [staged_v2], staging=True)
+
+    vector_store.delete_stale_chunks(ws, "policy.md", "sha-v2")
+
+    assert vector_store.count_points(ws, doc_id="policy.md", include_staging=True) == 1
+    assert vector_store.count_points(ws, doc_id="policy.md", content_sha256="sha-v2") == 1
+    assert vector_store.count_points(ws, doc_id="other.md") == 1
+
+
+def test_legacy_points_without_is_staging_remain_queryable(
+    in_memory_qdrant, vector_store
+):
+    """Legacy Qdrant points lacking is_staging remain queryable across dense, sparse, and hybrid queries."""
+    ws = "tenant-legacy"
+    col_name = vector_store.ensure_collection_exists(ws)
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[100, 200], values=[0.75, 0.25])
+
+    legacy_payload = {
+        "doc_id": "legacy.md",
+        "content_sha256": "sha-legacy",
+        "version": 1,
+        "title": "Legacy Policy",
+        "doc_type": "markdown",
+        "location": "Legacy",
+        "heading_path": ["Legacy"],
+        "chunk_index": 0,
+        "chunk_count": 1,
+        "embedding_model": "dense",
+        "indexed_at": "2026-10-26T12:00:00Z",
+        "page_content": "Legacy content without is_staging field.",
+    }
+    in_memory_qdrant.upsert(
+        collection_name=col_name,
+        points=[
+            models.PointStruct(
+                id=1,
+                vector={
+                    "dense": dense_vec,
+                    "sparse": models.SparseVector(
+                        indices=sparse_vec.indices, values=sparse_vec.values
+                    ),
+                },
+                payload=legacy_payload,
+            )
+        ],
+        wait=True,
+    )
+
+    assert len(vector_store.dense_query(ws, dense_vec, limit=5)) == 1
+    assert len(vector_store.sparse_query(ws, sparse_vec, limit=5)) == 1
+    assert len(vector_store.hybrid_query(ws, dense_vec, sparse_vec, prefetch_limit=5)) == 1
+    assert vector_store.count_points(ws, doc_id="legacy.md") == 1
+
+
+def test_vector_store_mundane_ops_log_at_debug_not_info(caplog: pytest.LogCaptureFixture):
+    """Mundane reads, 404 empty checks, and per-doc sub-steps log at DEBUG; collection creation logs at INFO."""
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+    mock_client.get_collection.return_value = SimpleNamespace(points_count=42)
+    mock_client.query_points.side_effect = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    store = VectorStore(client=mock_client)
+    chunk = _make_chunk("c1", "doc1", "sha1")
+
+    with caplog.at_level(logging.INFO, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        assert store.get_collection_point_count("tenant-log") == 42
+        assert store.upsert_chunks("tenant-log", [chunk]) == 1
+        store.delete_document_chunks("tenant-log", "doc1")
+        store.delete_stale_chunks("tenant-log", "doc1", "sha1")
+        assert store.hybrid_query(
+            "tenant-log",
+            dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+            sparse_vector=SparseVector(indices=[1], values=[1.0]),
+        ) == []
+        assert [r for r in caplog.records if r.levelno == logging.INFO] == []
+
+    mock_client.collection_exists.return_value = False
+    with caplog.at_level(logging.INFO, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        store.ensure_collection_exists("tenant-new")
+        info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        assert any("Created Qdrant collection" in m for m in info_msgs)
+
+
+def test_vector_store_retry_transport_logs_warning_and_exhaustion_error(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """Transport retry logs WARNING with op, target, attempt, error; exhaustion logs ERROR."""
+    monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0.0)
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+
+    mock_client.query_points.side_effect = [
+        ResponseHandlingException(RuntimeError("conn reset")),
+        SimpleNamespace(points=[]),
+    ]
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        res = store.hybrid_query(
+            "tenant-retry",
+            dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+            sparse_vector=SparseVector(indices=[1], values=[1.0]),
+        )
+        assert res == []
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warn_msgs) == 1
+        assert "hybrid_query" in warn_msgs[0]
+        assert "tenant-retry" in warn_msgs[0]
+        assert "attempt=1" in warn_msgs[0]
+        assert "conn reset" in warn_msgs[0]
+
+    mock_client.query_points.side_effect = [
+        ResponseHandlingException(RuntimeError("conn reset 1")),
+        ResponseHandlingException(RuntimeError("conn reset 2")),
+    ]
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.vector_store"):
+        caplog.clear()
+        with pytest.raises(ResponseHandlingException):
+            store.hybrid_query(
+                "tenant-retry",
+                dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+                sparse_vector=SparseVector(indices=[1], values=[1.0]),
+            )
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(error_records) == 1
+        assert error_records[0].exc_info is not None
+        assert "hybrid_query" in error_records[0].getMessage()
+        assert "tenant-retry" in error_records[0].getMessage()
+        assert "attempt=2" in error_records[0].getMessage()
+
+
+def test_deterministic_point_order_breaks_equal_fusion_scores():
+    """Equal RRF scores are ordered by doc_id and chunk_index, independent of input order."""
+    pricing = SimpleNamespace(score=0.5, payload={"doc_id": "pricing_classes.pdf", "chunk_index": "5"})
+    branches = SimpleNamespace(score=0.5, payload={"doc_id": "branches_info.pdf", "chunk_index": "12"})
+    higher = SimpleNamespace(score=0.6, payload={"doc_id": "z.pdf", "chunk_index": "0"})
+
+    assert VectorStore._deterministic_point_order([pricing, branches, higher]) == [higher, branches, pricing]
+    assert VectorStore._deterministic_point_order([branches, pricing, higher]) == [higher, branches, pricing]
+
 
 
 

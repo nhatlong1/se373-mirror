@@ -13,7 +13,7 @@ from enum import StrEnum
 
 from pydantic import Field
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 
 
 class Intent(StrEnum):

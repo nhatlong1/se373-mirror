@@ -22,7 +22,7 @@ api_v1_router.include_router(kb_router, prefix="/kb", tags=["Knowledge Base"])
 ### Attached sub-routers
 
 - `chat_router`: Imported from [src/api/v1/endpoints/chat.py](../../../src/api/v1/endpoints/chat.py). Provides conversational messaging operations tagged under `"Chat"`. Documented in [chat.md](endpoints/chat.md).
-- `kb_router`: Imported from [src/api/v1/endpoints/kb.py](../../../src/api/v1/endpoints/kb.py). Provides knowledge base document ingestion, indexing, and lifecycle operations under prefix `"/kb"`, tagged under `"Knowledge Base"`. Documented in [kb.md](endpoints/kb.md).
+- `kb_router`: Imported from [src/api/v1/endpoints/kb.py](../../../src/api/v1/endpoints/kb.py). Provides knowledge base document ingestion, indexing, and lifecycle operations under prefix `"/kb"`, tagged under `"Knowledge Base"`, enforcing workspace-owner RBAC and `X-Workspace-ID` validation across all attached `/kb` routes via its router-level `require_portal_owner` dependency. Documented in [kb.md](endpoints/kb.md).
 
 ### Application mount points
 

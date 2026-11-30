@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
-from schemas.ticket import Channel, NotificationStatus, TicketDraft, TicketStatus
 from ticket_support import (
     OTHER_WS,
     PHONE,
@@ -20,8 +19,8 @@ from ticket_support import (
     make_ctx,
     wrong_color,
 )
-from utils.text import mask_phones
 
+from schemas.ticket import Channel, NotificationStatus, TicketDraft, TicketStatus
 from tools import TicketService, TicketStore
 from tools.money_guard import (
     SAFE_NO_TICKET,
@@ -31,6 +30,7 @@ from tools.money_guard import (
 )
 from tools.ticket_notify import NO_CONVERSATION, OUTSIDE_24H_WINDOW
 from tools.ticket_service import ticket_view
+from utils.text import mask_phones
 
 # ------------------------------------------------------------------ money guard (BizCare §6)
 PROMISES = [
@@ -302,8 +302,9 @@ def test_agent_status_change_and_blocked_change_are_traced(tickets):
 
 # ------------------------------------------------------------------ UC-01 graph: ticket branch
 def test_uc01_money_and_out_of_scope_intents_open_one_ticket_with_entities():
-    from agents.uc01_intent_extraction.workflow import NO_MONEY_PROMISE
     from test_uc01_workflow import FakeTickets, make, out
+
+    from agents.uc01_intent_extraction.workflow import NO_MONEY_PROMISE
 
     tk = FakeTickets()
     wf, _ = make(

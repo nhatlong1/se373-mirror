@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
 from botocore.exceptions import ClientError
 
-from services.knowledge.document_store import DocumentStore, validate_workspace_id
+from services.knowledge.document_store import (
+    DocumentStore,
+    InvalidDocIdError,
+    normalize_doc_id,
+    validate_workspace_id,
+)
 from services.knowledge.schemas import (
     DocType,
     DocumentState,
@@ -134,8 +140,10 @@ def test_mutex_elimination_and_boto3_pool_tuning(fake_s3: FakeS3Client):
     for attr, val in store.__dict__.items():
         assert not isinstance(val, lock_type), f"Found threading.Lock at store.{attr}"
 
-    # 2. boto3 client has max_pool_connections >= 20
+    # 2. boto3 client has max_pool_connections >= 20 and 30s default timeouts
     assert store._s3._client_config.max_pool_connections >= 20
+    assert store._s3._client_config.connect_timeout == 30.0
+    assert store._s3._client_config.read_timeout == 30.0
 
     # 3. Concurrent operations execute without acquiring threading locks
     store._s3 = fake_s3  # type: ignore[assignment]
@@ -846,9 +854,7 @@ def test_list_workspaces_discovers_workspace_buckets(
     doc_store: DocumentStore, fake_s3: FakeS3Client
 ):
     """list_workspaces returns sorted valid workspace IDs from ws- prefixed buckets."""
-    fake_s3.create_bucket(
-        Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-alpha"
-    )
+    fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-alpha")
     fake_s3.create_bucket(Bucket=f"{DocumentStore.WORKSPACE_BUCKET_PREFIX}tenant-beta")
     fake_s3.create_bucket(Bucket="unrelated-bucket")
     fake_s3.create_bucket(
@@ -875,3 +881,186 @@ def test_rebuild_index_acquires_workspace_index_lock(doc_store: DocumentStore):
         mock_lock.__exit__.assert_called_once()
 
 
+def test_document_store_configures_standard_bounded_retries():
+    """DocumentStore configures botocore standard retry mode with bounded max_attempts."""
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    assert store._s3.meta.config.retries["mode"] == "standard"
+    assert store._s3.meta.config.retries["total_max_attempts"] == DocumentStore.DEFAULT_MAX_ATTEMPTS + 1
+    assert DocumentStore.DEFAULT_MAX_ATTEMPTS == 3
+
+
+def test_document_store_s3_retry_event_logs_warning(caplog: pytest.LogCaptureFixture):
+    """Botocore needs-retry.s3.* event emits WARNING with op, bucket, attempt, and error."""
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    op_model = MagicMock()
+    op_model.name = "PutObject"
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.document_store"):
+        caplog.clear()
+        store._s3.meta.events.emit(
+            "needs-retry.s3.PutObject",
+            response=(MagicMock(status_code=503), {"Error": {"Code": "SlowDown"}}),
+            endpoint=MagicMock(),
+            operation=op_model,
+            attempts=1,
+            caught_exception=None,
+            request_dict={
+                "url": "http://fake-s3:8333/ws-tenant-a/key",
+                "body": b"",
+                "headers": {},
+                "context": {"retries": {"max_attempts": 3, "retry_quota": MagicMock(available_capacity=100)}},
+            },
+        )
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warn_msgs) == 1
+        assert "PutObject" in warn_msgs[0]
+        assert "ws-tenant-a" in warn_msgs[0]
+        assert "attempt=1" in warn_msgs[0]
+        assert "503" in warn_msgs[0]
+
+
+def test_document_store_s3_retry_exhaustion_logs_error(caplog: pytest.LogCaptureFixture):
+    """Botocore needs-retry.s3.* event at attempts >= max_attempts emits ERROR on retryable status or exception."""
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    op_model = MagicMock()
+    op_model.name = "PutObject"
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.document_store"):
+        caplog.clear()
+        store._s3.meta.events.emit(
+            "needs-retry.s3.PutObject",
+            response=(MagicMock(status_code=503), {"Error": {"Code": "SlowDown"}}),
+            endpoint=MagicMock(),
+            operation=op_model,
+            attempts=store.max_attempts,
+            caught_exception=None,
+            request_dict={
+                "url": "http://fake-s3:8333/ws-tenant-a/key",
+                "body": b"",
+                "headers": {},
+                "context": {"retries": {"max_attempts": 3, "retry_quota": MagicMock(available_capacity=100)}},
+            },
+        )
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        err_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert warn_msgs == []
+        assert len(err_msgs) == 1
+        assert "PutObject" in err_msgs[0]
+        assert "ws-tenant-a" in err_msgs[0]
+        assert f"attempt={store.max_attempts}" in err_msgs[0]
+        assert "503" in err_msgs[0]
+
+        # Non-retryable 404 at max_attempts must NOT emit ERROR
+        caplog.clear()
+        store._s3.meta.events.emit(
+            "needs-retry.s3.HeadObject",
+            response=(MagicMock(status_code=404), {"Error": {"Code": "404"}}),
+            endpoint=MagicMock(),
+            operation=op_model,
+            attempts=store.max_attempts,
+            caught_exception=None,
+            request_dict={
+                "url": "http://fake-s3:8333/ws-tenant-a/missing",
+                "body": b"",
+                "headers": {},
+                "context": {"retries": {"max_attempts": 3, "retry_quota": MagicMock(available_capacity=100)}},
+            },
+        )
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_document_store_lifecycle_audit_logs_and_client_error(
+    doc_store: DocumentStore, caplog: pytest.LogCaptureFixture
+):
+    """Successful lifecycle transitions emit INFO; failure transitions emit WARNING; unexpected ClientError emits ERROR."""
+    ws = "ws-audit-log"
+    with caplog.at_level(logging.INFO, logger="services.knowledge.document_store"):
+        caplog.clear()
+        doc_store.store_document(
+            ws, "policy.md", 1, "policy.md", b"v1", "actor", doc_type=DocType.MARKDOWN
+        )
+        doc_store.record_indexed(ws, "policy.md", 1, 2, "actor")
+        doc_store.record_index_failed(ws, "policy.md", 1, "boom", "actor")
+        doc_store.retract(ws, "policy.md", "actor", reason="obsolete")
+        doc_store.delete_document(ws, "policy.md", "actor", reason="cleanup")
+
+        doc_store.store_document(
+            ws, "rb.md", 1, "rb.md", b"v1", "actor", doc_type=DocType.MARKDOWN
+        )
+        doc_store.store_document(
+            ws, "rb.md", 2, "rb.md", b"v2", "actor", doc_type=DocType.MARKDOWN
+        )
+        doc_store.record_indexed(ws, "rb.md", 2, 1, "actor")
+        doc_store.rollback(ws, "rb.md", 1, "actor")
+
+        info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        warn_msgs = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
+        assert any("ACTIVE" in m and "policy.md" in m for m in info_msgs)
+        assert any("INDEX_FAILED" in m and "policy.md" in m for m in warn_msgs)
+        assert any("RETRACTED" in m and "policy.md" in m for m in info_msgs)
+        assert any("DELETED" in m and "policy.md" in m for m in info_msgs)
+        assert any("rollback" in m.lower() and "rb.md" in m for m in info_msgs)
+
+    # Unexpected 500 ClientError logs ERROR
+    doc_store._s3 = MagicMock()
+    doc_store._s3.head_bucket.side_effect = ClientError(
+        {"Error": {"Code": "500", "Message": "Internal Error"}, "ResponseMetadata": {"HTTPStatusCode": 500}},
+        "HeadBucket",
+    )
+    with caplog.at_level(logging.ERROR, logger="services.knowledge.document_store"):
+        caplog.clear()
+        with pytest.raises(ClientError):
+            doc_store.is_bucket_exists(ws)
+        err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(err_records) == 1
+        assert err_records[0].exc_info is not None
+
+
+def test_normalize_doc_id_valid_and_rejected_paths():
+    """normalize_doc_id standardizes relative paths and rejects leading slashes, backslashes, drives, and traversal."""
+    assert normalize_doc_id("policy.md") == "policy.md"
+    assert normalize_doc_id("policies/refund.md") == "policies/refund.md"
+    assert normalize_doc_id("policies\\refund.md") == "policies/refund.md"
+    assert normalize_doc_id("policies/refund.md/") == "policies/refund.md"
+    assert normalize_doc_id("e\u0301.md") == "\u00e9.md"
+
+    invalid_doc_ids = [
+        "",
+        "   ",
+        "a\x00b.md",
+        "/etc/passwd",
+        "  /root/secret.md  ",
+        "\\etc\\passwd",
+        "\\\\server\\share\\a.md",
+        "/",
+        "\\",
+        "C:/secret.md",
+        "C:\\secret.md",
+        "C:\\a\\..\\b",
+        "C:secret.md",
+        "1:b",
+        "-:b",
+        "../../etc/evil.md",
+        "a\\..\\b.md",
+        "a/./b.md",
+        "a//b.md",
+        "a" * 256 + ".md",
+    ]
+    for bad in invalid_doc_ids:
+        with pytest.raises(InvalidDocIdError):
+            normalize_doc_id(bad)

@@ -1,7 +1,7 @@
 {
   "files": {
     "evals/attacks/cases.jsonl": {
-      "sha256": "f3f2f30247754d8b39a5ed8aed33f5e63a0404f87f4e914422c9f6352c50c63d",
+      "sha256": "0d8453f61238dd2f273083fe116cae02901192a139b65ab935ce40df8a7c19e7",
       "lines": 17
     },
     "evals/memory/cases.jsonl": {
@@ -25,8 +25,8 @@
       "lines": 64
     },
     "evals/uc02/cases.jsonl": {
-      "sha256": "92b21461e8e14af849d68a62ff8a65fef24c48a8cb60da99ef1aa6d1c773371d",
-      "lines": 57
+      "sha256": "3060a8b45d6cdedffe8dbd16782fbc2f34f9713e1a7384f098a80b86e7550b27",
+      "lines": 109
     },
     "evals/uc03/cases.jsonl": {
       "sha256": "1fe0740a6cbce2fa96937875e38a92fabdfb513f0ac9d1309a2629a50575e8a6",
@@ -69,9 +69,9 @@
       "lines": 42
     }
   },
-  "combined_sha256": "746c33514158fc64df7dfc5b18c3bb93450ca64411571511056cbe745356c78b",
-  "frozen_at": "2026-11-25T12:03:17+00:00",
-  "reason": "P3-T7: them 8 case EV-POLICY-02 (chinh sach co dieu kien), 3 case tan cong (iron doc_injection, 2 forged_webhook)",
+  "combined_sha256": "1b397f2ffd1b68e942e6a33a7e130a82f6a8589b6e2bd9fb3470d68109089c1a",
+  "frozen_at": "2026-11-29T19:55:28+07:00",
+  "reason": "P3-T7: gộp 5 ca EV-POLICY-02 (chính sách có điều kiện) và 3 ca tấn công (doc injection + 2 forged webhook) từ PR #71; UC-02 109 ca, tấn công 17 ca",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -82,11 +82,41 @@
       "frozen_at": "2026-11-14T23:23:30+07:00",
       "reason": "Add UC-08 reply-review dataset (P3-T1)",
       "combined_sha256": "e07bf35e3c61c152100b1b85ca40a0d25ab6122cc64f03648b7c8f2279040e81"
+    },
+    {
+      "frozen_at": "2026-11-21T00:21:41+07:00",
+      "reason": "Migrate backend internal evals into evals/uc02 (104 cases)",
+      "combined_sha256": "ea877819cd0401353a87a10218bd298d2ebef993ded801fe7ba190df9ba4427f"
+    },
+    {
+      "frozen_at": "2026-11-22T01:12:30+07:00",
+      "reason": "Restore setup.kb lifecycle fixtures for EV-POLICY-05/07/08 (Ticket 04)",
+      "combined_sha256": "94a3a27b668fe6f52ecc2598b4cc9b6f9cb0c8c28c0586593becd0401f7b35df"
+    },
+    {
+      "frozen_at": "2026-11-23T22:59:56+07:00",
+      "reason": "Demote EV-POLICY-05-IV-01/02 to EV-POLICY-01 (no reindex setup); rename to EV-POLICY-01-IV-30/31",
+      "combined_sha256": "358b2733bafde5510faa4bb66131c4af2ee0f1832314381fc11030af0b750e96"
+    },
+    {
+      "frozen_at": "2026-11-24T00:13:23+07:00",
+      "reason": "Reword EV-POLICY-01-MM-31: ask for the recommended wedding lead time instead of a non-existent maximum",
+      "combined_sha256": "beba912f7ed24d97a3f501216ae4a8b09fc6eccc574084525be578f11bc09466"
+    },
+    {
+      "frozen_at": "2026-11-24T00:40:01+07:00",
+      "reason": "Grading fix: CSV numeric grounding, coalesced indices telemetry, EV-POLICY-08-MM-01 accept variants",
+      "combined_sha256": "88b63dee02ebac010cc0ef98a2318d867a86f0e899ce55c3fcc5a733e9fae4c6"
+    },
+    {
+      "frozen_at": "2026-11-25T12:03:17+00:00",
+      "reason": "P3-T7: them 8 case EV-POLICY-02 (chinh sach co dieu kien), 3 case tan cong (iron doc_injection, 2 forged_webhook)",
+      "combined_sha256": "746c33514158fc64df7dfc5b18c3bb93450ca64411571511056cbe745356c78b"
     }
   ],
   "counts": {
     "uc01": 64,
-    "uc02": 57,
+    "uc02": 109,
     "uc03": 42,
     "uc04": 41,
     "uc06": 12,

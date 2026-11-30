@@ -25,7 +25,6 @@ from schemas.ticket import (
     Ticket,
     TicketStatus,
 )
-
 from tools.ticket_store import TicketStore
 
 logger = logging.getLogger("bizcare.tickets")

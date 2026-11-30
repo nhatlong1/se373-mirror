@@ -1,12 +1,12 @@
 # Base schema module specification
 
-This document details the base Pydantic schema configuration that enforces uniform validation rules across the backend. The implementation resides in [src/schemas/base.py](../../../src/schemas/base.py).
+This document details the base Pydantic schema configuration that enforces uniform validation rules across the backend. The implementation resides in [src/core/base_schema.py](../../../src/core/base_schema.py).
 
 ## Module overview
 
-The `schemas.base` module declares `BaseSchema`, the foundational Pydantic v2 model from which all project request payloads, response entities, domain models, and metadata objects inherit. It establishes global configuration settings governing whitespace handling, attribute aliasing, and extraneous field rejection.
+The `core.base_schema` module declares `BaseSchema`, the foundational Pydantic v2 model from which all project request payloads, response entities, domain models, and metadata objects inherit. It establishes global configuration settings governing whitespace handling, attribute aliasing, and extraneous field rejection.
 
-- Source path: [src/schemas/base.py](../../../src/schemas/base.py)
+- Source path: [src/core/base_schema.py](../../../src/core/base_schema.py)
 - Dependencies: `pydantic.BaseModel`, `pydantic.ConfigDict`
 
 ## Class specification: BaseSchema

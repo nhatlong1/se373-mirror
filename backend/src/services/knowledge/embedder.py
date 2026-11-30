@@ -14,27 +14,31 @@
 import logging
 import re
 import threading
+import time
 import unicodedata
+from collections.abc import Callable
 from contextlib import contextmanager
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
+import openai
 from langchain_openai import OpenAIEmbeddings
+from pyvi import ViTokenizer
 
 from core.config import get_settings
-from utils.text import fold
 from services.knowledge.schemas import SparseVector
 
 if TYPE_CHECKING:
-    from fastembed import SparseEmbedding
     from collections.abc import Generator, Iterable, Sequence
+
+    from fastembed import SparseEmbedding
 
 logger = logging.getLogger(__name__)
 
 TARGET_VECTOR_DIMENSION = 768
+SLOW_SLOT_WAIT_WARNING_SECONDS = 30.0
 
-_CANDIDATE_SPAN = re.compile(r"[^\W_]+(?:[-/._][^\W_]+)*")
-_INTERNAL_SEPARATORS = re.compile(r"[-/._]")
+_HYPHENATED_TOKEN_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
 
 
 class EmbeddingSlotGate:
@@ -44,18 +48,28 @@ class EmbeddingSlotGate:
     Ingestion batches acquire and release slots per HTTP batch (batch_size=32).
     """
 
-    def __init__(self, capacity: int = 5) -> None:
+    def __init__(
+        self,
+        capacity: int = 5,
+        slow_wait_warning_s: float = SLOW_SLOT_WAIT_WARNING_SECONDS,
+    ) -> None:
         """Initializes the EmbeddingSlotGate with maximum concurrent slots.
 
         Args:
             capacity: Maximum concurrent dense embedding calls allowed (E >= 1).
+            slow_wait_warning_s: Threshold in seconds after which a queued waiter emits a WARNING log.
 
         Raises:
-            ValueError: If capacity is less than 1.
+            ValueError: If capacity is less than 1 or slow_wait_warning_s is <= 0.
         """
         if capacity < 1:
             raise ValueError(f"Capacity must be >= 1, got {capacity}")
+        if slow_wait_warning_s <= 0:
+            raise ValueError(
+                f"slow_wait_warning_s must be > 0, got {slow_wait_warning_s}"
+            )
         self.capacity = capacity
+        self._slow_wait_warning_s = slow_wait_warning_s
         self.active: int = 0
         self.query_waiters: int = 0
         self._lock = threading.Lock()
@@ -69,9 +83,24 @@ class EmbeddingSlotGate:
         """
         with self._lock:
             self.query_waiters += 1
+            wait_start = time.monotonic()
+            warned = False
             try:
                 while self.active >= self.capacity:
-                    self._condition.wait()
+                    self._condition.wait(timeout=self._slow_wait_warning_s)
+                    if (
+                        not warned
+                        and self.active >= self.capacity
+                        and (time.monotonic() - wait_start) >= self._slow_wait_warning_s
+                    ):
+                        logger.warning(
+                            "EmbeddingSlotGate query waiter queued for %.1fs (active=%d/%d, query_waiters=%d)",
+                            time.monotonic() - wait_start,
+                            self.active,
+                            self.capacity,
+                            self.query_waiters,
+                        )
+                        warned = True
                 self.active += 1
             finally:
                 self.query_waiters -= 1
@@ -91,8 +120,23 @@ class EmbeddingSlotGate:
         Waits until active < capacity AND query_waiters == 0.
         """
         with self._lock:
+            wait_start = time.monotonic()
+            warned = False
             while self.active >= self.capacity or self.query_waiters > 0:
-                self._condition.wait()
+                self._condition.wait(timeout=self._slow_wait_warning_s)
+                if (
+                    not warned
+                    and (self.active >= self.capacity or self.query_waiters > 0)
+                    and (time.monotonic() - wait_start) >= self._slow_wait_warning_s
+                ):
+                    logger.warning(
+                        "EmbeddingSlotGate batch waiter queued for %.1fs (active=%d/%d, query_waiters=%d)",
+                        time.monotonic() - wait_start,
+                        self.active,
+                        self.capacity,
+                        self.query_waiters,
+                    )
+                    warned = True
             self.active += 1
 
     def release_batch(self) -> None:
@@ -128,76 +172,55 @@ class EmbeddingSlotGate:
             self.release_batch()
 
 
+def _normalize_sku_hyphen(match: re.Match[str]) -> str:
+    """Normalize '-' to '_' strictly on hyphenated tokens with both letters and digits.
+
+    Args:
+        match: Regex match for a hyphenated token.
+
+    Returns:
+        Token with hyphens replaced by underscores when it mixes letters and
+        digits, otherwise the original token.
+    """
+    token = match.group(0)
+    if any(ch.isalpha() for ch in token) and any(ch.isdigit() for ch in token):
+        return token.replace("-", "_")
+    return token
+
+
 def prepare_sparse_text(text: str) -> str:
-    """Prepares text for sparse BM25 indexing and querying.
+    """Prepare text for strict sparse BM25 indexing and querying.
 
     Rules:
-    1. Unicode NFC normalization and lowercasing.
-    2. Extract candidate token spans matching [^\\W_]+(?:[-/._][^\\W_]+)* (outer punctuation stripped),
-       and replace '_' with spaces in the base text so 'SP_001' yields sub-tokens 'sp' and '001'.
-    3. Every original sub-token is kept.
-    4. For every candidate span:
-       - If it contains Vietnamese diacritics, append the accent-folded form (diacritics removed; 'đ' -> 'd').
-       - If it contains internal '-', '/', '.', or '_' between alphanumeric characters, append the compacted form.
-       - If it contains both Vietnamese diacritics and internal separators, append the combined accent-folded and compacted form.
+    1. Segment Vietnamese compound words with ViTokenizer.tokenize (VLSP 2013 CRF),
+       then apply Unicode NFC normalization and lowercasing.
+    2. Normalize '-' to '_' strictly on hyphenated tokens containing both
+       alphabetic letters and digits (e.g. 'BH-06' -> 'bh_06', 'SP-001' -> 'sp_001',
+       'KM-04' -> 'km_04', 'QĐ-01' -> 'qđ_01') so Qdrant/bm25 indexes SKUs as single
+       atoms while leaving prose hyphens ('no-show', 'pro-rata') and numeric/date
+       hyphens ('14-15', '2026-10-01') unchanged.
+    3. Emit zero unigram splits, zero accent-folded duplicates, and zero
+       hyphen-stripped compactions. Raw Markdown/CSV syntax passes literally to
+       ViTokenizer for make_strict parity.
 
     Args:
         text: Raw text string to prepare for BM25 encoding.
 
     Returns:
-        Processed string with sub-tokens, folded terms, and compacted identifier forms.
+        Strict segmented lowercase NFC text with letter+digit SKU hyphens normalized.
     """
-    if not text:
+    if not text or not text.strip():
         return text
 
-    # 1. Unicode NFC normalization and lowercasing
-    text_nfc = unicodedata.normalize("NFC", text).lower()
-
-    # 2. Extract candidate spans before replacing '_' in base text
-    candidate_spans = _CANDIDATE_SPAN.findall(text_nfc)
-
-    # Base text with '_' replaced by spaces so sub-tokens are split
-    base_text = text_nfc.replace("_", " ")
-
-    # 4. Generate additions for candidate spans
-    additions: list[str] = []
-    seen_additions: set[str] = set()
-
-    for span in candidate_spans:
-        folded_span = fold(span)
-        has_diacritics = folded_span != span
-        has_separators = bool(_INTERNAL_SEPARATORS.search(span))
-
-        if has_diacritics:
-            folded_form = folded_span.replace("_", " ")
-            if folded_form not in seen_additions and folded_form != span:
-                seen_additions.add(folded_form)
-                additions.append(folded_form)
-
-        if has_separators:
-            compacted_form = _INTERNAL_SEPARATORS.sub("", span)
-            if compacted_form not in seen_additions and compacted_form != span:
-                seen_additions.add(compacted_form)
-                additions.append(compacted_form)
-
-        if has_diacritics and has_separators:
-            combined_form = fold(_INTERNAL_SEPARATORS.sub("", span))
-            if (
-                combined_form not in seen_additions
-                and combined_form != span
-                and combined_form != compacted_form
-            ):
-                seen_additions.add(combined_form)
-                additions.append(combined_form)
-
-    if not additions:
-        return base_text
-
-    return f"{base_text} {' '.join(additions)}"
+    segmented = unicodedata.normalize("NFC", ViTokenizer.tokenize(text)).lower()
+    return _HYPHENATED_TOKEN_RE.sub(_normalize_sku_hyphen, segmented)
 
 
 class KnowledgeEmbedder:
     """Generates dense vector embeddings and BM25 sparse vectors."""
+
+    DEFAULT_MAX_RETRIES: int = 3
+    RETRY_BACKOFF_BASE_SECONDS: float = 0.5
 
     def __init__(
         self,
@@ -211,12 +234,32 @@ class KnowledgeEmbedder:
         use_task_prompting: bool | None = None,
         indexing_prompt: str | None = None,
         task_prompts: dict[str, str | None] | None = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
+        """Initialize the dense and sparse embedding clients.
+
+        Args:
+            endpoint_url: Optional embedding endpoint URL; defaults to settings.
+            model_name: Optional embedding model name; defaults to settings.
+            api_key: Optional provider API key; defaults to settings.
+            batch_size: Number of chunk texts embedded per request batch.
+            sparse_model: Optional preconstructed FastEmbed sparse model.
+            slot_gate: Optional embedding slot gate shared across callers.
+            embedding_limit: Capacity used when constructing a default slot gate.
+            use_task_prompting: Optional override for task prompt interpolation.
+            indexing_prompt: Optional override for the indexing prompt template.
+            task_prompts: Optional mapping of task identifiers to prompt templates.
+            max_retries: Maximum retry attempts per embedding call; defaults to DEFAULT_MAX_RETRIES.
+
+        Raises:
+            ValueError: If the endpoint URL or model name resolves to empty.
+        """
         settings = get_settings()
         self.endpoint_url = (endpoint_url or settings.embedding_endpoint).strip()
         self.model_name = (model_name or settings.embedding_model).strip()
         self.api_key = (api_key or settings.openai_api_key or "none").strip()
         self.batch_size = batch_size
+        self.max_retries = max_retries
         self.slot_gate = slot_gate or EmbeddingSlotGate(capacity=embedding_limit)
 
         self.use_task_prompting: bool = (
@@ -246,20 +289,17 @@ class KnowledgeEmbedder:
         if not self.model_name:
             raise ValueError("Embedding model name is required and cannot be empty.")
 
-        timeout = settings.embedding_timeout_seconds
-        http_client = httpx.Client(
-            transport=httpx.HTTPTransport(
-                retries=settings.embedding_max_retries, verify=False
-            ),
-            timeout=httpx.Timeout(timeout=timeout, connect=timeout),
+        self._http_client = httpx.Client(
+            transport=httpx.HTTPTransport(retries=0, verify=False),
+            timeout=httpx.Timeout(timeout=30.0, connect=30.0),
         )
         self._client = OpenAIEmbeddings(
             base_url=self.endpoint_url,
             api_key=self.api_key,
             model=self.model_name,
-            http_client=http_client,
+            http_client=self._http_client,
             check_embedding_ctx_length=False,
-            max_retries=settings.embedding_max_retries,
+            max_retries=0,
         )
 
         if sparse_model is not None:
@@ -270,6 +310,104 @@ class KnowledgeEmbedder:
             self._sparse_client = SparseTextEmbedding(
                 "Qdrant/bm25", disable_stemmer=True
             )
+
+        # Pre-warm CRF tagger and tokenizer regex offline so cold-start HTTP queries
+        # do not pay model deserialization latency on first request.
+        ViTokenizer._ensure_model()
+        ViTokenizer._get_patterns()
+
+    def close(self) -> None:
+        """Close underlying HTTP client pool cleanly."""
+        self._http_client.close()
+
+    def _retry_embed_call[R](
+        self,
+        operation_name: str,
+        call: Callable[[], R],
+    ) -> R:
+        """Execute an embedding call with explicit single-layer retries and structured logging.
+
+        Args:
+            operation_name: Log label identifying the embedding operation.
+            call: Zero-argument callable performing the embedding request.
+
+        Returns:
+            Value returned by the first successful call attempt.
+
+        Raises:
+            Exception: The original exception when the failure is not retryable.
+            httpx.TimeoutException: If retries are exhausted on a timeout.
+            httpx.TransportError: If retries are exhausted on a transport error.
+            openai.APIStatusError: If retries are exhausted on a retryable API status.
+        """
+        for attempt in range(1, self.max_retries + 2):
+            try:
+                return call()
+            except (
+                httpx.TimeoutException,
+                httpx.TransportError,
+                openai.APIConnectionError,
+                openai.APITimeoutError,
+                openai.RateLimitError,
+                openai.InternalServerError,
+            ) as exc:
+                retryable_exc: BaseException = exc
+            except openai.APIStatusError as exc:
+                if exc.status_code < 500 and exc.status_code != 429:
+                    logger.error(
+                        "Embedding call failed (op=%s, target=%s, attempt=%d): %s",
+                        operation_name,
+                        self.endpoint_url,
+                        attempt,
+                        exc,
+                        exc_info=True,
+                    )
+                    raise
+                retryable_exc = exc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500 and exc.response.status_code != 429:
+                    logger.error(
+                        "Embedding call failed (op=%s, target=%s, attempt=%d): %s",
+                        operation_name,
+                        self.endpoint_url,
+                        attempt,
+                        exc,
+                        exc_info=True,
+                    )
+                    raise
+                retryable_exc = exc
+            except Exception as exc:
+                logger.error(
+                    "Embedding call failed (op=%s, target=%s, attempt=%d): %s",
+                    operation_name,
+                    self.endpoint_url,
+                    attempt,
+                    exc,
+                    exc_info=True,
+                )
+                raise
+
+            if attempt > self.max_retries:
+                logger.error(
+                    "Embedding retry exhausted (op=%s, target=%s, attempt=%d): %s",
+                    operation_name,
+                    self.endpoint_url,
+                    attempt,
+                    retryable_exc,
+                    exc_info=retryable_exc,
+                )
+                raise retryable_exc
+
+            logger.warning(
+                "Embedding retry (op=%s, target=%s, attempt=%d): %s",
+                operation_name,
+                self.endpoint_url,
+                attempt,
+                retryable_exc,
+            )
+            time.sleep(self.RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1)))
+
+        raise RuntimeError(f"Unexpected retry loop exit for {operation_name}")
 
     def _format_indexing_texts(
         self,
@@ -300,7 +438,11 @@ class KnowledgeEmbedder:
         if (not titles) or ("{title}" not in tmpl):
             try:
                 return [tmpl.format(title="none", content=t) for t in texts]
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
+                logger.warning(
+                    "Indexing prompt template formatting failed (%s), falling back to raw texts",
+                    exc,
+                )
                 return list(texts)
 
         # General path: {title} placeholder exists and titles list was provided
@@ -310,14 +452,18 @@ class KnowledgeEmbedder:
         try:
             formatted = [
                 tmpl.format(title=title, content=text)
-                for title, text in zip(raw_titles, texts)
+                for title, text in zip(raw_titles, texts)  # noqa: B905 - padded to len(texts); truncation is intended
             ]
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
+            logger.warning(
+                "Indexing prompt template formatting failed (%s), falling back to raw texts",
+                exc,
+            )
             return texts
 
-        assert len(formatted) == len(
-            texts
-        ), "Formatted texts count must match input texts"
+        assert len(formatted) == len(texts), (
+            "Formatted texts count must match input texts"
+        )
         return formatted
 
     def _format_query_text(self, query: str, task: str = "search") -> str:
@@ -340,7 +486,12 @@ class KnowledgeEmbedder:
             raise ValueError(f"No prompt template defined for task '{task}'")
         try:
             return template.format(query=query)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - operator prompt template; any failure must fall back
+            logger.warning(
+                "Query prompt template formatting failed for task '%s' (%s), falling back to raw query",
+                task,
+                exc,
+            )
             return query
 
     def embed_texts(
@@ -356,6 +507,9 @@ class KnowledgeEmbedder:
 
         Returns:
             List of embedding coordinate vectors (each length 768).
+
+        Raises:
+            ValueError: If the provider returns a vector whose length is not 768.
         """
         if not texts:
             return []
@@ -365,8 +519,22 @@ class KnowledgeEmbedder:
         all_embeddings: list[list[float]] = []
         for i in range(0, len(formatted_texts), self.batch_size):
             batch = formatted_texts[i : i + self.batch_size]
+            t0 = time.perf_counter()
             with self.slot_gate.batch_slot():
-                batch_vectors = self._client.embed_documents(batch)
+                batch_vectors = self._retry_embed_call(
+                    "embed_texts",
+                    lambda current_batch=batch: self._client.embed_documents(
+                        current_batch
+                    ),
+                )
+            elapsed = time.perf_counter() - t0
+            if elapsed > 5.0:
+                logger.warning(
+                    "Slow embedding batch (op=embed_texts, target=%s, batch_size=%d, elapsed_s=%.2f)",
+                    self.endpoint_url,
+                    len(batch),
+                    elapsed,
+                )
             for vec in batch_vectors:
                 if len(vec) != TARGET_VECTOR_DIMENSION:
                     logger.error(
@@ -433,7 +601,7 @@ class KnowledgeEmbedder:
         Returns:
             SparseVector with unit weights per distinct token.
         """
-        results: "Iterable[SparseEmbedding]" = self._sparse_client.query_embed(
+        results: Iterable[SparseEmbedding] = self._sparse_client.query_embed(
             prepare_sparse_text(query)
         )
         return self._to_sparse_vector(results.__iter__().__next__())
@@ -448,5 +616,19 @@ class KnowledgeEmbedder:
         Returns:
             768-dimensional dense vector coordinates.
         """
+        formatted_query = self._format_query_text(query, task=task)
+        t0 = time.perf_counter()
         with self.slot_gate.query_slot():
-            return self._client.embed_query(self._format_query_text(query, task=task))
+            vec = self._retry_embed_call(
+                "embed_query",
+                lambda: self._client.embed_query(formatted_query),
+            )
+        elapsed = time.perf_counter() - t0
+        if elapsed > 5.0:
+            logger.warning(
+                "Slow embedding query (op=embed_query, target=%s, task=%s, elapsed_s=%.2f)",
+                self.endpoint_url,
+                task,
+                elapsed,
+            )
+        return vec

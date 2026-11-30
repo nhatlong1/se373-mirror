@@ -283,6 +283,11 @@ class PendingActionStore:
             " ON pending_actions (workspace_id, conversation_id, proposed_at)"
         )
 
+    def close(self) -> None:
+        """Release the SQLite handle so an eval world's temp folder can be deleted (Windows locks files)."""
+        with self._lock:
+            self._db.close()
+
     def save(self, action: PendingAction) -> None:
         with self._lock, self._db:
             self._db.execute(

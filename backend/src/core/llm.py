@@ -1,4 +1,4 @@
-"""The one place that builds the chat model, from AgentConfig (model name, endpoint and key come from .env)."""
+"""The one place that builds the chat model from AgentConfig (model, endpoint, key, timeout, and retries)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ def build_chat_model(
     kwargs: dict[str, Any] = {
         "model": model or cfg.llm_model,
         "temperature": temperature,
+        "timeout": cfg.llm_timeout_seconds,
+        "max_retries": cfg.llm_max_retries,
     }
     if cfg.llm_base_url:
         kwargs["base_url"] = cfg.llm_base_url

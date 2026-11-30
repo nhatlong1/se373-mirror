@@ -11,7 +11,6 @@ from typing import Any
 
 from langchain_core.callbacks.base import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
-
 from observability.cost_calculator import calculate_cost
 
 
@@ -78,6 +77,11 @@ class Meter:
     collector: UsageCollector = field(default_factory=UsageCollector)
     turns: list[TurnUsage] = field(default_factory=list)
 
+    def reset(self) -> None:
+        """Clear accumulated turns for a new suite scope."""
+        self.turns.clear()
+        self.collector.current = None
+
     @contextmanager
     def turn(self, case_id: str) -> Iterator[TurnUsage]:
         usage = TurnUsage(case_id)
@@ -96,6 +100,7 @@ class Meter:
         tok = [float(x.total_tokens) for x in t]
         cost = [x.cost_usd for x in t]
         r = lambda v, n=4: None if v is None else round(v, n)  # noqa: E731
+        slowest = sorted(t, key=lambda x: x.latency_s, reverse=True)[:5]
         return {
             "turns": len(t),
             "llm_calls": sum(x.llm_calls for x in t),
@@ -109,6 +114,11 @@ class Meter:
             "tokens_p95": r(percentile(tok, 95), 1),
             "latency_s_avg": r(mean(lat)),
             "latency_s_p95": r(percentile(lat, 95)),
+            "latency_s_max": r(max(lat)) if lat else None,
+            "slowest_turns": [
+                {"case_id": x.case_id, "latency_s": round(x.latency_s, 4), "llm_calls": x.llm_calls}
+                for x in slowest
+            ],
         }
 
 

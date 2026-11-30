@@ -1,11 +1,12 @@
 """Tests for customer profile REST endpoints, tenant isolation, and audit logging."""
 
 import os
+
 from fastapi.testclient import TestClient
 
+from api.v1.endpoints.profile import get_profile_store
 from main import app
 from memory.customer_profile import CustomerProfile, CustomerProfileStore
-from api.v1.endpoints.profile import get_profile_store
 
 client = TestClient(app)
 

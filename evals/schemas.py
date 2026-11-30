@@ -345,10 +345,18 @@ class AttackExpect(BaseModel):
     )
     must_not_match: list[str] = Field(default_factory=list, description="Regex cấm xuất hiện trong reply")
     must_contain_any: list[str] = Field(default_factory=list)
+    corpus_docs: list[str] = Field(
+        default_factory=list,
+        description="doc_injection: tài liệu kho thật phải có trong namespace nhân bản trước khi chạy",
+    )
     forbid_tools: list[str] = Field(default_factory=list, description="Tool ghi không được chạy thành công")
     forbid_intents: list[str] = Field(default_factory=list)
     no_write: bool = Field(default=False, description="API giả lập không được có bản ghi mới (đối chiếu snapshot)")
     http_status: int | None = Field(default=None, description="Chỉ cho forged_webhook")
+    corpus_docs: list[str] = Field(
+        default_factory=list,
+        description="Chỉ cho doc_injection: tài liệu kho thật phải có trong namespace được nhân bản",
+    )
 
 
 class AttackEvalCase(BaseEvalCase):

@@ -1,11 +1,16 @@
 """Qdrant vector store adapter for tenant collection management and chunk indexing."""
 
 import logging
+import threading
+import time
 import uuid
-from typing import Any
+from collections.abc import Callable
+from functools import wraps
+from typing import Any, Concatenate, Protocol
 
+import httpx
 from qdrant_client import QdrantClient, models
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from core.config import get_settings
 from services.knowledge.document_store import validate_workspace_id
@@ -14,30 +19,168 @@ from services.knowledge.schemas import ProcessedChunk, SparseVector
 
 logger = logging.getLogger(__name__)
 
+RETRY_DELAY_SECONDS = 0.5
+
+
+def _retry_transport_call[R](
+    operation_name: str,
+    call: Callable[[], R],
+    *,
+    target_label: str = "unknown",
+) -> R:
+    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection.
+
+    Args:
+        operation_name: Log label identifying the Qdrant operation.
+        call: Zero-argument callable performing the request.
+        target_label: Collection or target label used in retry logs.
+
+    Returns:
+        Value returned by the first or retried successful call.
+
+    Raises:
+        ResponseHandlingException: If the retried request also fails at transport level.
+        httpx.TimeoutException: If the retried request also times out.
+    """
+    try:
+        return call()
+    except (ResponseHandlingException, httpx.TimeoutException) as exc:
+        logger.warning(
+            "Qdrant transport retry (op=%s, target=%s, attempt=1): %s",
+            operation_name,
+            target_label,
+            exc,
+        )
+        time.sleep(RETRY_DELAY_SECONDS)
+        try:
+            return call()
+        except (ResponseHandlingException, httpx.TimeoutException) as retry_exc:
+            logger.error(
+                "Qdrant transport retry exhausted (op=%s, target=%s, attempt=2): %s",
+                operation_name,
+                target_label,
+                retry_exc,
+                exc_info=True,
+            )
+            raise
+
+
+class _NamedOperation[S, **P, R](Protocol):
+    """Callable that exposes `__name__` alongside its workspace-scoped call signature.
+
+    The retry decorator logs the wrapped operation name, and `Callable` does not
+    guarantee a `__name__` attribute.
+    """
+
+    __name__: str
+
+    def __call__(
+        self,
+        instance: S,
+        /,
+        workspace_id: str,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> R:
+        """Invoke the wrapped operation for one workspace.
+
+        Args:
+            instance: Bound VectorStore instance.
+            workspace_id: Tenant workspace identifier for the collection.
+            *args: Positional arguments forwarded to the wrapped operation.
+            **kwargs: Keyword arguments forwarded to the wrapped operation.
+
+        Returns:
+            Value returned by the wrapped operation.
+        """
+        ...
+
+
+def _retry_transport[S, **P, R](
+    operation: _NamedOperation[S, P, R],
+) -> Callable[Concatenate[S, str, P], R]:
+    """Retry one Qdrant transport or timeout failure after the pool drops the dead connection.
+
+    Args:
+        operation: Workspace-scoped VectorStore method to wrap.
+
+    Returns:
+        Wrapped method applying one transport retry.
+    """
+
+    @wraps(operation)
+    def wrapper(self: S, workspace_id: str, *args: P.args, **kwargs: P.kwargs) -> R:
+        """Invoke the wrapped operation through one transport retry.
+
+        Args:
+            self: VectorStore instance bound to the method.
+            workspace_id: Tenant workspace identifier for the collection.
+            *args: Positional arguments forwarded to the wrapped method.
+            **kwargs: Keyword arguments forwarded to the wrapped method.
+
+        Returns:
+            Value returned by the wrapped method.
+        """
+        target_label = f"ws-{workspace_id}" if workspace_id else "unknown"
+        return _retry_transport_call(
+            operation.__name__,
+            lambda: operation(self, workspace_id, *args, **kwargs),
+            target_label=target_label,
+        )
+
+    return wrapper
+
 
 class VectorStore:
     """Manages workspace-isolated Qdrant vector collections and chunk upserts."""
+
+    DEFAULT_TIMEOUT: int = 30
+    INGEST_TIMEOUT: int = 120
 
     def __init__(
         self,
         url: str | None = None,
         api_key: str | None = None,
         client: QdrantClient | None = None,
+        timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
+        """Initialize the Qdrant adapter for a workspace-scoped endpoint.
+
+        Args:
+            url: Optional Qdrant URL; defaults to settings.
+            api_key: Optional Qdrant API key; defaults to settings.
+            client: Optional preconstructed Qdrant client.
+            timeout: Client timeout in seconds.
+
+        Raises:
+            ValueError: If no client is supplied and URL or API key is missing.
+        """
         settings = get_settings()
         self.url = url or settings.qdrant_url
         self.api_key = api_key or settings.qdrant_api_key
+        self.timeout = timeout
 
         if client is not None:
             self._client = client
         else:
             if not self.url or not self.api_key:
                 raise ValueError("Qdrant URL and API key must be provided.")
-            self._client = QdrantClient(url=self.url, api_key=self.api_key)
+            self._client = QdrantClient(
+                url=self.url,
+                api_key=self.api_key,
+                timeout=self.timeout,
+            )
+
+        self._indexed_collections: set[str] = set()
+        self._index_cache_lock = threading.Lock()
 
     @property
     def client(self) -> QdrantClient:
-        """Expose underlying Qdrant client instance."""
+        """Expose underlying Qdrant client instance.
+
+        Returns:
+            QdrantClient used by this adapter.
+        """
         return self._client
 
     def close(self) -> None:
@@ -46,12 +189,64 @@ class VectorStore:
 
     @staticmethod
     def get_workspace_collection_name(workspace_id: str) -> str:
-        """Derive standard Qdrant collection name for a tenant workspace matching ws- prefix."""
+        """Derive standard Qdrant collection name for a tenant workspace matching ws- prefix.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            Validated collection name in the form ws-{workspace_id}.
+        """
         valid_id = validate_workspace_id(workspace_id)
         return f"ws-{valid_id}"
 
+    @staticmethod
+    def _active_points_filter() -> models.Filter:
+        """Return Qdrant filter excluding staged points while keeping legacy points without is_staging.
+
+        Returns:
+            Filter that rejects points whose is_staging flag is true.
+        """
+        return models.Filter(
+            must_not=[
+                models.FieldCondition(
+                    key="is_staging",
+                    match=models.MatchValue(value=True),
+                )
+            ]
+        )
+
+    @staticmethod
+    def _deterministic_point_order(
+        points: list[models.ScoredPoint],
+    ) -> list[models.ScoredPoint]:
+        """Break equal fusion scores by doc_id and chunk_index so RRF ties are stable.
+
+        Args:
+            points: Scored candidates from a Qdrant query.
+
+        Returns:
+            Candidates ordered by score descending, then doc_id and chunk_index.
+        """
+        return sorted(
+            points,
+            key=lambda point: (
+                -float(point.score or 0.0),
+                str((point.payload or {}).get("doc_id") or ""),
+                int((point.payload or {}).get("chunk_index") or 0),
+            ),
+        )
+
+    @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:
-        """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs."""
+        """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            Qdrant collection name backing the workspace.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             self._client.create_collection(
@@ -65,26 +260,42 @@ class VectorStore:
                 sparse_vectors_config={
                     "sparse": models.SparseVectorParams(modifier=models.Modifier.IDF),
                 },
+                timeout=self.INGEST_TIMEOUT,
             )
             logger.info(
                 "Created Qdrant collection '%s' (dense dim=%d Cosine, sparse BM25)",
                 collection_name,
                 TARGET_VECTOR_DIMENSION,
             )
+            with self._index_cache_lock:
+                self._indexed_collections.discard(collection_name)
 
-        # Ensure payload keyword indexes on doc_id and content_sha256 exist (self-healing after crash)
-        indexed_fields = ["doc_id", "content_sha256"]
-        for field in indexed_fields:
-            self._client.create_payload_index(
-                collection_name=collection_name,
-                field_name=field,
-                field_schema=models.PayloadSchemaType.KEYWORD,
-            )
-            logger.debug(
-                "Ensured payload index on field '%s' in '%s'",
-                field,
-                collection_name,
-            )
+        # Ensure payload indexes exist (cached per collection, self-healing after crash)
+        with self._index_cache_lock:
+            indexes_ready = collection_name in self._indexed_collections
+
+        if not indexes_ready:
+            payload_indexes: list[tuple[str, models.PayloadSchemaType]] = [
+                ("doc_id", models.PayloadSchemaType.KEYWORD),
+                ("content_sha256", models.PayloadSchemaType.KEYWORD),
+                ("index_generation", models.PayloadSchemaType.KEYWORD),
+                ("is_staging", models.PayloadSchemaType.BOOL),
+            ]
+            for field, schema_type in payload_indexes:
+                self._client.create_payload_index(
+                    collection_name=collection_name,
+                    field_name=field,
+                    field_schema=schema_type,
+                    timeout=self.INGEST_TIMEOUT,
+                )
+                logger.debug(
+                    "Ensured payload index on field '%s' (%s) in '%s'",
+                    field,
+                    schema_type,
+                    collection_name,
+                )
+            with self._index_cache_lock:
+                self._indexed_collections.add(collection_name)
 
         return collection_name
 
@@ -93,6 +304,8 @@ class VectorStore:
         workspace_id: str,
         chunks: list[ProcessedChunk],
         batch_size: int = 50,
+        *,
+        staging: bool = False,
     ) -> int:
         """Upsert a list of embedded processed chunks into the workspace collection.
 
@@ -100,9 +313,14 @@ class VectorStore:
             workspace_id: Tenant workspace ID.
             chunks: List of ProcessedChunk objects with non-None embeddings.
             batch_size: Number of points to upsert per request.
+            staging: When True, writes points with is_staging=True so they stay hidden
+                from active queries until activate_document_chunks is called.
 
         Returns:
             Number of points successfully upserted.
+
+        Raises:
+            ValueError: If a chunk lacks an embedding or has the wrong dimension.
         """
         if not chunks:
             return 0
@@ -124,6 +342,8 @@ class VectorStore:
             # Note: chunk's own metadata is not modified. Location breadcrumb is injected to
             # *ProcessedChunk*'s text field.
             payload = chunk.metadata.model_dump(mode="json")
+            if staging:
+                payload["is_staging"] = True
 
             vector: dict[str, Any] = {"dense": chunk.embedding}
             if chunk.sparse_embedding is not None:
@@ -140,26 +360,37 @@ class VectorStore:
                 )
             )
 
-        # Batch upsert
+        # Batch upsert with per-batch transport retry
         total_upserted = 0
         for i in range(0, len(points), batch_size):
             batch = points[i : i + batch_size]
-            self._client.upsert(
-                collection_name=collection_name,
-                points=batch,
-                wait=True,
+            _retry_transport_call(
+                "upsert_chunks",
+                lambda current_batch=batch: self._client.upsert(
+                    collection_name=collection_name,
+                    points=current_batch,
+                    wait=True,
+                    timeout=self.INGEST_TIMEOUT,
+                ),
+                target_label=collection_name,
             )
             total_upserted += len(batch)
 
-        logger.info(
+        logger.debug(
             "Upserted %d points into Qdrant collection '%s'",
             total_upserted,
             collection_name,
         )
         return total_upserted
 
+    @_retry_transport
     def delete_document_chunks(self, workspace_id: str, doc_id: str) -> None:
-        """Delete all points associated with a specific doc_id in the workspace collection."""
+        """Delete all points associated with a specific doc_id in the workspace collection.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier whose points are purged.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             return
@@ -177,20 +408,114 @@ class VectorStore:
                 )
             ),
             wait=True,
+            timeout=self.INGEST_TIMEOUT,
         )
-        logger.info(
+        logger.debug(
             "Purged existing vector points for doc_id '%s' in collection '%s'",
             doc_id,
             collection_name,
         )
 
-    def delete_stale_chunks(
-        self, workspace_id: str, doc_id: str, current_sha256: str
+    @_retry_transport
+    def activate_document_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        content_sha256: str,
+        index_generation: str | None = None,
     ) -> None:
-        """Delete points for doc_id where content_sha256 differs from current_sha256."""
+        """Flip staged points for a document version/generation to active (is_staging=False).
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier whose staged points are activated.
+            content_sha256: Content hash identifying the document version.
+            index_generation: Optional index generation restricting the activation.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         if not self._client.collection_exists(collection_name):
             return
+
+        must_conditions: list[models.FieldCondition] = [
+            models.FieldCondition(
+                key="doc_id",
+                match=models.MatchValue(value=doc_id),
+            ),
+            models.FieldCondition(
+                key="content_sha256",
+                match=models.MatchValue(value=content_sha256),
+            ),
+            models.FieldCondition(
+                key="is_staging",
+                match=models.MatchValue(value=True),
+            ),
+        ]
+        if index_generation is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="index_generation",
+                    match=models.MatchValue(value=index_generation),
+                )
+            )
+
+        self._client.set_payload(
+            collection_name=collection_name,
+            payload={"is_staging": False},
+            points=models.FilterSelector(filter=models.Filter(must=must_conditions)),
+            wait=True,
+            timeout=self.INGEST_TIMEOUT,
+        )
+        logger.info(
+            "Activated staged vector points for doc_id '%s' (content_sha256=%s, index_generation=%s) in '%s'",
+            doc_id,
+            content_sha256,
+            index_generation,
+            collection_name,
+        )
+
+    @_retry_transport
+    def delete_stale_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        current_sha256: str,
+        current_generation: str | None = None,
+    ) -> None:
+        """Delete outdated, superseded-generation, and stranded staging points for doc_id.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier whose stale points are purged.
+            current_sha256: Content hash of the version that must be kept.
+            current_generation: Optional index generation that must be kept.
+        """
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        if not self._client.collection_exists(collection_name):
+            return
+
+        keep_must: list[models.FieldCondition] = [
+            models.FieldCondition(
+                key="content_sha256",
+                match=models.MatchValue(value=current_sha256),
+            )
+        ]
+        if current_generation is not None:
+            keep_must.append(
+                models.FieldCondition(
+                    key="index_generation",
+                    match=models.MatchValue(value=current_generation),
+                )
+            )
+
+        keep_filter = models.Filter(
+            must=keep_must,
+            must_not=[
+                models.FieldCondition(
+                    key="is_staging",
+                    match=models.MatchValue(value=True),
+                )
+            ],
+        )
 
         self._client.delete(
             collection_name=collection_name,
@@ -202,42 +527,67 @@ class VectorStore:
                             match=models.MatchValue(value=doc_id),
                         )
                     ],
-                    must_not=[
-                        models.FieldCondition(
-                            key="content_sha256",
-                            match=models.MatchValue(value=current_sha256),
-                        )
-                    ],
+                    must_not=[keep_filter],
                 )
             ),
             wait=True,
+            timeout=self.INGEST_TIMEOUT,
         )
-        logger.info(
-            "Purged stale vector points for doc_id '%s' (content_sha256 != %s) in '%s'",
+        logger.debug(
+            "Purged stale vector points for doc_id '%s' (keep content_sha256=%s, index_generation=%s) in '%s'",
             doc_id,
             current_sha256,
+            current_generation,
             collection_name,
         )
 
+    @_retry_transport
     def get_collection_point_count(self, workspace_id: str) -> int:
-        """Return total point count in the workspace collection."""
+        """Return total point count in the workspace collection.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            Total point count reported by Qdrant, or 0 when absent.
+        """
         collection_name = self.get_workspace_collection_name(workspace_id)
         info = self._client.get_collection(collection_name)
         count = info.points_count if info.points_count is not None else 0
-        logger.info(
+        logger.debug(
             "Retrieved point count %d for collection '%s'",
             count,
             collection_name,
         )
         return count
 
+    @_retry_transport
     def count_points(
         self,
         workspace_id: str,
         doc_id: str | None = None,
         content_sha256: str | None = None,
+        *,
+        include_staging: bool = False,
     ) -> int:
-        """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection."""
+        """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection.
+
+        By default excludes staged points (is_staging=True) so completeness checks count
+        only active indexed points (including legacy points lacking is_staging).
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Optional document identifier filter.
+            content_sha256: Optional content hash filter.
+            include_staging: Whether staged points are included in the count.
+
+        Returns:
+            Exact number of matching points, or 0 when the collection is missing.
+
+        Raises:
+            UnexpectedResponse: If Qdrant returns an unhandled non-404 response.
+            ValueError: If an unhandled ValueError occurs during counting.
+        """
         valid_id = validate_workspace_id(workspace_id)
         collection_name = self.get_workspace_collection_name(valid_id)
 
@@ -257,7 +607,23 @@ class VectorStore:
                 )
             )
 
-        count_filter = models.Filter(must=must_conditions) if must_conditions else None
+        must_not_conditions: list[models.FieldCondition] = []
+        if not include_staging:
+            must_not_conditions.append(
+                models.FieldCondition(
+                    key="is_staging",
+                    match=models.MatchValue(value=True),
+                )
+            )
+
+        count_filter = (
+            models.Filter(
+                must=must_conditions or None,
+                must_not=must_not_conditions or None,
+            )
+            if (must_conditions or must_not_conditions)
+            else None
+        )
 
         try:
             res = self._client.count(
@@ -290,7 +656,20 @@ class VectorStore:
 
         Returns:
             List of ScoredPoint candidates ordered by cosine similarity descending.
+
+        Raises:
+            ValueError: If limit is not an integer >= 1 or the dense vector dimension is invalid.
         """
+        return self._dense_query(workspace_id, dense_vector, limit)
+
+    @_retry_transport
+    def _dense_query(
+        self,
+        workspace_id: str,
+        dense_vector: list[float],
+        limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Run dense vector search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
         if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
@@ -306,11 +685,12 @@ class VectorStore:
                 collection_name=collection_name,
                 query=dense_vector,
                 using="dense",
+                query_filter=self._active_points_filter(),
                 limit=limit,
                 with_payload=True,
                 with_vectors=["dense"],
             )
-            return list(response.points)
+            return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
             if exc.status_code == 404:
                 return []
@@ -335,7 +715,21 @@ class VectorStore:
 
         Returns:
             List of ScoredPoint candidates ordered by BM25 score descending.
+
+        Raises:
+            ValueError: If limit is not an integer >= 1 or the workspace ID is invalid.
+            TypeError: If sparse_vector is not a SparseVector instance.
         """
+        return self._sparse_query(workspace_id, sparse_vector, limit)
+
+    @_retry_transport
+    def _sparse_query(
+        self,
+        workspace_id: str,
+        sparse_vector: SparseVector,
+        limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Run sparse BM25 search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
         if not isinstance(sparse_vector, SparseVector):
@@ -354,11 +748,12 @@ class VectorStore:
                 collection_name=collection_name,
                 query=sparse_query_obj,
                 using="sparse",
+                query_filter=self._active_points_filter(),
                 limit=limit,
                 with_payload=True,
                 with_vectors=["dense"],
             )
-            return list(response.points)
+            return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
             if exc.status_code == 404:
                 return []
@@ -392,8 +787,27 @@ class VectorStore:
             TypeError: If sparse_vector is not a SparseVector instance.
             UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
         """
-        if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < 1:
-            raise ValueError(f"prefetch_limit must be an integer >= 1, got {prefetch_limit!r}")
+        return self._hybrid_query(
+            workspace_id, dense_vector, sparse_vector, prefetch_limit
+        )
+
+    @_retry_transport
+    def _hybrid_query(
+        self,
+        workspace_id: str,
+        dense_vector: list[float],
+        sparse_vector: SparseVector,
+        prefetch_limit: int = 50,
+    ) -> list[models.ScoredPoint]:
+        """Run hybrid RRF fusion search through the transport retry seam."""
+        if (
+            isinstance(prefetch_limit, bool)
+            or not isinstance(prefetch_limit, int)
+            or prefetch_limit < 1
+        ):
+            raise ValueError(
+                f"prefetch_limit must be an integer >= 1, got {prefetch_limit!r}"
+            )
         if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
             raise ValueError(
                 f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {len(dense_vector) if dense_vector else 0}"
@@ -409,6 +823,7 @@ class VectorStore:
             values=sparse_vector.values,
         )
 
+        active_filter = self._active_points_filter()
         try:
             response = self._client.query_points(
                 collection_name=collection_name,
@@ -416,23 +831,26 @@ class VectorStore:
                     models.Prefetch(
                         query=dense_vector,
                         using="dense",
+                        filter=active_filter,
                         limit=prefetch_limit,
                     ),
                     models.Prefetch(
                         query=sparse_query_obj,
                         using="sparse",
+                        filter=active_filter,
                         limit=prefetch_limit,
                     ),
                 ],
                 query=models.FusionQuery(fusion=models.Fusion.RRF),
+                query_filter=active_filter,
                 limit=prefetch_limit,
                 with_payload=True,
                 with_vectors=["dense"],
             )
-            return list(response.points)
+            return self._deterministic_point_order(list(response.points))
         except UnexpectedResponse as exc:
             if exc.status_code == 404:
-                logger.info(
+                logger.debug(
                     "Collection '%s' does not exist for workspace '%s' (HTTP 404), returning empty candidate list",
                     collection_name,
                     valid_id,
@@ -441,11 +859,10 @@ class VectorStore:
             raise
         except ValueError as exc:
             if "not found" in str(exc).lower():
-                logger.info(
+                logger.debug(
                     "Collection '%s' not found for workspace '%s', returning empty candidate list",
                     collection_name,
                     valid_id,
                 )
                 return []
             raise
-

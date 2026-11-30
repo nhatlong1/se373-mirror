@@ -6,7 +6,7 @@ This document catalogues the data validation schemas used across the API, depend
 
 The schemas are partitioned across the following modules:
 
-### 1. Base schemas (src/schemas/base.py)
+### 1. Base schemas (src/core/base_schema.py)
 
 Detailed documentation: [base.md](schemas/base.md)
 

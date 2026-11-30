@@ -13,6 +13,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from services.knowledge.vector_store import VectorStore
+
 # Add src/ to python path to resolve modules
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "src"))
@@ -101,7 +103,9 @@ async def ingest_workspace_async(
     ) as session:
         loop = asyncio.get_running_loop()
 
-        async def process_file(file_path: Path) -> DocumentIngestionStatus:
+        async def process_file(
+            idx: int, total: int, file_path: Path
+        ) -> DocumentIngestionStatus:
             try:
                 rel_path = file_path.resolve().relative_to(ws_dir.resolve()).as_posix()
                 norm_doc_id = normalize_doc_id(rel_path)
@@ -127,10 +131,15 @@ async def ingest_workspace_async(
                     error=str(exc),
                 )
 
-            print(f"[{ws_name}] Processed {file_path}. {doc_status.status}")
+            print(
+                f"[{idx + 1}/{total}] [{ws_name}] Processed {file_path}. {doc_status.status}"
+            )
             return doc_status
 
-        child_tasks = [asyncio.create_task(process_file(f)) for f in candidate_files]
+        child_tasks = [
+            asyncio.create_task(process_file(i, len(candidate_files), f))
+            for i, f in enumerate(candidate_files)
+        ]
         doc_statuses = await asyncio.gather(*child_tasks)
 
     for doc_status in doc_statuses:
@@ -215,6 +224,7 @@ async def async_main(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         embedder=embedder,
         document_store=doc_store,
+        vector_store=VectorStore(timeout=120),
         embedding_limit=args.embed_limit,
     )
 

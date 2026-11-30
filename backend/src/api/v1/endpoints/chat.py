@@ -20,9 +20,10 @@ from fastapi import APIRouter, Query, status
 from pydantic import Field
 
 from agents.orchestrator import BizCareOrchestrator
-from core.exceptions import AppException, BadRequestError
+from core.base_schema import BaseSchema
+from core.config import ConfigError, require_configured_workspace
+from core.exceptions import AppException, BadRequestError, ForbiddenError
 from memory.thread import assert_tenant_access, build_thread_id
-from schemas.base import BaseSchema
 from schemas.ticket import (
     Category,
     Channel,
@@ -119,6 +120,10 @@ _lock = threading.Lock()
 
 def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
     """One orchestrator per workspace (graph compiled once). Tests can patch this function."""
+    try:
+        require_configured_workspace(workspace_id)
+    except ConfigError as exc:
+        raise ForbiddenError(detail=str(exc)) from exc
     with _lock:
         if workspace_id not in _orchestrators:
             _orchestrators[workspace_id] = BizCareOrchestrator(workspace_id)

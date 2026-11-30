@@ -7,7 +7,7 @@ import pytest
 
 from services.knowledge.normalizer import DocumentNormalizer
 
-RESOURCES_DIR = Path(__file__).parent / "resources"
+RESOURCES_DIR = Path(__file__).parent.parent / "resources"
 SAMPLE_PDF_PATH = RESOURCES_DIR / "facility_rules.pdf"
 SAMPLE_MD_PATH = RESOURCES_DIR / "faq_membership.md"
 SAMPLE_HTML_PATH = RESOURCES_DIR / "19-huong-dan-cham-soc-hoa.html"
@@ -50,7 +50,7 @@ class TestDocumentNormalizer:
             "pymupdf4llm.to_markdown", return_value="# Extracted Heading\n\nParagraph"
         ) as mock_conv:
             output = normalizer.normalize_pdf(dummy_pdf)
-            mock_conv.assert_called_once_with(str(dummy_pdf))
+            mock_conv.assert_called_once_with(str(dummy_pdf), use_ocr=False)
             assert output == "# Extracted Heading\n\nParagraph"
 
     def test_normalize_pdf_extracts_headings_and_tables(

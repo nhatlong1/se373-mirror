@@ -21,7 +21,6 @@ from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.manager import ConversationMemoryManager  # noqa: E402
 from memory.sanitizer import scan_for_unmasked_pii  # noqa: E402
 from memory.state import ConversationState  # noqa: E402
-
 from tools.api_client import BusinessApiClient  # noqa: E402
 from tools.confirmation import ConfirmationGate, PendingActionStore  # noqa: E402
 from tools.identity import IdentityGuard  # noqa: E402

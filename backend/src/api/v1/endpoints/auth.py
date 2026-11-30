@@ -5,6 +5,7 @@ Provides registration, login, session validation, and multi-tenant workspace pro
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Annotated
 
@@ -16,11 +17,11 @@ from schemas.auth import (
     LoginRequest,
     RegisterRequest,
     User,
-    UserRole,
     WorkspaceCreateRequest,
     WorkspaceInfo,
 )
-from services.auth import AuthService, slugify_workspace_name
+from services.auth import AuthService
+from services.workspace_provisioning import WorkspaceProvisioner
 
 logger = logging.getLogger("bizcare.api.auth")
 router = APIRouter()
@@ -30,40 +31,41 @@ router = APIRouter()
     "/register",
     response_model=AuthResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Đăng ký tài khoản người dùng mới (chủ DN / nhân viên / khách)",
+    summary="Register a new user account (owner, staff, or customer)",
 )
 async def register(
     payload: RegisterRequest,
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> AuthResponse:
     """Register a new user account, optionally provision an initial owner workspace, and return active session."""
-    user = auth_service.register_user(
+    token, user, workspaces, created_workspace = await asyncio.to_thread(
+        auth_service.register_user_with_workspace,
         username=payload.username,
         email=payload.email,
         password=payload.password,
         role=payload.role,
         full_name=payload.full_name,
+        initial_workspace_id=payload.initial_workspace_id,
+        initial_workspace_name=payload.initial_workspace_name,
     )
 
-    if user.role == UserRole.OWNER and (
-        payload.initial_workspace_name or payload.initial_workspace_id
-    ):
-        ws_name = (
-            payload.initial_workspace_name or payload.initial_workspace_id or ""
-        ).strip()
-        ws_id = payload.initial_workspace_id or slugify_workspace_name(ws_name)
-        auth_service.create_workspace(
-            user=user,
-            payload=WorkspaceCreateRequest(
-                workspace_id=ws_id,
-                name=ws_name,
-            ),
-        )
+    if created_workspace is not None:
+        provisioner = WorkspaceProvisioner()
+        try:
+            await provisioner.provision(
+                workspace_id=created_workspace.workspace_id,
+                name=created_workspace.name,
+                greeting=created_workspace.greeting,
+                hotline=created_workspace.hotline,
+            )
+        except Exception:
+            await asyncio.to_thread(
+                auth_service.rollback_registration,
+                user.user_id,
+                created_workspace.workspace_id,
+            )
+            raise
 
-    token, _, workspaces = auth_service.authenticate(
-        username_or_email=payload.username,
-        password=payload.password,
-    )
     return AuthResponse(token=token, user=user, workspaces=workspaces)
 
 
@@ -71,14 +73,15 @@ async def register(
     "/login",
     response_model=AuthResponse,
     status_code=status.HTTP_200_OK,
-    summary="Đăng nhập tài khoản và nhận bearer token",
+    summary="Log in and issue a bearer session token",
 )
 async def login(
     payload: LoginRequest,
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> AuthResponse:
     """Authenticate with username or email and return active session token and accessible workspaces."""
-    token, user, workspaces = auth_service.authenticate(
+    token, user, workspaces = await asyncio.to_thread(
+        auth_service.authenticate,
         username_or_email=payload.username_or_email,
         password=payload.password,
     )
@@ -88,7 +91,7 @@ async def login(
 @router.get(
     "/me",
     response_model=User,
-    summary="Lấy thông tin tài khoản hiện tại từ bearer token",
+    summary="Get current user profile from bearer token",
 )
 async def get_me(
     current_user: Annotated[User, Depends(get_current_user)],
@@ -106,21 +109,24 @@ workspaces_router = APIRouter()
 @workspaces_router.get(
     "",
     response_model=list[WorkspaceInfo],
-    summary="Liệt kê các workspace mà tài khoản có quyền truy cập",
+    summary="List workspaces accessible to the authenticated user",
 )
 async def list_workspaces(
     current_user: Annotated[User, Depends(get_current_user)],
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> list[WorkspaceInfo]:
     """List workspaces bound to the authenticated user."""
-    return auth_service.list_user_workspaces(current_user.user_id)
+    return await asyncio.to_thread(
+        auth_service.list_user_workspaces,
+        current_user.user_id,
+    )
 
 
 @workspaces_router.post(
     "",
     response_model=WorkspaceInfo,
     status_code=status.HTTP_201_CREATED,
-    summary="Tạo workspace mới (chỉ dành cho Chủ doanh nghiệp)",
+    summary="Create a new workspace (business owners only)",
 )
 async def create_workspace(
     payload: WorkspaceCreateRequest,
@@ -128,4 +134,23 @@ async def create_workspace(
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> WorkspaceInfo:
     """Provision a new workspace owned by the authenticated business owner."""
-    return auth_service.create_workspace(user=current_user, payload=payload)
+    workspace = await asyncio.to_thread(
+        auth_service.create_workspace,
+        user=current_user,
+        payload=payload,
+    )
+    provisioner = WorkspaceProvisioner()
+    try:
+        await provisioner.provision(
+            workspace_id=workspace.workspace_id,
+            name=workspace.name,
+            greeting=workspace.greeting,
+            hotline=workspace.hotline,
+        )
+    except Exception:
+        await asyncio.to_thread(
+            auth_service.delete_workspace,
+            workspace.workspace_id,
+        )
+        raise
+    return workspace

@@ -145,6 +145,25 @@ class TooManyRequestsError(AppException):
         )
 
 
+class PayloadTooLargeError(AppException):
+    """Raised when an uploaded payload exceeds the configured maximum size."""
+
+    def __init__(
+        self,
+        detail: str | None = "Payload Too Large",
+        invalid_params: List[Dict[str, Any]] | None = None,
+        headers: Dict[str, str] | None = None,
+    ) -> None:
+        """Initialize 413 Payload Too Large exception."""
+        super().__init__(
+            status_code=413,
+            title="Payload Too Large",
+            detail=detail,
+            invalid_params=invalid_params,
+            headers=headers,
+        )
+
+
 def _build_error_response(
     status_code: int,
     title: str,
@@ -266,15 +285,30 @@ async def queue_full_exception_handler(
     )
 
 
+async def invalid_doc_id_exception_handler(
+    request: Request,
+    exc: Any,
+) -> JSONResponse:
+    """Handle domain InvalidDocIdError mapping to HTTP 400 with RFC 9457 error envelope."""
+    return _build_error_response(
+        status_code=400,
+        title="Bad Request",
+        detail=str(exc),
+        instance=request.url.path,
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register all centralized RFC 9457 exception handlers on the app."""
     from services.knowledge.admission import QueueFullError
+    from services.knowledge.document_store import InvalidDocIdError
 
     handler_map: Dict[Any, Callable[..., Any]] = {
         AppException: app_exception_handler,
         StarletteHTTPException: http_exception_handler,
         RequestValidationError: validation_exception_handler,
         QueueFullError: queue_full_exception_handler,
+        InvalidDocIdError: invalid_doc_id_exception_handler,
         Exception: unhandled_exception_handler,
     }
     for exc_cls, handler in handler_map.items():

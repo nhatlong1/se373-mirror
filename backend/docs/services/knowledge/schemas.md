@@ -7,7 +7,7 @@ This document provides comprehensive specifications for the data contracts, life
 The `services.knowledge.schemas` module declares all structured entities used throughout the ingestion pipeline, SeaweedFS S3 object store versioning, and Qdrant vector database indexing. All model classes inherit from `BaseSchema`, enforcing whitespace stripping and forbidding undocumented fields.
 
 - Source path: [src/services/knowledge/schemas.py](../../../src/services/knowledge/schemas.py)
-- Dependencies: `enum.StrEnum`, `typing.Any`, `pydantic.Field`, [src/schemas/base.py](../../../src/schemas/base.py)
+- Dependencies: `enum.StrEnum`, `typing.Any`, `pydantic.Field`, [src/core/base_schema.py](../../../src/core/base_schema.py)
 
 ---
 

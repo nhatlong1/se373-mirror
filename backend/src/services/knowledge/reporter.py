@@ -3,8 +3,9 @@
 import asyncio
 import logging
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Callable, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from services.knowledge.schemas import (
     STAGE_SEQUENCES,
@@ -118,11 +119,25 @@ class ThreadSafeReporter:
         self._lock = threading.Lock()
 
     def _next_seq(self) -> int:
+        """Return the next monotonic event sequence number.
+
+        Returns:
+            Incremented sequence number unique to this reporter.
+        """
         with self._lock:
             self._seq += 1
             return self._seq
 
     def _compute_stage_indices(self, stage: OperationStage) -> tuple[int, int]:
+        """Resolve the zero-based stage position and total stage count.
+
+        Args:
+            stage: Stage to locate within the operation's stage sequence.
+
+        Returns:
+            Tuple of (stage index, stage count), defaulting the index to 0
+            when the stage is not part of the sequence.
+        """
         count = len(self._stages)
         try:
             index = self._stages.index(stage)
@@ -131,10 +146,19 @@ class ThreadSafeReporter:
         return index, count
 
     def _safe_dispatch(self, event: OperationEvent) -> None:
+        """Invoke the event callback while swallowing and logging callback failures.
+
+        Args:
+            event: Event to hand to the registered callback.
+        """
         try:
             self.on_event(event)
         except Exception:
-            logger.exception("Swallowed unhandled exception in on_event callback for op %s", self.op_id)
+            logger.warning(
+                "Swallowed unhandled exception in on_event callback for op %s",
+                self.op_id,
+                exc_info=True,
+            )
 
     def _create_event(
         self,
@@ -147,6 +171,20 @@ class ThreadSafeReporter:
         doc_state: DocumentState | None = None,
         version: int | None = None,
     ) -> OperationEvent:
+        """Build a fully populated operation event with the next sequence number.
+
+        Args:
+            status: OperationStatus carried by the event.
+            stage: Stage the operation has reached.
+            progress: Optional tuple of (current, total) progress units.
+            failed_stage: The stage at which failure occurred, if failed.
+            error: ErrorInfo domain error detail if failed.
+            doc_state: Resulting DocumentState if modified.
+            version: Revision number if stored.
+
+        Returns:
+            Immutable OperationEvent ready for dispatch.
+        """
         seq = self._next_seq()
         stage_index, stage_count = self._compute_stage_indices(stage)
         return OperationEvent(
@@ -169,6 +207,11 @@ class ThreadSafeReporter:
         )
 
     def _dispatch_event(self, event: OperationEvent) -> None:
+        """Schedule the event on the target loop unless that loop is closed.
+
+        Args:
+            event: Event to deliver through the loop callback bridge.
+        """
         if not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self._safe_dispatch, event)
 

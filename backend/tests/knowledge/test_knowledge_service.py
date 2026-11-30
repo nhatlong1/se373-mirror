@@ -101,7 +101,7 @@ def mock_pipeline(mock_document_store: MagicMock) -> MagicMock:
             chunks_count=2,
         )
 
-    def fake_reindex(workspace_id, doc_id, reporter=None):
+    def fake_reindex(workspace_id, doc_id, actor="system", reporter=None):
         if reporter:
             reporter.report_terminal(
                 OperationStatus.SUCCEEDED,
@@ -116,7 +116,7 @@ def mock_pipeline(mock_document_store: MagicMock) -> MagicMock:
             chunks_count=2,
         )
 
-    def fake_rollback(workspace_id, doc_id, target_version, reporter=None):
+    def fake_rollback(workspace_id, doc_id, target_version, actor="system", reason="", reporter=None):
         if reporter:
             reporter.report_terminal(
                 OperationStatus.SUCCEEDED,
@@ -131,7 +131,7 @@ def mock_pipeline(mock_document_store: MagicMock) -> MagicMock:
             chunks_count=2,
         )
 
-    def fake_retract(workspace_id, doc_id, reporter=None):
+    def fake_retract(workspace_id, doc_id, actor="system", reason="", reporter=None):
         if reporter:
             reporter.report_terminal(
                 OperationStatus.SUCCEEDED,
@@ -145,7 +145,7 @@ def mock_pipeline(mock_document_store: MagicMock) -> MagicMock:
             chunks_count=0,
         )
 
-    def fake_delete(workspace_id, doc_id, reporter=None):
+    def fake_delete(workspace_id, doc_id, actor="system", reason="", reporter=None):
         if reporter:
             reporter.report_terminal(
                 OperationStatus.SUCCEEDED,
@@ -209,9 +209,7 @@ async def test_knowledge_service_context_manager():
 
 
 @pytest.mark.asyncio
-async def test_ingest_file_dispatches_to_worker_pool_and_updates_registry(
-    tmp_path: Path, mock_pipeline: MagicMock
-):
+async def test_ingest_file_dispatches_to_worker_pool_and_updates_registry(tmp_path: Path, mock_pipeline: MagicMock):
     """Verify ingest_file immediately returns OperationHandle and worker executes pipeline in pool."""
     test_file = tmp_path / "guide.md"
     test_file.write_text("# Test Guide", encoding="utf-8")
@@ -267,17 +265,17 @@ async def test_discrete_operations_dispatch(mock_pipeline: MagicMock):
         mock_pipeline.reindex.assert_called_once()
         assert mock_pipeline.reindex.call_args.args[0] == "ws-test"
         assert mock_pipeline.reindex.call_args.args[1] == "guide.md"
+        assert mock_pipeline.reindex.call_args.kwargs["actor"] == "tester"
         op_reindex = service.get_operation(h_reindex.op_id)
         assert op_reindex is not None
         assert op_reindex.status == OperationStatus.SUCCEEDED
 
         # Rollback
-        h_rollback = await service.rollback(
-            "ws-test", "guide.md", target_version=1, actor="tester"
-        )
+        h_rollback = await service.rollback("ws-test", "guide.md", target_version=1, actor="tester")
         assert h_rollback.kind == OperationKind.ROLLBACK
         await asyncio.sleep(0.05)
         mock_pipeline.rollback.assert_called_once()
+        assert mock_pipeline.rollback.call_args.kwargs["actor"] == "tester"
         op_rollback = service.get_operation(h_rollback.op_id)
         assert op_rollback is not None
         assert op_rollback.status == OperationStatus.SUCCEEDED
@@ -287,6 +285,7 @@ async def test_discrete_operations_dispatch(mock_pipeline: MagicMock):
         assert h_retract.kind == OperationKind.RETRACT
         await asyncio.sleep(0.05)
         mock_pipeline.retract.assert_called_once()
+        assert mock_pipeline.retract.call_args.kwargs["actor"] == "tester"
         op_retract = service.get_operation(h_retract.op_id)
         assert op_retract is not None
         assert op_retract.status == OperationStatus.SUCCEEDED
@@ -296,15 +295,14 @@ async def test_discrete_operations_dispatch(mock_pipeline: MagicMock):
         assert h_delete.kind == OperationKind.DELETE
         await asyncio.sleep(0.05)
         mock_pipeline.delete.assert_called_once()
+        assert mock_pipeline.delete.call_args.kwargs["actor"] == "tester"
         op_delete = service.get_operation(h_delete.op_id)
         assert op_delete is not None
         assert op_delete.status == OperationStatus.SUCCEEDED
 
 
 @pytest.mark.asyncio
-async def test_queue_full_fast_fails_with_queue_full_error(
-    tmp_path: Path, mock_pipeline: MagicMock
-):
+async def test_queue_full_fast_fails_with_queue_full_error(tmp_path: Path, mock_pipeline: MagicMock):
     """Submissions to saturated document queue or workspace queue fast-fail with QueueFullError."""
     test_file = tmp_path / "saturated.md"
     test_file.write_text("# Saturated", encoding="utf-8")
@@ -339,9 +337,7 @@ async def test_queue_full_fast_fails_with_queue_full_error(
 
 
 @pytest.mark.asyncio
-async def test_read_operations_bypass_admission_gate(
-    mock_pipeline: MagicMock, mock_document_store: MagicMock
-):
+async def test_read_operations_bypass_admission_gate(mock_pipeline: MagicMock, mock_document_store: MagicMock):
     """Read operations (list_documents, get_document, list_versions, read_version) bypass AdmissionGate."""
     gate = MagicMock(spec=AdmissionGate)
     gate.global_limit = 10
@@ -362,9 +358,7 @@ async def test_read_operations_bypass_admission_gate(
         manifest = await service.get_document("ws-test", "doc1.md")
         assert isinstance(manifest, DocumentManifest)
         assert manifest.doc_id == "doc1.md"
-        mock_document_store.get_manifest.assert_called_once_with(
-            "ws-test", "key_doc1.md"
-        )
+        mock_document_store.get_manifest.assert_called_once_with("ws-test", "key_doc1.md")
 
         # 3. list_versions
         versions = await service.list_versions("ws-test", "doc1.md")
@@ -374,9 +368,7 @@ async def test_read_operations_bypass_admission_gate(
         # 4. read_version
         content = await service.read_version("ws-test", "doc1.md", version=1)
         assert content == b"# Sample Content"
-        mock_document_store.read_version_content.assert_called_once_with(
-            "ws-test", "key_doc1.md", 1
-        )
+        mock_document_store.read_version_content.assert_called_once_with("ws-test", "key_doc1.md", 1)
 
         # Verify AdmissionGate was never called for read operations
         gate.acquire.assert_not_called()
@@ -385,9 +377,7 @@ async def test_read_operations_bypass_admission_gate(
 
 
 @pytest.mark.asyncio
-async def test_ingest_directory_scheduling_with_shadow_slots(
-    tmp_path: Path, mock_pipeline: MagicMock
-):
+async def test_ingest_directory_scheduling_with_shadow_slots(tmp_path: Path, mock_pipeline: MagicMock):
     """Ingest directory creates parent and child tasks adhering to shadow slot scheduling."""
     # Create directory with 3 files
     dir_path = tmp_path / "docs"
@@ -532,8 +522,150 @@ async def test_knowledge_service_query_bypasses_admission_gate():
         prefetch_limit=50,
         method="hybrid",
         task="search",
+        coalesce=True,
+        max_chunks_per_doc=2,
     )
     mock_gate.admit.assert_not_called()
     mock_gate.can_admit.assert_not_called()
     await service.close()
 
+
+@pytest.mark.asyncio
+async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path):
+    """Saturating all ingestion worker threads must not block KnowledgeService.query()."""
+    import threading
+
+    from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
+
+    workers_entered = threading.Barrier(3)  # 2 ingestion workers + test thread
+    release_ingestion = threading.Event()
+
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    def blocking_ingest(file_path, workspace_id, actor, ingestion_root, reporter=None):
+        workers_entered.wait(timeout=2.0)
+        release_ingestion.wait(timeout=5.0)
+        if reporter:
+            reporter.report_terminal(
+                OperationStatus.SUCCEEDED,
+                stage=OperationStage.ACTIVE,
+                doc_state=DocumentState.ACTIVE,
+                version=1,
+            )
+        return DocumentIngestionStatus(
+            doc_id=Path(file_path).name,
+            uri="documents/key",
+            status=IngestionStatus.ACTIVE,
+            chunks_count=1,
+        )
+
+    mock_pipeline.ingest.side_effect = blocking_ingest
+
+    mock_retriever = MagicMock()
+    expected_result = KnowledgeQueryResult(
+        workspace_id="ws-test",
+        status=QueryStatus.RETRIEVED,
+        relevance_threshold=0.65,
+        chunks=[],
+    )
+    mock_retriever.query.return_value = expected_result
+
+    f1 = tmp_path / "doc1.md"
+    f2 = tmp_path / "doc2.md"
+    f1.write_text("# Doc 1", encoding="utf-8")
+    f2.write_text("# Doc 2", encoding="utf-8")
+
+    gate = AdmissionGate(global_limit=2, ws_limit=2, queue_limit=2)
+    service = KnowledgeService(
+        pipeline=mock_pipeline,
+        retriever=mock_retriever,
+        gate=gate,
+        max_workers=2,
+    )
+    try:
+        await service.ingest_file("ws-test", f1, ingestion_root=tmp_path)
+        await service.ingest_file("ws-test", f2, ingestion_root=tmp_path)
+
+        # Wait until both ingestion workers are occupying the entire ingestion pool
+        await asyncio.to_thread(workers_entered.wait, 2.0)
+
+        # Query must still complete immediately on its dedicated read executor
+        result = await asyncio.wait_for(
+            service.query(workspace_id="ws-test", query_text="chính sách đổi trả"),
+            timeout=1.0,
+        )
+        assert result == expected_result
+        mock_retriever.query.assert_called_once()
+    finally:
+        release_ingestion.set()
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_knowledge_service_close_shuts_down_both_executors_and_closes_embedder():
+    """Closing KnowledgeService shuts down both executors and closes embedder and vector store."""
+    mock_pipeline = MagicMock(spec=IngestionPipeline)
+    mock_pipeline.dry_run = False
+    mock_pipeline.document_store = MagicMock()
+    mock_pipeline.vector_store = MagicMock()
+    mock_pipeline.embedder = MagicMock()
+
+    service = KnowledgeService(pipeline=mock_pipeline)
+    assert isinstance(service.query_executor, ThreadPoolExecutor)
+    assert service.query_executor is not service.executor
+
+    await service.close()
+
+    mock_pipeline.vector_store.close.assert_called_once()
+    mock_pipeline.embedder.close.assert_called_once()
+    with pytest.raises(RuntimeError):
+        service.executor.submit(lambda: None)
+    with pytest.raises(RuntimeError):
+        service.query_executor.submit(lambda: None)
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_cleanup_on_completion_runs_off_event_loop(
+    tmp_path: Path,
+    mock_pipeline: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify cleanup_on_completion deletes staging root via asyncio.to_thread off the event loop."""
+    import shutil
+    import threading
+
+    import services.knowledge.service as service_module
+
+    staging_root = tmp_path / "staging"
+    staging_root.mkdir()
+    test_file = staging_root / "guide.md"
+    test_file.write_text("# Cleanup Test", encoding="utf-8")
+
+    loop_thread = threading.get_ident()
+    rmtree_threads: list[int] = []
+    real_rmtree = shutil.rmtree
+
+    def tracked_rmtree(path, *args, **kwargs):
+        if Path(path) == staging_root:
+            rmtree_threads.append(threading.get_ident())
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(service_module.shutil, "rmtree", tracked_rmtree)
+
+    async with KnowledgeService(pipeline=mock_pipeline, gate=AdmissionGate(global_limit=5)) as service:
+        await service.ingest_file(
+            workspace_id="ws-test",
+            file_path=test_file,
+            actor="tester",
+            ingestion_root=staging_root,
+            cleanup_on_completion=True,
+        )
+        await asyncio.sleep(0.05)
+
+    assert not staging_root.exists()
+    assert len(rmtree_threads) == 1
+    assert rmtree_threads[0] != loop_thread
