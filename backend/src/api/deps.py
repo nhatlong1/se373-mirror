@@ -1,31 +1,24 @@
-"""Centralized FastAPI dependency injection providers.
-
-STRICT CONSTRAINT: No regular expressions are used in this file.
-"""
+"""Centralized FastAPI dependency injection providers."""
 
 from __future__ import annotations
 
-import string
-from typing import TYPE_CHECKING
+from typing import Annotated
 
 from fastapi import Depends, Header, Request
 
+from api.v1.ports import KnowledgeServiceProtocol
+from core.config import WORKSPACE_ID_RE
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from schemas.auth import User, UserRole
 from schemas.common import TenantContext
 from schemas.ticket import Channel, conversation_channel
 from services.auth import AuthService, get_auth_service
 
-if TYPE_CHECKING:
-    from services.knowledge.service import KnowledgeService
-
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
-HEADER_SESSION_TOKEN = "X-Session-Token"
-VALID_WORKSPACE_CHARS = set(string.ascii_letters + string.digits + "-_")
 
 
 def _validate_workspace_id(raw_id: str) -> str:
-    """Validate and clean tenant workspace ID format without regular expressions.
+    """Validate and clean tenant workspace ID format.
 
     Args:
         raw_id: Non-empty string containing workspace ID.
@@ -34,21 +27,20 @@ def _validate_workspace_id(raw_id: str) -> str:
         Stripped valid workspace identifier.
 
     Raises:
-        BadRequestError: If the format fails character set or length bounds.
+        BadRequestError: If the format fails WORKSPACE_ID_RE validation.
     """
     cleaned_id = raw_id.strip()
-    if not (1 <= len(cleaned_id) <= 64) or any(
-        c not in VALID_WORKSPACE_CHARS for c in cleaned_id
-    ):
+    if not WORKSPACE_ID_RE.match(cleaned_id):
         raise BadRequestError(
             detail=(
                 f"Invalid '{HEADER_WORKSPACE_ID}' format. "
-                "Must be 1-64 alphanumeric, dash, or underscore characters."
+                "Must be 3-60 characters, lowercase alphanumeric and hyphens only, "
+                "starting and ending with alphanumeric."
             ),
             invalid_params=[
                 {
                     "name": f"header.{HEADER_WORKSPACE_ID}",
-                    "reason": "Must be 1-64 alphanumeric, dash, or underscore characters",
+                    "reason": f"Must match regex {WORKSPACE_ID_RE.pattern}",
                 }
             ],
         )
@@ -62,19 +54,19 @@ def validate_widget_session_id(session_id: str) -> str:
     if conversation_channel(session_id.strip()) != Channel.WIDGET:
         raise BadRequestError(
             detail="session_id này thuộc kênh Messenger, widget không được dùng.",
-            invalid_params=[
-                {"name": "session_id", "reason": "Reserved for the Messenger channel"}
-            ],
+            invalid_params=[{"name": "session_id", "reason": "Reserved for the Messenger channel"}],
         )
     return session_id
 
 
 def get_tenant_context(
-    x_workspace_id: str | None = Header(
-        default=None,
-        alias=HEADER_WORKSPACE_ID,
-        description="Tenant workspace identifier header.",
-    ),
+    x_workspace_id: Annotated[
+        str | None,
+        Header(
+            alias=HEADER_WORKSPACE_ID,
+            description="Tenant workspace identifier header.",
+        ),
+    ] = None,
 ) -> TenantContext:
     """Extract and validate tenant workspace context from HTTP headers.
 
@@ -89,10 +81,7 @@ def get_tenant_context(
     """
     if not x_workspace_id or not x_workspace_id.strip():
         raise BadRequestError(
-            detail=(
-                f"Missing required '{HEADER_WORKSPACE_ID}' header for "
-                "multi-tenant workspace isolation."
-            ),
+            detail=(f"Missing required '{HEADER_WORKSPACE_ID}' header for multi-tenant workspace isolation."),
             invalid_params=[
                 {
                     "name": f"header.{HEADER_WORKSPACE_ID}",
@@ -105,11 +94,13 @@ def get_tenant_context(
 
 
 def get_optional_tenant_context(
-    x_workspace_id: str | None = Header(
-        default=None,
-        alias=HEADER_WORKSPACE_ID,
-        description="Optional tenant workspace identifier header.",
-    ),
+    x_workspace_id: Annotated[
+        str | None,
+        Header(
+            alias=HEADER_WORKSPACE_ID,
+            description="Optional tenant workspace identifier header.",
+        ),
+    ] = None,
 ) -> TenantContext | None:
     """Extract optional tenant workspace context when not strictly required."""
     if not x_workspace_id or not x_workspace_id.strip():
@@ -123,16 +114,13 @@ def get_auth_service_dep() -> AuthService:
 
 
 def get_current_user_optional(
-    authorization: str | None = Header(default=None, description="Bearer token"),
-    x_session_token: str | None = Header(default=None, alias=HEADER_SESSION_TOKEN),
-    auth_service: AuthService = Depends(get_auth_service_dep),
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+    authorization: Annotated[str | None, Header(description="Bearer token")] = None,
 ) -> User | None:
-    """Extract authenticated user from Bearer or session token without mock bypasses."""
+    """Extract authenticated user strictly from Authorization Bearer token."""
     token: str | None = None
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
-    elif x_session_token:
-        token = x_session_token.strip()
 
     if not token:
         return None
@@ -141,27 +129,25 @@ def get_current_user_optional(
 
 
 def get_current_user(
-    user: User | None = Depends(get_current_user_optional),
+    user: Annotated[User | None, Depends(get_current_user_optional)],
 ) -> User:
     """Require an authenticated user context."""
     if user is None:
-        raise UnauthorizedError(
-            detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token."
-        )
+        raise UnauthorizedError(detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token.")
     return user
 
 
 def require_portal_owner(
-    tenant: TenantContext = Depends(get_tenant_context),
-    user: User = Depends(get_current_user),
-    auth_service: AuthService = Depends(get_auth_service_dep),
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    user: Annotated[User, Depends(get_current_user)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> User:
     """Ensure caller is an authenticated business owner with access to the workspace.
 
-    Enforces DoD:
-    - Chặn truy cập chưa xác thực (401 Unauthorized).
-    - Tài khoản nhân viên/khách không truy cập được màn Portal (403 Forbidden).
-    - Truy cập chéo workspace bị từ chối (403 Forbidden).
+    Enforces portal access rules:
+    - Blocks unauthenticated access (401 Unauthorized).
+    - Blocks staff and customer accounts from accessing the portal (403 Forbidden).
+    - Rejects cross-workspace access (403 Forbidden).
     """
     if user.role != UserRole.OWNER:
         raise ForbiddenError(
@@ -182,11 +168,11 @@ def require_portal_owner(
     return user
 
 
-_knowledge_service_instance: KnowledgeService | None = None
+_knowledge_service_instance: KnowledgeServiceProtocol | None = None
 
 
-def get_knowledge_service(request: Request) -> KnowledgeService:
-    """Dependency provider returning singleton or app-state KnowledgeService instance."""
+def get_knowledge_service(request: Request) -> KnowledgeServiceProtocol:
+    """Dependency provider returning singleton or app-state KnowledgeServiceProtocol instance."""
     global _knowledge_service_instance
     if hasattr(request.app.state, "knowledge_service"):
         svc = request.app.state.knowledge_service

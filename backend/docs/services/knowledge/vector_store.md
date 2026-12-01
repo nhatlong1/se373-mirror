@@ -65,7 +65,7 @@ def ensure_collection_exists(self, workspace_id: str) -> str:
   - Checks if the collection exists. If absent, creates it with:
     - Dense vector parameter: `size=768`, `distance=models.Distance.COSINE`, named `"dense"`.
     - Sparse vector parameter: `modifier=models.Modifier.IDF`, named `"sparse"`.
-  - Self-healing payload indexes: Ensures Keyword indexes exist on payload fields `doc_id` and `content_sha256`.
+  - Self-healing payload indexes: Ensures `KEYWORD` indexes exist on `doc_id`, `content_sha256`, and `index_generation`, and a `BOOL` index exists on `is_staging`.
 
 #### Method: upsert_chunks
 
@@ -75,6 +75,8 @@ def upsert_chunks(
     workspace_id: str,
     chunks: list[ProcessedChunk],
     batch_size: int = 50,
+    *,
+    staging: bool = False,
 ) -> int:
     """Upsert a list of embedded processed chunks into the workspace collection.
 
@@ -82,6 +84,8 @@ def upsert_chunks(
         workspace_id: Tenant workspace ID.
         chunks: List of ProcessedChunk objects with non-None embeddings.
         batch_size: Number of points to upsert per request.
+        staging: When True, writes points with is_staging=True so they stay hidden
+            from active queries until activate_document_chunks is called.
 
     Returns:
         Number of points successfully upserted.
@@ -92,12 +96,34 @@ def upsert_chunks(
   - `workspace_id` (`str`): Target tenant workspace identifier.
   - `chunks` (`list[ProcessedChunk]`): List of chunks containing 768-dimensional dense vectors and optional sparse BM25 vectors.
   - `batch_size` (`int`): Batch size per HTTP request (default `50`).
+  - `staging` (`bool`): When `True`, overrides `payload["is_staging"] = True` so points remain excluded from active retrieval queries until activation (default `False`).
 - Return value:
   - `int`: Total count of points successfully upserted.
 - Point mapping:
-  - Deterministic Point ID: `str(uuid.uuid5(uuid.NAMESPACE_DNS, chunk.chunk_id))`.
+  - Deterministic Point ID: `str(uuid.uuid5(uuid.NAMESPACE_DNS, chunk.chunk_id))`, where pipeline chunks derive `chunk.chunk_id` via `make_chunk_id(doc_key, index, content_sha256=..., index_generation=...)` so distinct versions and reindex runs never overwrite active points in place.
   - Vector payload: `{"dense": chunk.embedding}` and optional `{"sparse": models.SparseVector(...)}`.
-  - Payload attributes: Serialized [ChunkMetadata](schemas.md#class-specification-chunkmetadata) dictionary.
+  - Payload attributes: Serialized [ChunkMetadata](schemas.md#class-specification-chunkmetadata) dictionary (including `is_staging` and optional `index_generation`).
+
+#### Method: activate_document_chunks
+
+```python
+def activate_document_chunks(
+    self,
+    workspace_id: str,
+    doc_id: str,
+    content_sha256: str,
+    index_generation: str | None = None,
+) -> None:
+    """Flip staged points for a document version/generation to active (is_staging=False)."""
+```
+
+- Parameters:
+  - `workspace_id` (`str`): Tenant workspace identifier.
+  - `doc_id` (`str`): Document POSIX path.
+  - `content_sha256` (`str`): Content SHA-256 of the newly staged version.
+  - `index_generation` (`str | None`): Optional per-run generation identifier to isolate same-content reindex runs.
+- Behavior:
+  - Calls `set_payload(payload={"is_staging": False}, wait=True)` on points matching `doc_id`, `content_sha256`, `is_staging == True`, and (when provided) `index_generation`.
 
 #### Method: delete_document_chunks
 
@@ -110,23 +136,50 @@ def delete_document_chunks(self, workspace_id: str, doc_id: str) -> None:
   - `workspace_id` (`str`): Tenant workspace identifier.
   - `doc_id` (`str`): Normalized document path.
 - Behavior:
-  - Deletes all points matching `doc_id` using a `FieldCondition`.
+  - Deletes all points (active and staged) matching `doc_id` using a `FieldCondition`.
 
 #### Method: delete_stale_chunks
 
 ```python
 def delete_stale_chunks(
-    self, workspace_id: str, doc_id: str, current_sha256: str
+    self,
+    workspace_id: str,
+    doc_id: str,
+    current_sha256: str,
+    current_generation: str | None = None,
 ) -> None:
-    """Delete points for doc_id where content_sha256 differs from current_sha256."""
+    """Delete outdated, superseded-generation, and stranded staging points for doc_id."""
 ```
 
 - Parameters:
   - `workspace_id` (`str`): Tenant workspace identifier.
   - `doc_id` (`str`): Document POSIX path.
-  - `current_sha256` (`str`): Content SHA-256 of the newly active version.
+  - `current_sha256` (`str`): Content SHA-256 of the active version.
+  - `current_generation` (`str | None`): Optional per-run generation identifier to retain; when provided, older generations of the same `content_sha256` are also purged.
 - Behavior:
-  - Deletes points matching `must=[doc_id]` and `must_not=[content_sha256]`, purging outdated versions without affecting other documents.
+  - Deletes all points for `doc_id` except active points (`is_staging` is `False` or absent) matching `current_sha256` (and `current_generation` when provided). Purges previous versions, superseded same-content generations, and orphaned staging points without affecting other documents.
+
+#### Method: count_points
+
+```python
+def count_points(
+    self,
+    workspace_id: str,
+    doc_id: str | None = None,
+    content_sha256: str | None = None,
+    *,
+    include_staging: bool = False,
+) -> int:
+    """Count exact points matching optional doc_id and content_sha256 filters in the workspace collection."""
+```
+
+- Behavior:
+  - Excludes `is_staging == True` points by default (`include_staging=False`) so completeness checks count only active indexed points (including legacy points lacking `is_staging`). Pass `include_staging=True` to include staged points (for example, during retracted-document cleanup).
+
+#### Query methods: `dense_query`, `sparse_query`, `hybrid_query`
+
+- All retrieval query methods apply `must_not=[FieldCondition(key="is_staging", match=MatchValue(value=True))]` to exclude staged points while keeping legacy points without `is_staging` queryable.
+- `hybrid_query` applies the active-points filter on both dense and sparse `Prefetch` branches as well as the top-level `query_points` call so staged points cannot consume prefetch budget.
 
 #### Method: get_collection_point_count
 

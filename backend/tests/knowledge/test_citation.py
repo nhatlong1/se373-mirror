@@ -23,6 +23,7 @@ def _hit(
     location: str,
     text: str,
     chunk_index: int = 0,
+    doc_type: DocType = DocType.MARKDOWN,
 ) -> RetrievedChunk:
     return RetrievedChunk(
         similarity=0.85,
@@ -32,7 +33,7 @@ def _hit(
             content_sha256="a" * 64,
             version=1,
             title=title,
-            doc_type=DocType.MARKDOWN,
+            doc_type=doc_type,
             location=location,
             heading_path=[location],
             chunk_index=chunk_index,
@@ -128,3 +129,21 @@ def test_citation_verifier_verify_draft():
     bad_res = verifier.verify_draft(invalid_draft, by_num, question="Bó Nắng Sớm giá bao nhiêu?")
     assert bad_res.is_valid is False
     assert any("300000" in err for err in bad_res.errors)
+
+
+def test_csv_commas_are_field_separators_for_numeric_grounding():
+    src = "plan_id,plan_name,duration_days,price_vnd\nDAY01,Vé Ngày,1,150000,150000,no"
+    hit = _hit(
+        "membership_plans.csv",
+        "membership_plans.csv",
+        "membership_plans.csv",
+        src,
+        doc_type=DocType.CSV,
+    )
+    draft = CitedAnswerDraft(
+        answerable=True,
+        answer="Dạ, vé ngày DAY01 có giá 150.000đ ạ.",
+        citations=[DraftCitation(source=1, quote="DAY01,Vé Ngày,1,150000,150000,no")],
+    )
+    res = CitationVerifier().verify_draft(draft, {1: (hit, src)}, question="Giá vé ngày?")
+    assert res.is_valid is True, res.errors

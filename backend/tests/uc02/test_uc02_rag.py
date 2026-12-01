@@ -269,13 +269,12 @@ def test_invented_number_retries_then_gives_no_info(kb):
         "answer": "Dạ bó Nắng Sớm giá 300.000đ ạ.",
         "citations": [{"source": 1, "quote": "BH01,Bó Nắng Sớm,350000"}],
     }
-    llm = ScriptedLLM(bad, bad)
-    # 1 lần viết + 1 lần sửa (mặc định lấy từ MAX_REPAIR_ROUNDS; test cố định để kịch bản có đúng 2 bản nháp)
-    out = agent(kb, llm, max_attempts=2).answer("Bó Nắng Sớm giá bao nhiêu?", [])
+    llm = ScriptedLLM(bad, bad, bad)
+    out = agent(kb, llm).answer("Bó Nắng Sớm giá bao nhiêu?", [])
     assert out["reply"] == NO_INFO_REPLY and out["reason"] == "validation_failed"
     assert (
-        len(llm.calls) == 2 and "300.000" in llm.calls[1][1][1]
-    )  # lần 2 nhận được lỗi để sửa
+        len(llm.calls) == 3 and "300.000" in llm.calls[1][1][1]
+    )  # 1 draft + 2 repair rounds; each retry receives the validator errors
 
 
 def test_retry_fixes_number(kb):
@@ -323,10 +322,14 @@ def test_citation_to_unknown_source_is_rejected(kb):
             "answer": "Dạ giá 350000đ ạ.",
             "citations": [{"source": 9, "quote": "350000"}],
         },
+        {
+            "answerable": True,
+            "answer": "Dạ giá 350000đ ạ.",
+            "citations": [{"source": 9, "quote": "350000"}],
+        },
     )
     assert (
-        agent(kb, llm, max_attempts=2).answer("Bó Nắng Sớm giá?", [])["reason"]
-        == "validation_failed"
+        agent(kb, llm).answer("Bó Nắng Sớm giá?", [])["reason"] == "validation_failed"
     )
 
 

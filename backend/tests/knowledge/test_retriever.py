@@ -6,11 +6,12 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import ValidationError
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
+from services.knowledge import retriever as retriever_module
 from services.knowledge.retriever import (
     DEFAULT_PREFETCH_LIMIT,
-    DEFAULT_RELEVANCE_THRESHOLD,
     KnowledgeRetriever,
+    coalesce_retrieved_chunks,
 )
 from services.knowledge.schemas import (
     ChunkMetadata,
@@ -59,7 +60,10 @@ def test_retrieval_schemas_inherit_base_schema_and_roundtrip_json():
     assert restored_chunk.similarity == pytest.approx(0.82)
     assert restored_chunk.fused_rank == 0
     assert restored_chunk.chunk_metadata.doc_id == "policies/leave.md"
-    assert restored_chunk.chunk_metadata.page_content == "Employees receive 14 days annual leave."
+    assert (
+        restored_chunk.chunk_metadata.page_content
+        == "Employees receive 14 days annual leave."
+    )
 
     result = KnowledgeQueryResult(
         workspace_id="test-workspace",
@@ -75,8 +79,10 @@ def test_retrieval_schemas_inherit_base_schema_and_roundtrip_json():
 
 
 def test_knowledge_retriever_default_constants():
-    """DEFAULT_RELEVANCE_THRESHOLD is 0.65 and DEFAULT_PREFETCH_LIMIT is 50."""
-    assert DEFAULT_RELEVANCE_THRESHOLD == 0.65
+    """The relevance default lives on AgentConfig (0.65 until calibrated); prefetch limit is 50."""
+    from core.config import load_agent_config
+
+    assert load_agent_config().kb_relevance_threshold == 0.65
     assert DEFAULT_PREFETCH_LIMIT == 50
 
 
@@ -94,21 +100,31 @@ def test_query_validation_empty_query_raises_value_error(empty_query, mock_retri
 
 
 @pytest.mark.parametrize("non_string_query", [None, 123, 45.6, [], {}])
-def test_query_validation_non_string_query_raises_value_error(non_string_query, mock_retriever):
+def test_query_validation_non_string_query_raises_value_error(
+    non_string_query, mock_retriever
+):
     """Non-string query text raises ValueError."""
     with pytest.raises(ValueError, match="query_text.*string"):
         mock_retriever.query(workspace_id="ws-1", query_text=non_string_query)
 
 
 @pytest.mark.parametrize("invalid_top_k", [0, -1, -5, 2.5, True, False, "5"])
-def test_query_validation_invalid_top_k_raises_value_error(invalid_top_k, mock_retriever):
+def test_query_validation_invalid_top_k_raises_value_error(
+    invalid_top_k, mock_retriever
+):
     """top_k < 1 or non-integer raises ValueError."""
     with pytest.raises(ValueError, match="top_k.*integer >= 1"):
-        mock_retriever.query(workspace_id="ws-1", query_text="valid query", top_k=invalid_top_k)
+        mock_retriever.query(
+            workspace_id="ws-1", query_text="valid query", top_k=invalid_top_k
+        )
 
 
-@pytest.mark.parametrize("invalid_threshold", [-0.01, -1.0, 1.01, 2.5, True, False, "0.5"])
-def test_query_validation_threshold_outside_bounds_raises_value_error(invalid_threshold, mock_retriever):
+@pytest.mark.parametrize(
+    "invalid_threshold", [-0.01, -1.0, 1.01, 2.5, True, False, "0.5"]
+)
+def test_query_validation_threshold_outside_bounds_raises_value_error(
+    invalid_threshold, mock_retriever
+):
     """relevance_threshold outside [0, 1] or boolean raises ValueError."""
     with pytest.raises(ValueError, match="relevance_threshold.*between 0 and 1"):
         mock_retriever.query(
@@ -119,7 +135,9 @@ def test_query_validation_threshold_outside_bounds_raises_value_error(invalid_th
 
 
 @pytest.mark.parametrize("invalid_prefetch", [5, 2.5, True, False, "50"])
-def test_query_validation_invalid_prefetch_limit_raises_value_error(invalid_prefetch, mock_retriever):
+def test_query_validation_invalid_prefetch_limit_raises_value_error(
+    invalid_prefetch, mock_retriever
+):
     """prefetch_limit < top_k or non-integer raises ValueError."""
     with pytest.raises(ValueError, match="prefetch_limit.*integer >= top_k"):
         mock_retriever.query(
@@ -130,8 +148,12 @@ def test_query_validation_invalid_prefetch_limit_raises_value_error(invalid_pref
         )
 
 
-@pytest.mark.parametrize("invalid_ws", ["", "   ", "ws/invalid", "../escaped", "ws@bad!"])
-def test_query_validation_invalid_workspace_id_raises_value_error(invalid_ws, mock_retriever):
+@pytest.mark.parametrize(
+    "invalid_ws", ["", "   ", "ws/invalid", "../escaped", "ws@bad!"]
+)
+def test_query_validation_invalid_workspace_id_raises_value_error(
+    invalid_ws, mock_retriever
+):
     """Invalid workspace_id delegates to validate_workspace_id and raises ValueError."""
     with pytest.raises(ValueError):
         mock_retriever.query(workspace_id=invalid_ws, query_text="valid query")
@@ -414,7 +436,7 @@ def test_candidate_vector_formats_numpy_and_tuple():
 
 
 def test_candidate_with_missing_or_invalid_payload_is_skipped_and_logged(caplog):
-    """Candidate points with None or invalid payload are skipped and logged as errors."""
+    """Candidate points with None or invalid payload are skipped and logged as warnings."""
     mock_vs = MagicMock()
     mock_emb = MagicMock()
 
@@ -436,7 +458,7 @@ def test_candidate_with_missing_or_invalid_payload_is_skipped_and_logged(caplog)
     mock_vs.hybrid_query.return_value = [p_missing, p_invalid, p_valid]
 
     retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         result = retriever.query(
             workspace_id="ws-test",
             query_text="test missing payload",
@@ -448,9 +470,12 @@ def test_candidate_with_missing_or_invalid_payload_is_skipped_and_logged(caplog)
     assert len(result.chunks) == 1
     assert result.chunks[0].chunk_metadata.doc_id == "doc-valid"
 
-    error_messages = [r.message for r in caplog.records if r.levelname == "ERROR"]
-    assert any("p-none" in msg and "has no payload" in msg for msg in error_messages)
-    assert any("p-corrupt" in msg and "validation error" in msg.lower() for msg in error_messages)
+    warning_messages = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert any("p-none" in msg and "has no payload" in msg for msg in warning_messages)
+    assert any(
+        "p-corrupt" in msg and "validation error" in msg.lower()
+        for msg in warning_messages
+    )
 
 
 def test_candidate_vector_missing_dense_or_none_or_dimension_mismatch_skipped(caplog):
@@ -528,3 +553,598 @@ def test_retrieved_chunk_from_scored_point_invalid_payload_raises():
     pt.payload = {"doc_id": "doc-1"}
     with pytest.raises(ValidationError):
         RetrievedChunk.from_scored_point(pt, similarity=0.5, fused_rank=0)
+
+
+def test_coalesce_retrieved_chunks_merges_and_caps_at_max_chunks():
+    """Coalescing groups chunks by doc_id, sorts by chunk_index, formats seams, and caps at max_chunks_per_doc."""
+    meta1 = ChunkMetadata(
+        doc_id="policy-a.md",
+        content_sha256="sha1",
+        version=1,
+        title="Policy A",
+        doc_type=DocType.MARKDOWN,
+        location="Policy A > Section 2",
+        heading_path=["Policy A", "Section 2"],
+        chunk_index=2,
+        chunk_count=5,
+        embedding_model="emb",
+        indexed_at="2026-11-08T00:00:00Z",
+        page_content="Text from chunk 2.",
+    )
+    meta2 = ChunkMetadata(
+        doc_id="policy-a.md",
+        content_sha256="sha1",
+        version=1,
+        title="Policy A",
+        doc_type=DocType.MARKDOWN,
+        location="Policy A > Section 1",
+        heading_path=["Policy A", "Section 1"],
+        chunk_index=1,
+        chunk_count=5,
+        embedding_model="emb",
+        indexed_at="2026-11-08T00:00:00Z",
+        page_content="Text from chunk 1.",
+    )
+    meta3 = ChunkMetadata(
+        doc_id="policy-a.md",
+        content_sha256="sha1",
+        version=1,
+        title="Policy A",
+        doc_type=DocType.MARKDOWN,
+        location="Policy A > Section 3",
+        heading_path=["Policy A", "Section 3"],
+        chunk_index=3,
+        chunk_count=5,
+        embedding_model="emb",
+        indexed_at="2026-11-08T00:00:00Z",
+        page_content="Text from chunk 3.",
+    )
+    meta_b = ChunkMetadata(
+        doc_id="policy-b.md",
+        content_sha256="sha2",
+        version=1,
+        title="Policy B",
+        doc_type=DocType.MARKDOWN,
+        location="Policy B > Overview",
+        heading_path=["Policy B", "Overview"],
+        chunk_index=0,
+        chunk_count=2,
+        embedding_model="emb",
+        indexed_at="2026-11-08T00:00:00Z",
+        page_content="Text from Policy B.",
+    )
+
+    c1 = RetrievedChunk(similarity=0.85, fused_rank=0, chunk_metadata=meta1)
+    c2 = RetrievedChunk(similarity=0.80, fused_rank=1, chunk_metadata=meta2)
+    c3 = RetrievedChunk(similarity=0.75, fused_rank=2, chunk_metadata=meta3)
+    cb = RetrievedChunk(similarity=0.70, fused_rank=3, chunk_metadata=meta_b)
+
+    coalesced = coalesce_retrieved_chunks([c1, c2, c3, cb], max_chunks_per_doc=2)
+    assert len(coalesced) == 2
+    assert coalesced[0].chunk_metadata.doc_id == "policy-a.md"
+    assert coalesced[0].similarity == 0.85
+    assert coalesced[0].fused_rank == 0
+
+    expected_seam_1 = "=== CHUNK 1 RELEVANCY SCORE 0.80 ===\nPolicy A > Section 1\n\nText from chunk 1."
+    expected_seam_2 = "=== CHUNK 2 RELEVANCY SCORE 0.85 ===\nPolicy A > Section 2\n\nText from chunk 2."
+    assert expected_seam_1 in coalesced[0].chunk_metadata.page_content
+    assert expected_seam_2 in coalesced[0].chunk_metadata.page_content
+    assert "Text from chunk 3." not in coalesced[0].chunk_metadata.page_content
+
+    assert coalesced[1].chunk_metadata.doc_id == "policy-b.md"
+    assert coalesced[1].similarity == 0.70
+    assert coalesced[1].fused_rank == 3
+    assert (
+        "=== CHUNK 0 RELEVANCY SCORE 0.70 ==="
+        in coalesced[1].chunk_metadata.page_content
+    )
+
+
+def test_query_coalescing_promotes_distinct_documents_and_respects_parameters():
+    """KnowledgeRetriever.query promotes distinct documents with coalesce=True and validates params."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    mock_emb.embed_query.return_value = [1.0] + [0.0] * 767
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[], values=[])
+
+    candidates = [
+        _make_point("doc-1", [0.9] + [0.0] * 767, score=0.9),
+        _make_point("doc-1", [0.88] + [0.0] * 767, score=0.88),
+        _make_point("doc-1", [0.85] + [0.0] * 767, score=0.85),
+        _make_point("doc-1", [0.80] + [0.0] * 767, score=0.80),
+        _make_point("doc-2", [0.75] + [0.0] * 767, score=0.75),
+    ]
+    mock_vs.hybrid_query.return_value = candidates
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+
+    res_unmerged = retriever.query(
+        workspace_id="ws-test",
+        query_text="query",
+        top_k=2,
+        coalesce=False,
+    )
+    assert len(res_unmerged.chunks) == 2
+    assert res_unmerged.chunks[0].chunk_metadata.doc_id == "doc-1"
+    assert res_unmerged.chunks[1].chunk_metadata.doc_id == "doc-1"
+
+    res_coalesced = retriever.query(
+        workspace_id="ws-test",
+        query_text="query",
+        top_k=2,
+        coalesce=True,
+        max_chunks_per_doc=2,
+    )
+    assert len(res_coalesced.chunks) == 2
+    assert res_coalesced.chunks[0].chunk_metadata.doc_id == "doc-1"
+    assert res_coalesced.chunks[1].chunk_metadata.doc_id == "doc-2"
+
+    with pytest.raises(ValueError, match="max_chunks_per_doc must be an integer >= 1"):
+        retriever.query(
+            workspace_id="ws-test", query_text="query", max_chunks_per_doc=0
+        )
+
+
+@pytest.mark.parametrize("invalid_max_chunks", [True, False, 0, -1, 1.5, "2"])
+def test_query_validation_invalid_max_chunks_per_doc_raises_value_error(
+    invalid_max_chunks, mock_retriever
+):
+    """max_chunks_per_doc rejects booleans, non-integers, and integers < 1."""
+    with pytest.raises(ValueError, match="max_chunks_per_doc must be an integer >= 1"):
+        mock_retriever.query(
+            workspace_id="ws-1",
+            query_text="valid query",
+            max_chunks_per_doc=invalid_max_chunks,
+        )
+
+
+def test_query_method_sparse_with_positive_threshold_calls_sparse_query_and_gates():
+    """method='sparse' with threshold > 0 routes to sparse_query and gates by dense similarity."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[10], values=[2.0])
+
+    p_high = _make_point("doc-high", [0.8, 0.6] + [0.0] * 766, score=12.5)
+    p_low = _make_point("doc-low", [0.4, (1 - 0.16) ** 0.5] + [0.0] * 766, score=20.0)
+    mock_vs.sparse_query.return_value = [p_high, p_low]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-test",
+        query_text="SP-001",
+        top_k=5,
+        relevance_threshold=0.65,
+        prefetch_limit=25,
+        method="sparse",
+        task="search",
+        coalesce=False,
+    )
+
+    mock_emb.embed_sparse_query.assert_called_once_with("SP-001")
+    mock_emb.embed_query.assert_called_once_with("SP-001", task="search")
+    mock_vs.sparse_query.assert_called_once_with(
+        workspace_id="ws-test",
+        sparse_vector=SparseVector(indices=[10], values=[2.0]),
+        limit=25,
+    )
+    mock_vs.hybrid_query.assert_not_called()
+    mock_vs.dense_query.assert_not_called()
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert len(result.chunks) == 1
+    assert result.chunks[0].chunk_metadata.doc_id == "doc-high"
+    assert result.chunks[0].similarity == pytest.approx(0.8, abs=1e-4)
+    assert result.chunks[0].coalesced_chunk_indices == []
+
+
+def test_query_method_sparse_with_zero_threshold_skips_dense_embedding():
+    """method='sparse' with threshold=0.0 executes pure CPU sparse search without embed_query."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[42], values=[3.5])
+
+    p_with_dense = _make_point("doc-1", [0.1] * 768, score=9.4, chunk_index=2)
+    p_sparse_only = _make_point("doc-2", [0.1] * 768, score=4.2, chunk_index=0)
+    p_sparse_only.vector = {}
+    mock_vs.sparse_query.return_value = [p_with_dense, p_sparse_only]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-test",
+        query_text="SP-001",
+        top_k=5,
+        relevance_threshold=0.0,
+        prefetch_limit=15,
+        method="sparse",
+        coalesce=True,
+    )
+
+    mock_emb.embed_sparse_query.assert_called_once_with("SP-001")
+    mock_emb.embed_query.assert_not_called()
+    mock_vs.sparse_query.assert_called_once_with(
+        workspace_id="ws-test",
+        sparse_vector=SparseVector(indices=[42], values=[3.5]),
+        limit=15,
+    )
+    mock_vs.hybrid_query.assert_not_called()
+    mock_vs.dense_query.assert_not_called()
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert [c.chunk_metadata.doc_id for c in result.chunks] == ["doc-1", "doc-2"]
+    assert all(c.similarity == 0.0 for c in result.chunks)
+    assert result.chunks[0].coalesced_chunk_indices == [2]
+    assert result.chunks[1].coalesced_chunk_indices == [0]
+
+
+def test_query_method_dense_calls_dense_query_without_sparse_embedding():
+    """method='dense' calls vector_store.dense_query without calling embed_sparse_query."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+
+    p_keep = _make_point("doc-keep", [0.9, (1 - 0.81) ** 0.5] + [0.0] * 766)
+    p_drop = _make_point("doc-drop", [0.2, (1 - 0.04) ** 0.5] + [0.0] * 766)
+    mock_vs.dense_query.return_value = [p_keep, p_drop]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-test",
+        query_text="chinh sach bao hanh",
+        top_k=5,
+        relevance_threshold=0.65,
+        prefetch_limit=20,
+        method="dense",
+        task="qa",
+        coalesce=False,
+    )
+
+    mock_emb.embed_query.assert_called_once_with("chinh sach bao hanh", task="qa")
+    mock_emb.embed_sparse_query.assert_not_called()
+    mock_vs.dense_query.assert_called_once_with(
+        workspace_id="ws-test",
+        dense_vector=query_vec,
+        limit=20,
+    )
+    mock_vs.hybrid_query.assert_not_called()
+    mock_vs.sparse_query.assert_not_called()
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert len(result.chunks) == 1
+    assert result.chunks[0].chunk_metadata.doc_id == "doc-keep"
+
+
+def test_coalesce_retrieved_chunks_tracks_coalesced_chunk_indices_and_defaults_empty():
+    """Coalescing records all merged chunk indices cleanly while uncoalesced chunks default to []."""
+    meta_a_primary = ChunkMetadata(
+        doc_id="policy_cancellation.md",
+        content_sha256="sha-cancel",
+        version=1,
+        title="Cancellation Policy",
+        doc_type=DocType.MARKDOWN,
+        location="Policy > Cancel 6",
+        heading_path=["Policy", "Cancel 6"],
+        chunk_index=9,
+        chunk_count=10,
+        embedding_model="emb",
+        indexed_at="2026-11-16T00:00:00Z",
+        page_content="Primary chunk 9.",
+    )
+    meta_a_secondary = meta_a_primary.model_copy(
+        update={
+            "location": "Policy > Cancel 2",
+            "heading_path": ["Policy", "Cancel 2"],
+            "chunk_index": 2,
+            "page_content": "Secondary chunk 2.",
+        }
+    )
+
+    chunk_9 = RetrievedChunk(
+        similarity=0.88, fused_rank=0, chunk_metadata=meta_a_primary
+    )
+    chunk_2 = RetrievedChunk(
+        similarity=0.79, fused_rank=2, chunk_metadata=meta_a_secondary
+    )
+    assert chunk_9.coalesced_chunk_indices == []
+
+    legacy_json = (
+        '{"similarity": 0.88, "fused_rank": 0, "chunk_metadata": '
+        + meta_a_primary.model_dump_json()
+        + "}"
+    )
+    restored = RetrievedChunk.model_validate_json(legacy_json)
+    assert restored.coalesced_chunk_indices == []
+
+    coalesced = coalesce_retrieved_chunks([chunk_9, chunk_2], max_chunks_per_doc=2)
+    assert len(coalesced) == 1
+    assert coalesced[0].chunk_metadata.chunk_index == 9
+    assert coalesced[0].coalesced_chunk_indices == [2, 9]
+
+
+def test_coalesce_retrieved_chunks_never_merges_mismatched_versions_or_generations():
+    """coalesce_retrieved_chunks pins each doc_id to its highest-ranked version identity and drops other versions."""
+    v2_chunk0 = RetrievedChunk(
+        similarity=0.92,
+        fused_rank=0,
+        chunk_metadata=ChunkMetadata(
+            doc_id="policy.md",
+            content_sha256="sha-v2",
+            index_generation="gen-2",
+            version=2,
+            title="Policy",
+            doc_type=DocType.MARKDOWN,
+            location="Section 1",
+            heading_path=["Section 1"],
+            chunk_index=0,
+            chunk_count=2,
+            embedding_model="emb",
+            indexed_at="2026-11-21T00:00:00Z",
+            page_content="New v2 policy: 30 days.",
+        ),
+    )
+    v1_chunk1 = RetrievedChunk(
+        similarity=0.90,
+        fused_rank=1,
+        chunk_metadata=ChunkMetadata(
+            doc_id="policy.md",
+            content_sha256="sha-v1",
+            index_generation="gen-1",
+            version=1,
+            title="Policy",
+            doc_type=DocType.MARKDOWN,
+            location="Section 2",
+            heading_path=["Section 2"],
+            chunk_index=1,
+            chunk_count=4,
+            embedding_model="emb",
+            indexed_at="2026-11-20T00:00:00Z",
+            page_content="Old v1 policy: 7 days.",
+        ),
+    )
+    v2_chunk1 = RetrievedChunk(
+        similarity=0.85,
+        fused_rank=2,
+        chunk_metadata=v2_chunk0.chunk_metadata.model_copy(
+            update={"chunk_index": 1, "page_content": "New v2 appendix."}
+        ),
+    )
+    # Same content_sha256, different index_generation (same-content reindex cutover)
+    v2_old_gen = RetrievedChunk(
+        similarity=0.88,
+        fused_rank=3,
+        chunk_metadata=v2_chunk0.chunk_metadata.model_copy(
+            update={
+                "index_generation": "gen-old",
+                "chunk_index": 2,
+                "page_content": "Stale generation text.",
+            }
+        ),
+    )
+
+    coalesced = coalesce_retrieved_chunks(
+        [v2_chunk0, v1_chunk1, v2_chunk1, v2_old_gen], max_chunks_per_doc=3
+    )
+    assert len(coalesced) == 1
+    merged = coalesced[0]
+    assert merged.chunk_metadata.content_sha256 == "sha-v2"
+    assert merged.chunk_metadata.index_generation == "gen-2"
+    assert merged.coalesced_chunk_indices == [0, 1]
+    assert "New v2 policy: 30 days." in merged.chunk_metadata.page_content
+    assert "New v2 appendix." in merged.chunk_metadata.page_content
+    assert "Old v1 policy: 7 days." not in merged.chunk_metadata.page_content
+    assert "Stale generation text." not in merged.chunk_metadata.page_content
+
+
+@pytest.mark.parametrize("method", ["hybrid", "dense", "sparse"])
+@pytest.mark.parametrize("coalesce", [True, False])
+def test_retriever_query_pins_single_version_during_shrinking_replacement_cutover(
+    method, coalesce
+):
+    """During cutover when both v2 and trailing v1 points are active, query returns only one version per doc_id."""
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+
+    def _pt(pid, doc_id, sha, ver, idx, count, text, gen):
+        return qdrant_models.ScoredPoint(
+            id=pid,
+            version=1,
+            score=0.95,
+            vector={"dense": query_vec},
+            payload={
+                "doc_id": doc_id,
+                "content_sha256": sha,
+                "index_generation": gen,
+                "version": ver,
+                "title": "Policy",
+                "doc_type": "markdown",
+                "location": f"Sec {idx}",
+                "heading_path": [f"Sec {idx}"],
+                "chunk_index": idx,
+                "chunk_count": count,
+                "embedding_model": "emb",
+                "indexed_at": "2026-11-21T00:00:00Z",
+                "page_content": text,
+            },
+        )
+
+    # Shrinking replacement: v2 has 2 chunks (0, 1), v1 had 4 chunks (trailing 2, 3 still active)
+    candidates = [
+        _pt(1, "policy.md", "sha-v2", 2, 0, 2, "V2 chunk 0", "gen-2"),
+        _pt(2, "policy.md", "sha-v1", 1, 2, 4, "V1 trailing chunk 2", "gen-1"),
+        _pt(3, "policy.md", "sha-v1", 1, 3, 4, "V1 trailing chunk 3", "gen-1"),
+        _pt(4, "policy.md", "sha-v2", 2, 1, 2, "V2 chunk 1", "gen-2"),
+        _pt(5, "other.md", "sha-other", 1, 0, 1, "Other doc chunk 0", "gen-other"),
+    ]
+    mock_vs.hybrid_query.return_value = candidates
+    mock_vs.dense_query.return_value = candidates
+    mock_vs.sparse_query.return_value = candidates
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-cutover",
+        query_text="return policy",
+        top_k=3,
+        relevance_threshold=0.65,
+        prefetch_limit=10,
+        method=method,
+        coalesce=coalesce,
+        max_chunks_per_doc=2,
+    )
+
+    assert result.status == QueryStatus.RETRIEVED
+    policy_chunks = [c for c in result.chunks if c.chunk_metadata.doc_id == "policy.md"]
+    assert len(policy_chunks) >= 1
+    assert {c.chunk_metadata.content_sha256 for c in policy_chunks} == {"sha-v2"}
+    for c in policy_chunks:
+        assert "V1 trailing" not in c.chunk_metadata.page_content
+
+    if coalesce:
+        assert len(result.chunks) == 2
+        assert policy_chunks[0].coalesced_chunk_indices == [0, 1]
+    else:
+        # V1 trailing chunks were dropped BEFORE top_k=3 truncation, so v2 chunk 1 & other.md enter top_k
+        assert len(result.chunks) == 3
+        assert [c.chunk_metadata.doc_id for c in result.chunks] == [
+            "policy.md",
+            "policy.md",
+            "other.md",
+        ]
+        assert [c.chunk_metadata.chunk_index for c in policy_chunks] == [0, 1]
+
+
+def test_retriever_query_logging_severity_info_vs_debug(
+    caplog: pytest.LogCaptureFixture,
+):
+    """Normal query emits zero INFO logs; DEBUG emits start and completion with elapsed time and status."""
+    mock_vs = MagicMock()
+    mock_vs.hybrid_query.return_value = []
+    mock_embedder = MagicMock()
+    mock_embedder.embed_query.return_value = [0.1] * 4
+    mock_embedder.embed_sparse_query.return_value = SparseVector(
+        indices=[1], values=[1.0]
+    )
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_embedder)
+
+    with caplog.at_level(logging.INFO, logger="services.knowledge.retriever"):
+        caplog.clear()
+        res = retriever.query("ws-test", "giờ mở cửa")
+        assert res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+        assert [r for r in caplog.records if r.levelno == logging.INFO] == []
+
+    with caplog.at_level(logging.DEBUG, logger="services.knowledge.retriever"):
+        caplog.clear()
+        res = retriever.query("ws-test", "giờ mở cửa")
+        assert res.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+        debug_msgs = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG
+        ]
+        assert len(debug_msgs) >= 2
+        assert any("Executing knowledge query" in m for m in debug_msgs)
+        assert any(
+            "Completed knowledge query" in m
+            and "INSUFFICIENT_KNOWLEDGE" in m
+            and "ms" in m
+            for m in debug_msgs
+        )
+
+
+def test_retriever_query_logs_error_with_exc_info_on_failure(
+    caplog: pytest.LogCaptureFixture,
+):
+    """Unexpected failure during query emits ERROR with exc_info and re-raises."""
+    mock_vs = MagicMock()
+    mock_embedder = MagicMock()
+    mock_embedder.embed_query.side_effect = RuntimeError("embed boom")
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_embedder)
+
+    with caplog.at_level(logging.ERROR, logger="services.knowledge.retriever"):
+        caplog.clear()
+        with pytest.raises(RuntimeError, match="embed boom"):
+            retriever.query("ws-test", "giờ mở cửa")
+        error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(error_records) == 1
+        assert error_records[0].exc_info is not None
+        assert "ws-test" in error_records[0].getMessage()
+
+
+@pytest.mark.parametrize("coalesce", [True, False])
+def test_retriever_query_pins_single_version_once_per_query(
+    coalesce: bool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """KnowledgeRetriever.query runs pin_single_version_per_doc once for coalesced and non-coalesced queries."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+
+    def _make_versioned_point(
+        content: str, *, score: float, chunk_index: int, version: int
+    ):
+        point = _make_point(
+            "policy.md",
+            query_vec,
+            score=score,
+            content=content,
+            chunk_index=chunk_index,
+            version=version,
+        )
+        point.payload["content_sha256"] = f"sha-v{version}"
+        point.payload["index_generation"] = f"gen-{version}"
+        point.payload["chunk_count"] = 2
+        return point
+
+    p_v2_0 = _make_versioned_point(
+        "Chính sách phiên bản 2 đoạn 0", score=0.95, chunk_index=0, version=2
+    )
+    p_v1_1 = _make_versioned_point(
+        "Chính sách phiên bản 1 cũ đoạn 1", score=0.90, chunk_index=1, version=1
+    )
+    p_v2_1 = _make_versioned_point(
+        "Chính sách phiên bản 2 đoạn 1", score=0.85, chunk_index=1, version=2
+    )
+
+    mock_vs.hybrid_query.return_value = [p_v2_0, p_v1_1, p_v2_1]
+
+    pin_spy = MagicMock(wraps=retriever_module.pin_single_version_per_doc)
+    monkeypatch.setattr(retriever_module, "pin_single_version_per_doc", pin_spy)
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-pin-once",
+        query_text="chính sách đổi trả",
+        top_k=5,
+        relevance_threshold=0.65,
+        method="hybrid",
+        coalesce=coalesce,
+        max_chunks_per_doc=2,
+    )
+
+    assert pin_spy.call_count == 1
+    assert result.status == QueryStatus.RETRIEVED
+    assert {c.chunk_metadata.content_sha256 for c in result.chunks} == {"sha-v2"}
+    assert {c.chunk_metadata.index_generation for c in result.chunks} == {"gen-2"}
+    assert all("phiên bản 1 cũ" not in c.chunk_metadata.page_content for c in result.chunks)
+    if coalesce:
+        assert len(result.chunks) == 1
+        assert result.chunks[0].coalesced_chunk_indices == [0, 1]
+    else:
+        assert len(result.chunks) == 2
+        assert [c.chunk_metadata.chunk_index for c in result.chunks] == [0, 1]
+

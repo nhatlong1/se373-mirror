@@ -131,9 +131,7 @@ class TicketDraft(BaseModel):
 class Ticket(TicketDraft):
     ticket_id: str
     workspace_id: str
-    customer_ref: str = Field(
-        description="Normalized customer phone (10 digits); always masked in tool output"
-    )
+    customer_ref: str = Field(description="Normalized customer phone (10 digits); always masked in tool output")
     status: TicketStatus = TicketStatus.OPEN
     created_at: datetime
     updated_at: datetime
@@ -162,13 +160,9 @@ class BlockedTransition(BaseModel):
 
 
 class NotificationStatus(StrEnum):
-    PENDING = (
-        "pending"  # waiting in the outbox for the customer's channel to pick it up
-    )
+    PENDING = "pending"  # waiting in the outbox for the customer's channel to pick it up
     DELIVERED = "delivered"  # the channel took it (widget fetched / Meta accepted)
-    SKIPPED = (
-        "skipped"  # not allowed on this channel (e.g. Messenger outside the 24h window)
-    )
+    SKIPPED = "skipped"  # not allowed on this channel (e.g. Messenger outside the 24h window)
     FAILED = "failed"  # allowed, but the channel refused it (e.g. Send API error)
 
 

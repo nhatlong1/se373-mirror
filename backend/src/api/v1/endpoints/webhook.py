@@ -48,9 +48,7 @@ def verify_hub_signature(
     Format expected: 'sha256=<64_hex_chars>'. Fails closed when secret is unset.
     """
     if not secret or not secret.strip():
-        logger.warning(
-            "Rejected webhook request: MESSENGER_APP_SECRET is not configured"
-        )
+        logger.warning("Rejected webhook request: MESSENGER_APP_SECRET is not configured")
         return False
 
     if not signature_header or not signature_header.strip():
@@ -97,9 +95,7 @@ async def receive_messenger_webhook(
     secret = get_messenger_app_secret()
 
     if not verify_hub_signature(raw_body, x_hub_signature_256, secret):
-        raise ForbiddenError(
-            detail="Invalid or missing X-Hub-Signature-256 webhook signature"
-        )
+        raise ForbiddenError(detail="Invalid or missing X-Hub-Signature-256 webhook signature")
 
     try:
         payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -112,9 +108,7 @@ async def receive_messenger_webhook(
     batch = await run_in_threadpool(messenger.intake, payload)
     for workspace_id, event in batch.accepted:
         # Runs after the 200 is sent: Meta re-delivers when it waits too long for an answer.
-        background_tasks.add_task(
-            messenger.handle_event, workspace_id, event, get_orchestrator
-        )
+        background_tasks.add_task(messenger.handle_event, workspace_id, event, get_orchestrator)
 
     logger.info(
         "Verified Messenger webhook object=%s accepted=%d duplicates=%d unrouted=%d",

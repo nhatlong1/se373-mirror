@@ -14,21 +14,13 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from core.config import (
-    DEFAULT_RETENTION_DAYS,
-    DEFAULT_TOOL_MAX_RETRIES,
-    DEFAULT_TOOL_TIMEOUT_SECONDS,
-)
 from security.hook import mask_for_profile
 
 # -----------------------------------------------------------------------------
 # Allowlist & Retention Constants (BizCare §3.7.a, de_tai_03 §UC-06)
 # -----------------------------------------------------------------------------
 
-# Aliases of the BizCare defaults declared once in core/config.py (30 idle days, 5s, 2 retries).
-DEFAULT_PROFILE_RETENTION_DAYS = DEFAULT_RETENTION_DAYS
-DEFAULT_DB_TIMEOUT = DEFAULT_TOOL_TIMEOUT_SECONDS
-DEFAULT_MAX_RETRIES = DEFAULT_TOOL_MAX_RETRIES
+DEFAULT_PROFILE_RETENTION_DAYS = 30  # Default 30 days of inactivity (BizCare §3.7.a)
 
 # Explicit allowlist of allowed profile attributes (BizCare §3.7.a, de_tai_03 §UC-06)
 PROFILE_ALLOWLIST_KEYS = frozenset(
@@ -103,19 +95,19 @@ class CustomerProfile(BaseModel):
     )
     created_at: str = Field(
         default_factory=lambda: datetime.datetime.now(
-            datetime.timezone.utc
+            datetime.UTC
         ).isoformat(),
         description="ISO 8601 UTC creation timestamp",
     )
     updated_at: str = Field(
         default_factory=lambda: datetime.datetime.now(
-            datetime.timezone.utc
+            datetime.UTC
         ).isoformat(),
         description="ISO 8601 UTC last update timestamp",
     )
     last_interaction_at: str = Field(
         default_factory=lambda: datetime.datetime.now(
-            datetime.timezone.utc
+            datetime.UTC
         ).isoformat(),
         description="ISO 8601 UTC timestamp of most recent interaction",
     )
@@ -129,16 +121,16 @@ class CustomerProfile(BaseModel):
         try:
             last_dt = datetime.datetime.fromisoformat(self.last_interaction_at)
         except Exception:
-            last_dt = datetime.datetime.now(datetime.timezone.utc)
+            last_dt = datetime.datetime.now(datetime.UTC)
         if last_dt.tzinfo is None:
-            last_dt = last_dt.replace(tzinfo=datetime.timezone.utc)
+            last_dt = last_dt.replace(tzinfo=datetime.UTC)
         return last_dt + datetime.timedelta(days=self.retention_days)
 
     def is_expired(self, now: datetime.datetime | None = None) -> bool:
         """Check whether the profile has exceeded the retention threshold."""
-        current_time = now or datetime.datetime.now(datetime.timezone.utc)
+        current_time = now or datetime.datetime.now(datetime.UTC)
         if current_time.tzinfo is None:
-            current_time = current_time.replace(tzinfo=datetime.timezone.utc)
+            current_time = current_time.replace(tzinfo=datetime.UTC)
         return current_time >= self.calculate_expires_at()
 
     def filter_to_allowlist(self) -> dict[str, Any]:

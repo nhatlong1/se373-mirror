@@ -28,9 +28,7 @@ from schemas.ticket import conversation_channel
 logger = logging.getLogger("bizcare.trace_explorer")
 
 TRACE_FILE = "trace.jsonl"
-TICKET_TOOLS = frozenset(
-    {"create_ticket", "update_ticket", "get_ticket", "list_tickets"}
-)
+TICKET_TOOLS = frozenset({"create_ticket", "update_ticket", "get_ticket", "list_tickets"})
 PREVIEW_CHARS = 140
 
 
@@ -53,11 +51,7 @@ def load_records(workspace_id: str) -> list[dict[str, Any]]:
             except json.JSONDecodeError:
                 continue
             # Defence in depth: a line that claims another workspace is never shown.
-            if (
-                isinstance(rec, dict)
-                and rec.get("run_id")
-                and rec.get("workspace_id", workspace_id) == workspace_id
-            ):
+            if isinstance(rec, dict) and rec.get("run_id") and rec.get("workspace_id", workspace_id) == workspace_id:
                 records.append(rec)
     return records
 
@@ -88,11 +82,7 @@ def _by_kind(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def _preview(value: Any) -> str:
-    text = (
-        value
-        if isinstance(value, str)
-        else ("" if value is None else json.dumps(value, ensure_ascii=False))
-    )
+    text = value if isinstance(value, str) else ("" if value is None else json.dumps(value, ensure_ascii=False))
     return text if len(text) <= PREVIEW_CHARS else text[: PREVIEW_CHARS - 1] + "…"
 
 
@@ -118,9 +108,7 @@ def use_cases(records: list[dict[str, Any]]) -> list[str]:
     tool_names = {c.get("tool_name") for c in _tool_calls(records)}
     if tool_names & TICKET_TOOLS or any(r.get("ticket_branch") for r in records):
         found.append("UC-04")
-    if (wf.get("memory") or {}).get("history_turns") or any(
-        r.get("compaction") for r in records
-    ):
+    if (wf.get("memory") or {}).get("history_turns") or any(r.get("compaction") for r in records):
         found.append("UC-06")
     if wf.get("uc08_review"):
         found.append("UC-08")
@@ -148,9 +136,7 @@ def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
         kind = _kind(rec)
         sources.append(
             {
-                "source": "Workflow (UC-01, UC-02, UC-08)"
-                if kind == "workflow"
-                else "UC-03 agent + tool",
+                "source": "Workflow (UC-01, UC-02, UC-08)" if kind == "workflow" else "UC-03 agent + tool",
                 "total_tokens": t,
                 "prompt_tokens": p,
                 "completion_tokens": c,
@@ -173,8 +159,7 @@ def _review(records: list[dict[str, Any]]) -> dict[str, Any]:
     decision = kinds.get("review_decision")
     staff = (decision or {}).get("review") or wf.get("review") or {}
     return {
-        "uc08_verdict": (wf.get("uc08_review") or {}).get("final_verdict")
-        or wf.get("review_verdict"),
+        "uc08_verdict": (wf.get("uc08_review") or {}).get("final_verdict") or wf.get("review_verdict"),
         "staff_status": staff.get("status"),
         "staff_reason": staff.get("reason"),
         "review_id": staff.get("review_id"),
@@ -215,9 +200,7 @@ def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
     review = _review(records)
     tokens = _tokens(records)
     intent = (wf.get("intent") or {}).get("primary_intent") or (
-        (uc03.get("intent_classification") or {}).get("primary_intent")
-        if not wf
-        else None
+        (uc03.get("intent_classification") or {}).get("primary_intent") if not wf else None
     )
     conversation_id = str(first.get("conversation_id") or "")
     deliveries = _deliveries(records)
@@ -228,10 +211,7 @@ def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
         # Messenger only: did the last answer of the run reach the customer (sent / blocked / failed).
         "delivery": deliveries[-1].get("status") if deliveries else None,
         "timestamp": min(str(r.get("timestamp") or "") for r in records),
-        "handler": wf.get("handler")
-        or (
-            "uc03" if uc03 else (kinds.get("review_decision") or {}).get("handler", "")
-        ),
+        "handler": wf.get("handler") or ("uc03" if uc03 else (kinds.get("review_decision") or {}).get("handler", "")),
         "use_cases": use_cases(records),
         "intent": intent,
         "status": _status(records, review),
@@ -243,8 +223,7 @@ def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
         "staff_review": review["staff_status"],
         "input_preview": _preview(wf.get("input_message") or uc03.get("input_message")),
         "reply_preview": _preview(
-            (kinds.get("review_decision") or {}).get("final_response")
-            or wf.get("final_response")
+            (kinds.get("review_decision") or {}).get("final_response") or wf.get("final_response")
         ),
     }
 
@@ -291,9 +270,7 @@ def _nodes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     out.append(
                         {
                             **n,
-                            "scope": "workflow"
-                            if kind == "workflow"
-                            else "staff_review",
+                            "scope": "workflow" if kind == "workflow" else "staff_review",
                         }
                     )
         else:
@@ -330,8 +307,7 @@ def run_detail(workspace_id: str, run_id: str) -> dict[str, Any] | None:
         "deliveries": _deliveries(records),
         "errors": [str(r.get("error")) for r in records if r.get("error")],
         "input_message": wf.get("input_message") or uc03.get("input_message"),
-        "final_response": (kinds.get("review_decision") or {}).get("final_response")
-        or wf.get("final_response"),
+        "final_response": (kinds.get("review_decision") or {}).get("final_response") or wf.get("final_response"),
         "raw": records,
     }
 
@@ -349,22 +325,14 @@ def _enum_value(value: Any) -> str:
 
 
 def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any]:
-    summaries = [
-        summarize(r, recs) for r, recs in group_runs(load_records(workspace_id)).items()
-    ]
+    summaries = [summarize(r, recs) for r, recs in group_runs(load_records(workspace_id)).items()]
     since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     recent = [s for s in summaries if s["timestamp"] >= since]
 
-    latencies = [
-        float(s["latency_ms"])
-        for s in recent
-        if isinstance(s["latency_ms"], int | float)
-    ]
+    latencies = [float(s["latency_ms"]) for s in recent if isinstance(s["latency_ms"], int | float)]
     tokens = [s["total_tokens"] for s in recent]
     cost = sum(s["estimated_cost_usd"] for s in recent)
-    daily: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"runs": 0, "conversations": set(), "cost": 0.0}
-    )
+    daily: dict[str, dict[str, Any]] = defaultdict(lambda: {"runs": 0, "conversations": set(), "cost": 0.0})
     for s in recent:
         day = s["timestamp"][:10]
         daily[day]["runs"] += 1
@@ -393,30 +361,20 @@ def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any
         "totals": {
             "runs": len(recent),
             "conversations": len({s["conversation_id"] for s in recent}),
-            "avg_latency_ms": round(sum(latencies) / len(latencies))
-            if latencies
-            else None,
+            "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else None,
             "p95_latency_ms": round(_p95(latencies)) if latencies else None,
             "total_tokens": sum(tokens),
             "avg_tokens_per_run": round(sum(tokens) / len(tokens)) if tokens else None,
             "estimated_cost_usd": round(cost, 6),
             "errors": sum(1 for s in recent if s["status"] == "error"),
-            "pending_reviews": sum(
-                1 for s in recent if s["status"] == "pending_review"
-            ),
+            "pending_reviews": sum(1 for s in recent if s["status"] == "pending_review"),
         },
         "by_handler": dict(Counter(s["handler"] or "khác" for s in recent)),
         "by_use_case": dict(Counter(uc for s in recent for uc in s["use_cases"])),
-        "by_intent": dict(
-            Counter(s["intent"] for s in recent if s["intent"]).most_common(8)
-        ),
+        "by_intent": dict(Counter(s["intent"] for s in recent if s["intent"]).most_common(8)),
         "by_channel": dict(Counter(s["channel"] for s in recent)),
-        "uc08_verdicts": dict(
-            Counter(s["uc08_verdict"] for s in recent if s["uc08_verdict"])
-        ),
-        "staff_reviews": dict(
-            Counter(s["staff_review"] for s in recent if s["staff_review"])
-        ),
+        "uc08_verdicts": dict(Counter(s["uc08_verdict"] for s in recent if s["uc08_verdict"])),
+        "staff_reviews": dict(Counter(s["staff_review"] for s in recent if s["staff_review"])),
         "tickets": {
             "total": len(tickets),
             "by_status": dict(ticket_status),

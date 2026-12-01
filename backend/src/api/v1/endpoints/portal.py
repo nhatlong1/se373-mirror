@@ -53,30 +53,20 @@ TRACE_LIST_MAX = 1000
 
 
 # ---------------------------------------------------------------------------------------------- S6
-@router.get(
-    "/assistant", response_model=AssistantConfigView, summary="S6: cấu hình trợ lý"
-)
+@router.get("/assistant", response_model=AssistantConfigView, summary="S6: cấu hình trợ lý")
 def get_assistant(owner: Owner, tenant: Tenant) -> AssistantConfigView:
     return portal_settings.get_assistant_config(tenant.workspace_id)
 
 
-@router.put(
-    "/assistant", response_model=AssistantConfigView, summary="S6: lưu cấu hình trợ lý"
-)
-def put_assistant(
-    payload: AssistantConfig, owner: Owner, tenant: Tenant
-) -> AssistantConfigView:
+@router.put("/assistant", response_model=AssistantConfigView, summary="S6: lưu cấu hình trợ lý")
+def put_assistant(payload: AssistantConfig, owner: Owner, tenant: Tenant) -> AssistantConfigView:
     saved = portal_settings.save_assistant_config(tenant.workspace_id, payload)
-    logger.info(
-        "Assistant config of %s updated by %s", tenant.workspace_id, owner.username
-    )
+    logger.info("Assistant config of %s updated by %s", tenant.workspace_id, owner.username)
     return saved
 
 
 # ---------------------------------------------------------------------------------------------- S7
-@router.get(
-    "/business", response_model=BusinessConfigView, summary="S7: cấu hình doanh nghiệp"
-)
+@router.get("/business", response_model=BusinessConfigView, summary="S7: cấu hình doanh nghiệp")
 def get_business(owner: Owner, tenant: Tenant) -> BusinessConfigView:
     return portal_settings.get_business_config(tenant.workspace_id)
 
@@ -86,13 +76,9 @@ def get_business(owner: Owner, tenant: Tenant) -> BusinessConfigView:
     response_model=BusinessConfigView,
     summary="S7: lưu cấu hình doanh nghiệp",
 )
-def put_business(
-    payload: BusinessConfig, owner: Owner, tenant: Tenant
-) -> BusinessConfigView:
+def put_business(payload: BusinessConfig, owner: Owner, tenant: Tenant) -> BusinessConfigView:
     saved = portal_settings.save_business_config(tenant.workspace_id, payload)
-    logger.info(
-        "Business config of %s updated by %s", tenant.workspace_id, owner.username
-    )
+    logger.info("Business config of %s updated by %s", tenant.workspace_id, owner.username)
     return saved
 
 
@@ -106,12 +92,8 @@ def get_widget(owner: Owner, tenant: Tenant) -> WidgetConfigView:
     return portal_settings.get_widget_config(tenant.workspace_id)
 
 
-@router.put(
-    "/widget", response_model=WidgetConfigView, summary="S8: lưu allowlist domain"
-)
-def put_widget(
-    payload: WidgetConfigUpdate, owner: Owner, tenant: Tenant
-) -> WidgetConfigView:
+@router.put("/widget", response_model=WidgetConfigView, summary="S8: lưu allowlist domain")
+def put_widget(payload: WidgetConfigUpdate, owner: Owner, tenant: Tenant) -> WidgetConfigView:
     saved = portal_settings.save_widget_config(tenant.workspace_id, payload)
     logger.info(
         "Widget allowlist of %s set to %s by %s",
@@ -122,21 +104,15 @@ def put_widget(
     return saved
 
 
-@router.post(
-    "/widget/rotate-key", response_model=WidgetConfigView, summary="S8: đổi public key"
-)
+@router.post("/widget/rotate-key", response_model=WidgetConfigView, summary="S8: đổi public key")
 def rotate_widget_key(owner: Owner, tenant: Tenant) -> WidgetConfigView:
     saved = portal_settings.rotate_public_key(tenant.workspace_id)
-    logger.info(
-        "Widget public key of %s rotated by %s", tenant.workspace_id, owner.username
-    )
+    logger.info("Widget public key of %s rotated by %s", tenant.workspace_id, owner.username)
     return saved
 
 
 # ---------------------------------------------------------------------------------------------- S9
-@router.get(
-    "/fanpage", response_model=FanpageView, summary="S9: trạng thái kết nối fanpage"
-)
+@router.get("/fanpage", response_model=FanpageView, summary="S9: trạng thái kết nối fanpage")
 def get_fanpage(owner: Owner, tenant: Tenant) -> FanpageView:
     return fanpage.get_view(tenant.workspace_id)
 
@@ -155,9 +131,7 @@ def delete_fanpage(owner: Owner, tenant: Tenant) -> FanpageView:
     return fanpage.disconnect(tenant.workspace_id)
 
 
-@router.post(
-    "/fanpage/check", response_model=FanpageCheckResult, summary="S9: kiểm tra kết nối"
-)
+@router.post("/fanpage/check", response_model=FanpageCheckResult, summary="S9: kiểm tra kết nối")
 def check_fanpage(owner: Owner, tenant: Tenant) -> FanpageCheckResult:
     return fanpage.check_connection(tenant.workspace_id)
 
@@ -187,9 +161,7 @@ def get_dashboard(
     tenant: Tenant,
     days: int = Query(14, ge=1, le=DASHBOARD_MAX_DAYS),
 ) -> dict[str, Any]:
-    tickets = default_ticket_service().store.list_for_workspace(
-        tenant.workspace_id, limit=DASHBOARD_TICKET_LIMIT
-    )
+    tickets = default_ticket_service().store.list_for_workspace(tenant.workspace_id, limit=DASHBOARD_TICKET_LIMIT)
     return trace_explorer.dashboard(tenant.workspace_id, days, tickets)
 
 
@@ -229,7 +201,5 @@ def get_traces(
 def get_trace(run_id: str, owner: Owner, tenant: Tenant) -> dict[str, Any]:
     detail = trace_explorer.run_detail(tenant.workspace_id, run_id)
     if detail is None:
-        raise NotFoundError(
-            detail=f"Không có run {run_id} trong workspace {tenant.workspace_id}"
-        )
+        raise NotFoundError(detail=f"Không có run {run_id} trong workspace {tenant.workspace_id}")
     return detail

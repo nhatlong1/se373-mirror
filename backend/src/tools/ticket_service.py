@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from functools import cache, wraps
 
 from pydantic import ValidationError
+
 from schemas.ticket import (
     PRIORITY_RANK,
     STATUS_LABELS,
@@ -40,14 +41,13 @@ from schemas.ticket import (
     TicketStatus,
     conversation_channel,
 )
-from utils.pii_mask import mask_text
-from utils.text import mask_phone
-
 from tools.confirmation import TurnContext
 from tools.result import ToolResult, ToolStatus
 from tools.ticket_notify import TicketNotifier
 from tools.ticket_rules import STAFF_ONLY, blocked_reason, check_ticket
 from tools.ticket_store import TicketStore, TicketStoreUnavailable
+from utils.pii_mask import mask_text
+from utils.text import mask_phone
 
 logger = logging.getLogger("bizcare.tickets")
 
@@ -97,19 +97,13 @@ def utc_now() -> datetime:
 
 
 def ticket_result(status: ToolStatus, message: str, **extra) -> ToolResult:
-    return ToolResult(
-        status=status, message=message, next_step=NEXT_STEP[status], **extra
-    )
+    return ToolResult(status=status, message=message, next_step=NEXT_STEP[status], **extra)
 
 
 def ticket_validation_message(exc: ValidationError) -> str:
     """handle_validation_error of the ticket tools: the LLM gets the exact field problems."""
-    reasons = [
-        f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
-    ]
-    return json.dumps(
-        ticket_result("invalid_args", "; ".join(reasons)).dump(), ensure_ascii=False
-    )
+    reasons = [f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()]
+    return json.dumps(ticket_result("invalid_args", "; ".join(reasons)).dump(), ensure_ascii=False)
 
 
 def same_issue(old: TicketDraft, new: TicketDraft) -> bool:
@@ -260,15 +254,10 @@ class TicketService:
             t
             for t in self.store.list_for_customer(ctx.workspace_id, phone)
             if (status is None or t.status == status)
-            and (
-                related_order_or_booking is None
-                or t.related_order_or_booking == related_order_or_booking
-            )
+            and (related_order_or_booking is None or t.related_order_or_booking == related_order_or_booking)
         ]
         if not tickets:
-            return ticket_result(
-                "ok", "This phone number has no matching ticket.", data={"tickets": []}
-            )
+            return ticket_result("ok", "This phone number has no matching ticket.", data={"tickets": []})
         return ticket_result(
             "ok",
             f"{len(tickets)} ticket(s), newest first. Pick the one matching what the customer asked; if several "
@@ -289,9 +278,7 @@ class TicketService:
         if ticket is None:
             return ticket_result("not_found", NOT_FOUND)
         if not (note and note.strip()) and status is None:
-            return ticket_result(
-                "invalid_args", "Give a note (what the customer added) or a status."
-            )
+            return ticket_result("invalid_args", "Give a note (what the customer added) or a status.")
         closed = ticket.status == TicketStatus.CLOSED
         if status is not None:
             reason = self._transition_problem(ticket, status, Actor.AGENT)
@@ -360,18 +347,14 @@ class TicketService:
         self.store.save(ticket)
         return ticket
 
-    def _notify_status_change(
-        self, ticket: Ticket, before: TicketStatus, now: datetime
-    ) -> None:
+    def _notify_status_change(self, ticket: Ticket, before: TicketStatus, now: datetime) -> None:
         """Queue the customer notification (ticket_notify.py) and note the outcome in the history."""
         try:
             sent = self.notifier.status_changed(ticket, before)
         except TicketStoreUnavailable as err:  # the status change itself is still saved
             logger.error("Could not queue the customer notification: %s", err)
             return
-        outcome = f"{sent.status} via {sent.channel}" + (
-            f" ({sent.reason})" if sent.reason else ""
-        )
+        outcome = f"{sent.status} via {sent.channel}" + (f" ({sent.reason})" if sent.reason else "")
         ticket.history.append(
             HistoryEntry(
                 at=now,
@@ -381,9 +364,7 @@ class TicketService:
             )
         )
 
-    def record_inbound(
-        self, workspace_id: str, conversation_id: str, channel: Channel | None = None
-    ) -> None:
+    def record_inbound(self, workspace_id: str, conversation_id: str, channel: Channel | None = None) -> None:
         """The customer just wrote: opens Messenger's 24-hour reply window. Never breaks the chat."""
         try:
             self.store.record_inbound(
@@ -396,15 +377,11 @@ class TicketService:
             logger.error("Could not record the customer's last message time: %s", err)
 
     # ------------------------------------------------------------------ internals
-    def _customer_ticket(
-        self, workspace_id: str, ticket_id: str, phone: str
-    ) -> Ticket | None:
+    def _customer_ticket(self, workspace_id: str, ticket_id: str, phone: str) -> Ticket | None:
         ticket = self.store.get(workspace_id, ticket_id)
         return ticket if ticket and ticket.customer_ref == phone else None
 
-    def _find_duplicate(
-        self, workspace_id: str, phone: str, draft: TicketDraft, now: datetime
-    ) -> Ticket | None:
+    def _find_duplicate(self, workspace_id: str, phone: str, draft: TicketDraft, now: datetime) -> Ticket | None:
         for ticket in self.store.list_for_customer(workspace_id, phone):  # newest first
             if (
                 ticket.status != TicketStatus.CLOSED
@@ -426,18 +403,14 @@ class TicketService:
                 note=draft.summary,
             )
         )
-        if (
-            PRIORITY_RANK[draft.priority] > PRIORITY_RANK[ticket.priority]
-        ):  # raise only, never lower
+        if PRIORITY_RANK[draft.priority] > PRIORITY_RANK[ticket.priority]:  # raise only, never lower
             ticket.priority, ticket.priority_reason = (
                 draft.priority,
                 draft.priority_reason,
             )
         if not ticket.related_order_or_booking:
             ticket.related_order_or_booking = draft.related_order_or_booking
-        if (
-            ticket.status == TicketStatus.WAITING_CUSTOMER
-        ):  # the customer replied: the one step the agent may take
+        if ticket.status == TicketStatus.WAITING_CUSTOMER:  # the customer replied: the one step the agent may take
             self._set_status(ticket, TicketStatus.IN_PROGRESS, Actor.AGENT, now)
         ticket.updated_at = now
         return ticket
@@ -446,15 +419,11 @@ class TicketService:
         note = self._mask(note.strip())
         if actor == Actor.AGENT:
             ticket.details = f"{ticket.details}\n[Customer added] {note}"
-        ticket.history.append(
-            HistoryEntry(at=now, actor=actor, action="note", note=note)
-        )
+        ticket.history.append(HistoryEntry(at=now, actor=actor, action="note", note=note))
         ticket.updated_at = now
 
     @staticmethod
-    def _set_status(
-        ticket: Ticket, status: TicketStatus, actor: Actor, now: datetime
-    ) -> None:
+    def _set_status(ticket: Ticket, status: TicketStatus, actor: Actor, now: datetime) -> None:
         ticket.history.append(
             HistoryEntry(
                 at=now,
@@ -468,12 +437,8 @@ class TicketService:
         ticket.updated_at = now
 
     @staticmethod
-    def _transition_problem(
-        ticket: Ticket, target: TicketStatus, actor: Actor
-    ) -> str | None:
-        if target == ticket.status and not (
-            actor == Actor.AGENT and target in STAFF_ONLY
-        ):
+    def _transition_problem(ticket: Ticket, target: TicketStatus, actor: Actor) -> str | None:
+        if target == ticket.status and not (actor == Actor.AGENT and target in STAFF_ONLY):
             return None  # same status: not a status change
         return blocked_reason(ticket.status, target, actor)
 

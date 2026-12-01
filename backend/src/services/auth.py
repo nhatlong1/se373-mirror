@@ -1,11 +1,8 @@
 """Authentication and workspace service implementing user management, sessions, and RBAC.
 
-STRICT CONSTRAINTS:
-- No regular expressions are used in this file.
 - SQLite-backed with thread-safety and in-memory test support.
 - PBKDF2-HMAC-SHA256 password hashing.
 - Enforces multi-tenant workspace isolation and role boundaries (BizCare §5.1, §6).
-- Provisions standard workspace config files and S3 bucket on workspace creation.
 """
 
 from __future__ import annotations
@@ -21,28 +18,52 @@ import unicodedata
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import yaml
-
-from core.config import (
-    AGENT_FILE,
-    BRAND_VOICE_FILE,
-    DEFAULT_BRAND_VOICE,
-    DEFAULT_KB_RELEVANCE_THRESHOLD,
-    POLICY_FILE,
-    workspace_config_dir,
-)
+from core.config import get_settings
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from schemas.auth import (
     User,
     UserRole,
     WorkspaceCreateRequest,
     WorkspaceInfo,
+    validate_workspace_slug,
 )
 
 logger = logging.getLogger("bizcare.auth")
 
 DEFAULT_AUTH_DB = Path(__file__).resolve().parents[3] / "data" / "auth.db"
 AUTH_FIXTURES_PATH = Path(__file__).resolve().with_name("auth_fixtures.json")
+AUTH_DB_PATH = (os.getenv("AUTH_DB_PATH") or "").strip() or str(DEFAULT_AUTH_DB)
+APP_ENV = (os.getenv("APP_ENV") or "development").strip().lower()
+_DEV_SEED_ALLOWED_ENVS = frozenset({"development", "dev", "test", "testing", "local"})
+
+
+def _parse_bool_env(raw: str | None) -> bool | None:
+    """Parse an optional boolean environment variable value, failing closed on invalid input."""
+    if raw is None or not raw.strip():
+        return None
+    normalized = raw.strip().lower()
+    if normalized in ("1", "true", "yes", "on"):
+        return True
+    return False
+
+
+_RAW_ENABLE_DEV_AUTH_FIXTURES = _parse_bool_env(os.getenv("ENABLE_DEV_AUTH_FIXTURES"))
+ENABLE_DEV_AUTH_FIXTURES: bool = (
+    False
+    if APP_ENV not in _DEV_SEED_ALLOWED_ENVS
+    else (True if _RAW_ENABLE_DEV_AUTH_FIXTURES is None else _RAW_ENABLE_DEV_AUTH_FIXTURES)
+)
+
+
+def _is_dev_seed_env() -> bool:
+    """Return True only when the active application environment explicitly permits dev seeding."""
+    if APP_ENV not in _DEV_SEED_ALLOWED_ENVS:
+        return False
+    try:
+        return get_settings().app_env.strip().lower() in _DEV_SEED_ALLOWED_ENVS
+    except Exception:  # noqa: BLE001
+        return False
+
 
 AUTH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -123,15 +144,28 @@ def slugify_workspace_name(name: str) -> str:
 
 
 class AuthService:
-    """Authentication, authorization, and workspace provisioning service."""
+    """Authentication, authorization, and workspace membership service."""
 
-    def __init__(self, db_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        seed_fixtures: bool | None = None,
+    ) -> None:
         """Initialize AuthService with SQLite storage."""
         if db_path is None:
-            db_path = os.environ.get("AUTH_DB_PATH", str(DEFAULT_AUTH_DB))
+            db_path = AUTH_DB_PATH
         self.db_path = str(db_path)
+        self._seed_fixtures = seed_fixtures
         self._lock = threading.Lock()
         self._ensure_db()
+
+    def _should_seed_fixtures(self) -> bool:
+        """Return True only when non-production dev fixture seeding is enabled."""
+        if not _is_dev_seed_env():
+            return False
+        if self._seed_fixtures is not None:
+            return self._seed_fixtures
+        return ENABLE_DEV_AUTH_FIXTURES
 
     def _get_connection(self) -> sqlite3.Connection:
         """Establish SQLite database connection."""
@@ -140,14 +174,15 @@ class AuthService:
         return conn
 
     def _ensure_db(self) -> None:
-        """Initialize database schema and seed default multi-tenant fixtures."""
+        """Initialize database schema and conditionally seed default dev fixtures."""
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
 
         with self._lock:
             with self._get_connection() as conn:
                 conn.executescript(AUTH_SCHEMA)
-                self._seed_default_fixtures(conn)
+                if self._should_seed_fixtures():
+                    self._seed_default_fixtures(conn)
                 conn.commit()
 
     def _seed_default_fixtures(self, conn: sqlite3.Connection) -> None:
@@ -184,9 +219,7 @@ class AuthService:
             owner_id = ws["owner_id"]
             greeting = ws["greeting"]
             hotline = ws["hotline"]
-            cursor.execute(
-                "SELECT workspace_id FROM workspaces WHERE workspace_id = ?", (ws_id,)
-            )
+            cursor.execute("SELECT workspace_id FROM workspaces WHERE workspace_id = ?", (ws_id,))
             if not cursor.fetchone():
                 cursor.execute(
                     """
@@ -214,88 +247,6 @@ class AuthService:
                 (binding["user_id"], binding["workspace_id"], binding["role"]),
             )
 
-    def _provision_workspace_resources(
-        self,
-        workspace_id: str,
-        name: str,
-        greeting: str | None,
-        hotline: str | None,
-    ) -> None:
-        """Provision standard workspace config folder and S3 bucket for the new tenant."""
-        ws_dir = workspace_config_dir() / workspace_id
-        ws_dir.mkdir(parents=True, exist_ok=True)
-
-        agent_path = ws_dir / AGENT_FILE
-        if not agent_path.exists():
-            agent_payload = {
-                "kb_relevance_threshold": DEFAULT_KB_RELEVANCE_THRESHOLD,
-            }
-            agent_path.write_text(
-                yaml.safe_dump(agent_payload, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
-
-        policy_path = ws_dir / POLICY_FILE
-        if not policy_path.exists():
-            policy_payload: dict[str, str] = {
-                "workspace_id": workspace_id,
-                "name": name,
-            }
-            if hotline:
-                policy_payload["hotline"] = hotline
-            policy_path.write_text(
-                yaml.safe_dump(policy_payload, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
-
-        voice_path = ws_dir / BRAND_VOICE_FILE
-        if not voice_path.exists():
-            voice_path.write_text(
-                f"# Giọng thương hiệu — {name}\n\n{DEFAULT_BRAND_VOICE}\n",
-                encoding="utf-8",
-            )
-
-        widget_path = ws_dir / "widget.json"
-        if not widget_path.exists():
-            # Imported here: portal_settings imports core/schemas modules that import this one indirectly.
-            from schemas.portal_config import has_ai_notice
-            from services.portal_settings import new_public_key
-
-            default_greeting = (
-                f"Dạ, {name} xin chào anh/chị ạ! Em là trợ lý AI của {name}, "
-                "em có thể hỗ trợ gì cho mình ạ?"
-            )
-            widget_payload = {
-                "workspace_id": workspace_id,
-                "public_key": new_public_key(workspace_id),
-                "brand_name": name,
-                "assistant_name": f"Trợ lý {name}",
-                # de_tai_03 §1.5: the greeting must say the customer talks to an AI assistant
-                "greeting": greeting
-                if greeting and has_ai_notice(greeting)
-                else default_greeting,
-                "hotline": hotline or "",
-                "allowed_domains": [],
-                "enabled": True,
-            }
-            widget_path.write_text(
-                json.dumps(widget_payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-
-        # Best-effort S3 bucket provisioning aligned with DocumentStore (`ws-<workspace_id>`)
-        try:
-            from services.knowledge.document_store import DocumentStore
-
-            store = DocumentStore()
-            store.ensure_bucket_exists(workspace_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "S3 bucket provisioning deferred for workspace '%s': %s",
-                workspace_id,
-                exc,
-            )
-
     def register_user(
         self,
         username: str,
@@ -318,12 +269,8 @@ class AuthService:
                 existing = cursor.fetchone()
                 if existing:
                     if existing["username"] == cleaned_username:
-                        raise BadRequestError(
-                            detail=f"Tên đăng nhập '{cleaned_username}' đã tồn tại."
-                        )
-                    raise BadRequestError(
-                        detail=f"Email '{cleaned_email}' đã được đăng ký."
-                    )
+                        raise BadRequestError(detail=f"Tên đăng nhập '{cleaned_username}' đã tồn tại.")
+                    raise BadRequestError(detail=f"Email '{cleaned_email}' đã được đăng ký.")
 
                 user_id = f"usr_{secrets.token_hex(8)}"
                 salt = secrets.token_hex(16)
@@ -363,6 +310,131 @@ class AuthService:
             created_at=now_iso,
         )
 
+    def register_user_with_workspace(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        role: UserRole = UserRole.OWNER,
+        full_name: str = "",
+        initial_workspace_id: str | None = None,
+        initial_workspace_name: str | None = None,
+    ) -> tuple[str, User, list[WorkspaceInfo], WorkspaceInfo | None]:
+        """Atomically register user, optional initial owner workspace, and initial session."""
+        cleaned_username = username.strip().lower()
+        cleaned_email = email.strip().lower()
+        raw_ws_id_input = (initial_workspace_id or "").strip()
+        raw_ws_name_input = (initial_workspace_name or "").strip()
+        wants_workspace = role == UserRole.OWNER and bool(raw_ws_name_input or raw_ws_id_input)
+
+        ws_id = ""
+        ws_name = ""
+        if wants_workspace:
+            ws_name = raw_ws_name_input or raw_ws_id_input
+            candidate_ws_id = raw_ws_id_input or slugify_workspace_name(ws_name)
+            try:
+                ws_id = validate_workspace_slug(candidate_ws_id, "Workspace ID")
+            except ValueError as exc:
+                raise BadRequestError(detail=str(exc)) from exc
+
+        now = datetime.now(UTC)
+        now_iso = now.isoformat()
+        expires_at = (now + timedelta(days=7)).isoformat()
+        user_id = f"usr_{secrets.token_hex(8)}"
+        salt = secrets.token_hex(16)
+        pw_hash = hash_password(password, salt)
+        token = secrets.token_hex(32)
+        created_workspace: WorkspaceInfo | None = None
+
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT username, email FROM users WHERE username = ? OR email = ?",
+                    (cleaned_username, cleaned_email),
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    if existing["username"] == cleaned_username:
+                        raise BadRequestError(detail=f"Tên đăng nhập '{cleaned_username}' đã tồn tại.")
+                    raise BadRequestError(detail=f"Email '{cleaned_email}' đã được đăng ký.")
+
+                if wants_workspace:
+                    cursor.execute(
+                        "SELECT workspace_id FROM workspaces WHERE workspace_id = ?",
+                        (ws_id,),
+                    )
+                    if cursor.fetchone():
+                        raise BadRequestError(detail=f"Workspace '{ws_id}' đã tồn tại trong hệ thống.")
+
+                cursor.execute(
+                    """
+                    INSERT INTO users (user_id, username, email, password_hash, salt, role, full_name, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        cleaned_username,
+                        cleaned_email,
+                        pw_hash,
+                        salt,
+                        role.value,
+                        full_name,
+                        now_iso,
+                    ),
+                )
+
+                if wants_workspace:
+                    cursor.execute(
+                        """
+                        INSERT INTO workspaces (workspace_id, name, owner_id, greeting, hotline, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (ws_id, ws_name, user_id, None, None, now_iso),
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO user_workspaces (user_id, workspace_id, role)
+                        VALUES (?, ?, ?)
+                        """,
+                        (user_id, ws_id, UserRole.OWNER.value),
+                    )
+                    created_workspace = WorkspaceInfo(
+                        workspace_id=ws_id,
+                        name=ws_name,
+                        owner_id=user_id,
+                        greeting=None,
+                        hotline=None,
+                        created_at=now_iso,
+                    )
+
+                cursor.execute(
+                    """
+                    INSERT INTO sessions (token, user_id, expires_at, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (token, user_id, expires_at, now_iso),
+                )
+                conn.commit()
+
+        user = User(
+            user_id=user_id,
+            username=cleaned_username,
+            email=cleaned_email,
+            role=role,
+            full_name=full_name,
+            created_at=now_iso,
+        )
+        workspaces = [created_workspace] if created_workspace is not None else []
+        logger.info(
+            "Registered user %s (role=%s, email=%s, workspace=%s)",
+            cleaned_username,
+            role.value,
+            cleaned_email,
+            ws_id or "none",
+        )
+        return token, user, workspaces, created_workspace
+
     def authenticate(
         self,
         username_or_email: str,
@@ -384,16 +456,12 @@ class AuthService:
                 )
                 row = cursor.fetchone()
                 if not row:
-                    raise UnauthorizedError(
-                        detail="Tên đăng nhập hoặc mật khẩu không chính xác."
-                    )
+                    raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
 
                 expected_hash = row["password_hash"]
                 actual_hash = hash_password(password, row["salt"])
                 if not secrets.compare_digest(expected_hash, actual_hash):
-                    raise UnauthorizedError(
-                        detail="Tên đăng nhập hoặc mật khẩu không chính xác."
-                    )
+                    raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
 
                 token = secrets.token_hex(32)
                 now = datetime.now(UTC)
@@ -446,9 +514,7 @@ class AuthService:
 
                 expires_at = datetime.fromisoformat(row["expires_at"])
                 if datetime.now(UTC) > expires_at:
-                    cursor.execute(
-                        "DELETE FROM sessions WHERE token = ?", (cleaned_token,)
-                    )
+                    cursor.execute("DELETE FROM sessions WHERE token = ?", (cleaned_token,))
                     conn.commit()
                     return None
 
@@ -461,9 +527,7 @@ class AuthService:
                     created_at=row["created_at"],
                 )
 
-    def _load_user_workspaces(
-        self, cursor: sqlite3.Cursor, user_id: str
-    ) -> list[WorkspaceInfo]:
+    def _load_user_workspaces(self, cursor: sqlite3.Cursor, user_id: str) -> list[WorkspaceInfo]:
         """Fetch workspaces accessible to a user from database cursor."""
         cursor.execute(
             """
@@ -500,10 +564,12 @@ class AuthService:
         user: User,
         payload: WorkspaceCreateRequest,
     ) -> WorkspaceInfo:
-        """Create a new workspace owned by the authenticated business owner and provision its files/bucket."""
+        """Create a new workspace record owned by the authenticated business owner."""
         if user.role != UserRole.OWNER:
             raise ForbiddenError(
-                detail="Quyền truy cập bị từ chối: Chỉ tài khoản Chủ doanh nghiệp (owner) mới có quyền tạo workspace mới."
+                detail=(
+                    "Quyền truy cập bị từ chối: Chỉ tài khoản Chủ doanh nghiệp (owner) mới có quyền tạo workspace mới."
+                )
             )
 
         ws_id = payload.workspace_id.strip().lower()
@@ -518,9 +584,7 @@ class AuthService:
                     (ws_id,),
                 )
                 if cursor.fetchone():
-                    raise BadRequestError(
-                        detail=f"Workspace '{ws_id}' đã tồn tại trong hệ thống."
-                    )
+                    raise BadRequestError(detail=f"Workspace '{ws_id}' đã tồn tại trong hệ thống.")
 
                 cursor.execute(
                     """
@@ -545,13 +609,6 @@ class AuthService:
                 )
                 conn.commit()
 
-        self._provision_workspace_resources(
-            workspace_id=ws_id,
-            name=ws_name,
-            greeting=payload.greeting,
-            hotline=payload.hotline,
-        )
-
         logger.info("User %s created workspace %s (%s)", user.username, ws_id, ws_name)
         return WorkspaceInfo(
             workspace_id=ws_id,
@@ -573,9 +630,32 @@ class AuthService:
                 )
                 return cursor.fetchone() is not None
 
-    def check_portal_access(self, user: User) -> bool:
-        """Validate if user role is allowed to access Knowledge Portal screens."""
-        return user.role == UserRole.OWNER
+    def delete_workspace(self, workspace_id: str) -> None:
+        """Remove a workspace and its user bindings from SQLite."""
+        ws_id = workspace_id.strip().lower()
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM user_workspaces WHERE workspace_id = ?", (ws_id,))
+                cursor.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
+                conn.commit()
+
+    def rollback_registration(self, user_id: str, workspace_id: str | None = None) -> None:
+        """Remove user, sessions, and optional workspace records after provisioning failure."""
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                cursor.execute("DELETE FROM user_workspaces WHERE user_id = ?", (user_id,))
+                if workspace_id:
+                    ws_id = workspace_id.strip().lower()
+                    cursor.execute(
+                        "DELETE FROM user_workspaces WHERE workspace_id = ?",
+                        (ws_id,),
+                    )
+                    cursor.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
+                cursor.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
+                conn.commit()
 
 
 # Module-level singleton instance

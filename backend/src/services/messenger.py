@@ -57,12 +57,12 @@ from tools.ticket_store import TicketStoreUnavailable
 logger = logging.getLogger("bizcare.messenger")
 
 MAX_TEXT_CHARS = 2000  # Send API: one text message holds at most 2000 characters
-MESSAGING_TYPE = (
-    "RESPONSE"  # an answer inside the 24-hour window; message tags are never used
-)
+MESSAGING_TYPE = "RESPONSE"  # an answer inside the 24-hour window; message tags are never used
 
 # Fixed platform texts (written by code, never by the LLM).
-UNSUPPORTED_REPLY = "Dạ, hiện em chỉ đọc được tin nhắn dạng chữ. Anh/chị nhắn giúp em nội dung cần hỗ trợ bằng chữ nhé ạ."
+UNSUPPORTED_REPLY = (
+    "Dạ, hiện em chỉ đọc được tin nhắn dạng chữ. Anh/chị nhắn giúp em nội dung cần hỗ trợ bằng chữ nhé ạ."
+)
 ERROR_REPLY = "Dạ, hệ thống của em đang gặp sự cố nên chưa trả lời được. Anh/chị nhắn lại sau ít phút giúp em nhé ạ."
 EMPTY_REPLY = "Dạ, em đã nhận được tin nhắn của anh/chị ạ."
 
@@ -74,9 +74,7 @@ class EventKind(StrEnum):
 
 
 class SendKind(StrEnum):
-    GREETING = (
-        "greeting"  # AI notice + how to reach staff, first message of a conversation
-    )
+    GREETING = "greeting"  # AI notice + how to reach staff, first message of a conversation
     REPLY = "reply"  # the workflow's answer to the customer's message
     REVIEW_REPLY = "review_reply"  # the answer staff approved / edited / rejected later
     TICKET_UPDATE = "ticket_update"  # staff changed the status of the customer's ticket
@@ -86,9 +84,7 @@ class SendKind(StrEnum):
 
 class SendStatus(StrEnum):
     SENT = "sent"
-    BLOCKED = (
-        "blocked"  # not allowed (outside the 24-hour window): Meta is not called at all
-    )
+    BLOCKED = "blocked"  # not allowed (outside the 24-hour window): Meta is not called at all
     FAILED = "failed"  # allowed, but it did not reach the customer
 
 
@@ -173,9 +169,7 @@ def _event(page_id: str, item: dict[str, Any]) -> InboundEvent | None:
     if isinstance(postback, dict):
         text = str(postback.get("title") or postback.get("payload") or "").strip()
         timestamp = str(item.get("timestamp") or "")
-        mid = str(postback.get("mid") or "") or (
-            f"postback-{psid}-{timestamp}" if timestamp else ""
-        )
+        mid = str(postback.get("mid") or "") or (f"postback-{psid}-{timestamp}" if timestamp else "")
         kind = EventKind.POSTBACK if text else EventKind.UNSUPPORTED
         return InboundEvent(page_id, psid, kind, text, mid)
     return None  # delivery / read receipts, reactions...
@@ -200,9 +194,7 @@ def intake(payload: dict[str, Any]) -> Intake:
     out = Intake()
     store = fanpage.get_store()
     for event in parse_events(payload):
-        workspace_id = (
-            fanpage.workspace_for_page(event.page_id) if event.page_id else None
-        )
+        workspace_id = fanpage.workspace_for_page(event.page_id) if event.page_id else None
         if workspace_id is None:
             out.unrouted += 1
             logger.warning(
@@ -210,9 +202,7 @@ def intake(payload: dict[str, Any]) -> Intake:
                 event.page_id or "?",
             )
             continue
-        if event.mid and not store.claim_message(
-            event.mid, workspace_id, event.page_id
-        ):
+        if event.mid and not store.claim_message(event.mid, workspace_id, event.page_id):
             out.duplicates += 1
             logger.info("Messenger message %s already taken: dropped", event.mid)
             continue
@@ -233,9 +223,7 @@ def _conversation_lock(key: str) -> threading.Lock:
 def _last_inbound(workspace_id: str, conversation_id: str) -> datetime | None:
     """When the customer last wrote (the ticket DB keeps it for every channel). Unknown -> None -> blocked."""
     try:
-        return default_ticket_service().store.last_inbound(
-            workspace_id, conversation_id
-        )
+        return default_ticket_service().store.last_inbound(workspace_id, conversation_id)
     except TicketStoreUnavailable as exc:
         logger.error("Cannot read the customer's last message time: %s", exc)
         return None
@@ -262,9 +250,7 @@ def greeting_text(workspace_id: str) -> str:
     return f'{greeting} Khi cần gặp nhân viên, anh/chị nhắn "gặp nhân viên" để em ghi nhận yêu cầu ạ.'
 
 
-def handle_event(
-    workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor
-) -> SendOutcome | None:
+def handle_event(workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor) -> SendOutcome | None:
     """One customer message, start to end. Runs after the webhook has answered Meta (background task)."""
     try:
         with _conversation_lock(f"{workspace_id}/{event.conversation_id}"):
@@ -278,14 +264,10 @@ def handle_event(
         return None
 
 
-def _handle(
-    workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor
-) -> SendOutcome:
+def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor) -> SendOutcome:
     conversation_id = event.conversation_id
     previous = _last_inbound(workspace_id, conversation_id)
-    default_ticket_service().record_inbound(
-        workspace_id, conversation_id, Channel.MESSENGER
-    )
+    default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
     if not messenger_window_open(previous, datetime.now(UTC)):
         # New conversation, or the first message after the window closed.
         send_text(
@@ -295,14 +277,10 @@ def _handle(
             kind=SendKind.GREETING,
         )
     if event.kind == EventKind.UNSUPPORTED:
-        return send_text(
-            workspace_id, event.psid, UNSUPPORTED_REPLY, kind=SendKind.NOTICE
-        )
+        return send_text(workspace_id, event.psid, UNSUPPORTED_REPLY, kind=SendKind.NOTICE)
     typing_on(workspace_id, event.psid)
     try:
-        result = orchestrator_for(workspace_id).handle(
-            message=event.text, session_id=conversation_id
-        )
+        result = orchestrator_for(workspace_id).handle(message=event.text, session_id=conversation_id)
     except Exception:  # noqa: BLE001 - the customer still gets an answer
         logger.exception("Workflow failed for %s in %s", conversation_id, workspace_id)
         return send_text(workspace_id, event.psid, ERROR_REPLY, kind=SendKind.NOTICE)
@@ -363,9 +341,7 @@ def _post(
             time.sleep(backoff_seconds * attempt)
 
 
-def _deliver(
-    workspace_id: str, psid: str, text: str, client: httpx.Client | None
-) -> SendOutcome:
+def _deliver(workspace_id: str, psid: str, text: str, client: httpx.Client | None) -> SendOutcome:
     page_id = fanpage.connected_page_id(workspace_id)
     if page_id is None:
         return SendOutcome(
@@ -454,9 +430,7 @@ def send_text(
         )
     else:
         outcome = _deliver(workspace_id, psid, text, client)
-    outcome = replace(
-        outcome, latency_ms=round((time.perf_counter() - started) * 1000, 1)
-    )
+    outcome = replace(outcome, latency_ms=round((time.perf_counter() - started) * 1000, 1))
     _record(workspace_id, psid, kind, outcome, run_id=run_id, ref=ref, chars=len(text))
     return outcome
 
@@ -575,9 +549,7 @@ def _trace(
 
 
 # ---------------------------------------------------------------------------------------------- later sends
-def deliver_review_updates(
-    workspace_id: str, session_id: str, orchestrator: Any
-) -> list[SendOutcome]:
+def deliver_review_updates(workspace_id: str, session_id: str, orchestrator: Any) -> list[SendOutcome]:
     """Staff settled replies that were held for review: send them to the Messenger customer.
 
     Outside the window nothing is sent: each reply is logged as blocked and stays undelivered.
@@ -592,9 +564,7 @@ def deliver_review_updates(
             for r in orchestrator.reviews.list(workspace_id, None, 200)
             if r.session_id == session_id and not r.delivered and r.status != "pending"
         ]
-        blocked = SendOutcome(
-            SendStatus.BLOCKED, SendReason.OUTSIDE_24H_WINDOW, _window_detail(last)
-        )
+        blocked = SendOutcome(SendStatus.BLOCKED, SendReason.OUTSIDE_24H_WINDOW, _window_detail(last))
         for review in waiting:
             _record(
                 workspace_id,
@@ -621,9 +591,7 @@ def deliver_review_updates(
     ]
 
 
-def deliver_notification(
-    note: Notification, last_inbound: datetime | None
-) -> Notification:
+def deliver_notification(note: Notification, last_inbound: datetime | None) -> Notification:
     """TicketNotifier's sender for Messenger: push the ticket update now, with the outcome on the notification."""
     psid = psid_of(note.conversation_id)
     if psid is None:
@@ -648,9 +616,5 @@ def deliver_notification(
                 "delivered_at": datetime.now(UTC),
             }
         )
-    status = (
-        NotificationStatus.SKIPPED
-        if outcome.status == SendStatus.BLOCKED
-        else NotificationStatus.FAILED
-    )
+    status = NotificationStatus.SKIPPED if outcome.status == SendStatus.BLOCKED else NotificationStatus.FAILED
     return note.model_copy(update={"status": status, "reason": str(outcome.reason)})

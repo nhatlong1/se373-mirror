@@ -7,7 +7,7 @@ This document provides detailed specifications for shared data models, context c
 The `schemas.common` module defines core reusable schemas shared between the application programming interface (API) layer, exception handlers, and dependency injection providers. All models inherit from `BaseSchema`, enforcing whitespace stripping and forbidding extra fields.
 
 - Source path: [src/schemas/common.py](../../../src/schemas/common.py)
-- Dependencies: `datetime.datetime`, `typing.Any`, `pydantic.Field`, [src/schemas/base.py](../../../src/schemas/base.py)
+- Dependencies: `datetime.datetime`, `typing.Any`, `pydantic.Field`, [src/core/base_schema.py](../../../src/core/base_schema.py)
 
 ## Class specification: TenantContext
 

@@ -41,7 +41,7 @@ NO_INFO_REPLY = (
     "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
 )
 
-TOP_K = 5  # số chunk trả về (Recall@5) và cũng là số nguồn đưa cho LLM, nên mọi trích dẫn đều nằm trong top-5
+TOP_K = 5  # Number of chunks returned (Recall@5) and passed to the LLM so all citations stay within top-5.
 SHORT_FOLLOWUP_WORDS = 5
 
 
@@ -64,7 +64,7 @@ def _business_name(workspace_id: str) -> str:
         from agents.uc01_intent_extraction.tenant import load_profile
 
         return load_profile(workspace_id).name
-    except Exception:  # noqa: BLE001 - API doanh nghiệp tắt thì vẫn trả lời được
+    except Exception:  # noqa: BLE001 - continue answering even if the business API is unavailable
         return workspace_id
 
 
@@ -77,6 +77,8 @@ def _chunk_to_eval_dict(hit: RetrievedChunk) -> dict[str, Any]:
         "section": meta.location,
         "location": meta.location,
         "chunk_index": meta.chunk_index,
+        "doc_type": meta.doc_type,
+        "coalesced_chunk_indices": hit.coalesced_chunk_indices,
         "text": meta.page_content,
         "similarity": hit.similarity,
         "score": hit.similarity,
@@ -98,11 +100,15 @@ class FaqAgent:
         top_k: int = TOP_K,
         relevance_threshold: float | None = None,
         max_attempts: int | None = None,
+        coalesce: bool = True,
+        max_chunks_per_doc: int = 3,
     ) -> None:
+        if max_chunks_per_doc < 1:
+            raise ValueError(f"max_chunks_per_doc must be >= 1, got {max_chunks_per_doc!r}")
         self.workspace_id = workspace_id
         # Threshold set by the business owner (agent.yaml, BizCare §2.2.b); repair rounds from MAX_REPAIR_ROUNDS.
         cfg = load_agent_config(workspace_id)
-        # Eval dùng namespace riêng (eval-<run>-<ws>); app dùng chính workspace_id.
+        # Eval uses a dedicated namespace (eval-<run>-<ws>); the app uses workspace_id directly.
         self.namespace = kb_namespace or workspace_id
         if retriever is None:
             vector_store, embedder = _shared_kb_clients()
@@ -116,10 +122,10 @@ class FaqAgent:
         # None = read agent.yaml on every question, so a threshold the owner changes on the portal applies
         # to the next question without a restart (the app keeps one FaqAgent per workspace).
         self._relevance_threshold = relevance_threshold
-        # 1 lần viết + tối đa max_repair_rounds lần sửa theo lỗi của validator
-        self.max_attempts = (
-            1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
-        )
+        # 1 initial draft plus up to max_repair_rounds repair attempts based on validator errors
+        self.max_attempts = 1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
+        self.coalesce = coalesce
+        self.max_chunks_per_doc = max_chunks_per_doc
 
     # ------------------------------------------------------------------ parts
     @property
@@ -152,7 +158,8 @@ class FaqAgent:
 
     @staticmethod
     def build_query(question: str, history: list[str]) -> str:
-        """Short follow-up questions ("còn size 42 thì sao?") are joined with the previous question so retrieval stays on topic."""
+        """Short follow-up questions ("còn size 42 thì sao?") are joined with the previous question
+        so retrieval stays on topic."""
         q = (question or "").strip()
         if history and len(q.split()) <= SHORT_FOLLOWUP_WORDS:
             return f"{history[-1]} {q}".strip()
@@ -168,9 +175,7 @@ class FaqAgent:
         messages = [
             (
                 "system",
-                SYSTEM_PROMPT.format(
-                    business_name=self.business_name, brand_voice=self.brand_voice
-                ),
+                SYSTEM_PROMPT.format(business_name=self.business_name, brand_voice=self.brand_voice),
             ),
             (
                 "human",
@@ -178,9 +183,7 @@ class FaqAgent:
                     history="\n".join(f"- {h}" for h in history[-4:]) or "(none)",
                     sources=self.verifier.format_sources(sources),
                     question=question,
-                    feedback=RETRY_FEEDBACK.format(problems=problems)
-                    if problems
-                    else "",
+                    feedback=RETRY_FEEDBACK.format(problems=problems) if problems else "",
                 ),
             ),
         ]
@@ -189,19 +192,16 @@ class FaqAgent:
             out = CitedAnswerDraft.model_validate(out)
         return out
 
-    def _draft_with_retry(
-        self, question, history, sources, problems
-    ) -> CitedAnswerDraft | None:
-        """Transient errors (network, proxy, slow library loading) are retried exactly once; only a second failure returns 'no information yet'."""
+    def _draft_with_retry(self, question, history, sources, problems) -> CitedAnswerDraft | None:
+        """Transient errors (network, proxy, slow library loading) are retried exactly once;
+        only a second failure returns 'no information yet'."""
         try:
             return self._draft(question, history, sources, problems)
         except Exception as exc:  # noqa: BLE001
             logger.warning("UC-02 LLM call failed (%s), retrying once", exc)
             return self._draft(question, history, sources, problems)
 
-    def _result(
-        self, reply: str, retrieved: list[dict[str, Any]], **meta: Any
-    ) -> dict[str, Any]:
+    def _result(self, reply: str, retrieved: list[dict[str, Any]], **meta: Any) -> dict[str, Any]:
         return {
             "reply": reply,
             "citations": meta.pop("citations", []),
@@ -220,6 +220,8 @@ class FaqAgent:
                 query_text=query_text,
                 top_k=self.top_k,
                 relevance_threshold=self.relevance_threshold,
+                coalesce=self.coalesce,
+                max_chunks_per_doc=self.max_chunks_per_doc,
             )
             hits = query_result.chunks
         else:
@@ -238,11 +240,7 @@ class FaqAgent:
                 **extra,
             )
 
-        if (
-            query_result is None
-            or query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
-            or not hits
-        ):
+        if query_result is None or query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or not hits:
             return no_info("below_threshold")
 
         flagged: list[str] = []
@@ -263,7 +261,7 @@ class FaqAgent:
         for attempt in range(1, self.max_attempts + 1):
             try:
                 draft = self._draft_with_retry(question, history, sources, problems)
-            except Exception as exc:  # noqa: BLE001 - LLM lỗi thì không bịa
+            except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
                 logger.warning("UC-02 LLM failed: %s", exc)
                 return no_info("llm_error", flagged=flagged, attempts=attempt)
             if draft is None or not draft.answerable or not draft.answer.strip():
@@ -290,7 +288,18 @@ class FaqAgent:
 
 
 def create(
-    workspace_id: str, kb_namespace: str | None = None, llm: Any = None
+    workspace_id: str,
+    kb_namespace: str | None = None,
+    llm: Any = None,
+    *,
+    coalesce: bool = True,
+    max_chunks_per_doc: int = 3,
 ) -> FaqAgent:
     """Factory following the UC02_AGENT / EVAL_UC02_AGENT contract."""
-    return FaqAgent(workspace_id, kb_namespace, llm)
+    return FaqAgent(
+        workspace_id,
+        kb_namespace,
+        llm,
+        coalesce=coalesce,
+        max_chunks_per_doc=max_chunks_per_doc,
+    )

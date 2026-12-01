@@ -26,7 +26,6 @@ from schemas.ticket import (
     Ticket,
     TicketStatus,
 )
-
 from tools.ticket_store import TicketStore
 
 logger = logging.getLogger("bizcare.tickets")
@@ -48,11 +47,7 @@ STATUS_VI = {
 
 
 def notification_text(ticket: Ticket) -> str:
-    about = (
-        f" (liên quan {ticket.related_order_or_booking})"
-        if ticket.related_order_or_booking
-        else ""
-    )
+    about = f" (liên quan {ticket.related_order_or_booking})" if ticket.related_order_or_booking else ""
     return (
         f"Dạ, em xin cập nhật yêu cầu hỗ trợ {ticket.ticket_id}{about} của anh/chị: "
         f"yêu cầu {STATUS_VI[ticket.status]} ạ."
@@ -91,9 +86,7 @@ class TicketNotifier:
         )
         if not ticket.conversation_id:
             status, reason = NotificationStatus.SKIPPED, NO_CONVERSATION
-        elif ticket.channel == Channel.MESSENGER and not messenger_window_open(
-            last_inbound, now
-        ):
+        elif ticket.channel == Channel.MESSENGER and not messenger_window_open(last_inbound, now):
             status, reason = NotificationStatus.SKIPPED, OUTSIDE_24H_WINDOW
         note = Notification(
             notification_id=f"NT{secrets.token_hex(6)}",
@@ -123,9 +116,7 @@ class TicketNotifier:
         )
         return note
 
-    def fetch_pending(
-        self, workspace_id: str, conversation_id: str
-    ) -> list[Notification]:
+    def fetch_pending(self, workspace_id: str, conversation_id: str) -> list[Notification]:
         """The widget asks for its conversation's updates: each one is handed out once."""
         now = self._clock()
         pending = self.store.notifications(
@@ -135,13 +126,9 @@ class TicketNotifier:
         )
         delivered = []
         for note in pending:
-            if (
-                note.channel != Channel.WIDGET
-            ):  # Messenger updates go through its own sender
+            if note.channel != Channel.WIDGET:  # Messenger updates go through its own sender
                 continue
-            note = note.model_copy(
-                update={"status": NotificationStatus.DELIVERED, "delivered_at": now}
-            )
+            note = note.model_copy(update={"status": NotificationStatus.DELIVERED, "delivered_at": now})
             self.store.save_notification(note)
             delivered.append(note)
         return delivered

@@ -61,9 +61,7 @@ PUBLIC_KEY_RANDOM_BYTES = 6
 def _path(workspace_id: str, name: str) -> Path:
     path = workspace_file(workspace_id, name)
     if not path.parent.is_dir():
-        raise NotFoundError(
-            detail=f"Workspace '{workspace_id}' chưa có thư mục cấu hình."
-        )
+        raise NotFoundError(detail=f"Workspace '{workspace_id}' chưa có thư mục cấu hình.")
     return path
 
 
@@ -81,9 +79,7 @@ def read_widget_file(workspace_id: str) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as exc:
-        raise BadRequestError(
-            detail=f"{WIDGET_FILE} của workspace bị hỏng: {exc}"
-        ) from exc
+        raise BadRequestError(detail=f"{WIDGET_FILE} của workspace bị hỏng: {exc}") from exc
     return data if isinstance(data, dict) else {"workspace_id": workspace_id}
 
 
@@ -101,9 +97,7 @@ def new_public_key(workspace_id: str) -> str:
 
 
 def yaml_scalar_line(key: str, value: Any) -> str:
-    return yaml.safe_dump(
-        {key: value}, allow_unicode=True, default_flow_style=False
-    ).strip()
+    return yaml.safe_dump({key: value}, allow_unicode=True, default_flow_style=False).strip()
 
 
 def set_yaml_keys(text: str, updates: dict[str, Any]) -> str:
@@ -115,15 +109,9 @@ def set_yaml_keys(text: str, updates: dict[str, Any]) -> str:
     lines = text.splitlines()
     for key, value in updates.items():
         prefix = f"{key}:"
-        active = next(
-            (i for i, line in enumerate(lines) if line.startswith(prefix)), None
-        )
+        active = next((i for i, line in enumerate(lines) if line.startswith(prefix)), None)
         commented = next(
-            (
-                i
-                for i, line in enumerate(lines)
-                if line.startswith("#") and line.lstrip("#").strip().startswith(prefix)
-            ),
+            (i for i, line in enumerate(lines) if line.startswith("#") and line.lstrip("#").strip().startswith(prefix)),
             None,
         )
         if value is None:
@@ -163,19 +151,10 @@ def read_agent_file(workspace_id: str) -> dict[str, Any]:
 def get_assistant_config(workspace_id: str) -> AssistantConfigView:
     widget = read_widget_file(workspace_id)
     voice_path = _path(workspace_id, BRAND_VOICE_FILE)
-    voice = (
-        voice_path.read_text(encoding="utf-8").strip() if voice_path.is_file() else ""
-    )
+    voice = voice_path.read_text(encoding="utf-8").strip() if voice_path.is_file() else ""
     agent_file = read_agent_file(workspace_id)
-    brand = str(
-        widget.get("brand_name")
-        or _api_profile(workspace_id).get("name")
-        or workspace_id
-    )
-    greeting = str(
-        widget.get("greeting")
-        or f"Dạ, {brand} xin chào anh/chị ạ! Em là trợ lý AI của {brand}."
-    )
+    brand = str(widget.get("brand_name") or _api_profile(workspace_id).get("name") or workspace_id)
+    greeting = str(widget.get("greeting") or f"Dạ, {brand} xin chào anh/chị ạ! Em là trợ lý AI của {brand}.")
     hours = agent_file.get("staff_hours")
     return AssistantConfigView(
         assistant_name=str(widget.get("assistant_name") or f"Trợ lý {brand}"),
@@ -186,9 +165,7 @@ def get_assistant_config(workspace_id: str) -> AssistantConfigView:
     )
 
 
-def save_assistant_config(
-    workspace_id: str, cfg: AssistantConfig
-) -> AssistantConfigView:
+def save_assistant_config(workspace_id: str, cfg: AssistantConfig) -> AssistantConfigView:
     update_agent_file(workspace_id, {"staff_hours": cfg.staff_hours})
     widget = read_widget_file(workspace_id)
     widget["assistant_name"] = cfg.assistant_name
@@ -244,9 +221,7 @@ def get_business_config(workspace_id: str) -> BusinessConfigView:
     cfg = load_agent_config(workspace_id)
     api_profile = _api_profile(workspace_id)
     return BusinessConfigView(
-        brand_name=str(
-            widget.get("brand_name") or api_profile.get("name") or workspace_id
-        ),
+        brand_name=str(widget.get("brand_name") or api_profile.get("name") or workspace_id),
         hotline=widget.get("hotline") or None,
         zalo=widget.get("zalo") or None,
         kb_relevance_threshold=cfg.kb_relevance_threshold,
@@ -304,9 +279,7 @@ def get_widget_config(workspace_id: str) -> WidgetConfigView:
     )
 
 
-def save_widget_config(
-    workspace_id: str, update: WidgetConfigUpdate
-) -> WidgetConfigView:
+def save_widget_config(workspace_id: str, update: WidgetConfigUpdate) -> WidgetConfigView:
     widget = ensure_public_key(workspace_id)
     widget["allowed_domains"] = update.allowed_domains
     write_widget_file(workspace_id, widget)

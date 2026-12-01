@@ -17,9 +17,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import Field
 
+from core.base_schema import BaseSchema
 from core.exceptions import BadRequestError, NotFoundError
 from observability.storage import get_run_trace
-from schemas.base import BaseSchema
 from schemas.ticket import (
     STATUS_LABELS,
     Channel,

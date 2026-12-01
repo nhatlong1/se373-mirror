@@ -7,7 +7,7 @@ This document specifies the S3 SeaweedFS document storage adapter that manages v
 The `services.knowledge.document_store` module implements immutable versioning and lifecycle state management on top of Amazon Simple Storage Service (S3) compatible storage. Every tenant workspace maps injectively to an isolated bucket named `ws-{workspace_id}`.
 
 - Source path: [src/services/knowledge/document_store.py](../../../src/services/knowledge/document_store.py)
-- Dependencies: `hashlib`, `logging`, `re`, `threading`, `unicodedata`, `datetime`, `uuid.uuid4`, `boto3`, `botocore.exceptions.ClientError`, [src/core/config.py](../../../src/core/config.py), [src/services/knowledge/schemas.py](../../../src/services/knowledge/schemas.py)
+- Dependencies: `hashlib`, `logging`, `threading`, `unicodedata`, `datetime`, `pathlib.PurePosixPath`, `pathlib.PureWindowsPath`, `uuid.uuid4`, `boto3`, `botocore.exceptions.ClientError`, [src/core/config.py](../../../src/core/config.py), [src/services/knowledge/schemas.py](../../../src/services/knowledge/schemas.py)
 
 ---
 
@@ -28,11 +28,13 @@ Bucket names follow the format `ws-{workspace_id}`, validated by `validate_works
 
 The `normalize_doc_id(doc_id: str) -> str` utility sanitizes incoming file paths:
 
-- Unicode normalization: Converts text to Unicode Normalization Form C (NFC).
-- Delimiter standardization: Converts Windows backslashes (`\`) to POSIX forward slashes (`/`), stripping leading and trailing slashes.
+- Unicode normalization: Converts text to Unicode Normalization Form C (NFC) and strips surrounding whitespace.
+- Leading slash rejection: Rejects leading forward slashes (`/`) and backslashes (`\`) immediately after Unicode and whitespace normalization and before `pathlib` checks.
+- Delimiter standardization: Converts Windows backslashes (`\`) to POSIX forward slashes (`/`), stripping trailing slashes only.
+- Absolute path and drive rejection: Rejects any non-empty `PurePosixPath.anchor` or `PureWindowsPath.anchor` (covering POSIX roots, Windows absolute paths such as `C:/docs/...`, UNC paths, and drive-relative paths such as `C:foo` and `1:b` on any OS, independent of whether input passed through router staging).
 - Traversal protection: Strictly rejects `.` and `..` segments, empty path components, and null bytes (`\x00`).
-- Drive letter rejection: Rejects Windows absolute paths (such as `C:/docs/...`).
 - Byte size boundary: Rejects any individual segment whose UTF-8 encoded length exceeds 255 bytes.
+- Error handling: Raises `InvalidDocIdError` (a `ValueError` subclass mapped to HTTP `400 Bad Request` in [src/core/exceptions.py](../../../src/core/exceptions.py)).
 
 ### S3 bucket object layout
 

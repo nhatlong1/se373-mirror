@@ -35,9 +35,7 @@ from tools.ticket_service import default_ticket_service  # noqa: E402
 
 def _list(workspace: str) -> int:
     store = default_ticket_service().store
-    store.last_inbound(
-        workspace, ""
-    )  # opens the DB (creates the tables on a fresh install)
+    store.last_inbound(workspace, "")  # opens the DB (creates the tables on a fresh install)
     with sqlite3.connect(store.path) as db:
         rows = db.execute(
             "SELECT conversation_id, at FROM last_inbound WHERE workspace_id = ? AND conversation_id LIKE ? "
@@ -51,26 +49,17 @@ def _list(workspace: str) -> int:
     for conversation_id, at in rows:
         last = datetime.fromisoformat(at)
         state = "mở" if messenger_window_open(last, now) else "ĐÓNG"
-        print(
-            f"PSID {conversation_id[len(MESSENGER_SESSION_PREFIX):]}  tin cuối {at}  cửa sổ 24h: {state}"
-        )
+        print(f"PSID {conversation_id[len(MESSENGER_SESSION_PREFIX):]}  tin cuối {at}  cửa sổ 24h: {state}")
     return 0
 
 
 def _send(workspace: str, psid: str, text: str, backdate_hours: float | None) -> int:
     if backdate_hours is not None:
         at = datetime.now(UTC) - timedelta(hours=backdate_hours)
-        default_ticket_service().store.record_inbound(
-            workspace, conversation_id_for(psid), Channel.MESSENGER, at
-        )
-        print(
-            f"Đã lùi tin cuối của khách về {at.isoformat(timespec='seconds')} ({backdate_hours} giờ trước)."
-        )
+        default_ticket_service().store.record_inbound(workspace, conversation_id_for(psid), Channel.MESSENGER, at)
+        print(f"Đã lùi tin cuối của khách về {at.isoformat(timespec='seconds')} ({backdate_hours} giờ trước).")
     outcome = send_text(workspace, psid, text, kind=SendKind.MANUAL)
-    print(
-        f"Kết quả: {outcome.status}"
-        + (f" ({outcome.reason})" if outcome.reason else "")
-    )
+    print(f"Kết quả: {outcome.status}" + (f" ({outcome.reason})" if outcome.reason else ""))
     if outcome.detail:
         print(f"Chi tiết: {outcome.detail}")
     if outcome.message_ids:
@@ -79,9 +68,7 @@ def _send(workspace: str, psid: str, text: str, backdate_hours: float | None) ->
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
-    )
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)

@@ -13,4 +13,4 @@ repos:
     hooks:
       - id: detect-secrets
         args: ["--baseline", ".secrets.baseline"]
-        exclude: (package-lock\.json|.*-lock\.yaml|.*\.lock$)
+        exclude: (package-lock\.json|.*-lock\.yaml|.*\.lock$|evals/DATASET_FREEZE\.json)

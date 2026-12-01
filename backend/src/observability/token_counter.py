@@ -80,9 +80,7 @@ class TokenUsageCounter(BaseCallbackHandler):
     ) -> None:
         self._remember_model(run_id, serialized, metadata, kwargs)
 
-    def on_llm_end(
-        self, response: LLMResult, *, run_id: uuid.UUID, **kwargs: Any
-    ) -> None:
+    def on_llm_end(self, response: LLMResult, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         prompt, completion = _usage(response)
         model = (
             self._models.pop(str(run_id), None)

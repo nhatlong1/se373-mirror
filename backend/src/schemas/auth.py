@@ -1,20 +1,17 @@
-"""Authentication and workspace schemas for multi-tenant portal management.
-
-STRICT CONSTRAINT: No regular expressions are used in this module.
-All validations rely on standard string and character operations.
-"""
+"""Authentication and workspace schemas for multi-tenant portal management."""
 
 from __future__ import annotations
 
 import string
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import Field, field_validator
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
+from core.config import WORKSPACE_ID_RE
 
 
-class UserRole(str, Enum):
+class UserRole(StrEnum):
     """User roles determining access boundaries in BizCare."""
 
     OWNER = "owner"
@@ -23,21 +20,13 @@ class UserRole(str, Enum):
 
 
 _VALID_USERNAME_CHARS = string.ascii_letters + string.digits + "-_"
-_VALID_WORKSPACE_SLUG_CHARS = string.ascii_lowercase + string.digits + "-"
 
 
-def validate_identifier_string(
-    value: str, field_name: str, min_len: int = 1, max_len: int = 64
-) -> str:
-    """Validate that a string contains only alphanumeric characters, dashes, or underscores.
-
-    Implemented without regular expressions.
-    """
+def validate_identifier_string(value: str, field_name: str, min_len: int = 1, max_len: int = 64) -> str:
+    """Validate that a string contains only alphanumeric characters, dashes, or underscores."""
     cleaned = value.strip()
     if len(cleaned) < min_len or len(cleaned) > max_len:
-        raise ValueError(
-            f"{field_name} must be between {min_len} and {max_len} characters."
-        )
+        raise ValueError(f"{field_name} must be between {min_len} and {max_len} characters.")
 
     for char in cleaned:
         if char not in _VALID_USERNAME_CHARS:
@@ -49,25 +38,13 @@ def validate_identifier_string(
 
 
 def validate_workspace_slug(value: str, field_name: str = "Workspace ID") -> str:
-    """Validate workspace ID against S3 bucket & config rules (3-60 lowercase alphanumeric/hyphen).
-
-    Matches DocumentStore.validate_workspace_id without using regular expressions.
-    """
+    """Validate workspace ID against S3 bucket and config rules (3-60 lowercase alphanumeric/hyphen)."""
     cleaned = value.strip().lower()
-    if len(cleaned) < 3 or len(cleaned) > 60:
+    if not WORKSPACE_ID_RE.match(cleaned):
         raise ValueError(
-            f"{field_name} '{value}' must be 3-60 characters, lowercase alphanumeric and hyphens only."
+            f"{field_name} '{value}' must be 3-60 characters, lowercase alphanumeric and hyphens only, "
+            "starting and ending with a lowercase letter or digit."
         )
-    if cleaned[0] == "-" or cleaned[-1] == "-":
-        raise ValueError(
-            f"{field_name} '{value}' must start and end with a lowercase letter or digit."
-        )
-    for char in cleaned:
-        if char not in _VALID_WORKSPACE_SLUG_CHARS:
-            raise ValueError(
-                f"{field_name} contains invalid character '{char}'. "
-                "Only lowercase letters, digits, and hyphens '-' are permitted."
-            )
     return cleaned
 
 
@@ -85,16 +62,10 @@ class User(BaseSchema):
 class RegisterRequest(BaseSchema):
     """Request payload for user registration."""
 
-    username: str = Field(
-        ..., min_length=3, max_length=32, description="Desired username"
-    )
+    username: str = Field(..., min_length=3, max_length=32, description="Desired username")
     email: str = Field(..., description="Valid email address")
-    password: str = Field(
-        ..., min_length=6, description="Account password (min 6 chars)"
-    )
-    role: UserRole = Field(
-        default=UserRole.OWNER, description="Account role (default: owner)"
-    )
+    password: str = Field(..., min_length=6, description="Account password (min 6 chars)")
+    role: UserRole = Field(default=UserRole.OWNER, description="Account role (default: owner)")
     full_name: str = Field(default="", description="Display name")
     initial_workspace_id: str | None = Field(
         default=None,
@@ -154,9 +125,7 @@ class WorkspaceCreateRequest(BaseSchema):
         max_length=60,
         description="Unique lowercase slug for workspace (3-60 chars)",
     )
-    name: str = Field(
-        ..., min_length=1, max_length=100, description="Business display name"
-    )
+    name: str = Field(..., min_length=1, max_length=100, description="Business display name")
     greeting: str | None = Field(default=None, description="AI greeting message")
     hotline: str | None = Field(default=None, description="Support hotline number")
 
@@ -171,6 +140,4 @@ class AuthResponse(BaseSchema):
 
     token: str = Field(..., description="Bearer session access token")
     user: User = Field(..., description="User details")
-    workspaces: list[WorkspaceInfo] = Field(
-        default_factory=list, description="Workspaces user has access to"
-    )
+    workspaces: list[WorkspaceInfo] = Field(default_factory=list, description="Workspaces user has access to")

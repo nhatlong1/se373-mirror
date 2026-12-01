@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 from services.knowledge.retriever import (
+    DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
-    DEFAULT_RELEVANCE_THRESHOLD,
 )
 
 
@@ -23,17 +23,19 @@ class KnowledgeQueryRequest(BaseSchema):
     top_k: int = Field(
         default=5,
         ge=1,
+        le=100,
         description="Maximum number of relevant chunks to return.",
     )
-    relevance_threshold: float = Field(
-        default=DEFAULT_RELEVANCE_THRESHOLD,
+    relevance_threshold: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
-        description="Minimum cosine similarity threshold score.",
+        description="Minimum cosine similarity threshold score; None uses the workspace's configured calibration.",
     )
     prefetch_limit: int = Field(
         default=DEFAULT_PREFETCH_LIMIT,
         ge=1,
+        le=200,
         description="Number of candidate points to prefetch per branch.",
     )
     method: Literal["hybrid", "dense", "sparse"] = Field(
@@ -43,6 +45,16 @@ class KnowledgeQueryRequest(BaseSchema):
     task: str = Field(
         default="search",
         description="Task instruction prompt template identifier.",
+    )
+    coalesce: bool = Field(
+        default=True,
+        description="Whether to coalesce chunks of the same document to prevent overcrowding.",
+    )
+    max_chunks_per_doc: int = Field(
+        default=DEFAULT_MAX_CHUNKS_PER_DOC,
+        ge=1,
+        le=10,
+        description="Maximum chunks to merge per document when coalescing.",
     )
 
     @field_validator("query_text")
@@ -72,9 +84,9 @@ class IngestDirectoryRequest(BaseSchema):
         default=True,
         description="Whether to scan subdirectories recursively.",
     )
-    actor: str = Field(
-        default="system",
-        description="Identity of actor initiating ingestion.",
+    actor: str | None = Field(
+        default=None,
+        description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
 
 
@@ -86,24 +98,32 @@ class RollbackRequest(BaseSchema):
         ge=1,
         description="Target version number to rollback to.",
     )
-    actor: str = Field(
-        default="system",
-        description="Identity of actor initiating rollback.",
+    actor: str | None = Field(
+        default=None,
+        description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
 
 
 class EditDocumentRequest(BaseSchema):
     """Payload for editing FAQ or policy text and triggering re-indexing (S5)."""
 
-    content: str = Field(
+    content: Annotated[str, StringConstraints(strip_whitespace=False)] = Field(
         ...,
         min_length=1,
         description="New raw text content for the document.",
     )
-    actor: str = Field(
-        default="owner",
-        description="Identity of actor editing the document.",
+    actor: str | None = Field(
+        default=None,
+        description="Deprecated ignored client actor field; authenticated owner username is always used.",
     )
+
+    @field_validator("content")
+    @classmethod
+    def validate_content_not_blank(cls, v: str) -> str:
+        """Reject empty or whitespace-only document content while preserving surrounding whitespace."""
+        if not v or not v.strip():
+            raise ValueError("Nội dung tài liệu không được để trống.")
+        return v
 
 
 class CancelOperationResponse(BaseSchema):

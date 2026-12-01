@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import Field
 from qdrant_client import models
 
-from schemas.base import BaseSchema
+from core.base_schema import BaseSchema
 
 
 class DocType(StrEnum):
@@ -47,9 +47,7 @@ class DocumentMetadata(BaseSchema):
     """Metadata for a document version, stored as versions/{n:06d}/meta.json in S3."""
 
     schema_version: int = Field(default=1, description="Schema revision number.")
-    doc_id: str = Field(
-        description="Normalized relative POSIX path from ingestion root."
-    )
+    doc_id: str = Field(description="Normalized relative POSIX path from ingestion root.")
     doc_key: str = Field(description="SHA-256 hexadecimal digest of doc_id.")
     version: int = Field(ge=1, description="Contiguous positive integer version.")
     filename: str = Field(description="Original filename.")
@@ -60,15 +58,9 @@ class DocumentMetadata(BaseSchema):
     content_key: str = Field(description="S3 object key for raw content bytes.")
     created_at: str = Field(description="ISO-8601 UTC creation timestamp.")
     created_by: str = Field(description="Actor identifier who ingested this version.")
-    indexed_at: str | None = Field(
-        default=None, description="ISO-8601 UTC indexing timestamp."
-    )
-    chunk_count: int | None = Field(
-        default=None, description="Number of vector chunks indexed."
-    )
-    content_deleted_at: str | None = Field(
-        default=None, description="ISO-8601 UTC deletion timestamp."
-    )
+    indexed_at: str | None = Field(default=None, description="ISO-8601 UTC indexing timestamp.")
+    chunk_count: int | None = Field(default=None, description="Number of vector chunks indexed.")
+    content_deleted_at: str | None = Field(default=None, description="ISO-8601 UTC deletion timestamp.")
 
 
 class DocumentError(BaseSchema):
@@ -88,42 +80,18 @@ class DocumentManifest(BaseSchema):
     doc_key: str = Field(description="SHA-256 hex digest of doc_id.")
     doc_type: DocType = Field(description="Document source type.")
     state: DocumentState = Field(description="Current document lifecycle state.")
-    latest_version: int = Field(
-        ge=0, description="Highest contiguous version allocated."
-    )
+    latest_version: int = Field(ge=0, description="Highest contiguous version allocated.")
     latest_sha256: str = Field(description="Content SHA-256 hex of latest_version.")
-    active_version: int = Field(
-        ge=0, description="Currently active version for search."
-    )
+    active_version: int = Field(ge=0, description="Currently active version for search.")
     active_sha256: str = Field(description="Content SHA-256 hex of active_version.")
-    indexed_version: int | None = Field(
-        default=None, description="Version currently indexed in Qdrant."
-    )
+    indexed_version: int | None = Field(default=None, description="Version currently indexed in Qdrant.")
     created_at: str = Field(description="ISO-8601 UTC creation timestamp.")
     updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
-    retracted_at: str | None = Field(
-        default=None, description="ISO-8601 UTC retraction timestamp."
-    )
-    retracted_by: str | None = Field(
-        default=None, description="Actor who retracted the document."
-    )
-    deleted_at: str | None = Field(
-        default=None, description="ISO-8601 UTC deletion timestamp."
-    )
-    deleted_by: str | None = Field(
-        default=None, description="Actor who deleted the document."
-    )
-    last_error: DocumentError | None = Field(
-        default=None, description="Last recorded processing error."
-    )
-    index_status: str | None = Field(
-        default=None,
-        description="Portal index status (pending, indexing, indexed, failed, retracted).",
-    )
-    error_reason: str | None = Field(
-        default=None,
-        description="Human-readable error reason when indexing failed.",
-    )
+    retracted_at: str | None = Field(default=None, description="ISO-8601 UTC retraction timestamp.")
+    retracted_by: str | None = Field(default=None, description="Actor who retracted the document.")
+    deleted_at: str | None = Field(default=None, description="ISO-8601 UTC deletion timestamp.")
+    deleted_by: str | None = Field(default=None, description="Actor who deleted the document.")
+    last_error: DocumentError | None = Field(default=None, description="Last recorded processing error.")
 
 
 class IndexDocumentEntry(BaseSchema):
@@ -135,14 +103,6 @@ class IndexDocumentEntry(BaseSchema):
     active_version: int = Field(ge=0, description="Active version number.")
     latest_version: int = Field(ge=0, description="Latest version number.")
     updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
-    index_status: str | None = Field(
-        default=None,
-        description="Portal index status (pending, indexing, indexed, failed, retracted).",
-    )
-    error_reason: str | None = Field(
-        default=None,
-        description="Human-readable error reason when indexing failed.",
-    )
 
 
 class DirectoryIndex(BaseSchema):
@@ -151,9 +111,7 @@ class DirectoryIndex(BaseSchema):
     schema_version: int = Field(default=1, description="Schema revision number.")
     workspace_id: str = Field(description="Owning workspace identifier.")
     updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
-    documents: list[IndexDocumentEntry] = Field(
-        default_factory=list, description="List of document entries."
-    )
+    documents: list[IndexDocumentEntry] = Field(default_factory=list, description="List of document entries.")
 
 
 class AuditEventType(StrEnum):
@@ -183,9 +141,7 @@ class AuditEvent(BaseSchema):
     to_state: DocumentState = Field(description="Post-transition lifecycle state.")
     version: int = Field(ge=1, description="Version associated with this event.")
     sha256: str = Field(description="Content SHA-256 hex digest.")
-    detail: dict[str, Any] = Field(
-        default_factory=dict, description="Transition metadata or reason."
-    )
+    detail: dict[str, Any] = Field(default_factory=dict, description="Transition metadata or reason.")
 
     def format_key(self, doc_key: str) -> str:
         """Derive the standard S3 key for this audit event entry.
@@ -203,21 +159,15 @@ class AuditEvent(BaseSchema):
 class ChunkMetadata(BaseSchema):
     """Metadata accompanying an embedded vector chunk in Qdrant."""
 
-    doc_id: str = Field(
-        description="Unique document identifier POSIX path (Keyword index)."
-    )
-    content_sha256: str = Field(
-        description="SHA-256 hex digest of the document content (Keyword index)."
-    )
+    doc_id: str = Field(description="Unique document identifier POSIX path (Keyword index).")
+    content_sha256: str = Field(description="SHA-256 hex digest of the document content (Keyword index).")
     version: int = Field(
         ge=1,
         description="The document version this chunk belongs to (plain metadata).",
     )
     title: str = Field(description="Customer-facing document title for citations.")
     doc_type: DocType = Field(description="Document source format.")
-    location: str = Field(
-        description="Hierarchical section breadcrumb display string (e.g., 'Chính sách > Đổi trả')."
-    )
+    location: str = Field(description="Hierarchical section breadcrumb display string (e.g., 'Chính sách > Đổi trả').")
     heading_path: list[str] = Field(
         default_factory=list,
         description="Breadcrumb hierarchy as a list of heading strings.",
@@ -239,6 +189,14 @@ class ChunkMetadata(BaseSchema):
     page_content: str = Field(
         description="Clean raw chunk text content without prepended breadcrumb.",
     )
+    is_staging: bool = Field(
+        default=False,
+        description="Whether this chunk is staged and excluded from active retrieval queries (Bool index).",
+    )
+    index_generation: str | None = Field(
+        default=None,
+        description="Per-indexing-run generation identifier for same-content reindex isolation (Keyword index).",
+    )
 
 
 class SparseVector(BaseSchema):
@@ -248,24 +206,48 @@ class SparseVector(BaseSchema):
     values: list[float] = Field(description="Sparse dimension values.")
 
 
-def make_chunk_id(doc_key: str, index: int) -> str:
-    """Generate a deterministic chunk identifier from document key and chunk index.
+def make_chunk_id(
+    doc_key: str,
+    index: int,
+    content_sha256: str | None = None,
+    index_generation: str | None = None,
+) -> str:
+    """Generate a deterministic chunk identifier scoped by document key, version, and run generation.
 
     Args:
-        doc_key: Document content or identity key (e.g. SHA-256 hex digest).
+        doc_key: Document identity key (e.g. SHA-256 hex digest of doc_id).
         index: Zero-based sequence index of the chunk within the document.
+        content_sha256: Optional content SHA-256 hex digest for version-disjoint point IDs.
+        index_generation: Optional per-run generation identifier for same-content reindex isolation.
 
     Returns:
-        Deterministic string identifier formatted as '{doc_key}_{index}'.
+        Deterministic string identifier:
+        - '{doc_key}_{index}' when neither content_sha256 nor index_generation is supplied.
+        - '{doc_key}_{content_sha256}_{index}' when only content_sha256 is supplied.
+        - '{doc_key}_{content_sha256}_{index_generation}_{index}' when both are supplied.
+        - '{doc_key}_{index_generation}_{index}' when only index_generation is supplied.
 
     Raises:
-        ValueError: If doc_key is empty or index is negative.
+        ValueError: If doc_key is empty, index is negative, or an optional scope argument is blank.
     """
     if not doc_key or not doc_key.strip():
         raise ValueError("doc_key must be a non-empty string.")
     if index < 0:
         raise ValueError("Chunk index must be non-negative.")
-    return f"{doc_key.strip()}_{index}"
+
+    parts = [doc_key.strip()]
+    if content_sha256 is not None:
+        clean_sha = content_sha256.strip()
+        if not clean_sha:
+            raise ValueError("content_sha256 must be a non-empty string when provided.")
+        parts.append(clean_sha)
+    if index_generation is not None:
+        clean_gen = index_generation.strip()
+        if not clean_gen:
+            raise ValueError("index_generation must be a non-empty string when provided.")
+        parts.append(clean_gen)
+    parts.append(str(index))
+    return "_".join(parts)
 
 
 class RawChunk(BaseSchema):
@@ -309,7 +291,7 @@ class DocumentIngestionStatus(BaseSchema):
 
 
 class IngestionReport(BaseSchema):
-    """Comprehensive summary of an ingestion run"""
+    """Comprehensive summary of an ingestion run."""
 
     workspace_id: str
     total_documents: int = 0
@@ -431,9 +413,7 @@ class OperationEvent(BaseSchema):
     )
     at: datetime = Field(description="UTC timestamp of the event.")
     status: OperationStatus = Field(description="Current status of the operation.")
-    stage: OperationStage = Field(
-        description="Current stage in the operation pipeline."
-    )
+    stage: OperationStage = Field(description="Current stage in the operation pipeline.")
     stage_index: int = Field(
         ge=0,
         description="Zero-based index of the current stage.",
@@ -496,15 +476,22 @@ class RetrievedChunk(BaseSchema):
     """Individual retrieved and gated passage chunk."""
 
     similarity: float = Field(
-        description="Cosine similarity between query dense vector and chunk dense vector."
+        description=(
+            "Cosine similarity between query dense vector and chunk dense vector, "
+            "or 0.0 when dense cosine gating is bypassed (method='sparse' with relevance_threshold=0.0)."
+        )
     )
     fused_rank: int = Field(
         ge=0,
         description="Pre-gate zero-based RRF position in Qdrant's fused response.",
     )
-    chunk_metadata: ChunkMetadata = Field(
-        description="Structured chunk metadata payload stored in Qdrant."
+    coalesced_chunk_indices: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Ordered zero-based chunk indices merged when coalescing is enabled; empty list when uncoalesced."
+        ),
     )
+    chunk_metadata: ChunkMetadata = Field(description="Structured chunk metadata payload stored in Qdrant.")
 
     @classmethod
     def from_scored_point(
@@ -542,9 +529,7 @@ class KnowledgeQueryResult(BaseSchema):
 
     workspace_id: str = Field(description="Owning workspace identifier.")
     status: QueryStatus = Field(description="Query outcome status.")
-    relevance_threshold: float = Field(
-        description="Relevance threshold applied to candidate chunks."
-    )
+    relevance_threshold: float = Field(description="Relevance threshold applied to candidate chunks.")
     chunks: list[RetrievedChunk] = Field(
         default_factory=list,
         description="Compact list of 0 .. top_k kept chunks, never padded with None.",
@@ -554,12 +539,8 @@ class KnowledgeQueryResult(BaseSchema):
 class DraftCitation(BaseSchema):
     """Citation reference emitted in a structured RAG answer draft."""
 
-    source: int = Field(
-        description="Number [n] of the source containing the information"
-    )
-    quote: str = Field(
-        description="Passage copied VERBATIM from that source, 1 sentence or 1 line"
-    )
+    source: int = Field(description="Number [n] of the source containing the information")
+    quote: str = Field(description="Passage copied VERBATIM from that source, 1 sentence or 1 line")
 
 
 class CitedAnswerDraft(BaseSchema):
