@@ -63,7 +63,7 @@ The endpoint layer implementation is partitioned according to the following file
 - HTTP methods: `GET`, `POST`, `DELETE`
 - Module: [src/api/v1/endpoints/kb.py](../../src/api/v1/endpoints/kb.py)
 - Specification: [kb.md](v1/endpoints/kb.md)
-- Authentication: Mandatory `X-Workspace-ID` tenant header
+- Authentication: Router-level `require_portal_owner` enforcing `Authorization: Bearer <token>`, owner-only workspace RBAC, and the `X-Workspace-ID` tenant header.
 - Concurrency and status codes:
   - Mutating operations return `202 Accepted` with an `OperationHandle`.
   - Queue saturation raises `QueueFullError`, mapped to HTTP 429 Too Many Requests with a `Retry-After: 5` header.

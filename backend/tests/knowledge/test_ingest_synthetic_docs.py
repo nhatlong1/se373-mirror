@@ -1,17 +1,17 @@
 """Unit and integration tests for scripts/ingest_synthetic_docs.py."""
 
 import argparse
-import asyncio
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import pytest
+
 from scripts.ingest_synthetic_docs import (
     async_main,
     ingest_workspace,
@@ -23,7 +23,6 @@ from services.knowledge.pipeline import IngestionPipeline
 from services.knowledge.schemas import (
     DocumentIngestionStatus,
     IngestionReport,
-    IngestionStatus,
 )
 
 

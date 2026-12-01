@@ -7,7 +7,7 @@ This document specifies the request and response data validation models used by 
 The `schemas.kb` module defines structured payload schemas for batch directory ingestion, document version rollback, operation cancellation, and administrative state reconciliation. All models inherit from `BaseSchema`, enforcing whitespace stripping, alias population, and strict rejection of undocumented fields.
 
 - Source path: [src/schemas/kb.py](../../../src/schemas/kb.py)
-- Dependencies: `typing.Any`, `pydantic.Field`, [src/schemas/base.py](../../../src/schemas/base.py)
+- Dependencies: `typing.Any`, `pydantic.Field`, [src/core/base_schema.py](../../../src/core/base_schema.py)
 
 ## Class specification: IngestDirectoryRequest
 
@@ -214,11 +214,13 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
 ### Class attributes and fields
 
 - `query_text` (`str`): Raw question or search query. Must be non-empty and cannot consist of whitespace only. Required.
-- `top_k` (`int`): Maximum number of relevant chunks to return. Constrained with `ge=1`. Defaults to `5`.
+- `top_k` (`int`): Maximum number of relevant chunks to return. Constrained with `ge=1, le=100` (`<= 100`). Defaults to `5`.
 - `relevance_threshold` (`float`): Minimum cosine similarity threshold. Constrained with `ge=0.0, le=1.0`. Defaults to `0.65`.
-- `prefetch_limit` (`int`): Number of candidate points to prefetch per branch. Constrained with `ge=1` and validated to be `>= top_k`. Defaults to `50`.
+- `prefetch_limit` (`int`): Number of candidate points to prefetch per branch. Constrained with `ge=1, le=200` (`<= 200`) and validated to be `>= top_k`. Defaults to `50`.
 - `method` (`Literal["hybrid", "dense", "sparse"]`): Retrieval search strategy. Defaults to `"hybrid"`.
 - `task` (`str`): Task instruction prompt template identifier. Defaults to `"search"`.
+- `coalesce` (`bool`): Flag controlling whether to coalesce chunks of the same document to prevent overcrowding and promote distinct documents into top results. Defaults to `True`.
+- `max_chunks_per_doc` (`int`): Maximum number of chunks to merge per document when coalescing. Constrained with `ge=1, le=10` (`<= 10`). Defaults to `2`.
 
 ### Schema in JSON format
 
@@ -236,6 +238,7 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
     "top_k": {
       "type": "integer",
       "minimum": 1,
+      "maximum": 100,
       "default": 5,
       "description": "Maximum number of relevant chunks to return."
     },
@@ -249,6 +252,7 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
     "prefetch_limit": {
       "type": "integer",
       "minimum": 1,
+      "maximum": 200,
       "default": 50,
       "description": "Number of candidate points to prefetch per branch."
     },
@@ -262,6 +266,18 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
       "type": "string",
       "default": "search",
       "description": "Task instruction prompt template identifier."
+    },
+    "coalesce": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether to coalesce chunks of the same document to prevent overcrowding."
+    },
+    "max_chunks_per_doc": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "default": 2,
+      "description": "Maximum chunks to merge per document when coalescing."
     }
   },
   "required": [
@@ -280,7 +296,9 @@ The `schemas.kb` module defines structured payload schemas for batch directory i
   "relevance_threshold": 0.65,
   "prefetch_limit": 50,
   "method": "hybrid",
-  "task": "search"
+  "task": "search",
+  "coalesce": true,
+  "max_chunks_per_doc": 2
 }
 ```
 

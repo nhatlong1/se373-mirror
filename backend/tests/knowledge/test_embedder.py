@@ -1,9 +1,15 @@
 """Tests for KnowledgeEmbedder and sparse text preparation."""
 
+import inspect
+import logging
 import threading
 import time
 import unicodedata
+from typing import Any
 from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
 
 from services.knowledge.embedder import (
     EmbeddingSlotGate,
@@ -14,74 +20,87 @@ from services.knowledge.schemas import SparseVector
 
 
 def test_prepare_sparse_text_nfc_and_lowercasing():
-    # Decomposed NFD string
-    nfd_text = unicodedata.normalize("NFD", "HỒNG ĐỎ")
+    # Decomposed NFD string must become lowercase NFC without accent-folded duplicates
+    nfd_text = unicodedata.normalize("NFD", "HỒNG ĐỎ MIỄN PHÍ")
     prepared = prepare_sparse_text(nfd_text)
-    # Must be NFC normalized and lowercased
     assert unicodedata.is_normalized("NFC", prepared)
-    assert "hồng" in prepared
-    assert "đỏ" in prepared
-    assert "hong" in prepared
-    assert "do" in prepared
-
-
-def test_prepare_sparse_text_outer_punctuation_stripped_before_span_expansion():
-    # "(SP-001)." should extract span "sp-001" and append compacted "sp001"
-    prepared = prepare_sparse_text("(SP-001).")
-    assert "sp001" in prepared
-    # Outer punctuation remains in base text or tokens
-    assert "(sp-001)." in prepared or "sp-001" in prepared
-
-
-def test_prepare_sparse_text_underscore_split_like_dash_and_subtokens_kept():
-    # "SP_001" yields sub-tokens "sp" and "001" and compacted "sp001"
-    prepared = prepare_sparse_text("SP_001")
+    assert prepared == prepared.lower()
     tokens = prepared.split()
-    assert "sp" in tokens
-    assert "001" in tokens
-    assert "sp001" in tokens
+    assert "hồng_đỏ" in tokens
+    assert "miễn_phí" in tokens
+    assert "hong" not in tokens
+    assert "do" not in tokens
+    assert "mien" not in tokens
+    assert "phi" not in tokens
 
 
-def test_prepare_sparse_text_accent_folded_form_appended():
-    # "đổi trả" gives "đổi", "doi", "trả", "tra"; "đ" folds to "d"
-    prepared = prepare_sparse_text("đổi trả")
+def test_prepare_sparse_text_vietnamese_compounds_joined_without_unigrams():
+    # Compounds join with '_' without emitting single-syllable unigrams or folded forms
+    prepared = prepare_sparse_text("chính sách bảo hành miễn phí học phí")
+    assert prepared == "chính_sách bảo_hành miễn_phí học_phí"
     tokens = prepared.split()
-    assert "đổi" in tokens
-    assert "doi" in tokens
-    assert "trả" in tokens
-    assert "tra" in tokens
+    assert "phí" not in tokens
+    assert "phi" not in tokens
+    assert "chính" not in tokens
+    assert "sách" not in tokens
 
 
-def test_prepare_sparse_text_compacted_form_for_internal_separators():
-    # Identifier tokens with internal "-", "/", ".", "_"
-    prepared_dash = prepare_sparse_text("SP-001")
-    assert "sp001" in prepared_dash.split()
+def test_prepare_sparse_text_alphanumeric_skus_normalize_hyphen_to_underscore():
+    # Letter+digit hyphenated SKUs map '-' -> '_' as single normalized atoms
+    assert prepare_sparse_text("SP-001") == "sp_001"
+    assert prepare_sparse_text("BH-06") == "bh_06"
+    assert prepare_sparse_text("KM-04") == "km_04"
+    assert prepare_sparse_text("QĐ-01") == "qđ_01"
+    assert prepare_sparse_text("SP_001") == "sp_001"
 
-    prepared_slash = prepare_sparse_text("DOC/2026")
-    assert "doc2026" in prepared_slash.split()
+    paren_tokens = prepare_sparse_text("(SP-001).").split()
+    assert "sp_001" in paren_tokens
+    assert "sp-001" not in paren_tokens
+    assert "sp001" not in paren_tokens
+    assert "sp" not in paren_tokens
+    assert "001" not in paren_tokens
 
-    prepared_dot = prepare_sparse_text("v1.0")
-    assert "v10" in prepared_dot.split()
-
-
-def test_prepare_sparse_text_combined_accent_folded_and_compacted():
-    # "QĐ-01" gives "qd01"
-    prepared_qd = prepare_sparse_text("QĐ-01")
-    tokens_qd = prepared_qd.split()
-    assert "qd01" in tokens_qd
-
-    # "đổi-trả" gives "doitra"
-    prepared_dt = prepare_sparse_text("đổi-trả")
-    tokens_dt = prepared_dt.split()
-    assert "doitra" in tokens_dt
+    qd_tokens = prepare_sparse_text("QĐ-01").split()
+    assert qd_tokens == ["qđ_01"]
+    assert "qd01" not in qd_tokens
 
 
-def test_prepare_sparse_text_without_diacritics_or_separators_unchanged():
-    assert prepare_sparse_text("hello world") == "hello world"
-    assert prepare_sparse_text("simple text 123") == "simple text 123"
+def test_prepare_sparse_text_preserves_prose_and_numeric_hyphens():
+    # Prose-only hyphens and pure numeric/date ranges remain un-underscored
+    assert "no-show" in prepare_sparse_text("phí no-show").split()
+    assert "no_show" not in prepare_sparse_text("phí no-show")
+
+    assert "pro-rata" in prepare_sparse_text("hoàn tiền pro-rata").split()
+    assert "pro_rata" not in prepare_sparse_text("hoàn tiền pro-rata")
+
+    assert prepare_sparse_text("14-15") == "14-15"
+    tokens_age = prepare_sparse_text("thanh thiếu niên 14-15 tuổi").split()
+    assert "14-15_tuổi" in tokens_age
+    assert "14_15" not in tokens_age
+
+    assert "2026-10-01" in prepare_sparse_text("ngày 2026-10-01").split()
+    assert "2026_10_01" not in prepare_sparse_text("ngày 2026-10-01")
 
 
-def test_prepare_sparse_text_empty_and_whitespace():
+def test_prepare_sparse_text_no_accent_folding_or_compaction_emitted():
+    prepared = prepare_sparse_text("chính sách đổi-trả")
+    tokens = prepared.split()
+    assert "chính_sách" in tokens
+    assert "đổi-trả" in tokens
+    assert "chinh" not in tokens
+    assert "sach" not in tokens
+    assert "doi" not in tokens
+    assert "tra" not in tokens
+    assert "doitra" not in tokens
+
+
+def test_prepare_sparse_text_preserves_literal_markdown_csv_and_whitespace():
+    md_prepared = prepare_sparse_text("**trước 4 giờ**")
+    assert md_prepared == "* * trước 4 giờ * *"
+
+    csv_prepared = prepare_sparse_text("| Z1 |")
+    assert csv_prepared == "| z1 |"
+
     assert prepare_sparse_text("") == ""
     assert prepare_sparse_text("   ") == "   "
 
@@ -121,12 +140,12 @@ def test_embed_sparse_texts_passes_prepared_text():
         sparse_model=recording_model,
     )
 
-    embedder.embed_sparse_texts(["(SP-001).", "đổi trả"])
+    embedder.embed_sparse_texts(["(SP-001).", "miễn phí"])
 
     assert len(recording_model.embedded_texts) == 1
     assert recording_model.embedded_texts[0] == [
-        prepare_sparse_text("(SP-001)."),
-        prepare_sparse_text("đổi trả"),
+        "( sp_001 ) .",
+        "miễn_phí",
     ]
 
 
@@ -142,23 +161,155 @@ def test_embed_sparse_query_passes_prepared_text_and_returns_sparse_vector():
     vec = embedder.embed_sparse_query("SP-001")
 
     assert len(recording_model.query_texts) == 1
-    assert recording_model.query_texts[0] == prepare_sparse_text("SP-001")
+    assert recording_model.query_texts[0] == "sp_001"
     assert isinstance(vec, SparseVector)
     assert vec.indices == [202]
     assert vec.values == [1.0]
 
 
-def test_sparse_encoding_doc_and_query_share_sp001_token_id():
+def test_sparse_encoding_sku_atomicity_and_variant_parity():
     embedder = KnowledgeEmbedder(
         endpoint_url="http://fake-embed:8000/v1",
         model_name="fake-model",
         api_key="fake-key",
     )
-    doc_vec = embedder.embed_sparse_texts(["SP-001"])[0]
-    query_vec = embedder.embed_sparse_query("SP001")
+    sp_dash_doc = embedder.embed_sparse_texts(["SP-001"])[0]
+    sp_under_query = embedder.embed_sparse_query("SP_001")
+    assert sp_dash_doc.indices
+    assert set(sp_dash_doc.indices) == set(sp_under_query.indices)
 
-    shared = set(doc_vec.indices).intersection(set(query_vec.indices))
-    assert len(shared) > 0
+    bh_doc = embedder.embed_sparse_texts(["BH-06"])[0]
+    bh_query = embedder.embed_sparse_query("BH-06")
+    digit_only_query = embedder.embed_sparse_query("06")
+    ord_query = embedder.embed_sparse_query("ORD-06")
+    assert set(bh_doc.indices) == set(bh_query.indices)
+    assert set(bh_doc.indices).isdisjoint(set(digit_only_query.indices))
+    assert set(bh_doc.indices).isdisjoint(set(ord_query.indices))
+
+
+def test_sparse_encoding_isolates_compounds_and_hyphen_dropped_skus():
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+    )
+    hoc_phi_doc = embedder.embed_sparse_texts(["học phí"])[0]
+    other_phi_query = embedder.embed_sparse_query("miễn phí trả phí")
+    assert hoc_phi_doc.indices
+    assert set(hoc_phi_doc.indices).isdisjoint(set(other_phi_query.indices))
+
+    sp_dash_doc = embedder.embed_sparse_texts(["SP-001"])[0]
+    sp_compact_query = embedder.embed_sparse_query("SP001")
+    assert set(sp_dash_doc.indices).isdisjoint(set(sp_compact_query.indices))
+
+
+def test_embedder_sparse_methods_bypass_slot_gate(monkeypatch: pytest.MonkeyPatch):
+    """Verify embed_sparse_texts and embed_sparse_query bypass EmbeddingSlotGate ($E$)."""
+    gate_acquired: list[str] = []
+    original_acquire_query = EmbeddingSlotGate.acquire_query
+    original_acquire_batch = EmbeddingSlotGate.acquire_batch
+
+    def tracking_acquire_query(self: Any) -> None:
+        gate_acquired.append("query")
+        original_acquire_query(self)
+
+    def tracking_acquire_batch(self: Any) -> None:
+        gate_acquired.append("batch")
+        original_acquire_batch(self)
+
+    monkeypatch.setattr(EmbeddingSlotGate, "acquire_query", tracking_acquire_query)
+    monkeypatch.setattr(EmbeddingSlotGate, "acquire_batch", tracking_acquire_batch)
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
+    )
+    embedder.embed_sparse_texts(["Chính sách BH-06"])
+    embedder.embed_sparse_query("BH-06")
+
+    assert gate_acquired == []
+
+
+def test_embedder_prewarms_vitokenizer_and_handles_concurrent_sparse_cold_start():
+    """Verify eager ViTokenizer pre-warming in __init__ and thread-safe cold-start loading.
+
+    ViTokenizer stores its CRF model and compiled regex as class-level singletons, so
+    earlier tests leave them warm; resetting twice isolates __init__ pre-warming from
+    the subsequent multi-threaded cold-start race.
+    """
+    from pyvi import ViTokenizer
+
+    # First reset: clear any state warmed by prior tests in the same pytest process.
+    ViTokenizer._estimator = None
+    ViTokenizer._featurizer = None
+    ViTokenizer._patterns = None
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+    )
+    assert ViTokenizer._estimator is not None
+    assert ViTokenizer._featurizer is not None
+    assert ViTokenizer._patterns is not None
+
+    # Second reset: __init__ just pre-warmed ViTokenizer; wipe again so the 6-thread
+    # barrier exercises concurrent cold-start model/regex initialization rather than a warm cache.
+    ViTokenizer._estimator = None
+    ViTokenizer._featurizer = None
+    ViTokenizer._patterns = None
+
+    barrier = threading.Barrier(6)
+    doc_results: list[tuple[int, ...]] = []
+    query_results: list[tuple[int, ...]] = []
+    errors: list[Exception] = []
+    result_lock = threading.Lock()
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            d_vec = embedder.embed_sparse_texts(["Chính sách BH-06 miễn phí."])[0]
+            q_vec = embedder.embed_sparse_query("BH-06 miễn phí")
+            with result_lock:
+                doc_results.append(tuple(d_vec.indices))
+                query_results.append(tuple(q_vec.indices))
+        except Exception as exc:  # pragma: no cover - diagnostic capture
+            with result_lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+
+    assert errors == []
+    assert len(doc_results) == 6
+    assert len(set(doc_results)) == 1
+    assert len(set(query_results)) == 1
+
+
+def test_dense_methods_preserve_unsegmented_text_without_underscores():
+    recording_model = RecordingSparseModel()
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        use_task_prompting=False,
+        sparse_model=recording_model,
+    )
+    mock_client = MagicMock()
+    mock_client.embed_documents.return_value = [[0.1] * 768]
+    mock_client.embed_query.return_value = [0.2] * 768
+    embedder._client = mock_client
+
+    embedder.embed_texts(["Chính sách miễn phí"])
+    embedder.embed_query("Chính sách miễn phí")
+
+    mock_client.embed_documents.assert_called_once_with(["Chính sách miễn phí"])
+    mock_client.embed_query.assert_called_once_with("Chính sách miễn phí")
 
 
 def test_embedding_slot_gate_concurrency_never_exceeds_capacity():
@@ -460,3 +611,110 @@ def test_embedding_slot_gate_three_waves_schedule():
 
     assert max(wave1_acq) < min(wave2_acq)
     assert max(wave2_acq) < min(wave3_acq)
+
+
+def test_embedder_uses_single_layer_retries_and_bounded_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """KnowledgeEmbedder sets HTTPTransport(retries=0) and makes at most 1 + max_retries HTTP attempts."""
+    transport_retries: list[int | None] = []
+    attempts = 0
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectError("connection refused", request=request)
+
+    def capturing_transport(*args: Any, **kwargs: Any) -> httpx.MockTransport:
+        transport_retries.append(kwargs.get("retries"))
+        return httpx.MockTransport(failing_handler)
+
+    monkeypatch.setattr(httpx, "HTTPTransport", capturing_transport)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
+    )
+    try:
+        assert transport_retries == [0]
+        with pytest.raises(Exception):
+            embedder.embed_query("test query")
+        # KnowledgeEmbedder enforces single-layer retries: OpenAIEmbeddings max_retries=0,
+        # HTTPTransport retries=0, and KnowledgeEmbedder max_retries=3 -> 1 initial + 3 retries = 4 attempts
+        assert embedder._client.max_retries == 0
+        assert attempts == 1 + embedder.max_retries
+        assert attempts == 4
+    finally:
+        embedder.close()
+
+
+def test_embedder_close_closes_underlying_http_client():
+    """KnowledgeEmbedder.close() cleanly closes the underlying httpx.Client pool."""
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
+    )
+    assert not embedder._http_client.is_closed
+    embedder.close()
+    assert embedder._http_client.is_closed
+
+
+def test_embedding_slot_gate_logs_warning_on_slow_wait_without_aborting(
+    caplog: pytest.LogCaptureFixture,
+):
+    """EmbeddingSlotGate keeps queuing without aborting and emits a WARNING past slow-wait threshold."""
+    gate = EmbeddingSlotGate(capacity=1, slow_wait_warning_s=0.05)
+    gate.acquire_batch()
+
+    acquired = threading.Event()
+
+    def waiter() -> None:
+        with gate.query_slot():
+            acquired.set()
+
+    with caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"):
+        t = threading.Thread(target=waiter)
+        t.start()
+        time.sleep(0.12)
+        assert not acquired.is_set()
+        gate.release_batch()
+        t.join(timeout=2.0)
+
+    assert acquired.is_set()
+    assert gate.active == 0
+    assert any(
+        rec.levelno == logging.WARNING and "EmbeddingSlotGate" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_embedder_drops_timeout_seconds_parameter_and_keeps_fixed_30s_timeout():
+    """Verify KnowledgeEmbedder.__init__ removes timeout_seconds and retains fixed 30.0s HTTP timeout."""
+    assert "timeout_seconds" not in inspect.signature(KnowledgeEmbedder.__init__).parameters
+
+    unexpected_kwargs: dict[str, Any] = {"timeout_seconds": 10.0}
+    with pytest.raises(TypeError, match="timeout_seconds"):
+        KnowledgeEmbedder(
+            endpoint_url="http://fake-embed:8000/v1",
+            model_name="fake-model",
+            api_key="fake-key",
+            sparse_model=RecordingSparseModel(),
+            **unexpected_kwargs,
+        )
+
+    embedder = KnowledgeEmbedder(
+        endpoint_url="http://fake-embed:8000/v1",
+        model_name="fake-model",
+        api_key="fake-key",
+        sparse_model=RecordingSparseModel(),
+    )
+    try:
+        assert embedder._http_client.timeout == httpx.Timeout(timeout=30.0, connect=30.0)
+    finally:
+        embedder.close()
+

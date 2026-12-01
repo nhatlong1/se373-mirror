@@ -2,8 +2,11 @@
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+
+logger = logging.getLogger(__name__)
 
 
 class QueueFullError(Exception):
@@ -15,7 +18,13 @@ class QueueFullError(Exception):
         doc_id: str,
         limit: int,
     ) -> None:
-        """Initialize queue full domain exception with context metadata."""
+        """Initialize queue full domain exception with context metadata.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier whose admission was rejected.
+            limit: Queue capacity that was exceeded.
+        """
         self.workspace_id = workspace_id
         self.doc_id = doc_id
         self.limit = limit
@@ -116,18 +125,37 @@ class AdmissionGate:
 
     @staticmethod
     def _make_key(workspace_id: str, doc_id: str) -> str:
-        """Derive canonical document key from workspace_id and doc_id."""
+        """Derive canonical document key from workspace_id and doc_id.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier to hash.
+
+        Returns:
+            Canonical key combining the workspace and a SHA-256 document digest.
+        """
         doc_key = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
         return f"{workspace_id}:{doc_key}"
 
     def _get_ws_semaphore(self, workspace_id: str) -> asyncio.Semaphore:
-        """Retrieve or initialize the semaphore for a given workspace."""
+        """Retrieve or initialize the semaphore for a given workspace.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            Semaphore governing concurrency for the workspace.
+        """
         if workspace_id not in self._ws_semaphores:
             self._ws_semaphores[workspace_id] = asyncio.Semaphore(self._ws_limit)
         return self._ws_semaphores[workspace_id]
 
     async def _acquire_ws_slot(self, workspace_id: str) -> None:
-        """Acquire a workspace concurrency slot and update active slot tracking."""
+        """Acquire a workspace concurrency slot and update active slot tracking.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+        """
         ws_sem = self._get_ws_semaphore(workspace_id)
         await ws_sem.acquire()
         self._active_ws_slots[workspace_id] = (
@@ -135,7 +163,11 @@ class AdmissionGate:
         )
 
     def _release_ws_slot(self, workspace_id: str) -> None:
-        """Release a workspace concurrency slot and update active slot tracking."""
+        """Release a workspace concurrency slot and update active slot tracking.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+        """
         if workspace_id in self._ws_semaphores:
             self._ws_semaphores[workspace_id].release()
         current = self._active_ws_slots.get(workspace_id, 0)
@@ -162,6 +194,12 @@ class AdmissionGate:
         if key in self._active_docs:
             waiters = self._doc_waiters.setdefault(key, [])
             if len(waiters) >= self._queue_limit:
+                logger.warning(
+                    "Admission queue full for doc_id='%s' in workspace='%s' (limit=%d)",
+                    doc_id,
+                    workspace_id,
+                    self._queue_limit,
+                )
                 raise QueueFullError(
                     workspace_id=workspace_id,
                     doc_id=doc_id,
@@ -190,7 +228,11 @@ class AdmissionGate:
         self._release_doc_gate(key)
 
     def _release_doc_gate(self, key: str) -> None:
-        """Advance document gate FIFO waiter or free active document key."""
+        """Advance document gate FIFO waiter or free active document key.
+
+        Args:
+            key: Canonical document key returned by `_make_key`.
+        """
         waiters = self._doc_waiters.get(key)
         if waiters:
             next_waiter = waiters.pop(0)
@@ -200,7 +242,14 @@ class AdmissionGate:
             self._doc_waiters.pop(key, None)
 
     async def _acquire_global(self, workspace_id: str) -> None:
-        """Acquire a global concurrency slot with fair cross-workspace scheduling."""
+        """Acquire a global concurrency slot with fair cross-workspace scheduling.
+
+        Args:
+            workspace_id: Tenant workspace identifier joining the fair-share queue.
+
+        Raises:
+            asyncio.CancelledError: If waiting for the global slot was cancelled.
+        """
         if self._active_global < self._global_limit and not self._ws_waiter_order:
             self._active_global += 1
             return
@@ -275,6 +324,12 @@ class AdmissionGate:
         # Workspace wait queue saturation fast-fail before holding document gate or slots
         ws_waiters = self._ws_waiters.setdefault(workspace_id, [])
         if len(ws_waiters) >= self._ws_limit:
+            logger.warning(
+                "Workspace admission queue full for doc_id='%s' in workspace='%s' (limit=%d)",
+                doc_id,
+                workspace_id,
+                self._ws_limit,
+            )
             raise QueueFullError(
                 workspace_id=workspace_id,
                 doc_id=doc_id,
@@ -294,6 +349,11 @@ class AdmissionGate:
             # 2. Workspace Slot
             await self._acquire_ws_slot(workspace_id)
             ws_acquired = True
+            logger.debug(
+                "Admission acquired for doc_id='%s' in workspace='%s'",
+                doc_id,
+                workspace_id,
+            )
 
             # Successfully acquired workspace slot; no longer waiting in workspace queue
             if waiter_token in ws_waiters:
@@ -327,9 +387,7 @@ class AdmissionGate:
         self._release_document_gate(workspace_id, doc_id)
 
     @asynccontextmanager
-    async def admit(
-        self, workspace_id: str, doc_id: str
-    ) -> AsyncGenerator[None, None]:
+    async def admit(self, workspace_id: str, doc_id: str) -> AsyncGenerator[None, None]:
         """Async context manager wrapper around acquire and release.
 
         Args:
@@ -484,12 +542,20 @@ class DirectoryAdmissionSession:
 
     @property
     def active_children_count(self) -> int:
-        """Return number of currently active child operations."""
+        """Return number of currently active child operations.
+
+        Returns:
+            Count of active child operations in this directory session.
+        """
         return self._active_children_count
 
     @property
     def shadow_slot_held(self) -> bool:
-        """Return whether the shadow slot is currently held by this session."""
+        """Return whether the shadow slot is currently held by this session.
+
+        Returns:
+            True while the session retains its parent workspace slot.
+        """
         return self._shadow_slot_held
 
     @property
@@ -516,7 +582,9 @@ class DirectoryAdmissionSession:
             asyncio.CancelledError: If the directory operation has been cancelled.
         """
         if self._cancelled:
-            raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
+            raise asyncio.CancelledError(
+                f"Directory operation '{self._parent_id}' was cancelled"
+            )
 
         # 1. Document Gate (zero await between check and queue enqueue)
         key = await self._gate._acquire_document_gate(self._workspace_id, doc_id)
@@ -532,13 +600,17 @@ class DirectoryAdmissionSession:
             await self._child_limit_sem.acquire()
             child_sem_acquired = True
             if self._cancelled:
-                raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
+                raise asyncio.CancelledError(
+                    f"Directory operation '{self._parent_id}' was cancelled"
+                )
 
             # 3. Workspace capacity check with shadow slot swapping
             # Synchronous state check inside _swap_lock
             async with self._swap_lock:
                 if self._cancelled:
-                    raise asyncio.CancelledError(f"Directory operation '{self._parent_id}' was cancelled")
+                    raise asyncio.CancelledError(
+                        f"Directory operation '{self._parent_id}' was cancelled"
+                    )
                 if self._shadow_slot_held:
                     self._shadow_slot_held = False
                     self._active_children_count += 1
@@ -553,7 +625,9 @@ class DirectoryAdmissionSession:
                 ws_expanded = True
                 async with self._swap_lock:
                     is_waiting_ws = False
-                    self._waiting_children_count = max(0, self._waiting_children_count - 1)
+                    self._waiting_children_count = max(
+                        0, self._waiting_children_count - 1
+                    )
                     self._active_children_count += 1
 
             # 4. Global Slot with fair scheduling
@@ -562,24 +636,38 @@ class DirectoryAdmissionSession:
             if ws_expanded:
                 async with self._swap_lock:
                     if not is_waiting_ws:
-                        self._active_children_count = max(0, self._active_children_count - 1)
+                        self._active_children_count = max(
+                            0, self._active_children_count - 1
+                        )
                     else:
-                        self._waiting_children_count = max(0, self._waiting_children_count - 1)
+                        self._waiting_children_count = max(
+                            0, self._waiting_children_count - 1
+                        )
 
-                    if self._active_children_count == 0 and self._waiting_children_count == 0:
+                    if (
+                        self._active_children_count == 0
+                        and self._waiting_children_count == 0
+                    ):
                         self._shadow_slot_held = True
                     else:
                         self._gate._release_ws_slot(self._workspace_id)
             elif held_shadow:
                 async with self._swap_lock:
-                    self._active_children_count = max(0, self._active_children_count - 1)
-                    if self._active_children_count == 0 and self._waiting_children_count == 0:
+                    self._active_children_count = max(
+                        0, self._active_children_count - 1
+                    )
+                    if (
+                        self._active_children_count == 0
+                        and self._waiting_children_count == 0
+                    ):
                         self._shadow_slot_held = True
                     else:
                         self._gate._release_ws_slot(self._workspace_id)
             elif is_waiting_ws:
                 async with self._swap_lock:
-                    self._waiting_children_count = max(0, self._waiting_children_count - 1)
+                    self._waiting_children_count = max(
+                        0, self._waiting_children_count - 1
+                    )
 
             if child_sem_acquired:
                 self._child_limit_sem.release()
@@ -611,9 +699,7 @@ class DirectoryAdmissionSession:
         self._gate._release_document_gate(self._workspace_id, doc_id)
 
     @asynccontextmanager
-    async def admit_child(
-        self, doc_id: str
-    ) -> AsyncGenerator[None, None]:
+    async def admit_child(self, doc_id: str) -> AsyncGenerator[None, None]:
         """Context manager for acquiring and releasing a directory child task.
 
         Args:

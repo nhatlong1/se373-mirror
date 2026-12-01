@@ -331,3 +331,60 @@ def test_make_chunk_id_deterministic():
         make_chunk_id("", 0)
     with pytest.raises(ValueError, match="index"):
         make_chunk_id(doc_key, -1)
+
+
+def test_make_chunk_id_version_and_generation_disjoint():
+    """Verify make_chunk_id scopes IDs by content_sha256 and index_generation."""
+    doc_key = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    sha_v1 = "a" * 64
+    sha_v2 = "b" * 64
+
+    id_v1 = make_chunk_id(doc_key, 0, content_sha256=sha_v1)
+    id_v2 = make_chunk_id(doc_key, 0, content_sha256=sha_v2)
+    assert id_v1 != id_v2
+    assert id_v1 == make_chunk_id(doc_key, 0, content_sha256=sha_v1)
+
+    # Same-content reindex with distinct index_generation produces disjoint IDs
+    id_gen1 = make_chunk_id(
+        doc_key, 0, content_sha256=sha_v1, index_generation="gen-1"
+    )
+    id_gen2 = make_chunk_id(
+        doc_key, 0, content_sha256=sha_v1, index_generation="gen-2"
+    )
+    assert id_gen1 != id_gen2
+    assert id_gen1 != id_v1
+    assert id_gen1 == make_chunk_id(
+        doc_key, 0, content_sha256=sha_v1, index_generation="gen-1"
+    )
+
+    with pytest.raises(ValueError, match="content_sha256"):
+        make_chunk_id(doc_key, 0, content_sha256="   ")
+    with pytest.raises(ValueError, match="index_generation"):
+        make_chunk_id(doc_key, 0, content_sha256=sha_v1, index_generation="   ")
+
+
+def test_chunk_metadata_staging_and_generation_defaults():
+    """ChunkMetadata defaults is_staging=False and index_generation=None for legacy payload compatibility."""
+    legacy_payload = {
+        "doc_id": "policies/return.md",
+        "content_sha256": "a" * 64,
+        "version": 1,
+        "title": "Return Policy",
+        "doc_type": "markdown",
+        "location": "Return Policy",
+        "heading_path": ["Return Policy"],
+        "chunk_index": 0,
+        "chunk_count": 1,
+        "embedding_model": "test-model",
+        "indexed_at": "2026-11-21T00:00:00Z",
+        "page_content": "30-day return window.",
+    }
+    meta = ChunkMetadata.model_validate(legacy_payload)
+    assert meta.is_staging is False
+    assert meta.index_generation is None
+
+    staged = ChunkMetadata.model_validate(
+        {**legacy_payload, "is_staging": True, "index_generation": "gen-abc"}
+    )
+    assert staged.is_staging is True
+    assert staged.index_generation == "gen-abc"

@@ -376,3 +376,228 @@ async def test_reconcile_purges_lingering_points_for_retracted_document(mock_sto
         assert report["purged_retracted"] == 1
         pipeline.reindex.assert_not_called()
 
+
+def _make_recovery_chunk(
+    chunk_id: str,
+    doc_id: str,
+    content_sha256: str,
+    chunk_index: int,
+    chunk_count: int,
+    *,
+    index_generation: str = "gen-1",
+):
+    from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
+    from services.knowledge.schemas import ChunkMetadata, ProcessedChunk, SparseVector
+
+    return ProcessedChunk(
+        chunk_id=chunk_id,
+        text=f"Chunk {chunk_index}",
+        metadata=ChunkMetadata(
+            doc_id=doc_id,
+            content_sha256=content_sha256,
+            index_generation=index_generation,
+            version=1,
+            title="Doc",
+            doc_type=DocType.MARKDOWN,
+            location="Sec",
+            heading_path=["Sec"],
+            chunk_index=chunk_index,
+            chunk_count=chunk_count,
+            embedding_model="emb",
+            indexed_at="2026-11-21T00:00:00Z",
+            page_content=f"Chunk {chunk_index}",
+        ),
+        embedding=[0.05] * TARGET_VECTOR_DIMENSION,
+        sparse_embedding=SparseVector(indices=[1], values=[1.0]),
+    )
+
+
+@pytest.mark.asyncio
+async def test_reconcile_retracted_document_purges_stranded_staging_points():
+    """Reconcile detects and purges stranded is_staging=True points on RETRACTED documents."""
+    from qdrant_client import QdrantClient
+
+    ws = "ws-retract-stage"
+    vec_store = VectorStore(client=QdrantClient(":memory:"))
+    staged_only = _make_recovery_chunk("ret_s_0", "retracted.md", "sha-ret", 0, 1)
+    vec_store.upsert_chunks(ws, [staged_only], staging=True)
+    assert vec_store.count_points(ws, doc_id="retracted.md") == 0
+    assert vec_store.count_points(ws, doc_id="retracted.md", include_staging=True) == 1
+
+    doc_store = MagicMock(spec=DocumentStore)
+    doc_store.rebuild_index.return_value = DirectoryIndex(
+        workspace_id=ws,
+        updated_at="2026-11-21T00:00:00Z",
+        documents=[
+            IndexDocumentEntry(
+                doc_id="retracted.md",
+                doc_key="key_retracted.md",
+                active_version=1,
+                latest_version=1,
+                state=DocumentState.RETRACTED,
+                updated_at="2026-11-21T00:00:00Z",
+            )
+        ],
+    )
+    doc_store.get_manifest.return_value = DocumentManifest(
+        workspace_id=ws,
+        doc_id="retracted.md",
+        doc_key="key_retracted.md",
+        doc_type=DocType.MARKDOWN,
+        state=DocumentState.RETRACTED,
+        latest_version=1,
+        latest_sha256="sha-ret",
+        active_version=1,
+        active_sha256="sha-ret",
+        indexed_version=None,
+        created_at="2026-11-21T00:00:00Z",
+        updated_at="2026-11-21T00:00:00Z",
+    )
+
+    pipeline = MagicMock(spec=IngestionPipeline)
+    pipeline.dry_run = False
+    pipeline.document_store = doc_store
+    pipeline.vector_store = vec_store
+    pipeline.embedder = MagicMock()
+
+    async with KnowledgeService(pipeline=pipeline) as service:
+        report = await service.reconcile(workspace_id=ws)
+        assert report["purged_retracted"] == 1
+        assert vec_store.count_points(ws, doc_id="retracted.md", include_staging=True) == 0
+
+
+@pytest.mark.asyncio
+async def test_reconcile_active_excludes_staging_from_completeness_and_purges_remnants():
+    """Reconcile ignores unactivated staging points in completeness checks and cleans stranded staging/stale points."""
+    from qdrant_client import QdrantClient
+
+    ws = "ws-active-stage"
+    vec_store = VectorStore(client=QdrantClient(":memory:"))
+
+    # Doc A: ACTIVE expecting 2 chunks, but only 2 unactivated staging points exist -> must repair
+    vec_store.upsert_chunks(
+        ws,
+        [
+            _make_recovery_chunk("a_0", "incomplete.md", "sha-a", 0, 2),
+            _make_recovery_chunk("a_1", "incomplete.md", "sha-a", 1, 2),
+        ],
+        staging=True,
+    )
+
+    # Doc B: ACTIVE expecting 2 chunks, has 2 active + 1 stranded staging + 1 old version -> clean stale without reindex
+    vec_store.upsert_chunks(
+        ws,
+        [
+            _make_recovery_chunk("b_0", "healthy.md", "sha-b", 0, 2, index_generation="g2"),
+            _make_recovery_chunk("b_1", "healthy.md", "sha-b", 1, 2, index_generation="g2"),
+            _make_recovery_chunk("b_old_0", "healthy.md", "sha-b-old", 0, 1, index_generation="g1"),
+        ],
+        staging=False,
+    )
+    vec_store.upsert_chunks(
+        ws,
+        [
+            _make_recovery_chunk("b_stage_0", "healthy.md", "sha-b", 0, 2, index_generation="g3"),
+        ],
+        staging=True,
+    )
+
+    doc_store = MagicMock(spec=DocumentStore)
+    doc_store.rebuild_index.return_value = DirectoryIndex(
+        workspace_id=ws,
+        updated_at="2026-11-21T00:00:00Z",
+        documents=[
+            IndexDocumentEntry(
+                doc_id="incomplete.md",
+                doc_key="key_a",
+                active_version=1,
+                latest_version=1,
+                state=DocumentState.ACTIVE,
+                updated_at="2026-11-21T00:00:00Z",
+            ),
+            IndexDocumentEntry(
+                doc_id="healthy.md",
+                doc_key="key_b",
+                active_version=2,
+                latest_version=2,
+                state=DocumentState.ACTIVE,
+                updated_at="2026-11-21T00:00:00Z",
+            ),
+        ],
+    )
+    manifests = {
+        "key_a": DocumentManifest(
+            workspace_id=ws,
+            doc_id="incomplete.md",
+            doc_key="key_a",
+            doc_type=DocType.MARKDOWN,
+            state=DocumentState.ACTIVE,
+            latest_version=1,
+            latest_sha256="sha-a",
+            active_version=1,
+            active_sha256="sha-a",
+            indexed_version=1,
+            created_at="2026-11-21T00:00:00Z",
+            updated_at="2026-11-21T00:00:00Z",
+        ),
+        "key_b": DocumentManifest(
+            workspace_id=ws,
+            doc_id="healthy.md",
+            doc_key="key_b",
+            doc_type=DocType.MARKDOWN,
+            state=DocumentState.ACTIVE,
+            latest_version=2,
+            latest_sha256="sha-b",
+            active_version=2,
+            active_sha256="sha-b",
+            indexed_version=2,
+            created_at="2026-11-21T00:00:00Z",
+            updated_at="2026-11-21T00:00:00Z",
+        ),
+    }
+    metas = {
+        ("key_a", 1): DocumentMetadata(
+            doc_id="incomplete.md",
+            doc_key="key_a",
+            version=1,
+            filename="incomplete.md",
+            doc_type=DocType.MARKDOWN,
+            title="A",
+            size_bytes=100,
+            sha256="sha-a",
+            chunk_count=2,
+            content_key="k",
+            created_at="2026-11-21T00:00:00Z",
+            created_by="tester",
+        ),
+        ("key_b", 2): DocumentMetadata(
+            doc_id="healthy.md",
+            doc_key="key_b",
+            version=2,
+            filename="healthy.md",
+            doc_type=DocType.MARKDOWN,
+            title="B",
+            size_bytes=100,
+            sha256="sha-b",
+            chunk_count=2,
+            content_key="k",
+            created_at="2026-11-21T00:00:00Z",
+            created_by="tester",
+        ),
+    }
+    doc_store.get_manifest.side_effect = lambda _ws, dk: manifests[dk]
+    doc_store.get_version_metadata.side_effect = lambda _ws, dk, v: metas[(dk, v)]
+
+    pipeline = MagicMock(spec=IngestionPipeline)
+    pipeline.dry_run = False
+    pipeline.document_store = doc_store
+    pipeline.vector_store = vec_store
+    pipeline.embedder = MagicMock()
+
+    async with KnowledgeService(pipeline=pipeline) as service:
+        report = await service.reconcile(workspace_id=ws)
+        pipeline.reindex.assert_called_once_with(ws, "incomplete.md", actor="reconcile")
+        assert report["repaired_active"] == 1
+        assert vec_store.count_points(ws, doc_id="healthy.md", include_staging=True) == 2
+        assert vec_store.count_points(ws, doc_id="healthy.md", content_sha256="sha-b") == 2
+

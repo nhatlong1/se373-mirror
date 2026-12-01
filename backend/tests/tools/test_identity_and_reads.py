@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from business_api.contract import BusinessMeta
+from core.config import load_agent_config
 from tools import (
     ConfirmationGate,
     IdentityGuard,
@@ -20,7 +21,6 @@ from tools import (
     ToolService,
     TurnContext,
 )
-from core.config import DEFAULT_TOOL_MAX_RETRIES, DEFAULT_TOOL_TIMEOUT_SECONDS
 from tools.api_client import BusinessApiClient
 from tools.langchain_tools import build_tools
 from tools.workspace import Workspace, WorkspaceUnavailable, load_workspace
@@ -245,7 +245,8 @@ def test_client_from_config_uses_5s_timeout_and_2_retries(monkeypatch, tmp_path)
     with pytest.raises(WorkspaceUnavailable):  # không có server nào ở địa chỉ này
         load_workspace(MM, refresh=True)
     client = BusinessApiClient("http://127.0.0.1:9")
-    assert DEFAULT_TOOL_TIMEOUT_SECONDS == 5.0 and DEFAULT_TOOL_MAX_RETRIES == 2
+    cfg = load_agent_config()
+    assert cfg.tool_timeout_seconds == 5.0 and cfg.tool_max_retries == 2
     assert client._http.timeout == httpx.Timeout(5.0) and client.max_retries == 2
 
 

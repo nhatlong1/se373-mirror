@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter
 
-from core.config import SETTINGS
+from core.config import get_settings
 from schemas.common import HealthResponse
 
 router = APIRouter(tags=["health"])
@@ -20,6 +20,6 @@ def health_check() -> HealthResponse:
     """Return service liveness status, version, and current UTC timestamp."""
     return HealthResponse(
         status="ok",
-        version=SETTINGS.app_version,
+        version=get_settings().app_version,
         timestamp=datetime.now(UTC),
     )

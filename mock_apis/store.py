@@ -182,6 +182,11 @@ class Store:
     def _read(self, name: str) -> str:
         return (self.dir / name).read_text(encoding="utf-8")
 
+    def close(self) -> None:
+        """Release the SQLite handle so an eval world's temp folder can be deleted (Windows locks files)."""
+        with self.lock:
+            self._db.close()
+
     def _setting(self, key: str) -> str | None:
         row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         return row[0] if row else None

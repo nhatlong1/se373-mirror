@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from core.config import ModelProvider, get_settings, load_settings
+from core.config import ModelProvider, Settings, get_settings, load_settings
 
 BASE_VALID_OPENAI_ENV = {
     "APP_NAME": "BizCare API",
@@ -160,7 +160,7 @@ def test_settings_invalid_port():
 
 
 def test_get_settings_cached():
-    """Verify get_settings returns the singleton SETTINGS constant."""
+    """Verify get_settings returns the cached settings instance."""
     s1 = get_settings()
     s2 = get_settings()
     assert s1 is s2
@@ -173,3 +173,146 @@ def test_settings_fs_s3_region_default():
     with patch.dict(os.environ, env, clear=True):
         settings = load_settings()
         assert settings.fs_s3_region == "us-east-1"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_settings_empty_optional_runtime_env_vars_fall_back_to_defaults(blank: str):
+    """Blank optional runtime keys fall back to Pydantic defaults without crashing."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env.update(
+        {
+            "APP_NAME": blank,
+            "APP_VERSION": blank,
+            "APP_ENV": blank,
+            "APP_HOST": blank,
+            "APP_PORT": blank,
+            "PORT": blank,
+            "APP_DEBUG": blank,
+            "DEBUG": blank,
+            "APP_CORS_ORIGINS": blank,
+            "CORS_ORIGINS": blank,
+            "QDRANT_GRPC_URL": blank,
+            "FS_S3_REGION": blank,
+            "MODEL_PROVIDER": blank,
+            "GOOGLE_LOCATION": blank,
+            "GOOGLE_CLOUD_LOCATION": blank,
+            "EMBEDDING_USE_TASK_PROMPTING": blank,
+            "KNOWLEDGE_RECONCILE_ON_STARTUP": blank,
+        }
+    )
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.app_name == "BizCare API"
+        assert settings.app_version == "0.1.0"
+        assert settings.app_env == "development"
+        assert settings.host == "0.0.0.0"
+        assert settings.port == 8000
+        assert settings.debug is False
+        assert settings.cors_origins == ["*"]
+        assert settings.qdrant_grpc_url is None
+        assert settings.fs_s3_region == "us-east-1"
+        assert settings.model_provider == ModelProvider.OPENAI
+        assert settings.google_location == "global"
+        assert settings.embedding_use_task_prompting is True
+        assert settings.knowledge_reconcile_on_startup is True
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_settings_vertexai_blank_google_location_defaults_to_global(blank: str):
+    """Verify vertexai defaults google_location to global when blank."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env["MODEL_PROVIDER"] = "vertexai"
+    env["GOOGLE_PROJECT_ID"] = "test-proj"
+    env["GOOGLE_LOCATION"] = blank
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.model_provider == ModelProvider.VERTEXAI
+        assert settings.google_location == "global"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "QDRANT_URL",
+        "QDRANT_API_KEY",
+        "FS_S3_ENDPOINT",
+        "SEAWEEDFS_ACCESS_KEY",
+        "SEAWEEDFS_SECRET_KEY",
+        "EMBEDDING_ENDPOINT",
+        "EMBEDDING_MODEL",
+        "MODEL_ID",
+    ],
+)
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_settings_blank_infrastructure_or_model_id_throws(key: str, blank: str):
+    """Verify blank values for required infrastructure keys or MODEL_ID fail fast."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env[key] = blank
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
+        load_settings()
+    assert key in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("provider", "key"),
+    [
+        ("openai", "OPENAI_API_KEY"),
+        ("openai", "OPENAI_BASE_URL"),
+        ("gemini", "GOOGLE_API_KEY"),
+        ("vertexai", "GOOGLE_PROJECT_ID"),
+    ],
+)
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_settings_blank_active_provider_credentials_throws(
+    provider: str, key: str, blank: str
+):
+    """Verify blank active-provider credentials fail fast."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env["MODEL_PROVIDER"] = provider
+    env[key] = blank
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
+        load_settings()
+    assert key in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("APP_DEBUG", "maybe"),
+        ("APP_PORT", "not-a-port"),
+        ("APP_CORS_ORIGINS", " , "),
+        ("MODEL_PROVIDER", "unsupported_provider"),
+        ("EMBEDDING_USE_TASK_PROMPTING", "maybe"),
+        ("KNOWLEDGE_RECONCILE_ON_STARTUP", "maybe"),
+    ],
+)
+def test_settings_invalid_non_empty_optional_values_throws(key: str, value: str):
+    """Verify non-empty invalid values for optional keys fail fast."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env[key] = value
+    with patch.dict(os.environ, env, clear=True), pytest.raises(ValidationError):
+        load_settings()
+
+
+def test_settings_removes_unused_embedding_timeout_and_retry_knobs():
+    """Verify removed embedding timeout/retry settings are absent and ignored if blank in env."""
+    assert "embedding_timeout_seconds" not in Settings.model_fields
+    assert "embedding_max_retries" not in Settings.model_fields
+
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env.update(
+        {
+            "EMBEDDING_TIMEOUT_SECONDS": "",
+            "EMBEDDING_MAX_RETRIES": "",
+        }
+    )
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.embedding_endpoint == "http://127.0.0.1:9379/v1"
+        assert settings.embedding_model == "test-embed-model"

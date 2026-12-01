@@ -107,6 +107,13 @@ class TicketStore:
                 error = err
         raise TicketStoreUnavailable(str(error)) from error
 
+    def close(self) -> None:
+        """Release the SQLite handle so an eval world's temp folder can be deleted (Windows locks files)."""
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+                self._db = None
+
     # ------------------------------------------------------------------ tickets
     def new_ticket_id(self) -> str:
         """TK + 6 random digits: unique, and not guessable from another customer's ticket id."""

@@ -129,16 +129,8 @@ class FanpageStore:
                 "SELECT sealed_token, token_updated_at FROM fanpage_connections WHERE workspace_id = ?",
                 (workspace_id,),
             ).fetchone()
-            token = (
-                sealed_token
-                if sealed_token is not None
-                else (existing["sealed_token"] if existing else None)
-            )
-            token_at = (
-                now
-                if sealed_token is not None
-                else (existing["token_updated_at"] if existing else None)
-            )
+            token = sealed_token if sealed_token is not None else (existing["sealed_token"] if existing else None)
+            token_at = now if sealed_token is not None else (existing["token_updated_at"] if existing else None)
             db.execute(
                 """
                 INSERT INTO fanpage_connections (workspace_id, page_id, page_name, sealed_token,
@@ -195,11 +187,7 @@ class FanpageStore:
         )
 
     def event(self, key: str) -> str | None:
-        row = self._run(
-            lambda db: db.execute(
-                "SELECT value FROM platform_events WHERE key = ?", (key,)
-            ).fetchone()
-        )
+        row = self._run(lambda db: db.execute("SELECT value FROM platform_events WHERE key = ?", (key,)).fetchone())
         return str(row["value"]) if row else None
 
 
@@ -272,9 +260,7 @@ def get_view(workspace_id: str) -> FanpageView:
             "token_saved": bool(row["sealed_token"]),
             "token_updated_at": row["token_updated_at"],
             "last_check_at": row["last_check_at"],
-            "last_check_ok": None
-            if row["last_check_ok"] is None
-            else bool(row["last_check_ok"]),
+            "last_check_ok": None if row["last_check_ok"] is None else bool(row["last_check_ok"]),
             "last_checks": checks,
             "page_subscribed": subscribed,
         }
@@ -285,17 +271,11 @@ def save(workspace_id: str, update: FanpageUpdate) -> FanpageView:
     store = get_store()
     owner = store.owner_of_page(update.page_id)
     if owner is not None and owner != workspace_id:
-        raise BadRequestError(
-            detail="Fanpage này đã được kết nối với một workspace khác."
-        )
+        raise BadRequestError(detail="Fanpage này đã được kết nối với một workspace khác.")
     current = store.get(workspace_id)
     page_changed = current is not None and current["page_id"] != update.page_id
-    if update.page_access_token is None and (
-        current is None or page_changed or not current["sealed_token"]
-    ):
-        raise BadRequestError(
-            detail="Cần nhập Page access token của fanpage (token chỉ lưu mã hoá phía server)."
-        )
+    if update.page_access_token is None and (current is None or page_changed or not current["sealed_token"]):
+        raise BadRequestError(detail="Cần nhập Page access token của fanpage (token chỉ lưu mã hoá phía server).")
     sealed = seal(update.page_access_token) if update.page_access_token else None
     store.upsert(workspace_id, update.page_id, update.page_name or None, sealed)
     logger.info(
@@ -314,9 +294,7 @@ def disconnect(workspace_id: str) -> FanpageView:
 
 def _make_client() -> httpx.Client:
     gs = graph_api_settings()
-    return httpx.Client(
-        base_url=f"{gs.base_url.rstrip('/')}/{gs.version}", timeout=gs.timeout_seconds
-    )
+    return httpx.Client(base_url=f"{gs.base_url.rstrip('/')}/{gs.version}", timeout=gs.timeout_seconds)
 
 
 def _graph_error(resp: httpx.Response, token: str) -> str:
@@ -328,15 +306,11 @@ def _graph_error(resp: httpx.Response, token: str) -> str:
     return f"Meta trả lỗi {resp.status_code}: {message}"
 
 
-def _graph_get(
-    client: httpx.Client, path: str, token: str, params: dict[str, str] | None = None
-) -> httpx.Response:
+def _graph_get(client: httpx.Client, path: str, token: str, params: dict[str, str] | None = None) -> httpx.Response:
     return client.get(path, params=params, headers={"Authorization": f"Bearer {token}"})
 
 
-def check_connection(
-    workspace_id: str, client: httpx.Client | None = None
-) -> FanpageCheckResult:
+def check_connection(workspace_id: str, client: httpx.Client | None = None) -> FanpageCheckResult:
     """S9 "Kiểm tra kết nối": every check must pass for the green badge."""
     store = get_store()
     row = store.get(workspace_id)
@@ -352,9 +326,7 @@ def check_connection(
             key="token_saved",
             label="Page access token đã lưu (mã hoá phía server)",
             ok=token is not None,
-            detail=""
-            if token
-            else "Chưa có token hoặc không giải mã được (đổi PENDING_ACTION_KEY?). Nhập lại token.",
+            detail="" if token else "Chưa có token hoặc không giải mã được (đổi PENDING_ACTION_KEY?). Nhập lại token.",
         )
     )
 
@@ -376,8 +348,8 @@ def check_connection(
                             detail=(
                                 f"Trang '{page_name}' ({page_id})"
                                 if same_page
-                                else f"Token thuộc đối tượng {data.get('id')} ({page_name}), không phải Page ID {page_id}."
-                                " Hãy dùng Page access token (không phải User token)."
+                                else f"Token thuộc đối tượng {data.get('id')} ({page_name}), "
+                                f"không phải Page ID {page_id}. Hãy dùng Page access token (không phải User token)."
                             ),
                         )
                     )
@@ -392,25 +364,16 @@ def check_connection(
                     )
                 resp = _graph_get(http, f"/{page_id}/subscribed_apps", token)
                 if resp.status_code == 200:
-                    apps = [
-                        a for a in resp.json().get("data") or [] if isinstance(a, dict)
-                    ]
-                    with_messages = [
-                        a
-                        for a in apps
-                        if "messages" in (a.get("subscribed_fields") or [])
-                    ]
+                    apps = [a for a in resp.json().get("data") or [] if isinstance(a, dict)]
+                    with_messages = [a for a in apps if "messages" in (a.get("subscribed_fields") or [])]
+                    app_names = ", ".join(str(a.get("name") or a.get("id")) for a in with_messages)
                     checks.append(
                         ConnectionCheck(
                             key="page_subscribed",
                             label="Fanpage đã đăng ký nhận sự kiện tin nhắn",
                             ok=bool(with_messages),
                             detail=(
-                                "App: "
-                                + ", ".join(
-                                    str(a.get("name") or a.get("id"))
-                                    for a in with_messages
-                                )
+                                f"App: {app_names}"
                                 if with_messages
                                 else "Chưa đăng ký: bấm 'Đăng ký nhận tin nhắn' ở bước 2."
                             ),
@@ -444,9 +407,7 @@ def check_connection(
             key="app_secret",
             label="App secret đã cấu hình (xác minh chữ ký X-Hub-Signature-256)",
             ok=app_secret,
-            detail=""
-            if app_secret
-            else "Thiếu MESSENGER_APP_SECRET trong .env của backend.",
+            detail="" if app_secret else "Thiếu MESSENGER_APP_SECRET trong .env của backend.",
         )
     )
     verified_at = store.event(WEBHOOK_VERIFIED_KEY)
@@ -465,16 +426,12 @@ def check_connection(
     return FanpageCheckResult(ok=ok, checked_at=checked_at, checks=checks)
 
 
-def subscribe_page(
-    workspace_id: str, client: httpx.Client | None = None
-) -> FanpageCheckResult:
+def subscribe_page(workspace_id: str, client: httpx.Client | None = None) -> FanpageCheckResult:
     """Subscribe the fanpage to the Meta App's webhook (messages, postbacks), then re-run the check."""
     row = get_store().get(workspace_id)
     token = page_token(workspace_id)
     if row is None or token is None:
-        raise BadRequestError(
-            detail="Cần lưu Page ID và token trước khi đăng ký nhận tin nhắn."
-        )
+        raise BadRequestError(detail="Cần lưu Page ID và token trước khi đăng ký nhận tin nhắn.")
     own_client = client is None
     http = client or _make_client()
     try:
@@ -486,9 +443,7 @@ def subscribe_page(
         if resp.status_code != 200:
             raise BadRequestError(detail=_graph_error(resp, token))
     except httpx.HTTPError as exc:
-        raise BadRequestError(
-            detail=f"Không gọi được Meta Graph API: {type(exc).__name__}"
-        ) from exc
+        raise BadRequestError(detail=f"Không gọi được Meta Graph API: {type(exc).__name__}") from exc
     finally:
         if own_client:
             http.close()
@@ -530,9 +485,7 @@ def self_test_webhook(client: httpx.Client | None = None) -> ConnectionCheck:
             },
         )
         ok = resp.status_code == 200 and resp.text.strip() == challenge
-        detail = (
-            f"{url} trả đúng hub.challenge" if ok else f"{url} trả {resp.status_code}"
-        )
+        detail = f"{url} trả đúng hub.challenge" if ok else f"{url} trả {resp.status_code}"
     except httpx.HTTPError as exc:
         ok, detail = False, f"Không tới được {url}: {type(exc).__name__}"
     finally:

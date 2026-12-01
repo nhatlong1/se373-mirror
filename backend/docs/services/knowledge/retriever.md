@@ -11,8 +11,12 @@ def query(
     workspace_id: str,
     query_text: str,
     top_k: int = 5,
-    relevance_threshold: float = DEFAULT_RELEVANCE_THRESHOLD,
+    relevance_threshold: float | None = None,
     prefetch_limit: int = DEFAULT_PREFETCH_LIMIT,
+    method: Literal["hybrid", "dense", "sparse"] = "hybrid",
+    task: str = "search",
+    coalesce: bool = True,
+    max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
 ) -> KnowledgeQueryResult
 ```
 
@@ -23,36 +27,56 @@ def query(
   - `top_k` must be an integer greater than or equal to 1.
   - `relevance_threshold` must be a float bounded in [0.0, 1.0].
   - `prefetch_limit` must be greater than or equal to `top_k`.
+  - `method` must be one of `"hybrid"`, `"dense"`, or `"sparse"`.
+  - `max_chunks_per_doc` must be a non-boolean integer greater than or equal to 1.
   - `workspace_id` must conform to standard workspace identifier constraints via `validate_workspace_id`.
 - Tenant isolation: The target Qdrant collection is derived exclusively as `ws-{workspace_id}`. No cross-workspace queries are permitted. If a collection does not exist, `INSUFFICIENT_KNOWLEDGE` is returned with zero chunks without raising an error.
 
-## Hybrid search and RRF fusion
+## Search method routing (`hybrid`, `dense`, `sparse`)
 
-The retriever executes a single Qdrant query points request:
+`KnowledgeRetriever.query` dispatches strictly according to `method`:
 
-- Dense prefetch: Queries the `dense` vector index using the 768-dimensional embedding of `query_text` with limit `prefetch_limit`.
-- Sparse prefetch: Queries the `sparse` vector index using the BM25 vector produced by FastEmbed `query_embed` with prepared query text (`prepare_sparse_text`) and limit `prefetch_limit`.
-- Fusion: Combines dense and sparse candidate streams using Reciprocal Rank Fusion (`models.Fusion.RRF`) with default parameters (k = 2, equal weighting).
-- Payloads and vectors: The request specifies `with_payload=True` and `with_vectors=["dense"]` to retrieve both metadata and stored dense coordinates for every fused candidate up to `prefetch_limit`.
+- **`"hybrid"` (default):** Executes a single Qdrant `query_points` request with dense prefetch (`dense` vector index, limit `prefetch_limit`), sparse prefetch (`sparse` vector index using `prepare_sparse_text`, limit `prefetch_limit`), and Reciprocal Rank Fusion (`models.Fusion.RRF`, k = 2), returning `with_payload=True` and `with_vectors=["dense"]`.
+- **`"dense"`:** Executes `VectorStore.dense_query` against the `dense` vector index without invoking `embed_sparse_query`, returning `with_payload=True` and `with_vectors=["dense"]`.
+- **`"sparse"`:** Executes `VectorStore.sparse_query` against the `sparse` vector index (with `with_vectors=["dense"]`). When `relevance_threshold > 0.0`, computes dense query embedding (`embed_query`) and filters candidates via dense cosine similarity. When `relevance_threshold == 0.0`, bypasses `embed_query` and dense cosine gating completely for pure CPU sparse retrieval, reporting bounded `similarity = 0.0` on returned `RetrievedChunk` items.
 
 ## Relevance gate semantics
 
 As documented in [docs/adr/0004-relevance-gate-on-dense-similarity.md](../../adr/0004-relevance-gate-on-dense-similarity.md), Reciprocal Rank Fusion (RRF) scores are strictly relative to query rank (for k = 2, the top result always receives 1/(2+0) = 0.5) and cannot indicate absolute query relevance or detect out-of-knowledge questions.
 
-The retriever separates ranking from admission:
+The retriever separates ranking from admission (unless bypassed by `method="sparse"` with `relevance_threshold == 0.0`):
 
-1. Cosine similarity computation: For every fused candidate (at pre-gate zero-based RRF index `fused_rank`), the retriever computes the cosine similarity between the query dense vector and the candidate stored dense vector. This calculation applies to all fused candidates, including those discovered exclusively through sparse BM25 matching.
-2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (default 0.5, calibrated by the evaluation runner).
-3. Order preservation and truncation: Retained candidates maintain their pre-gate RRF ordering and are truncated to `top_k`.
+1. Cosine similarity computation: For every candidate (at pre-gate zero-based position `fused_rank`), the retriever computes the cosine similarity between the query dense vector and the candidate stored dense vector. This calculation applies to all hybrid and sparse-gated candidates, including those discovered exclusively through sparse BM25 matching.
+2. Membership filtering: A candidate is retained if and only if its cosine similarity is greater than or equal to `relevance_threshold` (when `None`, resolved from `load_agent_config(workspace_id).kb_relevance_threshold`, default `0.65`).
+3. Order preservation and truncation: Retained candidates maintain their pre-gate RRF/branch ordering and are truncated to `top_k`.
 4. Typed outcome: If at least one candidate passes the gate, status `RETRIEVED` is returned with the compact list of `RetrievedChunk` models. If no candidate satisfies the threshold, status `INSUFFICIENT_KNOWLEDGE` is returned with an empty chunk list.
 
-## Stale window and expired documents
+## Chunk coalescing and document diversification
 
-The retriever does not apply version filters at query time; lifecycle consistency is guaranteed by storage invariants:
+When querying dense and hybrid indexes across diverse policy or catalogue documents, multiple chunks originating from the same verbose or granular document often achieve high similarity scores. In high-prefetch retrieval pipelines, this causes "document overcrowding", where redundant adjacent chunks from a single document exhaust the available `top_k` slots and crowd out other highly relevant documents.
 
-- Retraction: Retracting a document executes `VectorStore.delete_document_chunks`, immediately purging all points for that `doc_id` from Qdrant.
-- Replacement: Indexing a new document version executes `VectorStore.delete_stale_chunks`, purging previous vector points whose `content_sha256` differs from the active version.
-- Stale window: During an in-flight re-index, new points are upserted before stale points are purged. A knowledge query executing precisely inside this window may see both versions. Once indexing finishes, only the active version with the latest `content_sha256` remains visible.
+To resolve overcrowding without introducing slow rerankers (such as cross-encoders which add significant CPU/GPU inference latency), `KnowledgeRetriever` incorporates deterministic in-memory chunk coalescing (`coalesce_retrieved_chunks`):
+
+1. **Document grouping and rank preservation**: Gated candidate chunks that pass the relevance threshold are grouped by `doc_id`. The order of distinct documents is determined strictly by the first-seen rank of any chunk from that document, preserving RRF fusion priority.
+2. **Capped accumulation and diversification**: For each document, at most `max_chunks_per_doc` (default 2) candidate chunks are retained. Any excess chunks ($> \text{max\_chunks\_per\_doc}$) are dropped from the result set. Dropping redundant chunks naturally promotes subsequent, distinct documents up the ranking queue into the final `top_k` window.
+3. **Seam-delimited text merging**: Within each retained document group, chunks are sorted by their original `chunk_index`. Their textual contents are concatenated using explicit seam delimiters designed for clear distinction by downstream RAG LLM readers:
+   ```text
+   === CHUNK {chunk_index} RELEVANCY SCORE {similarity:.2f} ===
+   {location breadcrumb if available}
+
+   {chunk page_content}
+   ```
+4. **Metadata propagation and coalesced indices**: The resulting synthesized chunk adopts the highest similarity score in the document group, the best fused rank, inherits metadata fields from the primary (highest-ranked) chunk, and populates retrieval-only `RetrievedChunk.coalesced_chunk_indices` with every merged chunk index in seam order (`list[int]`, defaulting to `[]` when uncoalesced) without modifying Qdrant-stored `ChunkMetadata`.
+5. **Configurable toggle**: Coalescing is enabled by default (`coalesce=True`). Callers may bypass coalescing (`coalesce=False`) to receive raw, unmerged individual chunks up to `top_k`.
+
+## Single-version isolation and expired documents
+
+Single-version isolation is enforced across both storage and retrieval so a concurrent Knowledge Query never surfaces chunks from two versions of the same document simultaneously and never exposes a partially upserted version:
+
+- **Staged visibility gate**: `VectorStore` query methods (`dense_query`, `sparse_query`, and `hybrid_query`, including both `Prefetch` branches in hybrid search) apply a `must_not` filter on `is_staging == True`. Newly upserted points remain hidden while staging and legacy points lacking the `is_staging` payload field remain queryable without collection backfill.
+- **Activate-before-purge cutover**: `IngestionPipeline._index_and_activate` writes disjoint version- and generation-scoped point IDs with `staging=True`, activates the complete new generation via `VectorStore.activate_document_chunks` (`is_staging=False`, `wait=True`), and then purges obsolete versions, prior generations, and orphaned staging points via `VectorStore.delete_stale_chunks`. This eliminates mid-upsert partial exposure and avoids any dark window during replacement, rollback, or same-content reindex.
+- **Retriever-side single-version pinning**: During the brief window between activation and `delete_stale_chunks` (or after an interrupted purge), both versions may temporarily have `is_staging=False`. Before coalescing and `top_k` truncation, `KnowledgeRetriever.query` runs `pin_single_version_per_doc` to pin each `doc_id` to the version identity `(content_sha256, index_generation)` of its highest-ranked passing candidate and discard chunks from any other version of that `doc_id`. `coalesce_retrieved_chunks` enforces the same pinning invariant defensively so contradictory passages from two versions are never merged into one `RetrievedChunk`.
+- **Retraction**: Retracting a document executes `VectorStore.delete_document_chunks`, immediately purging all active and staged points for that `doc_id` from Qdrant.
 
 ## KnowledgeService integration and HTTP route
 

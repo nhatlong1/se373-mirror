@@ -14,12 +14,34 @@ from evals.harness.freeze import load_freeze, verify
 from evals.harness.results import Check, SuiteResult
 
 
-def run_metadata(tag: str, mode: str, model: str | None, suites: list[str]) -> dict[str, Any]:
+def run_metadata(
+    tag: str,
+    mode: str,
+    model: str | None,
+    suites: list[str],
+    *,
+    started_at: str | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
     freeze = load_freeze()
+    finished_dt = datetime.now().astimezone()
+    finished_at = finished_dt.isoformat(timespec="seconds")
+    if started_at:
+        try:
+            started_dt = datetime.fromisoformat(started_at)
+            duration_s = max(0.0, round((finished_dt - started_dt).total_seconds(), 2))
+        except ValueError:
+            duration_s = 0.0
+    else:
+        started_at = finished_at
+        duration_s = 0.0
     return {
         "tag": tag,
         "mode": mode,
-        "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_s": duration_s,
+        "session_id": session_id,
         "model": model,
         "suites": suites,
         "python": sys.version.split()[0],
@@ -54,20 +76,49 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
     out += ["", "## Chỉ số theo từng use case", ""]
     for r in results:
         out += [f"### {r.uc} — {r.title}  (`{r.status}`)", ""]
+        if r.metrics:
+            inline_keys = ("coalesce", "max_chunks_per_doc")
+            inline_items = [(k, r.metrics[k]) for k in inline_keys if k in r.metrics]
+            if inline_items:
+                metrics_str = ", ".join(f"`{k}={_cell(v)}`" for k, v in inline_items)
+                out += [f"- Cấu hình / chỉ số: {metrics_str}", ""]
         if r.blocked_reason:
             out += [f"> **Chưa đo đầy đủ:** {r.blocked_reason}", ""]
         out += ["| Tiêu chí | Ngưỡng | Giá trị | Kết quả | Ghi chú |", "|---|---|---|---|---|"]
         for c in r.checks:
             out.append(f"| {c.name} | {c.target} | {_cell(c.value)} | {c.mark()} | {c.detail} |")
+        if r.metrics and r.metrics.get("cases_total"):
+            m = r.metrics
+            out += [
+                "",
+                f"Tổng hợp theo ca: {m['cases_passed']}/{m['cases_total']} đạt "
+                f"(tỷ lệ {_cell(m.get('case_pass_rate'))}), "
+                f"cần rà soát (`needs_review`): {m.get('needs_review_count', 0)}.",
+            ]
+            if m.get("ev_breakdown"):
+                out += ["", "| Nhóm EV | Đạt | Không đạt | Chưa đo |", "|---|---|---|---|"]
+                for ev, counts in m["ev_breakdown"].items():
+                    out.append(
+                        f"| {ev} | {counts.get('passed', 0)} | {counts.get('failed', 0)} | {counts.get('not_measured', 0)} |"
+                    )
+            if m.get("failure_reasons"):
+                out += ["", "| Nguyên nhân lỗi | Số ca |", "|---|---|"]
+                for reason_key, count in m["failure_reasons"].items():
+                    out.append(f"| {reason_key} | {count} |")
         if r.usage and r.usage.get("turns"):
             u = r.usage
+            max_part = f", tối đa {_cell(u.get('latency_s_max'))}s" if u.get("latency_s_max") is not None else ""
             out += [
                 "",
                 f"Token/chi phí/độ trễ ({u['turns']} lượt, {u['llm_calls']} lần gọi LLM): "
                 f"token TB {_cell(u['tokens_avg'])} (p95 {_cell(u['tokens_p95'])}), "
                 f"chi phí TB ${_cell(u['cost_usd_avg'])} (p95 ${_cell(u['cost_usd_p95'])}), "
-                f"độ trễ TB {_cell(u['latency_s_avg'])}s (p95 {_cell(u['latency_s_p95'])}s).",
+                f"độ trễ TB {_cell(u['latency_s_avg'])}s (p95 {_cell(u['latency_s_p95'])}s{max_part}).",
             ]
+            slowest = u.get("slowest_turns") or []
+            if slowest:
+                top_str = ", ".join(f"{s['case_id']} ({s['latency_s']}s)" for s in slowest[:3])
+                out.append(f"Lượt chậm nhất: {top_str}.")
         for note in r.notes:
             out.append(f"\n- {note}")
         out.append("")

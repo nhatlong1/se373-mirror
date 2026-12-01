@@ -6,7 +6,7 @@ This document tracks identified review findings and verified architectural desig
 
 ## Task 1: StructureAwareChunker Parsing & Chunking Philosophy (Issues 3 & 4)
 
-* **Status:** Implemented (Track: `split_pdf_norm_mistletoe_ast_chunker_20261024`)
+* **Status:** Implemented
 * **Affected Component:** `src/services/knowledge/chunker.py` (`StructureAwareChunker`)
 
 ### Architectural Design & Requirements
@@ -31,7 +31,7 @@ This document tracks identified review findings and verified architectural desig
 ### Scope & Description
 
 * **Problem:** Markdown tables extracted from PDFs (via PyMuPDF4LLM) and native Markdown files are currently retained as atomic Markdown table blocks within section chunks.
-* **Target Enhancement:** In a subsequent track, investigate converting complex or multi-row Markdown tables into row-level tabular batches (where every chunk embeds the column header row, matching the tabular CSV chunking paradigm in AGENTS.md), while retaining atomic table blocks for small lookup tables.
+* **Target Enhancement:** In a follow-up refactor, investigate converting complex or multi-row Markdown tables into row-level tabular batches (where every chunk embeds the column header row, matching the tabular CSV chunking paradigm in AGENTS.md), while retaining atomic table blocks for small lookup tables.
 
 ---
 
@@ -80,7 +80,7 @@ Scan findings of values that are currently hardcoded in source instead of driven
 
 ### 4.4 Eval default model names hardcoded — ✅ Done for backend/src
 
-> Resolved in backend/src: one default (`DEFAULT_LLM_MODEL`) and `load_agent_config().llm_model` in `core/config.py`, one LLM factory `core/llm.py`; tracer / cost calculator read the configured model. `evals/` still has its own defaults. See `docs/CONFIG_AUDIT.md`.
+> Resolved in backend/src: one LLM factory `core/llm.py` and the `AgentConfig.llm_model` default in `core/config.py`; tracer / cost calculator read the configured model. `evals/` still has its own defaults.
 
 * **Files:**
   * `backend/src/agents/uc01_intent_extraction/classifier.py:23` — `os.getenv("OPENAI_MODEL", "gpt-4o-mini")`
@@ -210,3 +210,28 @@ Scan findings of values that are currently hardcoded in source instead of driven
   1. Remove all mutating calls (`ensure_bucket_exists`, `_upsert_index_entry`) from `check_ingest_candidate()`.
   2. Let `check_ingest_candidate` fail with clearer errors.
   3. Relocate directory index repair rebuild procedures (`rebuild_index`) or post-check step.
+
+---
+
+## Task 12: Defect — Unknown Workspace IDs Served with Platform Defaults
+
+* **Status:** Mitigated (directory allowlist), open until a workspace registry exists
+* **Affected Components:** `src/api/v1/endpoints/chat.py` (`get_orchestrator`), `src/core/config.py` (`load_agent_config`, `configured_workspaces`)
+
+### Scope & Description
+
+* **Problem:** Without a registration check, `POST /api/v1/chat/message` accepted any well-formed workspace ID. `load_agent_config()` returned platform defaults for an ID with no workspace directory, `load_policy()` returned `{}`, and `load_brand_voice()` returned `DEFAULT_BRAND_VOICE`. The request was therefore served, never validated, with fail-open semantics. Only the Messenger webhook consulted `configured_workspaces()`.
+* **Mitigation:** `require_configured_workspace()` rejects IDs without a workspace directory, logs the rejection, and `get_orchestrator()` maps it to `ForbiddenError`. Directory presence is the only registration signal today, so a business that creates `<WORKSPACE_CONFIG_DIR>/<id>/` is accepted immediately and a removed directory revokes access on the next request.
+* **Target Fix:** Replace the directory check with a workspace registry once self-serve onboarding exists. The registry must own creation, ownership, and config writes, and `require_configured_workspace()` is the single call site to switch.
+
+---
+
+## Task 13: Split Divergent Responsibilities in `core/config.py`
+
+* **Status:** Deferred
+* **Affected Component:** `src/core/config.py`
+
+### Scope & Description
+
+* **Problem:** `src/core/config.py` exhibits Divergent Change by combining unrelated responsibilities in a single module: platform `Settings`, per-workspace `AgentConfig`, YAML and Markdown file loaders (`load_policy`, `load_brand_voice`), secret unsealing (`_unseal`), and workspace registration checks (`configured_workspaces`, `require_configured_workspace`).
+* **Target Enhancement:** Split `core/config.py` into focused modules with a single reason to change (e.g., platform settings, workspace agent config and asset loaders, secret unsealing, and workspace registration).

@@ -1,6 +1,3 @@
-# Root pyproject: chỉ chứa cấu hình công cụ dùng chung (ruff, pytest, pre-commit).
-# Dự án Python duy nhất là backend/ (xem backend/pyproject.toml).
-
 [tool.ruff]
 target-version = "py312"
 line-length = 120

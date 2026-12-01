@@ -1,4 +1,8 @@
-"""Base Pydantic schema with project-wide configurations."""
+"""Base Pydantic schema with project-wide configurations.
+
+This module is a leaf: it imports only Pydantic, so both `core.config` and the `schemas`
+package can depend on it without creating an import cycle.
+"""
 
 from pydantic import BaseModel, ConfigDict
 

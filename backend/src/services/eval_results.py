@@ -19,20 +19,14 @@ from core.config import eval_results_dir
 logger = logging.getLogger("bizcare.eval_results")
 
 RESULTS_FILE = "results.json"
-SAFE_NAME_CHARS = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
-)
+SAFE_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
 SUITE_KEYS = ("uc", "title", "status", "metrics", "usage", "notes", "blocked_reason")
 CHECK_KEYS = ("name", "target", "value", "passed", "result", "detail", "source")
 
 
 def is_safe_name(value: str) -> bool:
     """A tag / timestamp folder name: no path separators, no '..'."""
-    return (
-        bool(value)
-        and value not in (".", "..")
-        and all(ch in SAFE_NAME_CHARS for ch in value)
-    )
+    return bool(value) and value not in (".", "..") and all(ch in SAFE_NAME_CHARS for ch in value)
 
 
 def _load(path: Path) -> dict[str, Any] | None:
@@ -66,9 +60,7 @@ def list_runs() -> list[dict[str, Any]]:
             continue
         meta = data.get("meta") or {}
         suites = [s for s in data.get("suites") or [] if isinstance(s, dict)]
-        all_checks = [
-            c for s in suites for c in s.get("checks") or [] if isinstance(c, dict)
-        ]
+        all_checks = [c for s in suites for c in s.get("checks") or [] if isinstance(c, dict)]
         runs.append(
             {
                 "tag": tag,
@@ -76,8 +68,7 @@ def list_runs() -> list[dict[str, Any]]:
                 "started_at": meta.get("started_at"),
                 "mode": meta.get("mode"),
                 "model": meta.get("model"),
-                "dataset_sha256": (meta.get("dataset_combined_sha256") or "")[:16]
-                or None,
+                "dataset_sha256": (meta.get("dataset_combined_sha256") or "")[:16] or None,
                 "dataset_drift": bool(meta.get("dataset_drift")),
                 "suites": [
                     {
@@ -107,22 +98,14 @@ def run_detail(tag: str, stamp: str) -> dict[str, Any] | None:
     for s in data.get("suites") or []:
         if not isinstance(s, dict):
             continue
-        checks = [
-            {k: c.get(k) for k in CHECK_KEYS}
-            for c in s.get("checks") or []
-            if isinstance(c, dict)
-        ]
-        suites.append(
-            {**{k: s.get(k) for k in SUITE_KEYS}, "checks": checks, **_counts(checks)}
-        )
+        checks = [{k: c.get(k) for k in CHECK_KEYS} for c in s.get("checks") or [] if isinstance(c, dict)]
+        suites.append({**{k: s.get(k) for k in SUITE_KEYS}, "checks": checks, **_counts(checks)})
     return {
         "tag": tag,
         "stamp": stamp,
         "meta": data.get("meta") or {},
         "suites": suites,
         "dataset_checks": [
-            {k: c.get(k) for k in CHECK_KEYS}
-            for c in data.get("dataset_checks") or []
-            if isinstance(c, dict)
+            {k: c.get(k) for k in CHECK_KEYS} for c in data.get("dataset_checks") or [] if isinstance(c, dict)
         ],
     }

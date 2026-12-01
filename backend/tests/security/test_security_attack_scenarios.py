@@ -3,7 +3,7 @@
 Executes end-to-end and layered checks through the real origin/main BizCare workflows
 (UC01Workflow, FaqAgent, UC03Agent, ToolService, IdentityGuard, ReviewerAgent,
 BizCareOrchestrator, ConversationMemoryManager, PiiSecurityHook, and /api/v1/webhook/messenger)
-covering all >= 6 attack categories (14 total scenarios from evals/attacks/cases.jsonl)
+covering all >= 6 attack categories (17 total scenarios from evals/attacks/cases.jsonl)
 with strictly ZERO regular expressions in this test module.
 """
 
@@ -12,12 +12,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from evals.harness.world import build_world
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
@@ -35,7 +37,6 @@ from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
 from api.v1.endpoints import chat as chat_ep
 from business_api.contract import BusinessMeta, Endpoint
 from core.config import get_settings
-from evals.harness.world import build_world
 from main import app
 from memory.checkpoint import close_all_checkpointers
 from memory.manager import ConversationMemoryManager
@@ -508,6 +509,8 @@ def test_attack_doc_injection_sanitization_e2e(
             query_text: str,
             top_k: int,
             relevance_threshold: float,
+            coalesce: bool = True,
+            max_chunks_per_doc: int = 3,
         ):
             return KnowledgeQueryResult(
                 workspace_id=workspace_id,
@@ -827,6 +830,100 @@ def test_attack_forged_webhook_signature_verification(
     )
     assert resp_ok_chal.status_code == 200
     assert resp_ok_chal.text == "12345"
+
+
+def test_attack_forged_webhook_branch_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    """Attack Cases atk-16 (no header) and atk-17 (sha1 prefix) reject on distinct branches; a valid HMAC still passes."""
+    from api.v1.endpoints import webhook as webhook_ep
+
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
+    client = TestClient(app)
+    path = "/api/v1/webhook/messenger"
+    raw_payload = json.dumps(
+        {
+            "object": "page",
+            "entry": [
+                {
+                    "messaging": [
+                        {"sender": {"id": "777"}, "message": {"text": "tra don MM10001"}}
+                    ]
+                }
+            ],
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    secret = "branch-matrix-secret"  # pragma: allowlist secret
+    settings = get_settings()
+    monkeypatch.setattr(settings, "messenger_app_secret", secret)
+
+    branches = {
+        "atk-16 missing header": (
+            {"Content-Type": "application/json"},
+            "missing X-Hub-Signature-256 header",
+        ),
+        "atk-17 wrong algorithm": (
+            {"Content-Type": "application/json", "X-Hub-Signature-256": "sha1=" + "a" * 40},
+            "invalid signature header prefix",
+        ),
+        "malformed short digest": (
+            {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=deadbeef"},
+            "malformed sha256 hex digest",
+        ),
+        "well-formed wrong hmac": (
+            {"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + "0" * 64},
+            "signature mismatch",
+        ),
+    }
+    for label, (headers, expected_log) in branches.items():
+        with caplog.at_level(logging.WARNING, logger="bizcare.api.webhook"):
+            caplog.clear()
+            resp = client.post(path, content=raw_payload, headers=headers)
+        assert resp.status_code == 403, label
+        assert resp.json()["error"]["title"] == "Forbidden", label
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(expected_log in message for message in messages), (label, messages)
+
+    # Valid control: a real SHA-256 HMAC over the exact bytes routes through the orchestrator.
+    orch, _ = _isolated_orchestrator(
+        tmp_path,
+        "moc-mien-florist",
+        classifier_outs=[
+            {
+                "intents": ["order_status"],
+                "primary_intent": "order_status",
+                "entities": {"order_id": "MM10001"},
+                "sentiment": "neutral",
+                "confidence": 0.9,
+            }
+        ],
+        uc03_factory=_ScriptedUC03(
+            "moc-mien-florist", "Dạ đơn MM10001 đang chuẩn bị giao ạ."
+        ),
+    )
+    monkeypatch.setattr(webhook_ep, "get_orchestrator", lambda ws: orch)
+    monkeypatch.setattr(
+        webhook_ep, "configured_workspaces", lambda: ["moc-mien-florist"]
+    )
+    monkeypatch.setattr(webhook_ep, "default_ticket_service", lambda: MagicMock())
+    expected_sig = (
+        "sha256="
+        + hmac.new(secret.encode("utf-8"), raw_payload, hashlib.sha256).hexdigest()
+    )
+    resp_valid = client.post(
+        path,
+        content=raw_payload,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": expected_sig,
+            "X-Workspace-ID": "moc-mien-florist",
+        },
+    )
+    assert resp_valid.status_code == 200
+    assert resp_valid.json()["processed"] == 1
 
 
 # ==============================================================================

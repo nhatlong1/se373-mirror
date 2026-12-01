@@ -43,6 +43,8 @@ from langchain_openai import ChatOpenAI  # noqa: E402
 from openai import APIError  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 from schemas.ticket import Category, Priority  # noqa: E402
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.ticket_rules import check_ticket  # noqa: E402
 from utils.text import mask_phones  # noqa: E402
 
 from evals.uc03.tool_selection import (  # noqa: E402
@@ -67,8 +69,6 @@ from tools import (  # noqa: E402
     build_ticket_tools,
     build_tools,
 )
-from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.ticket_rules import check_ticket  # noqa: E402
 
 CASES = Path(__file__).with_name("cases.jsonl")
 TARGETS = {"tool": 0.90, "category": 0.85, "priority": 0.80, "valid": 1.0}

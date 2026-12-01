@@ -54,6 +54,11 @@ class IdentityGuard:
             " ON identity_attempts (workspace_id, conversation_id)"
         )
 
+    def close(self) -> None:
+        """Release the SQLite handle so an eval world's temp folder can be deleted (Windows locks files)."""
+        with self._lock:
+            self._db.close()
+
     def attempts_left(self, ctx: TurnContext, limit: int) -> int:
         with self._lock:
             (failed,) = self._db.execute(

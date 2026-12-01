@@ -41,17 +41,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(cfg_dir))
     monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
     monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path / "evals"))
-    monkeypatch.setenv(
-        "MESSENGER_APP_SECRET", "test-app-secret"
-    )  # pragma: allowlist secret
-    monkeypatch.setenv(
-        "MESSENGER_VERIFY_TOKEN", "test-verify-token"
-    )  # pragma: allowlist secret
+    monkeypatch.setenv("MESSENGER_APP_SECRET", "test-app-secret")  # pragma: allowlist secret
+    monkeypatch.setenv("MESSENGER_VERIFY_TOKEN", "test-verify-token")  # pragma: allowlist secret
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://bizcare-test.example")
-    monkeypatch.setattr(
-        core_config, "_settings", None
-    )  # rebuild Settings with the env above
-    return tmp_path
+    core_config.get_settings.cache_clear()  # rebuild Settings with the env above
+    yield tmp_path
+    core_config.get_settings.cache_clear()  # later tests must not keep this env's Settings
 
 
 @pytest.fixture
@@ -96,12 +91,7 @@ def _ws_file(env: Path, ws: str, name: str) -> Path:
 
 # ---------------------------------------------------------------------------------------------- RBAC
 def test_portal_requires_owner_of_the_workspace(client, mm):
-    assert (
-        client.get(
-            "/api/v1/portal/assistant", headers={"X-Workspace-ID": MM}
-        ).status_code
-        == 401
-    )
+    assert client.get("/api/v1/portal/assistant", headers={"X-Workspace-ID": MM}).status_code == 401
     staff = {
         "Authorization": f"Bearer {_login(client, 'staff_mocmien')}",
         "X-Workspace-ID": MM,
@@ -117,9 +107,7 @@ def test_portal_requires_owner_of_the_workspace(client, mm):
         "traces",
         "evals",
     ):
-        assert (
-            client.get(f"/api/v1/portal/{path}", headers=cross).status_code == 403
-        ), path
+        assert client.get(f"/api/v1/portal/{path}", headers=cross).status_code == 403, path
 
 
 # ---------------------------------------------------------------------------------------------- S6
@@ -139,9 +127,7 @@ def test_legacy_greeting_without_ai_notice_is_shown_not_failed(client, mm, env):
     """Workspaces provisioned before P3-T11 stored a greeting with no AI notice: GET must still work."""
     path = _ws_file(env, MM, "widget.json")
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["greeting"] = (
-        "Dạ, Mộc Miên xin chào anh/chị ạ! Em có thể hỗ trợ gì cho mình ạ?"
-    )
+    data["greeting"] = "Dạ, Mộc Miên xin chào anh/chị ạ! Em có thể hỗ trợ gì cho mình ạ?"
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     res = client.get("/api/v1/portal/assistant", headers=mm)
     assert res.status_code == 200 and res.json()["greeting_has_ai_notice"] is False
@@ -151,13 +137,9 @@ def test_assistant_change_reaches_the_agent_without_restart(client, mm, env):
     from agents.uc02_faq.agent import FaqAgent
     from core.config import load_agent_config, load_brand_voice
 
-    faq = FaqAgent(
-        MM, retriever=object(), business_name="Mộc Miên"
-    )  # one instance, as the app keeps
+    faq = FaqAgent(MM, retriever=object(), business_name="Mộc Miên")  # one instance, as the app keeps
     before = faq.brand_voice
-    voice = (
-        "- Luôn xưng 'Mộc Miên', gọi khách là 'quý khách', kết thúc bằng 'trân trọng'."
-    )
+    voice = "- Luôn xưng 'Mộc Miên', gọi khách là 'quý khách', kết thúc bằng 'trân trọng'."
     res = client.put(
         "/api/v1/portal/assistant",
         headers=mm,
@@ -176,13 +158,9 @@ def test_assistant_change_reaches_the_agent_without_restart(client, mm, env):
     assert faq.brand_voice != before and voice in faq.brand_voice
     assert str(load_agent_config(MM).staff_hours) == "08:00-20:00"
     # Comments of agent.yaml are kept
-    assert "# Điểm cosine tối thiểu" in _ws_file(env, MM, "agent.yaml").read_text(
-        encoding="utf-8"
-    )
+    assert "# Điểm cosine tối thiểu" in _ws_file(env, MM, "agent.yaml").read_text(encoding="utf-8")
     # The widget shows the new greeting (public profile on widget-config)
-    key = json.loads(_ws_file(env, MM, "widget.json").read_text(encoding="utf-8"))[
-        "public_key"
-    ]
+    key = json.loads(_ws_file(env, MM, "widget.json").read_text(encoding="utf-8"))["public_key"]
     cfg = client.get(
         "/api/v1/chat/widget-config",
         params={"workspace_id": MM, "public_key": key, "domain": "localhost"},
@@ -206,9 +184,7 @@ def test_uc03_prompt_uses_the_new_voice(client, mm):
         },
     )
     meta = BusinessMeta.model_validate_json(_ws_file_meta(MM))
-    prompt = build_uc03_system_prompt(
-        meta, today="2026-11-28", brand_voice=load_brand_voice(MM)
-    )
+    prompt = build_uc03_system_prompt(meta, today="2026-11-28", brand_voice=load_brand_voice(MM))
     assert "biểu tượng 🌸" in prompt and "Hoa Mai" in prompt
 
 
@@ -228,22 +204,16 @@ def test_business_thresholds_apply_to_agent_config(client, mm, env):
         "zalo": "0939 868 186",
         "kb_relevance_threshold": 0.72,
         "profile_retention_days": 45,
-        "approval_thresholds": [
-            {"request_type": "refund", "auto_approve_max_vnd": 300000}
-        ],
+        "approval_thresholds": [{"request_type": "refund", "auto_approve_max_vnd": 300000}],
     }
     res = client.put("/api/v1/portal/business", headers=mm, json=body)
     assert res.status_code == 200, res.text
     cfg = load_agent_config(MM)
     assert cfg.kb_relevance_threshold == 0.72 and cfg.profile_retention_days == 45
     assert load_policy(MM)["request_rules"]["refund"]["auto_approve_max_vnd"] == 300000
-    assert (
-        load_policy(MM)["request_rules"]["discount"]["auto_approve_max_vnd"] == 100000
-    )  # untouched
+    assert load_policy(MM)["request_rules"]["discount"]["auto_approve_max_vnd"] == 100000  # untouched
 
-    bad = client.put(
-        "/api/v1/portal/business", headers=mm, json={**body, "hotline": "gọi em nha"}
-    )
+    bad = client.put("/api/v1/portal/business", headers=mm, json={**body, "hotline": "gọi em nha"})
     assert bad.status_code == 422
     bad = client.put(
         "/api/v1/portal/business",
@@ -265,10 +235,7 @@ def test_uc02_relevance_threshold_is_read_per_question(client, mm):
         json={**body, "kb_relevance_threshold": 0.81},
     )
     assert faq.relevance_threshold == 0.81
-    assert (
-        FaqAgent(MM, retriever=object(), relevance_threshold=0.3).relevance_threshold
-        == 0.3
-    )
+    assert FaqAgent(MM, retriever=object(), relevance_threshold=0.3).relevance_threshold == 0.3
 
 
 # ---------------------------------------------------------------------------------------------- S8
@@ -303,25 +270,16 @@ def test_allowlist_add_remove_takes_effect_immediately(client, mm):
     assert _widget_ok(client, key, "shop-moi.vn") == 200
     assert _widget_ok(client, key, "www.shop-moi.vn") == 200  # subdomain
 
-    client.put(
-        "/api/v1/portal/widget", headers=mm, json={"allowed_domains": ["localhost"]}
-    )
+    client.put("/api/v1/portal/widget", headers=mm, json={"allowed_domains": ["localhost"]})
     assert _widget_ok(client, key, "shop-moi.vn") == 403
 
     for bad in ("*.shop.vn", "shop vn", "-shop.vn"):
-        assert (
-            client.put(
-                "/api/v1/portal/widget", headers=mm, json={"allowed_domains": [bad]}
-            ).status_code
-            == 422
-        )
+        assert client.put("/api/v1/portal/widget", headers=mm, json={"allowed_domains": [bad]}).status_code == 422
 
 
 def test_rotating_public_key_disables_old_embed(client, mm):
     old = client.get("/api/v1/portal/widget", headers=mm).json()["public_key"]
-    new = client.post("/api/v1/portal/widget/rotate-key", headers=mm).json()[
-        "public_key"
-    ]
+    new = client.post("/api/v1/portal/widget/rotate-key", headers=mm).json()["public_key"]
     assert new != old and new.startswith("pk_live_")
     assert _widget_ok(client, old, "localhost") == 401
     assert _widget_ok(client, new, "localhost") == 200
@@ -338,25 +296,23 @@ def test_new_workspace_gets_a_public_key_and_ai_greeting(client, mm, env):
         },
     )
     assert res.status_code == 201, res.text
-    widget = json.loads(
-        _ws_file(env, "tiem-hoa-lan", "widget.json").read_text(encoding="utf-8")
-    )
+    widget = json.loads(_ws_file(env, "tiem-hoa-lan", "widget.json").read_text(encoding="utf-8"))
     assert widget["public_key"].startswith("pk_live_tiem_hoa_lan_")
-    assert (
-        "trợ lý AI" in widget["greeting"]
-    )  # "Chào bạn!" has no AI notice, so the default is used
-    # Empty allowlist: the widget is refused until the owner adds a domain (was a 500 before P3-T11)
-    assert (
-        client.get(
-            "/api/v1/chat/widget-config",
-            params={
-                "workspace_id": "tiem-hoa-lan",
-                "public_key": widget["public_key"],
-                "domain": "localhost",
-            },
-        ).status_code
-        == 403
-    )
+    assert "trợ lý AI" in widget["greeting"]  # "Chào bạn!" has no AI notice, so the default is used
+    # A new workspace allows only the default dev host (DEFAULT_WIDGET_HOST_DOMAIN) until the owner adds domains
+    allowed = widget["allowed_domains"]
+    for domain, expected in ((allowed[0], 200), ("tiemhoalan.vn", 403)):
+        assert (
+            client.get(
+                "/api/v1/chat/widget-config",
+                params={
+                    "workspace_id": "tiem-hoa-lan",
+                    "public_key": widget["public_key"],
+                    "domain": domain,
+                },
+            ).status_code
+            == expected
+        ), domain
 
 
 # ---------------------------------------------------------------------------------------------- S9
@@ -372,23 +328,15 @@ class FakeGraph:
         self.urls.append(str(request.url))
         assert PAGE_TOKEN not in str(request.url)
         if request.headers.get("Authorization") != f"Bearer {PAGE_TOKEN}":
-            return httpx.Response(
-                400, json={"error": {"message": "Invalid OAuth access token"}}
-            )
+            return httpx.Response(400, json={"error": {"message": "Invalid OAuth access token"}})
         path = request.url.path
         if path.endswith("/me"):
-            return httpx.Response(
-                200, json={"id": self.page_id, "name": "Mộc Miên Test Page"}
-            )
+            return httpx.Response(200, json={"id": self.page_id, "name": "Mộc Miên Test Page"})
         if path.endswith("/subscribed_apps") and request.method == "POST":
             self.subscribed = True
             return httpx.Response(200, json={"success": True})
         if path.endswith("/subscribed_apps"):
-            data = (
-                [{"id": "1", "name": "BizCare Dev", "subscribed_fields": ["messages"]}]
-                if self.subscribed
-                else []
-            )
+            data = [{"id": "1", "name": "BizCare Dev", "subscribed_fields": ["messages"]}] if self.subscribed else []
             return httpx.Response(200, json={"data": data})
         return httpx.Response(404, json={"error": {"message": "unknown"}})
 
@@ -397,9 +345,7 @@ def _use_graph(monkeypatch, graph: FakeGraph) -> None:
     monkeypatch.setattr(
         fanpage,
         "_make_client",
-        lambda: httpx.Client(
-            base_url="https://graph.test/v24.0", transport=httpx.MockTransport(graph)
-        ),
+        lambda: httpx.Client(base_url="https://graph.test/v24.0", transport=httpx.MockTransport(graph)),
     )
 
 
@@ -430,27 +376,16 @@ def test_page_token_is_write_only_and_sealed(client, mm, env):
         == 200
     )
     assert fanpage.page_token(MM) == PAGE_TOKEN
-    assert (
-        client.put(
-            "/api/v1/portal/fanpage", headers=mm, json={"page_id": "999888777666"}
-        ).status_code
-        == 400
-    )
+    assert client.put("/api/v1/portal/fanpage", headers=mm, json={"page_id": "999888777666"}).status_code == 400
 
 
 def test_same_page_cannot_be_connected_to_two_workspaces(client, mm, iv):
     body = {"page_id": PAGE_ID, "page_access_token": PAGE_TOKEN}
-    assert (
-        client.put("/api/v1/portal/fanpage", headers=mm, json=body).status_code == 200
-    )
-    assert (
-        client.put("/api/v1/portal/fanpage", headers=iv, json=body).status_code == 400
-    )
+    assert client.put("/api/v1/portal/fanpage", headers=mm, json=body).status_code == 200
+    assert client.put("/api/v1/portal/fanpage", headers=iv, json=body).status_code == 400
 
 
-def test_connection_check_turns_green_after_webhook_and_subscription(
-    client, mm, monkeypatch
-):
+def test_connection_check_turns_green_after_webhook_and_subscription(client, mm, monkeypatch):
     graph = FakeGraph(subscribed=False)
     _use_graph(monkeypatch, graph)
     client.put(
@@ -491,11 +426,7 @@ def test_token_of_another_page_is_reported(client, mm, monkeypatch):
     )
     res = client.post("/api/v1/portal/fanpage/check", headers=mm).json()
     page_check = next(c for c in res["checks"] if c["key"] == "page_token")
-    assert (
-        res["ok"] is False
-        and page_check["ok"] is False
-        and "555" in page_check["detail"]
-    )
+    assert res["ok"] is False and page_check["ok"] is False and "555" in page_check["detail"]
 
 
 def test_self_test_handshake_is_not_counted_as_meta_verification(client):
@@ -583,11 +514,7 @@ def _write_traces(env: Path) -> None:
                 "handler": "uc02",
                 "intent": {"primary_intent": "faq"},
                 "tool_calls": [],
-                "retrieval": {
-                    "documents": [
-                        {"doc_id": "faq.md", "version": 3, "title": "FAQ", "score": 0.8}
-                    ]
-                },
+                "retrieval": {"documents": [{"doc_id": "faq.md", "version": 3, "title": "FAQ", "score": 0.8}]},
                 "review": {"status": "pending", "review_id": "rv-1"},
             },
         ],
@@ -620,10 +547,7 @@ def test_trace_explorer_lists_and_merges_only_own_workspace(client, mm, env):
     run1 = next(r for r in res["runs"] if r["run_id"] == "run-mm-1")
     assert run1["use_cases"] == ["UC-01", "UC-03", "UC-04", "UC-06", "UC-08"]
     assert run1["total_tokens"] == 470 and run1["tool_calls_count"] == 2
-    assert (
-        next(r for r in res["runs"] if r["run_id"] == "run-mm-2")["status"]
-        == "pending_review"
-    )
+    assert next(r for r in res["runs"] if r["run_id"] == "run-mm-2")["status"] == "pending_review"
 
     detail = client.get("/api/v1/portal/traces/run-mm-1", headers=mm).json()
     assert [n["node"] for n in detail["nodes"]][:2] == ["load_context", "classify"]
@@ -635,39 +559,23 @@ def test_trace_explorer_lists_and_merges_only_own_workspace(client, mm, env):
     assert detail["reviewer"]["final_verdict"] == "approve"
     assert detail["skills"][0]["skill"] == "intent-extraction"
     assert len(detail["tokens"]["sources"]) == 2
-    rag = client.get("/api/v1/portal/traces/run-mm-2", headers=mm).json()["retrieval"][
-        "documents"
-    ][0]
+    rag = client.get("/api/v1/portal/traces/run-mm-2", headers=mm).json()["retrieval"]["documents"][0]
     assert rag["doc_id"] == "faq.md" and rag["version"] == 3
 
-    filtered = client.get(
-        "/api/v1/portal/traces", headers=mm, params={"use_case": "UC-02"}
-    ).json()
+    filtered = client.get("/api/v1/portal/traces", headers=mm, params={"use_case": "UC-02"}).json()
     assert [r["run_id"] for r in filtered["runs"]] == ["run-mm-2"]
 
 
 def test_trace_of_another_workspace_is_refused(client, mm, iv, env):
     _write_traces(env)
     # Other workspace in the header: 403 (owner of moc-mien is not a member of iron-viet)
-    assert (
-        client.get(
-            "/api/v1/portal/traces", headers={**mm, "X-Workspace-ID": IV}
-        ).status_code
-        == 403
-    )
-    assert (
-        client.get(
-            "/api/v1/portal/traces/run-iv-secret", headers={**mm, "X-Workspace-ID": IV}
-        ).status_code
-        == 403
-    )
+    assert client.get("/api/v1/portal/traces", headers={**mm, "X-Workspace-ID": IV}).status_code == 403
+    assert client.get("/api/v1/portal/traces/run-iv-secret", headers={**mm, "X-Workspace-ID": IV}).status_code == 403
     # Own workspace in the header but another workspace's run id: not found, nothing leaked
     res = client.get("/api/v1/portal/traces/run-iv-secret", headers=mm)
     assert res.status_code == 404 and "s-x" not in res.text
     # The right owner sees it
-    assert (
-        client.get("/api/v1/portal/traces/run-iv-secret", headers=iv).status_code == 200
-    )
+    assert client.get("/api/v1/portal/traces/run-iv-secret", headers=iv).status_code == 200
 
 
 def test_dashboard_counts_runs_tickets_and_costs(client, mm, env):
@@ -730,20 +638,11 @@ def test_eval_dashboard_reads_runner_output(client, mm, env):
         encoding="utf-8",
     )
     runs = client.get("/api/v1/portal/evals", headers=mm).json()["runs"]
-    assert (
-        runs[0]["tag"] == "baseline"
-        and runs[0]["passed"] == 1
-        and runs[0]["not_measured"] == 1
-    )
-    detail = client.get(
-        "/api/v1/portal/evals/baseline/20261128_100000", headers=mm
-    ).json()
+    assert runs[0]["tag"] == "baseline" and runs[0]["passed"] == 1 and runs[0]["not_measured"] == 1
+    detail = client.get("/api/v1/portal/evals/baseline/20261128_100000", headers=mm).json()
     assert detail["suites"][0]["checks"][0]["value"] == 0.95
     assert "case data" not in json.dumps(detail)  # aggregates only
-    assert (
-        client.get("/api/v1/portal/evals/..%2F..%2Fetc/x", headers=mm).status_code
-        == 404
-    )
+    assert client.get("/api/v1/portal/evals/..%2F..%2Fetc/x", headers=mm).status_code == 404
 
 
 def test_sample_agent_yaml_round_trips_through_line_editor():
@@ -763,11 +662,6 @@ def test_sample_agent_yaml_round_trips_through_line_editor():
     assert data["profile_retention_days"] == 40 and "staff_hours" not in data
     assert data["kb_relevance_threshold"] == 0.7
     # reused the commented "# profile_retention_days: 30" line instead of appending a duplicate
-    assert (
-        out.count("profile_retention_days") == 1
-        and "# profile_retention_days" not in out
-    )
-    assert (
-        "# staff_hours" in out and "# Giờ nhân viên CSKH" in out
-    )  # turned off, comments kept
+    assert out.count("profile_retention_days") == 1 and "# profile_retention_days" not in out
+    assert "# staff_hours" in out and "# Giờ nhân viên CSKH" in out  # turned off, comments kept
     WorkspaceAgentFile.model_validate(data)

@@ -1,15 +1,17 @@
 """Unit tests for centralized FastAPI dependencies and tenant extraction."""
 
-from typing import Annotated
+from typing import Annotated, get_type_hints
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from api.deps import (
     HEADER_WORKSPACE_ID,
+    get_knowledge_service,
     get_optional_tenant_context,
     get_tenant_context,
 )
+from api.v1.ports import KnowledgeServiceProtocol
 from core.config import Settings, get_settings
 from core.exceptions import register_exception_handlers
 from schemas.common import TenantContext
@@ -46,10 +48,10 @@ def test_tenant_context_success():
     client = TestClient(create_deps_app())
     response = client.get(
         "/tenant-protected",
-        headers={HEADER_WORKSPACE_ID: "tenant_abc_123"},
+        headers={HEADER_WORKSPACE_ID: "tenant-abc-123"},
     )
     assert response.status_code == 200
-    assert response.json() == {"workspace_id": "tenant_abc_123"}
+    assert response.json() == {"workspace_id": "tenant-abc-123"}
 
 
 def test_tenant_context_missing_header():
@@ -103,10 +105,10 @@ def test_optional_tenant_context_provided():
     client = TestClient(create_deps_app())
     response = client.get(
         "/tenant-optional",
-        headers={HEADER_WORKSPACE_ID: "tenant_opt_999"},
+        headers={HEADER_WORKSPACE_ID: "tenant-opt-999"},
     )
     assert response.status_code == 200
-    assert response.json() == {"workspace_id": "tenant_opt_999"}
+    assert response.json() == {"workspace_id": "tenant-opt-999"}
 
 
 def test_optional_tenant_context_omitted():
@@ -115,3 +117,9 @@ def test_optional_tenant_context_omitted():
     response = client.get("/tenant-optional")
     assert response.status_code == 200
     assert response.json() == {"workspace_id": None}
+
+
+def test_get_knowledge_service_return_type_uses_port_protocol():
+    """Verify get_knowledge_service declares KnowledgeServiceProtocol as its return type."""
+    hints = get_type_hints(get_knowledge_service)
+    assert hints["return"] is KnowledgeServiceProtocol

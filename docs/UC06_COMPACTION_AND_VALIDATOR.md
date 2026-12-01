@@ -67,7 +67,7 @@ flowchart TD
 
 ### 3.1. Các thành phần chính
 1. **`should_compact(workspace_id, turn_count, message_count)`:**
-   - Ngưỡng cấu hình theo workspace (`compaction_turn_threshold` / `compaction_message_threshold` trong `agent.yaml` của workspace, hoặc env `COMPACTION_TURN_THRESHOLD=30`, `COMPACTION_MESSAGE_THRESHOLD=40`; xem `docs/CONFIG_AUDIT.md`).
+   - Ngưỡng cấu hình theo workspace (`compaction_turn_threshold` / `compaction_message_threshold` trong `agent.yaml` của workspace, hoặc env `COMPACTION_TURN_THRESHOLD=30`, `COMPACTION_MESSAGE_THRESHOLD=40`).
 2. **`validate_summary(summary_text, expected_verified_info, expected_pending_tickets)`:**
    - Regex matcher kiểm tra sự hiện diện của toàn bộ 6 tiêu đề mục.
    - Kiểm tra đối soát bảo tồn thông tin: tuyệt đối không được làm rơi số điện thoại, mã đơn/mã lịch, hoặc mã ticket `TCK-...`.

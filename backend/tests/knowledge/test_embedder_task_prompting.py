@@ -1,12 +1,12 @@
 """Unit tests for configurable embedding task prompt formatting and startup validation."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
 
 from core.config import ModelProvider, Settings
-from services.knowledge.embedder import KnowledgeEmbedder, SparseVector
+from services.knowledge.embedder import KnowledgeEmbedder
 
 
 def _build_test_settings(**kwargs) -> Settings:

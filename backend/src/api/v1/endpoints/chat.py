@@ -20,9 +20,10 @@ from fastapi import APIRouter, Query, status
 from pydantic import Field
 
 from agents.orchestrator import BizCareOrchestrator
-from core.exceptions import AppException, BadRequestError
+from core.base_schema import BaseSchema
+from core.config import ConfigError, require_configured_workspace
+from core.exceptions import AppException, BadRequestError, ForbiddenError
 from memory.thread import assert_tenant_access, build_thread_id
-from schemas.base import BaseSchema
 from schemas.ticket import (
     Category,
     Channel,
@@ -58,23 +59,13 @@ class ChatResponse(BaseSchema):
     reply: str = Field(..., description="Agent response message")
     timestamp: str = Field(..., description="ISO 8601 UTC timestamp")
     run_id: str = Field(..., description="Execution trace or run identifier")
-    tool_calls_count: int = Field(
-        0, description="Number of tool calls executed during turn"
-    )
+    tool_calls_count: int = Field(0, description="Number of tool calls executed during turn")
     thread_id: str | None = Field(None, description="Conversation thread identifier")
-    is_resumed: bool = Field(
-        False, description="Whether turn resumed from persisted checkpoint"
-    )
+    is_resumed: bool = Field(False, description="Whether turn resumed from persisted checkpoint")
     handler: str = Field("", description="Use case that answered: uc01 | uc02 | uc03")
-    intent: dict[str, Any] | None = Field(
-        None, description="UC-01 classification result"
-    )
-    review_status: str | None = Field(
-        None, description="'pending' when the reply waits for staff review"
-    )
-    review_id: str | None = Field(
-        None, description="Staff review id when review_status is set"
-    )
+    intent: dict[str, Any] | None = Field(None, description="UC-01 classification result")
+    review_status: str | None = Field(None, description="'pending' when the reply waits for staff review")
+    review_id: str | None = Field(None, description="Staff review id when review_status is set")
 
 
 class ChatUpdate(BaseSchema):
@@ -104,9 +95,7 @@ class CreateSupportTicketRequest(BaseSchema):
     customer_name: str | None = Field(None, description="Customer full name")
     summary: str = Field(..., description="Summary of the support issue")
     details: str | None = Field(None, description="Detailed problem description")
-    category: Category = Field(
-        Category.OTHER, description="Classification of the ticket category"
-    )
+    category: Category = Field(Category.OTHER, description="Classification of the ticket category")
 
 
 class CreateSupportTicketResponse(BaseSchema):
@@ -122,6 +111,10 @@ _lock = threading.Lock()
 
 def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
     """One orchestrator per workspace (graph compiled once). Tests can patch this function."""
+    try:
+        require_configured_workspace(workspace_id)
+    except ConfigError as exc:
+        raise ForbiddenError(detail=str(exc)) from exc
     with _lock:
         if workspace_id not in _orchestrators:
             _orchestrators[workspace_id] = BizCareOrchestrator(workspace_id)
@@ -133,9 +126,7 @@ def send_chat_message(payload: ChatRequest) -> ChatResponse:
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     thread_id = build_thread_id(payload.workspace_id, payload.session_id)
     assert_tenant_access(thread_id, payload.workspace_id)
-    logger.info(
-        "Chat message ws=%s thread=%s run=%s", payload.workspace_id, thread_id, run_id
-    )
+    logger.info("Chat message ws=%s thread=%s run=%s", payload.workspace_id, thread_id, run_id)
 
     result = get_orchestrator(payload.workspace_id).handle(
         message=payload.message,
@@ -180,9 +171,7 @@ def get_chat_updates(
 def get_widget_config(
     workspace_id: str = Query(..., description="Tenant workspace ID"),
     public_key: str | None = Query(None, description="Workspace public key"),
-    domain: str | None = Query(
-        None, description="Host website domain embedding widget"
-    ),
+    domain: str | None = Query(None, description="Host website domain embedding widget"),
 ) -> WidgetConfigResponse:
     """Enforce workspace public key and domain allowlist before allowing widget embed (de_tai_03 §1.5, BizCare §6)."""
     cfg = verify_widget_access(
@@ -227,31 +216,24 @@ def create_support_ticket(
         raise BadRequestError(detail="workspace_id không được để trống")
 
     clean_phone = _extract_digits(payload.phone.strip())
-    if len(clean_phone) not in WIDGET_VALID_PHONE_LENGTHS or not clean_phone.startswith(
-        "0"
-    ):
+    if len(clean_phone) not in WIDGET_VALID_PHONE_LENGTHS or not clean_phone.startswith("0"):
         raise BadRequestError(
-            detail="Số điện thoại liên hệ không hợp lệ. Vui lòng nhập số điện thoại Việt Nam (10 chữ số bắt đầu bằng 0)."
+            detail="Số điện thoại liên hệ không hợp lệ. "
+            "Vui lòng nhập số điện thoại Việt Nam (10 chữ số bắt đầu bằng 0)."
         )
 
     clean_summary = payload.summary.strip()
     if len(clean_summary) < WIDGET_SUMMARY_MIN_INPUT_CHARS:
-        raise BadRequestError(
-            detail="Nội dung tóm tắt yêu cầu hỗ trợ quá ngắn hoặc đang để trống."
-        )
+        raise BadRequestError(detail="Nội dung tóm tắt yêu cầu hỗ trợ quá ngắn hoặc đang để trống.")
 
     customer_label = (
-        payload.customer_name.strip()
-        if payload.customer_name and payload.customer_name.strip()
-        else "Khách hàng"
+        payload.customer_name.strip() if payload.customer_name and payload.customer_name.strip() else "Khách hàng"
     )
     safe_summary_input = mask_phones(clean_summary)
     if len(safe_summary_input) >= SUMMARY_MIN_CHARS:
         draft_summary = safe_summary_input[:SUMMARY_MAX_CHARS]
     else:
-        draft_summary = (
-            f"Yêu cầu hỗ trợ từ Widget ({customer_label}): {safe_summary_input}"
-        )[:SUMMARY_MAX_CHARS]
+        draft_summary = (f"Yêu cầu hỗ trợ từ Widget ({customer_label}): {safe_summary_input}")[:SUMMARY_MAX_CHARS]
 
     raw_details = (payload.details or clean_summary).strip()
     is_health_safety = payload.category == Category.HEALTH_SAFETY
@@ -276,11 +258,7 @@ def create_support_ticket(
         customer_message=clean_summary,
         run_id=f"widget-w4-{uuid.uuid4().hex[:12]}",
     )
-    entities = (
-        {"customer_name": customer_label}
-        if payload.customer_name and payload.customer_name.strip()
-        else None
-    )
+    entities = {"customer_name": customer_label} if payload.customer_name and payload.customer_name.strip() else None
 
     ticket_service = default_ticket_service()
     res = ticket_service.create_ticket(

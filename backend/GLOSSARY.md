@@ -66,6 +66,14 @@ _Avoid_: Semantic search (when both signals are meant), Keyword search
 The minimum semantic similarity between a query and a passage for that passage to be returned; a parameter of each Knowledge Query, independent of fused rank.
 _Avoid_: Score cutoff, RRF threshold, Confidence
 
+**Document Coalescing**:
+The merge of a document's Retrieved Chunks into a single Retrieved Chunk, so each document occupies at most one slot in a Knowledge Query result.
+_Avoid_: Deduplication, Reranking, Chunk aggregation, Coalescing window
+
+**Chunk Cap**:
+The maximum number of Retrieved Chunks one document may contribute to Document Coalescing; chunks beyond the cap are discarded before merging and are never returned. It bounds the text carried per document, not the number of documents in a result.
+_Avoid_: Coalescing factor, Coalescing window, Diversity limit
+
 **Retrieved Chunk**:
 An indexed passage returned by a Knowledge Query that meets the Relevance Threshold, carrying the document identity and section location needed for a citation.
 _Avoid_: Hit, Search result, Point
@@ -74,11 +82,19 @@ _Avoid_: Hit, Search result, Point
 The Knowledge Query outcome in which no passage meets the Relevance Threshold; a normal outcome that leads to the "chưa có thông tin" reply and a ticket offer, not a fault.
 _Avoid_: No-results error, Out-of-domain error, Empty result
 
+**Citation Verifier**:
+The deterministic validation component that checks a draft answer's source quotes and numeric figures against Retrieved Chunks and formats accepted provenance into a customer-facing footer.
+_Avoid_: Knowledge Gate, Citation sanitizer, Attribution filter
+
+**Citation**:
+A deduplicated source reference rendered in the customer reply footer as a numbered `Nguồn:` list (`[1] {title} · {section}`, or `[1] {title}` when no section applies), linking factual claims to indexed documents.
+_Avoid_: Inline source tag, Reference, Attribution
+
 **Expired Document**:
 A document version that can no longer be retrieved because the document was retracted or superseded by a newer indexed version; no date-based expiry exists.
 _Avoid_: Outdated document, Stale document
 
-**Accent Folding**:
-Matching Vietnamese text regardless of diacritics, so an unaccented query term matches its accented form.
-_Avoid_: Unaccent, Normalization (overloaded with document normalization)
+**Word Segmentation**:
+Grouping contiguous multi-syllable Vietnamese words into single lexical units (`miễn phí`, `bảo lưu`) while leaving alphanumeric codes unjoined by compound rules, so lexical search matches complete Vietnamese semantic terms rather than isolated syllables.
+_Avoid_: Compound Expansion, Unigram Splitting
 

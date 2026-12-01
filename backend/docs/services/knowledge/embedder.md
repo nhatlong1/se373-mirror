@@ -8,11 +8,11 @@ The `services.knowledge.embedder` module provides vector generation across dense
 
 - Dense vectors: Generates 768-dimensional semantic embeddings via OpenAI-compatible API endpoints using `langchain_openai.OpenAIEmbeddings`.
 - Sparse vectors: Generates BM25 term frequency-inverse document frequency (TF-IDF) sparse coordinate arrays using `fastembed.SparseTextEmbedding("Qdrant/bm25", disable_stemmer=True)` without English stemmer or stopword interference on Vietnamese text.
-- Text preparation: Normalizes and expands Vietnamese text and identifier tokens (`prepare_sparse_text`) before sparse encoding.
+- Text preparation: Applies strict Vietnamese word segmentation (`ViTokenizer.tokenize` via forked `vendored/pyvi` and `underthesea-core`) plus scoped identifier hyphen normalization (`prepare_sparse_text`) before sparse encoding.
 - Concurrency regulation: Priority `EmbeddingSlotGate` ($E$) regulates dense embedding calls, giving high-priority user query embeddings preemption over low-priority document ingestion batches.
 
 - Source path: [src/services/knowledge/embedder.py](../../../src/services/knowledge/embedder.py)
-- Dependencies: `logging`, `re`, `threading`, `unicodedata`, `typing.Any`, `langchain_openai.OpenAIEmbeddings`, `fastembed.SparseTextEmbedding`, [src/core/config.py](../../../src/core/config.py), [src/services/knowledge/schemas.py](../../../src/services/knowledge/schemas.py), [src/utils/text.py](../../../src/utils/text.py)
+- Dependencies: `collections.abc.Sequence`, `logging`, `re`, `threading`, `unicodedata`, `typing.Any`, `langchain_openai.OpenAIEmbeddings`, `fastembed.SparseTextEmbedding`, `pyvi.ViTokenizer` (`vendored/pyvi` + `underthesea-core`), [src/core/config.py](../../../src/core/config.py), [src/services/knowledge/schemas.py](../../../src/services/knowledge/schemas.py)
 
 ## Sparse-text preparation: prepare_sparse_text
 
@@ -24,14 +24,12 @@ def prepare_sparse_text(text: str) -> str:
 
 ### Transformation rules
 
-1. Unicode NFC normalization and lowercasing.
-2. Candidate token spans are extracted matching `[^\W_]+(?:[-/._][^\W_]+)*` (outer punctuation stripped before span evaluation). Underscores in the base text are replaced with spaces so that `SP_001` yields sub-tokens `sp` and `001` identically to `SP-001`.
-3. Every original sub-token is retained.
-4. For every candidate span:
-   - Vietnamese diacritics: appends the accent-folded form (diacritics removed; `đ` becomes `d` via `utils.text.fold`). Example: `đổi trả` appends `doi tra`.
-   - Internal separators: for tokens containing `-`, `/`, `.`, or `_` between alphanumeric characters, appends the compacted form with separators removed. Example: `SP-001` and `SP_001` append `sp001`.
-   - Both diacritics and separators: for tokens containing both diacritics and internal separators (e.g., `QĐ-01`, `đổi-trả`), appends the combined accent-folded and compacted form (`qd01`, `doitra`).
-5. Spans without diacritics or separators remain unchanged.
+1. Return empty or whitespace-only inputs unchanged.
+2. Segment Vietnamese multi-syllable compound words using `ViTokenizer.tokenize` (VLSP 2013 CRF model with thread-safe `threading.Lock` double-checked initialization in `vendored/pyvi`), then apply Unicode NFC normalization and lowercasing.
+3. Apply scoped **Identifier Separator Normalization**: replace `-` with `_` strictly on hyphenated tokens (`[^\W_]+(?:-[^\W_]+)+`) that contain both alphabetic letters and digits (e.g., `BH-06` → `bh_06`, `SP-001` → `sp_001`, `KM-04` → `km_04`, `QĐ-01` → `qđ_01`), so `Qdrant/bm25` retains each SKU as a single atomic token matching underscore variants (`SP_001`).
+4. Leave prose hyphens (`no-show`, `pro-rata`) and pure numeric/date hyphens (`14-15`, `2026-10-01`) un-underscored.
+5. Emit zero unigram syllable splits, zero Accent Folding duplicates (Accent Folding is permanently deprecated in [GLOSSARY.md](../../../GLOSSARY.md) per [ADR-0006](../../adr/0006-strict-vietnamese-word-segmentation-for-sparse-bm25.md)), and zero hyphen-stripped compactions (`sp001`, `bh06`).
+6. Pass raw Markdown/CSV punctuation (`#`, `**`, `|`, commas) literally into `ViTokenizer.tokenize` (bold markers such as `**trước 4 giờ**` tokenize as `* * trước 4 giờ * *`; stripping Markdown/CSV syntax before segmentation remains deferred).
 
 ## Class specification: EmbeddingSlotGate
 
@@ -81,6 +79,9 @@ def __init__(
     sparse_model: Any | None = None,
     slot_gate: EmbeddingSlotGate | None = None,
     embedding_limit: int = 5,
+    use_task_prompting: bool | None = None,
+    indexing_prompt: str | None = None,
+    task_prompts: dict[str, str | None] | None = None,
 ) -> None:
 ```
 
@@ -92,19 +93,29 @@ def __init__(
   - `sparse_model` (`Any | None`): Custom or mock sparse model instance. If omitted, initializes `SparseTextEmbedding("Qdrant/bm25", disable_stemmer=True)`.
   - `slot_gate` (`EmbeddingSlotGate | None`): Shared slot gate instance. If omitted, initializes `EmbeddingSlotGate(capacity=embedding_limit)`.
   - `embedding_limit` (`int`): Concurrency capacity for default slot gate (default `5`).
+  - `use_task_prompting` (`bool | None`): Override toggling instruction prompt interpolation; defaults to `SETTINGS.embedding_use_task_prompting`.
+  - `indexing_prompt` (`str | None`): Optional override template for chunk indexing prompts; defaults to `SETTINGS.embedding_task_indexing_prompt`.
+  - `task_prompts` (`dict[str, str | None] | None`): Optional override mapping of task identifiers (`search`, `qa`, `factchecking`, `classification`, `clustering`, `similarity`) to query prompt templates.
 - Exceptions raised:
   - `ValueError`: If `endpoint_url` or `model_name` is empty or missing.
+- Startup side effect:
+  - Eagerly pre-warms `ViTokenizer._ensure_model()` and `ViTokenizer._get_patterns()` locally on CPU (populating `ViTokenizer`'s class-level singletons offline without touching `EmbeddingSlotGate`) so the first sparse query does not incur cold-start CRF deserialization latency.
 
 ### Method specifications
 
 #### Method: embed_texts
 
 ```python
-def embed_texts(self, texts: list[str]) -> list[list[float]]:
+def embed_texts(
+    self,
+    texts: list[str],
+    titles: Sequence[str | None] | None = None,
+) -> list[list[float]]:
     """Generate embeddings for a list of document chunk texts in batches.
 
     Args:
         texts: List of chunk text strings.
+        titles: Optional parallel list of document titles for task prompt interpolation.
 
     Returns:
         List of embedding coordinate vectors (each length 768).
@@ -113,6 +124,7 @@ def embed_texts(self, texts: list[str]) -> list[list[float]]:
 
 - Parameters:
   - `texts` (`list[str]`): Array of text strings to embed.
+  - `titles` (`Sequence[str | None] | None`): Optional parallel document titles interpolated into `indexing_prompt` when task prompting is enabled.
 - Concurrency:
   - Acquires and releases `slot_gate.batch_slot()` once per HTTP batch (`batch_size=32`).
 - Return value:
@@ -165,12 +177,13 @@ def embed_sparse_query(self, query: str) -> SparseVector:
 #### Method: embed_query
 
 ```python
-def embed_query(self, query: str) -> list[float]:
+def embed_query(self, query: str, task: str = "search") -> list[float]:
     """Generate embedding for a single user query."""
 ```
 
 - Parameters:
   - `query` (`str`): Single search query string.
+  - `task` (`str`): Task instruction template key (`"search"`, `"qa"`, etc.; defaults to `"search"`).
 - Concurrency:
   - Acquires high-priority `slot_gate.query_slot()`, preempting waiting document ingestion batches.
 - Return value:
@@ -181,4 +194,4 @@ def embed_query(self, query: str) -> list[float]:
 > [!WARNING]
 > Sparse preparation changes (`prepare_sparse_text`) and disabling the English Snowball stemmer (`disable_stemmer=True`) alter the sparse token IDs and IDF coordinate spaces generated for BM25 vectors. Previously indexed sparse vectors in Qdrant collections will be incompatible with newly generated query vectors.
 >
-> Following deployment of these changes, operators MUST trigger a re-index for every `ACTIVE` document across all workspaces using the existing `reindex` discrete lifecycle operation (`POST /api/v1/workspaces/{workspace_id}/documents/{doc_id}/reindex`). Until re-indexed, sparse keyword ranking on existing documents may experience degraded recall.
+> Following deployment of these changes, operators MUST trigger a re-index for every `ACTIVE` document across all workspaces using the discrete indexing operation (`POST /api/v1/kb/documents/{doc_id}/index` with `X-Workspace-ID` header). Until re-indexed, sparse keyword ranking on existing documents may experience degraded recall.

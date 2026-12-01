@@ -19,7 +19,14 @@ from services.knowledge.schemas import RawChunk
 
 
 def _extract_text(node) -> str:
-    """Extract plain text recursively from a Mistletoe AST token."""
+    """Extract plain text recursively from a Mistletoe AST token.
+
+    Args:
+        node: Mistletoe token or any object exposing `children` or `content`.
+
+    Returns:
+        Concatenated plain text of the token subtree, or an empty string.
+    """
     if hasattr(node, "children") and node.children:
         return "".join(_extract_text(c) for c in node.children)
     if hasattr(node, "content"):
@@ -31,6 +38,12 @@ class StructureAwareChunker:
     """Orchestrates structural chunking for Markdown text and tabular data."""
 
     def __init__(self, max_chunk_chars: int = 4000, table_batch_rows: int = 10) -> None:
+        """Initialize chunking budgets for Markdown and tabular sources.
+
+        Args:
+            max_chunk_chars: Soft character budget applied per emitted chunk.
+            table_batch_rows: Maximum data rows packed into one tabular chunk.
+        """
         self.max_chunk_chars = max_chunk_chars
         self.table_batch_rows = table_batch_rows
 
@@ -47,6 +60,9 @@ class StructureAwareChunker:
 
         Returns:
             List of RawChunk objects with hierarchical section paths and intact blocks.
+
+        Raises:
+            ValueError: If mistletoe produces non-monotonic or missing AST line numbers.
         """
         if not markdown_text or not markdown_text.strip():
             return []
@@ -58,7 +74,9 @@ class StructureAwareChunker:
         # Validate mistletoe AST line numbers
         prev_line = 0
         for child in children:
-            line_no = child.line_number
+            # mistletoe assigns line_number dynamically in block_tokenizer.tokenize;
+            # no class declares it, so the attribute is invisible to the type checker.
+            line_no = child.line_number  # ty: ignore[unresolved-attribute]
             if line_no is None or not isinstance(line_no, int) or line_no <= prev_line:
                 raise ValueError(
                     f"Corrupted mistletoe AST line_number: expected line > {prev_line}, got {line_no}"
@@ -71,11 +89,23 @@ class StructureAwareChunker:
         breadcrumb_stack: list[tuple[int, str]] = []
 
         def current_section_path() -> str:
+            """Render the active breadcrumb stack as a section path.
+
+            Returns:
+                Breadcrumb path joined with " > ", or the document title when
+                no heading has been encountered yet.
+            """
             if not breadcrumb_stack:
                 return title or "Chung"
             return " > ".join(title for _, title in breadcrumb_stack)
 
         def emit_chunk(text_content: str, sec_path: str) -> None:
+            """Append a chunk when the payload contains non-whitespace text.
+
+            Args:
+                text_content: Candidate chunk body.
+                sec_path: Section path recorded as the chunk location.
+            """
             # Drop payloads that are nothing but whitespace
             if not text_content.strip():
                 return
@@ -93,6 +123,16 @@ class StructureAwareChunker:
             raw_chunks.append((text_content, sec_path, heading_hierarchy))
 
         def flush_blocks(blocks: list[tuple[Token, str]], sec_path: str) -> None:
+            """Emit packed chunks for the buffered blocks of one section.
+
+            Heading-only buffers are dropped. Buffers within the character
+            budget are emitted whole; larger buffers are greedily packed while
+            preserving atomic blocks.
+
+            Args:
+                blocks: Buffered (token, raw text) pairs for the section.
+                sec_path: Section path recorded as the chunk location.
+            """
             if not blocks:
                 return
 

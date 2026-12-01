@@ -10,14 +10,13 @@ from typing import Any
 from pydantic import Field, field_validator
 
 from business_api.contract import RequestType
+from core.base_schema import BaseSchema
 from core.config import (
     MAX_ALLOWED_DOMAINS,
     MAX_BRAND_VOICE_CHARS,
     MAX_GREETING_CHARS,
-    MAX_RETENTION_DAYS,
     StaffHours,
 )
-from schemas.base import BaseSchema
 
 # de_tai_03 §1.5: the greeting must tell the customer they are talking to an AI assistant.
 # "AI" is matched as a whole word in upper case (so "ai" = "who" in Vietnamese does not count).
@@ -85,12 +84,7 @@ def normalize_domain(raw: str) -> str:
         )
     labels = d.split(".")
     for label in labels:
-        if (
-            not label
-            or len(label) > MAX_DOMAIN_LABEL
-            or label[0] == "-"
-            or label[-1] == "-"
-        ):
+        if not label or len(label) > MAX_DOMAIN_LABEL or label[0] == "-" or label[-1] == "-":
             raise ValueError(f"Tên miền '{raw.strip()}' không hợp lệ")
     return d
 
@@ -102,9 +96,7 @@ class AssistantConfig(BaseSchema):
     assistant_name: str = Field(..., min_length=1, max_length=60)
     greeting: str = Field(..., min_length=10, max_length=MAX_GREETING_CHARS)
     brand_voice: str = Field(..., min_length=20, max_length=MAX_BRAND_VOICE_CHARS)
-    staff_hours: str | None = Field(
-        default=None, description='Giờ nhân viên trực, dạng "08:00-21:00"'
-    )
+    staff_hours: str | None = Field(default=None, description='Giờ nhân viên trực, dạng "08:00-21:00"')
 
     @field_validator("greeting")
     @classmethod
@@ -150,7 +142,8 @@ class BusinessConfig(BaseSchema):
     hotline: str | None = Field(default=None, max_length=30)
     zalo: str | None = Field(default=None, max_length=30)
     kb_relevance_threshold: float = Field(..., ge=0.0, le=1.0)
-    profile_retention_days: int = Field(..., ge=1, le=MAX_RETENTION_DAYS)
+    # Same bounds as profile_retention_days in agent.yaml (core.config.WorkspaceAgentFile; de_tai_03 UC-06: ≤ 90 days)
+    profile_retention_days: int = Field(..., ge=1, le=90)
     approval_thresholds: list[ApprovalThreshold] = Field(default_factory=list)
 
     @field_validator("hotline")
@@ -214,9 +207,7 @@ class FanpageUpdate(BaseSchema):
     @classmethod
     def _page_id_digits(cls, value: str) -> str:
         if not value.isdigit():
-            raise ValueError(
-                "Page ID chỉ gồm chữ số (xem mục About → Page transparency của fanpage)"
-            )
+            raise ValueError("Page ID chỉ gồm chữ số (xem mục About → Page transparency của fanpage)")
         return value
 
     @field_validator("page_access_token")
