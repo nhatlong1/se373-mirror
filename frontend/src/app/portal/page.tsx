@@ -1,20 +1,80 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { User, WorkspaceInfo } from "@/types/auth";
-import { IndexDocumentEntry, OperationHandle } from "@/types/portal";
+import {
+  DocumentError,
+  IndexDocumentEntry,
+  OperationEvent,
+  OperationHandle,
+} from "@/types/portal";
 import { authService } from "@/services/authService";
 import { portalKbService } from "@/services/portalKbService";
 import { AuthModal } from "@/components/portal/AuthModal";
-import {
-  DocumentListView,
-  resolvePortalIndexStatus,
-} from "@/components/portal/DocumentListView";
+import { DocumentListView } from "@/components/portal/DocumentListView";
 import { DocumentUploadModal } from "@/components/portal/DocumentUploadModal";
 import { DocumentDetailDrawer } from "@/components/portal/DocumentDetailDrawer";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
+import {
+  createInitialQueuedEvent,
+  formatPortalStageLabel,
+  isActiveOperationStatus,
+  isNewerOperationEvent,
+  isTerminalOperationStatus,
+} from "@/components/portal/portalStatus";
 import { Button } from "@/components/ui/Button";
+
+type BannerTone = "info" | "success" | "warning" | "error";
+
+interface OperationBannerState {
+  tone: BannerTone;
+  message: string;
+}
+
+function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
+  const shortId = ev.op_id.slice(0, 8);
+  const status = (ev.status || "").toUpperCase();
+  const docLabel = ev.doc_id || shortId;
+
+  if (status === "SUCCEEDED") {
+    const versionSuffix = ev.version ? ` (v${ev.version})` : "";
+    return {
+      tone: "success",
+      message: `Hoàn tất tác vụ ${shortId}: tài liệu '${docLabel}' đã index thành công${versionSuffix}.`,
+    };
+  }
+
+  if (status === "UNCHANGED") {
+    const versionSuffix = ev.version ? ` (v${ev.version})` : "";
+    return {
+      tone: "warning",
+      message: `Tài liệu '${docLabel}' trùng nội dung với phiên bản hiện tại${versionSuffix} — hệ thống giữ nguyên và không index lại.`,
+    };
+  }
+
+  if (status === "FAILED") {
+    const stagePart = ev.failed_stage ? ` tại bước ${ev.failed_stage}` : "";
+    const reason = ev.error?.message || "Không rõ nguyên nhân";
+    return {
+      tone: "error",
+      message: `Index tài liệu '${docLabel}' thất bại${stagePart}: ${reason}`,
+    };
+  }
+
+  if (status === "SKIPPED") {
+    const reason = ev.error?.message || ev.stage;
+    return {
+      tone: "warning",
+      message: `Tác vụ ${shortId} cho '${docLabel}' đã được bỏ qua (${reason}).`,
+    };
+  }
+
+  return {
+    tone: "warning",
+    message: `Tác vụ ${shortId} cho '${docLabel}' đã bị hủy.`,
+  };
+}
 
 export default function PortalPage() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -22,8 +82,14 @@ export default function PortalPage() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  // Documents state
+  // Documents & runtime index status state
   const [documents, setDocuments] = useState<IndexDocumentEntry[]>([]);
+  const [latestOpsByDocId, setLatestOpsByDocId] = useState<
+    Record<string, OperationEvent>
+  >({});
+  const [lastErrorsByDocId, setLastErrorsByDocId] = useState<
+    Record<string, DocumentError>
+  >({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,10 +98,17 @@ export default function PortalPage() {
   const [detailDocId, setDetailDocId] = useState<string | null>(null);
   const [editorDocId, setEditorDocId] = useState<string | null>(null);
   const [editorDocVersion, setEditorDocVersion] = useState<number>(1);
+  const [editorDocLatestVersion, setEditorDocLatestVersion] =
+    useState<number>(1);
 
-  // Operation notifications & live status tracking
-  const [activeOpMessage, setActiveOpMessage] = useState<string | null>(null);
-  const [trackedOpId, setTrackedOpId] = useState<string | null>(null);
+  // Multi-operation tracking & notifications
+  const [opBanner, setOpBanner] = useState<OperationBannerState | null>(null);
+  const [trackedOpIds, setTrackedOpIds] = useState<string[]>([]);
+
+  const fetchSeqRef = useRef<number>(0);
+  const sessionActiveOpsRef = useRef<Set<string>>(new Set());
+  const notifiedTerminalOpsRef = useRef<Set<string>>(new Set());
+  const latestEventsByOpIdRef = useRef<Map<string, OperationEvent>>(new Map());
 
   // Initialize Auth from persisted session only (never auto-login hardcoded passwords)
   useEffect(() => {
@@ -45,15 +118,15 @@ export default function PortalPage() {
 
     if (user && token) {
       setCurrentUser(user);
-      setActiveWorkspaceId(storedWs);
       authService
         .getWorkspaces()
         .then((wsList) => {
           setWorkspaces(wsList);
-          if (
-            wsList.length > 0 &&
-            !wsList.some((w) => w.workspace_id === storedWs)
-          ) {
+          if (wsList.length === 0) {
+            setActiveWorkspaceId("");
+          } else if (wsList.some((w) => w.workspace_id === storedWs)) {
+            setActiveWorkspaceId(storedWs);
+          } else {
             setActiveWorkspaceId(wsList[0].workspace_id);
             authService.setActiveWorkspaceId(wsList[0].workspace_id);
           }
@@ -70,22 +143,52 @@ export default function PortalPage() {
     }
   }, []);
 
-  // Fetch documents for active workspace when authenticated as owner
+  // Fetch documents & hydrate persisted last_error for STORED documents (S2 & S4)
   const fetchDocuments = useCallback(async () => {
     if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
       return;
     }
+    const reqSeq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const idx = await portalKbService.listDocuments(activeWorkspaceId);
+      if (reqSeq !== fetchSeqRef.current) return;
       setDocuments(idx.documents);
+
+      const storedDocs = idx.documents.filter(
+        (d) => (d.state || "").toUpperCase() === "STORED"
+      );
+      if (storedDocs.length === 0) {
+        setLastErrorsByDocId({});
+        return;
+      }
+
+      const manifests = await Promise.all(
+        storedDocs.map((d) =>
+          portalKbService
+            .getDocument(activeWorkspaceId, d.doc_id)
+            .catch(() => null)
+        )
+      );
+      if (reqSeq !== fetchSeqRef.current) return;
+
+      const nextErrors: Record<string, DocumentError> = {};
+      for (const manifest of manifests) {
+        if (manifest && manifest.last_error) {
+          nextErrors[manifest.doc_id] = manifest.last_error;
+        }
+      }
+      setLastErrorsByDocId(nextErrors);
     } catch (err: unknown) {
+      if (reqSeq !== fetchSeqRef.current) return;
       setError(
         err instanceof Error ? err.message : "Không thể tải danh sách tài liệu"
       );
     } finally {
-      setLoading(false);
+      if (reqSeq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [currentUser, activeWorkspaceId]);
 
@@ -93,46 +196,195 @@ export default function PortalPage() {
     fetchDocuments();
   }, [fetchDocuments]);
 
-  // Periodic polling for in-flight operations & indexing status (S4)
-  useEffect(() => {
-    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
-      return;
-    }
-    const hasActiveIndexing =
-      Boolean(trackedOpId) ||
-      documents.some((d) => {
-        const s = resolvePortalIndexStatus(d);
-        return s === "indexing" || s === "pending";
-      });
-    if (!hasActiveIndexing) return;
+  // Unified handler for incoming operation events (SSE + fallback polling)
+  const handleOperationEvent = useCallback(
+    (ev: OperationEvent) => {
+      if (!activeWorkspaceId || ev.workspace_id !== activeWorkspaceId) {
+        return;
+      }
 
-    const interval = setInterval(async () => {
-      if (trackedOpId) {
-        try {
-          const ev = await portalKbService.getOperation(
-            activeWorkspaceId,
-            trackedOpId
-          );
-          if (ev.status === "SUCCEEDED") {
-            setActiveOpMessage(
-              `Hoàn tất tác vụ ${ev.op_id.slice(0, 8)}: tài liệu đã index (${ev.stage}).`
-            );
-            setTrackedOpId(null);
-          } else if (ev.status === "FAILED") {
-            setActiveOpMessage(
-              `Tác vụ ${ev.op_id.slice(0, 8)} thất bại: ${ev.error?.message || ev.stage}`
-            );
-            setTrackedOpId(null);
-          }
-        } catch {
-          setTrackedOpId(null);
+      const prevOpEv = latestEventsByOpIdRef.current.get(ev.op_id);
+      if (isNewerOperationEvent(ev, prevOpEv)) {
+        latestEventsByOpIdRef.current.set(ev.op_id, ev);
+      }
+
+      setLatestOpsByDocId((prev) => {
+        const existing = prev[ev.doc_id];
+        if (!isNewerOperationEvent(ev, existing)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [ev.doc_id]: ev,
+        };
+      });
+
+      if (isActiveOperationStatus(ev.status)) {
+        sessionActiveOpsRef.current.add(ev.op_id);
+        if ((ev.status || "").toUpperCase() === "RUNNING") {
+          const stageLabel = formatPortalStageLabel(ev.stage);
+          setOpBanner({
+            tone: "info",
+            message: `Đang xử lý index '${ev.doc_id}'${
+              stageLabel ? ` (${stageLabel})` : ""
+            }...`,
+          });
+        }
+        return;
+      }
+
+      if (isTerminalOperationStatus(ev.status)) {
+        setTrackedOpIds((prev) =>
+          prev.includes(ev.op_id) ? prev.filter((id) => id !== ev.op_id) : prev
+        );
+
+        const wasObservedInSession = sessionActiveOpsRef.current.has(ev.op_id);
+        if (
+          wasObservedInSession &&
+          !notifiedTerminalOpsRef.current.has(ev.op_id)
+        ) {
+          notifiedTerminalOpsRef.current.add(ev.op_id);
+          sessionActiveOpsRef.current.delete(ev.op_id);
+          setOpBanner(formatTerminalBanner(ev));
+          fetchDocuments();
         }
       }
-      fetchDocuments();
-    }, 2500);
+    },
+    [activeWorkspaceId, fetchDocuments]
+  );
+
+  const handleOperationEventRef = useRef(handleOperationEvent);
+  useEffect(() => {
+    handleOperationEventRef.current = handleOperationEvent;
+  }, [handleOperationEvent]);
+
+  // Real-time SSE subscription to workspace operation events (S4)
+  const currentUserId = currentUser?.user_id || "";
+  const currentUserRole = currentUser?.role || "";
+
+  useEffect(() => {
+    if (!currentUserId || currentUserRole !== "owner" || !activeWorkspaceId) {
+      return;
+    }
+
+    // Reset per-workspace runtime caches cleanly
+    setLatestOpsByDocId({});
+    setLastErrorsByDocId({});
+    setTrackedOpIds([]);
+    setOpBanner(null);
+    sessionActiveOpsRef.current.clear();
+    notifiedTerminalOpsRef.current.clear();
+    latestEventsByOpIdRef.current.clear();
+
+    const controller = new AbortController();
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let isDisposed = false;
+
+    const scheduleReconnect = () => {
+      if (isDisposed || controller.signal.aborted) return;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, 3000);
+    };
+
+    const connect = () => {
+      if (isDisposed || controller.signal.aborted) return;
+      portalKbService
+        .subscribeWorkspaceEvents(
+          activeWorkspaceId,
+          (ev) => handleOperationEventRef.current(ev),
+          {
+            signal: controller.signal,
+          }
+        )
+        .finally(() => {
+          scheduleReconnect();
+        });
+    };
+
+    connect();
+
+    return () => {
+      isDisposed = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
+      controller.abort();
+    };
+  }, [currentUserId, currentUserRole, activeWorkspaceId]);
+
+  // Fallback polling ONLY while there are actively tracked in-flight operations
+  useEffect(() => {
+    if (
+      !currentUserId ||
+      currentUserRole !== "owner" ||
+      !activeWorkspaceId ||
+      trackedOpIds.length === 0
+    ) {
+      return;
+    }
+
+    const interval = setInterval(async () => {
+      const currentOps = [...trackedOpIds];
+      await Promise.all(
+        currentOps.map(async (opId) => {
+          try {
+            const ev = await portalKbService.getOperation(
+              activeWorkspaceId,
+              opId
+            );
+            handleOperationEventRef.current(ev);
+          } catch {
+            // Stop polling evicted/unknown op IDs cleanly
+            setTrackedOpIds((prev) => prev.filter((id) => id !== opId));
+          }
+        })
+      );
+    }, 2000);
 
     return () => clearInterval(interval);
-  }, [currentUser, activeWorkspaceId, documents, trackedOpId, fetchDocuments]);
+  }, [currentUserId, currentUserRole, activeWorkspaceId, trackedOpIds]);
+
+  const trackNewOperation = (
+    handle: OperationHandle,
+    initialMessage: string
+  ) => {
+    // Handle race where SSE already delivered the terminal event before HTTP 202 returned
+    const alreadySeen = latestEventsByOpIdRef.current.get(handle.op_id);
+    if (alreadySeen && isTerminalOperationStatus(alreadySeen.status)) {
+      if (!notifiedTerminalOpsRef.current.has(handle.op_id)) {
+        notifiedTerminalOpsRef.current.add(handle.op_id);
+        setOpBanner(formatTerminalBanner(alreadySeen));
+        fetchDocuments();
+      }
+      return;
+    }
+
+    sessionActiveOpsRef.current.add(handle.op_id);
+    setTrackedOpIds((prev) =>
+      prev.includes(handle.op_id) ? prev : [...prev, handle.op_id]
+    );
+    const initialEvent = createInitialQueuedEvent(handle);
+    setLatestOpsByDocId((prev) => {
+      const existing = prev[handle.doc_id];
+      if (!isNewerOperationEvent(initialEvent, existing)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [handle.doc_id]: initialEvent,
+      };
+    });
+    setOpBanner({
+      tone: "info",
+      message: initialMessage,
+    });
+    fetchDocuments();
+  };
 
   const handleWorkspaceChange = (wsId: string) => {
     setActiveWorkspaceId(wsId);
@@ -160,44 +412,65 @@ export default function PortalPage() {
     setWorkspaces([]);
     setActiveWorkspaceId("");
     setDocuments([]);
-    setTrackedOpId(null);
+    setLatestOpsByDocId({});
+    setLastErrorsByDocId({});
+    setTrackedOpIds([]);
+    setOpBanner(null);
+    sessionActiveOpsRef.current.clear();
+    notifiedTerminalOpsRef.current.clear();
+    latestEventsByOpIdRef.current.clear();
     setAuthModalOpen(true);
   };
 
   const handleUploadSuccess = (handle: OperationHandle) => {
-    setTrackedOpId(handle.op_id);
-    setActiveOpMessage(
-      `Tác vụ ${handle.op_id.slice(0, 8)} đã được lập lịch index.`
+    trackNewOperation(
+      handle,
+      `Tác vụ ${handle.op_id.slice(0, 8)} cho '${handle.doc_id}' đã được tiếp nhận, đang kiểm tra & index...`
     );
-    fetchDocuments();
   };
 
   const handleSaveEditSuccess = (handle: OperationHandle) => {
-    setTrackedOpId(handle.op_id);
-    setActiveOpMessage(
-      `Đã lưu phiên bản mới và lập lịch index (Tác vụ ${handle.op_id.slice(0, 8)}).`
+    trackNewOperation(
+      handle,
+      `Đã gửi bản chỉnh sửa '${handle.doc_id}' (Tác vụ ${handle.op_id.slice(0, 8)}), đang index lại...`
     );
-    fetchDocuments();
   };
 
   const handleReindex = async (docId: string) => {
+    setError(null);
     try {
       const handle = await portalKbService.reindexDocument(
         activeWorkspaceId,
-        docId,
-        currentUser?.username || "owner"
+        docId
       );
-      setTrackedOpId(handle.op_id);
-      setActiveOpMessage(
-        `Đã gửi yêu cầu reindex cho ${docId} (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      trackNewOperation(
+        handle,
+        `Đã gửi yêu cầu reindex cho '${docId}' (Tác vụ: ${handle.op_id.slice(0, 8)}).`
       );
-      fetchDocuments();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Reindex thất bại");
     }
   };
 
   const isForbiddenRole = currentUser && currentUser.role !== "owner";
+
+  const bannerClasses =
+    opBanner?.tone === "success"
+      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300"
+      : opBanner?.tone === "warning"
+      ? "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300"
+      : opBanner?.tone === "error"
+      ? "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300"
+      : "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/60 text-blue-700 dark:text-blue-300";
+
+  const bannerIcon =
+    opBanner?.tone === "success"
+      ? "✅"
+      : opBanner?.tone === "warning"
+      ? "⚠️"
+      : opBanner?.tone === "error"
+      ? "❌"
+      : "ℹ️";
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col font-sans">
@@ -328,16 +601,18 @@ export default function PortalPage() {
           </div>
         ) : (
           <>
-            {/* Active Operation Banner (S4 status) */}
-            {activeOpMessage && (
-              <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl text-xs text-blue-700 dark:text-blue-300 flex items-center justify-between">
+            {/* Active Operation Banner (S3/S4/S5 status) */}
+            {opBanner && (
+              <div
+                className={`mb-4 p-3 border rounded-xl text-xs flex items-center justify-between ${bannerClasses}`}
+              >
                 <div className="flex items-center gap-2">
-                  <span>ℹ️</span>
-                  <span>{activeOpMessage}</span>
+                  <span>{bannerIcon}</span>
+                  <span>{opBanner.message}</span>
                 </div>
                 <button
-                  onClick={() => setActiveOpMessage(null)}
-                  className="text-blue-500 font-bold"
+                  onClick={() => setOpBanner(null)}
+                  className="font-bold ml-4 opacity-80 hover:opacity-100"
                 >
                   ✕
                 </button>
@@ -347,14 +622,17 @@ export default function PortalPage() {
             {/* S2 & S4 Document List View */}
             <DocumentListView
               documents={documents}
+              latestOpsByDocId={latestOpsByDocId}
+              lastErrorsByDocId={lastErrorsByDocId}
               loading={loading}
               error={error}
               onRefresh={fetchDocuments}
               onOpenUpload={() => setUploadModalOpen(true)}
               onSelectDoc={(docId) => setDetailDocId(docId)}
-              onEditDoc={(docId, version) => {
+              onEditDoc={(docId, version, latestVersion) => {
                 setEditorDocId(docId);
                 setEditorDocVersion(version);
+                setEditorDocLatestVersion(latestVersion);
               }}
               onReindexDoc={handleReindex}
             />
@@ -379,7 +657,7 @@ export default function PortalPage() {
         isOpen={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
         workspaceId={activeWorkspaceId}
-        actor={currentUser?.username || "owner"}
+        ownerUsername={currentUser?.username || "owner"}
         onUploadSuccess={handleUploadSuccess}
       />
 
@@ -389,10 +667,12 @@ export default function PortalPage() {
         onClose={() => setDetailDocId(null)}
         workspaceId={activeWorkspaceId}
         docId={detailDocId}
-        onEditClick={(docId, version) => {
+        latestOp={detailDocId ? latestOpsByDocId[detailDocId] ?? null : null}
+        onEditClick={(docId, version, latestVersion) => {
           setDetailDocId(null);
           setEditorDocId(docId);
           setEditorDocVersion(version);
+          setEditorDocLatestVersion(latestVersion);
         }}
         onReindexClick={handleReindex}
       />
@@ -404,7 +684,8 @@ export default function PortalPage() {
         workspaceId={activeWorkspaceId}
         docId={editorDocId}
         activeVersion={editorDocVersion}
-        actor={currentUser?.username || "owner"}
+        latestVersion={editorDocLatestVersion}
+        ownerUsername={currentUser?.username || "owner"}
         onSaveSuccess={handleSaveEditSuccess}
       />
     </div>

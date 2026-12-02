@@ -1,57 +1,44 @@
 "use client";
 
 import React, { useState } from "react";
-import { IndexDocumentEntry } from "@/types/portal";
+import {
+  DocumentError,
+  IndexDocumentEntry,
+  OperationEvent,
+} from "@/types/portal";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import {
+  formatPortalStageLabel,
+  getFormatGroup,
+  resolveDocumentPortalStatus,
+} from "@/components/portal/portalStatus";
 
 interface DocumentListViewProps {
   documents: IndexDocumentEntry[];
+  latestOpsByDocId?: Record<string, OperationEvent>;
+  lastErrorsByDocId?: Record<string, DocumentError>;
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
   onOpenUpload: () => void;
   onSelectDoc: (docId: string) => void;
-  onEditDoc: (docId: string, version: number) => void;
+  onEditDoc: (docId: string, version: number, latestVersion: number) => void;
   onReindexDoc: (docId: string) => void;
 }
 
-function getFormatGroup(docId: string): {
-  label: string;
-  group: "plaintext" | "pdf" | "table" | "other";
-} {
-  const lower = docId.toLowerCase();
-  if (
-    lower.endsWith(".txt") ||
-    lower.endsWith(".md") ||
-    lower.endsWith(".markdown") ||
-    lower.endsWith(".html")
-  ) {
-    return { label: "Plaintext", group: "plaintext" };
-  }
-  if (lower.endsWith(".pdf")) {
-    return { label: "PDF", group: "pdf" };
-  }
-  if (lower.endsWith(".csv") || lower.endsWith(".xlsx")) {
-    return { label: "Bảng", group: "table" };
-  }
-  return { label: "Khác", group: "other" };
-}
-
-export function resolvePortalIndexStatus(doc: IndexDocumentEntry): string {
-  if (doc.index_status && doc.index_status.length > 0) {
-    return doc.index_status.toLowerCase();
-  }
-  const s = (doc.state || "").toUpperCase();
-  if (s === "ACTIVE") return "indexed";
-  if (s === "RETRACTED") return "retracted";
-  if (s === "STORED") return "pending";
-  if (s === "DELETED") return "deleted";
-  return s.toLowerCase() || "pending";
+export function resolvePortalIndexStatus(
+  doc: IndexDocumentEntry,
+  latestOp?: OperationEvent | null,
+  fallbackError?: DocumentError | null
+): string {
+  return resolveDocumentPortalStatus(doc, latestOp, fallbackError).status;
 }
 
 export function DocumentListView({
   documents,
+  latestOpsByDocId,
+  lastErrorsByDocId,
   loading,
   error,
   onRefresh,
@@ -79,9 +66,13 @@ export function DocumentListView({
       return false;
     }
 
-    // Status filter using unified S4 index_status
-    const portalStatus = resolvePortalIndexStatus(doc);
-    if (statusFilter !== "all" && portalStatus !== statusFilter) {
+    // Status filter using unified S4 runtime resolution
+    const resolved = resolveDocumentPortalStatus(
+      doc,
+      latestOpsByDocId?.[doc.doc_id],
+      lastErrorsByDocId?.[doc.doc_id]
+    );
+    if (statusFilter !== "all" && resolved.status !== statusFilter) {
       return false;
     }
 
@@ -106,7 +97,7 @@ export function DocumentListView({
             className="px-3 py-2 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none"
           >
             <option value="all">Tất cả định dạng</option>
-            <option value="plaintext">Plaintext (.txt, .md, .html)</option>
+            <option value="plaintext">Plaintext (.txt, .md, .markdown, .html)</option>
             <option value="pdf">PDF (.pdf)</option>
             <option value="table">Bảng (.csv, .xlsx)</option>
           </select>
@@ -121,6 +112,7 @@ export function DocumentListView({
             <option value="pending">Chờ xử lý (pending)</option>
             <option value="failed">Lỗi (failed)</option>
             <option value="retracted">Đã thu hồi (retracted)</option>
+            <option value="deleted">Đã xóa (deleted)</option>
           </select>
         </div>
 
@@ -189,8 +181,15 @@ export function DocumentListView({
                 {filteredDocs.map((doc) => {
                   const fmt = getFormatGroup(doc.doc_id);
                   const isPlaintext = fmt.group === "plaintext";
-                  const portalStatus = resolvePortalIndexStatus(doc);
+                  const isDeleted = (doc.state || "").toUpperCase() === "DELETED";
+                  const resolved = resolveDocumentPortalStatus(
+                    doc,
+                    latestOpsByDocId?.[doc.doc_id],
+                    lastErrorsByDocId?.[doc.doc_id]
+                  );
                   const targetVer = doc.active_version || doc.latest_version || 1;
+                  const latestVer = doc.latest_version || targetVer;
+                  const stageText = formatPortalStageLabel(resolved.stage);
 
                   return (
                     <tr
@@ -221,42 +220,58 @@ export function DocumentListView({
                         </span>
                       </td>
                       <td className="py-3 px-3">
-                        <span className="font-semibold text-zinc-700 dark:text-zinc-300">
-                          v{doc.active_version}
-                        </span>
-                        {doc.latest_version > doc.active_version && (
-                          <span className="text-[10px] text-zinc-400 ml-1">
-                            (mới: v{doc.latest_version})
+                        {doc.active_version > 0 ? (
+                          <>
+                            <span className="font-semibold text-zinc-700 dark:text-zinc-300">
+                              v{doc.active_version}
+                            </span>
+                            {doc.latest_version > doc.active_version && (
+                              <span className="text-[10px] text-zinc-400 ml-1">
+                                (mới: v{doc.latest_version})
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-zinc-500">
+                            Chưa active
+                            {doc.latest_version > 0 && (
+                              <span className="text-[10px] text-zinc-400 ml-1">
+                                (v{doc.latest_version})
+                              </span>
+                            )}
                           </span>
                         )}
                       </td>
                       <td className="py-3 px-3">
-                        {portalStatus === "indexed" ? (
+                        {resolved.status === "indexed" ? (
                           <Badge variant="success">
                             Đã index (v{doc.active_version})
                           </Badge>
-                        ) : portalStatus === "indexing" ? (
+                        ) : resolved.status === "indexing" ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20">
-                            <span className="animate-spin text-xs">⏳</span> Đang index...
+                            <span className="animate-spin text-xs">⏳</span>
+                            Đang index{stageText ? ` (${stageText})` : "..."}
                           </span>
-                        ) : portalStatus === "failed" ? (
-                          <div className="inline-flex items-center gap-1.5">
+                        ) : resolved.status === "failed" ? (
+                          <div className="inline-flex items-center gap-1.5 flex-wrap">
                             <Badge variant="danger">Lỗi index</Badge>
-                            {doc.error_reason && (
+                            {resolved.errorReason && (
                               <span
-                                title={doc.error_reason}
-                                className="text-[10px] text-red-500 max-w-[160px] truncate"
+                                title={resolved.errorReason}
+                                className="text-[10px] text-red-500 max-w-[180px] truncate"
                               >
-                                ({doc.error_reason})
+                                ({resolved.errorReason})
                               </span>
                             )}
                           </div>
-                        ) : portalStatus === "pending" ? (
+                        ) : resolved.status === "pending" ? (
                           <Badge variant="warning">Chờ index (pending)</Badge>
-                        ) : portalStatus === "retracted" ? (
+                        ) : resolved.status === "retracted" ? (
                           <Badge variant="warning">Đã thu hồi</Badge>
+                        ) : resolved.status === "deleted" ? (
+                          <Badge variant="info">Đã xóa</Badge>
                         ) : (
-                          <Badge variant="info">{portalStatus}</Badge>
+                          <Badge variant="info">{resolved.status}</Badge>
                         )}
                       </td>
                       <td className="py-3 px-3 text-zinc-500">
@@ -272,20 +287,22 @@ export function DocumentListView({
                         >
                           Chi tiết
                         </button>
-                        {isPlaintext && (
+                        {isPlaintext && !isDeleted && (
                           <button
-                            onClick={() => onEditDoc(doc.doc_id, targetVer)}
+                            onClick={() => onEditDoc(doc.doc_id, targetVer, latestVer)}
                             className="text-blue-600 hover:text-blue-800 dark:text-blue-400 font-semibold text-xs"
                           >
                             Sửa FAQ
                           </button>
                         )}
-                        <button
-                          onClick={() => onReindexDoc(doc.doc_id)}
-                          className="text-amber-600 hover:text-amber-800 dark:text-amber-400 font-semibold text-xs"
-                        >
-                          Index lại
-                        </button>
+                        {!isDeleted && (
+                          <button
+                            onClick={() => onReindexDoc(doc.doc_id)}
+                            className="text-amber-600 hover:text-amber-800 dark:text-amber-400 font-semibold text-xs"
+                          >
+                            Index lại
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

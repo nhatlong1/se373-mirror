@@ -1,5 +1,5 @@
 import { ENV } from "@/config/env";
-import { authService } from "./authService";
+import { authService, parseApiError } from "./authService";
 import {
   AuditEvent,
   DirectoryIndex,
@@ -34,22 +34,54 @@ function encodeDocPath(docId: string): string {
 }
 
 async function parseKbError(response: Response, fallback: string): Promise<string> {
-  try {
-    const data = await response.json();
-    if (data && typeof data === "object") {
-      const errObj = (data as { error?: { detail?: unknown }; detail?: unknown }).error;
-      if (errObj && typeof errObj.detail === "string" && errObj.detail.trim()) {
-        return errObj.detail;
+  if (response.status === 413) {
+    return parseApiError(
+      response,
+      "Kích thước tệp vượt quá giới hạn tối đa (50 MB)"
+    );
+  }
+  if (response.status === 429) {
+    return parseApiError(
+      response,
+      "Hàng đợi xử lý tài liệu đang đầy, vui lòng thử lại sau ít giây"
+    );
+  }
+  return parseApiError(response, fallback);
+}
+
+export function extractSseDataPayloads(buffer: string): {
+  payloads: string[];
+  remainder: string;
+} {
+  const normalized = buffer.replaceAll("\r\n", "\n");
+  const blocks = normalized.split("\n\n");
+  const remainder = blocks.pop() ?? "";
+  const payloads: string[] = [];
+
+  for (const block of blocks) {
+    const lines = block.split("\n");
+    const dataLines: string[] = [];
+    for (const rawLine of lines) {
+      if (!rawLine || rawLine.startsWith(":")) {
+        continue;
       }
-      const directDetail = (data as { detail?: unknown }).detail;
-      if (typeof directDetail === "string" && directDetail.trim()) {
-        return directDetail;
+      if (rawLine.startsWith("data:")) {
+        const value = rawLine.slice(5);
+        dataLines.push(value.startsWith(" ") ? value.slice(1) : value);
       }
     }
-  } catch {
-    // Ignore non-JSON error body
+    if (dataLines.length > 0) {
+      payloads.push(dataLines.join("\n"));
+    }
   }
-  return `${fallback} (${response.status})`;
+
+  return { payloads, remainder };
+}
+
+export interface SubscribeEventsOptions {
+  signal?: AbortSignal;
+  onOpen?: () => void;
+  onError?: (err: unknown) => void;
 }
 
 export const portalKbService = {
@@ -94,9 +126,14 @@ export const portalKbService = {
     return await response.json();
   },
 
-  async listAuditEvents(workspaceId: string, docId: string): Promise<AuditEvent[]> {
+  async listAuditEvents(
+    workspaceId: string,
+    docId: string,
+    limit: number = 50
+  ): Promise<AuditEvent[]> {
     const encodedPath = encodeDocPath(docId);
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/audit`;
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/audit?limit=${safeLimit}`;
     const response = await fetch(url, {
       headers: getHeaders(workspaceId),
     });
@@ -129,13 +166,11 @@ export const portalKbService = {
   async uploadDocument(
     workspaceId: string,
     file: File,
-    actor: string = "owner",
     docId?: string
   ): Promise<OperationHandle> {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/ingest`;
     const formData = new FormData();
     formData.append("file", file);
-    formData.append("actor", actor);
     if (docId && docId.trim().length > 0) {
       formData.append("doc_id", docId.trim());
     }
@@ -156,8 +191,7 @@ export const portalKbService = {
   async editDocument(
     workspaceId: string,
     docId: string,
-    content: string,
-    actor: string = "owner"
+    content: string
   ): Promise<OperationHandle> {
     const encodedPath = encodeDocPath(docId);
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/edit`;
@@ -168,7 +202,6 @@ export const portalKbService = {
       }),
       body: JSON.stringify({
         content,
-        actor,
       }),
     });
 
@@ -181,11 +214,10 @@ export const portalKbService = {
 
   async reindexDocument(
     workspaceId: string,
-    docId: string,
-    actor: string = "owner"
+    docId: string
   ): Promise<OperationHandle> {
     const encodedPath = encodeDocPath(docId);
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/index?actor=${encodeURIComponent(actor)}`;
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/index`;
     const response = await fetch(url, {
       method: "POST",
       headers: getHeaders(workspaceId),
@@ -209,5 +241,67 @@ export const portalKbService = {
     }
 
     return await response.json();
+  },
+
+  async subscribeWorkspaceEvents(
+    workspaceId: string,
+    onEvent: (event: OperationEvent) => void,
+    options: SubscribeEventsOptions = {}
+  ): Promise<void> {
+    const { signal, onOpen, onError } = options;
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/events`;
+
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: getHeaders(workspaceId, {
+          Accept: "text/event-stream",
+        }),
+        signal,
+        cache: "no-store",
+      });
+
+      if (!response.ok) {
+        throw new Error(
+          await parseKbError(response, "Không thể kết nối luồng sự kiện index")
+        );
+      }
+
+      if (!response.body) {
+        return;
+      }
+
+      onOpen?.();
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const { payloads, remainder } = extractSseDataPayloads(buffer);
+        buffer = remainder;
+
+        for (const payload of payloads) {
+          try {
+            const parsed = JSON.parse(payload) as OperationEvent;
+            if (parsed && typeof parsed.op_id === "string") {
+              onEvent(parsed);
+            }
+          } catch {
+            // Skip malformed SSE payload chunk
+          }
+        }
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        return;
+      }
+      onError?.(err);
+    }
   },
 };

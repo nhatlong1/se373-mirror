@@ -1,17 +1,20 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalKbService } from "@/services/portalKbService";
 import { OperationHandle } from "@/types/portal";
-
-const SUPPORTED_EXTS = [".txt", ".md", ".markdown", ".html", ".pdf", ".csv", ".xlsx"];
+import {
+  getFileExtension,
+  isSupportedUploadFile,
+  MAX_UPLOAD_SIZE_BYTES,
+} from "@/components/portal/portalStatus";
 
 interface DocumentUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   workspaceId: string;
-  actor: string;
+  ownerUsername: string;
   onUploadSuccess: (handle: OperationHandle) => void;
 }
 
@@ -19,48 +22,97 @@ export function DocumentUploadModal({
   isOpen,
   onClose,
   workspaceId,
-  actor,
+  ownerUsername,
   onUploadSuccess,
 }: DocumentUploadModalProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [customDocId, setCustomDocId] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setError(null);
+      setInfoMsg(null);
+      setIsDragging(false);
+    }
+    return () => {
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const validateAndSelectFile = (file: File | null) => {
     setError(null);
-    setSuccess(null);
-    if (!e.target.files || e.target.files.length === 0) {
+    setInfoMsg(null);
+    if (!file) {
       setSelectedFile(null);
       return;
     }
 
-    const file = e.target.files[0];
-
-    // Check size 0 bytes
     if (file.size === 0) {
-      setError("Tệp rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c.");
+      setError(
+        "Tệp rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c."
+      );
       setSelectedFile(null);
       return;
     }
 
-    // Check extension without regex
-    const name = file.name.toLowerCase();
-    const lastDotIndex = name.lastIndexOf(".");
-    const ext = lastDotIndex !== -1 ? name.slice(lastDotIndex) : "";
-
-    if (!SUPPORTED_EXTS.includes(ext)) {
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) {
       setError(
-        `Định dạng tệp '${ext}' không được hỗ trợ. Chỉ chấp nhận 4 nhóm: Plaintext (.txt, .md, .html), PDF (.pdf), Bảng (.csv, .xlsx).`
+        `Kích thước tệp (${(file.size / (1024 * 1024)).toFixed(1)} MB) vượt quá giới hạn tối đa 50 MB.`
+      );
+      setSelectedFile(null);
+      return;
+    }
+
+    if (!isSupportedUploadFile(file.name)) {
+      const ext = getFileExtension(file.name) || "(không có đuôi)";
+      setError(
+        `Định dạng tệp '${ext}' không được hỗ trợ. Chỉ chấp nhận 4 nhóm: Plaintext (.txt, .md, .markdown, .html), PDF (.pdf), CSV (.csv), XLSX (.xlsx).`
       );
       setSelectedFile(null);
       return;
     }
 
     setSelectedFile(file);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file =
+      e.target.files && e.target.files.length > 0 ? e.target.files[0] : null;
+    validateAndSelectFile(file);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file =
+      e.dataTransfer.files && e.dataTransfer.files.length > 0
+        ? e.dataTransfer.files[0]
+        : null;
+    validateAndSelectFile(file);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -70,26 +122,36 @@ export function DocumentUploadModal({
       return;
     }
 
+    const trimmedDocId = customDocId.trim();
+    if (trimmedDocId.length > 0 && !isSupportedUploadFile(trimmedDocId)) {
+      setError(
+        "Mã tài liệu tùy chỉnh cần có phần mở rộng hợp lệ (.txt, .md, .markdown, .html, .pdf, .csv, .xlsx)."
+      );
+      return;
+    }
+
     setLoading(true);
     setError(null);
-    setSuccess(null);
+    setInfoMsg(null);
 
     try {
       const handle = await portalKbService.uploadDocument(
         workspaceId,
         selectedFile,
-        actor,
-        customDocId.trim() || undefined
+        trimmedDocId || undefined
       );
 
-      setSuccess(`Tải lên thành công! Tác vụ xử lý index đã khởi tạo (Mã tác vụ: ${handle.op_id.slice(0, 8)}...).`);
+      setInfoMsg(
+        `Đã tiếp nhận tệp (Mã tác vụ: ${handle.op_id.slice(0, 8)}...). Hệ thống đang kiểm tra trùng lặp và xử lý index.`
+      );
       onUploadSuccess(handle);
-      setTimeout(() => {
-        onClose();
+      closeTimerRef.current = setTimeout(() => {
+        closeTimerRef.current = null;
         setSelectedFile(null);
         setCustomDocId("");
-        setSuccess(null);
-      }, 1000);
+        setInfoMsg(null);
+        onClose();
+      }, 700);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Tải lên tài liệu thất bại.");
     } finally {
@@ -109,7 +171,8 @@ export function DocumentUploadModal({
 
         <h3 className="text-lg font-bold mb-1">Tải Tài liệu Tri thức Mới</h3>
         <p className="text-xs text-zinc-500 mb-4">
-          Hỗ trợ 4 nhóm định dạng: Plaintext (.txt, .md, .html), PDF (.pdf), Bảng (.csv, .xlsx).
+          Hỗ trợ 4 nhóm định dạng: Plaintext (.txt, .md, .markdown, .html), PDF
+          (.pdf), CSV (.csv), XLSX (.xlsx). Tối đa 50 MB.
         </p>
 
         {error && (
@@ -118,14 +181,23 @@ export function DocumentUploadModal({
           </div>
         )}
 
-        {success && (
-          <div className="mb-4 p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 rounded-xl text-xs text-emerald-600 dark:text-emerald-400">
-            {success}
+        {infoMsg && (
+          <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl text-xs text-blue-700 dark:text-blue-300">
+            {infoMsg}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="border-2 border-dashed border-zinc-300 dark:border-zinc-700 rounded-xl p-6 text-center hover:border-blue-500 transition-colors">
+          <div
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors ${
+              isDragging
+                ? "border-blue-500 bg-blue-50/50 dark:bg-blue-950/20"
+                : "border-zinc-300 dark:border-zinc-700 hover:border-blue-500"
+            }`}
+          >
             <input
               type="file"
               id="file-upload"
@@ -151,7 +223,7 @@ export function DocumentUploadModal({
                   </span>{" "}
                   <span className="text-xs text-zinc-500">hoặc kéo thả vào đây</span>
                   <div className="text-[11px] text-zinc-400 mt-2">
-                    TXT, MD, HTML, PDF, CSV, XLSX (Từ chối tệp rỗng 0 bytes)
+                    TXT, MD, MARKDOWN, HTML, PDF, CSV, XLSX (Tối đa 50 MB, từ chối tệp rỗng)
                   </div>
                 </div>
               )}
@@ -176,7 +248,8 @@ export function DocumentUploadModal({
               <span className="font-semibold">Workspace:</span> {workspaceId}
             </div>
             <div>
-              <span className="font-semibold">Người tải lên (Actor):</span> {actor}
+              <span className="font-semibold">Chủ doanh nghiệp:</span>{" "}
+              {ownerUsername}
             </div>
           </div>
 
