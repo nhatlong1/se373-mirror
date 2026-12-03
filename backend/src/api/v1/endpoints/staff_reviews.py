@@ -3,6 +3,8 @@
 - GET  /staff/reviews                       : list (filter by status, pending by default)
 - GET  /staff/reviews/{review_id}           : details of one request
 - POST /staff/reviews/{review_id}/decision  : approve | edit | reject -> the graph resumes, the customer gets the reply
+                                              (widget: fetched by /chat/updates; Messenger: sent right away through the
+                                              Send API, only inside the 24-hour window, services/messenger.py)
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from api.v1.endpoints import chat
 from api.v1.endpoints.staff_tickets import get_current_workspace_id
 from core.base_schema import BaseSchema
 from core.exceptions import BadRequestError, NotFoundError
+from schemas.ticket import Channel, conversation_channel
+from services import messenger
 
 router = APIRouter()
 
@@ -49,30 +53,24 @@ class ReviewListResponse(BaseSchema):
 
 class ReviewDecisionRequest(BaseSchema):
     decision: Literal["approve", "edit", "reject"]
-    reply: str | None = Field(
-        None, description="Câu trả lời mới (bắt buộc khi edit, tuỳ chọn khi reject)"
-    )
+    reply: str | None = Field(None, description="Câu trả lời mới (bắt buộc khi edit, tuỳ chọn khi reject)")
     note: str = Field("", description="Ghi chú nội bộ của nhân viên")
 
 
 @router.get("/staff/reviews", response_model=ReviewListResponse)
 def list_reviews(
-    status: ReviewStatus | None = Query(
+    status: ReviewStatus | None = Query(  # noqa: B008
         ReviewStatus.PENDING, description="Lọc theo trạng thái; bỏ trống = tất cả"
     ),
     limit: int = Query(50, ge=1, le=200),
     workspace_id: str = Depends(get_current_workspace_id),
 ) -> ReviewListResponse:
-    reviews = chat.get_orchestrator(workspace_id).reviews.list(
-        workspace_id, status.value if status else None, limit
-    )
+    reviews = chat.get_orchestrator(workspace_id).reviews.list(workspace_id, status.value if status else None, limit)
     return ReviewListResponse(items=[ReviewOut.of(r) for r in reviews])
 
 
 @router.get("/staff/reviews/{review_id}", response_model=ReviewOut)
-def get_review(
-    review_id: str, workspace_id: str = Depends(get_current_workspace_id)
-) -> ReviewOut:
+def get_review(review_id: str, workspace_id: str = Depends(get_current_workspace_id)) -> ReviewOut:
     review = chat.get_orchestrator(workspace_id).reviews.get(review_id)
     if review is None or review.workspace_id != workspace_id:
         raise NotFoundError(detail=f"Không tìm thấy yêu cầu duyệt {review_id}")
@@ -85,12 +83,14 @@ def decide_review(
     payload: ReviewDecisionRequest,
     workspace_id: str = Depends(get_current_workspace_id),
 ) -> ReviewOut:
+    orchestrator = chat.get_orchestrator(workspace_id)
     try:
-        review = chat.get_orchestrator(workspace_id).decide(
-            review_id, payload.decision, payload.reply, payload.note
-        )
+        review = orchestrator.decide(review_id, payload.decision, payload.reply, payload.note)
     except LookupError as exc:
         raise NotFoundError(detail=str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(detail=str(exc)) from exc
+    if conversation_channel(review.session_id) == Channel.MESSENGER:
+        messenger.deliver_review_updates(workspace_id, review.session_id, orchestrator)
+        review = orchestrator.reviews.get(review_id) or review
     return ReviewOut.of(review)

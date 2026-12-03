@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import secrets
 from pathlib import Path
 
 import yaml
@@ -87,11 +86,21 @@ class WorkspaceProvisioner:
 
         widget_path = ws_dir / WIDGET_FILE
         if not widget_path.exists():
+            # Imported here: portal_settings imports core/schemas modules that import this one indirectly.
+            from schemas.portal_config import has_ai_notice
+            from services.portal_settings import new_public_key
+
+            default_greeting = (
+                f"Dạ, {name} xin chào anh/chị ạ! Em là trợ lý AI của {name}, em có thể hỗ trợ gì cho mình ạ?"
+            )
             widget_payload = {
                 "workspace_id": workspace_id,
-                "public_key": f"pk_live_{secrets.token_hex(16)}",
+                # Same format as the portal's "đổi public key" (P3-T11 S8)
+                "public_key": new_public_key(workspace_id),
                 "brand_name": name,
-                "greeting": greeting or f"Dạ, {name} xin chào anh/chị ạ! Em có thể hỗ trợ gì cho mình ạ?",
+                "assistant_name": f"Trợ lý {name}",
+                # de_tai_03 §1.5: the greeting must say the customer talks to an AI assistant (same rule as portal S6)
+                "greeting": greeting if greeting and has_ai_notice(greeting) else default_greeting,
                 "hotline": hotline or "",
                 "allowed_domains": [DEFAULT_WIDGET_HOST_DOMAIN],
                 "enabled": True,

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query
 
-from api.deps import _validate_workspace_id
+from api.deps import _validate_workspace_id, validate_widget_session_id
 from core.base_schema import BaseSchema
 from tools.ticket_service import default_ticket_service
 
@@ -31,6 +31,7 @@ def fetch_notifications(
     session_id: str = Query(..., min_length=1),
 ) -> list[NotificationOut]:
     workspace_id = _validate_workspace_id(workspace_id)
+    validate_widget_session_id(session_id)
     notes = default_ticket_service().notifier.fetch_pending(workspace_id, session_id)
     return [
         NotificationOut(

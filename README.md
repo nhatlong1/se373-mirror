@@ -174,6 +174,7 @@ Các địa chỉ khác:
 | Địa chỉ | Dùng để |
 |---|---|
 | http://localhost:3000/staff/inbox | Ticket của khách (UC-04) |
+| http://localhost:3000/portal | Portal chủ doanh nghiệp: tri thức (P3-T10) + cấu hình trợ lý, mã nhúng, fanpage, thống kê, trace (P3-T11, [`docs/PORTAL_CONFIG_DEMO_SCRIPT.md`](docs/PORTAL_CONFIG_DEMO_SCRIPT.md)) |
 | http://localhost:3000/?workspace_id=moc-mien-florist | Widget trần, chỉ để lập trình viên thử nhanh (không dùng khi demo) |
 | http://localhost:8000/docs | Swagger của backend: gọi thử API chat, API duyệt |
 | http://127.0.0.1:8010/_admin/state | Dữ liệu hiện tại của tiệm hoa: xem đơn / lịch hẹn đã đổi chưa |
@@ -196,7 +197,26 @@ Phản hồi có `reply` (câu trả lời), `handler` (use case nào trả lờ
 Danh sách tin nhắn mẫu cho từng use case, kèm kết quả mong đợi: [`docs/PHASE2.md` §5](docs/PHASE2.md#5-kịch-bản-demo).
 Kịch bản quay video đầy đủ (chuẩn bị, lời thoại, bằng chứng cho từng UC): [`docs/PHASE2_DEMO_SCRIPT.md`](docs/PHASE2_DEMO_SCRIPT.md).
 
-### 6.5. Tắt và làm lại từ đầu
+### 6.5. Kênh Messenger (fanpage thử nghiệm, Meta App chế độ development)
+
+Hướng dẫn đầy đủ, kèm cách kiểm từng tiêu chí: [`docs/MESSENGER_SETUP.md`](docs/MESSENGER_SETUP.md). Tóm tắt:
+
+1. **Fanpage thử nghiệm:** tạo trang Facebook tên hư cấu bằng tài khoản chung của nhóm.
+2. **Meta App:** developers.facebook.com → Create App → thêm sản phẩm **Messenger**. Giữ **Development mode**,
+   **không gửi App Review**. App roles → thêm tài khoản của các bạn nhắn thử làm **Tester** (chế độ development chỉ nhận
+   tin của người có vai trò trong app).
+3. **`.env`:** `MESSENGER_APP_SECRET` (App settings → Basic), `MESSENGER_VERIFY_TOKEN` (chuỗi ngẫu nhiên tự đặt),
+   `PUBLIC_BASE_URL` (địa chỉ của `cloudflared tunnel --url http://localhost:8000`) → khởi động lại backend.
+4. **Portal → 💬 Fanpage (S9):** nhập Page ID + Page access token (Messenger API Settings → Generate), dán Callback URL +
+   verify token vào Meta App → Webhooks (bật `messages`, `messaging_postbacks`), bấm **Đăng ký nhận tin nhắn**, rồi
+   **Kiểm tra kết nối** phải báo Kết nối OK.
+5. Nhắn fanpage bằng tài khoản tester → nhận lời chào có thông báo AI và câu trả lời của agent.
+
+Backend chỉ nhận request có chữ ký `X-Hub-Signature-256` đúng, chọn workspace theo Page ID, và chỉ nhắn trong 24 giờ kể
+từ tin cuối của khách (ngoài cửa sổ: chặn + ghi lý do `OUTSIDE_24H_WINDOW`). Page token mã hoá khi lưu, không bao giờ trả về
+trình duyệt, không có trong log/trace.
+
+### 6.6. Tắt và làm lại từ đầu
 
 - Tắt: bấm `Ctrl + C` trong từng terminal.
 - Xoá lịch sử chat và hàng đợi duyệt: tắt backend, xoá thư mục `backend\data\checkpoints\`, rồi bật lại.
@@ -246,6 +266,8 @@ Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết:
 | `TICKETS_DB_PATH` | File SQLite ticket (mặc định `data/tickets.db`) |
 | `PII_TRACER_URL` | Server model che PII; không tới được thì tự hạ cấp về regex |
 | `QDRANT_*`, `FS_S3_*`, `SEAWEEDFS_*`, `EMBEDDING_*` | Kho tri thức UC-02; backend kiểm tra có giá trị lúc khởi động |
+| `MESSENGER_APP_SECRET`, `MESSENGER_VERIFY_TOKEN`, `PUBLIC_BASE_URL` | Kênh Messenger (portal S9, P3-T12): chữ ký webhook, verify token, địa chỉ https công khai (tunnel) của backend |
+| `CHANNELS_DB_PATH` | File SQLite lưu fanpage + page token đã mã hoá, message id đã nhận, nhật ký gửi Messenger (mặc định `data/channels.db`, không commit) |
 
 ## 9. Quy trình làm việc nhóm
 
@@ -273,3 +295,4 @@ git push -u origin <ten-nhanh>       # rồi mở Pull Request, chờ CI xanh m�
 | Widget báo "Chưa gửi được tin nhắn" | Backend (T3) chưa chạy hoặc đã tắt; xem lỗi ở cửa sổ T3 |
 | Khách nhận "đang chờ nhân viên xem lại" mà không thấy gì thêm | Mở `/staff/reviews` để duyệt; widget tự nhận câu trả lời sau vài giây |
 | `uv sync` báo lỗi wheel `onnxruntime` | Dùng đúng Python 3.12: `uv sync --python 3.12` |
+| Nhắn fanpage mà không có trả lời | Xem [`docs/MESSENGER_SETUP.md` §5](docs/MESSENGER_SETUP.md#5-gỡ-lỗi): người nhắn chưa là tester của Meta App, tunnel đổi địa chỉ, token hết hạn... |

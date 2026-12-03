@@ -5,7 +5,10 @@ Records handling branch, UC-01 result, RAG sources, review status.
 
 from __future__ import annotations
 
-from orch_fakes import WS, FakeUC03, build, complaint, intent
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from orch_fakes import WS, FakeClassifier, FakeUC03, build, complaint, intent
 
 from agents.orchestrator import FaqAnswerer, ReviewStatus
 from agents.orchestrator.graph import BizCareOrchestrator
@@ -75,14 +78,115 @@ def test_uc02_trace_has_retrieved_documents_and_citations():
     (t,) = orch.traces
     assert t["handler"] == "uc02"
     r = t["retrieval"]
-    assert r["no_info"] is False and r["documents"][0] == {
-        "doc_id": "01-gioi-thieu-moc-mien.md",
-        "title": "Giới thiệu Mộc Miên Florist",
-        "score": 0.801,
-    }
+    assert (
+        r["no_info"] is False
+        and r["documents"][0]
+        == {
+            "doc_id": "01-gioi-thieu-moc-mien.md",
+            "version": None,  # this fake chunk has no version; real chunks carry ChunkMetadata.version
+            "title": "Giới thiệu Mộc Miên Florist",
+            "section": "Giới thiệu Mộc Miên Florist > Chi nhánh",
+            "score": 0.801,
+        }
+    )
     assert (
         r["citations"][0]["section"] == "Chi nhánh"
     )  # bỏ tên tài liệu bị lặp ở đầu mục
+    # P3-T11: the trace lists the skill each node followed (policy-answer for UC-02)
+    assert {"skill": "policy-answer", "node": "uc02"} in t["skills"]
+
+
+def test_trace_lists_nodes_skills_tokens_and_memory():
+    """de_tai_03 §4.4: each node, each skill call, token + cost, and (UC-06) the loaded history."""
+    orch, _, _ = build(
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"})
+    )
+    orch.handle("Đơn MM10131 sđt 0393826437 tới đâu rồi", "s5")
+    orch.handle("Còn đơn kia thì sao?", "s5")
+    first, second = orch.traces
+    names = [n["node"] for n in first["nodes"]]
+    assert names[:2] == ["load_context", "classify"] and "uc03" in names
+    assert names[-1] == "deliver"
+    assert all(
+        n["status"] == "success" and n["latency_ms"] >= 0 for n in first["nodes"]
+    )
+    assert {"skill": "intent-extraction", "node": "classify"} in first["skills"]
+    assert {"skill": "order-lookup", "node": "uc03"} in first["skills"]
+    assert set(first["token_usage"]) >= {
+        "total_tokens",
+        "estimated_cost_usd",
+        "llm_calls",
+    }
+    assert first["memory"] == {"history_turns": 0}
+    assert second["memory"]["history_turns"] >= 1
+
+
+def _fake_llm(n_calls: int) -> GenericFakeChatModel:
+    usage = {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
+    return GenericFakeChatModel(
+        messages=iter(
+            [AIMessage(content="ok", usage_metadata=usage) for _ in range(n_calls)]
+        )
+    )
+
+
+class LLMClassifier(FakeClassifier):
+    """Calls an LLM like the real classifier does (no explicit callbacks), then returns the scripted intent."""
+
+    def __init__(self, *outs):
+        super().__init__(*outs)
+        self.llm = _fake_llm(5)
+
+    def classify(self, message, profile, **kw):
+        self.llm.invoke(message)
+        return super().classify(message, profile, **kw)
+
+
+class UC03WithOwnTracer(FakeUC03):
+    """UC-03 passes its own tracer explicitly: its LLM calls belong to the UC-03 trace line, not the workflow."""
+
+    def __init__(self):
+        super().__init__()
+        self.llm = _fake_llm(5)
+        self.own_calls = 0
+
+    def run(self, message, session_id, run_id=None, intent_hint=None, **kw):
+        outer = self
+
+        class Own(BaseCallbackHandler):
+            def on_llm_end(self, *a, **k):
+                outer.own_calls += 1
+
+        self.llm.invoke(message, config={"callbacks": [Own()]})
+        return super().run(message, session_id, run_id, intent_hint, **kw)
+
+
+def test_workflow_token_usage_counts_nested_llm_calls_once():
+    clf = LLMClassifier(intent(["order_status"], {"order_id": "MM10131"}))
+    uc03 = UC03WithOwnTracer()
+    orch, _, _ = build(uc03=uc03)
+    orch.uc01.classifier = clf
+    orch.handle("Đơn MM10131 tới đâu rồi", "s7")
+    (t,) = orch.traces
+    # classify's call is counted here; the UC-03 call went only to UC-03's own tracer (no double count)
+    assert (
+        t["token_usage"]["llm_calls"] == 1 and t["token_usage"]["total_tokens"] == 120
+    )
+    assert t["token_usage"]["estimated_cost_usd"] > 0
+    assert uc03.own_calls == 1
+
+
+def test_paused_turn_records_await_review_as_paused():
+    orch, _, _ = build(complaint(), uc03=FakeUC03(reply="Dạ em đã ghi nhận ạ."))
+    res = orch.handle("Hoa bị dập hết, sđt 0393826437", "s6")
+    t = orch.traces[-1]
+    assert {"node": "await_review", "status": "paused"}.items() <= next(
+        n for n in t["nodes"] if n["node"] == "await_review"
+    ).items()
+    orch.decide(res.review_id, "approve")
+    d = orch.traces[-1]
+    assert [n["node"] for n in d["nodes"]][-1] == "deliver"
+    assert orch._node_log == {} and orch._inputs == {}
 
 
 def test_pending_review_and_staff_decision_are_traced():

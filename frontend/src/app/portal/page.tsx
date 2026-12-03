@@ -16,6 +16,12 @@ import { DocumentListView } from "@/components/portal/DocumentListView";
 import { DocumentUploadModal } from "@/components/portal/DocumentUploadModal";
 import { DocumentDetailDrawer } from "@/components/portal/DocumentDetailDrawer";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
+import { AssistantConfigPanel } from "@/components/portal/config/AssistantConfigPanel";
+import { BusinessConfigPanel } from "@/components/portal/config/BusinessConfigPanel";
+import { DashboardPanel } from "@/components/portal/config/DashboardPanel";
+import { FanpagePanel } from "@/components/portal/config/FanpagePanel";
+import { TraceExplorerPanel } from "@/components/portal/config/TraceExplorerPanel";
+import { WidgetEmbedPanel } from "@/components/portal/config/WidgetEmbedPanel";
 import {
   createInitialQueuedEvent,
   formatPortalStageLabel,
@@ -76,7 +82,24 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
   };
 }
 
+/** Portal sections: knowledge block (P3-T10, S2–S5) + configuration & connection block (P3-T11, S6–S11). */
+const PORTAL_TABS = [
+  { id: "kb", label: "📚 Tri thức", block: "Khối Tri thức Doanh nghiệp" },
+  { id: "assistant", label: "🤖 Trợ lý", block: "Cấu hình trợ lý" },
+  { id: "business", label: "🏪 Doanh nghiệp", block: "Cấu hình doanh nghiệp" },
+  { id: "widget", label: "🧩 Mã nhúng", block: "Mã nhúng widget" },
+  { id: "fanpage", label: "💬 Fanpage", block: "Kết nối fanpage" },
+  { id: "dashboard", label: "📊 Thống kê", block: "Dashboard & eval" },
+  { id: "traces", label: "🔍 Trace", block: "Trace explorer" },
+] as const;
+type PortalTab = (typeof PORTAL_TABS)[number]["id"];
+
+function isPortalTab(value: string | null): value is PortalTab {
+  return PORTAL_TABS.some((t) => t.id === value);
+}
+
 export default function PortalPage() {
+  const [activeTab, setActiveTab] = useState<PortalTab>("kb");
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
@@ -109,6 +132,20 @@ export default function PortalPage() {
   const sessionActiveOpsRef = useRef<Set<string>>(new Set());
   const notifiedTerminalOpsRef = useRef<Set<string>>(new Set());
   const latestEventsByOpIdRef = useRef<Map<string, OperationEvent>>(new Map());
+
+  // Tab from the URL (?tab=traces) so a section can be linked / reloaded directly
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (isPortalTab(tab)) setActiveTab(tab);
+  }, []);
+
+  const handleTabChange = (tab: PortalTab) => {
+    setActiveTab(tab);
+    const url = new URL(window.location.href);
+    if (tab === "kb") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    window.history.replaceState(null, "", url.toString());
+  };
 
   // Initialize Auth from persisted session only (never auto-login hardcoded passwords)
   useEffect(() => {
@@ -486,7 +523,7 @@ export default function PortalPage() {
             </Link>
             <span className="text-zinc-300 dark:text-zinc-700">|</span>
             <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
-              Khối Tri thức Doanh nghiệp
+              {PORTAL_TABS.find((t) => t.id === activeTab)?.block}
             </span>
           </div>
 
@@ -601,6 +638,36 @@ export default function PortalPage() {
           </div>
         ) : (
           <>
+            {/* Section tabs: S2–S5 knowledge (P3-T10), S6–S11 configuration & connection (P3-T11) */}
+            <nav
+              className="mb-5 flex gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800"
+              aria-label="Các khối của Portal"
+            >
+              {PORTAL_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => handleTabChange(tab.id)}
+                  aria-current={activeTab === tab.id ? "page" : undefined}
+                  className={`px-3 py-2 text-xs font-semibold whitespace-nowrap border-b-2 -mb-px transition-colors ${
+                    activeTab === tab.id
+                      ? "border-blue-600 text-blue-700 dark:text-blue-300"
+                      : "border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+
+            {activeTab === "assistant" && <AssistantConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+            {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+            {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+            {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+            {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+            {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+
+            {activeTab === "kb" && (
+            <>
             {/* Active Operation Banner (S3/S4/S5 status) */}
             {opBanner && (
               <div
@@ -636,6 +703,8 @@ export default function PortalPage() {
               }}
               onReindexDoc={handleReindex}
             />
+            </>
+            )}
           </>
         )}
       </main>

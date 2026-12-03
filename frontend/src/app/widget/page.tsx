@@ -1,7 +1,7 @@
 import React from "react";
 import { ChatWidget } from "@/components/widget/ChatWidget";
 import { WidgetBlockedCard } from "@/components/widget/WidgetBlockedCard";
-import { getWorkspaceProfile } from "@/config/workspaces";
+import { getWorkspaceProfile, PublicProfileOverride } from "@/config/workspaces";
 import { ENV } from "@/config/env";
 
 interface WidgetPageProps {
@@ -15,6 +15,8 @@ interface WidgetPageProps {
 
 interface SecurityCheckResult {
   allowed: boolean;
+  /** Public profile the owner set on the portal (S6/S7): name, greeting with AI notice, hotline, zalo */
+  profile?: PublicProfileOverride;
   title?: string;
   detail?: string;
   icon?: string;
@@ -61,7 +63,8 @@ async function validateWidgetSecurity(
       { cache: "no-store" }
     );
     if (response.ok) {
-      return { allowed: true };
+      const data = await response.json().catch(() => ({}));
+      return { allowed: true, profile: (data?.profile ?? {}) as PublicProfileOverride };
     }
     const errJson = await response.json().catch(() => ({}));
     const detail =
@@ -108,7 +111,7 @@ export default async function WidgetRoutePage({ searchParams }: WidgetPageProps)
 
   return (
     <main className="w-full h-screen bg-transparent overflow-hidden relative">
-      <ChatWidget workspaceId={resolvedWs} initialSessionId={session_id} />
+      <ChatWidget workspaceId={resolvedWs} initialSessionId={session_id} profileOverride={check.profile} />
     </main>
   );
 }

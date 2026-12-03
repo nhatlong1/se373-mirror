@@ -15,6 +15,7 @@ Three layers:
 non-empty values pass through unmodified so Pydantic rejects invalid input.
 """
 
+import json
 import logging
 import os
 import re
@@ -48,6 +49,15 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------------------------------------
 DEFAULT_WORKSPACE_CONFIG_DIR = REPO_ROOT / "mock_apis" / "data"
 DEFAULT_WIDGET_HOST_DOMAIN = "localhost"
+# Portal (P3-T11): channel connections, Meta Graph API, eval results the dashboard reads.
+DEFAULT_CHANNELS_DB = REPO_ROOT / "data" / "channels.db"
+DEFAULT_EVAL_RESULTS_DIR = REPO_ROOT / "evals" / "results"
+DEFAULT_GRAPH_API_BASE = "https://graph.facebook.com"
+DEFAULT_GRAPH_API_VERSION = "v24.0"
+DEFAULT_GRAPH_TIMEOUT_SECONDS = 10.0
+MAX_BRAND_VOICE_CHARS = 4000
+MAX_GREETING_CHARS = 300
+MAX_ALLOWED_DOMAINS = 20
 
 # Used only when a workspace has no brand_voice.md yet.
 DEFAULT_BRAND_VOICE = (
@@ -59,6 +69,7 @@ AGENT_FILE = "agent.yaml"
 POLICY_FILE = "policy.yaml"
 BRAND_VOICE_FILE = "brand_voice.md"
 WIDGET_FILE = "widget.json"
+META_FILE_NAME = "meta.json"
 SEALED_PREFIX = "sealed:"
 # Storage invariant shared by Qdrant collections and SeaweedFS buckets.
 WORKSPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$")
@@ -211,7 +222,9 @@ class Settings(BaseSchema):
     # Knowledge Base Startup Reconciliation
     knowledge_reconcile_on_startup: bool = Field(
         default=True,
-        description="Whether to run crash recovery and state reconciliation pass across knowledge collections on startup.",
+        description=(
+            "Whether to run crash recovery and state reconciliation pass across knowledge collections on startup."
+        ),
     )
 
     # Model providers (Dual-provider architecture: Google/Vertex AI & OpenAI-compatible)
@@ -257,10 +270,6 @@ class Settings(BaseSchema):
         repr=False,
         description="Meta/Facebook Webhook verification challenge token.",
     )
-    messenger_default_workspace_id: str | None = Field(
-        default=None,
-        description="Optional default workspace ID for verified Messenger webhook events.",
-    )
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -297,9 +306,7 @@ class Settings(BaseSchema):
             if self.embedding_task_indexing_prompt:
                 tmpl = self.embedding_task_indexing_prompt
                 if "{content}" not in tmpl:
-                    raise ValueError(
-                        "EMBEDDING_TASK_INDEXING_PROMPT must contain '{content}' placeholder."
-                    )
+                    raise ValueError("EMBEDDING_TASK_INDEXING_PROMPT must contain '{content}' placeholder.")
                 # Note: Python's str.format ignores extra unused keyword arguments.
                 # Passing both title="test" and content="test" allows {title} to remain optional
                 # while strictly verifying that no unknown placeholders exist (which would raise KeyError),
@@ -307,13 +314,9 @@ class Settings(BaseSchema):
                 try:
                     tmpl.format(title="test", content="test")
                 except KeyError as exc:
-                    raise ValueError(
-                        f"EMBEDDING_TASK_INDEXING_PROMPT contains unexpected placeholder: {exc}"
-                    ) from exc
+                    raise ValueError(f"EMBEDDING_TASK_INDEXING_PROMPT contains unexpected placeholder: {exc}") from exc
                 except Exception as exc:
-                    raise ValueError(
-                        f"EMBEDDING_TASK_INDEXING_PROMPT formatting validation failed: {exc}"
-                    ) from exc
+                    raise ValueError(f"EMBEDDING_TASK_INDEXING_PROMPT formatting validation failed: {exc}") from exc
 
             query_prompts = [
                 ("EMBEDDING_TASK_SEARCH_PROMPT", self.embedding_task_search_prompt),
@@ -338,42 +341,28 @@ class Settings(BaseSchema):
             for name, tmpl in query_prompts:
                 if tmpl:
                     if "{query}" not in tmpl:
-                        raise ValueError(
-                            f"{name} must contain '{{query}}' placeholder."
-                        )
+                        raise ValueError(f"{name} must contain '{{query}}' placeholder.")
                     try:
                         tmpl.format(query="test")
                     except KeyError as exc:
-                        raise ValueError(
-                            f"{name} contains unexpected placeholder: {exc}"
-                        ) from exc
+                        raise ValueError(f"{name} contains unexpected placeholder: {exc}") from exc
                     except Exception as exc:
-                        raise ValueError(
-                            f"{name} formatting validation failed: {exc}"
-                        ) from exc
+                        raise ValueError(f"{name} formatting validation failed: {exc}") from exc
 
         if not self.model_id or not self.model_id.strip():
             raise ValueError("MODEL_ID is required and cannot be empty.")
 
         if self.model_provider == ModelProvider.OPENAI:
             if not self.openai_api_key or not self.openai_api_key.strip():
-                raise ValueError(
-                    "OPENAI_API_KEY is required when MODEL_PROVIDER is 'openai'."
-                )
+                raise ValueError("OPENAI_API_KEY is required when MODEL_PROVIDER is 'openai'.")
             if not self.openai_base_url or not self.openai_base_url.strip():
-                raise ValueError(
-                    "OPENAI_BASE_URL is required when MODEL_PROVIDER is 'openai'."
-                )
+                raise ValueError("OPENAI_BASE_URL is required when MODEL_PROVIDER is 'openai'.")
         elif self.model_provider == ModelProvider.GEMINI:
             if not self.google_api_key or not self.google_api_key.strip():
-                raise ValueError(
-                    "GOOGLE_API_KEY is required when MODEL_PROVIDER is 'gemini'."
-                )
+                raise ValueError("GOOGLE_API_KEY is required when MODEL_PROVIDER is 'gemini'.")
         elif self.model_provider == ModelProvider.VERTEXAI:
             if not self.google_project_id or not self.google_project_id.strip():
-                raise ValueError(
-                    "GOOGLE_PROJECT_ID is required when MODEL_PROVIDER is 'vertexai'."
-                )
+                raise ValueError("GOOGLE_PROJECT_ID is required when MODEL_PROVIDER is 'vertexai'.")
 
         return self
 
@@ -430,43 +419,26 @@ def load_settings() -> Settings:
         "seaweedfs_secret_key": os.getenv("SEAWEEDFS_SECRET_KEY", ""),
         "embedding_endpoint": os.getenv("EMBEDDING_ENDPOINT", ""),
         "embedding_model": os.getenv("EMBEDDING_MODEL", ""),
-        "embedding_use_task_prompting": _env(
-            "EMBEDDING_USE_TASK_PROMPTING", allow_empty=True
-        ),
+        "embedding_use_task_prompting": _env("EMBEDDING_USE_TASK_PROMPTING", allow_empty=True),
         "embedding_task_indexing_prompt": os.getenv("EMBEDDING_TASK_INDEXING_PROMPT"),
         "embedding_task_search_prompt": os.getenv("EMBEDDING_TASK_SEARCH_PROMPT"),
         "embedding_task_qa_prompt": os.getenv("EMBEDDING_TASK_QA_PROMPT"),
-        "embedding_task_factchecking_prompt": os.getenv(
-            "EMBEDDING_TASK_FACTCHECKING_PROMPT"
-        ),
-        "embedding_task_classification_prompt": os.getenv(
-            "EMBEDDING_TASK_CLASSIFICATION_PROMPT"
-        ),
-        "embedding_task_clustering_prompt": os.getenv(
-            "EMBEDDING_TASK_CLUSTERING_PROMPT"
-        ),
-        "embedding_task_similarity_prompt": os.getenv(
-            "EMBEDDING_TASK_SIMILARITY_PROMPT"
-        ),
-        "knowledge_reconcile_on_startup": _env(
-            "KNOWLEDGE_RECONCILE_ON_STARTUP", allow_empty=True
-        ),
+        "embedding_task_factchecking_prompt": os.getenv("EMBEDDING_TASK_FACTCHECKING_PROMPT"),
+        "embedding_task_classification_prompt": os.getenv("EMBEDDING_TASK_CLASSIFICATION_PROMPT"),
+        "embedding_task_clustering_prompt": os.getenv("EMBEDDING_TASK_CLUSTERING_PROMPT"),
+        "embedding_task_similarity_prompt": os.getenv("EMBEDDING_TASK_SIMILARITY_PROMPT"),
+        "knowledge_reconcile_on_startup": _env("KNOWLEDGE_RECONCILE_ON_STARTUP", allow_empty=True),
         "model_provider": _env("MODEL_PROVIDER", allow_empty=True),
         "model_id": os.getenv("MODEL_ID", ""),
         "openai_api_key": os.getenv("OPENAI_API_KEY"),
         "openai_base_url": _env("OPENAI_BASE_URL", "OPENAI_API_BASE"),
         "google_api_key": os.getenv("GOOGLE_API_KEY"),
         "google_project_id": _env("GOOGLE_PROJECT_ID", "GOOGLE_CLOUD_PROJECT"),
-        "google_location": _env(
-            "GOOGLE_LOCATION", "GOOGLE_CLOUD_LOCATION", allow_empty=True
-        ),
+        "google_location": _env("GOOGLE_LOCATION", "GOOGLE_CLOUD_LOCATION", allow_empty=True),
         "messenger_app_secret": _env("MESSENGER_APP_SECRET", "APP_SECRET"),
         "messenger_verify_token": os.getenv("MESSENGER_VERIFY_TOKEN"),
-        "messenger_default_workspace_id": os.getenv("MESSENGER_DEFAULT_WORKSPACE_ID"),
     }
-    return Settings(
-        **{key: value for key, value in values.items() if value is not None}
-    )
+    return Settings(**{key: value for key, value in values.items() if value is not None})
 
 
 @lru_cache(maxsize=1)
@@ -496,9 +468,7 @@ class StaffHours(BaseSchema):
             start, end = (part.strip() for part in value.split("-", 1))
             hours = cls(opens=time.fromisoformat(start), closes=time.fromisoformat(end))
         except (ValueError, ValidationError) as exc:
-            raise ValueError(
-                f"staff_hours must look like 08:00-21:00, got {value!r}"
-            ) from exc
+            raise ValueError(f"staff_hours must look like 08:00-21:00, got {value!r}") from exc
         if hours.opens >= hours.closes:
             raise ValueError(f"staff_hours must open before it closes, got {value!r}")
         return hours
@@ -533,9 +503,7 @@ class WorkspaceAgentFile(BaseSchema):
     @classmethod
     def _must_be_sealed(cls, value: str | None) -> str | None:
         if value is not None and not value.startswith(SEALED_PREFIX):
-            raise ValueError(
-                "business_api_token must be sealed (run backend/scripts/seal_secret.py), never plain text"
-            )
+            raise ValueError("business_api_token must be sealed (run backend/scripts/seal_secret.py), never plain text")
         return value
 
 
@@ -568,9 +536,7 @@ class AgentConfig(BaseSchema):
     # Platform services
     pii_tracer_url: str = Field(default="http://oracle-vps-arm-1:8980", min_length=1)
     pii_tracer_timeout_seconds: float = Field(default=15.0, gt=0)
-    langsmith_endpoint: str = Field(
-        default="https://api.smith.langchain.com", min_length=1
-    )
+    langsmith_endpoint: str = Field(default="https://api.smith.langchain.com", min_length=1)
     langsmith_project: str = Field(default="helpdesk-agent-se373", min_length=1)
 
     @field_validator("staff_hours", mode="before")
@@ -587,12 +553,47 @@ def workspace_config_dir() -> Path:
     return Path(raw).resolve()
 
 
+def channels_db_path() -> Path:
+    """SQLite file of channel connections (fanpage id + sealed page token). Under data/, never committed."""
+    raw = _env("CHANNELS_DB_PATH", allow_empty=True)
+    return Path(raw.strip() if raw else DEFAULT_CHANNELS_DB).resolve()
+
+
+def eval_results_dir() -> Path:
+    """Folder the eval runner writes to (evals/results/<tag>/<stamp>/results.json); read by the eval dashboard."""
+    raw = _env("EVAL_RESULTS_DIR", allow_empty=True)
+    return Path(raw.strip() if raw else DEFAULT_EVAL_RESULTS_DIR).resolve()
+
+
+class GraphApiSettings(BaseSchema):
+    """Where and how the backend calls the Meta Graph API (fanpage connection check, Send API)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    base_url: str = Field(min_length=1)
+    version: str = Field(min_length=2)
+    timeout_seconds: float = Field(gt=0, le=60)
+
+
+def graph_api_settings() -> GraphApiSettings:
+    # Unset or blank -> BizCare default; a non-empty value goes to Pydantic as is (invalid input is rejected).
+    return GraphApiSettings(
+        base_url=_env("MESSENGER_GRAPH_API_BASE", allow_empty=True) or DEFAULT_GRAPH_API_BASE,
+        version=_env("MESSENGER_GRAPH_API_VERSION", allow_empty=True) or DEFAULT_GRAPH_API_VERSION,
+        timeout_seconds=_env("MESSENGER_GRAPH_TIMEOUT", allow_empty=True) or DEFAULT_GRAPH_TIMEOUT_SECONDS,
+    )
+
+
+def public_base_url() -> str | None:
+    """Public https address of this backend (e.g. a cloudflared / ngrok tunnel) that Meta calls for the webhook."""
+    value = _env("PUBLIC_BASE_URL", allow_empty=True)
+    return value.strip().rstrip("/") if value else None
+
+
 def workspace_file(workspace_id: str, name: str) -> Path:
     """Path of one workspace file; refuses ids that could escape the config folder."""
     if not WORKSPACE_ID_RE.match(workspace_id or ""):
-        raise ConfigError(
-            f"Invalid workspace_id {workspace_id!r}: must match {WORKSPACE_ID_RE.pattern}"
-        )
+        raise ConfigError(f"Invalid workspace_id {workspace_id!r}: must match {WORKSPACE_ID_RE.pattern}")
     return workspace_config_dir() / workspace_id / name
 
 
@@ -639,12 +640,8 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
         "max_repair_rounds": _env("MAX_REPAIR_ROUNDS", allow_empty=True),
         "kb_relevance_threshold": _env("KB_RELEVANCE_THRESHOLD", allow_empty=True),
         "compaction_turn_threshold": _env("COMPACTION_TURN_THRESHOLD", allow_empty=True),
-        "compaction_message_threshold": _env(
-            "COMPACTION_MESSAGE_THRESHOLD", allow_empty=True
-        ),
-        "profile_retention_days": _env(
-            "CUSTOMER_PROFILE_RETENTION_DAYS", allow_empty=True
-        ),
+        "compaction_message_threshold": _env("COMPACTION_MESSAGE_THRESHOLD", allow_empty=True),
+        "profile_retention_days": _env("CUSTOMER_PROFILE_RETENTION_DAYS", allow_empty=True),
         "staff_hours": _env("STAFF_HOURS", allow_empty=True),
         "pii_tracer_url": _env("PII_TRACER_URL", allow_empty=True),
         "pii_tracer_timeout_seconds": _env("PII_TRACER_TIMEOUT", allow_empty=True),
@@ -673,9 +670,7 @@ def require_configured_workspace(workspace_id: str) -> None:
     if workspace_id in configured_workspaces():
         return
     logger.warning("Rejected unknown workspace_id %r", workspace_id)
-    raise ConfigError(
-        f"Unknown workspace_id {workspace_id!r}: no workspace directory is configured"
-    )
+    raise ConfigError(f"Unknown workspace_id {workspace_id!r}: no workspace directory is configured")
 
 
 def load_policy(workspace_id: str) -> dict[str, Any]:
@@ -693,13 +688,35 @@ def load_policy(workspace_id: str) -> dict[str, Any]:
 
 
 def load_brand_voice(workspace_id: str) -> str:
-    """The workspace's brand voice (brand_voice.md), or the platform default voice."""
+    """The workspace's brand voice (brand_voice.md), or the platform default voice.
+
+    The assistant name the owner sets on the portal (widget.json `assistant_name`) is added as one more line,
+    so the agent introduces itself with that name. Read on every call: a portal change applies to the next reply.
+    """
     path = workspace_file(workspace_id, BRAND_VOICE_FILE)
+    voice = DEFAULT_BRAND_VOICE
     if path.is_file():
         text = path.read_text(encoding="utf-8").strip()
         if text:
-            return text
-    return DEFAULT_BRAND_VOICE
+            voice = text
+    name = assistant_name(workspace_id)
+    if name:
+        voice += f"\n- Tên trợ lý: {name} (dùng khi tự giới thiệu với khách)."
+    return voice
+
+
+def assistant_name(workspace_id: str) -> str:
+    """Assistant display name from the workspace's widget.json, or "" when unset/unreadable."""
+    path = workspace_file(workspace_id, WIDGET_FILE)
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("assistant_name") or "").strip()
 
 
 def configured_workspaces() -> list[str]:
@@ -707,11 +724,7 @@ def configured_workspaces() -> list[str]:
     found: set[str] = set()
     root = workspace_config_dir()
     if root.is_dir():
-        found.update(
-            p.name
-            for p in root.iterdir()
-            if p.is_dir() and WORKSPACE_ID_RE.match(p.name)
-        )
+        found.update(p.name for p in root.iterdir() if p.is_dir() and WORKSPACE_ID_RE.match(p.name))
     for item in (os.getenv("WORKSPACE_API_URLS") or "").split(","):
         workspace_id = item.split("=", 1)[0].strip()
         if workspace_id:

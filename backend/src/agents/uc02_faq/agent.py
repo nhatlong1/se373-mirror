@@ -72,6 +72,7 @@ def _chunk_to_eval_dict(hit: RetrievedChunk) -> dict[str, Any]:
     meta = hit.chunk_metadata
     return {
         "doc_id": meta.doc_id,
+        "version": meta.version,
         "title": meta.title,
         "section": meta.location,
         "location": meta.location,
@@ -118,14 +119,25 @@ class FaqAgent:
         self._structured = None
         self._business_name = business_name
         self.top_k = top_k
-        self.relevance_threshold = cfg.kb_relevance_threshold if relevance_threshold is None else relevance_threshold
+        # None = read agent.yaml on every question, so a threshold the owner changes on the portal applies
+        # to the next question without a restart (the app keeps one FaqAgent per workspace).
+        self._relevance_threshold = relevance_threshold
         # 1 initial draft plus up to max_repair_rounds repair attempts based on validator errors
         self.max_attempts = 1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
         self.coalesce = coalesce
         self.max_chunks_per_doc = max_chunks_per_doc
-        self._brand_voice: str | None = None
 
     # ------------------------------------------------------------------ parts
+    @property
+    def relevance_threshold(self) -> float:
+        if self._relevance_threshold is not None:
+            return self._relevance_threshold
+        return load_agent_config(self.workspace_id).kb_relevance_threshold
+
+    @relevance_threshold.setter
+    def relevance_threshold(self, value: float | None) -> None:
+        self._relevance_threshold = value
+
     @property
     def business_name(self) -> str:
         if self._business_name is None:
@@ -134,9 +146,8 @@ class FaqAgent:
 
     @property
     def brand_voice(self) -> str:
-        if self._brand_voice is None:
-            self._brand_voice = load_brand_voice(self.workspace_id)
-        return self._brand_voice
+        # Read on every answer (small file): a brand voice edited on the portal applies to the next reply.
+        return load_brand_voice(self.workspace_id)
 
     @property
     def structured(self):
@@ -147,7 +158,8 @@ class FaqAgent:
 
     @staticmethod
     def build_query(question: str, history: list[str]) -> str:
-        """Short follow-up questions ("còn size 42 thì sao?") are joined with the previous question so retrieval stays on topic."""
+        """Short follow-up questions ("còn size 42 thì sao?") are joined with the previous question
+        so retrieval stays on topic."""
         q = (question or "").strip()
         if history and len(q.split()) <= SHORT_FOLLOWUP_WORDS:
             return f"{history[-1]} {q}".strip()
@@ -181,7 +193,8 @@ class FaqAgent:
         return out
 
     def _draft_with_retry(self, question, history, sources, problems) -> CitedAnswerDraft | None:
-        """Transient errors (network, proxy, slow library loading) are retried exactly once; only a second failure returns 'no information yet'."""
+        """Transient errors (network, proxy, slow library loading) are retried exactly once;
+        only a second failure returns 'no information yet'."""
         try:
             return self._draft(question, history, sources, problems)
         except Exception as exc:  # noqa: BLE001

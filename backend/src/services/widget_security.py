@@ -72,9 +72,13 @@ def get_workspace_security_config(workspace_id: str) -> WorkspaceSecurityConfig 
     if not path.is_file():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
+    public_key = str(data.get("public_key") or "").strip()
+    # No key = widget not activated yet: the owner gets one on the portal (S8)
+    if not public_key:
+        return None
     return WorkspaceSecurityConfig(
         workspace_id=str(data.get("workspace_id") or clean_ws),
-        public_key=str(data["public_key"]),
+        public_key=public_key,
         allowed_domains=[str(d) for d in data.get("allowed_domains", [])],
     )
 
