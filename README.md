@@ -174,6 +174,7 @@ Các địa chỉ khác:
 | Địa chỉ | Dùng để |
 |---|---|
 | http://localhost:3000/staff/inbox | Ticket của khách (UC-04) |
+| http://localhost:3000/portal | Portal chủ doanh nghiệp: tri thức (P3-T10) + cấu hình trợ lý, mã nhúng, fanpage, thống kê, trace (P3-T11, [`docs/PORTAL_CONFIG_DEMO_SCRIPT.md`](docs/PORTAL_CONFIG_DEMO_SCRIPT.md)) |
 | http://localhost:3000/?workspace_id=moc-mien-florist | Widget trần, chỉ để lập trình viên thử nhanh (không dùng khi demo) |
 | http://localhost:8000/docs | Swagger của backend: gọi thử API chat, API duyệt |
 | http://127.0.0.1:8010/_admin/state | Dữ liệu hiện tại của tiệm hoa: xem đơn / lịch hẹn đã đổi chưa |
@@ -246,6 +247,8 @@ Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết:
 | `TICKETS_DB_PATH` | File SQLite ticket (mặc định `data/tickets.db`) |
 | `PII_TRACER_URL` | Server model che PII; không tới được thì tự hạ cấp về regex |
 | `QDRANT_*`, `FS_S3_*`, `SEAWEEDFS_*`, `EMBEDDING_*` | Kho tri thức UC-02; backend kiểm tra có giá trị lúc khởi động |
+| `MESSENGER_APP_SECRET`, `MESSENGER_VERIFY_TOKEN`, `PUBLIC_BASE_URL` | Kết nối fanpage (portal S9): chữ ký webhook, verify token, địa chỉ https công khai (tunnel) của backend |
+| `CHANNELS_DB_PATH` | File SQLite lưu fanpage + page token đã mã hoá (mặc định `data/channels.db`, không commit) |
 
 ## 9. Quy trình làm việc nhóm
 

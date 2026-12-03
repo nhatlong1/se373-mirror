@@ -188,6 +188,12 @@ def isolate_ticket_db(monkeypatch):
     default_ticket_service.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def isolate_channels_db(tmp_path, monkeypatch):
+    """Fanpage connections (portal S9) and the webhook-verified mark: keep tests off data/channels.db."""
+    monkeypatch.setenv("CHANNELS_DB_PATH", str(tmp_path / "channels.db"))
+
+
 @pytest.fixture
 def tenant_headers() -> dict[str, str]:
     """Provide standard tenant workspace headers."""
@@ -203,9 +209,7 @@ def request_id_headers() -> dict[str, str]:
 def inprocess_api(workspace: str) -> tuple[BusinessApiClient, Store]:
     store = Store(workspace, ":memory:")
     http = TestClient(create_app(workspace, store))
-    return BusinessApiClient(
-        "http://testserver", http_client=http, sleep=lambda _: None
-    ), store
+    return BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None), store
 
 
 @pytest.fixture()

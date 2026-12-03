@@ -28,6 +28,7 @@ from typing import Any, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
@@ -40,6 +41,7 @@ from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
+from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
 from utils.text import mask_phones
 
@@ -123,6 +125,34 @@ INTENT_TRACE_KEYS = (
     "entities",
 )
 
+# Which skill contract (skills/<name>/SKILL.md) each workflow node follows (de_tai_03 §4.4: "từng lần gọi skill").
+NODE_SKILLS = {
+    "classify": "intent-extraction",
+    "uc02": "policy-answer",
+    "uc03": "order-lookup",
+    "uc08_review": "reply-review",
+}
+TICKET_SKILL = "ticket-triage"
+
+
+def skills_used(
+    nodes: list[dict[str, Any]], details: dict[str, Any]
+) -> list[dict[str, str]]:
+    out = [
+        {"skill": NODE_SKILLS[n["node"]], "node": n["node"]}
+        for n in nodes
+        if n.get("node") in NODE_SKILLS
+    ]
+    touched_ticket = any(
+        isinstance(o, dict)
+        and isinstance(o.get("data"), dict)
+        and "ticket" in o["data"]
+        for o in details.get("tool_outputs") or []
+    )
+    if touched_ticket:
+        out.append({"skill": TICKET_SKILL, "node": "uc03"})
+    return out
+
 
 def workflow_trace(
     workspace_id: str,
@@ -134,6 +164,9 @@ def workflow_trace(
     paused: bool,
     reply: str,
     latency_ms: int,
+    nodes: list[dict[str, Any]] | None = None,
+    token_usage: dict[str, Any] | None = None,
+    history_turns: int | None = None,
 ) -> dict[str, Any]:
     """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
     details = state.get("details") or {}
@@ -164,6 +197,14 @@ def workflow_trace(
         },
         "final_response": reply,
     }
+    if nodes is not None:
+        record["nodes"] = nodes
+        record["skills"] = skills_used(nodes, details)
+    if token_usage is not None:
+        record["token_usage"] = token_usage
+    if history_turns is not None:
+        # UC-06: how many earlier customer messages of this conversation were loaded as context
+        record["memory"] = {"history_turns": history_turns}
     if details.get("uc08_review"):
         record["uc08_review"] = details["uc08_review"]
         record["review_verdict"] = details["uc08_review"].get("final_verdict")
@@ -189,7 +230,9 @@ def workflow_trace(
             "documents": [
                 {
                     "doc_id": d.get("doc_id"),
+                    "version": d.get("version"),
                     "title": titles.get(d.get("doc_id")) or d.get("section"),
+                    "section": d.get("section"),
                     "score": round(float(d["dense_score"]), 3)
                     if d.get("dense_score") is not None
                     else d.get("score"),
@@ -263,6 +306,8 @@ class BizCareOrchestrator:
         # Tin nhắn gốc + lịch sử của lượt đang chạy, theo run_id. Không đưa vào state của graph để
         # checkpoint không chứa PII thô (cùng nguyên tắc với memory/sanitizer).
         self._inputs: dict[str, dict[str, Any]] = {}
+        # Nodes that ran in each turn (name, latency, status), written into the workflow trace (đề §4.4).
+        self._node_log: dict[str, list[dict[str, Any]]] = {}
         self.graph = self._build()
 
     # ------------------------------------------------------------------ lazy parts (cần LLM)
@@ -279,19 +324,52 @@ class BizCareOrchestrator:
         return self._faq
 
     # ------------------------------------------------------------------ graph
+    def _timed(self, name: str, fn: Callable[[TurnState], dict[str, Any]]):
+        """Wrap a node so its name, latency and outcome go into the turn's node log."""
+
+        def run(state: TurnState) -> dict[str, Any]:
+            started = time.perf_counter()
+            status = "success"
+            try:
+                return fn(state)
+            except GraphBubbleUp:  # interrupt(): the turn waits for staff review
+                status = "paused"
+                raise
+            except Exception:
+                status = "error"
+                raise
+            finally:
+                self._node_log.setdefault(state["run_id"], []).append(
+                    {
+                        "node": name,
+                        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                        "status": status,
+                    }
+                )
+
+        return run
+
     def _build(self):
         g = StateGraph(TurnState)
-        g.add_node("load_context", self._load_context)
-        g.add_node("classify", self._classify)
-        g.add_node("uc01_reply", self._uc01_reply)
-        g.add_node("uc02", self._uc02)
-        g.add_node("uc03", self._uc03)
+        nodes: dict[str, Callable[[TurnState], dict[str, Any]]] = {
+            "load_context": self._load_context,
+            "classify": self._classify,
+            "uc01_reply": self._uc01_reply,
+            "uc02": self._uc02,
+            "uc03": self._uc03,
+        }
         if self.enable_reviewer:
-            g.add_node("uc08_review", self._uc08_review)
-        g.add_node("check_review", self._check_review)
-        g.add_node("open_review", self._open_review)
-        g.add_node("await_review", self._await_review)
-        g.add_node("deliver", self._deliver)
+            nodes["uc08_review"] = self._uc08_review
+        nodes.update(
+            {
+                "check_review": self._check_review,
+                "open_review": self._open_review,
+                "await_review": self._await_review,
+                "deliver": self._deliver,
+            }
+        )
+        for name, fn in nodes.items():
+            g.add_node(name, self._timed(name, fn))
 
         g.add_edge(START, "load_context")
         g.add_conditional_edges(
@@ -337,6 +415,7 @@ class BizCareOrchestrator:
         config = self._config(session_id, run_id)
         is_resumed = self.memory.has_state(session_id)
         self._inputs[run_id] = {"message": message, "history": []}
+        tokens = TokenUsageCounter()
         try:
             state: TurnState = self.graph.invoke(
                 {
@@ -345,11 +424,12 @@ class BizCareOrchestrator:
                     "run_id": run_id,
                     "message_masked": sanitize_text(message),
                 },
-                config,
+                {**config, "callbacks": [tokens]},
                 durability="sync",
             )
         finally:
-            self._inputs.pop(run_id, None)
+            history_turns = len(self._inputs.pop(run_id, {}).get("history") or [])
+            nodes = self._node_log.pop(run_id, [])
         paused = self._is_paused(config)
         details = state.get("details") or {}
         reply = HOLDING_REPLY if paused else state.get("reply", "")
@@ -363,6 +443,9 @@ class BizCareOrchestrator:
                 paused=paused,
                 reply=reply,
                 latency_ms=round((time.perf_counter() - started) * 1000),
+                nodes=nodes,
+                token_usage=tokens.as_dict(),
+                history_turns=history_turns,
             )
         )
         return TurnResult(
@@ -394,17 +477,21 @@ class BizCareOrchestrator:
             raise ValueError(
                 f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt"
             )
-        self.graph.invoke(
-            Command(
-                resume={
-                    "decision": decision,
-                    "reply": (reply or "").strip(),
-                    "note": note,
-                }
-            ),
-            config,
-            durability="sync",
-        )
+        try:
+            self.graph.invoke(
+                Command(
+                    resume={
+                        "decision": decision,
+                        "reply": (reply or "").strip(),
+                        "note": note,
+                    }
+                ),
+                config,
+                durability="sync",
+            )
+        finally:
+            nodes = self._node_log.pop(review.run_id, [])
+            self._inputs.pop(review.run_id, None)
         self._write_trace(
             {
                 "run_id": review.run_id,
@@ -418,6 +505,7 @@ class BizCareOrchestrator:
                     "status": decision,
                     "reason": review.reason,
                 },
+                "nodes": nodes,
                 "tool_calls": [],
                 "final_response": (reply or "").strip() if decision == "edit" else None,
             }

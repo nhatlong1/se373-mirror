@@ -19,6 +19,7 @@ from api.v1.endpoints.chat import get_orchestrator
 from core.config import configured_workspaces, get_settings
 from core.exceptions import BadRequestError, ForbiddenError
 from schemas.ticket import Channel
+from services.fanpage import SELF_TEST_CHALLENGE_PREFIX, record_webhook_verified
 from tools.ticket_service import default_ticket_service
 
 logger = logging.getLogger("bizcare.api.webhook")
@@ -189,6 +190,9 @@ def verify_messenger_webhook(request: Request) -> Response:
         and hub_verify_token
         and hmac.compare_digest(hub_verify_token, expected_token)
     ):
+        # Portal S9 shows when Meta last verified the webhook; its own reachability test is not counted.
+        if not (hub_challenge or "").startswith(SELF_TEST_CHALLENGE_PREFIX):
+            record_webhook_verified()
         return Response(content=hub_challenge or "", media_type="text/plain")
 
     raise ForbiddenError(detail="Verification token mismatch")

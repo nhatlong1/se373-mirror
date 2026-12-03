@@ -352,7 +352,8 @@ def test_workspace_provisioner_writes_config_files(monkeypatch, tmp_path):
         WorkspaceProvisioner().provision(
             workspace_id="sen-hong-bakery",
             name="Tiệm Bánh Sen Hồng",
-            greeting="Chào mừng đến Sen Hồng!",
+            # The greeting must say it is an AI assistant (de_tai_03 §1.5, P3-T11); otherwise the default one is used.
+            greeting="Chào mừng đến Sen Hồng! Em là trợ lý AI của tiệm.",
             hotline="0901234567",
         )
     )
@@ -368,7 +369,7 @@ def test_workspace_provisioner_writes_config_files(monkeypatch, tmp_path):
     assert widget_data["public_key"].startswith("pk_live_")
     assert len(widget_data["public_key"]) > len("pk_live_")
     assert widget_data["brand_name"] == "Tiệm Bánh Sen Hồng"
-    assert widget_data["greeting"] == "Chào mừng đến Sen Hồng!"
+    assert widget_data["greeting"] == "Chào mừng đến Sen Hồng! Em là trợ lý AI của tiệm."
     assert widget_data["hotline"] == "0901234567"
     assert widget_data["allowed_domains"] == [DEFAULT_WIDGET_HOST_DOMAIN]
     assert widget_data["enabled"] is True
