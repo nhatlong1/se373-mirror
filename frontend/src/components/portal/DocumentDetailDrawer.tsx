@@ -4,15 +4,32 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { portalKbService } from "@/services/portalKbService";
-import { AuditEvent, DocumentManifest, DocumentMetadata } from "@/types/portal";
+import {
+  AuditEvent,
+  DocumentManifest,
+  DocumentMetadata,
+  OperationEvent,
+} from "@/types/portal";
+import {
+  formatPortalStageLabel,
+  getFileExtension,
+  isEditableTextDoc,
+  isTerminalOperationStatus,
+  resolveDocumentPortalStatus,
+} from "@/components/portal/portalStatus";
 
 interface DocumentDetailDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   workspaceId: string;
   docId: string | null;
-  onEditClick: (docId: string, version: number) => void;
+  latestOp?: OperationEvent | null;
+  onEditClick: (docId: string, version: number, latestVersion: number) => void;
   onReindexClick: (docId: string) => void;
+}
+
+function isTextPreviewable(docId: string): boolean {
+  return isEditableTextDoc(docId) || getFileExtension(docId) === ".csv";
 }
 
 export function DocumentDetailDrawer({
@@ -20,6 +37,7 @@ export function DocumentDetailDrawer({
   onClose,
   workspaceId,
   docId,
+  latestOp,
   onEditClick,
   onReindexClick,
 }: DocumentDetailDrawerProps) {
@@ -34,6 +52,12 @@ export function DocumentDetailDrawer({
 
   const loadVersionContent = useCallback(
     async (v: number, targetDocId: string) => {
+      if (!isTextPreviewable(targetDocId)) {
+        setVersionContent(
+          "(Tệp định dạng nhị phân PDF/XLSX — không hỗ trợ xem trước trực tiếp dạng văn bản thuần)"
+        );
+        return;
+      }
       setContentLoading(true);
       try {
         const text = await portalKbService.readVersionContent(
@@ -44,7 +68,7 @@ export function DocumentDetailDrawer({
         setVersionContent(text);
       } catch {
         setVersionContent(
-          "(Không thể xem trước nội dung tệp nhị phân hoặc đã xảy ra lỗi tải)"
+          "(Không thể xem trước nội dung tệp hoặc đã xảy ra lỗi tải)"
         );
       } finally {
         setContentLoading(false);
@@ -53,66 +77,69 @@ export function DocumentDetailDrawer({
     [workspaceId]
   );
 
-  useEffect(() => {
-    if (isOpen && docId) {
-      setLoading(true);
-      setError(null);
-      setVersionContent(null);
-      setSelectedVersion(null);
-      setAuditEvents([]);
+  const terminalOpKey =
+    latestOp && isTerminalOperationStatus(latestOp.status)
+      ? `${latestOp.op_id}:${latestOp.status}:${latestOp.seq}`
+      : "";
 
-      Promise.all([
-        portalKbService.getDocument(workspaceId, docId),
-        portalKbService.listVersions(workspaceId, docId).catch(() => []),
-        portalKbService.listAuditEvents(workspaceId, docId).catch(() => []),
-      ])
-        .then(([docManifest, vers, audits]) => {
-          setManifest(docManifest);
-          setVersions(vers);
-          setAuditEvents(audits);
-          const v = docManifest.active_version || docManifest.latest_version || 1;
-          setSelectedVersion(v);
-          loadVersionContent(v, docId);
-        })
-        .catch((err: unknown) => {
-          setError(
-            err instanceof Error ? err.message : "Không thể tải chi tiết tài liệu"
-          );
-        })
-        .finally(() => {
+  useEffect(() => {
+    if (!isOpen || !docId) return;
+
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setVersionContent(null);
+    setSelectedVersion(null);
+    setAuditEvents([]);
+
+    Promise.all([
+      portalKbService.getDocument(workspaceId, docId),
+      portalKbService.listVersions(workspaceId, docId).catch(() => []),
+      portalKbService.listAuditEvents(workspaceId, docId).catch(() => []),
+    ])
+      .then(([docManifest, vers, audits]) => {
+        if (cancelled) return;
+        setManifest(docManifest);
+        setVersions(vers);
+        setAuditEvents(audits);
+        const v = docManifest.active_version || docManifest.latest_version || 1;
+        setSelectedVersion(v);
+        loadVersionContent(v, docId);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error ? err.message : "Không thể tải chi tiết tài liệu"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) {
           setLoading(false);
-        });
-    }
-  }, [isOpen, docId, workspaceId, loadVersionContent]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, docId, workspaceId, terminalOpKey, loadVersionContent]);
 
   if (!isOpen || !docId) return null;
 
-  const lowerDocId = docId.toLowerCase();
-  const isPlaintext =
-    lowerDocId.endsWith(".txt") ||
-    lowerDocId.endsWith(".md") ||
-    lowerDocId.endsWith(".markdown") ||
-    lowerDocId.endsWith(".html");
+  const isPlaintext = isEditableTextDoc(docId);
+  const isDeleted = (manifest?.state || "").toUpperCase() === "DELETED";
 
   const activeMeta: DocumentMetadata | null =
     versions.find((v) => v.version === manifest?.active_version) ||
     (versions.length > 0 ? versions[versions.length - 1] : null);
 
-  const portalStatus = manifest
-    ? (
-        manifest.index_status ||
-        (manifest.state === "ACTIVE"
-          ? "indexed"
-          : manifest.state === "RETRACTED"
-          ? "retracted"
-          : manifest.state === "STORED"
-          ? "pending"
-          : manifest.state.toLowerCase())
-      ).toLowerCase()
-    : "pending";
+  const resolved = manifest
+    ? resolveDocumentPortalStatus(manifest, latestOp)
+    : { status: "pending" as const };
 
-  const errorMessage =
-    manifest?.error_reason || manifest?.last_error?.message || null;
+  const errorMessage = resolved.errorReason || manifest?.last_error?.message || null;
+  const errorStage = resolved.errorStage || manifest?.last_error?.stage || null;
+  const errorAt = resolved.errorAt || manifest?.last_error?.at || null;
+  const stageText = formatPortalStageLabel(resolved.stage);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm">
@@ -146,34 +173,48 @@ export function DocumentDetailDrawer({
         ) : manifest ? (
           <div className="flex-1 overflow-y-auto p-5 space-y-6">
             {/* Quick Actions */}
-            <div className="flex items-center gap-2">
-              {isPlaintext && (
+            {!isDeleted && (
+              <div className="flex items-center gap-2">
+                {isPlaintext && (
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      onEditClick(
+                        docId,
+                        manifest.active_version || manifest.latest_version || 1,
+                        manifest.latest_version || manifest.active_version || 1
+                      )
+                    }
+                  >
+                    ✏️ Sửa FAQ / Chính sách
+                  </Button>
+                )}
                 <Button
                   size="sm"
-                  onClick={() =>
-                    onEditClick(
-                      docId,
-                      manifest.active_version || manifest.latest_version || 1
-                    )
-                  }
+                  variant="outline"
+                  onClick={() => onReindexClick(docId)}
                 >
-                  ✏️ Sửa FAQ / Chính sách
+                  🔄 Index lại
                 </Button>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => onReindexClick(docId)}
-              >
-                🔄 Index lại
-              </Button>
-            </div>
+              </div>
+            )}
 
             {/* Error reason banner if index failed */}
-            {portalStatus === "failed" && errorMessage && (
-              <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-600 dark:text-red-400">
-                <span className="font-semibold">Lỗi index gần nhất:</span>{" "}
-                {errorMessage}
+            {resolved.status === "failed" && errorMessage && (
+              <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-600 dark:text-red-400 space-y-1">
+                <div>
+                  <span className="font-semibold">Lỗi index gần nhất:</span>{" "}
+                  {errorMessage}
+                </div>
+                {(errorStage || errorAt) && (
+                  <div className="text-[11px] text-red-500/90 dark:text-red-400/80">
+                    {errorStage ? `Giai đoạn: ${errorStage}` : ""}
+                    {errorStage && errorAt ? " • " : ""}
+                    {errorAt
+                      ? `Thời điểm: ${new Date(errorAt).toLocaleString("vi-VN")}`
+                      : ""}
+                  </div>
+                )}
               </div>
             )}
 
@@ -187,20 +228,34 @@ export function DocumentDetailDrawer({
                   <span className="text-zinc-400">Trạng thái Index (S4):</span>{" "}
                   <Badge
                     variant={
-                      portalStatus === "indexed"
+                      resolved.status === "indexed"
                         ? "success"
-                        : portalStatus === "failed"
+                        : resolved.status === "failed"
                         ? "danger"
+                        : resolved.status === "deleted"
+                        ? "info"
                         : "warning"
                     }
                   >
-                    {portalStatus.toUpperCase()} ({manifest.state})
+                    {resolved.status.toUpperCase()}
+                    {resolved.status === "indexing" && stageText
+                      ? ` - ${stageText}`
+                      : ` (${manifest.state})`}
                   </Badge>
                 </div>
                 <div>
                   <span className="text-zinc-400">Phiên bản hiện tại:</span>{" "}
-                  <span className="font-bold">v{manifest.active_version}</span>{" "}
-                  (mới nhất: v{manifest.latest_version})
+                  {manifest.active_version > 0 ? (
+                    <>
+                      <span className="font-bold">v{manifest.active_version}</span>{" "}
+                      (mới nhất: v{manifest.latest_version})
+                    </>
+                  ) : (
+                    <span>
+                      Chưa active (mới nhất:{" "}
+                      <span className="font-bold">v{manifest.latest_version}</span>)
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="text-zinc-400">Tên tệp gốc:</span>{" "}
@@ -232,7 +287,7 @@ export function DocumentDetailDrawer({
               <div className="pt-2 border-t border-zinc-200 dark:border-zinc-700 text-[11px]">
                 <span className="text-zinc-400">SHA-256:</span>{" "}
                 <code className="text-zinc-600 dark:text-zinc-400 break-all select-all">
-                  {activeMeta?.sha256 || manifest.active_sha256}
+                  {activeMeta?.sha256 || manifest.active_sha256 || manifest.latest_sha256}
                 </code>
               </div>
             </div>
@@ -265,14 +320,22 @@ export function DocumentDetailDrawer({
                       </tr>
                     ) : (
                       versions.map((ver) => {
+                        const stateUpper = (manifest.state || "").toUpperCase();
                         const isActiveVersion =
                           ver.version === manifest.active_version &&
-                          manifest.state === "ACTIVE";
+                          stateUpper === "ACTIVE";
                         const verStatus = isActiveVersion
                           ? "active"
-                          : manifest.state === "RETRACTED" &&
+                          : stateUpper === "RETRACTED" &&
                             ver.version === manifest.active_version
                           ? "retracted"
+                          : stateUpper === "DELETED"
+                          ? "deleted"
+                          : ver.version === manifest.latest_version &&
+                            stateUpper === "STORED"
+                          ? resolved.status === "failed"
+                            ? "failed"
+                            : "pending"
                           : "superseded";
 
                         return (
@@ -296,6 +359,10 @@ export function DocumentDetailDrawer({
                                 className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                                   verStatus === "active"
                                     ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400"
+                                    : verStatus === "failed"
+                                    ? "bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400"
+                                    : verStatus === "pending"
+                                    ? "bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400"
                                     : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
                                 }`}
                               >
@@ -329,7 +396,9 @@ export function DocumentDetailDrawer({
               <div className="flex items-center justify-between mb-2">
                 <span className="font-semibold text-xs">
                   Xem trước nội dung (Phiên bản v
-                  {selectedVersion ?? manifest.active_version})
+                  {selectedVersion ??
+                    (manifest.active_version || manifest.latest_version || 1)}
+                  )
                 </span>
                 {contentLoading && (
                   <span className="text-[11px] text-zinc-400">

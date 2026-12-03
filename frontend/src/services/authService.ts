@@ -5,17 +5,52 @@ const TOKEN_KEY = "bizcare_auth_token";
 const USER_KEY = "bizcare_auth_user";
 const WORKSPACE_KEY = "bizcare_active_workspace";
 
-async function parseApiError(response: Response, fallback: string): Promise<string> {
+interface InvalidParamItem {
+  name?: unknown;
+  reason?: unknown;
+}
+
+interface ErrorPayload {
+  error?: {
+    detail?: unknown;
+    invalid_params?: unknown;
+  };
+  detail?: unknown;
+}
+
+function cleanValidationReason(reason: string): string {
+  const trimmed = reason.trim();
+  const prefix = "Value error, ";
+  if (trimmed.startsWith(prefix)) {
+    return trimmed.slice(prefix.length).trim();
+  }
+  return trimmed;
+}
+
+export async function parseApiError(
+  response: Response,
+  fallback: string
+): Promise<string> {
   try {
-    const data = await response.json();
+    const data = (await response.json()) as ErrorPayload;
     if (data && typeof data === "object") {
-      const errObj = (data as { error?: { detail?: unknown }; detail?: unknown }).error;
+      const errObj = data.error;
+      if (errObj && Array.isArray(errObj.invalid_params) && errObj.invalid_params.length > 0) {
+        const reasons: string[] = [];
+        for (const item of errObj.invalid_params as InvalidParamItem[]) {
+          if (item && typeof item.reason === "string" && item.reason.trim()) {
+            reasons.push(cleanValidationReason(item.reason));
+          }
+        }
+        if (reasons.length > 0) {
+          return reasons.join("; ");
+        }
+      }
       if (errObj && typeof errObj.detail === "string" && errObj.detail.trim()) {
         return errObj.detail;
       }
-      const directDetail = (data as { detail?: unknown }).detail;
-      if (typeof directDetail === "string" && directDetail.trim()) {
-        return directDetail;
+      if (typeof data.detail === "string" && data.detail.trim()) {
+        return data.detail;
       }
     }
   } catch {
@@ -138,7 +173,9 @@ export const authService = {
     });
 
     if (!response.ok) {
-      throw new Error(await parseApiError(response, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn"));
+      throw new Error(
+        await parseApiError(response, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn")
+      );
     }
 
     const user: User = await response.json();

@@ -1,3 +1,36 @@
+export type DocumentState =
+  | "NONE"
+  | "STORED"
+  | "ACTIVE"
+  | "RETRACTED"
+  | "DELETED";
+
+export type OperationKind =
+  | "ingest"
+  | "index"
+  | "rollback"
+  | "retract"
+  | "delete"
+  | "ingest_directory";
+
+export type OperationStage =
+  | "ACCEPTED"
+  | "PARSED"
+  | "EMBEDDED"
+  | "STORED"
+  | "ACTIVE"
+  | "RETRACTED"
+  | "DELETED";
+
+export type OperationStatus =
+  | "QUEUED"
+  | "RUNNING"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "UNCHANGED"
+  | "SKIPPED"
+  | "CANCELLED";
+
 export type PortalIndexStatus =
   | "pending"
   | "indexing"
@@ -9,12 +42,10 @@ export type PortalIndexStatus =
 export interface IndexDocumentEntry {
   doc_id: string;
   doc_key: string;
-  state: "NONE" | "STORED" | "ACTIVE" | "RETRACTED" | "DELETED" | string;
+  state: DocumentState | string;
   active_version: number;
   latest_version: number;
   updated_at: string;
-  index_status?: PortalIndexStatus | string | null;
-  error_reason?: string | null;
 }
 
 export interface DirectoryIndex {
@@ -54,7 +85,7 @@ export interface DocumentManifest {
   doc_id: string;
   doc_key: string;
   doc_type: string;
-  state: string;
+  state: DocumentState | string;
   latest_version: number;
   latest_sha256: string;
   active_version: number;
@@ -67,8 +98,6 @@ export interface DocumentManifest {
   deleted_at?: string | null;
   deleted_by?: string | null;
   last_error?: DocumentError | null;
-  index_status?: PortalIndexStatus | string | null;
-  error_reason?: string | null;
 }
 
 export interface AuditEvent {
@@ -84,29 +113,44 @@ export interface AuditEvent {
   detail: Record<string, unknown>;
 }
 
+export interface OperationErrorInfo {
+  code: string;
+  message: string;
+}
+
 export interface OperationHandle {
   op_id: string;
-  kind: string;
+  kind: OperationKind | string;
   workspace_id: string;
-  doc_id?: string | null;
+  doc_id: string;
   parent_id?: string | null;
-  status: string;
+  status: OperationStatus | string;
   submitted_at: string;
 }
 
 export interface OperationEvent {
   op_id: string;
-  kind?: string;
-  status: string;
-  stage: string;
-  stage_index?: number;
-  stage_count?: number;
+  parent_id?: string | null;
+  kind: OperationKind | string;
   workspace_id: string;
-  doc_id?: string | null;
-  seq?: number;
+  doc_id: string;
+  seq: number;
   at: string;
-  error?: {
-    code?: string;
-    message?: string;
-  } | null;
+  status: OperationStatus | string;
+  stage: OperationStage | string;
+  stage_index: number;
+  stage_count: number;
+  progress?: [number, number] | null;
+  failed_stage?: OperationStage | string | null;
+  error?: OperationErrorInfo | null;
+  doc_state?: DocumentState | string | null;
+  version?: number | null;
+}
+
+export interface ResolvedPortalStatus {
+  status: PortalIndexStatus;
+  stage?: string | null;
+  errorReason?: string | null;
+  errorStage?: string | null;
+  errorAt?: string | null;
 }
