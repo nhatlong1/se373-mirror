@@ -228,6 +228,18 @@ class ConnectionCheck(BaseSchema):
     detail: str = ""
 
 
+class MessengerSendView(BaseSchema):
+    """One attempt to send to Messenger (P3-T12), as S9 shows it. No message text, no token."""
+
+    at: str
+    kind: str  # greeting | reply | review_reply | ticket_update | notice | manual
+    status: str  # sent | blocked | failed
+    reason: str | None = None  # e.g. OUTSIDE_24H_WINDOW, GRAPH_ERROR
+    detail: str = ""
+    recipient: str  # last digits of the customer's page-scoped id
+    run_id: str | None = None
+
+
 class FanpageView(BaseSchema):
     """What the portal may show. Has no token field at all, only whether one is saved."""
 
@@ -245,6 +257,9 @@ class FanpageView(BaseSchema):
     last_check_at: str | None = None
     last_check_ok: bool | None = None
     last_checks: list[ConnectionCheck] = Field(default_factory=list)
+    # P3-T12: real traffic on the channel, newest first.
+    last_message_at: str | None = None
+    recent_sends: list[MessengerSendView] = Field(default_factory=list)
 
 
 class FanpageCheckResult(BaseSchema):

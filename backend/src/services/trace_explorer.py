@@ -4,7 +4,8 @@ One customer message = one run_id. A run can have several JSONL lines in traces/
 - the workflow line written by the orchestrator (node "workflow": nodes, UC-01 result, UC-02 retrieval,
   UC-08 review, skills, workflow token usage),
 - the UC-03 line written by its tracer (tool calls with arguments/result/latency, ticket branch, UC-03 tokens),
-- a "review_decision" line when staff approve / edit / reject the turn later.
+- a "review_decision" line when staff approve / edit / reject the turn later,
+- a "channel_send" line per Messenger send of the run (P3-T12: send_message sent / blocked / failed).
 This module merges them per run. It only ever opens the file of the workspace it is given; the endpoint
 decides which workspace the caller may read (de_tai_03 §4.4). Lines were PII-masked before being written.
 
@@ -22,13 +23,13 @@ from pathlib import Path
 from typing import Any
 
 from observability.storage import get_trace_root
+from schemas.ticket import conversation_channel
 
 logger = logging.getLogger("bizcare.trace_explorer")
 
 TRACE_FILE = "trace.jsonl"
 TICKET_TOOLS = frozenset({"create_ticket", "update_ticket", "get_ticket", "list_tickets"})
 PREVIEW_CHARS = 140
-MESSENGER_SESSION_PREFIX = "messenger-"
 
 
 def _workspace_file(workspace_id: str) -> Path:
@@ -68,6 +69,8 @@ def _kind(rec: dict[str, Any]) -> str:
         return "workflow"
     if node == "review_decision":
         return "review_decision"
+    if node == "channel_send":
+        return "channel_send"
     return "uc03"
 
 
@@ -163,6 +166,24 @@ def _review(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _deliveries(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What each Messenger send of the run did (send_message output: status, reason, detail)."""
+    out: list[dict[str, Any]] = []
+    for rec in records:
+        if _kind(rec) != "channel_send":
+            continue
+        for call in rec.get("tool_calls") or []:
+            if isinstance(call, dict) and isinstance(call.get("output"), dict):
+                out.append(
+                    {
+                        "timestamp": rec.get("timestamp"),
+                        "kind": (call.get("arguments") or {}).get("kind"),
+                        **call["output"],
+                    }
+                )
+    return out
+
+
 def _status(records: list[dict[str, Any]], review: dict[str, Any]) -> str:
     if any(r.get("status") == "error" or r.get("error") for r in records):
         return "error"
@@ -182,10 +203,13 @@ def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
         (uc03.get("intent_classification") or {}).get("primary_intent") if not wf else None
     )
     conversation_id = str(first.get("conversation_id") or "")
+    deliveries = _deliveries(records)
     return {
         "run_id": run_id,
         "conversation_id": conversation_id,
-        "channel": "messenger" if conversation_id.startswith(MESSENGER_SESSION_PREFIX) else "widget",
+        "channel": str(conversation_channel(conversation_id)),
+        # Messenger only: did the last answer of the run reach the customer (sent / blocked / failed).
+        "delivery": deliveries[-1].get("status") if deliveries else None,
         "timestamp": min(str(r.get("timestamp") or "") for r in records),
         "handler": wf.get("handler") or ("uc03" if uc03 else (kinds.get("review_decision") or {}).get("handler", "")),
         "use_cases": use_cases(records),
@@ -238,6 +262,8 @@ def _nodes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for rec in records:
         kind = _kind(rec)
+        if kind == "channel_send":
+            continue  # shown as the send_message tool call
         if kind in ("workflow", "review_decision"):
             for n in rec.get("nodes") or []:
                 if isinstance(n, dict):
@@ -278,6 +304,7 @@ def run_detail(workspace_id: str, run_id: str) -> dict[str, Any] | None:
         "ticket_branch": uc03.get("ticket_branch") or [],
         "money_guard": uc03.get("money_guard"),
         "confirmations": uc03.get("confirmations") or [],
+        "deliveries": _deliveries(records),
         "errors": [str(r.get("error")) for r in records if r.get("error")],
         "input_message": wf.get("input_message") or uc03.get("input_message"),
         "final_response": (kinds.get("review_decision") or {}).get("final_response") or wf.get("final_response"),

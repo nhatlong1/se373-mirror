@@ -11,6 +11,7 @@ from core.config import WORKSPACE_ID_RE
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from schemas.auth import User, UserRole
 from schemas.common import TenantContext
+from schemas.ticket import Channel, conversation_channel
 from services.auth import AuthService, get_auth_service
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
@@ -44,6 +45,18 @@ def _validate_workspace_id(raw_id: str) -> str:
             ],
         )
     return cleaned_id
+
+
+def validate_widget_session_id(session_id: str) -> str:
+    """Widget endpoints take the session id from the browser. A Messenger conversation id
+    ("messenger-<PSID>", created only by the verified webhook) is refused, so a browser can never read or
+    take over a Messenger customer's conversation, replies or tickets (P3-T12)."""
+    if conversation_channel(session_id.strip()) != Channel.WIDGET:
+        raise BadRequestError(
+            detail="session_id này thuộc kênh Messenger, widget không được dùng.",
+            invalid_params=[{"name": "session_id", "reason": "Reserved for the Messenger channel"}],
+        )
+    return session_id
 
 
 def get_tenant_context(

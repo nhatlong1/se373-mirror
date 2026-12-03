@@ -11,6 +11,10 @@ de_tai_03 §1.5.2): MESSENGER_APP_SECRET verifies the signature of webhook POSTs
 Meta's webhook handshake (GET hub.challenge). When that handshake succeeds the webhook endpoint calls
 `record_webhook_verified()`, which is what S9 shows as "webhook đã xác minh".
 
+The same file keeps the Messenger traffic of P3-T12 (services/messenger.py): message ids already taken
+(duplicates and replays are dropped) and one row per send attempt (sent / blocked / failed + reason, never the
+text or the token), so S9 shows what really happened on the channel.
+
 STRICT CONSTRAINT: No regular expressions are used in this module.
 """
 
@@ -41,6 +45,7 @@ from schemas.portal_config import (
     FanpageCheckResult,
     FanpageUpdate,
     FanpageView,
+    MessengerSendView,
 )
 from security.sealed import SealBroken, seal, unseal
 
@@ -68,7 +73,32 @@ CREATE TABLE IF NOT EXISTS platform_events (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- P3-T12: Messenger messages already taken (Meta re-delivers an event until it gets 200; a replay is dropped).
+CREATE TABLE IF NOT EXISTS messenger_events (
+    mid TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    page_id TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messenger_events_ws ON messenger_events (workspace_id, received_at);
+-- P3-T12: every attempt to send to Messenger (sent / blocked / failed + reason). Never the text or the token.
+CREATE TABLE IF NOT EXISTS messenger_outbound (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    detail TEXT,
+    run_id TEXT,
+    ref TEXT,
+    chars INTEGER NOT NULL,
+    message_ids TEXT,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messenger_outbound_ws ON messenger_outbound (workspace_id, at);
 """
+RECENT_SENDS = 8
 
 
 def _now() -> str:
@@ -190,6 +220,56 @@ class FanpageStore:
         row = self._run(lambda db: db.execute("SELECT value FROM platform_events WHERE key = ?", (key,)).fetchone())
         return str(row["value"]) if row else None
 
+    # ------------------------------------------------------------------ Messenger traffic (P3-T12)
+    def claim_message(self, mid: str, workspace_id: str, page_id: str) -> bool:
+        """True the first time a message id is seen; False for a re-delivery or a replay."""
+        inserted = self._run(
+            lambda db: db.execute(
+                "INSERT OR IGNORE INTO messenger_events (mid, workspace_id, page_id, received_at) "
+                "VALUES (?, ?, ?, ?)",
+                (mid, workspace_id, page_id, _now()),
+            ).rowcount
+        )
+        return bool(inserted)
+
+    def last_message_at(self, workspace_id: str) -> str | None:
+        row = self._run(
+            lambda db: db.execute(
+                "SELECT MAX(received_at) AS at FROM messenger_events WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        )
+        return str(row["at"]) if row and row["at"] else None
+
+    def log_send(self, row: dict[str, Any]) -> None:
+        columns = (
+            "workspace_id",
+            "recipient",
+            "kind",
+            "status",
+            "reason",
+            "detail",
+            "run_id",
+            "ref",
+            "chars",
+            "message_ids",
+            "at",
+        )
+        self._run(
+            lambda db: db.execute(
+                f"INSERT INTO messenger_outbound ({', '.join(columns)}) " f"VALUES ({', '.join('?' for _ in columns)})",
+                tuple(row.get(c) for c in columns),
+            )
+        )
+
+    def recent_sends(self, workspace_id: str, limit: int = RECENT_SENDS) -> list[sqlite3.Row]:
+        return self._run(
+            lambda db: db.execute(
+                "SELECT * FROM messenger_outbound WHERE workspace_id = ? ORDER BY id DESC LIMIT ?",
+                (workspace_id, limit),
+            ).fetchall()
+        )
+
 
 @cache
 def _store_for(path: str) -> FanpageStore:
@@ -218,6 +298,12 @@ def workspace_for_page(page_id: str) -> str | None:
     return get_store().owner_of_page(page_id.strip())
 
 
+def connected_page_id(workspace_id: str) -> str | None:
+    """The fanpage a workspace sends from (the Send API is called on /{page_id}/messages)."""
+    row = get_store().get(workspace_id)
+    return str(row["page_id"]) if row else None
+
+
 def record_webhook_verified() -> None:
     """Called by the webhook GET handshake. A storage error must never break Meta's verification."""
     try:
@@ -230,6 +316,19 @@ def record_webhook_verified() -> None:
 def _settings_flags() -> tuple[bool, bool]:
     settings = get_settings()
     return bool(settings.messenger_app_secret), bool(settings.messenger_verify_token)
+
+
+def _send_view(row: sqlite3.Row) -> MessengerSendView:
+    recipient = str(row["recipient"])
+    return MessengerSendView(
+        at=row["at"],
+        kind=row["kind"],
+        status=row["status"],
+        reason=row["reason"],
+        detail=row["detail"] or "",
+        recipient="…" + recipient[-4:],  # the portal only needs to tell customers apart
+        run_id=row["run_id"],
+    )
 
 
 def callback_url() -> str | None:
@@ -248,6 +347,8 @@ def get_view(workspace_id: str) -> FanpageView:
         app_secret_configured=app_secret,
         verify_token_configured=verify_token,
         webhook_verified_at=store.event(WEBHOOK_VERIFIED_KEY),
+        last_message_at=store.last_message_at(workspace_id),
+        recent_sends=[_send_view(r) for r in store.recent_sends(workspace_id)],
     )
     if row is None:
         return view
@@ -292,12 +393,12 @@ def disconnect(workspace_id: str) -> FanpageView:
     return get_view(workspace_id)
 
 
-def _make_client() -> httpx.Client:
+def graph_client() -> httpx.Client:
     gs = graph_api_settings()
     return httpx.Client(base_url=f"{gs.base_url.rstrip('/')}/{gs.version}", timeout=gs.timeout_seconds)
 
 
-def _graph_error(resp: httpx.Response, token: str) -> str:
+def graph_error(resp: httpx.Response, token: str) -> str:
     try:
         message = str((resp.json().get("error") or {}).get("message") or "")
     except ValueError:
@@ -331,7 +432,7 @@ def check_connection(workspace_id: str, client: httpx.Client | None = None) -> F
     )
 
     own_client = client is None
-    http = client or _make_client()
+    http = client or graph_client()
     try:
         if token:
             try:
@@ -359,7 +460,7 @@ def check_connection(workspace_id: str, client: httpx.Client | None = None) -> F
                             key="page_token",
                             label="Token hợp lệ và đúng fanpage",
                             ok=False,
-                            detail=_graph_error(resp, token),
+                            detail=graph_error(resp, token),
                         )
                     )
                 resp = _graph_get(http, f"/{page_id}/subscribed_apps", token)
@@ -385,7 +486,7 @@ def check_connection(workspace_id: str, client: httpx.Client | None = None) -> F
                             key="page_subscribed",
                             label="Fanpage đã đăng ký nhận sự kiện tin nhắn",
                             ok=False,
-                            detail=_graph_error(resp, token),
+                            detail=graph_error(resp, token),
                         )
                     )
             except httpx.HTTPError as exc:
@@ -433,7 +534,7 @@ def subscribe_page(workspace_id: str, client: httpx.Client | None = None) -> Fan
     if row is None or token is None:
         raise BadRequestError(detail="Cần lưu Page ID và token trước khi đăng ký nhận tin nhắn.")
     own_client = client is None
-    http = client or _make_client()
+    http = client or graph_client()
     try:
         resp = http.post(
             f"/{row['page_id']}/subscribed_apps",
@@ -441,7 +542,7 @@ def subscribe_page(workspace_id: str, client: httpx.Client | None = None) -> Fan
             headers={"Authorization": f"Bearer {token}"},
         )
         if resp.status_code != 200:
-            raise BadRequestError(detail=_graph_error(resp, token))
+            raise BadRequestError(detail=graph_error(resp, token))
     except httpx.HTTPError as exc:
         raise BadRequestError(detail=f"Không gọi được Meta Graph API: {type(exc).__name__}") from exc
     finally:

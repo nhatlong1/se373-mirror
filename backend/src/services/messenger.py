@@ -1,0 +1,620 @@
+"""Messenger channel adapter (P3-T12): webhook events in, Send API out.
+
+de_tai_03 §5.b, BizCare §5.2 (webhook, signature, Send API), §4.1 node 6 (answer on the channel the customer
+used; Messenger only inside the 24-hour window), §4.3 send_message (only after the reviewer / guardrails).
+
+    Meta ── POST /api/webhook/messenger ──► webhook.py: X-Hub-Signature-256 checked first (403 when missing / wrong)
+        intake()        page id of each entry -> workspace (the fanpage the owner connected on portal S9, never
+                        anything the customer typed); a message id already taken is dropped (Meta re-delivers
+                        until it gets 200, a replayed request is dropped the same way). Meta gets 200 at once.
+        handle_event()  in the background, one message of a customer at a time:
+                        record the customer's message (opens the 24-hour window) -> AI notice + how to reach staff
+                        on a new conversation -> the same workflow as the widget (UC-01 ... UC-08), conversation id
+                        "messenger-<PSID>" -> send_text(reply)
+    send_text()         the only way out to Messenger. Right before every call it checks the 24-hour window: outside
+                        it the message is BLOCKED with reason OUTSIDE_24H_WINDOW (de_tai_03 §1.5.2: no proactive
+                        messages, no message tags). Calls POST /{page-id}/messages with messaging_type RESPONSE and
+                        the page token from services.fanpage in the Authorization header (never in a URL, log or
+                        trace). Every attempt (sent / blocked / failed + reason) is a row in channels.db
+                        (messenger_outbound, shown on S9) and a log line; with a run id also a trace line
+                        (node "channel_send", tool call send_message), so the run shows whether it reached the customer.
+
+What staff decide later goes out the same way, still only inside the window: replies they approve / edit /
+reject in the review queue (deliver_review_updates) and ticket status updates (deliver_notification, plugged
+into TicketNotifier by default_ticket_service).
+
+STRICT CONSTRAINT: No regular expressions are used in this module.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+import httpx
+
+from core.config import load_agent_config
+from schemas.portal_config import has_ai_notice
+from schemas.ticket import (
+    MESSENGER_SESSION_PREFIX,
+    Channel,
+    Notification,
+    NotificationStatus,
+)
+from services import fanpage
+from services.portal_settings import get_assistant_config, public_profile
+from tools.ticket_notify import OUTSIDE_24H_WINDOW, messenger_window_open
+from tools.ticket_service import default_ticket_service
+from tools.ticket_store import TicketStoreUnavailable
+
+logger = logging.getLogger("bizcare.messenger")
+
+MAX_TEXT_CHARS = 2000  # Send API: one text message holds at most 2000 characters
+MESSAGING_TYPE = "RESPONSE"  # an answer inside the 24-hour window; message tags are never used
+
+# Fixed platform texts (written by code, never by the LLM).
+UNSUPPORTED_REPLY = (
+    "Dạ, hiện em chỉ đọc được tin nhắn dạng chữ. Anh/chị nhắn giúp em nội dung cần hỗ trợ bằng chữ nhé ạ."
+)
+ERROR_REPLY = "Dạ, hệ thống của em đang gặp sự cố nên chưa trả lời được. Anh/chị nhắn lại sau ít phút giúp em nhé ạ."
+EMPTY_REPLY = "Dạ, em đã nhận được tin nhắn của anh/chị ạ."
+
+
+class EventKind(StrEnum):
+    TEXT = "text"
+    POSTBACK = "postback"  # the customer tapped a button (e.g. "Get Started"): its title is read as text
+    UNSUPPORTED = "unsupported"  # sticker, image, file...: the agent only reads text
+
+
+class SendKind(StrEnum):
+    GREETING = "greeting"  # AI notice + how to reach staff, first message of a conversation
+    REPLY = "reply"  # the workflow's answer to the customer's message
+    REVIEW_REPLY = "review_reply"  # the answer staff approved / edited / rejected later
+    TICKET_UPDATE = "ticket_update"  # staff changed the status of the customer's ticket
+    NOTICE = "notice"  # fixed platform text (message type not supported, system error)
+    MANUAL = "manual"  # scripts/messenger_send.py
+
+
+class SendStatus(StrEnum):
+    SENT = "sent"
+    BLOCKED = "blocked"  # not allowed (outside the 24-hour window): Meta is not called at all
+    FAILED = "failed"  # allowed, but it did not reach the customer
+
+
+class SendReason(StrEnum):
+    OUTSIDE_24H_WINDOW = OUTSIDE_24H_WINDOW
+    PAGE_NOT_CONNECTED = "PAGE_NOT_CONNECTED"
+    NO_PAGE_TOKEN = "NO_PAGE_TOKEN"
+    GRAPH_ERROR = "GRAPH_ERROR"
+    NETWORK_ERROR = "NETWORK_ERROR"
+    EMPTY_TEXT = "EMPTY_TEXT"
+
+
+@dataclass(frozen=True)
+class InboundEvent:
+    """One customer message of a verified webhook payload."""
+
+    page_id: str
+    psid: str  # page-scoped id of the customer
+    kind: EventKind
+    text: str
+    mid: str = ""  # Meta's message id ("" when Meta sends none: then it cannot be de-duplicated)
+
+    @property
+    def conversation_id(self) -> str:
+        return conversation_id_for(self.psid)
+
+
+@dataclass(frozen=True)
+class SendOutcome:
+    status: SendStatus
+    reason: SendReason | None = None
+    detail: str = ""
+    message_ids: tuple[str, ...] = ()
+    latency_ms: float = 0.0
+
+    @property
+    def sent(self) -> bool:
+        return self.status == SendStatus.SENT
+
+
+@dataclass
+class Intake:
+    """What the webhook does with one verified request."""
+
+    accepted: list[tuple[str, InboundEvent]] = field(default_factory=list)
+    duplicates: int = 0
+    unrouted: int = 0  # from a page no workspace has connected
+
+
+# Workspace id -> its BizCareOrchestrator (api.v1.endpoints.chat.get_orchestrator; tests pass a fake).
+OrchestratorFor = Callable[[str], Any]
+
+
+def conversation_id_for(psid: str) -> str:
+    return MESSENGER_SESSION_PREFIX + psid
+
+
+def psid_of(conversation_id: str | None) -> str | None:
+    if conversation_id and conversation_id.startswith(MESSENGER_SESSION_PREFIX):
+        return conversation_id[len(MESSENGER_SESSION_PREFIX) :] or None
+    return None
+
+
+# ---------------------------------------------------------------------------------------------- webhook -> events
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _event(page_id: str, item: dict[str, Any]) -> InboundEvent | None:
+    sender = item.get("sender")
+    psid = str(sender.get("id") or "").strip() if isinstance(sender, dict) else ""
+    if not psid or psid == page_id:  # the page's own messages
+        return None
+    message = item.get("message")
+    if isinstance(message, dict):
+        if message.get("is_echo"):
+            return None
+        text = str(message.get("text") or "").strip()
+        kind = EventKind.TEXT if text else EventKind.UNSUPPORTED
+        return InboundEvent(page_id, psid, kind, text, str(message.get("mid") or ""))
+    postback = item.get("postback")
+    if isinstance(postback, dict):
+        text = str(postback.get("title") or postback.get("payload") or "").strip()
+        timestamp = str(item.get("timestamp") or "")
+        mid = str(postback.get("mid") or "") or (f"postback-{psid}-{timestamp}" if timestamp else "")
+        kind = EventKind.POSTBACK if text else EventKind.UNSUPPORTED
+        return InboundEvent(page_id, psid, kind, text, mid)
+    return None  # delivery / read receipts, reactions...
+
+
+def parse_events(payload: dict[str, Any]) -> list[InboundEvent]:
+    """Customer messages of a verified payload. Echoes, receipts and events without a sender are left out."""
+    if payload.get("object") != "page":
+        return []
+    events: list[InboundEvent] = []
+    for entry in _dicts(payload.get("entry")):
+        page_id = str(entry.get("id") or "").strip()
+        for item in _dicts(entry.get("messaging")):
+            event = _event(page_id, item)
+            if event is not None:
+                events.append(event)
+    return events
+
+
+def intake(payload: dict[str, Any]) -> Intake:
+    """Which events of a verified request to handle, and for which workspace."""
+    out = Intake()
+    store = fanpage.get_store()
+    for event in parse_events(payload):
+        workspace_id = fanpage.workspace_for_page(event.page_id) if event.page_id else None
+        if workspace_id is None:
+            out.unrouted += 1
+            logger.warning(
+                "Messenger event dropped: page %s is not connected to any workspace",
+                event.page_id or "?",
+            )
+            continue
+        if event.mid and not store.claim_message(event.mid, workspace_id, event.page_id):
+            out.duplicates += 1
+            logger.info("Messenger message %s already taken: dropped", event.mid)
+            continue
+        out.accepted.append((workspace_id, event))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- one message
+_conversation_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _conversation_lock(key: str) -> threading.Lock:
+    with _locks_guard:
+        return _conversation_locks.setdefault(key, threading.Lock())
+
+
+def _last_inbound(workspace_id: str, conversation_id: str) -> datetime | None:
+    """When the customer last wrote (the ticket DB keeps it for every channel). Unknown -> None -> blocked."""
+    try:
+        return default_ticket_service().store.last_inbound(workspace_id, conversation_id)
+    except TicketStoreUnavailable as exc:
+        logger.error("Cannot read the customer's last message time: %s", exc)
+        return None
+
+
+def greeting_text(workspace_id: str) -> str:
+    """First message of a Messenger conversation (de_tai_03 §1.5.5): the portal greeting, which tells the customer
+    they talk to an AI assistant, and how to reach staff (same wording as the widget's welcome message)."""
+    try:
+        greeting = get_assistant_config(workspace_id).greeting.strip()
+        profile = public_profile(workspace_id)
+    except Exception as exc:  # noqa: BLE001 - a broken config file must not stop the reply
+        logger.warning("Cannot read the greeting of %s: %s", workspace_id, exc)
+        greeting, profile = "", {}
+    if not has_ai_notice(greeting):
+        greeting = (greeting + " Em là trợ lý AI ạ.").strip()
+    channels = []
+    if profile.get("hotline"):
+        channels.append(f"gọi hotline {profile['hotline']}")
+    if profile.get("zalo"):
+        channels.append(f"nhắn Zalo {profile['zalo']}")
+    if channels:
+        return f"{greeting} Khi cần gặp nhân viên, anh/chị vui lòng {' hoặc '.join(channels)} ạ."
+    return f'{greeting} Khi cần gặp nhân viên, anh/chị nhắn "gặp nhân viên" để em ghi nhận yêu cầu ạ.'
+
+
+def handle_event(workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor) -> SendOutcome | None:
+    """One customer message, start to end. Runs after the webhook has answered Meta (background task)."""
+    try:
+        with _conversation_lock(f"{workspace_id}/{event.conversation_id}"):
+            return _handle(workspace_id, event, orchestrator_for)
+    except Exception:  # noqa: BLE001 - a background task has nobody to report to but the log
+        logger.exception(
+            "Messenger message of %s in %s was not handled",
+            event.conversation_id,
+            workspace_id,
+        )
+        return None
+
+
+def _handle(workspace_id: str, event: InboundEvent, orchestrator_for: OrchestratorFor) -> SendOutcome:
+    conversation_id = event.conversation_id
+    previous = _last_inbound(workspace_id, conversation_id)
+    default_ticket_service().record_inbound(workspace_id, conversation_id, Channel.MESSENGER)
+    if not messenger_window_open(previous, datetime.now(UTC)):
+        # New conversation, or the first message after the window closed.
+        send_text(
+            workspace_id,
+            event.psid,
+            greeting_text(workspace_id),
+            kind=SendKind.GREETING,
+        )
+    if event.kind == EventKind.UNSUPPORTED:
+        return send_text(workspace_id, event.psid, UNSUPPORTED_REPLY, kind=SendKind.NOTICE)
+    typing_on(workspace_id, event.psid)
+    try:
+        result = orchestrator_for(workspace_id).handle(message=event.text, session_id=conversation_id)
+    except Exception:  # noqa: BLE001 - the customer still gets an answer
+        logger.exception("Workflow failed for %s in %s", conversation_id, workspace_id)
+        return send_text(workspace_id, event.psid, ERROR_REPLY, kind=SendKind.NOTICE)
+    # A reply held for staff review is the holding message here; the real one follows via deliver_review_updates.
+    return send_text(
+        workspace_id,
+        event.psid,
+        result.reply or EMPTY_REPLY,
+        kind=SendKind.REPLY,
+        run_id=result.run_id,
+    )
+
+
+# ---------------------------------------------------------------------------------------------- Send API
+def plain_text(text: str) -> str:
+    """Messenger shows text as typed: drop Markdown bold markers and trailing line-break spaces."""
+    lines = [line.rstrip() for line in text.replace("**", "").split("\n")]
+    return "\n".join(lines).strip()
+
+
+def split_text(text: str, limit: int = MAX_TEXT_CHARS) -> list[str]:
+    """Pieces of at most `limit` characters, cut at a line break or a space when there is one."""
+    chunks: list[str] = []
+    rest = text.strip()
+    while len(rest) > limit:
+        cut = max(rest.rfind("\n", 0, limit), rest.rfind(" ", 0, limit))
+        if cut <= 0:
+            cut = limit
+        chunks.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip()
+    if rest:
+        chunks.append(rest)
+    return chunks
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _post(
+    http: httpx.Client,
+    path: str,
+    token: str,
+    body: dict[str, Any],
+    retries: int,
+    backoff_seconds: float = 0.3,
+) -> httpx.Response:
+    """Retry only a request that surely never reached Meta (no connection), at most `retries` more times.
+    A timeout after sending is not retried: Meta may already have delivered the message."""
+    attempt = 0
+    while True:
+        try:
+            return http.post(path, json=body, headers=_auth(token))
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if attempt >= retries:
+                raise
+            attempt += 1
+            time.sleep(backoff_seconds * attempt)
+
+
+def _deliver(workspace_id: str, psid: str, text: str, client: httpx.Client | None) -> SendOutcome:
+    page_id = fanpage.connected_page_id(workspace_id)
+    if page_id is None:
+        return SendOutcome(
+            SendStatus.FAILED,
+            SendReason.PAGE_NOT_CONNECTED,
+            "Workspace chưa kết nối fanpage (portal S9).",
+        )
+    token = fanpage.page_token(workspace_id)
+    if token is None:
+        return SendOutcome(
+            SendStatus.FAILED,
+            SendReason.NO_PAGE_TOKEN,
+            "Chưa có page token hoặc không giải mã được: nhập lại token ở portal S9.",
+        )
+    retries = load_agent_config(workspace_id).tool_max_retries
+    own_client = client is None
+    http = client or fanpage.graph_client()
+    ids: list[str] = []
+    try:
+        for chunk in split_text(text):
+            body = {
+                "recipient": {"id": psid},
+                "messaging_type": MESSAGING_TYPE,
+                "message": {"text": chunk},
+            }
+            resp = _post(http, f"/{page_id}/messages", token, body, retries)
+            if resp.status_code != 200:
+                return SendOutcome(
+                    SendStatus.FAILED,
+                    SendReason.GRAPH_ERROR,
+                    fanpage.graph_error(resp, token),
+                    tuple(ids),
+                )
+            try:
+                ids.append(str(resp.json().get("message_id") or ""))
+            except ValueError:
+                ids.append("")
+    except httpx.HTTPError as exc:
+        return SendOutcome(
+            SendStatus.FAILED,
+            SendReason.NETWORK_ERROR,
+            f"Không gọi được Send API: {type(exc).__name__}",
+            tuple(ids),
+        )
+    finally:
+        if own_client:
+            http.close()
+    return SendOutcome(SendStatus.SENT, message_ids=tuple(ids))
+
+
+def _window_detail(last_inbound: datetime | None) -> str:
+    if last_inbound is None:
+        return "Khách chưa nhắn tin nào trên Messenger: không được gửi trước (de_tai_03 §1.5.2)."
+    return (
+        f"Tin cuối của khách lúc {last_inbound.isoformat(timespec='seconds')}, đã quá 24 giờ: "
+        "Meta chỉ cho trả lời trong cửa sổ 24 giờ (de_tai_03 §1.5.2)."
+    )
+
+
+def send_text(
+    workspace_id: str,
+    psid: str,
+    text: str,
+    *,
+    kind: SendKind,
+    run_id: str | None = None,
+    ref: str | None = None,
+    last_inbound: datetime | None = None,
+    client: httpx.Client | None = None,
+) -> SendOutcome:
+    """Send one text to a Messenger customer (BizCare §4.3 send_message), only inside the 24-hour window.
+
+    `last_inbound` is when the customer last wrote; read from the ticket DB when not given.
+    """
+    started = time.perf_counter()
+    if last_inbound is None:
+        last_inbound = _last_inbound(workspace_id, conversation_id_for(psid))
+    text = plain_text(text)
+    if not text:
+        outcome = SendOutcome(SendStatus.FAILED, SendReason.EMPTY_TEXT)
+    elif not messenger_window_open(last_inbound, datetime.now(UTC)):
+        outcome = SendOutcome(
+            SendStatus.BLOCKED,
+            SendReason.OUTSIDE_24H_WINDOW,
+            _window_detail(last_inbound),
+        )
+    else:
+        outcome = _deliver(workspace_id, psid, text, client)
+    outcome = replace(outcome, latency_ms=round((time.perf_counter() - started) * 1000, 1))
+    _record(workspace_id, psid, kind, outcome, run_id=run_id, ref=ref, chars=len(text))
+    return outcome
+
+
+def typing_on(workspace_id: str, psid: str, client: httpx.Client | None = None) -> None:
+    """Best effort "typing..." bubble while the agent works; Meta clears it when the reply arrives.
+    Only called right after the customer wrote, so it is inside the window."""
+    page_id = fanpage.connected_page_id(workspace_id)
+    token = fanpage.page_token(workspace_id)
+    if page_id is None or token is None:
+        return
+    own_client = client is None
+    http = client or fanpage.graph_client()
+    try:
+        http.post(
+            f"/{page_id}/messages",
+            json={"recipient": {"id": psid}, "sender_action": "typing_on"},
+            headers=_auth(token),
+        )
+    except httpx.HTTPError:
+        pass
+    finally:
+        if own_client:
+            http.close()
+
+
+# ---------------------------------------------------------------------------------------------- log + trace
+def _record(
+    workspace_id: str,
+    psid: str,
+    kind: SendKind,
+    outcome: SendOutcome,
+    *,
+    run_id: str | None,
+    ref: str | None,
+    chars: int,
+) -> None:
+    at = datetime.now(UTC).isoformat(timespec="seconds")
+    try:
+        fanpage.get_store().log_send(
+            {
+                "workspace_id": workspace_id,
+                "recipient": psid,
+                "kind": str(kind),
+                "status": str(outcome.status),
+                "reason": str(outcome.reason) if outcome.reason else None,
+                "detail": outcome.detail,
+                "run_id": run_id,
+                "ref": ref,
+                "chars": chars,
+                "message_ids": ",".join(i for i in outcome.message_ids if i),
+                "at": at,
+            }
+        )
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Cannot log the Messenger send: %s", exc)
+    logger.log(
+        logging.INFO if outcome.sent else logging.WARNING,
+        "Messenger %s to …%s in %s (run=%s ref=%s): %s%s",
+        kind,
+        psid[-4:],
+        workspace_id,
+        run_id,
+        ref,
+        outcome.status,
+        f" {outcome.reason}: {outcome.detail}" if outcome.reason else "",
+    )
+    if run_id:
+        _trace(workspace_id, psid, kind, outcome, run_id, chars, at)
+
+
+def _trace(
+    workspace_id: str,
+    psid: str,
+    kind: SendKind,
+    outcome: SendOutcome,
+    run_id: str,
+    chars: int,
+    at: str,
+) -> None:
+    """One more line for the run in traces/<workspace>/trace.jsonl: did the answer reach the customer."""
+    from observability.storage import save_run_trace  # masks PII before writing
+
+    record: dict[str, Any] = {
+        "run_id": run_id,
+        "node": "channel_send",
+        "workspace_id": workspace_id,
+        "conversation_id": conversation_id_for(psid),
+        "timestamp": at,
+        "channel": str(Channel.MESSENGER),
+        "tool_calls": [
+            {
+                "tool_name": "send_message",
+                "arguments": {
+                    "channel": str(Channel.MESSENGER),
+                    "kind": str(kind),
+                    "chars": chars,
+                },
+                "output": {
+                    "status": str(outcome.status),
+                    "reason": str(outcome.reason) if outcome.reason else None,
+                    "detail": outcome.detail,
+                    "message_ids": [i for i in outcome.message_ids if i],
+                },
+                "latency_ms": outcome.latency_ms,
+                "status": "success" if outcome.sent else str(outcome.status),
+            }
+        ],
+    }
+    if outcome.status == SendStatus.FAILED:
+        record["error"] = f"send_message {outcome.reason}: {outcome.detail}"
+    try:
+        save_run_trace(workspace_id, record)
+    except Exception as exc:  # noqa: BLE001 - a trace failure never breaks the channel
+        logger.warning("Cannot write the send trace of %s: %s", run_id, exc)
+
+
+# ---------------------------------------------------------------------------------------------- later sends
+def deliver_review_updates(workspace_id: str, session_id: str, orchestrator: Any) -> list[SendOutcome]:
+    """Staff settled replies that were held for review: send them to the Messenger customer.
+
+    Outside the window nothing is sent: each reply is logged as blocked and stays undelivered.
+    """
+    psid = psid_of(session_id)
+    if psid is None:
+        return []
+    last = _last_inbound(workspace_id, session_id)
+    if not messenger_window_open(last, datetime.now(UTC)):
+        waiting = [
+            r
+            for r in orchestrator.reviews.list(workspace_id, None, 200)
+            if r.session_id == session_id and not r.delivered and r.status != "pending"
+        ]
+        blocked = SendOutcome(SendStatus.BLOCKED, SendReason.OUTSIDE_24H_WINDOW, _window_detail(last))
+        for review in waiting:
+            _record(
+                workspace_id,
+                psid,
+                SendKind.REVIEW_REPLY,
+                blocked,
+                run_id=review.run_id,
+                ref=review.review_id,
+                chars=len(review.final_reply or ""),
+            )
+        return [blocked] * len(waiting)
+    return [
+        send_text(
+            workspace_id,
+            psid,
+            review.final_reply,
+            kind=SendKind.REVIEW_REPLY,
+            run_id=review.run_id,
+            ref=review.review_id,
+            last_inbound=last,
+        )
+        for review in orchestrator.take_updates(session_id)
+        if review.final_reply
+    ]
+
+
+def deliver_notification(note: Notification, last_inbound: datetime | None) -> Notification:
+    """TicketNotifier's sender for Messenger: push the ticket update now, with the outcome on the notification."""
+    psid = psid_of(note.conversation_id)
+    if psid is None:
+        return note.model_copy(
+            update={
+                "status": NotificationStatus.FAILED,
+                "reason": "NOT_A_MESSENGER_CONVERSATION",
+            }
+        )
+    outcome = send_text(
+        note.workspace_id,
+        psid,
+        note.text,
+        kind=SendKind.TICKET_UPDATE,
+        ref=note.ticket_id,
+        last_inbound=last_inbound,
+    )
+    if outcome.sent:
+        return note.model_copy(
+            update={
+                "status": NotificationStatus.DELIVERED,
+                "delivered_at": datetime.now(UTC),
+            }
+        )
+    status = NotificationStatus.SKIPPED if outcome.status == SendStatus.BLOCKED else NotificationStatus.FAILED
+    return note.model_copy(update={"status": status, "reason": str(outcome.reason)})

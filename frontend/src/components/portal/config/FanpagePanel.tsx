@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
-import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
+import { ConnectionCheck, FanpageView, MessengerSend } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
 
 function CheckList({ checks }: { checks: ConnectionCheck[] }) {
@@ -15,6 +15,46 @@ function CheckList({ checks }: { checks: ConnectionCheck[] }) {
           <div>
             <div className="font-medium">{c.label}</div>
             {c.detail && <div className="text-xs text-zinc-500 break-all">{c.detail}</div>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const SEND_KIND_LABEL: Record<string, string> = {
+  greeting: "Lời chào (thông báo AI)",
+  reply: "Trả lời",
+  review_reply: "Trả lời sau khi nhân viên duyệt",
+  ticket_update: "Cập nhật ticket",
+  notice: "Thông báo hệ thống",
+  manual: "Gửi thử (script)",
+};
+
+const SEND_STATUS: Record<MessengerSend["status"], { state: "ok" | "fail" | "warn"; label: string }> = {
+  sent: { state: "ok", label: "Đã gửi" },
+  blocked: { state: "warn", label: "Bị chặn" },
+  failed: { state: "fail", label: "Lỗi" },
+};
+
+function SendList({ sends }: { sends: MessengerSend[] }) {
+  return (
+    <ul className="space-y-2">
+      {sends.map((s, i) => (
+        <li key={`${s.at}-${i}`} className="flex items-start gap-3 text-sm">
+          <StatusPill state={SEND_STATUS[s.status]?.state ?? "na"} label={SEND_STATUS[s.status]?.label ?? s.status} />
+          <div className="min-w-0">
+            <div className="font-medium">
+              {SEND_KIND_LABEL[s.kind] ?? s.kind} → khách {s.recipient}
+              <span className="ml-2 text-xs font-normal text-zinc-500">{formatDateTime(s.at)}</span>
+            </div>
+            {(s.reason || s.run_id) && (
+              <div className="text-xs text-zinc-500 break-all">
+                {s.reason && <code className="mr-2">{s.reason}</code>}
+                {s.detail}
+                {s.run_id && <span className="ml-2">run <code>{s.run_id}</code></span>}
+              </div>
+            )}
           </div>
         </li>
       ))}
@@ -129,6 +169,8 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
 
   const testWebhook = () => run("selftest", async () => setSelfTest(await portalConfigService.selfTestWebhook(workspaceId)));
 
+  const refresh = () => run("refresh", async () => apply(await portalConfigService.getFanpage(workspaceId)));
+
   return (
     <Panel
       code="S9"
@@ -137,7 +179,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
         <>
           Chỉ dùng fanpage và tài khoản thử nghiệm của nhóm; Meta App để ở chế độ development (de_tai_03 §1.5.2). Page access token
           chỉ đi một chiều trình duyệt → server, được mã hoá khi lưu và không xuất hiện trong phản hồi API, log hay trace.
-          Hướng dẫn tạo Meta App: <code>docs/PORTAL_CONFIG_DEMO_SCRIPT.md</code>.
+          Hướng dẫn tạo fanpage thử nghiệm + Meta App: <code>docs/MESSENGER_SETUP.md</code>.
         </>
       }
       actions={
@@ -283,6 +325,27 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
             </div>
             <CheckList checks={checks.list} />
           </div>
+        )}
+      </Step>
+
+      <Step n={4} title="Tin nhắn thật trên fanpage">
+        <div className="flex flex-wrap items-center gap-3 mb-3 text-sm">
+          <span>
+            Tin khách gần nhất:{" "}
+            <b>{view.last_message_at ? formatDateTime(view.last_message_at) : "chưa nhận tin nào"}</b>
+          </span>
+          <Button variant="outline" size="sm" onClick={refresh} disabled={busy !== null}>
+            {busy === "refresh" ? "Đang tải..." : "↻ Làm mới"}
+          </Button>
+        </div>
+        <div className="text-xs text-zinc-500 mb-3">
+          Nhắn vào fanpage bằng tài khoản có vai trò trong Meta App (chế độ development). Trợ lý chỉ được nhắn trong 24 giờ kể từ
+          tin cuối của khách; ngoài cửa sổ đó tin bị chặn, không gọi Meta, và ghi lý do <code>OUTSIDE_24H_WINDOW</code>.
+        </div>
+        {view.recent_sends.length > 0 ? (
+          <SendList sends={view.recent_sends} />
+        ) : (
+          <div className="text-xs text-zinc-500">Chưa gửi tin nào qua Messenger.</div>
         )}
       </Step>
     </Panel>

@@ -270,10 +270,6 @@ class Settings(BaseSchema):
         repr=False,
         description="Meta/Facebook Webhook verification challenge token.",
     )
-    messenger_default_workspace_id: str | None = Field(
-        default=None,
-        description="Optional default workspace ID for verified Messenger webhook events.",
-    )
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -441,7 +437,6 @@ def load_settings() -> Settings:
         "google_location": _env("GOOGLE_LOCATION", "GOOGLE_CLOUD_LOCATION", allow_empty=True),
         "messenger_app_secret": _env("MESSENGER_APP_SECRET", "APP_SECRET"),
         "messenger_verify_token": os.getenv("MESSENGER_VERIFY_TOKEN"),
-        "messenger_default_workspace_id": os.getenv("MESSENGER_DEFAULT_WORKSPACE_ID"),
     }
     return Settings(**{key: value for key, value in values.items() if value is not None})
 
@@ -571,7 +566,7 @@ def eval_results_dir() -> Path:
 
 
 class GraphApiSettings(BaseSchema):
-    """Where and how the backend calls the Meta Graph API (fanpage connection check)."""
+    """Where and how the backend calls the Meta Graph API (fanpage connection check, Send API)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

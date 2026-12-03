@@ -89,6 +89,18 @@ class Channel(StrEnum):
     MESSENGER = "messenger"
 
 
+# A Messenger conversation id is this prefix + the customer's page-scoped id (PSID). Only the webhook
+# creates such ids; the widget endpoints refuse them (services/messenger.py, api/v1/endpoints/chat.py).
+MESSENGER_SESSION_PREFIX = "messenger-"
+
+
+def conversation_channel(conversation_id: str | None) -> Channel:
+    """The channel a conversation runs on, read from its id."""
+    if conversation_id and conversation_id.startswith(MESSENGER_SESSION_PREFIX):
+        return Channel.MESSENGER
+    return Channel.WIDGET
+
+
 class Actor(StrEnum):
     """Who performs an action. Agent tools always act as AGENT (set by code, never by the LLM)."""
 
@@ -119,9 +131,7 @@ class TicketDraft(BaseModel):
 class Ticket(TicketDraft):
     ticket_id: str
     workspace_id: str
-    customer_ref: str = Field(
-        description="Normalized customer phone (10 digits); always masked in tool output"
-    )
+    customer_ref: str = Field(description="Normalized customer phone (10 digits); always masked in tool output")
     status: TicketStatus = TicketStatus.OPEN
     created_at: datetime
     updated_at: datetime
@@ -150,13 +160,10 @@ class BlockedTransition(BaseModel):
 
 
 class NotificationStatus(StrEnum):
-    PENDING = (
-        "pending"  # waiting in the outbox for the customer's channel to pick it up
-    )
-    DELIVERED = "delivered"  # the channel took it (the widget fetched it)
-    SKIPPED = (
-        "skipped"  # not allowed on this channel (e.g. Messenger outside the 24h window)
-    )
+    PENDING = "pending"  # waiting in the outbox for the customer's channel to pick it up
+    DELIVERED = "delivered"  # the channel took it (widget fetched / Meta accepted)
+    SKIPPED = "skipped"  # not allowed on this channel (e.g. Messenger outside the 24h window)
+    FAILED = "failed"  # allowed, but the channel refused it (e.g. Send API error)
 
 
 class Notification(BaseModel):

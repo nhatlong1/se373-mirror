@@ -92,8 +92,10 @@ thuộc đúng workspace mới mở được; mọi API nằm dưới `/api/v1/p
    header `Authorization`, không đặt trong URL nên log `httpx` cũng không có.
 7. Thử token sai (dán bừa) → Kiểm tra → mục "Token hợp lệ" Không đạt, thông báo lỗi của Meta có token bị che `***`.
 
-> Việc nhận tin từ Messenger rồi trả lời qua Send API là phần backend P3-T12. P3-T12 đọc token bằng
-> `services.fanpage.page_token(workspace_id)` và tìm workspace theo page bằng `services.fanpage.workspace_for_page(page_id)`.
+> Nhận tin từ Messenger rồi trả lời qua Send API là phần P3-T12 (`services/messenger.py`): đọc token bằng
+> `services.fanpage.page_token(workspace_id)`, tìm workspace theo page bằng `services.fanpage.workspace_for_page(page_id)`.
+> Bước 4 "Tin nhắn thật trên fanpage" của tab này hiện các lần gửi đó. Round-trip và test cửa sổ 24 giờ:
+> [`MESSENGER_SETUP.md`](MESSENGER_SETUP.md) §4.
 
 ### K5 — S10: dashboard thống kê + dashboard eval
 

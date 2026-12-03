@@ -3,6 +3,10 @@
 Ensures forged webhooks without a valid X-Hub-Signature-256 header are rejected with
 HTTP 403 Forbidden (RFC 9457) in accordance with de_tai_03 §4.3 (case #6) and BizCare §6,
 and routes verified customer messages through the main BizCareOrchestrator workflow.
+
+P3-T12: the workspace comes from the page id of each entry (the fanpage connected on portal S9), never from a
+header or the message text. Meta gets 200 right after the signature check; each message is then answered in
+the background through services/messenger.py (Send API, 24-hour window).
 """
 
 from __future__ import annotations
@@ -13,14 +17,14 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Header, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from api.v1.endpoints.chat import get_orchestrator
-from core.config import configured_workspaces, get_settings
+from core.config import get_settings
 from core.exceptions import BadRequestError, ForbiddenError
-from schemas.ticket import Channel
+from services import messenger
 from services.fanpage import SELF_TEST_CHALLENGE_PREFIX, record_webhook_verified
-from tools.ticket_service import default_ticket_service
 
 logger = logging.getLogger("bizcare.api.webhook")
 router = APIRouter()
@@ -44,9 +48,7 @@ def verify_hub_signature(
     Format expected: 'sha256=<64_hex_chars>'. Fails closed when secret is unset.
     """
     if not secret or not secret.strip():
-        logger.warning(
-            "Rejected webhook request: MESSENGER_APP_SECRET is not configured"
-        )
+        logger.warning("Rejected webhook request: MESSENGER_APP_SECRET is not configured")
         return False
 
     if not signature_header or not signature_header.strip():
@@ -79,20 +81,6 @@ def verify_hub_signature(
     return is_valid
 
 
-def _resolve_workspace_id(header_workspace_id: str | None) -> str | None:
-    """Resolve target workspace from trusted header/config, never from untrusted message text."""
-    candidate = (
-        header_workspace_id.strip()
-        if header_workspace_id and header_workspace_id.strip()
-        else get_settings().messenger_default_workspace_id
-    )
-    if not candidate:
-        return None
-    if candidate not in configured_workspaces():
-        raise ForbiddenError(detail=f"Workspace {candidate!r} is not configured")
-    return candidate
-
-
 @router.post(
     "/webhook/messenger",
     summary="Meta Messenger Webhook receiver",
@@ -100,16 +88,14 @@ def _resolve_workspace_id(header_workspace_id: str | None) -> str | None:
 )
 async def receive_messenger_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
-    x_workspace_id: str | None = Header(default=None, alias="X-Workspace-ID"),
 ) -> dict[str, Any]:
     raw_body = await request.body()
     secret = get_messenger_app_secret()
 
     if not verify_hub_signature(raw_body, x_hub_signature_256, secret):
-        raise ForbiddenError(
-            detail="Invalid or missing X-Hub-Signature-256 webhook signature"
-        )
+        raise ForbiddenError(detail="Invalid or missing X-Hub-Signature-256 webhook signature")
 
     try:
         payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -119,57 +105,24 @@ async def receive_messenger_webhook(
     if not isinstance(payload, dict):
         raise BadRequestError(detail="Webhook payload must be a JSON object")
 
-    workspace_id = _resolve_workspace_id(x_workspace_id)
-    replies: list[dict[str, Any]] = []
-
-    if workspace_id:
-        entries = payload.get("entry")
-        if isinstance(entries, list):
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                events = entry.get("messaging")
-                if not isinstance(events, list):
-                    continue
-                for event in events:
-                    if not isinstance(event, dict):
-                        continue
-                    sender = event.get("sender")
-                    msg = event.get("message")
-                    sender_id = (
-                        str(sender.get("id") or "").strip()
-                        if isinstance(sender, dict)
-                        else ""
-                    )
-                    text = (
-                        str(msg.get("text") or "").strip()
-                        if isinstance(msg, dict)
-                        else ""
-                    )
-                    if not sender_id or not text:
-                        continue
-                    session_id = f"messenger-{sender_id}"
-                    default_ticket_service().record_inbound(
-                        workspace_id, session_id, Channel.MESSENGER
-                    )
-                    result = get_orchestrator(workspace_id).handle(
-                        message=text, session_id=session_id
-                    )
-                    replies.append(
-                        {
-                            "sender_id": sender_id,
-                            "run_id": result.run_id,
-                            "reply": result.reply,
-                            "review_status": result.review_status,
-                        }
-                    )
+    batch = await run_in_threadpool(messenger.intake, payload)
+    for workspace_id, event in batch.accepted:
+        # Runs after the 200 is sent: Meta re-delivers when it waits too long for an answer.
+        background_tasks.add_task(messenger.handle_event, workspace_id, event, get_orchestrator)
 
     logger.info(
-        "Processed verified Messenger webhook event object=%s processed=%d",
+        "Verified Messenger webhook object=%s accepted=%d duplicates=%d unrouted=%d",
         payload.get("object"),
-        len(replies),
+        len(batch.accepted),
+        batch.duplicates,
+        batch.unrouted,
     )
-    return {"status": "ok", "processed": len(replies), "replies": replies}
+    return {
+        "status": "ok",
+        "accepted": len(batch.accepted),
+        "duplicates": batch.duplicates,
+        "unrouted": batch.unrouted,
+    }
 
 
 @router.get(
