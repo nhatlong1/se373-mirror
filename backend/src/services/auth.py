@@ -21,6 +21,7 @@ from pathlib import Path
 from core.config import get_settings
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from schemas.auth import (
+    SessionInfo,
     User,
     UserRole,
     WorkspaceCreateRequest,
@@ -141,6 +142,11 @@ def slugify_workspace_name(name: str) -> str:
         suffix = secrets.token_hex(3)
         slug = f"ws-{slug}-{suffix}".strip("-") if slug else f"ws-{suffix}"
     return slug
+
+
+def _session_id_for_token(token: str) -> str:
+    """Derive a short, non-reversible public identifier for a session token."""
+    return hashlib.sha256(token.encode()).hexdigest()[:12]
 
 
 class AuthService:
@@ -526,6 +532,100 @@ class AuthService:
                     full_name=row["full_name"],
                     created_at=row["created_at"],
                 )
+
+    def _purge_expired_sessions(self, cursor: sqlite3.Cursor, now: datetime) -> int:
+        """Delete sessions whose expiry has elapsed and return the number removed.
+
+        Args:
+            cursor: Active SQLite cursor bound to the sessions connection.
+            now: Current UTC timestamp used as the expiry cut-off.
+
+        Returns:
+            Count of deleted session rows.
+        """
+        # Expiry is compared as text: UTC ISO-8601 strings sort lexicographically by instant.
+        cursor.execute("DELETE FROM sessions WHERE expires_at < ?", (now.isoformat(),))
+        return cursor.rowcount
+
+    def revoke_session(self, token: str) -> bool:
+        """Delete a single session token, returning whether a session was revoked.
+
+        Args:
+            token: Raw bearer session token to revoke.
+
+        Returns:
+            True when a session row was deleted, False otherwise. Idempotent.
+        """
+        cleaned_token = token.strip()
+        if not cleaned_token:
+            return False
+
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM sessions WHERE token = ?", (cleaned_token,))
+                revoked = cursor.rowcount > 0
+                conn.commit()
+                return revoked
+
+    def revoke_all_sessions(self, user_id: str, keep_token: str | None = None) -> int:
+        """Delete all sessions for a user, optionally sparing the calling session.
+
+        Args:
+            user_id: Owner of the sessions to revoke.
+            keep_token: Optional raw token to preserve when the caller wants to stay logged in.
+
+        Returns:
+            Count of deleted session rows.
+        """
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                if keep_token is not None:
+                    cursor.execute(
+                        "DELETE FROM sessions WHERE user_id = ? AND token != ?",
+                        (user_id, keep_token),
+                    )
+                else:
+                    cursor.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                revoked = cursor.rowcount
+                conn.commit()
+                return revoked
+
+    def list_sessions(self, user_id: str, current_token: str | None = None) -> list[SessionInfo]:
+        """List active sessions for a user, marking the caller's session.
+
+        Args:
+            user_id: Owner of the sessions to list.
+            current_token: Optional raw token of the calling session.
+
+        Returns:
+            Session summaries ordered newest first. Raw tokens are never returned.
+        """
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                self._purge_expired_sessions(cursor, datetime.now(UTC))
+                cursor.execute(
+                    """
+                    SELECT token, created_at, expires_at
+                    FROM sessions
+                    WHERE user_id = ?
+                    ORDER BY created_at DESC
+                    """,
+                    (user_id,),
+                )
+                sessions = [
+                    SessionInfo(
+                        session_id=_session_id_for_token(row["token"]),
+                        created_at=row["created_at"],
+                        expires_at=row["expires_at"],
+                        is_current=(row["token"] == current_token),
+                    )
+                    for row in cursor.fetchall()
+                ]
+                conn.commit()
+                return sessions
 
     def _load_user_workspaces(self, cursor: sqlite3.Cursor, user_id: str) -> list[WorkspaceInfo]:
         """Fetch workspaces accessible to a user from database cursor."""

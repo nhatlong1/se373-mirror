@@ -113,19 +113,33 @@ def get_auth_service_dep() -> AuthService:
     return get_auth_service()
 
 
+def get_bearer_token(
+    authorization: Annotated[str | None, Header(description="Bearer token")] = None,
+) -> str | None:
+    """Extract the raw token from an Authorization Bearer header."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    return authorization[7:].strip() or None
+
+
 def get_current_user_optional(
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
-    authorization: Annotated[str | None, Header(description="Bearer token")] = None,
+    token: Annotated[str | None, Depends(get_bearer_token)],
 ) -> User | None:
     """Extract authenticated user strictly from Authorization Bearer token."""
-    token: str | None = None
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-
     if not token:
         return None
 
     return auth_service.get_user_by_token(token)
+
+
+def require_bearer_token(
+    token: Annotated[str | None, Depends(get_bearer_token)],
+) -> str:
+    """Require a non-empty bearer token for the current request."""
+    if not token:
+        raise UnauthorizedError(detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token.")
+    return token
 
 
 def get_current_user(

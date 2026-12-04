@@ -141,3 +141,30 @@ class AuthResponse(BaseSchema):
     token: str = Field(..., description="Bearer session access token")
     user: User = Field(..., description="User details")
     workspaces: list[WorkspaceInfo] = Field(default_factory=list, description="Workspaces user has access to")
+
+
+class LogoutResponse(BaseSchema):
+    """Response payload confirming the calling session was logged out."""
+
+    status: str = Field(default="logged_out", description="Logout outcome status")
+
+
+class RevokeSessionsRequest(BaseSchema):
+    """Request payload for revoking the caller's sessions."""
+
+    keep_current: bool = Field(default=True, description="Keep the calling session active")
+
+
+class RevokeSessionsResponse(BaseSchema):
+    """Response payload reporting how many sessions were revoked."""
+
+    revoked_count: int = Field(ge=0, description="Number of revoked sessions")
+
+
+class SessionInfo(BaseSchema):
+    """Session summary that never exposes the raw bearer token."""
+
+    session_id: str = Field(..., description="Short non-reversible hash of the session token")
+    created_at: str = Field(..., description="UTC ISO timestamp of session creation")
+    expires_at: str = Field(..., description="UTC ISO timestamp of session expiry")
+    is_current: bool = Field(..., description="Whether this is the calling session")

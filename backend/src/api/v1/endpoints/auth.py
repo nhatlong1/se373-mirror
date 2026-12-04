@@ -11,11 +11,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
-from api.deps import get_auth_service_dep, get_current_user
+from api.deps import get_auth_service_dep, get_current_user, require_bearer_token
 from schemas.auth import (
     AuthResponse,
     LoginRequest,
+    LogoutResponse,
     RegisterRequest,
+    RevokeSessionsRequest,
+    RevokeSessionsResponse,
+    SessionInfo,
     User,
     WorkspaceCreateRequest,
     WorkspaceInfo,
@@ -98,6 +102,61 @@ async def get_me(
 ) -> User:
     """Return profile details for the currently authenticated caller."""
     return current_user
+
+
+@router.post(
+    "/logout",
+    response_model=LogoutResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Log out and revoke the calling bearer session token",
+)
+async def logout(
+    token: Annotated[str, Depends(require_bearer_token)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+) -> LogoutResponse:
+    """Revoke the calling session token. Idempotent: unknown tokens still return 200."""
+    await asyncio.to_thread(auth_service.revoke_session, token)
+    return LogoutResponse()
+
+
+@router.get(
+    "/sessions",
+    response_model=list[SessionInfo],
+    summary="List active sessions for the authenticated user",
+)
+async def list_sessions(
+    current_user: Annotated[User, Depends(get_current_user)],
+    token: Annotated[str, Depends(require_bearer_token)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+) -> list[SessionInfo]:
+    """Return the caller's active sessions as non-reversible summaries, newest first."""
+    return await asyncio.to_thread(
+        auth_service.list_sessions,
+        current_user.user_id,
+        token,
+    )
+
+
+@router.post(
+    "/sessions/revoke",
+    response_model=RevokeSessionsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Revoke the authenticated user's sessions",
+)
+async def revoke_sessions(
+    payload: RevokeSessionsRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    token: Annotated[str, Depends(require_bearer_token)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+) -> RevokeSessionsResponse:
+    """Revoke every session of the caller, optionally keeping the calling session active."""
+    keep_token = token if payload.keep_current else None
+    revoked_count = await asyncio.to_thread(
+        auth_service.revoke_all_sessions,
+        current_user.user_id,
+        keep_token,
+    )
+    return RevokeSessionsResponse(revoked_count=revoked_count)
 
 
 # -----------------------------------------------------------------------------
