@@ -13,7 +13,7 @@ interface WidgetHeaderProps {
 
 /**
  * Chat Header with Title, Online Status, Minimize, and "Gặp nhân viên" button.
- * Features hand cursor, color transitions on hover, and active feedback states.
+ * Brand gradient matches the design tokens (#6366F1 -> #8B5CF6).
  */
 export function WidgetHeader({
   title,
@@ -23,13 +23,13 @@ export function WidgetHeader({
   onNewChat,
 }: WidgetHeaderProps) {
   return (
-    <div className="flex items-center justify-between gap-2 px-4 py-3 bg-gradient-to-r from-zinc-900 via-zinc-900 to-zinc-950 text-white border-b border-zinc-800/80 select-none">
+    <div className="flex select-none items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-r from-[#6366F1] to-[#8B5CF6] px-4 py-3 text-white">
       {/* Brand & Status Section */}
       <div className="flex min-w-0 items-center gap-2.5">
         {/* Sleek AI / Brand Avatar badge */}
-        <div className="relative shrink-0 w-8 h-8 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center shadow-inner border border-white/10">
+        <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/20 bg-white/15 shadow-inner backdrop-blur-sm">
           <svg
-            className="w-4 h-4 text-white"
+            className="h-4 w-4 text-white"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
@@ -43,24 +43,20 @@ export function WidgetHeader({
             />
           </svg>
 
-          {/* Glowing pulse online indicator dot */}
-          <span className="absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5">
-            {isOnline && (
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            )}
-            <span
-              className={`relative inline-flex rounded-full h-2.5 w-2.5 border-2 border-zinc-900 ${
-                isOnline ? "bg-emerald-500" : "bg-zinc-500"
-              }`}
-            />
-          </span>
+          {/* Solid online status dot (no infinite beacon) */}
+          <span
+            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#6d59f6] ${
+              isOnline ? "bg-emerald-400" : "bg-slate-400"
+            }`}
+            aria-hidden="true"
+          />
         </div>
 
         <div className="min-w-0">
-          <h3 className="truncate text-sm font-semibold leading-tight text-white tracking-tight">
+          <h3 className="truncate text-sm font-semibold leading-tight tracking-tight text-white">
             {title}
           </h3>
-          <p className="truncate text-[11px] text-zinc-400 font-normal">
+          <p className="truncate text-[11px] font-normal text-indigo-100">
             {isOnline ? UI_TEXT.ONLINE_STATUS : UI_TEXT.OFFLINE_STATUS}
           </p>
         </div>
@@ -73,10 +69,10 @@ export function WidgetHeader({
           type="button"
           onClick={onTalkToHuman}
           title={UI_TEXT.TALK_TO_HUMAN_HINT}
-          className="cursor-pointer whitespace-nowrap text-xs font-medium px-2 py-1 rounded-lg bg-zinc-800/90 hover:bg-blue-600 active:bg-blue-700 text-zinc-200 hover:text-white border border-zinc-700/60 hover:border-blue-500 transition-all duration-200 ease-out hover:scale-105 active:scale-95 shadow-sm hover:shadow-blue-500/20 flex items-center gap-1"
+          className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-xs font-medium text-white shadow-sm backdrop-blur-sm motion-safe:transition-[background-color,border-color,box-shadow] motion-safe:duration-200 hover:border-white/40 hover:bg-white/20 hover:shadow-glow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/90"
         >
           <svg
-            className="w-3.5 h-3.5 text-zinc-400 group-hover:text-white transition-colors"
+            className="h-3.5 w-3.5 text-indigo-100"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
@@ -99,14 +95,15 @@ export function WidgetHeader({
             onClick={onNewChat}
             title="Bắt đầu cuộc trò chuyện mới"
             aria-label="Cuộc trò chuyện mới"
-            className="cursor-pointer w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800/90 active:bg-zinc-700/90 transition-all duration-200"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-indigo-100 motion-safe:transition-[background-color,color,transform] motion-safe:duration-200 hover:bg-white/15 hover:text-white motion-safe:hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/90"
           >
             <svg
-              className="w-3.5 h-3.5"
+              className="h-3.5 w-3.5"
               fill="none"
               viewBox="0 0 24 24"
               stroke="currentColor"
               strokeWidth={2}
+              aria-hidden="true"
             >
               <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
@@ -119,10 +116,10 @@ export function WidgetHeader({
           onClick={onMinimize}
           aria-label={UI_TEXT.MINIMIZE}
           title={UI_TEXT.MINIMIZE}
-          className="cursor-pointer w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800/90 active:bg-zinc-700/90 transition-all duration-200 ease-out hover:scale-110 active:scale-90"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-indigo-100 motion-safe:transition-[background-color,color,transform] motion-safe:duration-200 hover:bg-white/15 hover:text-white motion-safe:hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/90"
         >
           <svg
-            className="w-4 h-4"
+            className="h-4 w-4"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"

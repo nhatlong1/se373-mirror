@@ -14,6 +14,8 @@ import {
 import { AgentTraceViewer } from "./AgentTraceViewer";
 import { StateActionControls } from "./StateActionControls";
 import { StaffReplyComposer } from "./StaffReplyComposer";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { SkeletonCard } from "@/components/ui/Skeleton";
 
 interface TicketDetailViewProps {
   detailResponse: StaffTicketDetailResponse | null;
@@ -23,6 +25,9 @@ interface TicketDetailViewProps {
   onReply: (message: string, notifyCustomer: boolean) => Promise<void>;
   onOpenTrace?: () => void;
 }
+
+const CARD =
+  "rounded-2xl border border-slate-900/[0.08] bg-white/80 p-4 shadow-glass backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/85";
 
 export function TicketDetailView({
   detailResponse,
@@ -34,21 +39,21 @@ export function TicketDetailView({
 }: TicketDetailViewProps) {
   if (isLoading) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8 text-xs text-zinc-500">
-        Đang tải chi tiết ticket...
+      <div className="flex-1 space-y-4 overflow-y-auto p-4" aria-busy="true">
+        <SkeletonCard />
+        <SkeletonCard />
       </div>
     );
   }
 
   if (!detailResponse) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-zinc-400">
-        <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-2xl mb-2">
-          🎫
-        </div>
-        <p className="text-xs">
-          Chọn một ticket ở danh sách bên trái để xem chi tiết và xử lý.
-        </p>
+      <div className="flex flex-1 items-center justify-center">
+        <EmptyState
+          title="Chọn một ticket ở danh sách bên trái để xem chi tiết và xử lý."
+          hint="Ticket đang chọn sẽ hiển thị thông tin khách hàng, tiến trình xử lý và lịch sử vòng đời."
+          className="motion-safe:animate-enter"
+        />
       </div>
     );
   }
@@ -61,31 +66,31 @@ export function TicketDetailView({
     : null;
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-zinc-50/50 dark:bg-zinc-950 p-4 space-y-4">
+    <div className="flex h-full flex-1 flex-col space-y-4 overflow-y-auto p-4 motion-safe:animate-enter">
       {/* 1. Header Card */}
-      <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
+      <div className={CARD}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-base font-bold text-zinc-900 dark:text-zinc-100 font-mono">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-mono text-base font-bold text-slate-900 dark:text-slate-100">
               {ticket.ticket_id}
             </h1>
             <span
-              className={`text-xs px-2 py-0.5 rounded font-semibold border ${pColor.bg} ${pColor.text} ${pColor.border}`}
+              className={`rounded border px-2 py-0.5 text-xs font-semibold ${pColor.bg} ${pColor.text} ${pColor.border}`}
             >
               Mức độ: {PRIORITY_LABELS_VI[ticket.priority]}
             </span>
-            <span className="text-xs px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium">
+            <span className="rounded bg-slate-900/5 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
               {ticket.category}
             </span>
             {channelText && (
-              <span className="text-xs px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-medium">
+              <span className="rounded border border-indigo-500/20 bg-indigo-500/10 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:text-indigo-300">
                 {channelText}
               </span>
             )}
           </div>
 
           <span
-            className={`text-xs px-2.5 py-1 rounded-full font-semibold border ${sColor.bg} ${sColor.text} ${sColor.border}`}
+            className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${sColor.bg} ${sColor.text} ${sColor.border}`}
           >
             {STATUS_LABELS_VI[ticket.status]}
           </span>
@@ -93,58 +98,79 @@ export function TicketDetailView({
 
         {/* Priority Reason */}
         {ticket.priority_reason && (
-          <div className="text-xs text-zinc-600 dark:text-zinc-400 italic">
+          <div className="mt-3 text-xs italic text-slate-600 dark:text-slate-400">
             Lý do đánh giá ưu tiên: {ticket.priority_reason}
           </div>
         )}
 
         {/* Summary & Details */}
-        <div className="space-y-1.5 pt-1">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Tóm tắt & Chi tiết vấn đề
+        <div className="space-y-1.5 pt-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+            Tóm tắt &amp; Chi tiết vấn đề
           </h3>
-          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             {ticket.summary}
           </p>
-          <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-800 text-xs text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed">
+          <div className="whitespace-pre-wrap rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs leading-relaxed text-slate-700 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-300">
             {ticket.details}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 text-[11px] text-zinc-400 pt-1 border-t border-zinc-100 dark:border-zinc-800">
+        <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-slate-900/[0.06] pt-3 text-[11px] text-slate-600 dark:border-white/[0.06] dark:text-slate-400">
           <span>Tạo lúc: {new Date(ticket.created_at).toLocaleString("vi-VN")}</span>
           <span>Cập nhật: {new Date(ticket.updated_at).toLocaleString("vi-VN")}</span>
-          <span>Workspace: <strong className="text-zinc-600 dark:text-zinc-300">{ticket.workspace_id}</strong></span>
+          <span>
+            Workspace:{" "}
+            <strong className="font-mono text-slate-700 dark:text-slate-300">
+              {ticket.workspace_id}
+            </strong>
+          </span>
         </div>
       </div>
 
       {/* 2. Verified Customer Information (BizCare §5.3 gạch 2) */}
-      <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-            <span>🛡️</span>
+      <div className={CARD}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+            <svg
+              aria-hidden="true"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+              className="h-4 w-4 text-emerald-600 dark:text-emerald-400"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"
+              />
+            </svg>
             <span>Thông tin khách hàng đã xác minh (BizCare §5.3)</span>
           </h3>
-          <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-            ✓ Đã che PII an toàn
+          <span className="flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+            </svg>
+            Đã che PII an toàn
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-          <div className="p-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-800">
-            <span className="text-[10px] uppercase font-semibold text-zinc-400 block mb-0.5">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+          <div className="rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-2.5 dark:border-white/[0.06] dark:bg-white/[0.04]">
+            <span className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
               Số điện thoại đã xác minh
             </span>
-            <span className="font-mono text-sm font-bold text-zinc-800 dark:text-zinc-200">
+            <span className="font-mono text-sm font-bold text-slate-800 dark:text-slate-200">
               {ticket.customer_phone || ticket.verified_customer_info?.customer_phone || "—"}
             </span>
           </div>
 
-          <div className="p-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-800">
-            <span className="text-[10px] uppercase font-semibold text-zinc-400 block mb-0.5">
+          <div className="rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-2.5 dark:border-white/[0.06] dark:bg-white/[0.04]">
+            <span className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
               Mã đơn hàng / Lịch hẹn liên quan
             </span>
-            <span className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400">
+            <span className="font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400">
               {ticket.related_order_or_booking ||
                 ticket.verified_customer_info?.order_or_booking ||
                 "Không có"}
@@ -152,11 +178,11 @@ export function TicketDetailView({
           </div>
 
           {ticket.verified_customer_info?.customer_name && (
-            <div className="p-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-800">
-              <span className="text-[10px] uppercase font-semibold text-zinc-400 block mb-0.5">
+            <div className="rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-2.5 dark:border-white/[0.06] dark:bg-white/[0.04]">
+              <span className="mb-0.5 block text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                 Tên khách hàng
               </span>
-              <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+              <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 {ticket.verified_customer_info.customer_name}
               </span>
             </div>
@@ -179,7 +205,7 @@ export function TicketDetailView({
 
       {/* 4. Agent Turn Trace (de_tai_03 §5.c; BizCare §5.3 gạch 2) */}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-zinc-500">
+        <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
           {ticket.conversation_id
             ? `${STAFF_UI_TEXT.TRACE_CONVERSATION_FILTER}: ${ticket.conversation_id}`
             : STAFF_UI_TEXT.NO_CONVERSATION}
@@ -188,29 +214,32 @@ export function TicketDetailView({
           <button
             type="button"
             onClick={onOpenTrace}
-            className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-indigo-600 motion-safe:transition-colors motion-safe:duration-150 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:text-indigo-400 dark:hover:text-indigo-300"
           >
-            {STAFF_UI_TEXT.OPEN_TRACE} →
+            {STAFF_UI_TEXT.OPEN_TRACE}
+            <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12l-7.5 7.5M21 12H3" />
+            </svg>
           </button>
         )}
       </div>
       <AgentTraceViewer trace={agent_trace} runId={ticket.run_id} />
 
       {/* 5. History Timeline (DoD: history ticket ghi đúng, luồng P2-T9) */}
-      <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+      <div className={CARD}>
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
           Lịch sử vòng đời ticket ({ticket.history?.length || 0})
         </h3>
 
-        <div className="space-y-2 relative pl-4 border-l-2 border-zinc-200 dark:border-zinc-800">
+        <div className="relative mt-3 space-y-2 border-l-2 border-slate-900/[0.08] pl-4 dark:border-white/[0.08]">
           {ticket.history?.map((h, idx) => (
-            <div key={idx} className="relative text-xs space-y-0.5">
-              <div className="absolute -left-[21px] top-1 w-2.5 h-2.5 rounded-full bg-blue-500 border-2 border-white dark:border-zinc-900" />
+            <div key={idx} className="relative space-y-0.5 text-xs">
+              <div className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-indigo-500 dark:border-ink-900" />
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-zinc-800 dark:text-zinc-200 uppercase text-[10px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800">
+                <span className="rounded bg-slate-900/5 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-800 dark:bg-white/10 dark:text-slate-200">
                   {h.actor}
                 </span>
-                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
                   {h.action === "created"
                     ? "Tạo ticket ban đầu"
                     : h.action === "status_changed"
@@ -219,7 +248,7 @@ export function TicketDetailView({
                     ? "Đã gửi thông báo cho khách hàng (P2-T9)"
                     : h.action}
                 </span>
-                <span className="text-[10px] text-zinc-400 ml-auto">
+                <span className="ml-auto text-[10px] text-slate-500 dark:text-slate-400">
                   {new Date(h.at).toLocaleTimeString("vi-VN", {
                     hour: "2-digit",
                     minute: "2-digit",
@@ -228,7 +257,7 @@ export function TicketDetailView({
                 </span>
               </div>
               {h.note && (
-                <div className="text-[11px] text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/40 p-2 rounded mt-1 border border-zinc-100 dark:border-zinc-800">
+                <div className="mt-1 rounded-lg border border-slate-900/[0.06] bg-slate-900/[0.03] p-2 text-[11px] text-slate-600 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400">
                   {h.note}
                 </div>
               )}

@@ -27,44 +27,57 @@ export function StaffReplyComposer({
   };
 
   return (
-    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-4 bg-white dark:bg-zinc-900 space-y-3">
-      <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 border-b border-zinc-100 dark:border-zinc-800 pb-2">
+    <div className="space-y-3 rounded-2xl border border-slate-900/[0.08] bg-white/80 p-4 shadow-glass backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/85">
+      <h4 className="border-b border-slate-900/[0.06] pb-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:border-white/[0.06] dark:text-slate-300">
         {STAFF_UI_TEXT.REPLY_TITLE}
       </h4>
 
       {isClosed ? (
-        <p className="rounded-md bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700 p-3 text-xs text-zinc-500">
+        <p className="rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs text-slate-600 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400">
           {STAFF_UI_TEXT.REPLY_CLOSED}
         </p>
       ) : (
         <>
-          <textarea
-            rows={3}
-            value={message}
-            onChange={(event) => setMessage(event.target.value)}
-            placeholder={STAFF_UI_TEXT.REPLY_PLACEHOLDER}
-            className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
-          />
+          <div className="space-y-1">
+            <label
+              htmlFor="staff-reply-message"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              {STAFF_UI_TEXT.REPLY_TITLE}
+            </label>
+            <textarea
+              id="staff-reply-message"
+              rows={3}
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              placeholder={STAFF_UI_TEXT.REPLY_PLACEHOLDER}
+              className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100"
+            />
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
+            <div className="flex items-center gap-2">
               <input
+                id="staff-reply-notify"
                 type="checkbox"
                 checked={notifyCustomer}
                 onChange={(event) => setNotifyCustomer(event.target.checked)}
-                className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-zinc-300 dark:border-zinc-600"
+                className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
               />
-              <span className="text-xs text-zinc-600 dark:text-zinc-300">
+              <label
+                htmlFor="staff-reply-notify"
+                className="cursor-pointer select-none text-xs text-slate-600 dark:text-slate-300"
+              >
                 {STAFF_UI_TEXT.REPLY_NOTIFY}
-              </span>
-            </label>
+              </label>
+            </div>
             <button
               type="button"
               disabled={!message.trim() || isSubmitting}
               onClick={handleSend}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+              className={`cursor-pointer rounded-xl px-4 py-2 text-xs font-semibold motion-safe:transition-[box-shadow,opacity,background-color] motion-safe:duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
                 message.trim() && !isSubmitting
-                  ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
-                  : "bg-zinc-200 dark:bg-zinc-800 text-zinc-400 cursor-not-allowed"
+                  ? "bg-gradient-to-r from-indigo-500 to-violet-500 text-white hover:shadow-glow"
+                  : "cursor-not-allowed bg-slate-900/5 text-slate-500 dark:bg-white/10 dark:text-slate-400"
               }`}
             >
               {isSubmitting ? STAFF_UI_TEXT.REPLY_SENDING : STAFF_UI_TEXT.REPLY_BUTTON}

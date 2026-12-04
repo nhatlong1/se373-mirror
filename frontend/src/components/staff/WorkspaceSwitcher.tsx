@@ -1,17 +1,18 @@
 "use client";
 
 import React from "react";
-import { STAFF_UI_TEXT } from "@/config/constants";
 import { User, WorkspaceInfo } from "@/types/auth";
+import { AccountPopover } from "@/components/auth/AccountPopover";
 
 interface WorkspaceSwitcherProps {
   currentWorkspace: string;
   workspaces: WorkspaceInfo[];
   user: User;
   onWorkspaceChange: (ws: string) => void;
-  onLogout: () => void;
+  onLogout: () => void | Promise<void>;
   isMockMode: boolean;
   onToggleMockMode: (mock: boolean) => void;
+  onNotify?: (tone: "success" | "error", message: string) => void;
 }
 
 export function WorkspaceSwitcher({
@@ -22,24 +23,26 @@ export function WorkspaceSwitcher({
   onLogout,
   isMockMode,
   onToggleMockMode,
+  onNotify,
 }: WorkspaceSwitcherProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800">
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-900/[0.08] bg-white/70 px-4 py-3 backdrop-blur-xl dark:border-white/[0.08] dark:bg-ink-900/70">
       <div className="flex items-center gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+        <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
           Doanh nghiệp (Tenant):
         </span>
-        <div className="flex rounded-lg bg-zinc-100 dark:bg-zinc-800 p-0.5 border border-zinc-200 dark:border-zinc-700">
+        <div className="flex rounded-xl border border-slate-900/[0.08] bg-slate-900/[0.03] p-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
           {workspaces.map((ws) => {
             const active = ws.workspace_id === currentWorkspace;
             return (
               <button
                 key={ws.workspace_id}
+                type="button"
                 onClick={() => onWorkspaceChange(ws.workspace_id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
                   active
-                    ? "bg-white dark:bg-zinc-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                    : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200"
+                    ? "bg-white text-indigo-700 shadow-sm dark:bg-ink-850 dark:text-indigo-300"
+                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
                 }`}
               >
                 <span>{ws.name}</span>
@@ -49,38 +52,32 @@ export function WorkspaceSwitcher({
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
-        <span className="text-xs text-zinc-500 dark:text-zinc-400">
-          {user.full_name || user.username} · {user.role.toUpperCase()}
-        </span>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400"
-        >
-          {STAFF_UI_TEXT.LOGOUT}
-        </button>
-        <label className="flex items-center gap-2 cursor-pointer select-none">
+      <div className="flex items-center gap-2.5">
+        <label className="flex cursor-pointer select-none items-center gap-2">
           <input
             type="checkbox"
             checked={isMockMode}
             onChange={(e) => onToggleMockMode(e.target.checked)}
-            className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-zinc-300 dark:border-zinc-600"
+            className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
           />
-          <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
             Dữ liệu Mock (Demo)
           </span>
         </label>
         {isMockMode ? (
-          <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+          <span className="rounded border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
             Mock Mode
           </span>
         ) : (
-          <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+          <span className="rounded border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
             Live API
           </span>
         )}
+        <span className="hidden text-xs text-slate-600 dark:text-slate-400 sm:inline">
+          {user.full_name || user.username} · {user.role.toUpperCase()}
+        </span>
+        <AccountPopover user={user} onLogout={onLogout} onNotify={onNotify} />
       </div>
-    </div>
+    </header>
   );
 }

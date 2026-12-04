@@ -1,9 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { User, WorkspaceInfo, UserRole } from "@/types/auth";
 import { authService } from "@/services/authService";
 import { Button } from "@/components/ui/Button";
+import { Avatar } from "@/components/ui/Avatar";
+import { Spinner } from "@/components/ui/Spinner";
+import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import { UI_LABELS } from "@/config/constants";
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -13,8 +17,18 @@ interface AuthModalProps {
   activeWorkspaceId: string;
   onAuthSuccess: (user: User, workspaces: WorkspaceInfo[]) => void;
   onWorkspaceChange: (wsId: string) => void;
-  onLogout: () => void;
+  onLogout: () => void | Promise<void>;
 }
+
+type AuthTab = "login" | "register" | "create_ws";
+
+const FIELD =
+  "w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 " +
+  "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 " +
+  "dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100";
+
+const CARD =
+  "relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-900/[0.08] bg-white/85 p-6 text-slate-900 shadow-glass backdrop-blur-xl motion-safe:animate-popover dark:border-white/[0.08] dark:bg-ink-900/90 dark:text-slate-100";
 
 function slugifyWorkspaceName(name: string): string {
   const replaced = name.replaceAll("đ", "d").replaceAll("Đ", "D");
@@ -49,8 +63,9 @@ export function AuthModal({
   onWorkspaceChange,
   onLogout,
 }: AuthModalProps) {
-  const [tab, setTab] = useState<"login" | "register" | "create_ws">("login");
+  const [tab, setTab] = useState<AuthTab>("login");
   const [loading, setLoading] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -75,7 +90,29 @@ export function AuthModal({
   const [newWsGreeting, setNewWsGreeting] = useState("");
   const [newWsHotline, setNewWsHotline] = useState("");
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
+
+  const tabs: SlidingTabItem<AuthTab>[] = [
+    { id: "login", label: "Đăng nhập" },
+    { id: "register", label: "Đăng ký Doanh nghiệp" },
+    ...(currentUser && currentUser.role === "owner"
+      ? [{ id: "create_ws" as const, label: "+ Tạo Workspace" }]
+      : []),
+  ];
+
+  const handleTabChange = (next: AuthTab) => {
+    setTab(next);
+    setError(null);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,89 +210,85 @@ export function AuthModal({
     }
   };
 
+  const handleLogoutClick = async () => {
+    setLoggingOut(true);
+    try {
+      await onLogout();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 text-zinc-900 dark:text-zinc-100 max-h-[90vh] overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Đăng nhập hoặc đăng ký BizCare"
+    >
+      <div className={CARD}>
         <button
+          type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-lg font-bold"
+          aria-label={UI_LABELS.CLOSE}
+          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-slate-500 motion-safe:transition-colors motion-safe:duration-150 hover:bg-slate-900/5 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
         >
-          ✕
+          <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
         </button>
 
+        <div className="mb-5 pr-6">
+          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">BizCare Portal</h2>
+          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+            Quản lý khối tri thức và cấu hình trợ lý AI của doanh nghiệp.
+          </p>
+        </div>
+
         {/* Tab selection */}
-        <div className="flex border-b border-zinc-200 dark:border-zinc-800 mb-5">
-          <button
-            onClick={() => {
-              setTab("login");
-              setError(null);
-            }}
-            className={`pb-2.5 px-3 text-sm font-semibold transition-colors border-b-2 ${
-              tab === "login"
-                ? "border-blue-600 text-blue-600 dark:text-blue-400"
-                : "border-transparent text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300"
-            }`}
-          >
-            Đăng nhập
-          </button>
-          <button
-            onClick={() => {
-              setTab("register");
-              setError(null);
-            }}
-            className={`pb-2.5 px-3 text-sm font-semibold transition-colors border-b-2 ${
-              tab === "register"
-                ? "border-blue-600 text-blue-600 dark:text-blue-400"
-                : "border-transparent text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300"
-            }`}
-          >
-            Đăng ký Doanh nghiệp
-          </button>
-          {currentUser && currentUser.role === "owner" && (
-            <button
-              onClick={() => {
-                setTab("create_ws");
-                setError(null);
-              }}
-              className={`pb-2.5 px-3 text-sm font-semibold transition-colors border-b-2 ${
-                tab === "create_ws"
-                  ? "border-blue-600 text-blue-600 dark:text-blue-400"
-                  : "border-transparent text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300"
-              }`}
-            >
-              + Tạo Workspace
-            </button>
+        <div className="mb-5 border-b border-slate-900/[0.08] dark:border-white/[0.08]">
+          <SlidingTabs<AuthTab>
+            tabs={tabs}
+            activeId={tab}
+            onChange={handleTabChange}
+            ariaLabel="Chế độ đăng nhập"
+          />
+        </div>
+
+        <div aria-live="polite" aria-atomic="true">
+          {error && (
+            <div className="mb-4 rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+          {successMsg && (
+            <div className="mb-4 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+              {successMsg}
+            </div>
           )}
         </div>
 
-        {error && (
-          <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-600 dark:text-red-400">
-            {error}
-          </div>
-        )}
-
-        {successMsg && (
-          <div className="mb-4 p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 rounded-xl text-xs text-emerald-600 dark:text-emerald-400">
-            {successMsg}
-          </div>
-        )}
-
         {/* Current user badge if logged in */}
         {currentUser && (
-          <div className="mb-4 p-3 bg-zinc-50 dark:bg-zinc-800/60 rounded-xl flex items-center justify-between text-xs">
-            <div>
-              <span className="font-semibold">
-                {currentUser.full_name || currentUser.username}
-              </span>
-              <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 uppercase">
-                {currentUser.role}
-              </span>
+          <div className="mb-4 flex items-center justify-between rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs dark:border-white/[0.06] dark:bg-white/[0.04]">
+            <div className="flex min-w-0 items-center gap-2">
+              <Avatar name={currentUser.full_name || currentUser.username} className="h-7 w-7 text-[10px]" />
+              <div className="min-w-0">
+                <p className="truncate font-semibold">
+                  {currentUser.full_name || currentUser.username}
+                </p>
+                <span className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-300">
+                  {currentUser.role}
+                </span>
+              </div>
             </div>
             <button
-              onClick={onLogout}
-              className="text-red-600 hover:text-red-700 font-semibold"
+              type="button"
+              onClick={() => void handleLogoutClick()}
+              disabled={loggingOut}
+              className="cursor-pointer rounded-lg px-2 py-1 font-semibold text-rose-600 motion-safe:transition-colors motion-safe:duration-150 hover:bg-rose-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:text-rose-400"
             >
-              Đăng xuất
+              {loggingOut ? "Đang đăng xuất..." : "Đăng xuất"}
             </button>
           </div>
         )}
@@ -264,54 +297,63 @@ export function AuthModal({
         {tab === "login" && (
           <form onSubmit={handleLogin} className="space-y-4 text-sm">
             <div>
-              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-login-username" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                 Tên đăng nhập hoặc Email
               </label>
               <input
+                id="portal-login-username"
                 type="text"
                 value={loginUsername}
                 onChange={(e) => setLoginUsername(e.target.value)}
                 placeholder="VD: owner_mocmien hoặc owner_ironviet"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={FIELD}
                 required
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-login-password" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                 Mật khẩu
               </label>
               <input
+                id="portal-login-password"
                 type="password"
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={FIELD}
                 required
               />
             </div>
             <div className="pt-2">
               <Button type="submit" className="w-full" disabled={loading}>
-                {loading ? "Đang xử lý..." : "Đăng nhập Portal"}
+                {loading ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Spinner size="sm" />
+                    Đang xử lý...
+                  </span>
+                ) : (
+                  "Đăng nhập Portal"
+                )}
               </Button>
             </div>
-            <div className="text-[11px] text-zinc-500 text-center pt-2 space-y-1">
+            <div className="space-y-1 pt-2 text-center text-[11px] text-slate-600 dark:text-slate-400">
               <div>
                 Owner mẫu:{" "}
-                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
                   owner_mocmien
                 </code>{" "}
                 /{" "}
-                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
                   password123
                 </code>
               </div>
               <div>
                 Thử RBAC Staff:{" "}
-                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
                   staff_mocmien
                 </code>{" "}
                 /{" "}
-                <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
+                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
                   password123
                 </code>
               </div>
@@ -324,26 +366,28 @@ export function AuthModal({
           <form onSubmit={handleRegister} className="space-y-3 text-sm">
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+                <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                   Tên đăng nhập
                 </label>
                 <input
+                  id="portal-reg-username"
                   type="text"
                   value={regUsername}
                   onChange={(e) => setRegUsername(e.target.value)}
                   placeholder="new_owner"
-                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                  className={`${FIELD} text-xs`}
                   required
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+                <label htmlFor="portal-reg-role" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                   Vai trò (RBAC)
                 </label>
                 <select
+                  id="portal-reg-role"
                   value={regRole}
                   onChange={(e) => setRegRole(e.target.value as UserRole)}
-                  className="w-full px-2 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                  className={`${FIELD} cursor-pointer px-2 py-1.5 text-xs`}
                 >
                   <option value="owner">Chủ doanh nghiệp (Owner)</option>
                   <option value="staff">Nhân viên CSKH (Staff)</option>
@@ -353,53 +397,57 @@ export function AuthModal({
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-reg-fullname" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                 Họ và tên
               </label>
               <input
+                id="portal-reg-fullname"
                 type="text"
                 value={regFullName}
                 onChange={(e) => setRegFullName(e.target.value)}
                 placeholder="Nguyễn Văn A"
-                className="w-full px-3 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                className={`${FIELD} px-3 py-1.5 text-xs`}
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-reg-email" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                 Email
               </label>
               <input
+                id="portal-reg-email"
                 type="email"
                 value={regEmail}
                 onChange={(e) => setRegEmail(e.target.value)}
                 placeholder="owner@business.vn"
-                className="w-full px-3 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                className={`${FIELD} px-3 py-1.5 text-xs`}
                 required
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-reg-password" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                 Mật khẩu
               </label>
               <input
+                id="portal-reg-password"
                 type="password"
                 value={regPassword}
                 onChange={(e) => setRegPassword(e.target.value)}
                 placeholder="Tối thiểu 6 ký tự"
-                className="w-full px-3 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                className={`${FIELD} px-3 py-1.5 text-xs`}
                 required
               />
             </div>
 
             {regRole === "owner" && (
-              <div className="space-y-2 pt-1 border-t border-zinc-200 dark:border-zinc-800">
+              <div className="space-y-2 border-t border-slate-900/[0.08] pt-1 dark:border-white/[0.08]">
                 <div>
-                  <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+                  <label htmlFor="portal-reg-ws-name" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                     Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
                   </label>
                   <input
+                    id="portal-reg-ws-name"
                     type="text"
                     value={regWsName}
                     onChange={(e) => {
@@ -410,15 +458,16 @@ export function AuthModal({
                       }
                     }}
                     placeholder="VD: Tiệm Cà Phê Mùa Thu"
-                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                    className={`${FIELD} px-3 py-1.5 text-xs`}
                   />
                 </div>
                 {regWsName.trim().length > 0 && (
                   <div>
-                    <label className="block text-[11px] font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+                    <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                       Mã Workspace (Slug)
                     </label>
                     <input
+                      id="portal-reg-ws-id"
                       type="text"
                       value={regWsId}
                       onChange={(e) => {
@@ -426,7 +475,7 @@ export function AuthModal({
                         setRegWsId(e.target.value);
                       }}
                       placeholder="tiem-ca-phe-mua-thu"
-                      className="w-full px-3 py-1.5 text-xs font-mono rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:ring-2 focus:ring-blue-500"
+                      className={`${FIELD} px-3 py-1.5 font-mono text-xs`}
                     />
                   </div>
                 )}
@@ -445,10 +494,11 @@ export function AuthModal({
         {tab === "create_ws" && (
           <form onSubmit={handleCreateWorkspace} className="space-y-3 text-sm">
             <div>
-              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-new-ws-name" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                 Tên Doanh nghiệp / Cửa hàng *
               </label>
               <input
+                id="portal-new-ws-name"
                 type="text"
                 value={newWsName}
                 onChange={(e) => {
@@ -459,15 +509,16 @@ export function AuthModal({
                   }
                 }}
                 placeholder="VD: Tiệm Hoa Lan"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={FIELD}
                 required
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-new-ws-id" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                 Mã Workspace (Slug chữ thường &amp; gạch ngang) *
               </label>
               <input
+                id="portal-new-ws-id"
                 type="text"
                 value={newWsId}
                 onChange={(e) => {
@@ -475,32 +526,34 @@ export function AuthModal({
                   setNewWsId(e.target.value);
                 }}
                 placeholder="VD: tiem-hoa-lan"
-                className="w-full px-3 py-2 font-mono text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`${FIELD} font-mono text-xs`}
                 required
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-new-ws-greeting" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                 Lời chào CSKH mặc định
               </label>
               <input
+                id="portal-new-ws-greeting"
                 type="text"
                 value={newWsGreeting}
                 onChange={(e) => setNewWsGreeting(e.target.value)}
                 placeholder="Xin chào quý khách, em có thể hỗ trợ gì ạ?"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={FIELD}
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label htmlFor="portal-new-ws-hotline" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
                 Hotline hỗ trợ
               </label>
               <input
+                id="portal-new-ws-hotline"
                 type="text"
                 value={newWsHotline}
                 onChange={(e) => setNewWsHotline(e.target.value)}
                 placeholder="1900 xxxx"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={FIELD}
               />
             </div>
             <div className="pt-2">

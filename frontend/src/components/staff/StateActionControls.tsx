@@ -25,25 +25,25 @@ const ACTION_BUTTONS: ActionConfig[] = [
     status: "in_progress",
     label: "Tiếp nhận / Xử lý",
     description: "Chuyển sang Đang xử lý (in_progress)",
-    style: "bg-blue-600 hover:bg-blue-700 text-white",
+    style: "bg-indigo-500 text-white",
   },
   {
     status: "waiting_customer",
     label: "Chờ khách",
     description: "Cần thêm thông tin từ khách (waiting_customer)",
-    style: "bg-amber-600 hover:bg-amber-700 text-white",
+    style: "bg-amber-500 text-white",
   },
   {
     status: "resolved",
     label: "Giải quyết",
     description: "Đã có phương án giải quyết xong (resolved)",
-    style: "bg-emerald-600 hover:bg-emerald-700 text-white",
+    style: "bg-emerald-500 text-white",
   },
   {
     status: "closed",
     label: "Đóng ticket",
     description: "Khách đã hài lòng, đóng ticket dứt điểm (closed)",
-    style: "bg-zinc-800 hover:bg-zinc-900 text-white dark:bg-zinc-700 dark:hover:bg-zinc-600",
+    style: "bg-slate-700 text-white dark:bg-slate-600",
   },
 ];
 
@@ -67,28 +67,28 @@ export function StateActionControls({
   };
 
   return (
-    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-4 bg-white dark:bg-zinc-900 space-y-3.5">
-      <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-2">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
-          Cập nhật tiến độ & Phản hồi (BizCare §5.3, §3.6.a)
+    <div className="space-y-3.5 rounded-2xl border border-slate-900/[0.08] bg-white/80 p-4 shadow-glass backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/85">
+      <div className="flex items-center justify-between border-b border-slate-900/[0.06] pb-2 dark:border-white/[0.06]">
+        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+          Cập nhật tiến độ &amp; Phản hồi (BizCare §5.3, §3.6.a)
         </h4>
-        <span className="text-xs text-zinc-500">
-          Hiện tại: <strong className="text-zinc-800 dark:text-zinc-200">{STATUS_LABELS_VI[currentStatus]}</strong>
+        <span className="text-xs text-slate-600 dark:text-slate-400">
+          Hiện tại: <strong className="text-slate-800 dark:text-slate-200">{STATUS_LABELS_VI[currentStatus]}</strong>
         </span>
       </div>
 
       {isClosed ? (
-        <div className="p-3 rounded-md bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-500">
+        <div className="rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs text-slate-600 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400">
           Ticket này đã được đóng (closed). Theo máy trạng thái BizCare §3.6.a, ticket đã đóng không thể chuyển trạng thái hay thêm ghi chú. Nếu khách có vấn đề mới, hệ thống sẽ mở ticket mới.
         </div>
       ) : (
         <>
           {/* Action selection pills */}
           <div className="space-y-1.5">
-            <span className="text-xs text-zinc-600 dark:text-zinc-400 font-medium">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
               Chọn thao tác tiến độ tiếp theo:
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {ACTION_BUTTONS.map((action) => {
                 const isAllowed = allowedTargets.includes(action.status);
                 const isSelected = selectedTarget === action.status;
@@ -104,17 +104,17 @@ export function StateActionControls({
                         ? action.description
                         : `Chuyển trạng thái từ '${currentStatus}' sang '${action.status}' bị máy trạng thái chặn (BizCare §3.6.a)`
                     }
-                    className={`px-3 py-2 rounded-lg text-xs font-medium transition-all text-center flex flex-col items-center justify-center gap-0.5 border ${
+                    className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border px-3 py-2 text-center text-xs font-medium motion-safe:transition-[border-color,box-shadow,background-color,opacity] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
                       !isAllowed
-                        ? "opacity-35 cursor-not-allowed bg-zinc-100 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-700 text-zinc-400"
+                        ? "cursor-not-allowed border-slate-900/[0.06] bg-slate-900/[0.03] text-slate-500 opacity-50 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400"
                         : isSelected
-                        ? `${action.style} ring-2 ring-offset-1 ring-blue-500 border-transparent shadow-sm`
-                        : "bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-750 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300"
+                        ? `${action.style} border-transparent shadow-sm ring-2 ring-indigo-500 ring-offset-1 ring-offset-white dark:ring-offset-ink-900`
+                        : "border-slate-900/[0.08] bg-white/70 text-slate-700 hover:border-indigo-500/40 hover:bg-indigo-500/5 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300"
                     }`}
                   >
                     <span>{action.label}</span>
-                    <span className="text-[10px] opacity-75 font-mono">
-                      {isAllowed ? `→ ${action.status}` : "✕ chặn"}
+                    <span className="font-mono text-[10px] opacity-75">
+                      {isAllowed ? `→ ${action.status}` : "không khả dụng"}
                     </span>
                   </button>
                 );
@@ -124,40 +124,48 @@ export function StateActionControls({
 
           {/* Note Input */}
           <div className="space-y-1">
-            <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            <label
+              htmlFor="state-action-note"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
               Ghi chú của nhân viên / Nội dung phản hồi:
             </label>
             <textarea
+              id="state-action-note"
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="Nhập ghi chú xử lý nội bộ hoặc nội dung gửi cho khách..."
-              className="w-full px-3 py-2 rounded-lg text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100"
             />
           </div>
 
           {/* Options & Submit */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
+            <div className="flex items-center gap-2">
               <input
+                id="state-notify-customer"
                 type="checkbox"
                 checked={notifyCustomer}
                 onChange={(e) => setNotifyCustomer(e.target.checked)}
-                className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-zinc-300 dark:border-zinc-600"
+                className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
               />
-              <span className="text-xs text-zinc-600 dark:text-zinc-300">
+              <label
+                htmlFor="state-notify-customer"
+                className="cursor-pointer select-none text-xs text-slate-600 dark:text-slate-300"
+              >
                 Gửi thông báo cập nhật cho khách hàng (luồng P2-T9)
-              </span>
-            </label>
+              </label>
+            </div>
 
             <button
               type="button"
               disabled={!selectedTarget || isSubmitting}
               onClick={handleExecute}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+              className={`cursor-pointer rounded-xl px-4 py-2 text-xs font-semibold motion-safe:transition-[box-shadow,opacity,background-color] motion-safe:duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
                 selectedTarget && !isSubmitting
-                  ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
-                  : "bg-zinc-200 dark:bg-zinc-800 text-zinc-400 cursor-not-allowed"
+                  ? "bg-gradient-to-r from-indigo-500 to-violet-500 text-white hover:shadow-glow"
+                  : "cursor-not-allowed bg-slate-900/5 text-slate-500 dark:bg-white/10 dark:text-slate-400"
               }`}
             >
               {isSubmitting ? "Đang xử lý..." : "Cập nhật tiến độ ticket"}
@@ -168,4 +176,3 @@ export function StateActionControls({
     </div>
   );
 }
-

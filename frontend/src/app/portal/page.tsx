@@ -30,6 +30,11 @@ import {
   isTerminalOperationStatus,
 } from "@/components/portal/portalStatus";
 import { Button } from "@/components/ui/Button";
+import { AuroraBackground } from "@/components/ui/AuroraBackground";
+import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { AccountPopover } from "@/components/auth/AccountPopover";
 
 type BannerTone = "info" | "success" | "warning" | "error";
 
@@ -83,16 +88,95 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
 }
 
 /** Portal sections: knowledge block (P3-T10, S2–S5) + configuration & connection block (P3-T11, S6–S11). */
-const PORTAL_TABS = [
-  { id: "kb", label: "📚 Tri thức", block: "Khối Tri thức Doanh nghiệp" },
-  { id: "assistant", label: "🤖 Trợ lý", block: "Cấu hình trợ lý" },
-  { id: "business", label: "🏪 Doanh nghiệp", block: "Cấu hình doanh nghiệp" },
-  { id: "widget", label: "🧩 Mã nhúng", block: "Mã nhúng widget" },
-  { id: "fanpage", label: "💬 Fanpage", block: "Kết nối fanpage" },
-  { id: "dashboard", label: "📊 Thống kê", block: "Dashboard & eval" },
-  { id: "traces", label: "🔍 Trace", block: "Trace explorer" },
-] as const;
-type PortalTab = (typeof PORTAL_TABS)[number]["id"];
+type PortalTab = "kb" | "assistant" | "business" | "widget" | "fanpage" | "dashboard" | "traces";
+
+const PORTAL_TABS: ReadonlyArray<{
+  id: PortalTab;
+  label: string;
+  block: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    id: "kb",
+    label: "Tri thức",
+    block: "Khối Tri thức Doanh nghiệp",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
+      </svg>
+    ),
+  },
+  {
+    id: "assistant",
+    label: "Trợ lý",
+    block: "Cấu hình trợ lý",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+      </svg>
+    ),
+  },
+  {
+    id: "business",
+    label: "Doanh nghiệp",
+    block: "Cấu hình doanh nghiệp",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 21v-7.5a.75.75 0 01.75-.75h3a.75.75 0 01.75.75V21m-4.5 0H2.36m11.14 0H18m0 0h3.64m-1.39 0V9.349m-16.5 11.65V9.35m0 0a3.001 3.001 0 003.75-.615A2.993 2.993 0 009.75 9.75c.896 0 1.7-.393 2.25-1.016a2.993 2.993 0 002.25 1.016c.896 0 1.7-.393 2.25-1.016a3.001 3.001 0 003.75.614m-16.5 0a3.004 3.004 0 01-.621-4.72L4.318 3.44A1.5 1.5 0 015.378 3h13.243a1.5 1.5 0 011.06.44l1.19 1.189a3 3 0 01-.621 4.72" />
+      </svg>
+    ),
+  },
+  {
+    id: "widget",
+    label: "Mã nhúng",
+    block: "Mã nhúng widget",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M17.25 6.75L22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3l-4.5 16.5" />
+      </svg>
+    ),
+  },
+  {
+    id: "fanpage",
+    label: "Fanpage",
+    block: "Kết nối fanpage",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M8 10.5h8m-8 4h5m8-2.5a8 8 0 11-3.6-6.67L21 4.5v5.25a8.001 8.001 0 01-4 5.75" />
+      </svg>
+    ),
+  },
+  {
+    id: "dashboard",
+    label: "Thống kê",
+    block: "Dashboard & eval",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
+      </svg>
+    ),
+  },
+  {
+    id: "traces",
+    label: "Trace",
+    block: "Trace explorer",
+    icon: (
+      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+      </svg>
+    ),
+  },
+];
+
+const PORTAL_TAB_ITEMS: SlidingTabItem<PortalTab>[] = PORTAL_TABS.map((tab) => ({
+  id: tab.id,
+  label: (
+    <span className="inline-flex items-center gap-1.5">
+      {tab.icon}
+      {tab.label}
+    </span>
+  ),
+}));
 
 function isPortalTab(value: string | null): value is PortalTab {
   return PORTAL_TABS.some((t) => t.id === value);
@@ -169,7 +253,7 @@ export default function PortalPage() {
           }
         })
         .catch(() => {
-          authService.logout();
+          authService.clearSession();
           setCurrentUser(null);
           setWorkspaces([]);
           setActiveWorkspaceId("");
@@ -443,8 +527,8 @@ export default function PortalPage() {
     }
   };
 
-  const handleLogout = () => {
-    authService.logout();
+  const handleLogout = async () => {
+    await authService.logout();
     setCurrentUser(null);
     setWorkspaces([]);
     setActiveWorkspaceId("");
@@ -491,223 +575,165 @@ export default function PortalPage() {
 
   const isForbiddenRole = currentUser && currentUser.role !== "owner";
 
-  const bannerClasses =
-    opBanner?.tone === "success"
-      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300"
-      : opBanner?.tone === "warning"
-      ? "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300"
-      : opBanner?.tone === "error"
-      ? "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300"
-      : "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/60 text-blue-700 dark:text-blue-300";
-
-  const bannerIcon =
-    opBanner?.tone === "success"
-      ? "✅"
-      : opBanner?.tone === "warning"
-      ? "⚠️"
-      : opBanner?.tone === "error"
-      ? "❌"
-      : "ℹ️";
+  const toasts: ToastItem[] = opBanner
+    ? [
+        {
+          id: `portal-op-${opBanner.tone}-${opBanner.message}`,
+          tone: opBanner.tone,
+          message: opBanner.message,
+        },
+      ]
+    : [];
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col font-sans">
-      {/* Navigation & Header (S1) */}
-      <header className="border-b border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/80 backdrop-blur-md sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Link href="/" className="font-bold text-base flex items-center gap-2">
-              <span className="p-1.5 rounded-xl bg-blue-600 text-white text-sm">
-                🏢
-              </span>
-              <span>BizCare Portal</span>
-            </Link>
-            <span className="text-zinc-300 dark:text-zinc-700">|</span>
-            <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
-              {PORTAL_TABS.find((t) => t.id === activeTab)?.block}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Workspace selector dropdown */}
-            {currentUser && currentUser.role === "owner" && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-zinc-400 hidden sm:inline">
-                  Workspace:
+    <AuroraBackground>
+      <div className="flex min-h-screen flex-col">
+        <ToastStack toasts={toasts} onDismiss={() => setOpBanner(null)} />
+        {/* Navigation & Header (S1) */}
+        <header className="sticky top-0 z-40 border-b border-slate-900/[0.08] bg-white/70 backdrop-blur-xl dark:border-white/[0.08] dark:bg-ink-900/70">
+          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
+            <div className="flex min-w-0 items-center gap-3">
+              <Link href="/" className="flex items-center gap-2 text-base font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-500 to-violet-500 text-white shadow-glow">
+                  <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 21h16.5M4.5 3h15M5.25 3v18m13.5-18v18M9 6.75h1.5m-1.5 3h1.5m-1.5 3h1.5m3-6H15m-1.5 3H15m-1.5 3H15M9 21v-3.375c0-.621.504-1.125 1.125-1.125h3.75c.621 0 1.125.504 1.125 1.125V21" />
+                  </svg>
                 </span>
-                <select
-                  value={activeWorkspaceId}
-                  onChange={(e) => handleWorkspaceChange(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {workspaces.map((ws) => (
-                    <option key={ws.workspace_id} value={ws.workspace_id}>
-                      {ws.name} ({ws.workspace_id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+                <span className="truncate">BizCare Portal</span>
+              </Link>
+              <span className="hidden text-slate-300 dark:text-slate-700 sm:inline">|</span>
+              <span className="hidden min-w-0 truncate text-xs font-semibold text-slate-600 dark:text-slate-400 sm:inline">
+                {PORTAL_TABS.find((t) => t.id === activeTab)?.block}
+              </span>
+              {trackedOpIds.length > 0 && (
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
+                  {trackedOpIds.length} tác vụ đang xử lý
+                </span>
+              )}
+            </div>
 
-            {/* Auth info & Login button */}
-            {currentUser ? (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setAuthModalOpen(true)}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-750 transition-colors"
-                >
-                  <span>{currentUser.full_name || currentUser.username}</span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                      currentUser.role === "owner"
-                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300"
-                        : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
-                    }`}
-                  >
-                    {currentUser.role}
+            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              {/* Workspace selector dropdown */}
+              {currentUser && currentUser.role === "owner" && (
+                <div className="flex items-center gap-2">
+                  <span className="hidden text-xs text-slate-600 dark:text-slate-400 lg:inline">
+                    Workspace:
                   </span>
-                </button>
-              </div>
-            ) : (
-              <Button size="sm" onClick={() => setAuthModalOpen(true)}>
-                Đăng nhập
-              </Button>
-            )}
+                  <select
+                    value={activeWorkspaceId}
+                    onChange={(e) => handleWorkspaceChange(e.target.value)}
+                    className="max-w-[12rem] cursor-pointer rounded-xl border border-slate-200 bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-slate-800 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-200"
+                  >
+                    {workspaces.map((ws) => (
+                      <option key={ws.workspace_id} value={ws.workspace_id}>
+                        {ws.name} ({ws.workspace_id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-            <Link
-              href="/"
-              className="text-xs font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-            >
-              Về Trang chủ
-            </Link>
-          </div>
-        </div>
-      </header>
+              {/* Auth info & Login button */}
+              {currentUser ? (
+                <AccountPopover
+                  user={currentUser}
+                  onLogout={handleLogout}
+                  onNotify={(tone, message) => setOpBanner({ tone, message })}
+                />
+              ) : (
+                <Button size="sm" onClick={() => setAuthModalOpen(true)}>
+                  Đăng nhập
+                </Button>
+              )}
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-6">
-        {!currentUser ? (
-          <div className="py-16 text-center max-w-lg mx-auto">
-            <div className="text-5xl mb-4">🔐</div>
-            <h2 className="text-xl font-bold mb-2">
-              Yêu cầu đăng nhập Portal Khối Tri thức
-            </h2>
-            <p className="text-sm text-zinc-500 mb-6">
-              Vui lòng đăng nhập hoặc đăng ký tài khoản Chủ doanh nghiệp (Owner)
-              để quản lý Workspace và Khối Tri thức.
-            </p>
-            <Button onClick={() => setAuthModalOpen(true)}>
-              Đăng nhập / Đăng ký Doanh nghiệp
-            </Button>
-          </div>
-        ) : isForbiddenRole ? (
-          <div className="py-16 text-center max-w-lg mx-auto">
-            <div className="text-6xl mb-4">🚫</div>
-            <h2 className="text-2xl font-bold text-red-600 dark:text-red-400 mb-2">
-              403 - Quyền truy cập bị từ chối
-            </h2>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-6 leading-relaxed">
-              Trang <strong>Portal Khối Tri thức</strong> được thiết kế dành
-              riêng cho <strong>Chủ doanh nghiệp (Owner)</strong> để quản lý
-              tài liệu và chính sách. Tài khoản của bạn mang vai trò{" "}
-              <strong>&apos;{currentUser.role}&apos;</strong>, do đó không có
-              quyền truy cập hoặc sửa đổi kho tri thức theo quy định RBAC
-              BizCare §1.4 &amp; §6.
-            </p>
-            <div className="flex justify-center gap-3">
-              <Button onClick={() => setAuthModalOpen(true)}>
-                Đăng nhập bằng tài khoản Chủ doanh nghiệp
-              </Button>
-              <Link href="/staff/inbox">
-                <Button variant="outline">Chuyển sang Hộp thư Nhân viên</Button>
+              <Link
+                href="/"
+                className="hidden text-xs font-medium text-slate-600 motion-safe:transition-colors motion-safe:duration-150 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-400 dark:hover:text-slate-200 sm:inline"
+              >
+                Về Trang chủ
               </Link>
             </div>
           </div>
-        ) : !activeWorkspaceId ? (
-          <div className="py-16 text-center max-w-lg mx-auto">
-            <div className="text-5xl mb-4">🏢</div>
-            <h2 className="text-xl font-bold mb-2">
-              Chưa có Workspace nào được chọn
-            </h2>
-            <p className="text-sm text-zinc-500 mb-6">
-              Tạo Workspace đầu tiên cho doanh nghiệp của bạn để bắt đầu tải
-              tài liệu tri thức.
-            </p>
-            <Button onClick={() => setAuthModalOpen(true)}>
-              + Tạo Workspace mới
-            </Button>
-          </div>
-        ) : (
-          <>
-            {/* Section tabs: S2–S5 knowledge (P3-T10), S6–S11 configuration & connection (P3-T11) */}
-            <nav
-              className="mb-5 flex gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800"
-              aria-label="Các khối của Portal"
-            >
-              {PORTAL_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => handleTabChange(tab.id)}
-                  aria-current={activeTab === tab.id ? "page" : undefined}
-                  className={`px-3 py-2 text-xs font-semibold whitespace-nowrap border-b-2 -mb-px transition-colors ${
-                    activeTab === tab.id
-                      ? "border-blue-600 text-blue-700 dark:text-blue-300"
-                      : "border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </nav>
+        </header>
 
-            {activeTab === "assistant" && <AssistantConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-
-            {activeTab === "kb" && (
-            <>
-            {/* Active Operation Banner (S3/S4/S5 status) */}
-            {opBanner && (
-              <div
-                className={`mb-4 p-3 border rounded-xl text-xs flex items-center justify-between ${bannerClasses}`}
-              >
-                <div className="flex items-center gap-2">
-                  <span>{bannerIcon}</span>
-                  <span>{opBanner.message}</span>
-                </div>
-                <button
-                  onClick={() => setOpBanner(null)}
-                  className="font-bold ml-4 opacity-80 hover:opacity-100"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
-
-            {/* S2 & S4 Document List View */}
-            <DocumentListView
-              documents={documents}
-              latestOpsByDocId={latestOpsByDocId}
-              lastErrorsByDocId={lastErrorsByDocId}
-              loading={loading}
-              error={error}
-              onRefresh={fetchDocuments}
-              onOpenUpload={() => setUploadModalOpen(true)}
-              onSelectDoc={(docId) => setDetailDocId(docId)}
-              onEditDoc={(docId, version, latestVersion) => {
-                setEditorDocId(docId);
-                setEditorDocVersion(version);
-                setEditorDocLatestVersion(latestVersion);
-              }}
-              onReindexDoc={handleReindex}
+        {/* Main Content */}
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+          {!currentUser ? (
+            <EmptyState
+              title="Yêu cầu đăng nhập Portal Khối Tri thức"
+              hint="Vui lòng đăng nhập hoặc đăng ký tài khoản Chủ doanh nghiệp (Owner) để quản lý Workspace và Khối tri thức."
+              className="mx-auto max-w-lg py-16 motion-safe:animate-enter"
+              action={<Button onClick={() => setAuthModalOpen(true)}>Đăng nhập / Đăng ký Doanh nghiệp</Button>}
             />
+          ) : isForbiddenRole ? (
+            <EmptyState
+              title="403 - Quyền truy cập bị từ chối"
+              hint={`Trang Portal Khối tri thức được thiết kế riêng cho Chủ doanh nghiệp (Owner) để quản lý tài liệu và chính sách. Tài khoản của bạn mang vai trò '${currentUser.role}', do đó không có quyền truy cập hoặc sửa đổi kho tri thức theo quy định RBAC BizCare §1.4 & §6.`}
+              className="mx-auto max-w-lg py-16 motion-safe:animate-enter"
+              action={
+                <div className="flex flex-wrap justify-center gap-3">
+                  <Button onClick={() => setAuthModalOpen(true)}>
+                    Đăng nhập bằng tài khoản Chủ doanh nghiệp
+                  </Button>
+                  <Link href="/staff/inbox">
+                    <Button variant="outline">Chuyển sang Hộp thư Nhân viên</Button>
+                  </Link>
+                </div>
+              }
+            />
+          ) : !activeWorkspaceId ? (
+            <EmptyState
+              title="Chưa có Workspace nào được chọn"
+              hint="Tạo Workspace đầu tiên cho doanh nghiệp của bạn để bắt đầu tải tài liệu tri thức."
+              className="mx-auto max-w-lg py-16 motion-safe:animate-enter"
+              action={<Button onClick={() => setAuthModalOpen(true)}>+ Tạo Workspace mới</Button>}
+            />
+          ) : (
+            <>
+              {/* Section tabs: S2–S5 knowledge (P3-T10), S6–S11 configuration & connection (P3-T11) */}
+              <nav className="mb-5 border-b border-slate-900/[0.08] dark:border-white/[0.08]" aria-label="Các khối của Portal">
+                <SlidingTabs<PortalTab>
+                  tabs={PORTAL_TAB_ITEMS}
+                  activeId={activeTab}
+                  onChange={handleTabChange}
+                  ariaLabel="Các khối của Portal"
+                  className="py-1"
+                />
+              </nav>
+
+              {activeTab === "assistant" && <AssistantConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+
+              {activeTab === "kb" && (
+                <>
+                  {/* S2 & S4 Document List View */}
+                  <DocumentListView
+                    documents={documents}
+                    latestOpsByDocId={latestOpsByDocId}
+                    lastErrorsByDocId={lastErrorsByDocId}
+                    loading={loading}
+                    error={error}
+                    onRefresh={fetchDocuments}
+                    onOpenUpload={() => setUploadModalOpen(true)}
+                    onSelectDoc={(docId) => setDetailDocId(docId)}
+                    onEditDoc={(docId, version, latestVersion) => {
+                      setEditorDocId(docId);
+                      setEditorDocVersion(version);
+                      setEditorDocLatestVersion(latestVersion);
+                    }}
+                    onReindexDoc={handleReindex}
+                  />
+                </>
+              )}
             </>
-            )}
-          </>
-        )}
-      </main>
+          )}
+        </main>
+      </div>
 
       {/* S1 Auth Modal */}
       <AuthModal
@@ -757,6 +783,6 @@ export default function PortalPage() {
         ownerUsername={currentUser?.username || "owner"}
         onSaveSuccess={handleSaveEditSuccess}
       />
-    </div>
+    </AuroraBackground>
   );
 }

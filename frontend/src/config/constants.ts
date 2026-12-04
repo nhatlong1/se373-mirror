@@ -44,6 +44,7 @@ export const STAFF_UI_TEXT = {
   LOGOUT: "Đăng xuất",
   TAB_TICKETS: "Ticket",
   TAB_TRACES: "Tiến trình Agent",
+  TAB_ARIA_LABEL: "Khu vực làm việc của Staff Inbox",
   TRACE_PANEL_TITLE: "Tiến trình & kết quả 6 UC",
   TRACE_PANEL_DESC:
     "Mỗi tin nhắn của khách là một run: node đã chạy, kết quả từng nhánh, tool call, reviewer và chi phí. Chỉ hiện trace của workspace đang chọn.",
@@ -58,6 +59,45 @@ export const STAFF_UI_TEXT = {
   NO_CONVERSATION: "Ticket này chưa có hội thoại để mở trace.",
   TRACE_CONVERSATION_FILTER: "Đang lọc theo hội thoại",
   CLEAR_FILTER: "Bỏ lọc",
+} as const;
+
+/** Account popover + session management (Part 1) */
+export const SESSION_UI_TEXT = {
+  TITLE: "Phiên đăng nhập",
+  SUBTITLE: "Các thiết bị đang đăng nhập bằng tài khoản này.",
+  CURRENT_BADGE: "Thiết bị này",
+  REVOKE_OTHERS: "Đăng xuất thiết bị khác",
+  CONFIRM_PROMPT:
+    "Đăng xuất tất cả các thiết bị khác? Thiết bị này vẫn được giữ đăng nhập.",
+  CONFIRM: "Xác nhận",
+  CANCEL: "Hủy",
+  EMPTY: "Không tìm thấy phiên đăng nhập nào.",
+  LOADING: "Đang tải danh sách phiên...",
+  ERROR: "Không thể tải danh sách phiên đăng nhập.",
+  RETRY: "Thử lại",
+  SUCCESS: "Đã đăng xuất các thiết bị khác.",
+  REVOKED_NONE: "Không có thiết bị nào khác cần đăng xuất.",
+  REVOKING: "Đang đăng xuất...",
+  CREATED_LABEL: "Đăng nhập lúc",
+  EXPIRES_LABEL: "Hết hạn",
+} as const;
+
+/** Labels for the keyboard-operable account popover */
+export const ACCOUNT_UI_TEXT = {
+  OPEN_MENU: "Mở menu tài khoản",
+  MENU_LABEL: "Menu tài khoản",
+  ACCOUNT: "Tài khoản",
+  LOGOUT: "Đăng xuất",
+  LOGGING_OUT: "Đang đăng xuất...",
+} as const;
+
+/** Shortcut hint shown inside the ticket queue search box */
+export const SEARCH_SHORTCUT_LABEL = "⌘K";
+
+/** Generic accessible labels shared by the UI primitives */
+export const UI_LABELS = {
+  CLOSE: "Đóng",
+  CLOSE_NOTICE: "Đóng thông báo",
 } as const;
 
 /** Chữ cố định trên giao diện widget */

@@ -2,22 +2,88 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---------------------------------------------------------------------------
+ * BizCare design tokens (ui-ux-pro-max).
+ * The root body stays transparent: /widget is an iframe on customers' sites.
+ * Warm-paper / ink canvases are applied only inside the Portal, Staff Inbox
+ * and StaffAuthGate shells.
+ * ------------------------------------------------------------------------- */
 :root {
-  --foreground-rgb: 0, 0, 0;
-  --background-start-rgb: 249, 250, 251;
-  --background-end-rgb: 255, 255, 255;
+  --surface-canvas: #f8f7f5;
+  --surface-card: rgba(255, 255, 255, 0.8);
+  --surface-elevated: #ffffff;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+  --accent-from: #6366f1;
+  --accent-to: #8b5cf6;
+  --aurora-a: rgba(99, 102, 241, 0.16);
+  --aurora-b: rgba(139, 92, 246, 0.14);
+
+  --foreground-rgb: 15, 23, 42;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --foreground-rgb: 255, 255, 255;
-    --background-start-rgb: 9, 9, 11;
-    --background-end-rgb: 24, 24, 27;
+    --surface-canvas: #0b0c10;
+    --surface-card: rgba(19, 21, 28, 0.85);
+    --surface-elevated: #181b24;
+    --border-subtle: rgba(248, 250, 252, 0.08);
+    --text-primary: #f1f5f9;
+    --text-muted: #94a3b8;
+    --aurora-a: rgba(99, 102, 241, 0.2);
+    --aurora-b: rgba(139, 92, 246, 0.18);
+
+    --foreground-rgb: 241, 245, 249;
   }
 }
 
 body {
   color: rgb(var(--foreground-rgb));
-  background: rgb(var(--background-start-rgb));
+  /* Never paint an opaque background here: the widget iframe relies on a
+   * transparent canvas. Screens opt into --surface-canvas themselves. */
+  background: transparent;
   font-feature-settings: "rlig" 1, "calt" 1;
+}
+
+/* Soft indigo / violet aurora used by the shell canvases. */
+.aurora-bg {
+  background:
+    radial-gradient(58% 52% at 12% 6%, var(--aurora-a) 0%, transparent 62%),
+    radial-gradient(52% 48% at 88% 14%, var(--aurora-b) 0%, transparent 64%),
+    radial-gradient(46% 46% at 50% 100%, var(--aurora-a) 0%, transparent 70%);
+  animation: aurora 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+/* Slim scrollbars inside the portal / inbox panes. */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Honour the user's motion preference: no drift, no shimmer, no entrances. */
+@media (prefers-reduced-motion: reduce) {
+  .aurora-bg {
+    animation: none !important;
+  }
+
+  .animate-shimmer,
+  .animate-enter,
+  .animate-popover,
+  .animate-drawer,
+  .animate-ping,
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
 }

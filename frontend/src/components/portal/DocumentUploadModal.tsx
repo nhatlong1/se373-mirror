@@ -160,42 +160,53 @@ export function DocumentUploadModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 text-zinc-900 dark:text-zinc-100">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Tải Tài liệu Tri thức Mới"
+    >
+      <div className="relative w-full max-w-lg rounded-2xl border border-slate-900/[0.08] bg-white/85 p-6 text-slate-900 shadow-glass backdrop-blur-xl motion-safe:animate-popover dark:border-white/[0.08] dark:bg-ink-900/90 dark:text-slate-100">
         <button
+          type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-lg font-bold"
+          aria-label="Đóng"
+          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-slate-500 motion-safe:transition-colors motion-safe:duration-150 hover:bg-slate-900/5 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
         >
-          ✕
+          <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
         </button>
 
-        <h3 className="text-lg font-bold mb-1">Tải Tài liệu Tri thức Mới</h3>
-        <p className="text-xs text-zinc-500 mb-4">
+        <h3 className="mb-1 text-lg font-bold">Tải Tài liệu Tri thức Mới</h3>
+        <p className="mb-4 text-xs text-slate-600 dark:text-slate-400">
           Hỗ trợ 4 nhóm định dạng: Plaintext (.txt, .md, .markdown, .html), PDF
           (.pdf), CSV (.csv), XLSX (.xlsx). Tối đa 50 MB.
         </p>
 
-        {error && (
-          <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-600 dark:text-red-400">
-            {error}
-          </div>
-        )}
+        <div aria-live="polite" aria-atomic="true">
+          {error && (
+            <div className="mb-4 rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
+              {error}
+            </div>
+          )}
 
-        {infoMsg && (
-          <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl text-xs text-blue-700 dark:text-blue-300">
-            {infoMsg}
-          </div>
-        )}
+          {infoMsg && (
+            <div className="mb-4 rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3 text-xs text-indigo-700 dark:text-indigo-300">
+              {infoMsg}
+            </div>
+          )}
+        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors ${
+            className={`rounded-xl border-2 border-dashed p-6 text-center motion-safe:transition-[border-color,background-color] motion-safe:duration-150 ${
               isDragging
-                ? "border-blue-500 bg-blue-50/50 dark:bg-blue-950/20"
-                : "border-zinc-300 dark:border-zinc-700 hover:border-blue-500"
+                ? "border-indigo-500 bg-indigo-500/10"
+                : "border-slate-300 hover:border-indigo-500/60 dark:border-white/15"
             }`}
           >
             <input
@@ -205,24 +216,33 @@ export function DocumentUploadModal({
               onChange={handleFileChange}
               className="hidden"
             />
-            <label htmlFor="file-upload" className="cursor-pointer block">
-              <div className="text-3xl mb-2">📁</div>
+            <label htmlFor="file-upload" className="block cursor-pointer">
+              <svg
+                aria-hidden="true"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={1.6}
+                className="mx-auto mb-2 h-8 w-8 text-indigo-500/80 dark:text-indigo-400"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 9.75V6a2.25 2.25 0 012.25-2.25h3.31c.597 0 1.17.237 1.591.659l1.09 1.09c.421.422.994.659 1.59.659h5.169A2.25 2.25 0 0121 8.25v9.75a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 18V9.75z" />
+              </svg>
               {selectedFile ? (
                 <div>
-                  <div className="font-semibold text-blue-600 dark:text-blue-400 text-sm">
+                  <div className="text-sm font-semibold text-indigo-600 dark:text-indigo-400">
                     {selectedFile.name}
                   </div>
-                  <div className="text-xs text-zinc-500 mt-1">
+                  <div className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                     {(selectedFile.size / 1024).toFixed(1)} KB
                   </div>
                 </div>
               ) : (
                 <div>
-                  <span className="text-sm font-semibold text-blue-600 dark:text-blue-400">
+                  <span className="text-sm font-semibold text-indigo-600 dark:text-indigo-400">
                     Bấm để chọn tệp
                   </span>{" "}
-                  <span className="text-xs text-zinc-500">hoặc kéo thả vào đây</span>
-                  <div className="text-[11px] text-zinc-400 mt-2">
+                  <span className="text-xs text-slate-600 dark:text-slate-400">hoặc kéo thả vào đây</span>
+                  <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
                     TXT, MD, MARKDOWN, HTML, PDF, CSV, XLSX (Tối đa 50 MB, từ chối tệp rỗng)
                   </div>
                 </div>
@@ -231,19 +251,20 @@ export function DocumentUploadModal({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+            <label htmlFor="document-custom-id" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
               Mã tài liệu / Đường dẫn lưu trữ (tùy chọn)
             </label>
             <input
+              id="document-custom-id"
               type="text"
               value={customDocId}
               onChange={(e) => setCustomDocId(e.target.value)}
               placeholder="VD: policy/chinh-sach-doi-tra.md hoặc faq/giao-hang.txt"
-              className="w-full px-3 py-2 text-xs rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100"
             />
           </div>
 
-          <div className="bg-zinc-50 dark:bg-zinc-800/40 p-3 rounded-xl text-xs space-y-1 text-zinc-600 dark:text-zinc-400">
+          <div className="space-y-1 rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs text-slate-600 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400">
             <div>
               <span className="font-semibold">Workspace:</span> {workspaceId}
             </div>

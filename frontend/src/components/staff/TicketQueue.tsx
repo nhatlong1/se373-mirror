@@ -11,6 +11,9 @@ import {
   TicketPriority,
   TicketStatus,
 } from "@/types/staffTicket";
+import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { SkeletonCard } from "@/components/ui/Skeleton";
 
 interface TicketQueueProps {
   tickets: StaffTicketSummary[];
@@ -24,6 +27,7 @@ interface TicketQueueProps {
   onSearchChange: (search: string) => void;
   isLoading: boolean;
   counts?: Partial<Record<TicketStatus, number>>;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 const STATUS_TABS: Array<{ id: TicketStatus | null; label: string }> = [
@@ -55,14 +59,15 @@ export function TicketQueue({
   onSearchChange,
   isLoading,
   counts = {},
+  searchInputRef,
 }: TicketQueueProps) {
   const totalCount = tickets.length;
   return (
-    <div className="flex flex-col h-full bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800">
+    <div className="flex h-full flex-col border-r border-slate-900/[0.08] bg-white/70 backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/60">
       {/* Header & Search */}
-      <div className="p-3.5 border-b border-zinc-200 dark:border-zinc-800 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-zinc-800 dark:text-zinc-100 uppercase tracking-wide">
+      <div className="space-y-3 border-b border-slate-900/[0.06] p-3.5 dark:border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold uppercase tracking-wide text-slate-800 dark:text-slate-100">
             Hàng đợi Ticket ({totalCount})
           </h2>
           {/* Priority filter */}
@@ -72,7 +77,7 @@ export function TicketQueue({
               onPriorityFilterChange((e.target.value as TicketPriority) || null)
             }
             aria-label="Lọc theo mức độ cấp thiết"
-            className="text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-md px-2 py-1 text-zinc-700 dark:text-zinc-300 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            className="cursor-pointer rounded-lg border border-slate-200 bg-white/90 px-2 py-1 text-xs text-slate-700 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-300"
           >
             {PRIORITIES.map((p) => (
               <option key={p.id || "all"} value={p.id || ""}>
@@ -85,29 +90,44 @@ export function TicketQueue({
         {/* Search input */}
         <div className="relative">
           <input
+            ref={searchInputRef}
             type="text"
             value={searchTerm}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Tìm theo mã ticket, SĐT, đơn hàng, nội dung..."
-            className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 placeholder-zinc-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            className="w-full cursor-text rounded-xl border border-slate-200 bg-white/90 py-1.5 pl-8 pr-14 text-xs text-slate-800 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-200"
           />
-          <span className="absolute left-2.5 top-2 text-zinc-400 text-xs">
-            🔍
-          </span>
+          <svg
+            aria-hidden="true"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={2}
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m1.6-5.4a7 7 0 11-14 0 7 7 0 0114 0z" />
+          </svg>
+          <kbd
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-slate-300/80 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500 dark:border-white/15 dark:bg-ink-850 dark:text-slate-400"
+          >
+            {SEARCH_SHORTCUT_LABEL}
+          </kbd>
         </div>
 
         {/* Status Filter Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+        <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-1">
           {STATUS_TABS.map((tab) => {
             const active = statusFilter === tab.id;
             return (
               <button
                 key={tab.id || "all"}
+                type="button"
                 onClick={() => onStatusFilterChange(tab.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`cursor-pointer whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
                   active
-                    ? "bg-blue-600 text-white shadow-sm"
-                    : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    ? "bg-indigo-500 text-white shadow-sm"
+                    : "text-slate-600 hover:bg-slate-900/5 dark:text-slate-400 dark:hover:bg-white/5"
                 }`}
               >
                 {tab.label}
@@ -127,84 +147,99 @@ export function TicketQueue({
       </div>
 
       {/* Ticket List */}
-      <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/60">
+      <div className="flex-1 overflow-y-auto">
         {isLoading ? (
-          <div className="p-8 text-center text-xs text-zinc-500">
-            Đang tải danh sách ticket...
+          <div className="space-y-2 p-3" aria-busy="true" aria-label="Đang tải danh sách ticket...">
+            {[0, 1, 2].map((i) => (
+              <SkeletonCard key={i} />
+            ))}
           </div>
         ) : tickets.length === 0 ? (
-          <div className="p-8 text-center text-xs text-zinc-400">
-            Không tìm thấy ticket nào phù hợp với bộ lọc.
-          </div>
+          <EmptyState
+            title="Không tìm thấy ticket nào phù hợp với bộ lọc."
+            hint="Hãy thử đổi trạng thái, mức độ ưu tiên hoặc từ khóa tìm kiếm."
+          />
         ) : (
-          tickets.map((t) => {
-            const isSelected = selectedTicketId === t.ticket_id;
-            const pColor = PRIORITY_COLORS[t.priority] || PRIORITY_COLORS.normal;
-            const sColor = STATUS_COLORS[t.status] || STATUS_COLORS.open;
-            const channelText = t.channel
-              ? CHANNEL_LABELS_VI[t.channel] || `Kênh: ${t.channel}`
-              : null;
+          <div className="divide-y divide-slate-900/[0.05] dark:divide-white/[0.06]" role="listbox" aria-label="Danh sách ticket">
+            {tickets.map((t, index) => {
+              const isSelected = selectedTicketId === t.ticket_id;
+              const pColor = PRIORITY_COLORS[t.priority] || PRIORITY_COLORS.normal;
+              const sColor = STATUS_COLORS[t.status] || STATUS_COLORS.open;
+              const channelText = t.channel
+                ? CHANNEL_LABELS_VI[t.channel] || `Kênh: ${t.channel}`
+                : null;
 
-            return (
-              <div
-                key={t.ticket_id}
-                onClick={() => onSelectTicket(t.ticket_id)}
-                className={`p-3 cursor-pointer transition-colors ${
-                  isSelected
-                    ? "bg-blue-50/70 dark:bg-blue-950/30 border-l-4 border-l-blue-600"
-                    : "hover:bg-zinc-50 dark:hover:bg-zinc-850"
-                }`}
-              >
-                {/* Header line */}
-                <div className="flex items-center justify-between gap-1 mb-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono text-xs font-bold text-zinc-800 dark:text-zinc-200">
-                      {t.ticket_id}
-                    </span>
+              return (
+                <div
+                  key={t.ticket_id}
+                  role="option"
+                  aria-selected={isSelected}
+                  tabIndex={0}
+                  onClick={() => onSelectTicket(t.ticket_id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      onSelectTicket(t.ticket_id);
+                    }
+                  }}
+                  style={{ animationDelay: `${index * 40}ms` }}
+                  className={`cursor-pointer p-3 motion-safe:animate-enter motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/80 ${
+                    isSelected
+                      ? "border-l-2 border-l-indigo-500 bg-indigo-500/10"
+                      : "border-l-2 border-l-transparent hover:bg-slate-900/[0.03] dark:hover:bg-white/[0.04]"
+                  }`}
+                >
+                  {/* Header line */}
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200">
+                        {t.ticket_id}
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${pColor.bg} ${pColor.text} ${pColor.border}`}
+                      >
+                        {PRIORITY_LABELS_VI[t.priority] || t.priority}
+                      </span>
+                    </div>
+
                     <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded font-semibold border ${pColor.bg} ${pColor.text} ${pColor.border}`}
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${sColor.bg} ${sColor.text} ${sColor.border}`}
                     >
-                      {PRIORITY_LABELS_VI[t.priority] || t.priority}
+                      {STATUS_LABELS_VI[t.status] || t.status}
                     </span>
                   </div>
 
-                  <span
-                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${sColor.bg} ${sColor.text} ${sColor.border}`}
-                  >
-                    {STATUS_LABELS_VI[t.status] || t.status}
-                  </span>
-                </div>
+                  {/* Summary */}
+                  <p className="mb-1.5 line-clamp-2 text-xs font-medium text-slate-900 dark:text-slate-100">
+                    {t.summary}
+                  </p>
 
-                {/* Summary */}
-                <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100 line-clamp-2 mb-1.5">
-                  {t.summary}
-                </p>
-
-                {/* Footer metadata */}
-                <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono">{t.customer_phone}</span>
-                    {channelText && (
-                      <span className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/70 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
-                        {channelText}
-                      </span>
-                    )}
-                    {t.related_order_or_booking && (
-                      <span className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 font-mono text-[10px] text-zinc-700 dark:text-zinc-300">
-                        {t.related_order_or_booking}
-                      </span>
-                    )}
+                  {/* Footer metadata */}
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                    <div className="flex items-center gap-2 overflow-hidden">
+                      <span className="font-mono">{t.customer_phone}</span>
+                      {channelText && (
+                        <span className="rounded border border-indigo-500/20 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                          {channelText}
+                        </span>
+                      )}
+                      {t.related_order_or_booking && (
+                        <span className="truncate rounded bg-slate-900/5 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-white/10 dark:text-slate-300">
+                          {t.related_order_or_booking}
+                        </span>
+                      )}
+                    </div>
+                    <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
+                      {new Date(t.updated_at).toLocaleTimeString("vi-VN", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
                   </div>
-                  <span className="text-[10px] text-zinc-400">
-                    {new Date(t.updated_at).toLocaleTimeString("vi-VN", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
                 </div>
-              </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </div>
     </div>

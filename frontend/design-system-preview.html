@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="vi" class="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BizCare — UI system proof sheet</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --surface-canvas:#f8f7f5;--surface-card:rgba(255,255,255,.80);--surface-elevated:#fff;
+    --border-subtle:rgba(15,23,42,.08);--text-primary:#0f172a;--text-muted:#475569;
+    --accent-from:#6366f1;--accent-to:#8b5cf6;--aurora-a:rgba(99,102,241,.16);--aurora-b:rgba(139,92,246,.14);
+  }
+  @media (prefers-color-scheme:dark){
+    :root{--surface-canvas:#0b0c10;--surface-card:rgba(19,21,28,.85);--surface-elevated:#181b24;
+      --border-subtle:rgba(248,250,252,.08);--text-primary:#f1f5f9;--text-muted:#94a3b8;
+      --aurora-a:rgba(99,102,241,.20);--aurora-b:rgba(139,92,246,.18);}
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Plus Jakarta Sans",system-ui,sans-serif;color:var(--text-primary);
+    background:var(--surface-canvas);-webkit-font-smoothing:antialiased}
+  .mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+  .aurora{position:fixed;inset:-30%;pointer-events:none;z-index:0;
+    background:radial-gradient(58% 52% at 12% 6%,var(--aurora-a) 0,transparent 62%),
+      radial-gradient(52% 48% at 88% 14%,var(--aurora-b) 0,transparent 64%),
+      radial-gradient(46% 46% at 50% 100%,var(--aurora-a) 0,transparent 70%);
+    animation:drift 18s ease-in-out infinite alternate;will-change:transform}
+  @keyframes drift{from{transform:translate3d(-3%,-2%,0) scale(1)}to{transform:translate3d(3%,2%,0) scale(1.08)}}
+  @keyframes enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes popover{from{opacity:0;transform:scale(.97) translateY(-4px)}to{opacity:1;transform:scale(1) translateY(0)}}
+  @keyframes shimmer{from{background-position:-200% 0}to{background-position:200% 0}}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+  .wrap{position:relative;z-index:1;max-width:1180px;margin:0 auto;padding:40px 24px 80px}
+  .eyebrow{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--text-muted)}
+  h1{font-size:38px;line-height:1.1;letter-spacing:-.02em;margin:10px 0 8px;font-weight:800}
+  .lede{color:var(--text-muted);font-size:14px;line-height:1.6;max-width:64ch;margin:0}
+  .grid{display:grid;gap:18px;margin-top:32px}
+  .cols-2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+  .card{background:var(--surface-card);border:1px solid var(--border-subtle);border-radius:16px;
+    padding:20px;backdrop-filter:blur(12px);box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px -12px rgba(15,23,42,.10);
+    animation:enter 240ms cubic-bezier(.22,1,.36,1) both}
+  .card h2{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.12em;
+    color:var(--text-muted);margin:0 0 14px}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;cursor:pointer;
+    border-radius:12px;font-weight:600;font-size:13px;padding:9px 14px;font-family:inherit;
+    transition:box-shadow .2s,background-color .2s,border-color .2s,color .2s}
+  .btn:focus-visible{outline:none;box-shadow:0 0 0 2px var(--surface-canvas),0 0 0 4px #6366f1}
+  .btn-primary{background:linear-gradient(90deg,#6366f1,#8b5cf6);color:#fff}
+  .btn-primary:hover{box-shadow:0 8px 24px -6px rgba(99,102,241,.45)}
+  .btn-outline{background:transparent;border:1px solid rgba(15,23,42,.15);color:var(--text-primary)}
+  .btn-ghost{background:transparent;color:var(--text-muted)}
+  .btn-ghost:hover{background:rgba(15,23,42,.05)}
+  .btn-danger{background:rgba(244,63,94,.10);border:1px solid rgba(244,63,94,.25);color:#e11d48}
+  .btn-danger:hover{background:rgba(244,63,94,.20)}
+  .input{width:100%;border-radius:12px;border:1px solid rgba(15,23,42,.15);
+    background:rgba(255,255,255,.9);padding:9px 12px;font-size:13px;font-family:inherit;color:var(--text-primary)}
+  .input::placeholder{color:#94a3b8}
+  .input:focus{outline:none;border-color:#6366f1;box-shadow:0 0 0 3px rgba(99,102,241,.25)}
+  .label{display:block;font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:6px}
+  .badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;
+    font-size:11px;font-weight:600;border:1px solid}
+  .badge-success{background:rgba(16,185,129,.10);border-color:rgba(16,185,129,.25);color:#047857}
+  .badge-info{background:rgba(99,102,241,.10);border-color:rgba(99,102,241,.25);color:#4338ca}
+  .badge-warning{background:rgba(245,158,11,.10);border-color:rgba(245,158,11,.25);color:#b45309}
+  .dot{width:6px;height:6px;border-radius:999px;background:#10b981}
+  .tabs{position:relative;display:flex;gap:4px;border-bottom:1px solid var(--border-subtle)}
+  .tab{border:0;background:none;font-family:inherit;font-size:13px;font-weight:600;color:var(--text-muted);
+    padding:10px 14px;cursor:pointer;border-radius:10px 10px 0 0;transition:color .2s,background-color .2s}
+  .tab[aria-selected="true"]{color:var(--text-primary)}
+  .tab:hover{background:rgba(99,102,241,.06)}
+  .underline{position:absolute;bottom:-1px;height:2px;border-radius:999px;
+    background:linear-gradient(90deg,#6366f1,#8b5cf6);transition:transform .25s cubic-bezier(.22,1,.36,1),width .25s cubic-bezier(.22,1,.36,1)}
+  .skel{height:11px;border-radius:6px;
+    background:linear-gradient(90deg,rgba(15,23,42,.07) 25%,rgba(15,23,42,.13) 37%,rgba(15,23,42,.07) 63%);
+    background-size:200% 100%;animation:shimmer 1.6s linear infinite}
+  .toast{position:relative;display:flex;gap:10px;align-items:flex-start;border-radius:12px;padding:11px 13px;
+    font-size:12px;border:1px solid;animation:enter 240ms cubic-bezier(.22,1,.36,1) both}
+  .toast-ok{background:rgba(16,185,129,.10);border-color:rgba(16,185,129,.25);color:#047857}
+  .toast-err{background:rgba(244,63,94,.10);border-color:rgba(244,63,94,.25);color:#e11d48}
+  .pop{animation:popover 220ms cubic-bezier(.22,1,.36,1) both;transform-origin:top right}
+  .session{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--border-subtle);
+    border-radius:12px;padding:10px 12px;background:rgba(255,255,255,.7)}
+  .meta{font-size:10px;color:var(--text-muted);margin-top:5px;display:flex;gap:12px;flex-wrap:wrap}
+  .grad-chip{height:44px;border-radius:12px;background:linear-gradient(135deg,#6366f1,#8b5cf6)}
+  .swatches{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px}
+  .sw{border-radius:10px;border:1px solid var(--border-subtle);overflow:hidden;font-size:10px}
+  .sw i{display:block;height:38px}
+  .sw span{display:block;padding:6px 8px;color:var(--text-muted);font-weight:600}
+  .stagger>*{animation:enter 240ms cubic-bezier(.22,1,.36,1) both}
+  .empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:18px;text-align:center;
+    color:var(--text-muted);font-size:12px}
+  .mock{background:var(--surface-elevated);border:1px solid var(--border-subtle);border-radius:12px;padding:14px}
+  .hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-radius:12px;
+    background:linear-gradient(90deg,#6366f1,#8b5cf6);color:#fff}
+  .status-dot{width:9px;height:9px;border-radius:999px;background:#34d399;border:2px solid #6d59f6}
+  .fld{margin-bottom:12px}
+  .tag{font-size:10px;color:var(--text-muted);font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+</style>
+</head>
+<body>
+<div class="aurora"></div>
+<div class="wrap">
+  <div class="eyebrow">BizCare · design system</div>
+  <h1>Elegant, modern, quietly exploratory.</h1>
+  <p class="lede">Warm paper canvas, indigo→violet accent, frosted glass surfaces. Motion is restrained: 240&nbsp;ms entrances, 40&nbsp;ms staggered reveals, 200&nbsp;ms hover feedback — all disabled under <span class="mono">prefers-reduced-motion</span>.</p>
+
+  <div class="grid cols-2">
+    <div class="card">
+      <h2>Surfaces &amp; canvas</h2>
+      <div class="grad-chip"></div>
+      <div class="swatches" style="margin-top:10px">
+        <div class="sw"><i style="background:#f8f7f5"></i><span>paper-50</span></div>
+        <div class="sw"><i style="background:#6366f1"></i><span>accent-500</span></div>
+        <div class="sw"><i style="background:#8b5cf6"></i><span>violet</span></div>
+        <div class="sw"><i style="background:#0b0c10"></i><span>ink-950</span></div>
+        <div class="sw"><i style="background:#13151c"></i><span>ink-900</span></div>
+        <div class="sw"><i style="background:#10b981"></i><span>emerald</span></div>
+      </div>
+      <p class="tag" style="margin:14px 0 6px">Card recipe</p>
+      <div class="mock" style="background:rgba(255,255,255,.7);backdrop-filter:blur(12px)">
+        <div style="font-size:13px;font-weight:700">Glass panel</div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:2px">bg-white/80 · backdrop-blur-md · shadow-glass</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Buttons &amp; inputs</h2>
+      <div class="row">
+        <button class="btn btn-primary">Gửi phản hồi</button>
+        <button class="btn btn-outline">Xuất dữ liệu</button>
+        <button class="btn btn-ghost">Bỏ qua</button>
+        <button class="btn btn-danger">Đăng xuất</button>
+      </div>
+      <div class="fld" style="margin-top:16px">
+        <label class="label" for="s">Tìm ticket</label>
+        <input class="input" id="s" placeholder="Mã ticket, SĐT, nội dung…  ⌘K" />
+      </div>
+      <div class="row">
+        <span class="badge badge-success"><span class="dot"></span>Đang trực tuyến</span>
+        <span class="badge badge-info">Đang xử lý</span>
+        <span class="badge badge-warning">Chờ khách</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Sliding tabs</h2>
+      <div class="tabs" id="tabs" role="tablist">
+        <button class="tab" role="tab" aria-selected="true" data-i="0">Tri thức</button>
+        <button class="tab" role="tab" aria-selected="false" data-i="1">Trợ lý</button>
+        <button class="tab" role="tab" aria-selected="false" data-i="2">Thống kê</button>
+        <button class="tab" role="tab" aria-selected="false" data-i="3">Trace</button>
+        <span class="underline" id="ul" style="width:0"></span>
+      </div>
+      <p style="font-size:11px;color:var(--text-muted);margin:12px 0 0">Measured underline · arrow-key roving focus · 250&nbsp;ms transform.</p>
+    </div>
+
+    <div class="card">
+      <h2>Feedback states</h2>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="toast toast-ok"><span>✓</span><div><b>Đã gửi phản hồi</b><div style="opacity:.85;margin-top:2px">Khách sẽ nhận được trong vài giây.</div></div></div>
+        <div class="toast toast-err"><span>!</span><div><b>Không thể tải ticket</b><div style="opacity:.85;margin-top:2px">Kiểm tra kết nối và thử lại.</div></div></div>
+      </div>
+      <p class="tag" style="margin:16px 0 8px">Skeleton</p>
+      <div style="display:flex;flex-direction:column;gap:7px">
+        <div class="skel" style="width:55%"></div>
+        <div class="skel" style="width:80%"></div>
+        <div class="skel" style="width:68%"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Sessions panel</h2>
+      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.1em">Phiên đăng nhập</div>
+      <p style="font-size:11px;color:var(--text-muted);margin:3px 0 12px">Quản lý thiết bị đang đăng nhập vào tài khoản.</p>
+      <div class="stagger" style="display:flex;flex-direction:column;gap:8px">
+        <div class="session" style="animation-delay:0ms">
+          <div><span class="mono" style="font-size:11px;font-weight:600">a1b2c3d4e5f6</span>
+            <div class="meta"><span>Tạo: 04/12 09:12</span><span>Hết hạn: 11/12 09:12</span></div></div>
+          <span class="badge badge-success" style="font-size:10px">Thiết bị này</span>
+        </div>
+        <div class="session" style="animation-delay:40ms">
+          <div><span class="mono" style="font-size:11px;font-weight:600">9f8e7d6c5b4a</span>
+            <div class="meta"><span>Tạo: 03/12 21:40</span><span>Hết hạn: 10/12 21:40</span></div></div>
+        </div>
+      </div>
+      <button class="btn btn-danger" style="width:100%;margin-top:12px">Đăng xuất thiết bị khác</button>
+    </div>
+
+    <div class="card">
+      <h2>Widget header &amp; empty state</h2>
+      <div class="hdr">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div style="position:relative;width:32px;height:32px;border-radius:999px;background:rgba(255,255,255,.15);
+            border:1px solid rgba(255,255,255,.2);display:grid;place-items:center">◔</div>
+          <div><div style="font-size:13px;font-weight:700">Hỗ trợ khách hàng</div>
+            <div style="font-size:10px;color:#e0e7ff">Đang trực tuyến · Trợ lý AI</div></div>
+        </div>
+        <span class="status-dot"></span>
+      </div>
+      <div class="empty" style="margin-top:14px;border:1px dashed var(--border-subtle);border-radius:12px">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#6366f1" stroke-width="1.5">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2h7m4-4l3 3-3 3m-6-11h6"/>
+        </svg>
+        <b style="color:var(--text-primary)">Chưa có ticket nào</b>
+        <span>Ticket mới từ widget sẽ xuất hiện ở đây.</span>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  const tabs=[...document.querySelectorAll('.tab')],ul=document.getElementById('ul');
+  function move(el){const p=el.parentElement.getBoundingClientRect(),r=el.getBoundingClientRect();
+    ul.style.width=r.width+'px';ul.style.transform='translateX('+(r.left-p.left)+'px)';}
+  tabs.forEach(t=>t.addEventListener('click',()=>{
+    tabs.forEach(x=>x.setAttribute('aria-selected',String(x===t)));move(t);
+  }));
+  requestAnimationFrame(()=>move(tabs[0]));
+  window.addEventListener('resize',()=>move(tabs.find(t=>t.getAttribute('aria-selected')==='true')));
+</script>
+</body>
+</html>
