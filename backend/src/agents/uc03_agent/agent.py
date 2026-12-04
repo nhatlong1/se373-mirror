@@ -45,7 +45,7 @@ from tools.confirmation import (
     TurnContext,
     confirmation_question,
 )
-from tools.grounding import find_ungrounded_facts
+from tools.grounding import find_ungrounded_facts, grounding_evidence
 from tools.identity import IdentityGuard
 from tools.langchain_tools import build_ticket_tools, build_tools
 from tools.service import ToolService
@@ -549,7 +549,7 @@ class UC03Agent:
             try:
                 ungrounded = find_ungrounded_facts(
                     str(final_reply),
-                    tool_outputs,
+                    grounding_evidence(self.workspace_id, tool_outputs),
                 )
             except Exception as e:  # noqa: BLE001
                 logger.warning("Grounding check failed: %s", e)

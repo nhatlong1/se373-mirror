@@ -35,7 +35,7 @@ from schemas.reply_review import (
     ReviewVerdict,
 )
 from security.agent_guard import detect_sensitive_pii
-from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts
+from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts, grounding_evidence
 from tools.money_guard import clauses, find_money_promises
 from tools.workspace import workspace_urls
 from utils.pii_mask import detect_pii
@@ -497,7 +497,15 @@ class ReviewerAgent:
         if not (ctx.rag_chunks or ctx.tool_outputs):
             return findings
 
-        facts = _Facts([*ctx.tool_outputs, *ctx.rag_chunks, ctx.customer_message])
+        facts = _Facts(
+            grounding_evidence(
+                ctx.workspace_id,
+                ctx.tool_outputs,
+                rag_chunks=ctx.rag_chunks,
+                customer_message=ctx.customer_message,
+                verified_info=ctx.verified_info,
+            )
+        )
         day_months = {(d, m) for d, m, _ in facts.dates}
 
         for m_money in MONEY.finditer(draft):
@@ -1022,17 +1030,32 @@ def default_reviser(
                         f"Dạ {repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
                     )
             elif finding.rule == "grounded" and finding.span in repaired:
-                facts = _Facts([*ctx.tool_outputs, *ctx.rag_chunks])
+                facts = _Facts(
+                    grounding_evidence(
+                        ctx.workspace_id,
+                        ctx.tool_outputs,
+                        rag_chunks=ctx.rag_chunks,
+                        customer_message=ctx.customer_message,
+                        verified_info=ctx.verified_info,
+                    )
+                )
                 if MONEY.fullmatch(finding.span.strip()) and facts.amounts:
                     true_amt = sorted(n for n in facts.amounts if n >= 1000)
                     if true_amt:
                         formatted = f"{true_amt[0]:,}đ".replace(",", ".")
                         repaired = repaired.replace(finding.span, formatted, 1)
                         continue
-                repaired = (
-                    "Dạ hiện tại em chưa có thông tin chi tiết về nội dung này trong tài liệu hệ thống. "
-                    "Anh/chị cho em xin số điện thoại để em tạo ticket chuyển nhân viên tư vấn chính xác cho anh/chị ạ."
-                )
+                # Non-destructive repair: drop only the clause carrying the unsupported fact and
+                # keep the rest of the reply intact — notably a verified ticket/order code, which
+                # the customer must still receive (BizCare §3.6.a duplicate-ticket rule).
+                kept = [cl for cl in clauses(repaired) if finding.span not in cl]
+                repaired = ". ".join(kept).strip()
+                if not repaired:
+                    repaired = (
+                        "Dạ hiện tại em chưa có thông tin chi tiết về nội dung này trong tài liệu hệ thống. "
+                        "Anh/chị cho em xin số điện thoại để em tạo ticket "
+                        "chuyển nhân viên tư vấn chính xác cho anh/chị ạ."
+                    )
         return repaired
 
     return _revise

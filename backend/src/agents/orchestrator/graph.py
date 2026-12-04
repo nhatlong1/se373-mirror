@@ -43,6 +43,7 @@ from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
 from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
+from tools.grounding import find_ungrounded_facts, grounding_evidence
 from utils.text import mask_phones
 
 from .policy import review_reason
@@ -662,9 +663,25 @@ class BizCareOrchestrator:
         if state.get("agent_halted"):
             return {"review_reason": None}
         details = state.get("details") or {}
+        ungrounded = details.get("ungrounded_facts") or []
+        if ungrounded:
+            # Re-ground the FINAL draft (after any UC-08 revision), not UC-03's pre-review facts.
+            # A stale list otherwise forces a needless human review whose reason no longer matches
+            # the reply the customer receives (BizCare §3.6/§3.8). Same evidence seam as the reviewer.
+            rag = (details.get("rag") or {}).get("retrieved") or details.get("citations") or []
+            ungrounded = find_ungrounded_facts(
+                state.get("draft") or "",
+                grounding_evidence(
+                    self.workspace_id,
+                    details.get("tool_outputs") or [],
+                    rag_chunks=rag,
+                    customer_message=self._input(state)["message"],
+                    verified_info=details.get("verified_info"),
+                ),
+            )
         reason = review_reason(
             state.get("intent"),
-            ungrounded_facts=details.get("ungrounded_facts"),
+            ungrounded_facts=ungrounded,
             awaiting_confirmation=bool(details.get("awaiting_confirmation")),
         )
         return {"review_reason": reason}

@@ -158,3 +158,42 @@ def find_ungrounded_facts(reply: str, tool_outputs: Iterable[Any]) -> list[str]:
             if said and not known:
                 problems.append(f"trạng thái '{phrase}'")
     return problems
+
+
+def _configured_staff_hours(workspace_id: str | None) -> str | None:
+    """The workspace's configured staff hours (agent.yaml / STAFF_HOURS), or None when unavailable."""
+    try:
+        from core.config import load_agent_config
+
+        hours = load_agent_config(workspace_id).staff_hours
+        return str(hours) if hours else None
+    except Exception:  # noqa: BLE001 - grounding must still work offline / in tests
+        return None
+
+
+def grounding_evidence(
+    workspace_id: str | None,
+    tool_outputs: Iterable[Any],
+    *,
+    rag_chunks: Iterable[Any] = (),
+    customer_message: str = "",
+    verified_info: Any = None,
+) -> list[Any]:
+    """Every legitimate source of truth for grounding a reply's figures in this workspace.
+
+    A figure is grounded when it appears in the turn's tool results, the retrieved knowledge,
+    the customer's own message, verified info, or the workspace's configured staff hours. This is
+    the single seam both UC-03's grounding check and the UC-08 reviewer consult, so they agree on
+    what counts as evidence (BizCare §3.5.a, §3.8.a). Staff hours come from configuration, not from
+    a tool call, yet are a legitimate fact to state. Policy compliance is checked separately, so the
+    policy blob is deliberately not a blanket source of figures here.
+    """
+    sources: list[Any] = [*tool_outputs, *rag_chunks]
+    if customer_message:
+        sources.append(customer_message)
+    if verified_info:
+        sources.append(verified_info)
+    hours = _configured_staff_hours(workspace_id)
+    if hours:
+        sources.append({"staff_hours": hours})
+    return sources

@@ -228,6 +228,7 @@ def test_reviewer_approves_clean_drafts_and_catches_4_groups():
                         "code": "MM10131",
                         "status": "delivering",
                         "total_vnd": 450000,
+                        "fulfillment": {"window_label": "08:00-10:00"},
                     }
                 },
             }
