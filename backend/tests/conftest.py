@@ -58,6 +58,36 @@ def setup_test_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def bypass_staff_auth(request):
+    """Keep older endpoint tests focused on tickets, not login.
+
+    A module that sets ``REAL_STAFF_AUTH = True`` opts out and exercises the real
+    ``require_staff`` dependency (see tests/test_staff_rbac.py).
+    """
+    if getattr(request.module, "REAL_STAFF_AUTH", False):
+        yield
+        return
+
+    from api.deps import require_staff
+    from main import app
+    from schemas.auth import User, UserRole
+
+    fake_staff = User(
+        user_id="usr_test_staff",
+        username="test_staff",
+        email="staff@test.local",
+        role=UserRole.STAFF,
+        full_name="Test Staff",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    app.dependency_overrides[require_staff] = lambda: fake_staff
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(require_staff, None)
+
+
+@pytest.fixture(autouse=True)
 def isolate_checkpoints_dir(tmp_path, monkeypatch):
     """Ensure all tests use an isolated temporary checkpoint directory instead of real disk."""
     chk_dir = tmp_path / "checkpoints"

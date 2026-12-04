@@ -7,6 +7,7 @@
                                               Send API, only inside the 24-hour window, services/messenger.py)
 """
 
+# ruff: noqa: B008
 from __future__ import annotations
 
 from typing import Literal
@@ -15,10 +16,12 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import Field
 
 from agents.orchestrator import Review, ReviewStatus
+from api.deps import require_staff
 from api.v1.endpoints import chat
 from api.v1.endpoints.staff_tickets import get_current_workspace_id
 from core.base_schema import BaseSchema
 from core.exceptions import BadRequestError, NotFoundError
+from schemas.auth import User
 from schemas.ticket import Channel, conversation_channel
 from services import messenger
 
@@ -64,13 +67,18 @@ def list_reviews(
     ),
     limit: int = Query(50, ge=1, le=200),
     workspace_id: str = Depends(get_current_workspace_id),
+    _staff: User = Depends(require_staff),
 ) -> ReviewListResponse:
     reviews = chat.get_orchestrator(workspace_id).reviews.list(workspace_id, status.value if status else None, limit)
     return ReviewListResponse(items=[ReviewOut.of(r) for r in reviews])
 
 
 @router.get("/staff/reviews/{review_id}", response_model=ReviewOut)
-def get_review(review_id: str, workspace_id: str = Depends(get_current_workspace_id)) -> ReviewOut:
+def get_review(
+    review_id: str,
+    workspace_id: str = Depends(get_current_workspace_id),
+    _staff: User = Depends(require_staff),
+) -> ReviewOut:
     review = chat.get_orchestrator(workspace_id).reviews.get(review_id)
     if review is None or review.workspace_id != workspace_id:
         raise NotFoundError(detail=f"Không tìm thấy yêu cầu duyệt {review_id}")
@@ -82,6 +90,7 @@ def decide_review(
     review_id: str,
     payload: ReviewDecisionRequest,
     workspace_id: str = Depends(get_current_workspace_id),
+    _staff: User = Depends(require_staff),
 ) -> ReviewOut:
     orchestrator = chat.get_orchestrator(workspace_id)
     try:

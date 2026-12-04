@@ -126,6 +126,9 @@ The API router is assembled in [src/main.py](src/main.py). All tenant endpoints 
 | 28 | POST | /api/v1/chat/tickets | Create an asynchronous support ticket from the widget handoff button (Canonical; /api/chat/tickets mounted as alias) | [CreateSupportTicketRequest](src/api/v1/endpoints/chat.py#L98-L107) | [CreateSupportTicketResponse](src/api/v1/endpoints/chat.py#L110-L114) |
 | 29 | POST | /api/v1/webhook/messenger | Receive Meta Messenger webhook events with HMAC-SHA256 signature verification (Canonical; /api/webhook/messenger mounted as alias) | Raw JSON payload | JSON object (status, processed, replies) |
 | 30 | GET | /api/v1/webhook/messenger | Respond to Meta Messenger webhook subscription verification challenge (Canonical; /api/webhook/messenger mounted as alias) | None | Plain text challenge (text/plain) |
+| 31 | POST | /api/v1/staff/tickets/{ticket_id}/reply | Send a free-text staff reply to the customer on the ticket channel; requires a staff/owner Bearer token and workspace membership (Messenger only inside the 24-hour window) | [StaffReplyRequest](src/api/v1/endpoints/staff_tickets.py#L101-L103) | [StaffTransitionResponse](src/api/v1/endpoints/staff_tickets.py#L99-L101) |
+| 32 | GET | /api/v1/staff/traces | List agent runs of the staff's workspace for I5 (filter by conversation / use case / query); requires a staff/owner Bearer token | None | JSON run summaries |
+| 33 | GET | /api/v1/staff/traces/{run_id} | Full run detail with workflow nodes, tool calls, UC-08 reviewer rounds, tokens and cost; requires a staff/owner Bearer token | None | JSON run detail |
 
 ---
 

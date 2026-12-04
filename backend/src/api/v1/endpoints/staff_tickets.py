@@ -11,16 +11,20 @@ from __future__ import annotations
 
 # ruff: noqa: B008
 import logging
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import Field
 
+from api.deps import require_staff
 from core.base_schema import BaseSchema
 from core.exceptions import BadRequestError, NotFoundError
 from observability.storage import get_run_trace
+from schemas.auth import User
 from schemas.ticket import (
+    PRIORITY_RANK,
     STATUS_LABELS,
     Channel,
     HistoryEntry,
@@ -61,6 +65,7 @@ class StaffTicketListResponse(BaseSchema):
     total: int
     limit: int
     offset: int
+    counts: dict[str, int] = Field(default_factory=dict)
 
 
 class StaffTicketDetail(BaseSchema):
@@ -101,6 +106,11 @@ class StaffTransitionResponse(BaseSchema):
     message: str
 
 
+class StaffReplyRequest(BaseSchema):
+    message: str = Field(..., min_length=1, max_length=2000, description="Nội dung phản hồi gửi khách")
+    notify_customer: bool = True
+
+
 def get_current_workspace_id(
     x_workspace_id: str = Header(
         ..., alias="X-Workspace-ID", description="Tenant workspace ID"
@@ -120,6 +130,37 @@ def get_service() -> TicketService:
     return default_ticket_service()
 
 
+def _to_detail(ticket: Ticket) -> StaffTicketDetail:
+    """Map the stored ticket to the staff response, always masking the customer phone."""
+    verified_info = dict(ticket.verified_customer_info or {})
+    if "phone" not in verified_info and "customer_phone" not in verified_info:
+        verified_info["customer_phone"] = mask_phone(ticket.customer_ref)
+    if ticket.related_order_or_booking and "order_or_booking" not in verified_info:
+        verified_info["order_or_booking"] = ticket.related_order_or_booking
+
+    return StaffTicketDetail(
+        ticket_id=ticket.ticket_id,
+        workspace_id=ticket.workspace_id,
+        category=ticket.category,
+        priority=ticket.priority,
+        priority_reason=ticket.priority_reason,
+        summary=ticket.summary,
+        details=ticket.details,
+        related_order_or_booking=ticket.related_order_or_booking,
+        status=ticket.status,
+        status_label=STATUS_LABELS.get(ticket.status, str(ticket.status)),
+        channel=ticket.channel,
+        customer_ref=mask_phone(ticket.customer_ref),
+        customer_phone=mask_phone(ticket.customer_ref),
+        verified_customer_info=verified_info,
+        conversation_id=ticket.conversation_id,
+        run_id=ticket.run_id,
+        created_at=ticket.created_at,
+        updated_at=ticket.updated_at,
+        history=ticket.history,
+    )
+
+
 @router.get("/staff/tickets", response_model=StaffTicketListResponse)
 def list_staff_tickets(
     status: TicketStatus | None = Query(None, description="Filter by ticket status"),
@@ -130,6 +171,7 @@ def list_staff_tickets(
     limit: int = Query(50, ge=1, le=200, description="Items limit"),
     offset: int = Query(0, ge=0, description="Items offset"),
     workspace_id: str = Depends(get_current_workspace_id),
+    _staff: User = Depends(require_staff),
     service: TicketService = Depends(get_service),
 ) -> StaffTicketListResponse:
     """List and filter tickets for the staff queue (BizCare §5.3, item 1)."""
@@ -142,6 +184,17 @@ def list_staff_tickets(
         limit=1000,
         offset=0,
     )
+    # Urgency first, then most recently updated. The tab counts ignore the status filter but keep
+    # the priority/search filters, so staff can see how many tickets sit behind each tab.
+    all_matching.sort(key=lambda t: (PRIORITY_RANK[t.priority], t.updated_at), reverse=True)
+    count_source = service.store.list_for_workspace(
+        workspace_id=workspace_id,
+        priority=priority,
+        search=search,
+        limit=1000,
+        offset=0,
+    )
+    counts = Counter(t.status.value for t in count_source)
     total = len(all_matching)
     page_items = all_matching[offset : offset + limit]
 
@@ -156,7 +209,7 @@ def list_staff_tickets(
             status=t.status,
             status_label=STATUS_LABELS.get(t.status, str(t.status)),
             channel=t.channel,
-            customer_ref=t.customer_ref,
+            customer_ref=mask_phone(t.customer_ref),
             customer_phone=mask_phone(t.customer_ref),
             related_order_or_booking=t.related_order_or_booking,
             created_at=t.created_at,
@@ -170,6 +223,7 @@ def list_staff_tickets(
         total=total,
         limit=limit,
         offset=offset,
+        counts=dict(counts),
     )
 
 
@@ -177,6 +231,7 @@ def list_staff_tickets(
 def get_staff_ticket_detail(
     ticket_id: str,
     workspace_id: str = Depends(get_current_workspace_id),
+    _staff: User = Depends(require_staff),
     service: TicketService = Depends(get_service),
 ) -> StaffTicketDetailResponse:
     """Get single ticket detail with verified customer info and agent trace (BizCare §5.3, item 2)."""
@@ -198,37 +253,8 @@ def get_staff_ticket_detail(
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not load trace for run %s: %s", ticket.run_id, exc)
 
-    # 2. Prepare verified customer info ensuring masked phone is included
-    verified_info = dict(ticket.verified_customer_info or {})
-    if "phone" not in verified_info and "customer_phone" not in verified_info:
-        verified_info["customer_phone"] = mask_phone(ticket.customer_ref)
-    if ticket.related_order_or_booking and "order_or_booking" not in verified_info:
-        verified_info["order_or_booking"] = ticket.related_order_or_booking
-
-    detail = StaffTicketDetail(
-        ticket_id=ticket.ticket_id,
-        workspace_id=ticket.workspace_id,
-        category=ticket.category,
-        priority=ticket.priority,
-        priority_reason=ticket.priority_reason,
-        summary=ticket.summary,
-        details=ticket.details,
-        related_order_or_booking=ticket.related_order_or_booking,
-        status=ticket.status,
-        status_label=STATUS_LABELS.get(ticket.status, str(ticket.status)),
-        channel=ticket.channel,
-        customer_ref=ticket.customer_ref,
-        customer_phone=mask_phone(ticket.customer_ref),
-        verified_customer_info=verified_info,
-        conversation_id=ticket.conversation_id,
-        run_id=ticket.run_id,
-        created_at=ticket.created_at,
-        updated_at=ticket.updated_at,
-        history=ticket.history,
-    )
-
     return StaffTicketDetailResponse(
-        ticket=detail,
+        ticket=_to_detail(ticket),
         agent_trace=trace_data,
     )
 
@@ -240,6 +266,7 @@ def transition_staff_ticket(
     ticket_id: str,
     payload: StaffTransitionRequest,
     workspace_id: str = Depends(get_current_workspace_id),
+    _staff: User = Depends(require_staff),
     service: TicketService = Depends(get_service),
 ) -> StaffTransitionResponse:
     """Transition ticket status, add staff notes, and notify customer (BizCare §5.3, item 3; de_tai_03 UC-04)."""
@@ -254,44 +281,56 @@ def transition_staff_ticket(
     except KeyError:
         raise NotFoundError(
             detail=f"Ticket '{ticket_id}' not found in workspace '{workspace_id}'",
-        )
+        ) from None
     except InvalidTransition as exc:
         logger.warning(
             "Illegal status transition rejected for ticket %s: %s", ticket_id, exc
         )
         raise BadRequestError(
             detail=f"INVALID_TRANSITION: {exc}",
-        )
+        ) from exc
 
-    verified_info = dict(updated.verified_customer_info or {})
-    if "customer_phone" not in verified_info:
-        verified_info["customer_phone"] = mask_phone(updated.customer_ref)
-    if updated.related_order_or_booking and "order_or_booking" not in verified_info:
-        verified_info["order_or_booking"] = updated.related_order_or_booking
-
-    detail = StaffTicketDetail(
-        ticket_id=updated.ticket_id,
-        workspace_id=updated.workspace_id,
-        category=updated.category,
-        priority=updated.priority,
-        priority_reason=updated.priority_reason,
-        summary=updated.summary,
-        details=updated.details,
-        related_order_or_booking=updated.related_order_or_booking,
-        status=updated.status,
-        status_label=STATUS_LABELS.get(updated.status, str(updated.status)),
-        channel=updated.channel,
-        customer_ref=updated.customer_ref,
-        customer_phone=mask_phone(updated.customer_ref),
-        verified_customer_info=verified_info,
-        conversation_id=updated.conversation_id,
-        run_id=updated.run_id,
-        created_at=updated.created_at,
-        updated_at=updated.updated_at,
-        history=updated.history,
+    message = (
+        f"Trạng thái ticket {updated.ticket_id} đã chuyển thành "
+        f"'{updated.status.value}' ({STATUS_LABELS[updated.status]})."
     )
+    return StaffTransitionResponse(ticket=_to_detail(updated), message=message)
 
+
+@router.post(
+    "/staff/tickets/{ticket_id}/reply", response_model=StaffTransitionResponse
+)
+def reply_staff_ticket(
+    ticket_id: str,
+    payload: StaffReplyRequest,
+    workspace_id: str = Depends(get_current_workspace_id),
+    _staff: User = Depends(require_staff),
+    service: TicketService = Depends(get_service),
+) -> StaffTransitionResponse:
+    """Send a free-text reply to the customer on the ticket's channel (BizCare §5.3, item 3).
+
+    Widget notifications are fetched by the widget; Messenger is sent immediately only inside the
+    24-hour window (services/messenger.py). A closed ticket cannot be replied to.
+    """
+    try:
+        updated, notification = service.staff_reply(
+            workspace_id=workspace_id,
+            ticket_id=ticket_id,
+            message=payload.message,
+            notify_customer=payload.notify_customer,
+        )
+    except KeyError:
+        raise NotFoundError(
+            detail=f"Ticket '{ticket_id}' not found in workspace '{workspace_id}'",
+        ) from None
+    except InvalidTransition as exc:
+        logger.warning("Reply rejected for ticket %s: %s", ticket_id, exc)
+        raise BadRequestError(detail=f"INVALID_TRANSITION: {exc}") from exc
+
+    outcome = notification.status.value if notification else "skipped"
+    if notification and notification.reason:
+        outcome = f"{outcome} ({notification.reason})"
     return StaffTransitionResponse(
-        ticket=detail,
-        message=f"Trạng thái ticket {updated.ticket_id} đã chuyển thành '{updated.status.value}' ({STATUS_LABELS[updated.status]}).",
+        ticket=_to_detail(updated),
+        message=f"Đã gửi phản hồi cho ticket {updated.ticket_id} ({outcome}).",
     )

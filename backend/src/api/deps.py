@@ -137,6 +137,37 @@ def get_current_user(
     return user
 
 
+def require_staff(
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    user: Annotated[User, Depends(get_current_user)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+) -> User:
+    """Ensure the caller is staff (or the workspace owner) with access to this workspace.
+
+    Staff Inbox rules (BizCare §5.3, §6):
+    - 401 when no valid Bearer token is supplied.
+    - 403 for customer accounts.
+    - 403 for a staff/owner account that is not bound to the requested workspace.
+    """
+    if user.role not in (UserRole.STAFF, UserRole.OWNER):
+        raise ForbiddenError(
+            detail=(
+                f"Quyền truy cập bị từ chối: Tài khoản có vai trò '{user.role.value}'. "
+                "Chỉ nhân viên CSKH (staff) hoặc chủ doanh nghiệp (owner) mới được dùng Staff Inbox."
+            )
+        )
+
+    if not auth_service.check_workspace_access(user, tenant.workspace_id):
+        raise ForbiddenError(
+            detail=(
+                f"Truy cập chéo workspace bị từ chối: Tài khoản '{user.username}' "
+                f"không có quyền truy cập trên workspace '{tenant.workspace_id}'."
+            )
+        )
+
+    return user
+
+
 def require_portal_owner(
     tenant: Annotated[TenantContext, Depends(get_tenant_context)],
     user: Annotated[User, Depends(get_current_user)],
