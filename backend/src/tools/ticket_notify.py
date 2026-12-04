@@ -77,6 +77,25 @@ class TicketNotifier:
         self.senders = dict(senders or {})
 
     def status_changed(self, ticket: Ticket, from_status: TicketStatus) -> Notification:
+        return self._queue(
+            ticket,
+            notification_text(ticket),
+            from_status=from_status,
+            to_status=ticket.status,
+        )
+
+    def reply(self, ticket: Ticket, text: str) -> Notification:
+        """A free-text reply written by staff (not a status change), delivered like any ticket update."""
+        return self._queue(ticket, text, from_status=None, to_status=None)
+
+    def _queue(
+        self,
+        ticket: Ticket,
+        text: str,
+        *,
+        from_status: TicketStatus | None,
+        to_status: TicketStatus | None,
+    ) -> Notification:
         now = self._clock()
         status, reason = NotificationStatus.PENDING, None
         last_inbound = (
@@ -95,10 +114,10 @@ class TicketNotifier:
             conversation_id=ticket.conversation_id,
             channel=ticket.channel,
             status=status,
-            text=notification_text(ticket),
+            text=text,
             reason=reason,
             from_status=from_status,
-            to_status=ticket.status,
+            to_status=to_status,
             created_at=now,
         )
         sender = self.senders.get(note.channel)
@@ -109,7 +128,7 @@ class TicketNotifier:
             "Ticket %s %s -> %s: customer notification %s via %s%s",
             ticket.ticket_id,
             from_status,
-            ticket.status,
+            to_status,
             status,
             ticket.channel,
             f" ({reason})" if reason else "",

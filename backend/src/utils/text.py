@@ -79,6 +79,23 @@ def mask_phones(text: str) -> str:
     )
 
 
+_EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_CCCD_IN_TEXT = re.compile(r"(?<!\d)\d{12}(?!\d)")
+_CARD_IN_TEXT = re.compile(r"(?<!\d)\d{13,19}(?!\d)")
+
+
+def mask_customer_reply(text: str) -> str:
+    """Mask identifiers in a staff-written reply without destroying dates/times.
+
+    Staff replies are customer-facing business text: ``trước 17h`` or ``ngày 12/12`` must stay
+    readable, while phone / email / CCCD / bank-card numbers must not be stored or echoed.
+    """
+    masked = mask_phones(text or "")
+    masked = _EMAIL_IN_TEXT.sub("[EMAIL]", masked)
+    masked = _CARD_IN_TEXT.sub("[TÀI KHOẢN]", masked)
+    return _CCCD_IN_TEXT.sub("[CCCD]", masked)
+
+
 def mask_args(value: Any) -> Any:
     """Mask phone numbers in tool parameters (including nested ones such as customer.phone) before displaying / storing."""
     if isinstance(value, dict):
