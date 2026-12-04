@@ -111,6 +111,15 @@ def _find_exact_slice(draft: str, needle: str) -> str | None:
     return None
 
 
+def _is_already_masked(text: str) -> bool:
+    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[REDACTED_PHONE]`).
+
+    A reviewer finding about such a span is a false positive: the customer sees no raw PII.
+    """
+    low = (text or "").lower()
+    return "xxx" in low or "***" in low or "[redacted" in low or "…" in low
+
+
 def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
     """Ensure `candidate_span` is an exact substring of `draft` (`span in draft`)."""
     if not draft:
@@ -324,6 +333,8 @@ class ReviewerAgent:
             llm_findings = self._run_llm_review(ctx)
             existing_rules_spans = {(f.rule, f.span) for f in findings}
             for lf in llm_findings:
+                if lf.rule == "safety" and _is_already_masked(lf.span):
+                    continue
                 exact = _find_exact_slice(draft, lf.span.strip())
                 if exact and (lf.rule, exact) not in existing_rules_spans:
                     findings.append(
@@ -341,6 +352,8 @@ class ReviewerAgent:
         validated_findings: list[ReviewFinding] = []
         seen: set[tuple[str, str]] = set()
         for f in findings:
+            if f.rule == "safety" and _is_already_masked(f.span):
+                continue
             exact_span = _snap_span_to_draft(f.span, draft)
             if not exact_span or exact_span not in draft:
                 continue

@@ -302,6 +302,55 @@ def test_reviewer_approves_clean_drafts_and_catches_4_groups():
 # ---------------------------------------------------------------------------
 # 4. Multi-Agent Revision Loop & EV-REVIEW-07 Safe Fallback
 # ---------------------------------------------------------------------------
+def test_reviewer_approves_a_reply_that_only_repeats_an_already_masked_phone():
+    """A masked phone (`0393 xxx 437`) is safe to show; the reviewer must not block it as raw PII."""
+    reviewer = ReviewerAgent(workspace_id="moc-mien-florist")
+    ctx = ReviewContext(
+        workspace_id="moc-mien-florist",
+        customer_message="Kiểm tra đơn giúp mình",
+        draft="Dạ, em đã ghi nhận yêu cầu hỗ trợ của anh/chị với số điện thoại 0393 xxx 437 ạ.",
+        policy=load_workspace_policy("moc-mien-florist"),
+        brand_voice=load_workspace_brand_voice("moc-mien-florist"),
+    )
+    review = reviewer.review(
+        ctx.draft,
+        workspace_id=ctx.workspace_id,
+        customer_message=ctx.customer_message,
+        policy=ctx.policy,
+        brand_voice=ctx.brand_voice,
+    )
+    assert review.findings == []
+    assert review.verdict == "approve"
+
+
+def test_reviewer_ignores_llm_finding_that_flags_an_already_masked_phone(monkeypatch):
+    """The optional LLM reviewer must not turn `0393 xxx 437` back into a critical PII block."""
+    reviewer = ReviewerAgent(workspace_id="moc-mien-florist")
+    reviewer._llm = object()  # enable the optional LLM pass; _run_llm_review itself is stubbed
+    monkeypatch.setattr(
+        reviewer,
+        "_run_llm_review",
+        lambda _ctx: [
+            ReviewFinding(
+                rule="safety",
+                severity="critical",
+                span="0393 xxx 437",
+                message="Draft repeats an unmasked phone.",
+                suggestion="Mask it.",
+            )
+        ],
+    )
+    review = reviewer.review(
+        "Dạ, em đã ghi nhận yêu cầu hỗ trợ với số điện thoại 0393 xxx 437 ạ.",
+        workspace_id="moc-mien-florist",
+        customer_message="Kiểm tra đơn giúp mình",
+        policy=load_workspace_policy("moc-mien-florist"),
+        brand_voice=load_workspace_brand_voice("moc-mien-florist"),
+    )
+    assert review.findings == []
+    assert review.verdict == "approve"
+
+
 def test_review_loop_revises_and_approves_within_budget():
     reviewer = ReviewerAgent(workspace_id="moc-mien-florist")
     ctx = ReviewContext(
