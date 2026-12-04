@@ -14,7 +14,7 @@ import httpx
 from pydantic import ValidationError
 
 from business_api.contract import BusinessMeta, Endpoint
-from core.config import load_agent_config, workspace_file
+from core.config import load_agent_config, workspace_config_dir, workspace_file
 from tools.api_client import BusinessApiClient
 
 
@@ -41,6 +41,32 @@ def workspace_urls() -> dict[str, str]:
         if "=" in item
     )
     return {ws.strip(): url.strip() for ws, url in pairs}
+
+
+def known_workspace_names(exclude: str | None = None) -> dict[str, str]:
+    """Display names of every registered workspace except `exclude` (workspace_id -> name).
+
+    Discovery is offline-friendly: configured API addresses, already-loaded workspaces, and the
+    workspace config directories. Names come from cached /meta or the local meta.json, so this never
+    needs the network. Used to recognise a question about another business (BizCare §3.4.b#6).
+    """
+    ids = set(workspace_urls()) | set(_loaded)
+    try:
+        root = workspace_config_dir()
+        if root.is_dir():
+            ids |= {
+                p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")
+            }
+    except Exception:  # noqa: BLE001 - discovery must not break classification
+        pass
+    names: dict[str, str] = {}
+    for ws in sorted(ids):
+        if ws == exclude:
+            continue
+        meta = _loaded[ws].meta if ws in _loaded else _local_meta(ws)
+        if meta is not None and meta.name:
+            names[ws] = meta.name
+    return names
 
 
 def api_client_for(workspace_id: str, url: str) -> BusinessApiClient:
