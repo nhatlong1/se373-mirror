@@ -30,6 +30,36 @@ export const HOST_EVENTS = {
   LAYOUT: "BIZCARE_HOST_LAYOUT",
 } as const;
 
+/** Chữ cố định trên Staff Inbox (P3-T14) */
+export const STAFF_UI_TEXT = {
+  LOGIN_TITLE: "Đăng nhập Staff Inbox",
+  LOGIN_SUBTITLE: "Dành cho nhân viên CSKH hoặc chủ doanh nghiệp.",
+  USERNAME_LABEL: "Tên đăng nhập",
+  PASSWORD_LABEL: "Mật khẩu",
+  LOGIN_BUTTON: "Đăng nhập",
+  LOGGING_IN: "Đang đăng nhập...",
+  LOGIN_FAILED: "Đăng nhập thất bại",
+  ROLE_FORBIDDEN: "Tài khoản này không có quyền truy cập Staff Inbox.",
+  SESSION_CHECKING: "Đang kiểm tra phiên đăng nhập...",
+  LOGOUT: "Đăng xuất",
+  TAB_TICKETS: "Ticket",
+  TAB_TRACES: "Tiến trình Agent",
+  TRACE_PANEL_TITLE: "Tiến trình & kết quả 6 UC",
+  TRACE_PANEL_DESC:
+    "Mỗi tin nhắn của khách là một run: node đã chạy, kết quả từng nhánh, tool call, reviewer và chi phí. Chỉ hiện trace của workspace đang chọn.",
+  REPLY_TITLE: "Phản hồi khách hàng",
+  REPLY_PLACEHOLDER: "Nhập nội dung phản hồi gửi khách...",
+  REPLY_NOTIFY: "Gửi ngay cho khách (widget/Messenger trong 24h)",
+  REPLY_BUTTON: "Gửi phản hồi",
+  REPLY_SENDING: "Đang gửi...",
+  REPLY_SENT: "Đã gửi phản hồi cho khách.",
+  REPLY_CLOSED: "Ticket đã đóng: không thể phản hồi. Hãy tạo ticket mới nếu khách còn vấn đề.",
+  OPEN_TRACE: "Xem tiến trình đầy đủ (I5)",
+  NO_CONVERSATION: "Ticket này chưa có hội thoại để mở trace.",
+  TRACE_CONVERSATION_FILTER: "Đang lọc theo hội thoại",
+  CLEAR_FILTER: "Bỏ lọc",
+} as const;
+
 /** Chữ cố định trên giao diện widget */
 export const UI_TEXT = {
   AI_NOTICE: "Bạn đang trò chuyện với trợ lý AI",

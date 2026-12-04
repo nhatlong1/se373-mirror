@@ -3,6 +3,7 @@
  */
 
 import { ENV } from "@/config/env";
+import { authService } from "./authService";
 import {
   StaffTicketDetail,
   StaffTicketDetailResponse,
@@ -24,6 +25,20 @@ export interface ListTicketsParams {
   offset?: number;
 }
 
+export interface TicketListResult {
+  tickets: StaffTicketSummary[];
+  total: number;
+  counts: Partial<Record<TicketStatus, number>>;
+}
+
+function headers(workspaceId: string, json = false): Record<string, string> {
+  const result: Record<string, string> = { "X-Workspace-ID": workspaceId };
+  if (json) result["Content-Type"] = "application/json";
+  const token = authService.getToken();
+  if (token) result["Authorization"] = `Bearer ${token}`;
+  return result;
+}
+
 export class StaffTicketService {
   private useMock: boolean;
 
@@ -42,10 +57,10 @@ export class StaffTicketService {
   async listTickets(
     workspaceId: string,
     params: ListTicketsParams = {}
-  ): Promise<{ tickets: StaffTicketSummary[]; total: number }> {
+  ): Promise<TicketListResult> {
     if (this.useMock) {
       const tickets = getMockTickets(workspaceId, params);
-      return { tickets, total: tickets.length };
+      return { tickets, total: tickets.length, counts: {} };
     }
 
     const query = new URLSearchParams();
@@ -59,10 +74,7 @@ export class StaffTicketService {
 
     const res = await fetch(url, {
       method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Workspace-ID": workspaceId,
-      },
+      headers: headers(workspaceId),
     });
 
     if (!res.ok) {
@@ -75,6 +87,7 @@ export class StaffTicketService {
     return {
       tickets: data.tickets || [],
       total: data.total || 0,
+      counts: data.counts || {},
     };
   }
 
@@ -89,10 +102,7 @@ export class StaffTicketService {
     const url = `${ENV.API_BASE_URL}/api/v1/staff/tickets/${ticketId}`;
     const res = await fetch(url, {
       method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Workspace-ID": workspaceId,
-      },
+      headers: headers(workspaceId),
     });
 
     if (!res.ok) {
@@ -124,10 +134,7 @@ export class StaffTicketService {
     const url = `${ENV.API_BASE_URL}/api/v1/staff/tickets/${ticketId}/transition`;
     const res = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Workspace-ID": workspaceId,
-      },
+      headers: headers(workspaceId, true),
       body: JSON.stringify({
         target_status: targetStatus,
         note: note?.trim() || null,
@@ -147,6 +154,46 @@ export class StaffTicketService {
 
     const data = await res.json();
     return data.ticket;
+  }
+
+  async replyToTicket(
+    workspaceId: string,
+    ticketId: string,
+    message: string,
+    notifyCustomer: boolean = true
+  ): Promise<{ ticket: StaffTicketDetail; message: string }> {
+    if (this.useMock) {
+      const { ticket } = getMockTicketDetail(workspaceId, ticketId);
+      const now = new Date().toISOString();
+      ticket.history = [
+        ...ticket.history,
+        { at: now, actor: "staff", action: "replied", note: message.trim() },
+      ];
+      ticket.updated_at = now;
+      return { ticket, message: "Đã gửi phản hồi (mock)." };
+    }
+
+    const url = `${ENV.API_BASE_URL}/api/v1/staff/tickets/${ticketId}/reply`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: headers(workspaceId, true),
+      body: JSON.stringify({
+        message: message.trim(),
+        notify_customer: notifyCustomer,
+      }),
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      const detail =
+        errJson?.error?.detail ||
+        errJson?.detail?.message ||
+        errJson?.detail ||
+        "Không gửi được phản hồi cho khách";
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+
+    return await res.json();
   }
 }
 

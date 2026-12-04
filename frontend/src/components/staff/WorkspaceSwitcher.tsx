@@ -1,22 +1,25 @@
 "use client";
 
 import React from "react";
+import { STAFF_UI_TEXT } from "@/config/constants";
+import { User, WorkspaceInfo } from "@/types/auth";
 
 interface WorkspaceSwitcherProps {
   currentWorkspace: string;
+  workspaces: WorkspaceInfo[];
+  user: User;
   onWorkspaceChange: (ws: string) => void;
+  onLogout: () => void;
   isMockMode: boolean;
   onToggleMockMode: (mock: boolean) => void;
 }
 
-const WORKSPACES = [
-  { id: "moc-mien-florist", name: "Mộc Miên Florist", type: "Tiệm hoa tươi" },
-  { id: "iron-viet-fitness", name: "Iron Việt Fitness", type: "Phòng tập Gym" },
-];
-
 export function WorkspaceSwitcher({
   currentWorkspace,
+  workspaces,
+  user,
   onWorkspaceChange,
+  onLogout,
   isMockMode,
   onToggleMockMode,
 }: WorkspaceSwitcherProps) {
@@ -27,12 +30,12 @@ export function WorkspaceSwitcher({
           Doanh nghiệp (Tenant):
         </span>
         <div className="flex rounded-lg bg-zinc-100 dark:bg-zinc-800 p-0.5 border border-zinc-200 dark:border-zinc-700">
-          {WORKSPACES.map((ws) => {
-            const active = ws.id === currentWorkspace;
+          {workspaces.map((ws) => {
+            const active = ws.workspace_id === currentWorkspace;
             return (
               <button
-                key={ws.id}
-                onClick={() => onWorkspaceChange(ws.id)}
+                key={ws.workspace_id}
+                onClick={() => onWorkspaceChange(ws.workspace_id)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
                   active
                     ? "bg-white dark:bg-zinc-700 text-blue-600 dark:text-blue-400 shadow-sm"
@@ -40,9 +43,6 @@ export function WorkspaceSwitcher({
                 }`}
               >
                 <span>{ws.name}</span>
-                <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
-                  ({ws.type})
-                </span>
               </button>
             );
           })}
@@ -50,6 +50,16 @@ export function WorkspaceSwitcher({
       </div>
 
       <div className="flex items-center gap-3">
+        <span className="text-xs text-zinc-500 dark:text-zinc-400">
+          {user.full_name || user.username} · {user.role.toUpperCase()}
+        </span>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400"
+        >
+          {STAFF_UI_TEXT.LOGOUT}
+        </button>
         <label className="flex items-center gap-2 cursor-pointer select-none">
           <input
             type="checkbox"
@@ -58,7 +68,7 @@ export function WorkspaceSwitcher({
             className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-zinc-300 dark:border-zinc-600"
           />
           <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-            Dữ liệu Mock (Demo 01/11)
+            Dữ liệu Mock (Demo)
           </span>
         </label>
         {isMockMode ? (
@@ -74,4 +84,3 @@ export function WorkspaceSwitcher({
     </div>
   );
 }
-

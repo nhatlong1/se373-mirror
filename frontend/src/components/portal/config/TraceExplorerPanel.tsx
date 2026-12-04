@@ -3,7 +3,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
-import { TraceRunDetail as Detail, TraceRunSummary } from "@/types/portalConfig";
+import {
+  TraceListResponse,
+  TraceRunDetail as Detail,
+  TraceRunSummary,
+} from "@/types/portalConfig";
 import { TraceRunDetail } from "./TraceRunDetail";
 import { LoadingRow, Notice, Panel, StatusPill, inputClass } from "./shared";
 
@@ -20,8 +24,32 @@ function localTime(iso: string): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-/** S11: runs of this workspace only, grouped by day then conversation; the backend refuses other workspaces (403). */
-export function TraceExplorerPanel({ workspaceId }: { workspaceId: string }) {
+export interface TraceExplorerClient {
+  listTraces: (
+    workspaceId: string,
+    params: { conversationId?: string; useCase?: string; q?: string }
+  ) => Promise<TraceListResponse>;
+  getTrace: (workspaceId: string, runId: string) => Promise<Detail>;
+}
+
+interface TraceExplorerPanelProps {
+  workspaceId: string;
+  client?: TraceExplorerClient;
+  code?: string;
+  title?: string;
+  description?: string;
+  initialConversation?: string | null;
+}
+
+/** S11/I5: runs of this workspace only, grouped by day then conversation; the backend refuses other workspaces (403). */
+export function TraceExplorerPanel({
+  workspaceId,
+  client = portalConfigService,
+  code = "S11",
+  title = "Trace explorer",
+  description = "Mỗi tin nhắn của khách là một run: node, phân loại, đoạn truy xuất (doc_id + phiên bản), tool call, skill, review, token và chi phí (de_tai_03 §4.4). Chỉ hiện trace của workspace đang chọn; trace đã che PII trước khi ghi.",
+  initialConversation,
+}: TraceExplorerPanelProps) {
   const [runs, setRuns] = useState<TraceRunSummary[] | null>(null);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +57,7 @@ export function TraceExplorerPanel({ workspaceId }: { workspaceId: string }) {
   const [query, setQuery] = useState("");
   const [useCase, setUseCase] = useState("");
   const [day, setDay] = useState("");
-  const [conversation, setConversation] = useState("");
+  const [conversation, setConversation] = useState(initialConversation ?? "");
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -37,19 +65,23 @@ export function TraceExplorerPanel({ workspaceId }: { workspaceId: string }) {
 
   const load = useCallback(() => {
     setError(null);
-    portalConfigService
+    client
       .listTraces(workspaceId, { useCase: useCase || undefined, q: query || undefined, conversationId: conversation || undefined })
       .then((res) => {
         setRuns(res.runs);
         setTotal(res.total);
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, [workspaceId, useCase, query, conversation]);
+  }, [workspaceId, useCase, query, conversation, client]);
 
   useEffect(() => {
     setRuns(null);
     load();
   }, [load]);
+
+  useEffect(() => {
+    setConversation(initialConversation ?? "");
+  }, [initialConversation]);
 
   useEffect(() => {
     setSelected(null);
@@ -64,7 +96,7 @@ export function TraceExplorerPanel({ workspaceId }: { workspaceId: string }) {
     setLoadingDetail(true);
     setDetailError(null);
     setDetail(null);
-    portalConfigService
+    client
       .getTrace(workspaceId, selected)
       .then((d) => !cancelled && setDetail(d))
       .catch((e: unknown) => !cancelled && setDetailError(e instanceof Error ? e.message : String(e)))
@@ -72,7 +104,7 @@ export function TraceExplorerPanel({ workspaceId }: { workspaceId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, selected]);
+  }, [workspaceId, selected, client]);
 
   const days = useMemo(() => [...new Set((runs ?? []).map((r) => localDate(r.timestamp)))], [runs]);
   const grouped = useMemo(() => {
@@ -90,9 +122,9 @@ export function TraceExplorerPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <Panel
-      code="S11"
-      title="Trace explorer"
-      description="Mỗi tin nhắn của khách là một run: node, phân loại, đoạn truy xuất (doc_id + phiên bản), tool call, skill, review, token và chi phí (de_tai_03 §4.4). Chỉ hiện trace của workspace đang chọn; trace đã che PII trước khi ghi."
+      code={code}
+      title={title}
+      description={description}
       actions={
         <Button variant="ghost" size="sm" onClick={load}>
           ↻ Làm mới

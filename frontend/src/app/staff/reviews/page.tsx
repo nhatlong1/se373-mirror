@@ -2,7 +2,11 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { StaffAuthGate } from "@/components/staff/StaffAuthGate";
+import { STAFF_UI_TEXT } from "@/config/constants";
+import { authService } from "@/services/authService";
 import { staffReviewService } from "@/services/staffReviewService";
+import { User } from "@/types/auth";
 import { ReviewDecision, ReviewStatus, StaffReview } from "@/types/staffReview";
 
 const WORKSPACES = [
@@ -27,6 +31,31 @@ const STATUS_LABEL: Record<ReviewStatus, string> = {
  * khách bức xúc, câu trả lời có số liệu chưa khớp hệ thống).
  */
 export default function StaffReviewsPage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [isChecking, setIsChecking] = useState(true);
+
+  useEffect(() => {
+    const current = authService.getCurrentUser();
+    setUser(current && (current.role === "staff" || current.role === "owner") ? current : null);
+    setIsChecking(false);
+  }, []);
+
+  if (isChecking) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-zinc-50 text-xs text-zinc-500 dark:bg-zinc-950">
+        {STAFF_UI_TEXT.SESSION_CHECKING}
+      </main>
+    );
+  }
+
+  if (!user) {
+    return <StaffAuthGate onAuthenticated={(authenticated) => setUser(authenticated)} />;
+  }
+
+  return <StaffReviewsContent />;
+}
+
+function StaffReviewsContent() {
   const [workspace, setWorkspace] = useState(WORKSPACES[0].id);
   const [status, setStatus] = useState<ReviewStatus | "">("pending");
   const [items, setItems] = useState<StaffReview[]>([]);

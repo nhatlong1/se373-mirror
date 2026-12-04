@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { STAFF_UI_TEXT } from "@/config/constants";
 import {
   CHANNEL_LABELS_VI,
   PRIORITY_COLORS,
@@ -12,12 +13,15 @@ import {
 } from "@/types/staffTicket";
 import { AgentTraceViewer } from "./AgentTraceViewer";
 import { StateActionControls } from "./StateActionControls";
+import { StaffReplyComposer } from "./StaffReplyComposer";
 
 interface TicketDetailViewProps {
   detailResponse: StaffTicketDetailResponse | null;
   isLoading: boolean;
   isSubmitting: boolean;
   onTransition: (targetStatus: TicketStatus, note: string, notifyCustomer: boolean) => Promise<void>;
+  onReply: (message: string, notifyCustomer: boolean) => Promise<void>;
+  onOpenTrace?: () => void;
 }
 
 export function TicketDetailView({
@@ -25,6 +29,8 @@ export function TicketDetailView({
   isLoading,
   isSubmitting,
   onTransition,
+  onReply,
+  onOpenTrace,
 }: TicketDetailViewProps) {
   if (isLoading) {
     return (
@@ -165,7 +171,29 @@ export function TicketDetailView({
         onTransition={onTransition}
       />
 
+      <StaffReplyComposer
+        currentStatus={ticket.status}
+        isSubmitting={isSubmitting}
+        onReply={onReply}
+      />
+
       {/* 4. Agent Turn Trace (de_tai_03 §5.c; BizCare §5.3 gạch 2) */}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-zinc-500">
+          {ticket.conversation_id
+            ? `${STAFF_UI_TEXT.TRACE_CONVERSATION_FILTER}: ${ticket.conversation_id}`
+            : STAFF_UI_TEXT.NO_CONVERSATION}
+        </span>
+        {onOpenTrace && (
+          <button
+            type="button"
+            onClick={onOpenTrace}
+            className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            {STAFF_UI_TEXT.OPEN_TRACE} →
+          </button>
+        )}
+      </div>
       <AgentTraceViewer trace={agent_trace} runId={ticket.run_id} />
 
       {/* 5. History Timeline (DoD: history ticket ghi đúng, luồng P2-T9) */}

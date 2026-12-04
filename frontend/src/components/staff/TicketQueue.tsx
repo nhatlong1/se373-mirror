@@ -23,6 +23,7 @@ interface TicketQueueProps {
   searchTerm: string;
   onSearchChange: (search: string) => void;
   isLoading: boolean;
+  counts?: Partial<Record<TicketStatus, number>>;
 }
 
 const STATUS_TABS: Array<{ id: TicketStatus | null; label: string }> = [
@@ -53,14 +54,16 @@ export function TicketQueue({
   searchTerm,
   onSearchChange,
   isLoading,
+  counts = {},
 }: TicketQueueProps) {
+  const totalCount = tickets.length;
   return (
     <div className="flex flex-col h-full bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800">
       {/* Header & Search */}
       <div className="p-3.5 border-b border-zinc-200 dark:border-zinc-800 space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-zinc-800 dark:text-zinc-100 uppercase tracking-wide">
-            Hàng đợi Ticket ({tickets.length})
+            Hàng đợi Ticket ({totalCount})
           </h2>
           {/* Priority filter */}
           <select
@@ -108,6 +111,15 @@ export function TicketQueue({
                 }`}
               >
                 {tab.label}
+                {tab.id
+                  ? counts[tab.id] !== undefined && (
+                      <span className="ml-1 opacity-75"> ({counts[tab.id]})</span>
+                    )
+                  : Object.keys(counts).length > 0 && (
+                      <span className="ml-1 opacity-75">
+                        {" "}({Object.values(counts).reduce((sum, n) => sum + (n ?? 0), 0)})
+                      </span>
+                    )}
               </button>
             );
           })}
