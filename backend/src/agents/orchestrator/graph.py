@@ -206,6 +206,8 @@ def workflow_trace(
     if history_turns is not None:
         # UC-06: how many earlier customer messages of this conversation were loaded as context
         record["memory"] = {"history_turns": history_turns}
+    if details.get("fast_path"):
+        record["fast_path"] = details["fast_path"]
     if details.get("uc08_review"):
         record["uc08_review"] = details["uc08_review"]
         record["review_verdict"] = details["uc08_review"].get("final_verdict")
@@ -597,6 +599,7 @@ class BizCareOrchestrator:
             session_id=state["session_id"],
             run_id=state["run_id"],
             intent_hint=intent_hint(state.get("intent")),
+            intent_result=state.get("intent"),
         )
         awaiting = bool(
             (self.memory.load_state(state["session_id"]).next_step or "").startswith(
@@ -612,6 +615,7 @@ class BizCareOrchestrator:
                 "verified_info": out.get("verified_info") or {},
                 "ungrounded_facts": out.get("ungrounded_facts") or [],
                 "awaiting_confirmation": awaiting,
+                "fast_path": out.get("fast_path") or {},
                 "compaction": out.get("compaction") or {},
             },
         }
@@ -624,7 +628,14 @@ class BizCareOrchestrator:
             return {"draft": draft, "details": details}
 
         rag_meta = details.get("rag") or {}
-        rag_chunks = rag_meta.get("retrieved") or details.get("citations") or []
+        # `rag.retrieved` is deliberately text-free for the trace, so the reviewer would have no
+        # evidence to ground figures in. `evidence` carries the full chunks, and the verified
+        # citation quotes are source passages too, so both are safe grounding evidence.
+        rag_chunks = (
+            list(rag_meta.get("retrieved") or [])
+            + list(rag_meta.get("evidence") or [])
+            + list(details.get("citations") or [])
+        )
         ctx = ReviewContext(
             workspace_id=self.workspace_id,
             session_id=state["session_id"],

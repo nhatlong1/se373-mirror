@@ -93,6 +93,8 @@ def isolate_checkpoints_dir(tmp_path, monkeypatch):
     chk_dir = tmp_path / "checkpoints"
     chk_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("CHECKPOINT_DIR", str(chk_dir))
+    # Keep test traces out of the tracked traces/ directory.
+    monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
     try:
         yield chk_dir
     finally:

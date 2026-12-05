@@ -93,6 +93,68 @@ function formatHistorySentence(entry: HistoryEntry): string {
   }
 }
 
+type TicketNarrativeBlock = {
+  label: string;
+  text: string;
+  followUp: boolean;
+};
+
+/** Split the stored detail text into the first description and later customer follow-ups. */
+function ticketNarrativeBlocks(details: string): TicketNarrativeBlock[] {
+  const text = (details ?? "").replace(/\r\n/g, "\n").trim();
+  if (!text) return [];
+  return text
+    .split(/(?=\[Customer follow-up\])/i)
+    .map((raw, index) => {
+      const followUp = /^\s*\[Customer follow-up\]/i.test(raw);
+      const body = raw.replace(/^\s*\[Customer follow-up\]\s*/i, "").trim();
+      if (!body) return null;
+      return {
+        label: followUp ? "Khách cập nhật" : index === 0 ? "Mô tả ban đầu" : "Ghi chú",
+        text: body,
+        followUp,
+      };
+    })
+    .filter((block): block is TicketNarrativeBlock => block !== null);
+}
+
+function TicketNarrative({ details }: { details: string }) {
+  const blocks = ticketNarrativeBlocks(details);
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="mt-4 space-y-2.5">
+      {blocks.map((block, index) => (
+        <article
+          key={index}
+          className={cn(
+            "rounded-xl border px-4 py-3.5",
+            block.followUp
+              ? "border-accent/15 bg-accent-soft/40"
+              : "border-edgeHair bg-surface/70"
+          )}
+        >
+          <div className="mb-1.5 flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                block.followUp ? "bg-accent" : "bg-edgeStrong"
+              )}
+            />
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-mute">
+              {block.label}
+            </span>
+          </div>
+          <p className="whitespace-pre-wrap text-[13.5px] leading-[1.7] text-ink-soft">
+            {block.text}
+          </p>
+        </article>
+      ))}
+    </div>
+  );
+}
+
 /** Key-value inspector row: quiet label, right-aligned value, no box. */
 function PropertyRow({
   label,
@@ -190,30 +252,35 @@ export function TicketDetailView({
         <div className="bizcare-scroll min-w-0 flex-none lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:[scrollbar-gutter:stable]">
           <div className="mx-auto w-full max-w-3xl px-6 py-6 sm:px-8 lg:px-9 lg:py-7">
             {/* Block A — header & customer prose */}
-            <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-mute">
-              <span className="font-mono font-medium tabular-nums text-ink-soft">{ticket.ticket_id}</span>
-              {channel && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{channel}</span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span>{categoryLabel}</span>
-            </div>
+            <div className="overflow-hidden rounded-2xl border border-edgeHair bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <div className="border-b border-edgeHair bg-gradient-to-br from-accent/[0.045] via-surface to-surface px-5 py-4 sm:px-6">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-md border border-edgeHair bg-surface/80 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-ink-soft">
+                    {ticket.ticket_id}
+                  </span>
+                  {channel && (
+                    <span className="rounded-full border border-edgeHair bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft">
+                      {channel}
+                    </span>
+                  )}
+                  <span className="rounded-full border border-edgeHair bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft">
+                    {categoryLabel}
+                  </span>
+                  {order && (
+                    <span className="rounded-full border border-accent/20 bg-accent-soft/60 px-2.5 py-0.5 text-[11px] font-medium text-accent-ink">
+                      Đơn {order}
+                    </span>
+                  )}
+                </div>
 
-            <h1 className="mt-2 text-xl font-semibold leading-snug tracking-[-0.015em] text-ink">
-              {ticket.summary}
-            </h1>
+                <h1 className="mt-3 max-w-2xl text-[19px] font-semibold leading-[1.45] tracking-[-0.012em] text-ink">
+                  {ticket.summary}
+                </h1>
+              </div>
 
-            <div className="mt-4 max-w-2xl text-[14px] leading-[1.65] text-ink-soft">
-              {ticket.details
-                .split(/\n{2,}/)
-                .map((block, idx) => (
-                  <p key={idx} className={cn("whitespace-pre-wrap", idx > 0 && "mt-3")}>
-                    {block}
-                  </p>
-                ))}
+              <div className="px-5 pb-5 pt-4 sm:px-6">
+                <TicketNarrative details={ticket.details} />
+              </div>
             </div>
 
             {/* Block B — workflow */}

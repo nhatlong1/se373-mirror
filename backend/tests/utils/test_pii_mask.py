@@ -96,6 +96,8 @@ def test_degraded_fallback_masks_phone_without_server(monkeypatch):
     """Server down: mask_text does not raise and still masks phone numbers with a regex (fallback)."""
     import utils.pii_mask as pm
 
+    # mask_text is lru_cached: an earlier test may have cached the live-model result for this text.
+    pm.mask_text.cache_clear()
     monkeypatch.setattr(
         pm, "_get_client", lambda: (_ for _ in ()).throw(ConnectionError("down"))
     )

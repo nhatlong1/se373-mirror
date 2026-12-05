@@ -60,6 +60,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         # UC-04 ticket branch (BizCare §4.2 Observability): branch, ticket_id, status changes
         self.ticket_events: list[dict[str, Any]] = []
         self.money_guard: dict[str, Any] | None = None
+        self.fast_path: dict[str, Any] | None = None
 
     def record_retrieval(
         self,
@@ -140,6 +141,10 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             event["revised_message"] = mask_sensitive_data(revised_message)
 
         self.coordination_trace.append(event)
+
+    def record_fast_path(self, info: dict[str, Any]) -> None:
+        """Record that a read-only tool was selected deterministically, bypassing the LLM tool-choice step."""
+        self.fast_path = mask_sensitive_data(dict(info))
 
     def record_confirmation(self, event: str, info: dict[str, Any]) -> None:
         """Record a step of the write confirmation (BizCare §3.5.a: customer's consent in trace)."""
@@ -566,6 +571,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             trace_record["ticket_branch"] = self.ticket_events
         if self.money_guard is not None:
             trace_record["money_guard"] = self.money_guard
+        if self.fast_path is not None:
+            trace_record["fast_path"] = self.fast_path
 
         # Persist to workspace-isolated storage
         try:

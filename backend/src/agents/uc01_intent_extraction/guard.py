@@ -80,7 +80,7 @@ def cross_workspace_mention(message: str, current_workspace_id: str) -> str | No
 
     A business cannot answer for another business's services; such a question gets the knowledge
     "chưa có thông tin" reply instead of an out-of-scope ticket clarification (BizCare §3.4.b#6,
-    EV-POLICY-06). Diacritic-insensitive, so "Iron Viet Fitness" matches "Iron Việt Fitness".
+    EV-POLICY-06). Diacritic-insensitive, so a display name with accents matches its folded form.
     """
     folded = fold(message)
     for name in known_workspace_names(exclude=current_workspace_id).values():
