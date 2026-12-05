@@ -14,12 +14,12 @@ export interface ToastItem {
 
 const TONE_STYLES: Record<ToastTone, string> = {
   success:
-    "border-emerald-500/25 bg-white/90 text-emerald-800 dark:bg-ink-900/90 dark:text-emerald-300",
+    "border-accent/30 bg-surface text-accent",
   error:
-    "border-rose-500/25 bg-white/90 text-rose-700 dark:bg-ink-900/90 dark:text-rose-300",
+    "border-status-urgent/30 bg-surface text-status-urgent",
   warning:
-    "border-amber-500/25 bg-white/90 text-amber-800 dark:bg-ink-900/90 dark:text-amber-300",
-  info: "border-indigo-500/25 bg-white/90 text-indigo-800 dark:bg-ink-900/90 dark:text-indigo-300",
+    "border-status-high/30 bg-surface text-status-high",
+  info: "border-accent/30 bg-surface text-accent",
 };
 
 function ToastIcon({ tone }: { tone: ToastTone }) {
@@ -59,7 +59,7 @@ function ToastIcon({ tone }: { tone: ToastTone }) {
   );
 }
 
-function Toast({
+export function Toast({
   toast,
   onDismiss,
 }: {
@@ -80,7 +80,7 @@ function Toast({
   return (
     <div
       className={cn(
-        "pointer-events-auto flex items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-xs shadow-glass backdrop-blur-md",
+        "pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs shadow-popover",
         "motion-safe:animate-enter",
         TONE_STYLES[toast.tone]
       )}
@@ -91,7 +91,7 @@ function Toast({
         type="button"
         onClick={() => onDismiss(toast.id)}
         aria-label={UI_LABELS.CLOSE_NOTICE}
-        className="cursor-pointer rounded-md p-0.5 opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        className="cursor-pointer rounded-md p-0.5 opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       >
         <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true" className="h-3.5 w-3.5">
           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />

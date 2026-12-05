@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { ChatMessage, ChatRequestPayload, MessageSender, QuickMenuItem } from "@/types";
 import { ENV } from "@/config/env";
 import {
@@ -18,6 +18,12 @@ interface UseChatOptions {
   workspaceId?: string;
   initialSessionId?: string;
   profileOverride?: PublicProfileOverride;
+}
+
+/** Câu hỏi khách gửi trong lúc trợ lý còn đang trả lời tin trước (chờ gửi lần lượt) */
+export interface QueuedMessage {
+  id: string;
+  text: string;
 }
 
 function createMessage(sender: MessageSender, text: string, timestamp?: string): ChatMessage {
@@ -56,6 +62,28 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
   const [pendingReviews, setPendingReviews] = useState<string[]>([]);
   // Trạng thái modal gửi yêu cầu hỗ trợ tạo ticket (W4)
   const [supportModalOpen, setSupportModalOpen] = useState<boolean>(false);
+  // Câu hỏi khách gửi trong lúc tin trước còn đang chờ trả lời → gửi lần lượt khi tin trước xong
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
+
+  // Ref song song với state để đọc giá trị mới nhất mà không tạo stale closure.
+  // Mọi thay đổi đi qua setQueue() nên effect dequeue không bao giờ thấy hàng đợi cũ.
+  const queuedMessagesRef = useRef<QueuedMessage[]>([]);
+  // Đã đăng ký một lượt gửi (gọi mutate) mà promise chưa kết thúc → đừng gửi thêm.
+  // Chặn gửi đúp khi StrictMode / effect chạy lại trước khi isPending cập nhật.
+  const inFlightRef = useRef(false);
+  // Giữ hàm reset của mutation để gọi trong onSettled (mutate chưa được khai báo ở thời điểm đó)
+  const resetMutationStateRef = useRef<(() => void) | null>(null);
+  // Controller của lượt gửi đang chạy → khách bấm "Dừng trả lời" thì abort request này.
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const setQueue = useCallback(
+    (next: QueuedMessage[] | ((prev: QueuedMessage[]) => QueuedMessage[])) => {
+      const value = typeof next === "function" ? next(queuedMessagesRef.current) : next;
+      queuedMessagesRef.current = value;
+      setQueuedMessages(value);
+    },
+    []
+  );
 
   // TanStack Query handles loading, success, and error lifecycle when calling the service API
   const sendMessageMutation = useSendMessage({
@@ -69,10 +97,25 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
         setPendingReviews((prev) => (prev.includes(reviewId) ? prev : [...prev, reviewId]));
       }
     },
-    onError: () => {
+    onError: (error) => {
+      // Khách chủ động dừng trả lời: interruptAnswer đã báo "Đã dừng trả lời." nên im lặng ở đây.
+      if (error.name === "AbortError") return;
       setMessages((prev) => [...prev, createMessage("system", CHAT_TEXT.SEND_ERROR)]);
     },
+    onSettled: () => {
+      // Dù thành công hay lỗi: giải phóng lượt gửi để hàng đợi đi tiếp.
+      // Lỗi vẫn hiển thị qua tin hệ thống trong khung chat, nên xoá trạng thái lỗi
+      // để UI/input không bị kẹt sau một lần mạng trục trặc.
+      inFlightRef.current = false;
+      abortControllerRef.current = null;
+      resetMutationStateRef.current?.();
+    },
   });
+
+  // Giữ tham chiếu mới nhất tới reset() (không tạo phụ thuộc vòng khi khai báo mutation)
+  useEffect(() => {
+    resetMutationStateRef.current = sendMessageMutation.reset;
+  }, [sendMessageMutation.reset]);
 
   // W3: Khôi phục phiên cũ khi tải lại (reload), hoặc tạo phiên mới kèm lời chào đầu.
   useEffect(() => {
@@ -145,10 +188,17 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
   const sendMessage = useCallback(
     (text: string) => {
       const trimmed = text.trim().slice(0, CHAT_CONSTANTS.MAX_MESSAGE_LENGTH);
-      if (!trimmed || sendMessageMutation.isPending || !isReady) return;
+      if (!trimmed || !isReady) return;
+
+      // Trợ lý còn đang trả lời tin trước → xếp câu hỏi vào hàng đợi thay vì bỏ mất
+      if (sendMessageMutation.isPending || inFlightRef.current) {
+        setQueue((prev) => [...prev, { id: createId(), text: trimmed }]);
+        return;
+      }
 
       // Optimistically display the user's message immediately
       setMessages((prev) => [...prev, createMessage("user", trimmed)]);
+      inFlightRef.current = true;
 
       const payload: ChatRequestPayload = {
         workspace_id: resolvedWorkspaceId,
@@ -157,15 +207,46 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
       };
 
       // TanStack Query executes the service call and transitions states (loading -> success / error)
-      sendMessageMutation.mutate(payload);
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      sendMessageMutation.mutate({ payload, signal: controller.signal });
     },
-    [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation]
+    [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation, setQueue]
+  );
+
+  // Khách bấm "Dừng trả lời": huỷ lượt đang chạy và báo nhẹ trong khung chat.
+  // Câu hỏi đang xếp hàng vẫn được gửi tiếp ngay sau đó (onSettled giải phóng inFlightRef).
+  const interruptAnswer = useCallback(() => {
+    const controller = abortControllerRef.current;
+    abortControllerRef.current = null;
+    inFlightRef.current = false;
+    if (controller) controller.abort();
+    sendMessageMutation.reset();
+    setMessages((prev) => [...prev, createMessage("system", "Đã dừng trả lời.")]);
+  }, [sendMessageMutation]);
+
+  // Gửi tiếp câu hỏi đang chờ ngay khi lượt trước kết thúc (thành công hay lỗi).
+  // Guard `inFlightRef` đảm bảo chỉ một tin được gửi tại một thời điểm, kể cả dưới StrictMode.
+  useEffect(() => {
+    if (!isReady || sendMessageMutation.isPending || inFlightRef.current) return;
+    const [next, ...rest] = queuedMessagesRef.current;
+    if (!next) return;
+    setQueue(rest);
+    sendMessage(next.text);
+  }, [isReady, sendMessageMutation.isPending, queuedMessages, sendMessage, setQueue]);
+
+  // Cho phép khách bỏ một câu hỏi khỏi hàng đợi trước khi nó được gửi
+  const removeQueuedMessage = useCallback(
+    (id: string) => {
+      setQueue((prev) => prev.filter((item) => item.id !== id));
+    },
+    [setQueue]
   );
 
   // W2 Popup Telegram: Xử lý chọn nút trả lời fix cứng (trả lời ngay, không qua regex phân tích)
   const selectQuickMenuItem = useCallback(
     (item: QuickMenuItem) => {
-      if (!isReady || sendMessageMutation.isPending) return;
+      if (!isReady) return;
       if (item.action === "open_support_ticket") {
         setSupportModalOpen(true);
         return;
@@ -178,11 +259,12 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
         ]);
         return;
       }
+      // ask_agent vẫn được gửi khi trợ lý đang bận: sendMessage tự xếp vào hàng đợi
       if (item.action === "ask_agent") {
         sendMessage(item.agentPrompt || item.label);
       }
     },
-    [isReady, sendMessageMutation.isPending, sendMessage]
+    [isReady, sendMessage]
   );
 
   // W4: Nút Gặp nhân viên mở form yêu cầu hỗ trợ tạo ticket
@@ -208,8 +290,16 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
 
   // W3: Khởi tạo phiên mới khi khách hàng muốn xóa lịch sử cũ
   const startNewChat = useCallback(() => {
+    // Abort any in-flight answer so a stale reply from the old chat never leaks in.
+    const controller = abortControllerRef.current;
+    abortControllerRef.current = null;
+    inFlightRef.current = false;
+    if (controller) controller.abort();
+    sendMessageMutation.reset();
     const newId = createId();
     setSessionId(newId);
+    // Xoá mọi câu hỏi còn xếp hàng của phiên cũ
+    setQueue([]);
     const welcome = createMessage("agent", buildWelcomeMessage(workspace));
     setMessages([welcome]);
     saveChatSession(resolvedWorkspaceId, {
@@ -217,7 +307,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
       messages: [welcome],
       isOpen: true,
     });
-  }, [workspace, resolvedWorkspaceId]);
+  }, [workspace, resolvedWorkspaceId, setQueue, sendMessageMutation]);
 
   const openChat = useCallback(() => setIsOpen(true), []);
   const closeChat = useCallback(() => setIsOpen(false), []);
@@ -246,7 +336,10 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
     data: sendMessageMutation.data,           // latest API response payload
     resetError: sendMessageMutation.reset,    // helper to reset mutation state
     sendMessage,
+    interruptAnswer,
     selectQuickMenuItem,
+    queuedMessages,
+    removeQueuedMessage,
     requestHumanEscalation,
     openChat,
     closeChat,

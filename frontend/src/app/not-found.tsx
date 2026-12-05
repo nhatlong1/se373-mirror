@@ -7,7 +7,7 @@ export default function NotFound() {
         404 — Không tìm thấy trang widget
       </h2>
       <p className="text-xs text-zinc-500 mt-2">
-        Vui lòng kiểm tra workspace_id hoặc mã nhúng widget.
+        Vui lòng kiểm tra mã nhúng widget hoặc đường dẫn.
       </p>
     </div>
   );

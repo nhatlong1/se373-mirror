@@ -6,14 +6,32 @@ import { cn } from "@/utils";
 
 interface ChatInputProps {
   onSend: (message: string) => void;
+  /**
+   * Chỉ khoá ô nhập khi widget chưa sẵn sàng. Khi trợ lý đang trả lời, khách
+   * vẫn gõ và gửi được — câu hỏi sẽ được xếp hàng trong `useChat`.
+   */
   disabled?: boolean;
+  /** Trợ lý đang trả lời: hiện nút "Dừng trả lời" cạnh nút gửi */
+  isLoading?: boolean;
+  /** Huỷ lượt trả lời đang chạy (abort request) */
+  onInterrupt?: () => void;
+  /** Câu hỏi đang chờ được gửi sau khi trợ lý trả lời xong */
+  queuedMessages?: Array<{ id: string; text: string }>;
+  onRemoveQueued?: (id: string) => void;
 }
 
 /**
- * Chat input field with interactive focus transitions,
- * hand cursor on send button, hover color transitions, and keyboard submit.
+ * Chat input: one rounded field and a single accent send button. The field keeps
+ * a 16px text size so iOS Safari does not zoom the embedded widget.
  */
-export function ChatInput({ onSend, disabled = false }: ChatInputProps) {
+export function ChatInput({
+  onSend,
+  disabled = false,
+  isLoading = false,
+  onInterrupt,
+  queuedMessages = [],
+  onRemoveQueued,
+}: ChatInputProps) {
   const [text, setText] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const hasSentRef = useRef(false);
@@ -36,61 +54,126 @@ export function ChatInput({ onSend, disabled = false }: ChatInputProps) {
   const isSendDisabled = disabled || !text.trim();
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="p-3 border-t border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/80 backdrop-blur-sm flex items-center gap-2"
-    >
-      {/* text-base (16px) prevents iOS Safari auto-zoom on input focus */}
-      <input
-        ref={inputRef}
-        type="text"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder={UI_TEXT.INPUT_PLACEHOLDER}
-        aria-label={UI_TEXT.INPUT_LABEL}
-        maxLength={CHAT_CONSTANTS.MAX_MESSAGE_LENGTH}
-        disabled={disabled}
-        className={cn(
-          "min-w-0 flex-1 bg-zinc-100/90 dark:bg-zinc-800/90 text-zinc-900 dark:text-zinc-100 text-base px-3.5 py-2.5 rounded-xl outline-none",
-          "border border-zinc-200/60 dark:border-zinc-700/60",
-          "hover:border-zinc-300 dark:hover:border-zinc-600 focus:border-blue-500 dark:focus:border-blue-400 focus:bg-white dark:focus:bg-zinc-800",
-          "focus:ring-4 focus:ring-blue-500/15 transition-all duration-200",
-          "disabled:opacity-50 disabled:cursor-not-allowed"
-        )}
-      />
-
-      {/* Send Button */}
-      <button
-        type="submit"
-        disabled={isSendDisabled}
-        aria-label={UI_TEXT.SEND}
-        title={UI_TEXT.SEND}
-        className={cn(
-          "w-10 h-10 shrink-0 rounded-xl flex items-center justify-center transition-all duration-200 ease-out",
-          "bg-gradient-to-tr from-blue-600 to-indigo-600 text-white",
-          isSendDisabled
-            ? "opacity-40 cursor-not-allowed shadow-none"
-            : "cursor-pointer hover:from-blue-500 hover:to-indigo-500 active:from-blue-700 active:to-indigo-700 shadow-md shadow-blue-500/20 hover:shadow-lg hover:shadow-blue-500/35 hover:scale-105 active:scale-95"
-        )}
-      >
-        <svg
-          className={cn(
-            "w-4 h-4 text-white transition-transform duration-200",
-            !isSendDisabled && "group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-          )}
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={2.2}
-          aria-hidden="true"
+    <div className="bg-[#FBF9F4]">
+      {queuedMessages.length > 0 && (
+        <div
+          className="mx-3 mb-0 flex max-h-24 flex-col gap-1.5 overflow-y-auto rounded-2xl border border-[#E7E1D5] bg-white/70 px-2.5 py-2"
+          aria-label="Câu hỏi đang chờ gửi"
         >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5"
-          />
-        </svg>
-      </button>
-    </form>
+          {queuedMessages.map((item, index) => (
+            <div
+              key={item.id}
+              className="flex items-center gap-2 rounded-full border border-[#EFEAE0] bg-[#FBF9F4] py-1 pl-2.5 pr-1"
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[9px] font-bold text-[var(--widget-accent)]"
+              >
+                {index + 1}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[12px] text-[#23261F]">
+                {item.text}
+              </span>
+              <span className="hidden shrink-0 text-[10px] font-medium text-[#8A8478] min-[360px]:inline">
+                Đang chờ gửi
+              </span>
+              {onRemoveQueued && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveQueued(item.id)}
+                  aria-label={`Bỏ câu hỏi đang chờ: ${item.text}`}
+                  title="Bỏ khỏi hàng đợi"
+                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#8A8478] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+                >
+                  <svg
+                    className="h-3 w-3"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={2.2}
+                    aria-hidden="true"
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <form
+        onSubmit={handleSubmit}
+        className="flex items-center gap-2 border-t border-[#E7E1D5] bg-[#FBF9F4] p-3"
+      >
+        <input
+          ref={inputRef}
+          type="text"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={UI_TEXT.INPUT_PLACEHOLDER}
+          aria-label={UI_TEXT.INPUT_LABEL}
+          maxLength={CHAT_CONSTANTS.MAX_MESSAGE_LENGTH}
+          disabled={disabled}
+          className={cn(
+            "min-w-0 flex-1 rounded-full border border-[#E1DBCF] bg-white px-4 py-2.5 text-[15px] text-[#23261F] outline-none",
+            "placeholder:text-[#7A7469]",
+            "motion-safe:transition-[border-color,box-shadow,background-color] motion-safe:duration-200",
+            "hover:border-[#CFC8BA] focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]",
+            "disabled:cursor-not-allowed disabled:opacity-50"
+          )}
+        />
+
+        {isLoading && onInterrupt && (
+          <button
+            type="button"
+            onClick={onInterrupt}
+            aria-label={UI_TEXT.STOP}
+            title={UI_TEXT.STOP}
+            className={cn(
+              "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full",
+              "border border-[#DDD6C8] bg-[#F3F0E8] text-[#5C5749]",
+              "motion-safe:transition-colors motion-safe:duration-200",
+              "hover:bg-[#EFECE4] hover:text-[#23261F] active:scale-95",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+            )}
+          >
+            <span aria-hidden="true" className="text-[12px] leading-none">
+              ■
+            </span>
+          </button>
+        )}
+
+        <button
+          type="submit"
+          disabled={isSendDisabled}
+          aria-label={UI_TEXT.SEND}
+          title={UI_TEXT.SEND}
+          className={cn(
+            "flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white",
+            "bg-[var(--widget-accent)] shadow-[0_8px_18px_-8px_var(--widget-accent)]",
+            "motion-safe:transition-[opacity,transform,box-shadow] motion-safe:duration-200",
+            isSendDisabled
+              ? "cursor-not-allowed opacity-35 shadow-none"
+              : "cursor-pointer hover:opacity-90 hover:shadow-[0_10px_22px_-8px_var(--widget-accent)] active:scale-95"
+          )}
+        >
+          <svg
+            className="h-4 w-4"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={2}
+            aria-hidden="true"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M4.5 12h15m0 0l-6-6m6 6l-6 6"
+            />
+          </svg>
+        </button>
+      </form>
+    </div>
   );
 }

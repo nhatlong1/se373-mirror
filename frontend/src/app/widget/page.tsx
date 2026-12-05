@@ -39,7 +39,7 @@ async function validateWidgetSecurity(
         allowed: false,
         icon: "🚫",
         title: "Nhúng Widget bị Từ chối",
-        detail: `Tên miền '${cleanHost}' không nằm trong danh sách được phép nhúng (domain allowlist) của workspace '${workspaceId}' theo quy định an toàn BizCare §6 & de_tai_03 §1.5.`,
+        detail: `Tên miền '${cleanHost}' chưa được phép nhúng widget cho doanh nghiệp đã chọn.`,
       };
     }
     if (!publicKey || !profile.publicKey || publicKey.trim() !== profile.publicKey) {
@@ -47,7 +47,7 @@ async function validateWidgetSecurity(
         allowed: false,
         icon: "⚠️",
         title: "Public Key Không Hợp Lệ",
-        detail: `Mã khóa công khai (public key) thiếu hoặc không khớp với cấu hình workspace '${workspaceId}'.`,
+        detail: "Mã nhúng không đúng hoặc chưa được cấu hình cho doanh nghiệp này.",
       };
     }
     return { allowed: true };

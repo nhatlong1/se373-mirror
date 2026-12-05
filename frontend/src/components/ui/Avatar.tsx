@@ -1,12 +1,25 @@
 import React from "react";
+import { cn } from "@/utils";
+
+const SIZE_CLASS = {
+  sm: "h-6 w-6 text-[10px]",
+  md: "h-8 w-8 text-xs",
+} as const;
+
+const ICON_CLASS = {
+  sm: "h-3.5 w-3.5",
+  md: "h-4 w-4",
+} as const;
 
 export function Avatar({
   name,
   isAgent = false,
-  className = "",
+  size = "md",
+  className,
 }: {
   name?: string;
   isAgent?: boolean;
+  size?: "sm" | "md";
   className?: string;
 }) {
   const initials = (name || "")
@@ -20,14 +33,23 @@ export function Avatar({
   return (
     <div
       aria-hidden="true"
-      className={`flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-bold text-white shadow-sm ring-2 ring-indigo-500/40 ${
+      className={cn(
+        "flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold ring-1 ring-inset",
+        SIZE_CLASS[size],
         isAgent
-          ? "bg-gradient-to-tr from-indigo-500 to-violet-500"
-          : "bg-slate-700 dark:bg-slate-600"
-      } ${className}`}
+          ? "bg-accent text-[color:var(--on-accent)] ring-accent/40"
+          : "bg-accent-soft text-accent-ink ring-accent/25",
+        className
+      )}
     >
       {isAgent ? (
-        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
+        <svg
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+          className={ICON_CLASS[size]}
+        >
           <path
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -37,7 +59,13 @@ export function Avatar({
       ) : initials ? (
         <span>{initials}</span>
       ) : (
-        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
+        <svg
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+          className={ICON_CLASS[size]}
+        >
           <path
             strokeLinecap="round"
             strokeLinejoin="round"

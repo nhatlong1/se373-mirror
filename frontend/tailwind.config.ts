@@ -1,5 +1,14 @@
 import type { Config } from "tailwindcss";
 
+/**
+ * BizCare theme — clean modern SaaS.
+ *
+ * Colours are routed through CSS custom properties defined in globals.css so
+ * one Tailwind class (`bg-surface`, `text-ink`, `text-accent`) follows the
+ * light/dark system preference without a `dark:` twin at every call-site.
+ * The `ink`, `paper` and `obsidian` scales keep their legacy step names for
+ * any call-site that has not yet moved onto the semantic tokens.
+ */
 const config: Config = {
   content: [
     "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
@@ -13,6 +22,57 @@ const config: Config = {
         mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
       },
       colors: {
+        // Semantic tokens with <alpha-value> so Tailwind opacity modifiers (/80, /[0.08], etc.) always compile to valid CSS
+        canvas: "rgb(var(--surface-canvas-rgb) / <alpha-value>)",
+        surface: {
+          DEFAULT: "rgb(var(--surface-rgb) / <alpha-value>)",
+          subtle: "rgb(var(--surface-subtle-rgb) / <alpha-value>)",
+          elevated: "rgb(var(--surface-elevated-rgb) / <alpha-value>)",
+        },
+        hairline: "rgb(var(--border-hairline-rgb) / <alpha-value>)",
+        edge: "rgb(var(--border-strong-rgb) / <alpha-value>)",
+        edgeHair: "rgb(var(--border-hairline-rgb) / <alpha-value>)",
+        edgeStrong: "rgb(var(--border-strong-rgb) / <alpha-value>)",
+        ink: {
+          DEFAULT: "rgb(var(--text-primary-rgb) / <alpha-value>)",
+          soft: "rgb(var(--text-secondary-rgb) / <alpha-value>)",
+          mute: "rgb(var(--text-muted-rgb) / <alpha-value>)",
+          // Legacy obsidian steps: dark-mode surfaces in older components
+          950: "#0F172A",
+          900: "#1E293B",
+          850: "#263348",
+        },
+        paper: {
+          DEFAULT: "#F8FAFC",
+          50: "#F8FAFC",
+          100: "#F1F5F9",
+          200: "#E2E8F0",
+        },
+        obsidian: {
+          950: "#0F172A",
+          900: "#1E293B",
+          850: "#263348",
+        },
+        // Clean modern blue — the single interactive accent
+        accent: {
+          DEFAULT: "rgb(var(--accent-rgb) / <alpha-value>)",
+          hover: "rgb(var(--accent-hover-rgb) / <alpha-value>)",
+          ink: "rgb(var(--accent-ink-rgb) / <alpha-value>)",
+          soft: "var(--accent-soft)",
+          50: "#EFF6FF",
+          300: "#93C5FD",
+          500: "#3B82F6",
+          600: "#2563EB",
+          pine: "#2563EB",
+        },
+        status: {
+          urgent: "rgb(var(--status-urgent-rgb) / <alpha-value>)",
+          high: "rgb(var(--status-high-rgb) / <alpha-value>)",
+          success: "rgb(var(--status-success-rgb) / <alpha-value>)",
+          info: "rgb(var(--status-info-rgb) / <alpha-value>)",
+          neutral: "rgb(var(--status-neutral-rgb) / <alpha-value>)",
+        },
+        // Legacy alias kept for the widget's own scale
         brand: {
           50: "#eff6ff",
           100: "#dbeafe",
@@ -20,27 +80,24 @@ const config: Config = {
           600: "#2563eb",
           700: "#1d4ed8",
         },
-        zinc: {
-          850: "#1f1f23",
-        },
-        ink: {
-          950: "#0B0C10",
-          900: "#13151C",
-          850: "#181B24",
-        },
-        paper: {
-          50: "#F8F7F5",
-        },
-        accent: {
-          500: "#6366F1",
-          600: "#4F46E5",
-          violet: "#8B5CF6",
-        },
+      },
+      ringColor: {
+        DEFAULT: "var(--accent-ring)",
+        accent: "rgb(var(--accent-rgb) / <alpha-value>)",
+      },
+      ringOffsetColor: {
+        surface: "var(--surface)",
+        canvas: "var(--surface-canvas)",
       },
       boxShadow: {
-        glow: "0 8px 24px -6px rgba(99,102,241,0.45)",
-        glass:
-          "0 1px 2px rgba(15,23,42,0.04), 0 8px 24px -12px rgba(15,23,42,0.10)",
+        // Crisp slate lifts — no warm tint, no coloured glow.
+        card: "0 1px 2px rgba(15,23,42,0.05), 0 4px 12px -6px rgba(15,23,42,0.08)",
+        lift: "0 1px 2px rgba(15,23,42,0.06)",
+        // Theme-aware popover shadow (solid in dark mode via CSS variable).
+        popover: "var(--shadow-popover)",
+        glass: "0 1px 2px rgba(15,23,42,0.05), 0 4px 12px -6px rgba(15,23,42,0.08)",
+        // Legacy alias: now the same quiet hairline lift as `card`.
+        glow: "0 1px 2px rgba(15,23,42,0.05), 0 4px 12px -6px rgba(15,23,42,0.08)",
       },
       keyframes: {
         enter: {
@@ -59,17 +116,12 @@ const config: Config = {
           "0%": { backgroundPosition: "-200% 0" },
           "100%": { backgroundPosition: "200% 0" },
         },
-        aurora: {
-          "0%": { transform: "translate3d(-3%, -2%, 0) scale(1)" },
-          "100%": { transform: "translate3d(3%, 2%, 0) scale(1.08)" },
-        },
       },
       animation: {
         enter: "enter 240ms cubic-bezier(0.22,1,0.36,1) both",
         popover: "popover 220ms cubic-bezier(0.22,1,0.36,1) both",
         drawer: "drawer 280ms cubic-bezier(0.22,1,0.36,1) both",
         shimmer: "shimmer 1.6s linear infinite",
-        aurora: "aurora 18s ease-in-out infinite alternate",
       },
     },
   },

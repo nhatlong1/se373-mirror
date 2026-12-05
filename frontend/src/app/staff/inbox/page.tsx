@@ -1,32 +1,34 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StaffAuthGate } from "@/components/staff/StaffAuthGate";
-import { StaffTracePanel } from "@/components/staff/StaffTracePanel";
+import { StaffReviewsPanel } from "@/components/staff/StaffReviewsPanel";
 import { TicketDetailView } from "@/components/staff/TicketDetailView";
 import { TicketQueue } from "@/components/staff/TicketQueue";
 import { WorkspaceSwitcher } from "@/components/staff/WorkspaceSwitcher";
 import { STAFF_UI_TEXT } from "@/config/constants";
 import { authService } from "@/services/authService";
+import { staffReviewService } from "@/services/staffReviewService";
 import { staffTicketService } from "@/services/staffTicketService";
 import { User, WorkspaceInfo } from "@/types/auth";
 import {
   StaffTicketDetailResponse,
   StaffTicketSummary,
+  STATUS_LABELS_VI,
   TicketPriority,
   TicketStatus,
 } from "@/types/staffTicket";
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
+import { Button } from "@/components/ui/Button";
 import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 
-type InboxTab = "tickets" | "traces";
+type InboxTab = "tickets" | "reviews";
 
-const INBOX_TABS: SlidingTabItem<InboxTab>[] = [
-  { id: "tickets", label: STAFF_UI_TEXT.TAB_TICKETS },
-  { id: "traces", label: STAFF_UI_TEXT.TAB_TRACES },
-];
+function isInboxTab(value: string | null): value is InboxTab {
+  return value === "tickets" || value === "reviews";
+}
 
 export default function StaffInboxPage() {
   const [auth, setAuth] = useState<{ user: User; workspaces: WorkspaceInfo[] } | null>(null);
@@ -48,7 +50,7 @@ export default function StaffInboxPage() {
   if (isCheckingSession) {
     return (
       <AuroraBackground className="grid place-items-center">
-        <div className="flex items-center gap-2 rounded-2xl border border-slate-900/[0.08] bg-white/80 px-4 py-3 text-xs font-medium text-slate-600 shadow-glass backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/85 dark:text-slate-400">
+        <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
           <Spinner size="sm" />
           {STAFF_UI_TEXT.SESSION_CHECKING}
         </div>
@@ -91,8 +93,8 @@ function StaffInboxContent({
     "";
 
   const [currentWorkspace, setCurrentWorkspace] = useState(initialWorkspace);
-  const [isMockMode, setIsMockMode] = useState(false);
   const [activeTab, setActiveTab] = useState<InboxTab>("tickets");
+  const [pendingReviewCount, setPendingReviewCount] = useState(0);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<TicketStatus | null>(null);
@@ -105,7 +107,6 @@ function StaffInboxContent({
   const [counts, setCounts] = useState<Partial<Record<TicketStatus, number>>>({});
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [detailResponse, setDetailResponse] = useState<StaffTicketDetailResponse | null>(null);
-  const [traceConversation, setTraceConversation] = useState<string | null>(null);
 
   // Loading & Error States
   const [isLoadingList, setIsLoadingList] = useState(false);
@@ -126,20 +127,73 @@ function StaffInboxContent({
     return () => window.removeEventListener("keydown", handleShortcut);
   }, []);
 
-  // Sync mock service mode
-  const handleToggleMock = (enabled: boolean) => {
-    setIsMockMode(enabled);
-    staffTicketService.setMockMode(enabled);
-    loadTickets();
-  };
-
   const handleWorkspaceChange = (ws: string) => {
     setCurrentWorkspace(ws);
     authService.setActiveWorkspaceId(ws);
     setSelectedTicketId(null);
     setDetailResponse(null);
-    setTraceConversation(null);
+    setPendingReviewCount(0);
   };
+
+  // Tab from the URL (?tab=reviews) so a section can be linked or
+  // reloaded directly. Read in an effect (not useSearchParams) to avoid the
+  // Suspense boundary Next.js requires for that hook.
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (isInboxTab(tab)) setActiveTab(tab);
+  }, []);
+
+  const handleTabChange = (tab: InboxTab) => {
+    setActiveTab(tab);
+    const url = new URL(window.location.href);
+    if (tab === "tickets") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    window.history.replaceState(null, "", url.toString());
+  };
+
+  // Background badge: poll the pending review count while the review panel is
+  // NOT the active tab (there, StaffReviewsPanel owns the 5s poll itself).
+  useEffect(() => {
+    if (!currentWorkspace || activeTab === "reviews") return;
+    let cancelled = false;
+    const refresh = () => {
+      staffReviewService
+        .list(currentWorkspace, "pending")
+        .then((list) => {
+          if (!cancelled) setPendingReviewCount(list.length);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [currentWorkspace, activeTab]);
+
+  const inboxTabs = useMemo<SlidingTabItem<InboxTab>[]>(
+    () => [
+      { id: "tickets", label: STAFF_UI_TEXT.TAB_TICKETS },
+      {
+        id: "reviews",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <span>{STAFF_UI_TEXT.TAB_REVIEWS}</span>
+            {pendingReviewCount > 0 && (
+              <span
+                aria-label={`${pendingReviewCount} phản hồi chờ duyệt`}
+                className="inline-flex min-w-[18px] items-center justify-center rounded-full border border-status-high/30 bg-status-high/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-status-high tabular-nums"
+              >
+                {pendingReviewCount}
+              </span>
+            )}
+          </span>
+        ),
+      },
+    ],
+    [pendingReviewCount]
+  );
 
   // Load ticket list
   const loadTickets = useCallback(async () => {
@@ -155,13 +209,17 @@ function StaffInboxContent({
       setTickets(res.tickets);
       setCounts(res.counts);
 
-      // Select first ticket if none selected or current selected is not in list
-      if (res.tickets.length > 0) {
-        if (!selectedTicketId || !res.tickets.some((t) => t.ticket_id === selectedTicketId)) {
-          setSelectedTicketId(res.tickets[0].ticket_id);
+      // Keep the current selection when it is still in the filtered list; otherwise
+      // move to the first ticket. Using a functional update keeps `loadTickets`
+      // independent of `selectedTicketId`, so selecting a ticket does not refetch
+      // the whole queue (which caused the list to flash and re-animate).
+      setSelectedTicketId((previous) => {
+        if (previous && res.tickets.some((ticket) => ticket.ticket_id === previous)) {
+          return previous;
         }
-      } else {
-        setSelectedTicketId(null);
+        return res.tickets[0]?.ticket_id ?? null;
+      });
+      if (res.tickets.length === 0) {
         setDetailResponse(null);
       }
     } catch (err: unknown) {
@@ -169,7 +227,7 @@ function StaffInboxContent({
     } finally {
       setIsLoadingList(false);
     }
-  }, [currentWorkspace, statusFilter, priorityFilter, searchTerm, selectedTicketId]);
+  }, [currentWorkspace, statusFilter, priorityFilter, searchTerm]);
 
   // Load selected ticket detail
   const loadDetail = useCallback(
@@ -191,9 +249,8 @@ function StaffInboxContent({
 
   // Initial load and filter change
   useEffect(() => {
-    staffTicketService.setMockMode(isMockMode);
     loadTickets();
-  }, [currentWorkspace, statusFilter, priorityFilter, isMockMode, loadTickets]);
+  }, [loadTickets]);
 
   // When selected ticket changes
   useEffect(() => {
@@ -229,7 +286,7 @@ function StaffInboxContent({
       );
 
       setSuccessMessage(
-        `Đã chuyển trạng thái ticket ${updated.ticket_id} sang '${updated.status}' thành công.`
+        `Đã chuyển trạng thái ticket ${updated.ticket_id} sang "${STATUS_LABELS_VI[updated.status] ?? updated.status}".`
       );
       await refreshTicket();
     } catch (err: unknown) {
@@ -260,16 +317,6 @@ function StaffInboxContent({
     }
   };
 
-  const handleOpenTrace = () => {
-    const conversationId = detailResponse?.ticket.conversation_id;
-    if (!conversationId) {
-      setErrorMessage(STAFF_UI_TEXT.NO_CONVERSATION);
-      return;
-    }
-    setTraceConversation(conversationId);
-    setActiveTab("traces");
-  };
-
   const toasts: ToastItem[] = [];
   if (errorMessage) {
     toasts.push({ id: `staff-error-${errorMessage}`, tone: "error", message: errorMessage });
@@ -291,17 +338,15 @@ function StaffInboxContent({
   };
 
   return (
-    <AuroraBackground className="h-screen" contentClassName="h-full">
-      <div className="flex h-full flex-col overflow-hidden">
-        {/* Top Bar: Workspace Switcher, user, mock mode */}
+    <AuroraBackground className="h-screen overflow-hidden" contentClassName="h-full">
+      <div className="flex h-full min-h-0 flex-col overflow-hidden">
+        {/* Top Bar: Workspace Switcher + user */}
         <WorkspaceSwitcher
           currentWorkspace={currentWorkspace}
           workspaces={workspaces}
           user={user}
           onWorkspaceChange={handleWorkspaceChange}
           onLogout={onLogout}
-          isMockMode={isMockMode}
-          onToggleMockMode={handleToggleMock}
           onNotify={(tone, message) => {
             if (tone === "success") {
               setSuccessMessage(message);
@@ -311,31 +356,43 @@ function StaffInboxContent({
           }}
         />
 
-        {/* Tabs: I1–I4 tickets / I5 agent runs */}
-        <div className="border-b border-slate-900/[0.08] bg-white/60 px-4 backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/50">
+        {/* Tabs: ticket queue / review queue */}
+        <div className="shrink-0 border-b border-edgeHair bg-surface px-5 sm:px-6">
           <SlidingTabs<InboxTab>
-            tabs={INBOX_TABS}
+            tabs={inboxTabs}
             activeId={activeTab}
-            onChange={setActiveTab}
+            onChange={handleTabChange}
             ariaLabel={STAFF_UI_TEXT.TAB_ARIA_LABEL}
-            className="py-1"
           />
         </div>
 
         <ToastStack toasts={toasts} onDismiss={handleToastDismiss} />
 
-        {activeTab === "traces" ? (
-          <div className="flex-1 overflow-hidden">
-            <StaffTracePanel
+        {activeTab === "reviews" ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <StaffReviewsPanel
+              key={currentWorkspace}
               workspaceId={currentWorkspace}
-              initialConversation={traceConversation}
+              onNotify={(tone, message) => {
+                if (tone === "success") {
+                  setSuccessMessage(message);
+                } else {
+                  setErrorMessage(message);
+                }
+              }}
+              onPendingCountChange={setPendingReviewCount}
+              emptyAction={
+                <Button variant="outline" size="sm" onClick={() => handleTabChange("tickets")}>
+                  Xem hàng đợi Ticket →
+                </Button>
+              }
             />
           </div>
         ) : (
           /* Main Split-View Area */
-          <div className="flex flex-1 overflow-hidden">
+          <div className="flex min-h-0 flex-1 overflow-hidden">
             {/* Left column: Ticket Queue */}
-            <div className="h-full w-full flex-shrink-0 md:w-[380px] lg:w-[420px]">
+            <div className="flex h-full min-h-0 w-full flex-shrink-0 flex-col md:w-[328px] lg:w-[344px]">
               <TicketQueue
                 tickets={tickets}
                 selectedTicketId={selectedTicketId}
@@ -353,14 +410,13 @@ function StaffInboxContent({
             </div>
 
             {/* Right column: Ticket Detail + Actions + Trace */}
-            <div className="hidden h-full flex-1 overflow-hidden md:flex">
+            <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
               <TicketDetailView
                 detailResponse={detailResponse}
                 isLoading={isLoadingDetail}
                 isSubmitting={isSubmitting}
                 onTransition={handleTransition}
                 onReply={handleReply}
-                onOpenTrace={handleOpenTrace}
               />
             </div>
           </div>

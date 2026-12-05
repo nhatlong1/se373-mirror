@@ -3,7 +3,10 @@
 import React, { useEffect, useState } from "react";
 import { useChat } from "@/hooks/useChat";
 import { CHAT_CONSTANTS, HOST_EVENTS } from "@/config/constants";
-import { PublicProfileOverride } from "@/config/workspaces";
+import {
+  DEFAULT_WIDGET_THEME,
+  PublicProfileOverride,
+} from "@/config/workspaces";
 import { cn } from "@/utils";
 import { WidgetLauncher } from "./WidgetLauncher";
 import { WidgetWindow } from "./WidgetWindow";
@@ -31,6 +34,11 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
   const { isOpen, isReady, openChat, closeChat } = chatState;
   // Trang cha báo đang mở toàn màn hình (màn hình hẹp) → bỏ lề và bo góc
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const theme = chatState.workspace.theme ?? DEFAULT_WIDGET_THEME;
+  const themeStyle = {
+    "--widget-accent": theme.accent,
+    "--widget-accent-soft": theme.accentSoft,
+  } as React.CSSProperties;
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -61,7 +69,10 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
   }, [isOpen, isReady]);
 
   return (
-    <div className="relative w-full h-full">
+    <div
+      className="bizcare-widget relative h-full w-full"
+      style={themeStyle}
+    >
       <div
         className={cn(
           "pointer-events-none absolute inset-0 flex items-end justify-end",
@@ -70,7 +81,13 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
       >
         <WidgetWindow chatState={chatState} isFullscreen={isFullscreen} onMinimize={closeChat} />
       </div>
-      <div className="absolute bottom-4 right-4">
+      <div
+        className={cn(
+          "absolute bottom-4 right-4",
+          // Khi khung chat mở, lớp bọc launcher nằm đè lên nút Gửi → cho click xuyên qua
+          isOpen && "pointer-events-none"
+        )}
+      >
         <WidgetLauncher onClick={openChat} isHidden={isOpen} />
       </div>
     </div>

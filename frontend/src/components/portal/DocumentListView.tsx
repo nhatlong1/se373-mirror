@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   DocumentError,
   IndexDocumentEntry,
@@ -25,12 +25,105 @@ interface DocumentListViewProps {
   onRefresh: () => void;
   onOpenUpload: () => void;
   onSelectDoc: (docId: string) => void;
-  onEditDoc: (docId: string, version: number, latestVersion: number) => void;
+  onUploadNewVersion: (docId: string) => void;
   onReindexDoc: (docId: string) => void;
 }
 
 const CARD =
-  "rounded-2xl border border-slate-900/[0.08] bg-white/80 shadow-glass backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/85";
+  "rounded-xl border border-edgeHair bg-surface [contain:layout_paint]";
+
+/** Pane input/select: opaque surface, hairline edge, pine focus ring. */
+const PANE_FIELD =
+  "cursor-pointer rounded-lg border border-edgeHair bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30";
+
+export interface DocumentRowAction {
+  key: string;
+  label: string;
+  icon: React.ReactNode;
+  onSelect: () => void;
+}
+
+/**
+ * Row action menu: a quiet `⋯` trigger that opens a crisp popover of the
+ * per-row actions. Closes on outside click, Escape and after a pick. Rows near
+ * the bottom of the table open it upward so the table's overflow never clips it.
+ */
+function DocumentRowActionsMenu({ actions, openUp = false }: { actions: DocumentRowAction[]; openUp?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative inline-block text-left">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label="Thao tác"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="cursor-pointer rounded-lg border border-transparent p-1.5 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeHair hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      >
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+          <circle cx="10" cy="4" r="1.6" />
+          <circle cx="10" cy="10" r="1.6" />
+          <circle cx="10" cy="16" r="1.6" />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="Thao tác"
+          className={`absolute right-0 z-30 min-w-[192px] rounded-lg border border-edgeHair bg-surface py-1 shadow-popover ${
+            openUp ? "bottom-full mb-1" : "top-full mt-1"
+          }`}
+        >
+          {actions.map((action, i) => (
+            <React.Fragment key={action.key}>
+              {i === 1 && (
+                <div aria-hidden="true" className="my-1 border-t border-edgeHair" />
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  action.onSelect();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:bg-surface-subtle focus-visible:text-ink"
+              >
+                <span aria-hidden="true" className="shrink-0 text-ink-mute">
+                  {action.icon}
+                </span>
+                {action.label}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function resolvePortalIndexStatus(
   doc: IndexDocumentEntry,
@@ -49,7 +142,7 @@ export function DocumentListView({
   onRefresh,
   onOpenUpload,
   onSelectDoc,
-  onEditDoc,
+  onUploadNewVersion,
   onReindexDoc,
 }: DocumentListViewProps) {
   const [searchTerm, setSearchTerm] = useState("");
@@ -71,7 +164,7 @@ export function DocumentListView({
       return false;
     }
 
-    // Status filter using unified S4 runtime resolution
+    // Status filter using unified runtime resolution
     const resolved = resolveDocumentPortalStatus(
       doc,
       latestOpsByDocId?.[doc.doc_id],
@@ -95,7 +188,7 @@ export function DocumentListView({
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Tìm kiếm tài liệu theo tên..."
-              className="w-full rounded-xl border border-slate-200 bg-white/90 py-2 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100"
+              className={`${PANE_FIELD} w-full cursor-text pl-8 pr-3`}
             />
             <svg
               aria-hidden="true"
@@ -103,7 +196,7 @@ export function DocumentListView({
               viewBox="0 0 24 24"
               stroke="currentColor"
               strokeWidth={2}
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
             >
               <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m1.6-5.4a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
@@ -111,7 +204,7 @@ export function DocumentListView({
           <select
             value={formatFilter}
             onChange={(e) => setFormatFilter(e.target.value)}
-            className="cursor-pointer rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-700 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-300"
+            className={PANE_FIELD}
           >
             <option value="all">Tất cả định dạng</option>
             <option value="plaintext">Plaintext (.txt, .md, .markdown, .html)</option>
@@ -121,7 +214,7 @@ export function DocumentListView({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="cursor-pointer rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-700 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-300"
+            className={PANE_FIELD}
           >
             <option value="all">Tất cả trạng thái</option>
             <option value="indexed">Đã index (indexed)</option>
@@ -159,14 +252,14 @@ export function DocumentListView({
 
       {/* Error Banner */}
       {error && (
-        <div className="flex items-center justify-between rounded-2xl border border-rose-500/25 bg-rose-500/10 p-4 text-xs text-rose-700 dark:text-rose-300">
+        <div className="flex items-center justify-between rounded-xl border border-status-urgent/25 bg-status-urgent/[0.06] p-4 text-xs text-status-urgent">
           <div>
             <span className="font-semibold">Lỗi tải dữ liệu:</span> {error}
           </div>
           <button
             type="button"
             onClick={onRefresh}
-            className="ml-4 cursor-pointer rounded-md font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="ml-4 cursor-pointer rounded font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
           >
             Thử lại
           </button>
@@ -215,20 +308,19 @@ export function DocumentListView({
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-900/[0.08] bg-slate-900/[0.03] text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-400">
+              <thead className="border-b border-edgeHair bg-surface-subtle text-[10px] font-semibold uppercase tracking-wider text-ink-soft">
                 <tr>
                   <th className="py-3 px-4">Mã tài liệu / Đường dẫn</th>
                   <th className="py-3 px-3">Nhóm định dạng</th>
                   <th className="py-3 px-3">Phiên bản</th>
-                  <th className="py-3 px-3">Trạng thái Index (S4)</th>
+                  <th className="py-3 px-3">Trạng thái Index</th>
                   <th className="py-3 px-3">Cập nhật lần cuối</th>
                   <th className="py-3 px-4 text-right">Thao tác</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-900/[0.06] dark:divide-white/[0.06]">
-                {filteredDocs.map((doc) => {
+              <tbody className="divide-y divide-edgeHair">
+                {filteredDocs.map((doc, index) => {
                   const fmt = getFormatGroup(doc.doc_id);
-                  const isPlaintext = fmt.group === "plaintext";
                   const isDeleted = (doc.state || "").toUpperCase() === "DELETED";
                   const resolved = resolveDocumentPortalStatus(
                     doc,
@@ -242,13 +334,13 @@ export function DocumentListView({
                   return (
                     <tr
                       key={doc.doc_id}
-                      className="motion-safe:transition-colors motion-safe:duration-150 hover:bg-slate-900/[0.03] dark:hover:bg-white/[0.04]"
+                      className="motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle/60"
                     >
                       <td className="py-3 px-4">
                         <button
                           type="button"
                           onClick={() => onSelectDoc(doc.doc_id)}
-                          className="block max-w-xs cursor-pointer truncate text-left font-medium text-indigo-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:text-indigo-400 sm:max-w-md"
+                          className="block max-w-xs cursor-pointer truncate rounded text-left font-medium text-accent-ink hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:max-w-md"
                         >
                           {doc.doc_id}
                         </button>
@@ -257,12 +349,12 @@ export function DocumentListView({
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                             fmt.group === "plaintext"
-                              ? "border-violet-500/20 bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                              ? "border-status-info/30 bg-status-info/10 text-status-info"
                               : fmt.group === "pdf"
-                              ? "border-rose-500/20 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                              ? "border-status-urgent/30 bg-status-urgent/10 text-status-urgent"
                               : fmt.group === "table"
-                              ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                              : "border-slate-900/[0.08] bg-slate-900/[0.04] text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                              ? "border-accent/30 bg-accent-soft text-accent-ink"
+                              : "border-edgeHair bg-surface-subtle text-ink-soft"
                           }`}
                         >
                           {fmt.label}
@@ -271,20 +363,20 @@ export function DocumentListView({
                       <td className="py-3 px-3">
                         {doc.active_version > 0 ? (
                           <>
-                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                            <span className="font-semibold text-ink">
                               v{doc.active_version}
                             </span>
                             {doc.latest_version > doc.active_version && (
-                              <span className="ml-1 text-[10px] text-slate-500 dark:text-slate-400">
+                              <span className="ml-1 text-[10px] text-ink-mute">
                                 (mới: v{doc.latest_version})
                               </span>
                             )}
                           </>
                         ) : (
-                          <span className="text-slate-600 dark:text-slate-400">
+                          <span className="text-ink-soft">
                             Chưa active
                             {doc.latest_version > 0 && (
-                              <span className="ml-1 text-[10px] text-slate-500 dark:text-slate-400">
+                              <span className="ml-1 text-[10px] text-ink-mute">
                                 (v{doc.latest_version})
                               </span>
                             )}
@@ -306,7 +398,7 @@ export function DocumentListView({
                             {resolved.errorReason && (
                               <span
                                 title={resolved.errorReason}
-                                className="max-w-[180px] truncate text-[10px] text-rose-600 dark:text-rose-400"
+                                className="max-w-[180px] truncate text-[10px] text-status-urgent"
                               >
                                 ({resolved.errorReason})
                               </span>
@@ -322,38 +414,57 @@ export function DocumentListView({
                           <Badge variant="info">{resolved.status}</Badge>
                         )}
                       </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-400">
+                      <td className="py-3 px-3 text-ink-soft tabular-nums">
                         {new Date(doc.updated_at).toLocaleString("vi-VN", {
                           dateStyle: "short",
                           timeStyle: "short",
                         })}
                       </td>
-                      <td className="space-x-2 py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onSelectDoc(doc.doc_id)}
-                          className="cursor-pointer text-xs font-semibold text-slate-600 motion-safe:transition-colors motion-safe:duration-150 hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:text-slate-300 dark:hover:text-indigo-400"
-                        >
-                          Chi tiết
-                        </button>
-                        {isPlaintext && !isDeleted && (
-                          <button
-                            type="button"
-                            onClick={() => onEditDoc(doc.doc_id, targetVer, latestVer)}
-                            className="cursor-pointer text-xs font-semibold text-indigo-600 motion-safe:transition-colors motion-safe:duration-150 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:text-indigo-400 dark:hover:text-indigo-300"
-                          >
-                            Sửa FAQ
-                          </button>
-                        )}
-                        {!isDeleted && (
-                          <button
-                            type="button"
-                            onClick={() => onReindexDoc(doc.doc_id)}
-                            className="cursor-pointer text-xs font-semibold text-amber-600 motion-safe:transition-colors motion-safe:duration-150 hover:text-amber-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:text-amber-400 dark:hover:text-amber-300"
-                          >
-                            Index lại
-                          </button>
-                        )}
+                      <td className="py-2 px-4 text-right">
+                        <DocumentRowActionsMenu
+                          openUp={filteredDocs.length > 2 && index >= filteredDocs.length - 2}
+                          actions={[
+                            {
+                              key: "detail",
+                              label: "Xem chi tiết",
+                              icon: (
+                                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12s3.75-7.5 9.75-7.5S21.75 12 21.75 12s-3.75 7.5-9.75 7.5S2.25 12 2.25 12z" />
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                </svg>
+                              ),
+                              onSelect: () => onSelectDoc(doc.doc_id),
+                            },
+                            ...(!isDeleted
+                              ? [
+                                  {
+                                    key: "upload-version",
+                                    label: "Tải phiên bản mới",
+                                    icon: (
+                                      <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                                      </svg>
+                                    ),
+                                    onSelect: () => onUploadNewVersion(doc.doc_id),
+                                  },
+                                ]
+                              : []),
+                            ...(!isDeleted
+                              ? [
+                                  {
+                                    key: "reindex",
+                                    label: "Index lại",
+                                    icon: (
+                                      <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12a7.5 7.5 0 0113.15-4.9L20 9.5m0-5v5h-5m4.5 2.5a7.5 7.5 0 01-13.15 4.9L4 14.5m0 5v-5h5" />
+                                      </svg>
+                                    ),
+                                    onSelect: () => onReindexDoc(doc.doc_id),
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
                       </td>
                     </tr>
                   );

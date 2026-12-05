@@ -18,6 +18,9 @@ interface AccountPopoverProps {
 /**
  * Keyboard-operable account menu: Enter/Space opens the trigger, Escape and
  * click-outside close it. Hosts the session list and the async logout action.
+ *
+ * The panel is a bounded three-zone flex column (identity header, scrollable
+ * body, sticky footer) so it never overflows a short viewport.
  */
 export function AccountPopover({
   user,
@@ -75,16 +78,16 @@ export function AccountPopover({
         aria-label={ACCOUNT_UI_TEXT.OPEN_MENU}
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
-          "flex cursor-pointer items-center gap-2 rounded-xl border border-slate-900/[0.08] bg-white/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-glass backdrop-blur-md",
-          "motion-safe:transition-[background-color,border-color,box-shadow] motion-safe:duration-150 hover:bg-white/90 dark:border-white/[0.08] dark:bg-ink-900/70 dark:text-slate-200 dark:hover:bg-ink-850/90",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+          "flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-edgeHair bg-surface px-2.5 text-xs font-medium text-ink",
+          "motion-safe:transition-[background-color,border-color] motion-safe:duration-150 hover:border-edgeStrong hover:bg-surface-subtle",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
         )}
       >
-        <Avatar name={user.full_name || user.username} className="h-6 w-6 text-[10px]" />
+        <Avatar name={user.full_name || user.username} size="sm" />
         <span className="hidden max-w-[9rem] truncate sm:inline">
           {user.full_name || user.username}
         </span>
-        <span className="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-300">
+        <span className="rounded-md border border-edgeHair bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-soft">
           {user.role}
         </span>
         <svg
@@ -94,7 +97,7 @@ export function AccountPopover({
           stroke="currentColor"
           strokeWidth={2}
           className={cn(
-            "h-3.5 w-3.5 text-slate-500 motion-safe:transition-transform motion-safe:duration-150 dark:text-slate-400",
+            "h-3.5 w-3.5 text-ink-mute motion-safe:transition-transform motion-safe:duration-150",
             open && "rotate-180"
           )}
         >
@@ -108,37 +111,59 @@ export function AccountPopover({
           role="dialog"
           aria-label={ACCOUNT_UI_TEXT.MENU_LABEL}
           className={cn(
-            "absolute right-0 top-full z-50 mt-2 w-[min(92vw,22rem)] origin-top-right rounded-2xl border border-slate-900/[0.08] bg-white/90 p-4 text-slate-900 shadow-glass backdrop-blur-xl",
-            "motion-safe:animate-popover dark:border-white/[0.08] dark:bg-ink-900/95 dark:text-slate-100"
+            "absolute right-0 top-full z-50 mt-2 flex max-h-[min(calc(100vh-5rem),34rem)] w-[min(calc(100vw-1.5rem),23rem)] origin-top-right flex-col overflow-hidden rounded-xl border border-edgeStrong/80 bg-surface-elevated text-ink shadow-popover",
+            "motion-safe:animate-popover"
           )}
         >
-          <div className="mb-3 flex items-center gap-2.5 border-b border-slate-900/[0.06] pb-3 dark:border-white/[0.06]">
-            <Avatar name={user.full_name || user.username} />
-            <div className="min-w-0">
-              <p className="truncate text-xs font-semibold">
+          {/* Zone 1 — identity header */}
+          <div className="flex shrink-0 items-center gap-3 border-b border-edgeHair bg-surface-subtle/50 px-4 py-3.5">
+            <Avatar name={user.full_name || user.username} size="md" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-semibold text-ink">
                 {user.full_name || user.username}
               </p>
-              <p className="truncate text-[11px] text-slate-600 dark:text-slate-400">
-                {user.email}
-              </p>
+              <p className="truncate text-[11.5px] text-ink-soft">{user.email}</p>
             </div>
+            <span className="shrink-0 rounded-md border border-edgeHair bg-surface px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-soft">
+              {user.role}
+            </span>
           </div>
 
-          <SessionsPanel onNotify={onNotify} onSessionRevoked={onSessionRevoked} />
+          {/* Zone 2 — scrollable body */}
+          <div className="bizcare-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+            <SessionsPanel onNotify={onNotify} onSessionRevoked={onSessionRevoked} />
+          </div>
 
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            disabled={loggingOut}
-            className={cn(
-              "mt-3 w-full cursor-pointer rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600",
-              "motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150 hover:bg-rose-500/20",
-              "disabled:cursor-not-allowed disabled:opacity-50 dark:text-rose-400",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
-            )}
-          >
-            {loggingOut ? ACCOUNT_UI_TEXT.LOGGING_OUT : ACCOUNT_UI_TEXT.LOGOUT}
-          </button>
+          {/* Zone 3 — sticky footer */}
+          <div className="shrink-0 border-t border-edgeHair bg-surface-subtle/40 px-4 py-3">
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              disabled={loggingOut}
+              className={cn(
+                "flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-3 py-2 text-xs font-semibold text-status-urgent",
+                "motion-safe:transition-[background-color] motion-safe:duration-150 hover:bg-status-urgent/[0.15]",
+                "disabled:cursor-not-allowed disabled:opacity-50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              )}
+            >
+              <svg
+                aria-hidden="true"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+                className="h-3.5 w-3.5"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"
+                />
+              </svg>
+              {loggingOut ? ACCOUNT_UI_TEXT.LOGGING_OUT : ACCOUNT_UI_TEXT.LOGOUT}
+            </button>
+          </div>
         </div>
       )}
     </div>

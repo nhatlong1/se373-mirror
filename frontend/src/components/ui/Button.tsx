@@ -10,32 +10,35 @@ export function Button({
   className = "",
   variant = "primary",
   size = "md",
+  type = "button",
   ...props
 }: ButtonProps) {
   const baseStyles =
-    "inline-flex items-center justify-center font-medium rounded-xl cursor-pointer " +
-    "motion-safe:transition-[box-shadow,opacity,background-color,border-color,color] motion-safe:duration-200 " +
-    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 " +
-    "disabled:opacity-50 disabled:cursor-not-allowed";
+    "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium cursor-pointer " +
+    "motion-safe:transition-[background-color,border-color,color,box-shadow,opacity] motion-safe:duration-150 " +
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface " +
+    "disabled:opacity-40 disabled:cursor-not-allowed disabled:saturate-0";
   const variants = {
     primary:
-      "bg-gradient-to-r from-indigo-500 to-violet-500 text-white font-semibold hover:shadow-glow",
-    secondary: "bg-slate-800 hover:bg-slate-700 text-white",
+      "bg-accent text-[color:var(--on-accent)] font-semibold hover:bg-accent-hover shadow-[inset_0_1px_0_rgba(255,255,255,0.10)]",
+    secondary:
+      "bg-ink text-surface hover:bg-ink/90",
     outline:
-      "border border-slate-300 dark:border-white/15 text-slate-800 dark:text-slate-200 hover:bg-slate-900/5 dark:hover:bg-white/5",
+      "border border-edgeHair bg-surface text-ink hover:border-edgeStrong hover:bg-surface-subtle",
     ghost:
-      "text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/10",
+      "text-ink-soft hover:bg-surface-subtle hover:text-ink",
     danger:
-      "bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25",
+      "border border-status-urgent/25 bg-status-urgent/[0.06] text-status-urgent hover:bg-status-urgent/[0.12]",
   };
   const sizes = {
     sm: "px-2.5 py-1 text-xs",
     md: "px-3.5 py-2 text-sm",
-    lg: "px-4 py-2.5 text-base",
+    lg: "px-4 py-2.5 text-sm",
   };
 
   return (
     <button
+      type={type}
       className={`${baseStyles} ${variants[variant]} ${sizes[size]} ${className}`}
       {...props}
     >

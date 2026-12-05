@@ -2,10 +2,7 @@
 
 import React from "react";
 import {
-  CHANNEL_LABELS_VI,
-  PRIORITY_COLORS,
   PRIORITY_LABELS_VI,
-  STATUS_COLORS,
   STATUS_LABELS_VI,
   StaffTicketSummary,
   TicketPriority,
@@ -13,7 +10,8 @@ import {
 } from "@/types/staffTicket";
 import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { SkeletonCard } from "@/components/ui/Skeleton";
+import { SkeletonLine } from "@/components/ui/Skeleton";
+import { cn } from "@/utils";
 
 interface TicketQueueProps {
   tickets: StaffTicketSummary[];
@@ -47,6 +45,39 @@ const PRIORITIES: Array<{ id: TicketPriority | null; label: string }> = [
   { id: "low", label: "Thấp" },
 ];
 
+/** Minimal status cue: colour the label text, no chip. */
+const STATUS_TEXT_COLOR: Record<TicketStatus, string> = {
+  open: "text-status-info",
+  in_progress: "text-accent-ink",
+  waiting_customer: "text-status-high",
+  resolved: "text-status-success",
+  closed: "text-ink-mute",
+};
+
+/**
+ * Glanceable timestamp: "Vừa xong", "12 phút", "14:05" (today),
+ * "Hôm qua", "03/01" (older).
+ */
+function formatQueueTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  if (diffMs >= 0 && diffMs < 60_000) return "Vừa xong";
+  if (diffMs >= 0 && diffMs < 60 * 60_000) {
+    return `${Math.floor(diffMs / 60_000)} phút`;
+  }
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (days <= 0) {
+    return date.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  }
+  if (days === 1) return "Hôm qua";
+  return date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit" });
+}
+
+const TOTAL_KEY = "__total";
+
 export function TicketQueue({
   tickets,
   selectedTicketId,
@@ -62,186 +93,285 @@ export function TicketQueue({
   searchInputRef,
 }: TicketQueueProps) {
   const totalCount = tickets.length;
+  const totalInCounts = Object.values(counts).reduce((sum, n) => sum + (n ?? 0), 0);
+
+  const filtersActive = statusFilter !== null || priorityFilter !== null || searchTerm.trim() !== "";
+  const resetFilters = () => {
+    onStatusFilterChange(null);
+    onPriorityFilterChange(null);
+    onSearchChange("");
+  };
+
   return (
-    <div className="flex h-full flex-col border-r border-slate-900/[0.08] bg-white/70 backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/60">
-      {/* Header & Search */}
-      <div className="space-y-3 border-b border-slate-900/[0.06] p-3.5 dark:border-white/[0.06]">
+    <section
+      aria-label="Hàng đợi ticket"
+      className="flex h-full min-h-0 flex-1 flex-col border-r border-edgeHair bg-surface"
+    >
+      {/* Header: title + priority | search | status chips */}
+      <div className="shrink-0 space-y-2.5 border-b border-edgeHair bg-surface px-3.5 pb-2.5 pt-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold uppercase tracking-wide text-slate-800 dark:text-slate-100">
+          <h2 className="text-[13px] font-semibold tracking-tight text-ink">
             Hàng đợi Ticket ({totalCount})
           </h2>
-          {/* Priority filter */}
-          <select
-            value={priorityFilter || ""}
-            onChange={(e) =>
-              onPriorityFilterChange((e.target.value as TicketPriority) || null)
-            }
-            aria-label="Lọc theo mức độ cấp thiết"
-            className="cursor-pointer rounded-lg border border-slate-200 bg-white/90 px-2 py-1 text-xs text-slate-700 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-300"
-          >
-            {PRIORITIES.map((p) => (
-              <option key={p.id || "all"} value={p.id || ""}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-1">
+            {filtersActive && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="cursor-pointer rounded px-1.5 py-0.5 text-[11.5px] font-medium text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+              >
+                Xoá lọc
+              </button>
+            )}
+            <label className="relative">
+              <span className="sr-only">Lọc theo mức độ cấp thiết</span>
+              <select
+                value={priorityFilter || ""}
+                onChange={(e) =>
+                  onPriorityFilterChange((e.target.value as TicketPriority) || null)
+                }
+                aria-label="Lọc theo mức độ cấp thiết"
+                className={cn(
+                  "h-7 cursor-pointer appearance-none rounded-md border py-0.5 pl-2 pr-6 text-[11.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                  priorityFilter
+                    ? "border-edgeHair bg-surface-subtle text-ink"
+                    : "border-transparent bg-transparent text-ink-soft hover:border-edgeHair hover:bg-surface-subtle/60 hover:text-ink"
+                )}
+              >
+                {PRIORITIES.map((p) => (
+                  <option key={p.id || "all"} value={p.id || ""}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="none"
+                className="pointer-events-none absolute right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
+              >
+                <path d="m6 8 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </label>
+          </div>
         </div>
 
-        {/* Search input */}
+        {/* Search */}
         <div className="relative">
           <input
             ref={searchInputRef}
-            type="text"
+            type="search"
             value={searchTerm}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Tìm theo mã ticket, SĐT, đơn hàng, nội dung..."
-            className="w-full cursor-text rounded-xl border border-slate-200 bg-white/90 py-1.5 pl-8 pr-14 text-xs text-slate-800 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-200"
+            placeholder="Tìm mã ticket, SĐT, đơn hàng, nội dung..."
+            aria-label="Tìm kiếm ticket"
+            className="h-8 w-full cursor-text rounded-md border border-edgeHair bg-surface-subtle/50 pl-8 pr-10 text-[12.5px] text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/15 [&::-webkit-search-cancel-button]:appearance-none"
           />
           <svg
             aria-hidden="true"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
-            strokeWidth={2}
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+            strokeWidth={1.75}
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
           >
             <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m1.6-5.4a7 7 0 11-14 0 7 7 0 0114 0z" />
           </svg>
-          <kbd
-            aria-hidden="true"
-            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-slate-300/80 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500 dark:border-white/15 dark:bg-ink-850 dark:text-slate-400"
-          >
-            {SEARCH_SHORTCUT_LABEL}
-          </kbd>
+          {searchTerm ? (
+            <button
+              type="button"
+              onClick={() => onSearchChange("")}
+              aria-label="Xoá từ khoá tìm kiếm"
+              className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+            >
+              ×
+            </button>
+          ) : (
+            <kbd
+              aria-hidden="true"
+              className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-edgeHair bg-surface px-1 py-0.5 font-mono text-[10px] font-medium text-ink-mute"
+            >
+              {SEARCH_SHORTCUT_LABEL}
+            </kbd>
+          )}
         </div>
 
-        {/* Status Filter Tabs */}
-        <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-1">
+        {/* Status filter: quiet text chips, colour lives on the row labels */}
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Lọc theo trạng thái">
           {STATUS_TABS.map((tab) => {
             const active = statusFilter === tab.id;
+            const count =
+              tab.id === null
+                ? totalInCounts > 0
+                  ? totalInCounts
+                  : undefined
+                : counts[tab.id];
             return (
               <button
-                key={tab.id || "all"}
+                key={tab.id || TOTAL_KEY}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onStatusFilterChange(tab.id)}
-                className={`cursor-pointer whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] leading-4 motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
                   active
-                    ? "bg-indigo-500 text-white shadow-sm"
-                    : "text-slate-600 hover:bg-slate-900/5 dark:text-slate-400 dark:hover:bg-white/5"
-                }`}
+                    ? "bg-surface-subtle font-semibold text-ink"
+                    : "bg-transparent font-medium text-ink-mute hover:bg-surface-subtle/60 hover:text-ink"
+                )}
               >
                 {tab.label}
-                {tab.id
-                  ? counts[tab.id] !== undefined && (
-                      <span className="ml-1 opacity-75"> ({counts[tab.id]})</span>
-                    )
-                  : Object.keys(counts).length > 0 && (
-                      <span className="ml-1 opacity-75">
-                        {" "}({Object.values(counts).reduce((sum, n) => sum + (n ?? 0), 0)})
-                      </span>
+                {count !== undefined && (
+                  <span
+                    className={cn(
+                      "tabular-nums text-[11px]",
+                      active ? "text-ink-soft" : "text-ink-mute/75"
                     )}
+                  >
+                    ({count})
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Ticket List */}
-      <div className="flex-1 overflow-y-auto">
+      {/* List */}
+      <div
+        className="bizcare-scroll min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+        aria-busy={isLoading}
+      >
         {isLoading ? (
-          <div className="space-y-2 p-3" aria-busy="true" aria-label="Đang tải danh sách ticket...">
-            {[0, 1, 2].map((i) => (
-              <SkeletonCard key={i} />
+          <div className="divide-y divide-edgeHair" aria-busy="true" aria-label="Đang tải danh sách ticket...">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="space-y-2 px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <SkeletonLine className="h-2.5 w-16" />
+                  <SkeletonLine className="h-2.5 w-10" />
+                </div>
+                <SkeletonLine className="w-4/5" />
+                <SkeletonLine className="h-2.5 w-2/3" />
+              </div>
             ))}
           </div>
         ) : tickets.length === 0 ? (
           <EmptyState
             title="Không tìm thấy ticket nào phù hợp với bộ lọc."
             hint="Hãy thử đổi trạng thái, mức độ ưu tiên hoặc từ khóa tìm kiếm."
+            action={
+              filtersActive ? (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="cursor-pointer rounded-md border border-edgeHair bg-surface px-3 py-1.5 text-[12px] font-medium text-ink motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+                >
+                  Xoá lọc
+                </button>
+              ) : undefined
+            }
           />
         ) : (
-          <div className="divide-y divide-slate-900/[0.05] dark:divide-white/[0.06]" role="listbox" aria-label="Danh sách ticket">
-            {tickets.map((t, index) => {
+          <ul role="listbox" aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
+            {tickets.map((t) => {
               const isSelected = selectedTicketId === t.ticket_id;
-              const pColor = PRIORITY_COLORS[t.priority] || PRIORITY_COLORS.normal;
-              const sColor = STATUS_COLORS[t.status] || STATUS_COLORS.open;
-              const channelText = t.channel
-                ? CHANNEL_LABELS_VI[t.channel] || `Kênh: ${t.channel}`
-                : null;
+              const showPriorityDot = t.priority === "urgent" || t.priority === "high";
 
               return (
-                <div
-                  key={t.ticket_id}
-                  role="option"
-                  aria-selected={isSelected}
-                  tabIndex={0}
-                  onClick={() => onSelectTicket(t.ticket_id)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      onSelectTicket(t.ticket_id);
-                    }
-                  }}
-                  style={{ animationDelay: `${index * 40}ms` }}
-                  className={`cursor-pointer p-3 motion-safe:animate-enter motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/80 ${
-                    isSelected
-                      ? "border-l-2 border-l-indigo-500 bg-indigo-500/10"
-                      : "border-l-2 border-l-transparent hover:bg-slate-900/[0.03] dark:hover:bg-white/[0.04]"
-                  }`}
-                >
-                  {/* Header line */}
-                  <div className="mb-1 flex items-center justify-between gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200">
-                        {t.ticket_id}
-                      </span>
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${pColor.bg} ${pColor.text} ${pColor.border}`}
-                      >
-                        {PRIORITY_LABELS_VI[t.priority] || t.priority}
-                      </span>
-                    </div>
-
+                <li key={t.ticket_id} role="option" aria-selected={isSelected}>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Ticket ${t.ticket_id}: ${t.summary}`}
+                    onClick={() => onSelectTicket(t.ticket_id)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelectTicket(t.ticket_id);
+                      }
+                    }}
+                    className={cn(
+                      "group relative cursor-pointer px-4 py-3 outline-none motion-safe:transition-colors motion-safe:duration-150",
+                      "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40",
+                      isSelected ? "bg-accent/10" : "bg-transparent hover:bg-surface-subtle/50"
+                    )}
+                  >
+                    {/* Zero-shift selection rail: overlays, never shifts text. */}
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${sColor.bg} ${sColor.text} ${sColor.border}`}
-                    >
-                      {STATUS_LABELS_VI[t.status] || t.status}
-                    </span>
-                  </div>
-
-                  {/* Summary */}
-                  <p className="mb-1.5 line-clamp-2 text-xs font-medium text-slate-900 dark:text-slate-100">
-                    {t.summary}
-                  </p>
-
-                  {/* Footer metadata */}
-                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
-                    <div className="flex items-center gap-2 overflow-hidden">
-                      <span className="font-mono">{t.customer_phone}</span>
-                      {channelText && (
-                        <span className="rounded border border-indigo-500/20 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
-                          {channelText}
-                        </span>
+                      aria-hidden="true"
+                      className={cn(
+                        "absolute inset-y-0 left-0 w-[2px] motion-safe:transition-colors motion-safe:duration-150",
+                        isSelected ? "bg-accent" : "bg-transparent"
                       )}
-                      {t.related_order_or_booking && (
-                        <span className="truncate rounded bg-slate-900/5 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-white/10 dark:text-slate-300">
-                          {t.related_order_or_booking}
+                    />
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {showPriorityDot && (
+                          <>
+                            <span
+                              aria-hidden="true"
+                              title={PRIORITY_LABELS_VI[t.priority]}
+                              className={cn(
+                                "h-1.5 w-1.5 shrink-0 rounded-full",
+                                t.priority === "urgent" ? "bg-status-urgent" : "bg-status-high"
+                              )}
+                            />
+                            <span className="sr-only">{PRIORITY_LABELS_VI[t.priority]}</span>
+                          </>
+                        )}
+                        <span
+                          className={cn(
+                            "font-mono text-[11.5px] font-medium tabular-nums",
+                            isSelected ? "text-ink-soft" : "text-ink-mute"
+                          )}
+                        >
+                          {t.ticket_id}
                         </span>
+                      </div>
+                      <span className="shrink-0 text-[11px] tabular-nums text-ink-mute">
+                        {formatQueueTime(t.updated_at)}
+                      </span>
+                    </div>
+
+                    <p
+                      className={cn(
+                        "mt-1 line-clamp-2 text-[13px] leading-[1.4]",
+                        isSelected ? "font-semibold text-ink" : "font-medium text-ink"
+                      )}
+                    >
+                      {t.summary}
+                    </p>
+
+                    <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-mute">
+                      <span
+                        className={cn(
+                          "shrink-0 font-medium",
+                          STATUS_TEXT_COLOR[t.status] ?? "text-ink-soft"
+                        )}
+                      >
+                        {STATUS_LABELS_VI[t.status] || t.status}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate tabular-nums text-ink-soft">{t.customer_phone}</span>
+                      {t.related_order_or_booking && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0 font-mono text-[11px] text-ink-mute">
+                            {t.related_order_or_booking}
+                          </span>
+                        </>
                       )}
                     </div>
-                    <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
-                      {new Date(t.updated_at).toLocaleTimeString("vi-VN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
+          </ul>
         )}
       </div>
-    </div>
+    </section>
   );
 }
+
+/** Kept for callers that would otherwise import an unused type. */
+export type { TicketQueueProps };

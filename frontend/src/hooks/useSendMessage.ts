@@ -9,8 +9,14 @@ export const chatMutationKeys = {
   sendMessage: () => [...chatMutationKeys.all, "sendMessage"] as const,
 };
 
+export type SendMessageVariables = {
+  payload: ChatRequestPayload;
+  /** Abort signal so an in-flight answer can be interrupted from the widget */
+  signal?: AbortSignal;
+};
+
 export type UseSendMessageOptions = Omit<
-  UseMutationOptions<ChatResponsePayload, Error, ChatRequestPayload>,
+  UseMutationOptions<ChatResponsePayload, Error, SendMessageVariables>,
   "mutationFn"
 >;
 
@@ -30,7 +36,8 @@ export type UseSendMessageOptions = Omit<
 export function useSendMessage(options?: UseSendMessageOptions) {
   const mutation = useMutation({
     mutationKey: chatMutationKeys.sendMessage(),
-    mutationFn: (payload: ChatRequestPayload) => chatService.sendMessage(payload),
+    mutationFn: ({ payload, signal }: SendMessageVariables) =>
+      chatService.sendMessage(payload, signal),
     ...options,
   });
 

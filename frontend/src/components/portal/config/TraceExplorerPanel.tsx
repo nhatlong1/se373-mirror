@@ -9,9 +9,13 @@ import {
   TraceRunSummary,
 } from "@/types/portalConfig";
 import { TraceRunDetail } from "./TraceRunDetail";
-import { LoadingRow, Notice, Panel, StatusPill, inputClass } from "./shared";
+import { LoadingRow, Notice, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
+import { cn } from "@/utils";
 
-const USE_CASES = ["UC-01", "UC-02", "UC-03", "UC-04", "UC-06", "UC-08"];
+function parseTs(iso: string): number {
+  const t = new Date(iso).getTime();
+  return Number.isNaN(t) ? 0 : t;
+}
 
 function localDate(iso: string): string {
   const d = new Date(iso);
@@ -22,6 +26,47 @@ function localDate(iso: string): string {
 function localTime(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function shortTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** 450 → "450ms", 1830 → "1.8s". */
+function formatLatency(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "—";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** One conversation group: its runs sorted oldest → newest, plus the aggregates shown per row. */
+interface ConversationGroup {
+  conversationId: string;
+  runs: TraceRunSummary[]; // oldest first
+  channel: TraceRunSummary["channel"];
+  avgLatencyMs: number | null;
+  totalTokens: number;
+  totalCostUsd: number;
+  latestTimestamp: string;
+  preview: string;
+}
+
+function summarize(conversationId: string, items: TraceRunSummary[]): ConversationGroup {
+  const runs = [...items].sort((a, b) => parseTs(a.timestamp) - parseTs(b.timestamp));
+  const latencies = runs.map((r) => r.latency_ms).filter((v): v is number => v !== null && v !== undefined);
+  const latest = runs[runs.length - 1];
+  const first = runs[0];
+  return {
+    conversationId,
+    runs,
+    channel: latest?.channel ?? first?.channel ?? "widget",
+    avgLatencyMs: latencies.length > 0 ? latencies.reduce((s, v) => s + v, 0) / latencies.length : null,
+    totalTokens: runs.reduce((s, r) => s + (r.total_tokens ?? 0), 0),
+    totalCostUsd: runs.reduce((s, r) => s + (r.estimated_cost_usd ?? 0), 0),
+    latestTimestamp: latest?.timestamp ?? "",
+    preview: (first?.input_preview || latest?.input_preview || "").trim(),
+  };
 }
 
 export interface TraceExplorerClient {
@@ -35,19 +80,60 @@ export interface TraceExplorerClient {
 interface TraceExplorerPanelProps {
   workspaceId: string;
   client?: TraceExplorerClient;
-  code?: string;
   title?: string;
   description?: string;
   initialConversation?: string | null;
 }
 
-/** S11/I5: runs of this workspace only, grouped by day then conversation; the backend refuses other workspaces (403). */
+function Chevron({ expanded }: { expanded: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      className={cn(
+        "h-3.5 w-3.5 text-ink-mute motion-safe:transition-transform motion-safe:duration-150",
+        expanded && "rotate-90"
+      )}
+    >
+      <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 4.5L13 10l-5.5 5.5" />
+    </svg>
+  );
+}
+
+function ChannelPill({ channel }: { channel: TraceRunSummary["channel"] }) {
+  return (
+    <span className="inline-flex items-center rounded-full border border-edgeHair bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-soft">
+      {channel === "messenger" ? "Messenger" : "Widget"}
+    </span>
+  );
+}
+
+function ChatCount({ count }: { count: number }) {
+  return (
+    <span className="inline-flex items-center justify-end gap-1.5 tabular-nums text-ink">
+      {formatNumber(count)}
+      <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} className="h-3.5 w-3.5 text-status-success">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5v-9z" />
+      </svg>
+    </span>
+  );
+}
+
+function RunStatusPill({ status }: { status: TraceRunSummary["status"] }) {
+  if (status === "success") return <StatusPill state="ok" label="đạt" />;
+  if (status === "error") return <StatusPill state="fail" label="lỗi" />;
+  return <StatusPill state="warn" label="chờ duyệt" />;
+}
+
+/** Runs of this workspace only, grouped into an expandable table by conversation. */
 export function TraceExplorerPanel({
   workspaceId,
   client = portalConfigService,
-  code = "S11",
-  title = "Trace explorer",
-  description = "Mỗi tin nhắn của khách là một run: node, phân loại, đoạn truy xuất (doc_id + phiên bản), tool call, skill, review, token và chi phí (de_tai_03 §4.4). Chỉ hiện trace của workspace đang chọn; trace đã che PII trước khi ghi.",
+  title = "Tiến trình & kết quả",
+  description = "Mỗi tin nhắn của khách là một lượt trả lời. Bấm vào một hội thoại để xem từng lượt, rồi chọn một lượt để xem chi tiết. Chỉ hiện hội thoại của không gian đang chọn; nội dung đã được che thông tin cá nhân.",
   initialConversation,
 }: TraceExplorerPanelProps) {
   const [runs, setRuns] = useState<TraceRunSummary[] | null>(null);
@@ -55,9 +141,9 @@ export function TraceExplorerPanel({
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
-  const [useCase, setUseCase] = useState("");
   const [day, setDay] = useState("");
   const [conversation, setConversation] = useState(initialConversation ?? "");
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -66,13 +152,13 @@ export function TraceExplorerPanel({
   const load = useCallback(() => {
     setError(null);
     client
-      .listTraces(workspaceId, { useCase: useCase || undefined, q: query || undefined, conversationId: conversation || undefined })
+      .listTraces(workspaceId, { q: query || undefined, conversationId: conversation || undefined })
       .then((res) => {
         setRuns(res.runs);
         setTotal(res.total);
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, [workspaceId, useCase, query, conversation, client]);
+  }, [workspaceId, query, conversation, client]);
 
   useEffect(() => {
     setRuns(null);
@@ -88,6 +174,7 @@ export function TraceExplorerPanel({
     setDetail(null);
     setConversation("");
     setDay("");
+    setExpandedIds(new Set());
   }, [workspaceId]);
 
   useEffect(() => {
@@ -107,136 +194,238 @@ export function TraceExplorerPanel({
   }, [workspaceId, selected, client]);
 
   const days = useMemo(() => [...new Set((runs ?? []).map((r) => localDate(r.timestamp)))], [runs]);
-  const grouped = useMemo(() => {
+
+  const conversations = useMemo<ConversationGroup[]>(() => {
     const visible = (runs ?? []).filter((r) => !day || localDate(r.timestamp) === day);
-    const byDay = new Map<string, Map<string, TraceRunSummary[]>>();
+    const byConv = new Map<string, TraceRunSummary[]>();
     for (const r of visible) {
-      const d = localDate(r.timestamp);
-      if (!byDay.has(d)) byDay.set(d, new Map());
-      const convs = byDay.get(d)!;
-      if (!convs.has(r.conversation_id)) convs.set(r.conversation_id, []);
-      convs.get(r.conversation_id)!.push(r);
+      if (!byConv.has(r.conversation_id)) byConv.set(r.conversation_id, []);
+      byConv.get(r.conversation_id)!.push(r);
     }
-    return byDay;
+    return [...byConv.entries()]
+      .map(([id, items]) => summarize(id, items))
+      .sort((a, b) => parseTs(b.latestTimestamp) - parseTs(a.latestTimestamp));
   }, [runs, day]);
+
+  // Auto-expand the seeded conversation, or the single one on screen.
+  useEffect(() => {
+    if (runs === null) return;
+    if (conversations.length === 1) {
+      setExpandedIds(new Set([conversations[0].conversationId]));
+      return;
+    }
+    if (initialConversation && conversations.some((c) => c.conversationId === initialConversation)) {
+      setExpandedIds((prev) => (prev.has(initialConversation) ? prev : new Set(prev).add(initialConversation)));
+    }
+    // Only react to a freshly loaded set / new seed, not to every toggle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runs, initialConversation]);
+
+  const toggleConversation = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const visibleRuns = conversations.reduce((s, c) => s + c.runs.length, 0);
+  const selectedInList = selected && (runs ?? []).some((r) => r.run_id === selected);
 
   return (
     <Panel
-      code={code}
       title={title}
       description={description}
       actions={
         <Button variant="ghost" size="sm" onClick={load}>
-          ↻ Làm mới
+          Làm mới
         </Button>
       }
     >
-      <div className="grid xl:grid-cols-[380px_1fr] gap-5">
-        <div className="space-y-3 min-w-0">
-          <div className="flex gap-2">
-            <input
-              className={inputClass}
-              placeholder="Tìm run_id, hội thoại, nội dung, ý định"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && setQuery(q.trim())}
-            />
-            <Button variant="outline" onClick={() => setQuery(q.trim())}>
-              Tìm
-            </Button>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <select className={inputClass} value={useCase} onChange={(e) => setUseCase(e.target.value)} aria-label="Lọc theo use case">
-              <option value="">Mọi use case</option>
-              {USE_CASES.map((uc) => (
-                <option key={uc} value={uc}>
-                  {uc}
-                </option>
-              ))}
-            </select>
-            <select className={inputClass} value={day} onChange={(e) => setDay(e.target.value)} aria-label="Lọc theo ngày">
-              <option value="">Mọi ngày</option>
-              {days.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          </div>
-          {conversation && (
-            <div className="text-xs flex items-center gap-2">
-              Hội thoại <code>{conversation}</code>
-              <button className="text-blue-600 hover:underline" onClick={() => setConversation("")}>
-                ✕ bỏ lọc
-              </button>
-            </div>
-          )}
-          {error && <Notice kind="error">{error}</Notice>}
-          {runs === null ? (
-            <LoadingRow />
-          ) : runs.length === 0 ? (
-            <div className="text-xs text-zinc-500 py-6 text-center">Chưa có trace nào khớp.</div>
-          ) : (
-            <div className="max-h-[70vh] overflow-y-auto pr-1 space-y-4">
-              <div className="text-[11px] text-zinc-500">
-                {runs.length} / {total} run
-              </div>
-              {[...grouped.entries()].map(([d, convs]) => (
-                <div key={d}>
-                  <div className="text-[11px] font-bold uppercase tracking-wide text-zinc-500 mb-1 sticky top-0 bg-white dark:bg-zinc-900 py-1">{d}</div>
-                  <div className="space-y-2">
-                    {[...convs.entries()].map(([conv, items]) => (
-                      <div key={conv} className="rounded-xl border border-zinc-200 dark:border-zinc-800">
-                        <button
-                          className="w-full text-left px-3 py-1.5 text-[11px] text-zinc-500 border-b border-zinc-100 dark:border-zinc-800 hover:text-blue-600"
-                          onClick={() => setConversation(conv)}
-                          title="Lọc theo hội thoại này"
-                        >
-                          💬 <code>{conv}</code> · {items.length} lượt · {items[0].channel}
-                        </button>
-                        <ul>
-                          {items.map((r) => (
-                            <li key={r.run_id}>
-                              <button
-                                onClick={() => setSelected(r.run_id)}
-                                className={`w-full text-left px-3 py-2 text-xs border-b last:border-0 border-zinc-100 dark:border-zinc-800 ${
-                                  selected === r.run_id ? "bg-blue-50 dark:bg-blue-950/40" : "hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span className="tabular-nums text-zinc-500">{localTime(r.timestamp)}</span>
-                                  {r.status !== "success" && (
-                                    <StatusPill state={r.status === "error" ? "fail" : "warn"} label={r.status === "error" ? "lỗi" : "chờ duyệt"} />
-                                  )}
-                                  <span className="ml-auto flex gap-1">
-                                    {r.use_cases.map((uc) => (
-                                      <span key={uc} className="text-[9px] font-mono px-1 rounded bg-zinc-100 dark:bg-zinc-800">
-                                        {uc.replace("UC-", "")}
-                                      </span>
-                                    ))}
-                                  </span>
-                                </div>
-                                <div className="truncate mt-0.5">{r.input_preview || <i className="text-zinc-400">(không có nội dung)</i>}</div>
-                                <div className="text-[10px] text-zinc-400 mt-0.5">
-                                  {r.intent ?? r.handler} · {r.tool_calls_count} tool · {r.total_tokens} token
-                                </div>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <input
+          className={`${inputClass} min-w-[200px] flex-1`}
+          placeholder="Tìm hội thoại, nội dung khách hỏi..."
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && setQuery(q.trim())}
+        />
+        <Button variant="outline" onClick={() => setQuery(q.trim())}>
+          Tìm
+        </Button>
+        <select
+          className={`${inputClass} max-w-[220px]`}
+          value={day}
+          onChange={(e) => setDay(e.target.value)}
+          aria-label="Lọc theo ngày"
+        >
+          <option value="">Mọi ngày</option>
+          {days.map((d) => (
+            <option key={d} value={d}>
+              {d}
+            </option>
+          ))}
+        </select>
+      </div>
 
-        <div className="min-w-0 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4">
-          {!selected ? (
-            <div className="text-xs text-zinc-500 py-16 text-center">Chọn một run bên trái để xem chi tiết.</div>
-          ) : loadingDetail && !detail ? (
+      {conversation && (
+        <div className="mb-3 flex items-center gap-2 text-xs text-ink-soft">
+          Đang lọc theo một hội thoại đã chọn
+          <button
+            className="cursor-pointer rounded font-medium text-accent-ink hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            onClick={() => setConversation("")}
+          >
+            ✕ bỏ lọc
+          </button>
+        </div>
+      )}
+
+      {error && <Notice kind="error">{error}</Notice>}
+
+      {runs === null ? (
+        <LoadingRow />
+      ) : conversations.length === 0 ? (
+        <div className="py-10 text-center text-xs text-ink-mute">Chưa có hội thoại nào khớp.</div>
+      ) : (
+        <>
+          <div className="mb-2 text-[11px] text-ink-mute tabular-nums">
+            {formatNumber(conversations.length)} hội thoại · {formatNumber(visibleRuns)} / {formatNumber(total)} lượt
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-edgeHair bg-surface">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="border-b border-edgeHair bg-surface-subtle text-[10px] font-semibold uppercase tracking-wider text-ink-soft">
+                <tr>
+                  <th className="w-8 py-2.5 pl-3 pr-1" aria-label="Mở rộng" />
+                  <th className="py-2.5 px-3">Hội thoại</th>
+                  <th className="py-2.5 px-3">Kênh</th>
+                  <th className="py-2.5 px-3 text-right">Lượt</th>
+                  <th className="py-2.5 px-3 text-right">Độ trễ TB</th>
+                  <th className="py-2.5 px-3 text-right">Lượng xử lý</th>
+                  <th className="py-2.5 px-3 text-right">Chi phí</th>
+                  <th className="py-2.5 pl-3 pr-4 text-right">Hoạt động gần nhất</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-edgeHair">
+                {conversations.map((conv) => {
+                  const expanded = expandedIds.has(conv.conversationId);
+                  const selectedHere = selectedInList && conv.runs.some((r) => r.run_id === selected);
+                  return (
+                    <React.Fragment key={conv.conversationId}>
+                      <tr
+                        tabIndex={0}
+                        role="button"
+                        aria-expanded={expanded}
+                        onClick={() => toggleConversation(conv.conversationId)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleConversation(conv.conversationId);
+                          }
+                        }}
+                        className={cn(
+                          "cursor-pointer motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40",
+                          selectedHere ? "bg-accent-soft/60" : "hover:bg-surface-subtle/60"
+                        )}
+                      >
+                        <td className="py-2.5 pl-3 pr-1 align-middle">
+                          <Chevron expanded={expanded} />
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div
+                            className="max-w-[320px] truncate text-xs font-medium text-ink"
+                            title={conv.conversationId}
+                          >
+                            {conv.preview || "Hội thoại chưa có nội dung"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <ChannelPill channel={conv.channel} />
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <ChatCount count={conv.runs.length} />
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-ink-soft">
+                          {formatLatency(conv.avgLatencyMs)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-ink-soft">
+                          {formatNumber(conv.totalTokens)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-ink-soft">
+                          {formatUsd(conv.totalCostUsd)}
+                        </td>
+                        <td className="py-2.5 pl-3 pr-4 text-right tabular-nums text-ink-mute">
+                          <div>{localDate(conv.latestTimestamp)}</div>
+                          <div className="text-[11px]">{localTime(conv.latestTimestamp)}</div>
+                        </td>
+                      </tr>
+
+                      {expanded && (
+                        <tr>
+                          <td colSpan={8} className="border-t border-edgeHair bg-surface-subtle/50 p-0">
+                            <ul className="divide-y divide-edgeHair">
+                              {conv.runs.map((r) => (
+                                <li key={r.run_id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelected(r.run_id)}
+                                    className={cn(
+                                      "flex w-full items-center gap-3 px-4 py-2 pl-10 text-left motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40",
+                                      selected === r.run_id ? "bg-accent-soft" : "hover:bg-surface-subtle"
+                                    )}
+                                  >
+                                    <span className="shrink-0 tabular-nums text-[11px] text-ink-mute">
+                                      {shortTime(r.timestamp)}
+                                    </span>
+                                    <span className="min-w-0 flex-1">
+                                      <span className="block truncate text-ink">
+                                        {r.input_preview || <i className="text-ink-mute">(khách chưa gửi nội dung)</i>}
+                                      </span>
+                                      <span className="mt-0.5 block truncate text-[11px] text-ink-mute">
+                                        ↳ {r.reply_preview || "(chưa có câu trả lời)"}
+                                      </span>
+                                    </span>
+                                    <span className="shrink-0">
+                                      <RunStatusPill status={r.status} />
+                                    </span>
+                                    <span className="w-14 shrink-0 text-right tabular-nums text-[11px] text-ink-soft">
+                                      {formatLatency(r.latency_ms)}
+                                    </span>
+                                    <span className="w-16 shrink-0 text-right tabular-nums text-[11px] text-ink-soft">
+                                      {formatNumber(r.total_tokens)}
+                                    </span>
+                                    <span className="w-20 shrink-0 text-right tabular-nums text-[11px] text-ink-soft">
+                                      {formatUsd(r.estimated_cost_usd)}
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {selected && (
+        <div className="mt-4 min-w-0 rounded-xl border border-edgeHair bg-surface p-4">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h3 className="text-[13px] font-semibold tracking-tight text-ink">Chi tiết lượt trả lời</h3>
+            <button
+              type="button"
+              onClick={() => setSelected(null)}
+              className="cursor-pointer rounded text-xs font-medium text-ink-mute hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              Đóng
+            </button>
+          </div>
+          {loadingDetail && !detail ? (
             <LoadingRow />
           ) : detailError ? (
             <Notice kind="error">{detailError}</Notice>
@@ -244,7 +433,7 @@ export function TraceExplorerPanel({
             <TraceRunDetail detail={detail} />
           ) : null}
         </div>
-      </div>
+      )}
     </Panel>
   );
 }

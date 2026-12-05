@@ -15,6 +15,8 @@ interface DocumentUploadModalProps {
   onClose: () => void;
   workspaceId: string;
   ownerUsername: string;
+  /** When set, the modal replaces the file of this existing document (doc_id is locked). */
+  lockedDocId?: string | null;
   onUploadSuccess: (handle: OperationHandle) => void;
 }
 
@@ -23,6 +25,7 @@ export function DocumentUploadModal({
   onClose,
   workspaceId,
   ownerUsername,
+  lockedDocId,
   onUploadSuccess,
 }: DocumentUploadModalProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -33,23 +36,51 @@ export function DocumentUploadModal({
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const isReplaceMode = Boolean(lockedDocId && lockedDocId.trim().length > 0);
+
   useEffect(() => {
     if (!isOpen) {
       if (closeTimerRef.current !== null) {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      setSelectedFile(null);
+      setCustomDocId("");
       setError(null);
       setInfoMsg(null);
       setIsDragging(false);
+      return;
     }
+    // Fresh cycle: seed the locked id in replace mode and clear any leftovers.
+    setCustomDocId(lockedDocId?.trim() ?? "");
+    setSelectedFile(null);
+    setError(null);
+    setInfoMsg(null);
+    setIsDragging(false);
+  }, [isOpen, lockedDocId]);
+
+  // Clean up the auto-close timer when the modal unmounts.
+  useEffect(() => {
     return () => {
       if (closeTimerRef.current !== null) {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, []);
+
+  // Escape closes the modal unless an upload is in flight.
+  useEffect(() => {
+    if (!isOpen || loading) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, loading, onClose]);
 
   if (!isOpen) return null;
 
@@ -63,7 +94,7 @@ export function DocumentUploadModal({
 
     if (file.size === 0) {
       setError(
-        "Tệp rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c."
+        "Tệp rỗng (0 bytes). Hệ thống không nhận tệp rỗng."
       );
       setSelectedFile(null);
       return;
@@ -122,12 +153,15 @@ export function DocumentUploadModal({
       return;
     }
 
-    const trimmedDocId = customDocId.trim();
-    if (trimmedDocId.length > 0 && !isSupportedUploadFile(trimmedDocId)) {
-      setError(
-        "Mã tài liệu tùy chỉnh cần có phần mở rộng hợp lệ (.txt, .md, .markdown, .html, .pdf, .csv, .xlsx)."
-      );
-      return;
+    const effectiveDocId = isReplaceMode ? lockedDocId!.trim() : customDocId.trim();
+
+    if (!isReplaceMode) {
+      if (effectiveDocId.length > 0 && !isSupportedUploadFile(effectiveDocId)) {
+        setError(
+          "Mã tài liệu tùy chỉnh cần có phần mở rộng hợp lệ (.txt, .md, .markdown, .html, .pdf, .csv, .xlsx)."
+        );
+        return;
+      }
     }
 
     setLoading(true);
@@ -138,7 +172,7 @@ export function DocumentUploadModal({
       const handle = await portalKbService.uploadDocument(
         workspaceId,
         selectedFile,
-        trimmedDocId || undefined
+        effectiveDocId || undefined
       );
 
       setInfoMsg(
@@ -159,40 +193,76 @@ export function DocumentUploadModal({
     }
   };
 
+  const title = isReplaceMode
+    ? "Cập nhật tệp phiên bản mới"
+    : "Tải Tài liệu Tri thức Mới";
+
+  const lockedExt = isReplaceMode ? getFileExtension(lockedDocId!) : "";
+  const selectedExt = selectedFile ? getFileExtension(selectedFile.name) : "";
+  const showExtMismatch = Boolean(
+    isReplaceMode &&
+      selectedFile &&
+      lockedExt &&
+      selectedExt &&
+      lockedExt !== selectedExt
+  );
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Tải Tài liệu Tri thức Mới"
+      aria-label={title}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) onClose();
+      }}
     >
-      <div className="relative w-full max-w-lg rounded-2xl border border-slate-900/[0.08] bg-white/85 p-6 text-slate-900 shadow-glass backdrop-blur-xl motion-safe:animate-popover dark:border-white/[0.08] dark:bg-ink-900/90 dark:text-slate-100">
+      <div className="relative max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl border border-edgeStrong/80 bg-surface p-6 text-ink shadow-popover motion-safe:animate-popover">
         <button
           type="button"
           onClick={onClose}
+          disabled={loading}
           aria-label="Đóng"
-          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-slate-500 motion-safe:transition-colors motion-safe:duration-150 hover:bg-slate-900/5 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
 
-        <h3 className="mb-1 text-lg font-bold">Tải Tài liệu Tri thức Mới</h3>
-        <p className="mb-4 text-xs text-slate-600 dark:text-slate-400">
-          Hỗ trợ 4 nhóm định dạng: Plaintext (.txt, .md, .markdown, .html), PDF
-          (.pdf), CSV (.csv), XLSX (.xlsx). Tối đa 50 MB.
+        <h3 className="mb-1 pr-8 text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
+        <p className="mb-4 text-xs text-ink-soft">
+          {isReplaceMode
+            ? "Tải lên tệp mới cho tài liệu đã có. Hệ thống sẽ tạo phiên bản kế tiếp và index lại."
+            : "Hỗ trợ 4 nhóm định dạng: Plaintext (.txt, .md, .markdown, .html), PDF (.pdf), CSV (.csv), XLSX (.xlsx). Tối đa 50 MB."}
         </p>
+
+        {isReplaceMode && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-accent/25 bg-accent-soft px-3.5 py-2.5 text-xs">
+            <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="mt-0.5 h-4 w-4 shrink-0 text-accent-ink">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 3.75V16.5L12 12l-4.5 4.5V3.75m9 0H18A2.25 2.25 0 0120.25 6v12A2.25 2.25 0 0118 20.25H6A2.25 2.25 0 013.75 18V6A2.25 2.25 0 016 3.75h1.5m9 0h-9" />
+            </svg>
+            <div className="min-w-0">
+              <div className="font-semibold text-ink">Tài liệu sẽ được cập nhật</div>
+              <div className="mt-0.5 truncate font-mono text-[11.5px] text-accent-ink" title={lockedDocId!}>
+                {lockedDocId}
+              </div>
+              <div className="mt-1 text-[11px] leading-relaxed text-ink-soft">
+                Tệp mới sẽ tạo phiên bản kế tiếp và tự động index lại. Chấp nhận .pdf, .xlsx, .csv, .md, .txt, .html (tối đa 50 MB).
+              </div>
+            </div>
+          </div>
+        )}
 
         <div aria-live="polite" aria-atomic="true">
           {error && (
-            <div className="mb-4 rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
+            <div className="mb-4 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
               {error}
             </div>
           )}
 
           {infoMsg && (
-            <div className="mb-4 rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3 text-xs text-indigo-700 dark:text-indigo-300">
+            <div className="mb-4 rounded-lg border border-status-success/30 bg-status-success/10 p-3 text-xs text-status-success">
               {infoMsg}
             </div>
           )}
@@ -205,8 +275,8 @@ export function DocumentUploadModal({
             onDrop={handleDrop}
             className={`rounded-xl border-2 border-dashed p-6 text-center motion-safe:transition-[border-color,background-color] motion-safe:duration-150 ${
               isDragging
-                ? "border-indigo-500 bg-indigo-500/10"
-                : "border-slate-300 hover:border-indigo-500/60 dark:border-white/15"
+                ? "border-accent bg-accent-soft"
+                : "border-edgeHair bg-surface-subtle/60 hover:border-accent/50"
             }`}
           >
             <input
@@ -223,26 +293,26 @@ export function DocumentUploadModal({
                 viewBox="0 0 24 24"
                 stroke="currentColor"
                 strokeWidth={1.6}
-                className="mx-auto mb-2 h-8 w-8 text-indigo-500/80 dark:text-indigo-400"
+                className="mx-auto mb-2 h-8 w-8 text-accent-ink"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 9.75V6a2.25 2.25 0 012.25-2.25h3.31c.597 0 1.17.237 1.591.659l1.09 1.09c.421.422.994.659 1.59.659h5.169A2.25 2.25 0 0121 8.25v9.75a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 18V9.75z" />
               </svg>
               {selectedFile ? (
                 <div>
-                  <div className="text-sm font-semibold text-indigo-600 dark:text-indigo-400">
+                  <div className="text-sm font-semibold text-ink">
                     {selectedFile.name}
                   </div>
-                  <div className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  <div className="mt-1 text-xs text-ink-soft">
                     {(selectedFile.size / 1024).toFixed(1)} KB
                   </div>
                 </div>
               ) : (
                 <div>
-                  <span className="text-sm font-semibold text-indigo-600 dark:text-indigo-400">
+                  <span className="text-sm font-semibold text-accent-ink">
                     Bấm để chọn tệp
                   </span>{" "}
-                  <span className="text-xs text-slate-600 dark:text-slate-400">hoặc kéo thả vào đây</span>
-                  <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="text-xs text-ink-soft">hoặc kéo thả vào đây</span>
+                  <div className="mt-2 text-[11px] text-ink-mute">
                     TXT, MD, MARKDOWN, HTML, PDF, CSV, XLSX (Tối đa 50 MB, từ chối tệp rỗng)
                   </div>
                 </div>
@@ -250,21 +320,47 @@ export function DocumentUploadModal({
             </label>
           </div>
 
+          {showExtMismatch && (
+            <div className="rounded-lg border border-status-high/30 bg-status-high/10 p-3 text-xs text-status-high">
+              Lưu ý: Tệp mới ({selectedExt}) khác đuôi với tài liệu gốc ({lockedExt}). Hệ thống sẽ xử lý nội dung theo định dạng {lockedExt} của tài liệu gốc.
+            </div>
+          )}
+
           <div>
-            <label htmlFor="document-custom-id" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
-              Mã tài liệu / Đường dẫn lưu trữ (tùy chọn)
+            <label htmlFor="document-custom-id" className="mb-1 flex items-center gap-2 text-xs font-semibold text-ink-soft">
+              {isReplaceMode ? (
+                <>
+                  <span>Mã tài liệu đích</span>
+                  <span className="rounded border border-edgeHair bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-mute">
+                    Đã khóa
+                  </span>
+                </>
+              ) : (
+                <span>Mã tài liệu / Đường dẫn lưu trữ (tùy chọn)</span>
+              )}
             </label>
-            <input
-              id="document-custom-id"
-              type="text"
-              value={customDocId}
-              onChange={(e) => setCustomDocId(e.target.value)}
-              placeholder="VD: policy/chinh-sach-doi-tra.md hoặc faq/giao-hang.txt"
-              className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100"
-            />
+            {isReplaceMode ? (
+              <input
+                id="document-custom-id"
+                type="text"
+                value={lockedDocId!}
+                readOnly
+                disabled
+                className="w-full cursor-not-allowed rounded-lg border border-edgeHair bg-surface-subtle px-3 py-2 font-mono text-[13px] text-ink-soft"
+              />
+            ) : (
+              <input
+                id="document-custom-id"
+                type="text"
+                value={customDocId}
+                onChange={(e) => setCustomDocId(e.target.value)}
+                placeholder="VD: policy/chinh-sach-doi-tra.md hoặc faq/giao-hang.txt"
+                className="w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30"
+              />
+            )}
           </div>
 
-          <div className="space-y-1 rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs text-slate-600 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400">
+          <div className="space-y-1 rounded-lg border border-edgeHair bg-surface-subtle p-3 text-xs text-ink-soft">
             <div>
               <span className="font-semibold">Workspace:</span> {workspaceId}
             </div>
@@ -279,7 +375,11 @@ export function DocumentUploadModal({
               Hủy
             </Button>
             <Button type="submit" disabled={!selectedFile || loading}>
-              {loading ? "Đang tải lên..." : "Tải lên & Khởi tạo Index"}
+              {loading
+                ? "Đang tải lên..."
+                : isReplaceMode
+                ? "Cập nhật phiên bản mới"
+                : "Tải lên & Khởi tạo Index"}
             </Button>
           </div>
         </form>

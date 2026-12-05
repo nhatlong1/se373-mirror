@@ -4,45 +4,49 @@ import React from "react";
 import { cn } from "@/utils";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 
-/** Building blocks shared by the S6–S11 panels (same look as the knowledge block of the portal). */
+/**
+ * Building blocks shared by the Portal configuration panels.
+ *
+ * Everything here is painted with the semantic slate tokens and stays fully
+ * opaque: no `backdrop-filter`, no coloured glow, no per-card entrance
+ * animation. Long panes then scroll without a compositor re-blurring a
+ * translucent layer under a moving frame.
+ */
 
 export const inputClass =
-  "w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white/90 dark:bg-ink-850/90 px-3 py-2 text-sm " +
-  "text-slate-900 dark:text-slate-100 placeholder:text-slate-400 " +
+  "w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-sm " +
+  "text-ink placeholder:text-ink-mute " +
   "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 " +
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 " +
+  "hover:border-edgeStrong " +
+  "focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 " +
   "disabled:opacity-60";
 
+/** A quiet section card: hairline edge on a solid, opaque surface. */
 export function Panel({
   title,
-  code,
   description,
   actions,
   children,
 }: {
   title: string;
+  /** Kept for call-site compatibility; internal spec codes are no longer rendered. */
   code?: string;
   description?: React.ReactNode;
   actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-2xl border border-slate-900/[0.08] bg-white/80 p-5 shadow-glass backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/85">
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold">
-            {code && (
-              <span className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-white/10 dark:text-slate-400">
-                {code}
-              </span>
-            )}
-            {title}
-          </h2>
-          {description && <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 dark:text-slate-400">{description}</p>}
+    <section className="rounded-xl border border-edgeHair bg-surface shadow-card [contain:layout_paint]">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-b border-edgeHair px-5 py-4">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold tracking-tight text-ink">{title}</h2>
+          {description && (
+            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-ink-soft">{description}</p>
+          )}
         </div>
-        {actions && <div className="flex items-center gap-2">{actions}</div>}
+        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      {children}
+      <div className="p-5">{children}</div>
     </section>
   );
 }
@@ -60,12 +64,12 @@ export function Field({
 }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">{label}</span>
+      <span className="mb-1.5 block text-xs font-medium text-ink-soft">{label}</span>
       {children}
       {error ? (
-        <span className="mt-1 block text-[11px] text-rose-600 dark:text-rose-400">{error}</span>
+        <span className="mt-1 block text-[11px] text-status-urgent">{error}</span>
       ) : hint ? (
-        <span className="mt-1 block text-[11px] text-slate-600 dark:text-slate-400">{hint}</span>
+        <span className="mt-1 block text-[11px] leading-relaxed text-ink-mute">{hint}</span>
       ) : null}
     </label>
   );
@@ -98,16 +102,21 @@ function NoticeIcon({ kind }: { kind: NoticeKind }) {
 
 export function Notice({ kind, children, onClose }: { kind: NoticeKind; children: React.ReactNode; onClose?: () => void }) {
   const styles: Record<NoticeKind, string> = {
-    success: "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
-    error: "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-    info: "border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+    success: "border-status-success/30 bg-status-success/10 text-status-success",
+    error: "border-status-urgent/30 bg-status-urgent/[0.08] text-status-urgent",
+    info: "border-edgeHair bg-surface-subtle text-ink-soft",
   };
   return (
-    <div className={cn("flex items-start gap-2 rounded-xl border p-3 text-xs", styles[kind])} role={kind === "error" ? "alert" : "status"}>
+    <div className={cn("flex items-start gap-2 rounded-lg border p-3 text-xs", styles[kind])} role={kind === "error" ? "alert" : "status"}>
       <NoticeIcon kind={kind} />
       <div className="flex-1 leading-relaxed">{children}</div>
       {onClose && (
-        <button type="button" onClick={onClose} className="cursor-pointer font-bold opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500" aria-label="Đóng thông báo">
+        <button
+          type="button"
+          onClick={onClose}
+          className="cursor-pointer font-bold opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
+          aria-label="Đóng thông báo"
+        >
           <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
           </svg>
@@ -150,13 +159,13 @@ function StatusIcon({ state }: { state: "ok" | "fail" | "na" | "warn" }) {
 /** Pass / fail / not measured: always icon + text, never colour alone. */
 export function StatusPill({ state, label }: { state: "ok" | "fail" | "na" | "warn"; label?: string }) {
   const map = {
-    ok: { cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30", text: "Đạt" },
-    fail: { cls: "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/30", text: "Không đạt" },
-    warn: { cls: "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30", text: "Cần xem" },
-    na: { cls: "bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/30", text: "Chưa đo" },
+    ok: { cls: "bg-status-success/10 text-status-success border-status-success/30", text: "Đạt" },
+    fail: { cls: "bg-status-urgent/10 text-status-urgent border-status-urgent/30", text: "Không đạt" },
+    warn: { cls: "bg-status-high/10 text-status-high border-status-high/30", text: "Cần xem" },
+    na: { cls: "bg-surface-subtle text-ink-mute border-edgeHair", text: "Chưa đo" },
   }[state];
   return (
-    <span className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold", map.cls)}>
+    <span className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-medium", map.cls)}>
       <StatusIcon state={state} />
       {label ?? map.text}
     </span>

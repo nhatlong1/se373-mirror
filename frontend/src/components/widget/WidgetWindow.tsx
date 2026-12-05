@@ -31,28 +31,32 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
     isReady,
     isLoading,
     sendMessage,
+    interruptAnswer,
     selectQuickMenuItem,
     requestHumanEscalation,
     startNewChat,
     supportModalOpen,
     setSupportModalOpen,
     handleSupportTicketCreated,
+    queuedMessages,
+    removeQueuedMessage,
   } = chatState;
 
   return (
     <section
       aria-label={UI_TEXT.CHAT_WINDOW_LABEL}
       className={cn(
-        "relative pointer-events-auto w-full h-full bg-white dark:bg-zinc-900 flex flex-col overflow-hidden",
+        "bizcare-widget relative flex h-full w-full flex-col overflow-hidden bg-[#FBF9F4] text-[#23261F]",
         "origin-bottom-right transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
         isFullscreen
           ? "rounded-none shadow-none"
-          : "max-w-[400px] max-h-[640px] rounded-2xl border border-zinc-200/90 dark:border-zinc-800 shadow-[0_20px_60px_-15px_rgba(0,0,0,0.22),0_0_0_1px_rgba(0,0,0,0.06)] dark:shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.1)]",
+          : "max-w-[400px] max-h-[640px] rounded-[24px] border border-[#E7E1D5] shadow-[0_28px_75px_-25px_rgba(35,38,31,0.42),0_1px_0_rgba(255,255,255,0.9)_inset]",
         isOpen
           ? "visible opacity-100 translate-y-0 scale-100 pointer-events-auto"
           : "invisible opacity-0 translate-y-6 scale-90 pointer-events-none"
       )}
     >
+      <div aria-hidden="true" className="h-[3px] w-full shrink-0 bg-[var(--widget-accent)]" />
       <WidgetHeader
         title={workspace.displayName}
         isOnline={true}
@@ -63,14 +67,20 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
       <AiNoticeBanner />
       <MessageList messages={messages} isLoading={isLoading} />
       <QuickReplies
-        replies={workspace.quickReplies || []}
         menuItems={workspace.quickMenu || []}
         onSelect={sendMessage}
         onSelectMenuItem={selectQuickMenuItem}
         onOpenSupportTicket={() => setSupportModalOpen(true)}
-        disabled={isLoading || !isReady}
+        disabled={!isReady}
       />
-      <ChatInput onSend={sendMessage} disabled={isLoading || !isReady} />
+      <ChatInput
+        onSend={sendMessage}
+        disabled={!isReady}
+        isLoading={isLoading}
+        onInterrupt={interruptAnswer}
+        queuedMessages={queuedMessages}
+        onRemoveQueued={removeQueuedMessage}
+      />
 
       {/* Support ticket creation modal (W4, BizCare §1.4.3) */}
       <SupportTicketModal

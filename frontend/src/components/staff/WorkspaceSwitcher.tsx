@@ -10,72 +10,88 @@ interface WorkspaceSwitcherProps {
   user: User;
   onWorkspaceChange: (ws: string) => void;
   onLogout: () => void | Promise<void>;
-  isMockMode: boolean;
-  onToggleMockMode: (mock: boolean) => void;
   onNotify?: (tone: "success" | "error", message: string) => void;
 }
 
+/**
+ * Top bar of the Staff Inbox: workspace context on the left, account on the
+ * right. Height is locked to 56px (`h-14`) to match the Portal top bar, and
+ * the bar is a solid opaque surface so nothing bleeds through on scroll.
+ */
 export function WorkspaceSwitcher({
   currentWorkspace,
   workspaces,
   user,
   onWorkspaceChange,
   onLogout,
-  isMockMode,
-  onToggleMockMode,
   onNotify,
 }: WorkspaceSwitcherProps) {
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-900/[0.08] bg-white/70 px-4 py-3 backdrop-blur-xl dark:border-white/[0.08] dark:bg-ink-900/70">
-      <div className="flex items-center gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-          Doanh nghiệp (Tenant):
-        </span>
-        <div className="flex rounded-xl border border-slate-900/[0.08] bg-slate-900/[0.03] p-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
-          {workspaces.map((ws) => {
-            const active = ws.workspace_id === currentWorkspace;
-            return (
-              <button
-                key={ws.workspace_id}
-                type="button"
-                onClick={() => onWorkspaceChange(ws.workspace_id)}
-                className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
-                  active
-                    ? "bg-white text-indigo-700 shadow-sm dark:bg-ink-850 dark:text-indigo-300"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
-                }`}
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-edgeHair bg-surface px-5 sm:px-6">
+      <div className="flex min-w-0 items-center gap-4">
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            className="h-5 w-5 shrink-0 text-accent"
+          >
+            {/* A sprig: stem + two leaves, echoing the BizCare mark. */}
+            <path
+              d="M12 21V8m0 0c0-2.5 2-4.5 4.5-4.5 0 2.5-2 4.5-4.5 4.5Zm0 4c-2.2 0-4-1.8-4-4 2.2 0 4 1.8 4 4Z"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
+          <span className="h-4 w-px bg-edgeHair" aria-hidden="true" />
+          <span className="text-[13px] font-medium text-ink-soft">Hộp thư hỗ trợ</span>
+        </div>
+
+        <span className="hidden h-4 w-px bg-edgeHair md:block" aria-hidden="true" />
+
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="hidden shrink-0 text-xs text-ink-mute lg:inline">Không gian</span>
+          {workspaces.length > 1 ? (
+            <label className="relative min-w-0">
+              <span className="sr-only">Chọn không gian làm việc</span>
+              <select
+                value={currentWorkspace}
+                onChange={(event) => onWorkspaceChange(event.target.value)}
+                className="h-8 max-w-[14rem] cursor-pointer appearance-none rounded-lg border border-edgeHair bg-surface-subtle/60 py-1 pl-2.5 pr-8 text-[13px] font-medium text-ink hover:border-edgeStrong hover:bg-surface-subtle focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
               >
-                <span>{ws.name}</span>
-              </button>
-            );
-          })}
+                {workspaces.map((ws) => (
+                  <option key={ws.workspace_id} value={ws.workspace_id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="none"
+                className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
+              >
+                <path
+                  d="m6 8 4 4 4-4"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </label>
+          ) : (
+            <span className="truncate text-[13px] font-medium text-ink">
+              {workspaces.find((ws) => ws.workspace_id === currentWorkspace)?.name ?? "—"}
+            </span>
+          )}
         </div>
       </div>
 
-      <div className="flex items-center gap-2.5">
-        <label className="flex cursor-pointer select-none items-center gap-2">
-          <input
-            type="checkbox"
-            checked={isMockMode}
-            onChange={(e) => onToggleMockMode(e.target.checked)}
-            className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
-          />
-          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-            Dữ liệu Mock (Demo)
-          </span>
-        </label>
-        {isMockMode ? (
-          <span className="rounded border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-            Mock Mode
-          </span>
-        ) : (
-          <span className="rounded border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-            Live API
-          </span>
-        )}
-        <span className="hidden text-xs text-slate-600 dark:text-slate-400 sm:inline">
-          {user.full_name || user.username} · {user.role.toUpperCase()}
-        </span>
+      <div className="flex shrink-0 items-center gap-3">
         <AccountPopover user={user} onLogout={onLogout} onNotify={onNotify} />
       </div>
     </header>

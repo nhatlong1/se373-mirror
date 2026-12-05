@@ -6,6 +6,7 @@ import {
   STATUS_LABELS_VI,
   TicketStatus,
 } from "@/types/staffTicket";
+import { cn } from "@/utils";
 
 interface StateActionControlsProps {
   currentStatus: TicketStatus;
@@ -15,38 +16,40 @@ interface StateActionControlsProps {
 
 interface ActionConfig {
   status: TicketStatus;
+  /** Reader-facing action name shown on the button. */
   label: string;
-  description: string;
-  style: string;
+  /** One plain sentence: what happens when staff pick this. */
+  outcome: string;
 }
 
-const ACTION_BUTTONS: ActionConfig[] = [
+const ACTIONS: ActionConfig[] = [
   {
     status: "in_progress",
     label: "Tiếp nhận / Xử lý",
-    description: "Chuyển sang Đang xử lý (in_progress)",
-    style: "bg-indigo-500 text-white",
+    outcome: "Bắt đầu xử lý ticket",
   },
   {
     status: "waiting_customer",
     label: "Chờ khách",
-    description: "Cần thêm thông tin từ khách (waiting_customer)",
-    style: "bg-amber-500 text-white",
+    outcome: "Tạm dừng, chờ khách phản hồi",
   },
   {
     status: "resolved",
     label: "Giải quyết",
-    description: "Đã có phương án giải quyết xong (resolved)",
-    style: "bg-emerald-500 text-white",
+    outcome: "Đã xử lý xong cho khách",
   },
   {
     status: "closed",
     label: "Đóng ticket",
-    description: "Khách đã hài lòng, đóng ticket dứt điểm (closed)",
-    style: "bg-slate-700 text-white dark:bg-slate-600",
+    outcome: "Kết thúc và lưu trữ ticket",
   },
 ];
 
+/**
+ * Lifecycle controls for a ticket: flat single-line actions, always rendered
+ * so nothing jumps when the selection changes. Steps that are not reachable
+ * from the current status stay visible but read as inert.
+ */
 export function StateActionControls({
   currentStatus,
   isSubmitting,
@@ -67,112 +70,111 @@ export function StateActionControls({
   };
 
   return (
-    <div className="space-y-3.5 rounded-2xl border border-slate-900/[0.08] bg-white/80 p-4 shadow-glass backdrop-blur-md dark:border-white/[0.08] dark:bg-ink-900/85">
-      <div className="flex items-center justify-between border-b border-slate-900/[0.06] pb-2 dark:border-white/[0.06]">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-          Cập nhật tiến độ &amp; Phản hồi (BizCare §5.3, §3.6.a)
-        </h4>
-        <span className="text-xs text-slate-600 dark:text-slate-400">
-          Hiện tại: <strong className="text-slate-800 dark:text-slate-200">{STATUS_LABELS_VI[currentStatus]}</strong>
+    <section aria-labelledby="state-action-title" className="space-y-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="state-action-title" className="text-[13px] font-semibold text-ink">
+          Chuyển trạng thái
+        </h2>
+        <span className="text-[12px] text-ink-mute">
+          Hiện tại:{" "}
+          <span className="font-medium text-ink-soft">{STATUS_LABELS_VI[currentStatus]}</span>
         </span>
       </div>
 
       {isClosed ? (
-        <div className="rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs text-slate-600 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400">
-          Ticket này đã được đóng (closed). Theo máy trạng thái BizCare §3.6.a, ticket đã đóng không thể chuyển trạng thái hay thêm ghi chú. Nếu khách có vấn đề mới, hệ thống sẽ mở ticket mới.
-        </div>
+        <p className="text-[13px] leading-relaxed text-ink-mute">
+          Ticket đã đóng và không thể đổi trạng thái hay thêm ghi chú. Nếu khách còn vấn đề mới, hệ
+          thống sẽ mở ticket mới để xử lý tiếp.
+        </p>
       ) : (
         <>
-          {/* Action selection pills */}
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              Chọn thao tác tiến độ tiếp theo:
-            </span>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {ACTION_BUTTONS.map((action) => {
-                const isAllowed = allowedTargets.includes(action.status);
-                const isSelected = selectedTarget === action.status;
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Chọn trạng thái tiếp theo">
+            {ACTIONS.map((action) => {
+              const isAllowed = allowedTargets.includes(action.status);
+              const isSelected = selectedTarget === action.status;
 
-                return (
-                  <button
-                    key={action.status}
-                    type="button"
-                    disabled={!isAllowed || isSubmitting}
-                    onClick={() => setSelectedTarget(action.status)}
-                    title={
-                      isAllowed
-                        ? action.description
-                        : `Chuyển trạng thái từ '${currentStatus}' sang '${action.status}' bị máy trạng thái chặn (BizCare §3.6.a)`
-                    }
-                    className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border px-3 py-2 text-center text-xs font-medium motion-safe:transition-[border-color,box-shadow,background-color,opacity] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 ${
-                      !isAllowed
-                        ? "cursor-not-allowed border-slate-900/[0.06] bg-slate-900/[0.03] text-slate-500 opacity-50 dark:border-white/[0.06] dark:bg-white/[0.04] dark:text-slate-400"
-                        : isSelected
-                        ? `${action.style} border-transparent shadow-sm ring-2 ring-indigo-500 ring-offset-1 ring-offset-white dark:ring-offset-ink-900`
-                        : "border-slate-900/[0.08] bg-white/70 text-slate-700 hover:border-indigo-500/40 hover:bg-indigo-500/5 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300"
-                    }`}
-                  >
-                    <span>{action.label}</span>
-                    <span className="font-mono text-[10px] opacity-75">
-                      {isAllowed ? `→ ${action.status}` : "không khả dụng"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+              return (
+                <button
+                  key={action.status}
+                  type="button"
+                  disabled={!isAllowed || isSubmitting}
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedTarget(action.status)}
+                  title={
+                    isAllowed
+                      ? `${action.outcome}. Trạng thái sau: ${STATUS_LABELS_VI[action.status]}`
+                      : `Không thể chuyển từ "${STATUS_LABELS_VI[currentStatus]}" sang "${STATUS_LABELS_VI[action.status]}"`
+                  }
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                    !isAllowed
+                      ? "cursor-not-allowed border-transparent bg-surface-subtle/50 text-ink-mute/55"
+                      : isSelected
+                        ? "cursor-pointer border-accent bg-accent/10 text-accent-ink"
+                        : "cursor-pointer border-edgeHair bg-surface text-ink hover:border-edgeStrong hover:bg-surface-subtle/60"
+                  )}
+                >
+                  {isSelected && (
+                    <svg
+                      aria-hidden="true"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2.5}
+                      className="h-3.5 w-3.5"
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                    </svg>
+                  )}
+                  {action.label}
+                </button>
+              );
+            })}
           </div>
 
-          {/* Note Input */}
-          <div className="space-y-1">
+          <label htmlFor="state-action-note" className="sr-only">
+            Ghi chú cho lần cập nhật này
+          </label>
+          <textarea
+            id="state-action-note"
+            rows={2}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Ghi chú chuyển trạng thái (tuỳ chọn)…"
+            className="w-full resize-y rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/15"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <label
-              htmlFor="state-action-note"
-              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              htmlFor="state-notify-customer"
+              className="flex cursor-pointer select-none items-center gap-2 text-[12px] text-ink-soft"
             >
-              Ghi chú của nhân viên / Nội dung phản hồi:
-            </label>
-            <textarea
-              id="state-action-note"
-              rows={2}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Nhập ghi chú xử lý nội bộ hoặc nội dung gửi cho khách..."
-              className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100"
-            />
-          </div>
-
-          {/* Options & Submit */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-2">
               <input
                 id="state-notify-customer"
                 type="checkbox"
                 checked={notifyCustomer}
                 onChange={(e) => setNotifyCustomer(e.target.checked)}
-                className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600"
+                className="h-3.5 w-3.5 cursor-pointer rounded border-edgeStrong accent-accent focus-visible:ring-2 focus-visible:ring-accent/35"
               />
-              <label
-                htmlFor="state-notify-customer"
-                className="cursor-pointer select-none text-xs text-slate-600 dark:text-slate-300"
-              >
-                Gửi thông báo cập nhật cho khách hàng (luồng P2-T9)
-              </label>
-            </div>
+              Báo cho khách biết về thay đổi này
+            </label>
 
             <button
               type="button"
               disabled={!selectedTarget || isSubmitting}
               onClick={handleExecute}
-              className={`cursor-pointer rounded-xl px-4 py-2 text-xs font-semibold motion-safe:transition-[box-shadow,opacity,background-color] motion-safe:duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
+              className={cn(
+                "h-8 rounded-md px-3.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
                 selectedTarget && !isSubmitting
-                  ? "bg-gradient-to-r from-indigo-500 to-violet-500 text-white hover:shadow-glow"
-                  : "cursor-not-allowed bg-slate-900/5 text-slate-500 dark:bg-white/10 dark:text-slate-400"
-              }`}
+                  ? "cursor-pointer bg-accent text-[color:var(--on-accent)] hover:bg-accent-hover"
+                  : "cursor-not-allowed bg-surface-subtle text-ink-mute"
+              )}
             >
-              {isSubmitting ? "Đang xử lý..." : "Cập nhật tiến độ ticket"}
+              {isSubmitting ? "Đang cập nhật…" : "Cập nhật tiến độ ticket"}
             </button>
           </div>
         </>
       )}
-    </div>
+    </section>
   );
 }

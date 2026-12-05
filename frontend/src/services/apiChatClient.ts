@@ -22,13 +22,21 @@ function isChatResponse(data: unknown): data is ChatResponsePayload {
 /**
  * Real Backend API Client targeting POST /api/chat/message.
  * Quá CHAT_CONSTANTS.API_TIMEOUT_MS chưa có phản hồi thì huỷ request và báo lỗi.
+ * If the caller's `signal` aborts (e.g. the customer pressed "Dừng trả lời"), the
+ * promise rejects with an `AbortError` so callers can tell it apart from a timeout.
  */
 export async function sendApiChatMessage(
-  payload: ChatRequestPayload
+  payload: ChatRequestPayload,
+  signal?: AbortSignal
 ): Promise<ChatResponsePayload> {
   const endpoint = `${ENV.API_BASE_URL}/api/chat/message`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), CHAT_CONSTANTS.API_TIMEOUT_MS);
+
+  // Bridge the caller's signal into our own controller so either source can abort the request.
+  const onCallerAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", onCallerAbort);
 
   try {
     const response = await fetch(endpoint, {
@@ -51,11 +59,18 @@ export async function sendApiChatMessage(
     return data;
   } catch (err) {
     if (controller.signal.aborted) {
+      // The caller cancelled on purpose → not a timeout.
+      if (signal?.aborted) {
+        const abortErr = new Error("Aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
       throw new Error(`Chat API timeout: quá ${CHAT_CONSTANTS.API_TIMEOUT_MS / 1000} giây chưa có phản hồi`);
     }
     throw err;
   } finally {
     clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 }
 

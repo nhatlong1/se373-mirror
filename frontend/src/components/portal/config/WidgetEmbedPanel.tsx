@@ -94,13 +94,13 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   };
 
   const rotate = async () => {
-    if (!window.confirm("Đổi public key? Mã nhúng cũ trên mọi website sẽ ngừng hoạt động cho tới khi dán mã mới.")) return;
+    if (!window.confirm("Đổi mã công khai? Mã nhúng cũ trên mọi website sẽ ngừng hoạt động cho tới khi dán mã mới.")) return;
     setBusy(true);
     setNotice(null);
     try {
       const saved = await portalConfigService.rotateKey(workspaceId);
       setCfg(saved);
-      setNotice({ kind: "info", text: "Đã đổi public key. Hãy copy mã nhúng mới và dán lại vào website." });
+      setNotice({ kind: "info", text: "Đã đổi mã công khai. Hãy copy mã nhúng mới và dán lại vào website." });
     } catch (e: unknown) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -126,9 +126,8 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
         </Notice>
       )}
       <Panel
-        code="S8"
         title="Mã nhúng widget"
-        description="Dán đoạn <script> này vào website (trong <head> hoặc trước </body>). Mã chỉ chứa workspace_id và public key công khai, không có secret (de_tai_03 §1.5)."
+        description="Dán đoạn mã này vào website (trong thẻ head hoặc ngay trước thẻ đóng body). Mã chỉ chứa thông tin công khai của doanh nghiệp, không có khoá bí mật."
         actions={
           <>
             <Button
@@ -142,34 +141,31 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
                 )
               }
             >
-              📋 Copy mã nhúng
+              Copy mã nhúng
             </Button>
             <Button variant="ghost" size="sm" onClick={rotate} disabled={busy}>
-              🔄 Đổi public key
+              Đổi mã công khai
             </Button>
           </>
         }
       >
-        <pre className="text-xs font-mono bg-zinc-950 text-emerald-300 rounded-xl p-4 overflow-x-auto whitespace-pre-wrap break-all">
+        <pre className="bizcare-scroll overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-edgeHair bg-surface-subtle p-4 font-mono text-xs text-ink">
           {snippet}
         </pre>
-        <div className="mt-3 flex flex-wrap gap-4 text-xs text-zinc-500">
-          <span>
-            Public key: <code className="font-mono text-zinc-700 dark:text-zinc-300">{cfg.public_key}</code>
-          </span>
-          <a href={previewUrl} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">
+        <div className="mt-3 flex flex-wrap gap-4 text-xs text-ink-mute">
+          <span>Mã công khai đã có trong đoạn mã nhúng bên trên.</span>
+          <a href={previewUrl} target="_blank" rel="noreferrer" className="font-medium text-accent-ink hover:text-accent-hover hover:underline">
             Xem thử widget (tên miền localhost) ↗
           </a>
         </div>
       </Panel>
 
       <Panel
-        code="S8"
-        title="Tên miền được phép nhúng (allowlist)"
-        description="Widget chỉ hiện trên các tên miền dưới đây; subdomain (vd. www.) được cho phép tự động. Danh sách trống = widget bị chặn ở mọi website."
+        title="Tên miền được phép nhúng"
+        description="Widget chỉ hiển thị trên các tên miền dưới đây; tên miền con (ví dụ www.) được cho phép tự động. Danh sách trống = widget bị chặn ở mọi website."
         actions={
           <Button onClick={saveDomains} disabled={busy || !dirty}>
-            {busy ? "Đang lưu..." : "💾 Lưu danh sách"}
+            {busy ? "Đang lưu..." : "Lưu danh sách"}
           </Button>
         }
       >
@@ -190,15 +186,15 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
                 + Thêm
               </Button>
             </div>
-            {domainError && <div className="text-[11px] text-red-600 dark:text-red-400 mt-1">{domainError}</div>}
-            <ul className="mt-3 divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-xl">
-              {domains.length === 0 && <li className="px-3 py-3 text-xs text-zinc-500">Chưa có tên miền nào.</li>}
+            {domainError && <div className="text-[11px] text-status-urgent mt-1">{domainError}</div>}
+            <ul className="mt-3 divide-y divide-edgeHair border border-edgeHair rounded-lg">
+              {domains.length === 0 && <li className="px-3 py-3 text-xs text-ink-mute">Chưa có tên miền nào.</li>}
               {domains.map((d) => (
                 <li key={d} className="px-3 py-2 flex items-center justify-between text-sm">
-                  <span className="font-mono">{d}</span>
+                  <span className="font-mono text-ink">{d}</span>
                   <button
                     onClick={() => setDomains(domains.filter((x) => x !== d))}
-                    className="text-xs text-red-600 hover:underline"
+                    className="cursor-pointer text-xs font-medium text-status-urgent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
                     aria-label={`Bỏ ${d}`}
                   >
                     ✕ Bỏ
@@ -206,9 +202,9 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
                 </li>
               ))}
             </ul>
-            {dirty && <div className="text-[11px] text-amber-600 mt-2">Có thay đổi chưa lưu.</div>}
+            {dirty && <div className="text-[11px] text-status-high mt-2">Có thay đổi chưa lưu.</div>}
           </div>
-          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 bg-zinc-50 dark:bg-zinc-950">
+          <div className="rounded-lg border border-edgeHair p-4 bg-surface-subtle">
             <Field label="Kiểm tra một tên miền" hint="Chạy đúng phép kiểm tra widget làm khi website tải mã nhúng (theo danh sách đã lưu).">
               <div className="flex gap-2">
                 <input

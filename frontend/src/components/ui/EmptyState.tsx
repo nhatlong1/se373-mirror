@@ -1,4 +1,5 @@
 import React from "react";
+import { cn } from "@/utils";
 
 interface EmptyStateProps {
   title: string;
@@ -7,24 +8,39 @@ interface EmptyStateProps {
   className?: string;
 }
 
-/** Friendly empty state: inline SVG illustration + title + hint + optional CTA. */
+/**
+ * Friendly empty state: a quiet line drawing + title + hint + optional CTA.
+ * Drawn in ink with a single accent mark, not a tinted illustration.
+ */
 export function EmptyState({ title, hint, action, className = "" }: EmptyStateProps) {
   return (
-    <div className={`flex flex-col items-center justify-center px-6 py-12 text-center ${className}`}>
+    <div className={cn("flex flex-col items-center justify-center px-6 py-12 text-center", className)}>
       <svg
         aria-hidden="true"
         viewBox="0 0 120 96"
         fill="none"
-        className="mb-4 h-24 w-28 text-indigo-400/70 dark:text-indigo-300/60"
+        className="mb-5 h-20 w-24 text-ink-mute/70"
       >
-        <rect x="18" y="20" width="84" height="58" rx="12" className="stroke-current" strokeWidth="2" opacity="0.7" />
-        <path d="M34 38h52M34 50h38M34 62h24" className="stroke-current" strokeWidth="3" strokeLinecap="round" opacity="0.45" />
-        <circle cx="96" cy="22" r="10" className="fill-indigo-500/10 stroke-current" strokeWidth="2" />
-        <path d="M92 22h8M96 18v8" className="stroke-current" strokeWidth="2" strokeLinecap="round" />
+        <path
+          d="M18 30a8 8 0 0 1 8-8h42l16 16v36a8 8 0 0 1-8 8H26a8 8 0 0 1-8-8V30Z"
+          className="stroke-current"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        <path d="M68 22v12a4 4 0 0 0 4 4h12" className="stroke-current" strokeWidth="1.5" strokeLinejoin="round" />
+        <path
+          d="M34 52h40M34 63h28"
+          className="stroke-current"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          opacity="0.55"
+        />
+        <circle cx="92" cy="24" r="9" className="fill-accent-soft stroke-accent/60" strokeWidth="1.5" />
+        <path d="M88 24h8M92 20v8" className="stroke-accent" strokeWidth="1.5" strokeLinecap="round" />
       </svg>
-      <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">{title}</p>
+      <p className="text-sm font-medium text-ink">{title}</p>
       {hint && (
-        <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-600 dark:text-slate-400">{hint}</p>
+        <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-soft">{hint}</p>
       )}
       {action && <div className="mt-4">{action}</div>}
     </div>

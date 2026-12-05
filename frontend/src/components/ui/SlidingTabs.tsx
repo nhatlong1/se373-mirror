@@ -18,7 +18,8 @@ interface SlidingTabsProps<T extends string> {
 
 /**
  * Tab list with a measured sliding underline and roving tab focus
- * (ArrowLeft / ArrowRight / Home / End).
+ * (ArrowLeft / ArrowRight / Home / End). The underline is a single pine rule
+ * that travels between labels; the labels themselves carry no pill or fill.
  */
 export function SlidingTabs<T extends string>({
   tabs,
@@ -53,6 +54,13 @@ export function SlidingTabs<T extends string>({
     return () => observer.disconnect();
   }, [measure]);
 
+  // Re-measure when the tab labels change shape (e.g. a live pending badge
+  // appearing on one tab widens it and shifts its neighbours). Callers should
+  // memoize dynamic `tabs` arrays so this does not fire on every render.
+  useEffect(() => {
+    measure();
+  }, [measure, tabs]);
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const currentIndex = tabs.findIndex((tab) => tab.id === activeId);
     let nextIndex = currentIndex;
@@ -82,7 +90,7 @@ export function SlidingTabs<T extends string>({
         aria-label={ariaLabel}
         aria-orientation="horizontal"
         onKeyDown={handleKeyDown}
-        className="no-scrollbar relative flex items-center gap-1 overflow-x-auto"
+        className="no-scrollbar relative flex items-center gap-6 overflow-x-auto"
       >
         {tabs.map((tab) => {
           const selected = tab.id === activeId;
@@ -98,12 +106,12 @@ export function SlidingTabs<T extends string>({
               tabIndex={selected ? 0 : -1}
               onClick={() => onChange(tab.id)}
               className={cn(
-                "relative z-10 shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold",
+                "relative z-10 shrink-0 cursor-pointer whitespace-nowrap py-3 text-[13px] tracking-tight",
                 "motion-safe:transition-colors motion-safe:duration-150",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80",
+                "focus-visible:outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-accent/40",
                 selected
-                  ? "text-indigo-700 dark:text-indigo-300"
-                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                  ? "font-semibold text-ink"
+                  : "font-medium text-ink-soft hover:text-ink"
               )}
             >
               {tab.label}
@@ -113,8 +121,8 @@ export function SlidingTabs<T extends string>({
         <span
           aria-hidden="true"
           className={cn(
-            "pointer-events-none absolute bottom-0 z-0 h-0.5 rounded-full bg-gradient-to-r from-indigo-500 to-violet-500",
-            "motion-safe:transition-[left,width,opacity] motion-safe:duration-200 motion-safe:ease-out",
+            "pointer-events-none absolute bottom-0 z-20 h-[2px] rounded-t-full bg-accent",
+            "motion-safe:transition-[left,width,opacity] motion-safe:duration-300 motion-safe:ease-out",
             indicator.ready ? "opacity-100" : "opacity-0"
           )}
           style={{ left: indicator.left, width: indicator.width }}

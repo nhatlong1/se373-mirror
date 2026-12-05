@@ -15,7 +15,7 @@ export function SkeletonCard({ className = "" }: { className?: string }) {
   return (
     <div
       aria-hidden="true"
-      className={`rounded-2xl border border-slate-900/[0.06] bg-white/60 p-4 dark:border-white/[0.06] dark:bg-ink-900/50 ${className}`}
+      className={`rounded-xl border border-edgeHair bg-surface p-4 ${className}`}
     >
       <div className="flex items-center gap-3">
         <div className={`${shimmerBase} h-9 w-9 rounded-full`} />

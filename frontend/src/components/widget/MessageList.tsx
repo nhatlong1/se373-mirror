@@ -25,11 +25,29 @@ export function MessageList({ messages, isLoading }: MessageListProps) {
       role="log"
       aria-live="polite"
       aria-label={UI_TEXT.CHAT_LOG_LABEL}
-      className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3"
+      className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain bg-[#FBF9F4] px-4 py-4"
     >
       {messages.length === 0 ? (
-        <div className="h-full flex items-center justify-center text-center text-xs text-zinc-400">
-          {UI_TEXT.LOADING_CHAT}
+        <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--widget-accent)]">
+            <svg
+              className="h-5 w-5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={1.7}
+              aria-hidden="true"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M8 10.5h8m-8 4h5m-8.5 5.5l1.6-3.2A8.5 8.5 0 1119.5 12a8.5 8.5 0 01-8.5 8.5H4.5v-.5z"
+              />
+            </svg>
+          </div>
+          <p className="max-w-[220px] text-xs leading-relaxed text-[#6F695F]">
+            {UI_TEXT.EMPTY_CHAT}
+          </p>
         </div>
       ) : (
         messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)

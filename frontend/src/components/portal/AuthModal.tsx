@@ -23,12 +23,11 @@ interface AuthModalProps {
 type AuthTab = "login" | "register" | "create_ws";
 
 const FIELD =
-  "w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 " +
-  "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/80 " +
-  "dark:border-white/10 dark:bg-ink-850/90 dark:text-slate-100";
+  "w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-mute " +
+  "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30";
 
 const CARD =
-  "relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-900/[0.08] bg-white/85 p-6 text-slate-900 shadow-glass backdrop-blur-xl motion-safe:animate-popover dark:border-white/[0.08] dark:bg-ink-900/90 dark:text-slate-100";
+  "bizcare-scroll relative max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-xl border border-edgeStrong/80 bg-surface p-6 text-ink shadow-popover motion-safe:animate-popover";
 
 function slugifyWorkspaceName(name: string): string {
   const replaced = name.replaceAll("đ", "d").replaceAll("Đ", "D");
@@ -192,7 +191,7 @@ export function AuthModal({
       if (currentUser) {
         onAuthSuccess(currentUser, updatedList);
       }
-      setSuccessMsg(`Tạo workspace '${newWs.name}' (${newWs.workspace_id}) thành công!`);
+      setSuccessMsg(`Tạo không gian làm việc '${newWs.name}' thành công!`);
       setTimeout(() => {
         setTab("login");
         setNewWsName("");
@@ -221,7 +220,7 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Đăng nhập hoặc đăng ký BizCare"
@@ -231,7 +230,7 @@ export function AuthModal({
           type="button"
           onClick={onClose}
           aria-label={UI_LABELS.CLOSE}
-          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-slate-500 motion-safe:transition-colors motion-safe:duration-150 hover:bg-slate-900/5 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
         >
           <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -239,14 +238,14 @@ export function AuthModal({
         </button>
 
         <div className="mb-5 pr-6">
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">BizCare Portal</h2>
-          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+          <h2 className="text-base font-semibold text-ink">BizCare Portal</h2>
+          <p className="mt-0.5 text-xs text-ink-soft">
             Quản lý khối tri thức và cấu hình trợ lý AI của doanh nghiệp.
           </p>
         </div>
 
         {/* Tab selection */}
-        <div className="mb-5 border-b border-slate-900/[0.08] dark:border-white/[0.08]">
+        <div className="mb-5 border-b border-edgeHair">
           <SlidingTabs<AuthTab>
             tabs={tabs}
             activeId={tab}
@@ -257,12 +256,12 @@ export function AuthModal({
 
         <div aria-live="polite" aria-atomic="true">
           {error && (
-            <div className="mb-4 rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
+            <div className="mb-4 rounded-lg border border-status-urgent/25 bg-status-urgent/[0.06] p-3 text-xs text-status-urgent">
               {error}
             </div>
           )}
           {successMsg && (
-            <div className="mb-4 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+            <div className="mb-4 rounded-lg border border-status-success/30 bg-status-success/10 p-3 text-xs text-status-success">
               {successMsg}
             </div>
           )}
@@ -270,14 +269,14 @@ export function AuthModal({
 
         {/* Current user badge if logged in */}
         {currentUser && (
-          <div className="mb-4 flex items-center justify-between rounded-xl border border-slate-900/[0.06] bg-slate-900/[0.03] p-3 text-xs dark:border-white/[0.06] dark:bg-white/[0.04]">
+          <div className="mb-4 flex items-center justify-between rounded-lg border border-edgeHair bg-surface-subtle p-3 text-xs">
             <div className="flex min-w-0 items-center gap-2">
-              <Avatar name={currentUser.full_name || currentUser.username} className="h-7 w-7 text-[10px]" />
+              <Avatar name={currentUser.full_name || currentUser.username} size="sm" />
               <div className="min-w-0">
-                <p className="truncate font-semibold">
+                <p className="truncate font-semibold text-ink">
                   {currentUser.full_name || currentUser.username}
                 </p>
-                <span className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-300">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-accent-ink">
                   {currentUser.role}
                 </span>
               </div>
@@ -286,7 +285,7 @@ export function AuthModal({
               type="button"
               onClick={() => void handleLogoutClick()}
               disabled={loggingOut}
-              className="cursor-pointer rounded-lg px-2 py-1 font-semibold text-rose-600 motion-safe:transition-colors motion-safe:duration-150 hover:bg-rose-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:text-rose-400"
+              className="cursor-pointer rounded-lg px-2 py-1 font-semibold text-status-urgent motion-safe:transition-colors motion-safe:duration-150 hover:bg-status-urgent/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loggingOut ? "Đang đăng xuất..." : "Đăng xuất"}
             </button>
@@ -297,7 +296,7 @@ export function AuthModal({
         {tab === "login" && (
           <form onSubmit={handleLogin} className="space-y-4 text-sm">
             <div>
-              <label htmlFor="portal-login-username" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-login-username" className="mb-1 block text-xs font-semibold text-ink-soft">
                 Tên đăng nhập hoặc Email
               </label>
               <input
@@ -311,7 +310,7 @@ export function AuthModal({
               />
             </div>
             <div>
-              <label htmlFor="portal-login-password" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-login-password" className="mb-1 block text-xs font-semibold text-ink-soft">
                 Mật khẩu
               </label>
               <input
@@ -336,24 +335,24 @@ export function AuthModal({
                 )}
               </Button>
             </div>
-            <div className="space-y-1 pt-2 text-center text-[11px] text-slate-600 dark:text-slate-400">
+            <div className="space-y-1 pt-2 text-center text-[11px] text-ink-mute">
               <div>
                 Owner mẫu:{" "}
-                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
+                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
                   owner_mocmien
                 </code>{" "}
                 /{" "}
-                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
+                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
                   password123
                 </code>
               </div>
               <div>
                 Thử RBAC Staff:{" "}
-                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
+                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
                   staff_mocmien
                 </code>{" "}
                 /{" "}
-                <code className="rounded bg-slate-900/5 px-1 py-0.5 font-mono dark:bg-white/10">
+                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
                   password123
                 </code>
               </div>
@@ -366,7 +365,7 @@ export function AuthModal({
           <form onSubmit={handleRegister} className="space-y-3 text-sm">
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                   Tên đăng nhập
                 </label>
                 <input
@@ -380,7 +379,7 @@ export function AuthModal({
                 />
               </div>
               <div>
-                <label htmlFor="portal-reg-role" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                <label htmlFor="portal-reg-role" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                   Vai trò (RBAC)
                 </label>
                 <select
@@ -397,7 +396,7 @@ export function AuthModal({
             </div>
 
             <div>
-              <label htmlFor="portal-reg-fullname" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-reg-fullname" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                 Họ và tên
               </label>
               <input
@@ -411,7 +410,7 @@ export function AuthModal({
             </div>
 
             <div>
-              <label htmlFor="portal-reg-email" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-reg-email" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                 Email
               </label>
               <input
@@ -426,7 +425,7 @@ export function AuthModal({
             </div>
 
             <div>
-              <label htmlFor="portal-reg-password" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-reg-password" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                 Mật khẩu
               </label>
               <input
@@ -441,9 +440,9 @@ export function AuthModal({
             </div>
 
             {regRole === "owner" && (
-              <div className="space-y-2 border-t border-slate-900/[0.08] pt-1 dark:border-white/[0.08]">
+              <div className="space-y-2 border-t border-edgeHair pt-1">
                 <div>
-                  <label htmlFor="portal-reg-ws-name" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  <label htmlFor="portal-reg-ws-name" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                     Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
                   </label>
                   <input
@@ -463,7 +462,7 @@ export function AuthModal({
                 </div>
                 {regWsName.trim().length > 0 && (
                   <div>
-                    <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                       Mã Workspace (Slug)
                     </label>
                     <input
@@ -494,7 +493,7 @@ export function AuthModal({
         {tab === "create_ws" && (
           <form onSubmit={handleCreateWorkspace} className="space-y-3 text-sm">
             <div>
-              <label htmlFor="portal-new-ws-name" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-new-ws-name" className="mb-1 block text-xs font-semibold text-ink-soft">
                 Tên Doanh nghiệp / Cửa hàng *
               </label>
               <input
@@ -514,7 +513,7 @@ export function AuthModal({
               />
             </div>
             <div>
-              <label htmlFor="portal-new-ws-id" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-new-ws-id" className="mb-1 block text-xs font-semibold text-ink-soft">
                 Mã Workspace (Slug chữ thường &amp; gạch ngang) *
               </label>
               <input
@@ -531,7 +530,7 @@ export function AuthModal({
               />
             </div>
             <div>
-              <label htmlFor="portal-new-ws-greeting" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-new-ws-greeting" className="mb-1 block text-xs font-semibold text-ink-soft">
                 Lời chào CSKH mặc định
               </label>
               <input
@@ -544,7 +543,7 @@ export function AuthModal({
               />
             </div>
             <div>
-              <label htmlFor="portal-new-ws-hotline" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <label htmlFor="portal-new-ws-hotline" className="mb-1 block text-xs font-semibold text-ink-soft">
                 Hotline hỗ trợ
               </label>
               <input

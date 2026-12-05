@@ -68,9 +68,10 @@ describe("TraceRunDetail", () => {
   it("renders the reviewer coordination rounds (draft, findings, revised, verdict)", () => {
     render(<TraceRunDetail detail={detail} />);
 
-    expect(screen.getByText(/Vòng 0: revise/)).toBeInTheDocument();
+    expect(screen.getByText(/Vòng 0: Cần chỉnh sửa/)).toBeInTheDocument();
     expect(screen.getByText(/Bản nháp sai/)).toBeInTheDocument();
-    expect(screen.getByText(/grounded/)).toBeInTheDocument();
+    expect(screen.getByText(/Căn cứ/)).toBeInTheDocument();
     expect(screen.getByText(/Bản đã sửa/)).toBeInTheDocument();
+    expect(screen.queryByText(/UC-\d/)).not.toBeInTheDocument();
   });
 });
