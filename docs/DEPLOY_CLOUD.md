@@ -38,8 +38,9 @@ bizcare/
 │   ├── Dockerfile.backend
 │   ├── Dockerfile.frontend
 │   ├── Dockerfile.demo
-│   ├── Caddyfile
 │   ├── compose.yml
+│   ├── compose.host-proxy.yml
+│   ├── Caddyfile                # optional
 │   ├── backend.prod.env.example
 │   └── .env.example
 └── docs/DEPLOY_CLOUD.md
@@ -118,7 +119,8 @@ deploy/
 ├── Dockerfile.frontend
 ├── Dockerfile.demo
 ├── compose.yml
-├── Caddyfile
+├── compose.host-proxy.yml   # override khi đã có reverse proxy trên host
+├── Caddyfile                # optional
 ├── backend.prod.env.example
 └── .env.example
 ```
@@ -126,36 +128,44 @@ deploy/
 - `Dockerfile.backend` copy `backend/`, `vendor/`, `mock_apis/` để giữ đúng đường dẫn `pii_tracer_client` và chạy được mock API.
 - `Dockerfile.frontend` build Next.js với các `NEXT_PUBLIC_*` truyền từ compose.
 - `Dockerfile.demo` chỉ copy `demo/` vào Nginx.
-- `compose.yml` chạy api, web, mock-moc, mock-gym, demo, Caddy; Qdrant/SeaweedFS/embedding/PII là dịch vụ ngoài.
+- `compose.yml` chạy api, web, mock-moc, mock-gym, demo; **Caddy nằm trong profile `caddy`, không bắt buộc**; Qdrant/SeaweedFS/embedding/PII là dịch vụ ngoài.
 - `.dockerignore` ở repo root loại `.venv`, `node_modules`, `.next`, tests, cached/state.
 
-Chuẩn bị file env và domain:
+Chuẩn bị file env:
 
 ```bash
 cd deploy
 cp backend.prod.env.example backend.prod.env
 cp .env.example .env
-# sửa domain trong Caddyfile + backend.prod.env
+# sửa domain/API URL trong backend.prod.env, .env và (nếu dùng) Caddyfile
 ```
 
-Build và chạy:
+### Cách A — dùng Caddy đi kèm (optional)
 
 ```bash
-docker compose up -d --build
+docker compose --profile caddy up -d --build
 docker compose logs -f api
 ```
 
-Nếu server đã có Nginx/Traefik/Caddy riêng, bỏ service `caddy` và phần `ports` của nó, rồi trỏ reverse proxy hiện có về `web:3000`, `api:8000`, `demo:80` trong network của compose.
+### Cách B — server đã có Nginx/Traefik/Caddy riêng
 
-## 5. Build & chạy
+Không bật profile `caddy`; dùng override để mở port nội bộ:
 
 ```bash
-cd bizcare
-docker compose -f deploy/compose.yml up -d --build
-docker compose -f deploy/compose.yml logs -f api
+docker compose -f compose.yml -f compose.host-proxy.yml up -d --build
 ```
 
-Kiểm tra:
+Sau đó trỏ reverse proxy hiện có:
+
+```text
+app.example.com  -> http://127.0.0.1:3000
+api.example.com  -> http://127.0.0.1:8000
+demo.example.com -> http://127.0.0.1:8080
+```
+
+`compose.host-proxy.yml` chỉ bind `127.0.0.1`, không mở port ra Internet.
+
+## 5. Kiểm tra
 
 ```bash
 curl https://api.example.com/health
@@ -227,7 +237,7 @@ https://demo.example.com/iron-viet/
 
 Bấm widget → gửi thử “Tiệm mở cửa mấy giờ?”.
 
-> `demo/serve.mjs` chỉ dùng local; trên cloud dùng Nginx/Caddy như compose ở trên.
+> `demo/serve.mjs` chỉ dùng local; trên cloud dùng Nginx hoặc reverse proxy hiện có (Caddy chỉ là option).
 
 ---
 
