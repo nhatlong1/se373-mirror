@@ -114,12 +114,10 @@ Latency tham khảo (cùng câu hỏi, keep-alive, 3 lần/median):
 
 ![Eval tab](evidence/p3-t14/08-eval-tab.png)
 
-## 8. Staff Inbox — tab Tiến trình
+## 8. Staff Inbox — không có tab trace
 
-- Đăng nhập staff/owner → `/staff/inbox` → tab **Tiến trình**.
-- Xem runs, filter hội thoại, mở chi tiết tool calls/reviewer.
-
-![Staff traces](evidence/p3-t14/09-staff-traces.png)
+- Staff **không được xem** trace/progress của workspace.
+- Nếu cần xem trace để debug/demo, dùng tài khoản **owner** → Portal → tab **Tiến trình**. Owner vẫn dùng `/portal/traces`; endpoint `/staff/traces` đã bị gỡ.
 
 ## 9. Chat + fast path (tuỳ chọn)
 

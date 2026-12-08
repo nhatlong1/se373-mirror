@@ -151,29 +151,13 @@ The API router is assembled in [src/main.py](src/main.py). The service exposes 6
 | 53 | GET | /api/v1/staff/tickets/{ticket_id} | Get Staff Ticket Detail | None | StaffTicketDetailResponse |
 | 54 | POST | /api/v1/staff/tickets/{ticket_id}/reply | Reply Staff Ticket | StaffReplyRequest | StaffTransitionResponse |
 | 55 | POST | /api/v1/staff/tickets/{ticket_id}/transition | Transition Staff Ticket | StaffTransitionRequest | StaffTransitionResponse |
-| 56 | GET | /api/v1/staff/traces | I5: danh sách run agent của workspace | None | JSON object |
-| 57 | GET | /api/v1/staff/traces/{run_id} | I5: chi tiết một run agent | None | JSON object |
-| 58 | POST | /api/v1/webhook/messenger | Meta Messenger Webhook receiver | None | JSON object |
-| 59 | GET | /api/v1/webhook/messenger | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
-| 60 | GET | /api/v1/workspaces | List workspaces accessible to the authenticated user | None | JSON object |
-| 61 | POST | /api/v1/workspaces | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
-| 62 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile | None | CustomerProfileResponse |
-| 63 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile | None | DeleteProfileResponse |
-| 64 | GET | /health | Health Check Probe | None | HealthResponse |
-
-### Web UI usage and backend-only routes
-
-The owner/staff web UI calls 56 of the 64 canonical operations. The remaining routes are intentionally backend-only:
-
-| Route | Decision |
-|---|---|
-| `GET /health` | Infrastructure liveness probe. |
-| `POST /api/v1/kb/documents/ingest-directory` | Keep for CLI/admin batch jobs only. It accepts a filesystem path on the backend host, so the deployed web UI never calls it; owners use drag-and-drop folder upload (one /documents/ingest call per file). |
-| `GET /api/v1/kb/operations/{op_id}/events` | Keep for API completeness; the web UI uses the workspace-wide `/kb/operations/events` SSE stream. |
-| `GET /api/v1/staff/reviews/{review_id}` | Keep for API completeness; the list response already carries the full review. |
-| `GET/POST /api/v1/webhook/messenger` | Meta webhook; never called by the browser. |
-| `GET/DELETE /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | Optional privacy tooling, not wired into the current UI. |
-
+| 56 | POST | /api/v1/webhook/messenger | Meta Messenger Webhook receiver | None | JSON object |
+| 57 | GET | /api/v1/webhook/messenger | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
+| 58 | GET | /api/v1/workspaces | List workspaces accessible to the authenticated user | None | JSON object |
+| 59 | POST | /api/v1/workspaces | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
+| 60 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile | None | CustomerProfileResponse |
+| 61 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile | None | DeleteProfileResponse |
+| 62 | GET | /health | Health Check Probe | None | HealthResponse |
 ---
 
 ## Core Services

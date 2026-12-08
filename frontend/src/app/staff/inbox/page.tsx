@@ -1,10 +1,8 @@
 "use client";
 
-import { Search } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StaffAuthGate } from "@/components/staff/StaffAuthGate";
 import { StaffReviewsPanel } from "@/components/staff/StaffReviewsPanel";
-import { StaffTracePanel } from "@/components/staff/StaffTracePanel";
 import { TicketDetailView } from "@/components/staff/TicketDetailView";
 import { TicketQueue } from "@/components/staff/TicketQueue";
 import { WorkspaceSwitcher } from "@/components/staff/WorkspaceSwitcher";
@@ -26,10 +24,10 @@ import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 
-type InboxTab = "tickets" | "reviews" | "traces";
+type InboxTab = "tickets" | "reviews";
 
 function isInboxTab(value: string | null): value is InboxTab {
-  return value === "tickets" || value === "reviews" || value === "traces";
+  return value === "tickets" || value === "reviews";
 }
 
 export default function StaffInboxPage() {
@@ -190,15 +188,6 @@ function StaffInboxContent({
                 {pendingReviewCount}
               </span>
             )}
-          </span>
-        ),
-      },
-      {
-        id: "traces",
-        label: (
-          <span className="inline-flex items-center gap-1.5">
-            <Search className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
-            <span>Tiến trình</span>
           </span>
         ),
       },
@@ -398,10 +387,6 @@ function StaffInboxContent({
                 </Button>
               }
             />
-          </div>
-        ) : activeTab === "traces" ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <StaffTracePanel key={currentWorkspace} workspaceId={currentWorkspace} />
           </div>
         ) : (
           /* Main Split-View Area */

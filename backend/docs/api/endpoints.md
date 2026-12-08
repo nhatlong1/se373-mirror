@@ -63,8 +63,6 @@ The service exposes 64 canonical operations across 55 route paths. Every `/api/v
 | GET | `/api/v1/staff/tickets/{ticket_id}` | `/api/staff/tickets/{ticket_id}` | Get Staff Ticket Detail | None | StaffTicketDetailResponse |
 | POST | `/api/v1/staff/tickets/{ticket_id}/reply` | `/api/staff/tickets/{ticket_id}/reply` | Reply Staff Ticket | StaffReplyRequest | StaffTransitionResponse |
 | POST | `/api/v1/staff/tickets/{ticket_id}/transition` | `/api/staff/tickets/{ticket_id}/transition` | Transition Staff Ticket | StaffTransitionRequest | StaffTransitionResponse |
-| GET | `/api/v1/staff/traces` | `/api/staff/traces` | I5: danh sách run agent của workspace | None | JSON object |
-| GET | `/api/v1/staff/traces/{run_id}` | `/api/staff/traces/{run_id}` | I5: chi tiết một run agent | None | JSON object |
 | POST | `/api/v1/webhook/messenger` | `/api/webhook/messenger` | Meta Messenger Webhook receiver | None | JSON object |
 | GET | `/api/v1/webhook/messenger` | `/api/webhook/messenger` | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
 | GET | `/api/v1/workspaces` | `/api/workspaces` | List workspaces accessible to the authenticated user | None | JSON object |
@@ -72,7 +70,6 @@ The service exposes 64 canonical operations across 55 route paths. Every `/api/v
 | GET | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Get Customer Profile | None | CustomerProfileResponse |
 | DELETE | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Delete Customer Profile | None | DeleteProfileResponse |
 | GET | `/health` | `None` | Health Check Probe | None | HealthResponse |
-
 ## Source structure mapping
 
 The endpoint layer implementation is partitioned according to the following file hierarchy:

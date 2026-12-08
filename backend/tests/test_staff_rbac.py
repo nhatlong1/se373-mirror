@@ -28,7 +28,7 @@ def login(client: TestClient, username: str, password: str = "password123") -> d
 
 def test_staff_routes_require_bearer_token():
     client = TestClient(app)
-    for path in ("/api/v1/staff/tickets", "/api/v1/staff/traces"):
+    for path in ("/api/v1/staff/tickets",):
         response = client.get(path, headers={"X-Workspace-ID": "moc-mien-florist"})
         assert response.status_code == 401, (path, response.text)
 
@@ -56,17 +56,6 @@ def test_owner_can_read_staff_inbox():
     response = client.get("/api/v1/staff/tickets", headers=headers)
     assert response.status_code == 200
     assert "counts" in response.json()
-
-
-def test_staff_trace_endpoints_are_workspace_scoped():
-    client = TestClient(app)
-    headers = login(client, "staff_mocmien")
-    response = client.get("/api/v1/staff/traces", headers=headers)
-    assert response.status_code == 200
-    assert response.json()["workspace_id"] == "moc-mien-florist"
-
-    missing = client.get("/api/v1/staff/traces/run-does-not-exist", headers=headers)
-    assert missing.status_code == 404
 
 
 @pytest.fixture
