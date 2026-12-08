@@ -18,9 +18,12 @@ Contract shared by the app (orchestrator/uc02.py, UC02_AGENT variable) and evals
 from __future__ import annotations
 
 import logging
+import re
 import time
 from functools import lru_cache
 from typing import Any
+
+from pydantic import ValidationError
 
 from core.config import load_agent_config, load_brand_voice
 from core.llm import build_chat_model
@@ -43,6 +46,27 @@ NO_INFO_REPLY = (
 
 TOP_K = 5  # Number of chunks returned (Recall@5) and passed to the LLM so all citations stay within top-5.
 SHORT_FOLLOWUP_WORDS = 5
+
+# Some OpenAI-compatible proxies ignore the structured-output response_format and return the JSON
+# wrapped in a markdown fence (```json ... ```). The OpenAI client then raises a validation error
+# before we ever see the draft, so a plain call + fence-tolerant parse keeps the FAQ answer alive.
+RAW_JSON_INSTRUCTION = (
+    "Return ONLY one raw JSON object with exactly this shape, without markdown fences or prose:\n"
+    '{"answerable": true|false, "answer": "string", "citations": [{"source": 1, "quote": "string"}]}'
+)
+
+
+def _parse_draft_text(content: str) -> CitedAnswerDraft:
+    """Parse a draft from model text, tolerating ```json fences and surrounding prose."""
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+    if not text.startswith("{"):
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start : end + 1]
+    return CitedAnswerDraft.model_validate_json(text)
 
 
 def _default_llm():
@@ -153,6 +177,8 @@ class FaqAgent:
     def structured(self):
         if self._structured is None:
             llm = self._llm if self._llm is not None else _default_llm()
+            # Keep the raw model so a fence-wrapped JSON reply can be parsed on the repair path.
+            self._llm = llm
             self._structured = llm.with_structured_output(CitedAnswerDraft)
         return self._structured
 
@@ -187,7 +213,17 @@ class FaqAgent:
                 ),
             ),
         ]
-        out = self.structured.invoke(messages)
+        try:
+            out = self.structured.invoke(messages)
+        except ValidationError as exc:
+            # The proxy/model wrapped the JSON in a markdown fence. Retry once without the
+            # structured-output response_format so we can strip the fence ourselves.
+            logger.warning("UC-02 structured draft unparseable (%s); retrying with raw JSON", exc)
+            raw = self._llm.invoke([*messages, ("human", RAW_JSON_INSTRUCTION)])
+            content = getattr(raw, "content", raw)
+            if not isinstance(content, str):
+                raise exc
+            out = _parse_draft_text(content)
         if isinstance(out, dict):
             out = CitedAnswerDraft.model_validate(out)
         return out

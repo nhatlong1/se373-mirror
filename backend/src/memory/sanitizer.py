@@ -66,6 +66,12 @@ EXTRA_PATTERNS = [
     ),
 ]
 
+# Placeholder of a previously masked type, e.g. "[REDACTED_PHONE]", "[SĐT]", "[CCCD]".
+_PLACEHOLDER_RE = re.compile(r"\[[A-ZÀ-Ỹa-z0-9\s_]+\]")
+
+# Placeholder produced by THIS filter's own patterns (trusted -> safe to skip re-running them).
+_REDACTED_PLACEHOLDER_RE = re.compile(r"\[REDACTED_[A-Z_]+(?:-\d+)?\]")
+
 # Unmasked pattern checkers used for regex audit scans
 UNMASKED_AUDIT_PATTERNS = [
     (
@@ -96,7 +102,12 @@ UNMASKED_AUDIT_PATTERNS = [
 
 
 def sanitize_text(text: str) -> str:
-    """Mask sensitive patterns in text, with JSON-aware recursive handling if valid JSON."""
+    """Mask sensitive patterns in text, with JSON-aware recursive handling if valid JSON.
+
+    Once text has already been masked (a ``[TYPE]`` placeholder), the 12-digit CCCD and 13-19 digit
+    card patterns are not applied again. Re-applying them to a masked string is what corrupts business
+    codes (``Đơn MM10131 sđt [REDACTED_PHONE]`` -> ``[TÊN] [TÊN] [REDACTED_PHONE]``) on the second pass.
+    """
     if not isinstance(text, str):
         return text
 
@@ -114,8 +125,21 @@ def sanitize_text(text: str) -> str:
         except Exception:
             pass
 
+    patterns = EXTRA_PATTERNS
+    if _REDACTED_PLACEHOLDER_RE.search(text):
+        # Đã che ở lượt trước. Chỉ chạy lại các mẫu dựa trên KÝ TỰ ĐỊNH DANH (SĐT, CCCD, thẻ, OTP,
+        # token...) — vẫn bắt được PII thô còn sót — nhưng BỎ các mẫu nhận nhầm chữ/mã nghiệp vụ
+        # (CCCD 12 số, thẻ 13-19 số) vì chúng biến "Đơn MM10131 ..." thành "[TÊN] ...".
+        # Chỉ coi là "đã che" với placeholder của chính bộ lọc này; "[TÊN]" (do model PII-Tracer tạo,
+        # không đáng tin bằng) KHÔNG mở đường bỏ qua mẫu CCCD/thẻ.
+        patterns = [
+            p
+            for p in EXTRA_PATTERNS
+            if p[1] != "[REDACTED_CCCD]" and p[1] != "[REDACTED_CARD]"
+        ]
+
     sanitized = text
-    for pattern, replacement in EXTRA_PATTERNS:
+    for pattern, replacement in patterns:
         sanitized = pattern.sub(replacement, sanitized)
     return sanitized
 

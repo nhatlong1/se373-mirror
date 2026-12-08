@@ -117,18 +117,49 @@ class TurnTools:
         return [res for name, res in self.calls if name not in TICKET_TOOLS]
 
     @property
+    def money_evidence(self) -> list[dict[str, Any]]:
+        """Business API results plus customer-visible staff replies from get_ticket.
+
+        A staff reply is an authorised business decision, not the bot's own promise; it must be
+        evidence for the money guard. Do not add the whole ticket: its ``details`` field may contain
+        amounts the customer merely requested.
+        """
+        evidence: list[dict[str, Any]] = list(self.business_outputs)
+        for name, res in self.calls:
+            if name != "get_ticket" or not isinstance(res, dict):
+                continue
+            data = res.get("data") if isinstance(res.get("data"), dict) else {}
+            ticket = data.get("ticket") if isinstance(data.get("ticket"), dict) else {}
+            replies = ticket.get("staff_replies")
+            if replies:
+                evidence.append(
+                    {
+                        "ticket_id": ticket.get("ticket_id"),
+                        "staff_replies": replies,
+                    }
+                )
+        return evidence
+
+    @property
     def ticket_id(self) -> str | None:
         """The ticket opened (or merged into) this turn, to keep in a replaced reply."""
         for name, res in reversed(self.calls):
-            if name == "create_ticket" and res.get("status") == "done":
-                ticket = (res.get("data") or {}).get("ticket") or {}
+            if name not in {"create_ticket", "get_ticket"}:
+                continue
+            if not isinstance(res, dict):
+                continue
+            status = res.get("status")
+            if status not in {"done", "ok"}:
+                continue
+            ticket = (res.get("data") or {}).get("ticket") or {}
+            if ticket.get("ticket_id"):
                 return ticket.get("ticket_id")
         return None
 
 
 def guard_reply(reply: str, turn: TurnTools) -> str:
     safe, found = guard_money_reply(
-        reply, business_outputs=turn.business_outputs, ticket_id=turn.ticket_id
+        reply, business_outputs=turn.money_evidence, ticket_id=turn.ticket_id
     )
     if found:
         logger.warning(

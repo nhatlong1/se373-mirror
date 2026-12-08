@@ -1,77 +1,73 @@
 "use client";
+import { ChevronDown, Leaf } from "lucide-react";
 
 import React from "react";
+import { User, WorkspaceInfo } from "@/types/auth";
+import { AccountPopover } from "@/components/auth/AccountPopover";
 
 interface WorkspaceSwitcherProps {
   currentWorkspace: string;
+  workspaces: WorkspaceInfo[];
+  user: User;
   onWorkspaceChange: (ws: string) => void;
-  isMockMode: boolean;
-  onToggleMockMode: (mock: boolean) => void;
+  onLogout: () => void | Promise<void>;
+  onNotify?: (tone: "success" | "error", message: string) => void;
 }
 
-const WORKSPACES = [
-  { id: "moc-mien-florist", name: "Mộc Miên Florist", type: "Tiệm hoa tươi" },
-  { id: "iron-viet-fitness", name: "Iron Việt Fitness", type: "Phòng tập Gym" },
-];
-
+/**
+ * Top bar of the Staff Inbox: workspace context on the left, account on the
+ * right. Height is locked to 56px (`h-14`) to match the Portal top bar, and
+ * the bar is a solid opaque surface so nothing bleeds through on scroll.
+ */
 export function WorkspaceSwitcher({
   currentWorkspace,
+  workspaces,
+  user,
   onWorkspaceChange,
-  isMockMode,
-  onToggleMockMode,
+  onLogout,
+  onNotify,
 }: WorkspaceSwitcherProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800">
-      <div className="flex items-center gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-          Doanh nghiệp (Tenant):
-        </span>
-        <div className="flex rounded-lg bg-zinc-100 dark:bg-zinc-800 p-0.5 border border-zinc-200 dark:border-zinc-700">
-          {WORKSPACES.map((ws) => {
-            const active = ws.id === currentWorkspace;
-            return (
-              <button
-                key={ws.id}
-                onClick={() => onWorkspaceChange(ws.id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  active
-                    ? "bg-white dark:bg-zinc-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                    : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200"
-                }`}
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-edgeHair bg-surface px-5 sm:px-6">
+      <div className="flex min-w-0 items-center gap-4">
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+          <Leaf className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+          <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
+          <span className="h-4 w-px bg-edgeHair" aria-hidden="true" />
+          <span className="text-[13px] font-medium text-ink-soft">Hộp thư hỗ trợ</span>
+        </div>
+
+        <span className="hidden h-4 w-px bg-edgeHair md:block" aria-hidden="true" />
+
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="hidden shrink-0 text-xs text-ink-mute lg:inline">Không gian</span>
+          {workspaces.length > 1 ? (
+            <label className="relative min-w-0">
+              <span className="sr-only">Chọn không gian làm việc</span>
+              <select
+                value={currentWorkspace}
+                onChange={(event) => onWorkspaceChange(event.target.value)}
+                className="h-8 max-w-[14rem] cursor-pointer appearance-none rounded-lg border border-edgeHair bg-surface-subtle/60 py-1 pl-2.5 pr-8 text-[13px] font-medium text-ink hover:border-edgeStrong hover:bg-surface-subtle focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
               >
-                <span>{ws.name}</span>
-                <span className="text-[10px] text-zinc-400 dark:text-zinc-500">
-                  ({ws.type})
-                </span>
-              </button>
-            );
-          })}
+                {workspaces.map((ws) => (
+                  <option key={ws.workspace_id} value={ws.workspace_id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
+            </label>
+          ) : (
+            <span className="truncate text-[13px] font-medium text-ink">
+              {workspaces.find((ws) => ws.workspace_id === currentWorkspace)?.name ?? "—"}
+            </span>
+          )}
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
-        <label className="flex items-center gap-2 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={isMockMode}
-            onChange={(e) => onToggleMockMode(e.target.checked)}
-            className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-zinc-300 dark:border-zinc-600"
-          />
-          <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-            Dữ liệu Mock (Demo 01/11)
-          </span>
-        </label>
-        {isMockMode ? (
-          <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-            Mock Mode
-          </span>
-        ) : (
-          <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-            Live API
-          </span>
-        )}
+      <div className="flex shrink-0 items-center gap-3">
+        <AccountPopover user={user} onLogout={onLogout} onNotify={onNotify} />
       </div>
-    </div>
+    </header>
   );
 }
-

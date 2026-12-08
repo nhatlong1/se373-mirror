@@ -1,23 +1,187 @@
 "use client";
+import { Check } from "lucide-react";
 
 import React from "react";
 import {
   CHANNEL_LABELS_VI,
-  PRIORITY_COLORS,
   PRIORITY_LABELS_VI,
-  STATUS_COLORS,
   STATUS_LABELS_VI,
   StaffTicketDetailResponse,
+  TicketPriority,
   TicketStatus,
+  formatCategoryLabel,
+  HistoryEntry,
 } from "@/types/staffTicket";
 import { AgentTraceViewer } from "./AgentTraceViewer";
 import { StateActionControls } from "./StateActionControls";
+import { StaffReplyComposer } from "./StaffReplyComposer";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { SkeletonLine } from "@/components/ui/Skeleton";
+import { cn } from "@/utils";
+import { workspaceLabel } from "@/config/labels";
 
 interface TicketDetailViewProps {
   detailResponse: StaffTicketDetailResponse | null;
   isLoading: boolean;
   isSubmitting: boolean;
   onTransition: (targetStatus: TicketStatus, note: string, notifyCustomer: boolean) => Promise<void>;
+  onReply: (message: string, notifyCustomer: boolean) => Promise<void>;
+}
+
+/** Soft, borderless status badge — used only in the right properties panel. */
+const STATUS_BADGE: Record<TicketStatus, { chip: string; dot: string }> = {
+  open: { chip: "bg-status-info/10 text-status-info", dot: "bg-status-info" },
+  in_progress: { chip: "bg-accent/10 text-accent-ink", dot: "bg-accent" },
+  waiting_customer: { chip: "bg-status-high/10 text-status-high", dot: "bg-status-high" },
+  resolved: { chip: "bg-status-success/10 text-status-success", dot: "bg-status-success" },
+  closed: { chip: "bg-surface-subtle text-ink-soft", dot: "bg-status-neutral" },
+};
+
+const CHANNEL_SHORT: Record<string, string> = { widget: "Widget", messenger: "Messenger" };
+
+const PRIORITY_TEXT_COLOR: Record<TicketPriority, string> = {
+  urgent: "text-status-urgent",
+  high: "text-status-high",
+  normal: "text-ink",
+  low: "text-ink-soft",
+};
+
+const ACTOR_LABELS: Record<HistoryEntry["actor"], string> = {
+  agent: "Trợ lý AI",
+  staff: "Nhân viên",
+  system: "Hệ thống",
+  customer: "Khách hàng",
+};
+
+function channelLabel(channel?: string | null): string | null {
+  if (!channel) return null;
+  const text = CHANNEL_LABELS_VI[channel] ?? channel;
+  const bare = text.replace(/^Kênh:\s*/i, "");
+  return CHANNEL_SHORT[bare.toLowerCase()] ?? bare.charAt(0).toUpperCase() + bare.slice(1);
+}
+
+function formatFull(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** One plain Vietnamese sentence for a history entry. */
+function formatHistorySentence(entry: HistoryEntry): string {
+  switch (entry.action) {
+    case "created":
+      return "đã tạo ticket";
+    case "status_changed":
+      return `đã chuyển trạng thái: ${
+        STATUS_LABELS_VI[entry.from_status as TicketStatus] ?? entry.from_status
+      } → ${STATUS_LABELS_VI[entry.to_status as TicketStatus] ?? entry.to_status}`;
+    case "replied":
+      return "đã phản hồi khách hàng";
+    case "customer_notified":
+      return "đã thông báo cho khách hàng";
+    case "customer_follow_up":
+      return "đã nhắn thêm";
+    case "note":
+      return "đã thêm ghi chú";
+    default:
+      return entry.action;
+  }
+}
+
+type TicketNarrativeBlock = {
+  label: string;
+  text: string;
+  followUp: boolean;
+};
+
+/** Split the stored detail text into the first description and later customer follow-ups. */
+function ticketNarrativeBlocks(details: string): TicketNarrativeBlock[] {
+  const text = (details ?? "").replace(/\r\n/g, "\n").trim();
+  if (!text) return [];
+  return text
+    .split(/(?=\[Customer follow-up\])/i)
+    .map((raw, index) => {
+      const followUp = /^\s*\[Customer follow-up\]/i.test(raw);
+      const body = raw.replace(/^\s*\[Customer follow-up\]\s*/i, "").trim();
+      if (!body) return null;
+      return {
+        label: followUp ? "Khách cập nhật" : index === 0 ? "Mô tả ban đầu" : "Ghi chú",
+        text: body,
+        followUp,
+      };
+    })
+    .filter((block): block is TicketNarrativeBlock => block !== null);
+}
+
+function TicketNarrative({ details }: { details: string }) {
+  const blocks = ticketNarrativeBlocks(details);
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="mt-4 space-y-2.5">
+      {blocks.map((block, index) => (
+        <article
+          key={index}
+          className={cn(
+            "rounded-xl border px-4 py-3.5",
+            block.followUp
+              ? "border-accent/15 bg-accent-soft/40"
+              : "border-edgeHair bg-surface/70"
+          )}
+        >
+          <div className="mb-1.5 flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                block.followUp ? "bg-accent" : "bg-edgeStrong"
+              )}
+            />
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-mute">
+              {block.label}
+            </span>
+          </div>
+          <p className="whitespace-pre-wrap text-[13.5px] leading-[1.7] text-ink-soft">
+            {block.text}
+          </p>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+/** Key-value inspector row: quiet label, right-aligned value, no box. */
+function PropertyRow({
+  label,
+  value,
+  mono,
+  title,
+}: {
+  label: string;
+  value: React.ReactNode;
+  mono?: boolean;
+  title?: string;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 text-[12.5px] leading-5">
+      <dt className="shrink-0 text-ink-mute">{label}</dt>
+      <dd
+        className={cn(
+          "min-w-0 truncate text-right font-medium text-ink",
+          mono && "font-mono text-[12px] tabular-nums"
+        )}
+        title={title ?? (typeof value === "string" ? value : undefined)}
+      >
+        {value}
+      </dd>
+    </div>
+  );
 }
 
 export function TicketDetailView({
@@ -25,188 +189,267 @@ export function TicketDetailView({
   isLoading,
   isSubmitting,
   onTransition,
+  onReply,
 }: TicketDetailViewProps) {
-  if (isLoading) {
+  if (isLoading && !detailResponse) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8 text-xs text-zinc-500">
-        Đang tải chi tiết ticket...
+      <div
+        className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas lg:flex-row"
+        aria-busy="true"
+      >
+        <div className="max-w-3xl flex-1 space-y-4 px-8 py-7">
+          <SkeletonLine className="h-3 w-40" />
+          <SkeletonLine className="h-5 w-3/4" />
+          <SkeletonLine className="w-full" />
+          <SkeletonLine className="w-11/12" />
+          <SkeletonLine className="w-2/3" />
+        </div>
+        <div className="hidden shrink-0 space-y-3 border-l border-edgeHair bg-surface/50 px-5 py-5 lg:block lg:w-[272px] xl:w-[296px]">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <SkeletonLine key={i} className={i % 2 === 0 ? "h-3 w-3/4" : "h-3 w-1/2"} />
+          ))}
+        </div>
       </div>
     );
   }
 
   if (!detailResponse) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-zinc-400">
-        <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-2xl mb-2">
-          🎫
-        </div>
-        <p className="text-xs">
-          Chọn một ticket ở danh sách bên trái để xem chi tiết và xử lý.
-        </p>
+      <div className="flex min-h-0 flex-1 items-center justify-center bg-canvas p-6">
+        <EmptyState
+          title="Chọn một ticket ở danh sách bên trái để xem chi tiết và xử lý."
+          hint="Ticket đang chọn sẽ hiển thị thông tin khách hàng, các bước xử lý và lịch sử vòng đời."
+        />
       </div>
     );
   }
 
   const { ticket, agent_trace } = detailResponse;
-  const pColor = PRIORITY_COLORS[ticket.priority] || PRIORITY_COLORS.normal;
-  const sColor = STATUS_COLORS[ticket.status] || STATUS_COLORS.open;
-  const channelText = ticket.channel
-    ? CHANNEL_LABELS_VI[ticket.channel] || `Kênh: ${ticket.channel}`
-    : null;
+  const statusBadge = STATUS_BADGE[ticket.status] ?? STATUS_BADGE.open;
+  const channel = channelLabel(ticket.channel);
+  const categoryLabel = formatCategoryLabel(ticket.category);
+  const phone = ticket.customer_phone || ticket.verified_customer_info?.customer_phone || "—";
+  const order = ticket.related_order_or_booking || ticket.verified_customer_info?.order_or_booking || null;
+  const customerName = ticket.verified_customer_info?.customer_name ?? "—";
+  const history = ticket.history ?? [];
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-zinc-50/50 dark:bg-zinc-950 p-4 space-y-4">
-      {/* 1. Header Card */}
-      <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-base font-bold text-zinc-900 dark:text-zinc-100 font-mono">
-              {ticket.ticket_id}
-            </h1>
-            <span
-              className={`text-xs px-2 py-0.5 rounded font-semibold border ${pColor.bg} ${pColor.text} ${pColor.border}`}
-            >
-              Mức độ: {PRIORITY_LABELS_VI[ticket.priority]}
-            </span>
-            <span className="text-xs px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium">
-              {ticket.category}
-            </span>
-            {channelText && (
-              <span className="text-xs px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-medium">
-                {channelText}
-              </span>
-            )}
-          </div>
-
-          <span
-            className={`text-xs px-2.5 py-1 rounded-full font-semibold border ${sColor.bg} ${sColor.text} ${sColor.border}`}
-          >
-            {STATUS_LABELS_VI[ticket.status]}
-          </span>
+    <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+      {isLoading && (
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px] overflow-hidden bg-accent/15"
+          aria-hidden="true"
+        >
+          <div className="h-full w-1/3 animate-pulse rounded-full bg-accent" />
         </div>
+      )}
 
-        {/* Priority Reason */}
-        {ticket.priority_reason && (
-          <div className="text-xs text-zinc-600 dark:text-zinc-400 italic">
-            Lý do đánh giá ưu tiên: {ticket.priority_reason}
-          </div>
-        )}
-
-        {/* Summary & Details */}
-        <div className="space-y-1.5 pt-1">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Tóm tắt & Chi tiết vấn đề
-          </h3>
-          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            {ticket.summary}
-          </p>
-          <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-800 text-xs text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed">
-            {ticket.details}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-4 text-[11px] text-zinc-400 pt-1 border-t border-zinc-100 dark:border-zinc-800">
-          <span>Tạo lúc: {new Date(ticket.created_at).toLocaleString("vi-VN")}</span>
-          <span>Cập nhật: {new Date(ticket.updated_at).toLocaleString("vi-VN")}</span>
-          <span>Workspace: <strong className="text-zinc-600 dark:text-zinc-300">{ticket.workspace_id}</strong></span>
-        </div>
-      </div>
-
-      {/* 2. Verified Customer Information (BizCare §5.3 gạch 2) */}
-      <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-            <span>🛡️</span>
-            <span>Thông tin khách hàng đã xác minh (BizCare §5.3)</span>
-          </h3>
-          <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-            ✓ Đã che PII an toàn
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-          <div className="p-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-800">
-            <span className="text-[10px] uppercase font-semibold text-zinc-400 block mb-0.5">
-              Số điện thoại đã xác minh
-            </span>
-            <span className="font-mono text-sm font-bold text-zinc-800 dark:text-zinc-200">
-              {ticket.customer_phone || ticket.verified_customer_info?.customer_phone || "—"}
-            </span>
-          </div>
-
-          <div className="p-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-800">
-            <span className="text-[10px] uppercase font-semibold text-zinc-400 block mb-0.5">
-              Mã đơn hàng / Lịch hẹn liên quan
-            </span>
-            <span className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400">
-              {ticket.related_order_or_booking ||
-                ticket.verified_customer_info?.order_or_booking ||
-                "Không có"}
-            </span>
-          </div>
-
-          {ticket.verified_customer_info?.customer_name && (
-            <div className="p-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/80 dark:border-zinc-800">
-              <span className="text-[10px] uppercase font-semibold text-zinc-400 block mb-0.5">
-                Tên khách hàng
-              </span>
-              <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                {ticket.verified_customer_info.customer_name}
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 3. Lifecycle Progress Action Controls (BizCare §5.3 gạch 3; §3.6.a) */}
-      <StateActionControls
-        currentStatus={ticket.status}
-        isSubmitting={isSubmitting}
-        onTransition={onTransition}
-      />
-
-      {/* 4. Agent Turn Trace (de_tai_03 §5.c; BizCare §5.3 gạch 2) */}
-      <AgentTraceViewer trace={agent_trace} runId={ticket.run_id} />
-
-      {/* 5. History Timeline (DoD: history ticket ghi đúng, luồng P2-T9) */}
-      <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
-          Lịch sử vòng đời ticket ({ticket.history?.length || 0})
-        </h3>
-
-        <div className="space-y-2 relative pl-4 border-l-2 border-zinc-200 dark:border-zinc-800">
-          {ticket.history?.map((h, idx) => (
-            <div key={idx} className="relative text-xs space-y-0.5">
-              <div className="absolute -left-[21px] top-1 w-2.5 h-2.5 rounded-full bg-blue-500 border-2 border-white dark:border-zinc-900" />
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-zinc-800 dark:text-zinc-200 uppercase text-[10px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800">
-                  {h.actor}
-                </span>
-                <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                  {h.action === "created"
-                    ? "Tạo ticket ban đầu"
-                    : h.action === "status_changed"
-                    ? `Chuyển trạng thái: ${h.from_status} → ${h.to_status}`
-                    : h.action === "customer_notified"
-                    ? "Đã gửi thông báo cho khách hàng (P2-T9)"
-                    : h.action}
-                </span>
-                <span className="text-[10px] text-zinc-400 ml-auto">
-                  {new Date(h.at).toLocaleTimeString("vi-VN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                  })}
-                </span>
-              </div>
-              {h.note && (
-                <div className="text-[11px] text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-800/40 p-2 rounded mt-1 border border-zinc-100 dark:border-zinc-800">
-                  {h.note}
+      <div
+        key={ticket.ticket_id}
+        className="bizcare-scroll flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden"
+        aria-busy={isLoading}
+      >
+        {/* Center main workspace */}
+        <div className="bizcare-scroll min-w-0 flex-none lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:[scrollbar-gutter:stable]">
+          <div className="mx-auto w-full max-w-3xl px-6 py-6 sm:px-8 lg:px-9 lg:py-7">
+            {/* Block A — header & customer prose */}
+            <div className="overflow-hidden rounded-2xl border border-edgeHair bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <div className="border-b border-edgeHair bg-gradient-to-br from-accent/[0.045] via-surface to-surface px-5 py-4 sm:px-6">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-md border border-edgeHair bg-surface/80 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-ink-soft">
+                    {ticket.ticket_id}
+                  </span>
+                  {channel && (
+                    <span className="rounded-full border border-edgeHair bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft">
+                      {channel}
+                    </span>
+                  )}
+                  <span className="rounded-full border border-edgeHair bg-surface/70 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft">
+                    {categoryLabel}
+                  </span>
+                  {order && (
+                    <span className="rounded-full border border-accent/20 bg-accent-soft/60 px-2.5 py-0.5 text-[11px] font-medium text-accent-ink">
+                      Đơn {order}
+                    </span>
+                  )}
                 </div>
+
+                <h1 className="mt-3 max-w-2xl text-[19px] font-semibold leading-[1.45] tracking-[-0.012em] text-ink">
+                  {ticket.summary}
+                </h1>
+              </div>
+
+              <div className="px-5 pb-5 pt-4 sm:px-6">
+                <TicketNarrative details={ticket.details} />
+              </div>
+            </div>
+
+            {/* Block B — workflow */}
+            <div className="mt-7 space-y-6 border-t border-edgeHair pt-6">
+              <StateActionControls
+                currentStatus={ticket.status}
+                isSubmitting={isSubmitting}
+                onTransition={onTransition}
+              />
+              <StaffReplyComposer
+                currentStatus={ticket.status}
+                isSubmitting={isSubmitting}
+                onReply={onReply}
+              />
+            </div>
+
+            {/* Block C — activity & history */}
+            <div className="mt-7 border-t border-edgeHair pt-6">
+              <h2 className="text-[13px] font-semibold text-ink">
+                Hoạt động{" "}
+                <span className="ml-1 font-normal tabular-nums text-ink-mute">({history.length})</span>
+              </h2>
+              {history.length === 0 ? (
+                <p className="mt-3 text-[12.5px] text-ink-mute">Chưa có hoạt động nào được ghi lại.</p>
+              ) : (
+                <ol className="mt-4 space-y-4 border-l border-edgeHair pl-5">
+                  {history.map((h, idx) => (
+                    <li key={idx} className="relative">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "absolute -left-[24.5px] top-[6px] h-2 w-2 rounded-full ring-4 ring-canvas",
+                          idx === history.length - 1 ? "bg-accent" : "bg-edgeStrong"
+                        )}
+                      />
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[13px]">
+                        <span className="text-ink-soft">
+                          <span className="font-medium text-ink">
+                            {ACTOR_LABELS[h.actor] ?? h.actor}
+                          </span>{" "}
+                          {formatHistorySentence(h)}
+                        </span>
+                        <span className="text-[11.5px] tabular-nums text-ink-mute">
+                          {formatFull(h.at)}
+                        </span>
+                      </div>
+                      {h.note && (
+                        <p className="mt-1.5 whitespace-pre-wrap rounded-md bg-surface/70 px-3 py-2 text-[13px] leading-relaxed text-ink-soft">
+                          {h.note}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ol>
               )}
             </div>
-          ))}
+
+            {/* Block D — quiet AI disclosure */}
+            <div className="mt-7 border-t border-edgeHair pb-4 pt-5">
+              <AgentTraceViewer
+                trace={agent_trace}
+                runId={ticket.run_id}
+              />
+            </div>
+          </div>
         </div>
+
+        {/* Right properties sidebar */}
+        <aside
+          aria-label="Thuộc tính ticket"
+          className="bizcare-scroll shrink-0 border-t border-edgeHair bg-surface/50 lg:min-h-0 lg:w-[272px] lg:overflow-y-auto lg:border-l lg:border-t-0 xl:w-[296px]"
+        >
+          <div className="divide-y divide-edgeHair">
+            <div className="space-y-3 px-5 py-4">
+              <h2 className="text-[12px] font-semibold text-ink">Chi tiết ticket</h2>
+              <dl className="space-y-2.5">
+                <PropertyRow
+                  label="Trạng thái"
+                  value={
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium",
+                        statusBadge.chip
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn("h-1.5 w-1.5 rounded-full", statusBadge.dot)}
+                      />
+                      {STATUS_LABELS_VI[ticket.status] ?? ticket.status}
+                    </span>
+                  }
+                />
+                <PropertyRow
+                  label="Mức độ ưu tiên"
+                  value={
+                    <span className="inline-flex items-center gap-1.5">
+                      {(ticket.priority === "urgent" || ticket.priority === "high") && (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            ticket.priority === "urgent" ? "bg-status-urgent" : "bg-status-high"
+                          )}
+                        />
+                      )}
+                      <span className={PRIORITY_TEXT_COLOR[ticket.priority] ?? "text-ink"}>
+                        {PRIORITY_LABELS_VI[ticket.priority] ?? ticket.priority}
+                      </span>
+                    </span>
+                  }
+                />
+                {ticket.priority_reason && ticket.priority_reason !== ticket.priority && (
+                  <p className="text-[11.5px] leading-relaxed text-ink-mute">{ticket.priority_reason}</p>
+                )}
+                <PropertyRow label="Kênh" value={channel ?? "—"} />
+                <PropertyRow label="Danh mục" value={categoryLabel} />
+                <PropertyRow label="Doanh nghiệp" value={workspaceLabel(ticket.workspace_id)} />
+              </dl>
+            </div>
+
+            <div className="space-y-3 px-5 py-4">
+              <h2 className="text-[12px] font-semibold text-ink">Khách hàng</h2>
+              <dl className="space-y-2.5">
+                <PropertyRow
+                  label="Số điện thoại"
+                  value={
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="font-mono text-[12px] tabular-nums">{phone}</span>
+                      <Check className="h-3.5 w-3.5 shrink-0 text-status-success" strokeWidth={2.5} aria-hidden="true" />
+                    </span>
+                  }
+                />
+                <PropertyRow
+                  label="Đơn hàng / lịch hẹn"
+                  value={order ?? <span className="font-normal text-ink-mute">Không có</span>}
+                  mono={Boolean(order)}
+                />
+                <PropertyRow label="Tên khách hàng" value={customerName} />
+              </dl>
+              <p className="pt-0.5 text-[11px] leading-relaxed text-ink-mute">
+                Thông tin nhạy cảm đã được che.
+              </p>
+            </div>
+
+            <div className="space-y-3 px-5 py-4">
+              <h2 className="text-[12px] font-semibold text-ink">Thời gian</h2>
+              <dl className="space-y-2.5">
+                <PropertyRow
+                  label="Tạo lúc"
+                  value={
+                    <span className="text-[12px] font-normal tabular-nums text-ink-soft">
+                      {formatFull(ticket.created_at)}
+                    </span>
+                  }
+                />
+                <PropertyRow
+                  label="Cập nhật lần cuối"
+                  value={
+                    <span className="text-[12px] font-normal tabular-nums text-ink-soft">
+                      {formatFull(ticket.updated_at)}
+                    </span>
+                  }
+                />
+              </dl>
+            </div>
+          </div>
+        </aside>
       </div>
     </div>
   );

@@ -42,7 +42,7 @@ class FaqAnswer:
     )
     meta: dict[str, Any] = field(
         default_factory=dict
-    )  # cho trace: no_info, reason, retrieved (không kèm text)
+    )  # cho trace: no_info, reason, retrieved (metadata) + evidence (text cho UC-08)
 
 
 def load_uc02_factory() -> Callable[..., Any] | None:
@@ -97,6 +97,17 @@ class FaqAnswerer:
                     )
                 }
                 for r in out.get("retrieved") or []
+            ],
+            # Full chunk text is needed by the UC-08 reviewer to ground figures; the trace
+            # builder selects only metadata from `retrieved`, so this stays out of trace files.
+            "evidence": [
+                {
+                    "doc_id": r.get("doc_id"),
+                    "section": r.get("section"),
+                    "text": r.get("text"),
+                }
+                for r in out.get("retrieved") or []
+                if r.get("text")
             ],
         }
         return FaqAnswer(

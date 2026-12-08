@@ -10,13 +10,17 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import threading
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from agents.orchestrator import BizCareOrchestrator
@@ -122,6 +126,26 @@ def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
         return _orchestrators[workspace_id]
 
 
+def _build_chat_response(result: Any, thread_id: str) -> ChatResponse:
+    return ChatResponse(
+        reply=result.reply or "Dạ, em đã nhận được tin nhắn của anh/chị ạ.",
+        timestamp=datetime.now(UTC).isoformat(),
+        run_id=result.run_id,
+        tool_calls_count=result.tool_calls_count,
+        thread_id=thread_id,
+        is_resumed=result.is_resumed,
+        handler=result.handler,
+        intent=result.intent,
+        review_status=result.review_status,
+        review_id=result.review_id,
+    )
+
+
+def _format_sse(event: str, data: dict[str, Any]) -> str:
+    payload = json.dumps(data, ensure_ascii=False)
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
 @router.post("/chat/message", response_model=ChatResponse)
 def send_chat_message(payload: ChatRequest) -> ChatResponse:
     validate_widget_session_id(payload.session_id)
@@ -135,17 +159,80 @@ def send_chat_message(payload: ChatRequest) -> ChatResponse:
         session_id=payload.session_id,
         run_id=run_id,
     )
-    return ChatResponse(
-        reply=result.reply or "Dạ, em đã nhận được tin nhắn của anh/chị ạ.",
-        timestamp=datetime.now(UTC).isoformat(),
-        run_id=result.run_id,
-        tool_calls_count=result.tool_calls_count,
-        thread_id=thread_id,
-        is_resumed=result.is_resumed,
-        handler=result.handler,
-        intent=result.intent,
-        review_status=result.review_status,
-        review_id=result.review_id,
+    return _build_chat_response(result, thread_id)
+
+
+@router.post("/chat/message/stream")
+async def stream_chat_message(payload: ChatRequest) -> StreamingResponse:
+    """Stream live processing status updates via SSE, ending with a 'done' ChatResponse event."""
+    validate_widget_session_id(payload.session_id)
+    run_id = f"run-{uuid.uuid4().hex[:12]}"
+    thread_id = build_thread_id(payload.workspace_id, payload.session_id)
+    assert_tenant_access(thread_id, payload.workspace_id)
+    orchestrator = get_orchestrator(payload.workspace_id)
+    logger.info("Chat stream ws=%s thread=%s run=%s", payload.workspace_id, thread_id, run_id)
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+    def push_status(stage: str, message: str) -> None:
+        loop.call_soon_threadsafe(
+            queue.put_nowait,
+            ("status", {"stage": stage, "message": message}),
+        )
+
+    def run_turn() -> None:
+        try:
+            result = orchestrator.handle(
+                message=payload.message,
+                session_id=payload.session_id,
+                run_id=run_id,
+                on_status=push_status,
+            )
+            response = _build_chat_response(result, thread_id)
+            loop.call_soon_threadsafe(
+                queue.put_nowait,
+                ("done", response.model_dump(mode="json")),
+            )
+        except AppException as exc:
+            loop.call_soon_threadsafe(
+                queue.put_nowait,
+                ("error", {"detail": exc.detail, "status_code": exc.status_code}),
+            )
+        except Exception:  # noqa: BLE001 - keep stream error payload safe for widget clients
+            logger.exception("Chat stream failed ws=%s run=%s", payload.workspace_id, run_id)
+            loop.call_soon_threadsafe(
+                queue.put_nowait,
+                ("error", {"detail": "Chưa xử lý được tin nhắn. Vui lòng thử lại sau ít phút."}),
+            )
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    async def event_generator() -> AsyncIterator[str]:
+        worker = asyncio.create_task(asyncio.to_thread(run_turn))
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=10.0)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                if item is None:
+                    break
+                event_name, event_data = item
+                yield _format_sse(event_name, event_data)
+        finally:
+            if not worker.done():
+                worker.cancel()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

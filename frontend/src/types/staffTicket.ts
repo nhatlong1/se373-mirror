@@ -95,6 +95,31 @@ export const CHANNEL_LABELS_VI: Record<string, string> = {
   messenger: "Kênh: messenger",
 };
 
+/**
+ * Vietnamese names for every backend `Category` slug plus common fallbacks,
+ * so a raw `snake_case` value never surfaces in the UI.
+ */
+export const CATEGORY_LABELS_VI: Record<string, string> = {
+  order_problem: "Vấn đề đơn hàng",
+  service_problem: "Vấn đề dịch vụ",
+  health_safety: "Sức khỏe & an toàn",
+  billing: "Thanh toán / hóa đơn",
+  refund_return: "Hoàn tiền / đổi trả",
+  booking_change: "Thay đổi lịch hẹn",
+  account_data: "Tài khoản & dữ liệu",
+  other: "Khác",
+  complaint: "Khiếu nại",
+  booking: "Đặt lịch",
+  general_inquiry: "Hỏi thông tin",
+};
+
+export function formatCategoryLabel(category?: string | null): string {
+  if (!category) return "Khác";
+  if (CATEGORY_LABELS_VI[category]) return CATEGORY_LABELS_VI[category];
+  const cleaned = category.replace(/_/g, " ").trim();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : "Khác";
+}
+
 export const PRIORITY_COLORS: Record<TicketPriority, { bg: string; text: string; border: string }> = {
   urgent: { bg: "bg-red-500/10", text: "text-red-600 dark:text-red-400", border: "border-red-500/30" },
   high: { bg: "bg-amber-500/10", text: "text-amber-600 dark:text-amber-400", border: "border-amber-500/30" },

@@ -54,7 +54,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
       zalo: phoneError(form.zalo),
       kb: form.kb_relevance_threshold >= 0 && form.kb_relevance_threshold <= 1 ? undefined : "Trong khoảng 0 – 1",
       retention:
-        form.profile_retention_days >= 1 && form.profile_retention_days <= 90 ? undefined : "Từ 1 đến 90 ngày (de_tai_03 UC-06)",
+        form.profile_retention_days >= 1 && form.profile_retention_days <= 90 ? undefined : "Từ 1 đến 90 ngày",
     };
     return Object.fromEntries(Object.entries(e).filter(([, v]) => v)) as Record<string, string>;
   }, [form]);
@@ -94,12 +94,11 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const api = form.api_profile || {};
   return (
     <Panel
-      code="S7"
       title="Cấu hình doanh nghiệp & ngưỡng"
-      description="Thông tin hiển thị cho khách và các ngưỡng chủ doanh nghiệp tự đặt: ngưỡng điểm liên quan của kho tri thức (BizCare §3.4.a), hạn lưu hồ sơ khách (§3.7.a), ngưỡng duyệt yêu cầu tiền (policy.yaml)."
+      description="Thông tin hiển thị cho khách và các ngưỡng chủ doanh nghiệp tự đặt: độ liên quan của kho tri thức, hạn lưu hồ sơ khách, ngưỡng duyệt yêu cầu liên quan tới tiền."
       actions={
         <Button onClick={save} disabled={saving || Object.keys(errors).length > 0}>
-          {saving ? "Đang lưu..." : "💾 Lưu cấu hình"}
+          {saving ? "Đang lưu..." : "Lưu cấu hình"}
         </Button>
       }
     >
@@ -136,7 +135,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
                   step={0.01}
                   value={form.kb_relevance_threshold}
                   onChange={(e) => update({ kb_relevance_threshold: Number(e.target.value) })}
-                  className="flex-1 accent-blue-600"
+                  className="flex-1 accent-[color:var(--accent)]"
                   aria-label="Ngưỡng điểm liên quan"
                 />
                 <input
@@ -163,25 +162,25 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
           </div>
 
           <div>
-            <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">Ngưỡng duyệt yêu cầu liên quan tới tiền</div>
-            <p className="text-[11px] text-zinc-500 mb-2">
-              Yêu cầu có giá trị vượt ngưỡng luôn phải chờ nhân viên duyệt; để trống = mọi yêu cầu đều chờ duyệt. Trợ lý không bao giờ tự hứa tiền/ưu đãi; reviewer UC-08 đối chiếu với policy.yaml này.
+            <div className="text-xs font-semibold text-ink mb-1">Ngưỡng duyệt yêu cầu liên quan tới tiền</div>
+            <p className="text-[11px] text-ink-mute mb-2">
+              Yêu cầu có giá trị vượt ngưỡng luôn phải chờ nhân viên duyệt; để trống = mọi yêu cầu đều chờ duyệt. Trợ lý không bao giờ tự hứa tiền/ưu đãi; bước kiểm duyệt sẽ đối chiếu với chính sách này.
             </p>
-            <div className="overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800">
+            <div className="overflow-hidden rounded-lg border border-edgeHair">
               <table className="w-full text-sm">
-                <thead className="bg-zinc-50 dark:bg-zinc-950 text-xs text-zinc-500">
+                <thead className="bg-surface-subtle text-xs text-ink-soft">
                   <tr>
-                    <th className="text-left px-3 py-2 font-semibold">Loại yêu cầu</th>
-                    <th className="text-left px-3 py-2 font-semibold">Ngưỡng (VND)</th>
+                    <th className="text-left px-3 py-2 font-medium">Loại yêu cầu</th>
+                    <th className="text-left px-3 py-2 font-medium">Ngưỡng (VND)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {REQUEST_TYPES.map(({ type, label }) => {
                     const value = form.approval_thresholds.find((t) => t.request_type === type)?.auto_approve_max_vnd ?? null;
                     return (
-                      <tr key={type} className="border-t border-zinc-200 dark:border-zinc-800">
-                        <td className="px-3 py-2">
-                          {label} <span className="text-[10px] font-mono text-zinc-400">{type}</span>
+                      <tr key={type} className="border-t border-edgeHair">
+                        <td className="px-3 py-2 text-ink">
+                          {label} <span className="text-[10px] font-mono text-ink-mute">{type}</span>
                         </td>
                         <td className="px-3 py-2">
                           <input
@@ -203,19 +202,19 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
           </div>
         </div>
 
-        <aside className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-4 text-xs space-y-2 h-fit">
-          <div className="font-semibold text-zinc-700 dark:text-zinc-300">Thông tin từ API nghiệp vụ (chỉ đọc)</div>
-          <p className="text-zinc-500">Agent lấy chi nhánh, ngành, múi giờ từ mô tả <code>/meta</code> của API doanh nghiệp.</p>
+        <aside className="rounded-xl border border-edgeHair bg-surface-subtle p-4 text-xs space-y-2 h-fit">
+          <div className="font-semibold text-ink">Thông tin từ API nghiệp vụ (chỉ đọc)</div>
+          <p className="text-ink-mute">Trợ lý lấy chi nhánh, ngành và múi giờ từ thông tin doanh nghiệp.</p>
           <dl className="space-y-1">
-            <div><dt className="inline text-zinc-500">Tên: </dt><dd className="inline">{api.name || "—"}</dd></div>
-            <div><dt className="inline text-zinc-500">Ngành: </dt><dd className="inline">{api.industry || "—"}</dd></div>
-            <div><dt className="inline text-zinc-500">Múi giờ: </dt><dd className="inline">{api.timezone || "—"}</dd></div>
+            <div><dt className="inline text-ink-mute">Tên: </dt><dd className="inline text-ink">{api.name || "—"}</dd></div>
+            <div><dt className="inline text-ink-mute">Ngành: </dt><dd className="inline text-ink">{api.industry || "—"}</dd></div>
+            <div><dt className="inline text-ink-mute">Múi giờ: </dt><dd className="inline text-ink">{api.timezone || "—"}</dd></div>
           </dl>
           {api.locations && api.locations.length > 0 && (
-            <ul className="list-disc pl-4 space-y-1 text-zinc-600 dark:text-zinc-400">
+            <ul className="list-disc pl-4 space-y-1 text-ink-soft">
               {api.locations.map((loc) => (
                 <li key={loc.id}>
-                  <span className="font-semibold">{loc.name}</span>: {loc.address}
+                  <span className="font-semibold text-ink">{loc.name}</span>: {loc.address}
                 </li>
               ))}
             </ul>

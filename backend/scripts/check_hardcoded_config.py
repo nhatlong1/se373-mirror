@@ -24,6 +24,9 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "backend" / "src"
 CONFIG_RELATIVE = "core/config.py"

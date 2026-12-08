@@ -34,7 +34,7 @@ jobs:
 
       - name: Detect secrets
         run: |
-          git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline --exclude-files '.*\.lock$' --exclude-files '.*-lock\.yaml$' --exclude-files 'package-lock\.json' --exclude-files 'evals/DATASET_FREEZE\.json'
+          git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline --exclude-files '.*\.lock$' --exclude-files '.*-lock\.yaml$' --exclude-files 'package-lock\.json' --exclude-files 'skills-lock\.json' --exclude-files 'evals/DATASET_FREEZE\.json'
 
   test:
     runs-on: ubuntu-latest

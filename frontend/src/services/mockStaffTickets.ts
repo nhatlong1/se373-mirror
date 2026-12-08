@@ -397,6 +397,13 @@ export function getMockTickets(
     );
   }
 
+  const rank: Record<TicketPriority, number> = { urgent: 3, high: 2, normal: 1, low: 0 };
+  list = [...list].sort(
+    (a, b) =>
+      rank[b.priority] - rank[a.priority] ||
+      new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+  );
+
   return list.map((t) => ({
     ticket_id: t.ticket_id,
     workspace_id: t.workspace_id,

@@ -1,129 +1,125 @@
 "use client";
+import { ChevronDown } from "lucide-react";
 
 import React, { useState } from "react";
 import { AgentTraceData } from "@/types/staffTicket";
+import { toolLabel, workspaceLabel } from "@/config/labels";
+import { cn } from "@/utils";
 
 interface AgentTraceViewerProps {
   trace?: AgentTraceData | null;
   runId?: string | null;
 }
 
+function Meta({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[11px] text-ink-mute">{label}</dt>
+      <dd className="truncate font-mono text-[12px] text-ink-soft">{children}</dd>
+    </div>
+  );
+}
+
+/** What the agent did on this ticket, folded behind one quiet row until asked. */
 export function AgentTraceViewer({ trace, runId }: AgentTraceViewerProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const traceId = trace?.run_id || runId;
 
   if (!trace && !runId) {
     return (
-      <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-3 bg-zinc-50 dark:bg-zinc-800/40 text-xs text-zinc-500">
-        Không có dữ liệu trace lượt agent cho ticket này.
-      </div>
+      <p className="text-[12px] text-ink-mute">Chưa có dữ liệu xử lý AI cho ticket này.</p>
     );
   }
 
+  const panelId = `agent-trace-${traceId ?? "run"}`;
+
   return (
-    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden bg-white dark:bg-zinc-900">
+    <div className="overflow-hidden rounded-lg border border-edgeHair/80 bg-surface/50">
       <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center justify-between px-3.5 py-2.5 bg-zinc-50 dark:bg-zinc-850 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors text-left"
+        type="button"
+        onClick={() => setIsOpen((open) => !open)}
+        aria-expanded={isOpen}
+        aria-controls={panelId}
+        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/35"
       >
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-            Trace lượt xử lý của Agent (de_tai_03 §5.c)
-          </span>
-          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300">
-            {trace?.run_id || runId}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          {trace?.latency_ms && (
-            <span className="text-[11px] text-zinc-500">
-              {trace.latency_ms} ms
-            </span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="text-[12.5px] font-medium text-ink-soft">Chi tiết xử lý AI</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-3 text-[11px] text-ink-mute">
+          {typeof trace?.latency_ms === "number" && (
+            <span className="tabular-nums">{trace.latency_ms} ms</span>
           )}
-          <span className="text-zinc-400 text-xs font-mono">
-            {isOpen ? "▲ Thu gọn" : "▼ Chi tiết trace"}
-          </span>
-        </div>
+          <ChevronDown className={cn(
+              "h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150",
+              isOpen && "rotate-180"
+            )} strokeWidth={1.75} aria-hidden="true" />
+        </span>
       </button>
 
       {isOpen && (
-        <div className="p-3.5 space-y-3 text-xs border-t border-zinc-200 dark:border-zinc-800">
-          {/* Metadata Row */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 py-1.5 px-2.5 rounded bg-zinc-50 dark:bg-zinc-800/50">
-            <div>
-              <span className="text-[10px] uppercase text-zinc-400 block">Workspace</span>
-              <span className="font-mono text-zinc-700 dark:text-zinc-300">
-                {trace?.workspace_id || "—"}
-              </span>
+        <div
+          id={panelId}
+          className="space-y-4 border-t border-edgeHair/80 bg-surface px-4 py-3.5"
+        >
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+            <Meta label="Doanh nghiệp">{workspaceLabel(trace?.workspace_id)}</Meta>
+            <Meta label="Lượng xử lý">
+              {trace?.tokens_prompt !== undefined
+                ? `${trace.tokens_prompt} vào / ${trace.tokens_completion || 0} ra`
+                : "—"}
+            </Meta>
+            <div className="min-w-0">
+              <dt className="text-[11px] text-ink-mute">Bám tài liệu</dt>
+              <dd className="text-[12px] text-ink-soft">
+                {(trace?.ungrounded_facts_count ?? 0) === 0 ? (
+                  <span className="text-accent-ink">Đủ căn cứ</span>
+                ) : (
+                  <span className="text-status-high">{trace?.ungrounded_facts_count} ý chưa có căn cứ</span>
+                )}
+              </dd>
             </div>
-            <div>
-              <span className="text-[10px] uppercase text-zinc-400 block">Conversation</span>
-              <span className="font-mono text-zinc-700 dark:text-zinc-300">
-                {trace?.conversation_id || "—"}
-              </span>
-            </div>
-            <div>
-              <span className="text-[10px] uppercase text-zinc-400 block">Tokens</span>
-              <span className="text-zinc-700 dark:text-zinc-300">
-                {trace?.tokens_prompt !== undefined
-                  ? `${trace.tokens_prompt}p + ${trace.tokens_completion || 0}c`
-                  : "—"}
-              </span>
-            </div>
-            <div>
-              <span className="text-[10px] uppercase text-zinc-400 block">Ungrounded Facts</span>
-              <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                {trace?.ungrounded_facts_count ?? 0} (100% Grounded)
-              </span>
-            </div>
-          </div>
+          </dl>
 
-          {/* Tools Called */}
           {trace?.tools_called && trace.tools_called.length > 0 ? (
             <div>
-              <span className="font-semibold text-zinc-700 dark:text-zinc-300 block mb-1.5">
-                Các tool đã gọi ({trace.tools_called.length}):
-              </span>
-              <div className="space-y-1.5">
-                {trace.tools_called.map((tool, idx) => (
-                  <div
-                    key={idx}
-                    className="p-2 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-800/30 font-mono text-[11px]"
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-semibold text-blue-600 dark:text-blue-400">
-                        {tool.name}
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.2 rounded text-[10px] ${
-                          tool.result_status === "done" || tool.result_status === "ok"
-                            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                            : "bg-zinc-200 dark:bg-zinc-700 text-zinc-600"
-                        }`}
-                      >
-                        {tool.result_status || "executed"}
-                      </span>
-                    </div>
-                    {tool.arguments && (
-                      <pre className="text-[10px] text-zinc-600 dark:text-zinc-400 overflow-x-auto whitespace-pre-wrap">
-                        {JSON.stringify(tool.arguments, null, 2)}
-                      </pre>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <h3 className="mb-2 text-[12px] font-medium text-ink-soft">
+                Công cụ đã dùng ({trace.tools_called.length})
+              </h3>
+              <ul className="space-y-1.5">
+                {trace.tools_called.map((tool, idx) => {
+                  const ok = tool.result_status === "done" || tool.result_status === "ok";
+                  return (
+                    <li key={idx} className="rounded-md border border-edgeHair bg-surface-subtle/40 px-3 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-ink" title={tool.name}>{toolLabel(tool.name)}</span>
+                        <span
+                          className={cn(
+                            "rounded px-1.5 py-px text-[10px] font-medium",
+                            ok ? "bg-accent/10 text-accent-ink" : "bg-surface-subtle text-status-neutral"
+                          )}
+                        >
+                          {ok ? "Thành công" : "Đã chạy"}
+                        </span>
+                      </div>
+                      {tool.arguments && (
+                        <pre className="bizcare-scroll mt-1.5 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-ink-soft">
+                          {JSON.stringify(tool.arguments, null, 2)}
+                        </pre>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           ) : (
-            <div className="text-zinc-500 italic">
-              Không có lượt gọi tool độc lập nào được ghi nhận.
-            </div>
+            <p className="text-[12px] italic text-ink-mute">Không có lượt gọi công cụ nào.</p>
           )}
 
-          {/* Raw Trace JSON viewer */}
-          <details className="mt-2 text-[11px] text-zinc-500">
-            <summary className="cursor-pointer hover:underline">
-              Xem raw JSON trace
+          <details className="text-[12px] text-ink-mute">
+            <summary className="cursor-pointer rounded-sm hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35">
+              Dữ liệu gốc (JSON)
             </summary>
-            <pre className="mt-1 p-2 rounded bg-zinc-100 dark:bg-zinc-950 overflow-x-auto text-[10px] font-mono text-zinc-700 dark:text-zinc-300">
+            <pre className="bizcare-scroll mt-2 overflow-x-auto rounded-md border border-edgeHair bg-surface-subtle/50 p-3 font-mono text-[11px] leading-relaxed text-ink-soft">
               {JSON.stringify(trace, null, 2)}
             </pre>
           </details>
@@ -132,4 +128,3 @@ export function AgentTraceViewer({ trace, runId }: AgentTraceViewerProps) {
     </div>
   );
 }
-

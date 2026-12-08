@@ -57,11 +57,30 @@ function detectReplyType(message: string): MockReplyType {
  * đúng hợp đồng { reply, timestamp, run_id }.
  */
 export async function sendMockChatMessage(
-  payload: ChatRequestPayload
+  payload: ChatRequestPayload,
+  signal?: AbortSignal
 ): Promise<ChatResponsePayload> {
   const { MIN_LATENCY_MS, MAX_LATENCY_MS } = CHAT_CONSTANTS;
   const latency = MIN_LATENCY_MS + Math.floor(Math.random() * (MAX_LATENCY_MS - MIN_LATENCY_MS + 1));
-  await new Promise((resolve) => setTimeout(resolve, latency));
+  await new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, latency);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 
   const workspace = getWorkspaceProfile(payload.workspace_id);
   return {

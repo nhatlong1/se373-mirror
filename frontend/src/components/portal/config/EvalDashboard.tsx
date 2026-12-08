@@ -1,9 +1,11 @@
 "use client";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { portalConfigService } from "@/services/portalConfigService";
 import { EvalCheck, EvalRunDetail, EvalRunSummary } from "@/types/portalConfig";
 import { LoadingRow, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
+import { EVAL_STATUS_LABELS, useCaseLabel } from "@/config/labels";
 
 function checkState(c: EvalCheck): "ok" | "fail" | "na" {
   return c.passed === true ? "ok" : c.passed === false ? "fail" : "na";
@@ -32,7 +34,7 @@ function delta(a: unknown, b: unknown): string | null {
 
 const runKey = (r: { tag: string; stamp: string }) => `${r.tag}/${r.stamp}`;
 
-/** S10 eval dashboard: reads evals/results/<tag>/<stamp>/results.json written by `python -m evals.run`. */
+/** Eval dashboard: reads evals/results/<tag>/<stamp>/results.json written by `python -m evals.run`. */
 export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
   const [runs, setRuns] = useState<EvalRunSummary[] | null>(null);
   const [selected, setSelected] = useState<string>("");
@@ -80,105 +82,124 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
 
   return (
     <Panel
-      code="S10"
-      title="Dashboard eval"
-      description={
-        <>
-          Đọc file kết quả có cấu trúc của runner (<code>python -m evals.run --all --tag &lt;nhãn&gt;</code> →{" "}
-          <code>evals/results/&lt;nhãn&gt;/&lt;thời điểm&gt;/results.json</code>). Chọn hai lần chạy để so sánh regression (de_tai_03 §6.3).
-          “Chưa đo” = tiêu chí cần LLM/thành phần chưa chạy, không phải đạt.
-        </>
-      }
+      title="Đánh giá chất lượng"
+      description="Kết quả đánh giá chất lượng của các lần chạy gần đây. Chọn hai lần chạy để so sánh mức thay đổi. “Chưa đo” nghĩa là tiêu chí chưa có dữ liệu, không phải đã đạt."
     >
       {error && <Notice kind="error">{error}</Notice>}
       {runs === null ? (
         <LoadingRow />
       ) : runs.length === 0 ? (
         <Notice kind="info">
-          Chưa có kết quả eval. Chạy <code>backend\.venv\Scripts\python -m evals.run --all --offline --tag baseline</code> ở thư mục gốc repo rồi tải lại.
+          Chưa có kết quả đánh giá. Hãy chạy đánh giá rồi tải lại trang.
         </Notice>
       ) : (
         <div className="space-y-4">
           <div className="grid md:grid-cols-2 gap-3">
-            <label className="text-xs font-semibold">
+            <label className="text-xs font-medium text-ink-soft">
               Lần chạy
-              <select className={`${inputClass} mt-1`} value={selected} onChange={(e) => setSelected(e.target.value)}>
-                {runs.map((r) => (
-                  <option key={runKey(r)} value={runKey(r)}>
-                    {label(r)} — {r.passed} đạt / {r.failed} không đạt / {r.not_measured} chưa đo
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-xs font-semibold">
-              So sánh với (bản trước cải tiến)
-              <select className={`${inputClass} mt-1`} value={compare} onChange={(e) => setCompare(e.target.value)}>
-                <option value="">— Không so sánh —</option>
-                {runs
-                  .filter((r) => runKey(r) !== selected)
-                  .map((r) => (
+              <span className="relative mt-1 block">
+                <select
+                  className={`${inputClass} cursor-pointer appearance-none pr-8`}
+                  value={selected}
+                  onChange={(e) => setSelected(e.target.value)}
+                >
+                  {runs.map((r) => (
                     <option key={runKey(r)} value={runKey(r)}>
-                      {label(r)}
+                      {label(r)} — {r.passed} đạt / {r.failed} không đạt / {r.not_measured} chưa đo
                     </option>
                   ))}
-              </select>
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
+              </span>
+            </label>
+            <label className="text-xs font-medium text-ink-soft">
+              So sánh với (bản trước cải tiến)
+              <span className="relative mt-1 block">
+                <select
+                  className={`${inputClass} cursor-pointer appearance-none pr-8`}
+                  value={compare}
+                  onChange={(e) => setCompare(e.target.value)}
+                >
+                  <option value="">— Không so sánh —</option>
+                  {runs
+                    .filter((r) => runKey(r) !== selected)
+                    .map((r) => (
+                      <option key={runKey(r)} value={runKey(r)}>
+                        {label(r)}
+                      </option>
+                    ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
+              </span>
             </label>
           </div>
 
           {detail && (
             <div className="space-y-2">
-              <div className="text-[11px] text-zinc-500">
-                Model: <code>{showValue(detail.meta.model) === "—" ? "không dùng LLM" : showValue(detail.meta.model)}</code> · dataset sha256{" "}
-                <code>{String(detail.meta.dataset_combined_sha256 ?? "chưa đóng băng").slice(0, 16)}</code>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-edgeHair bg-surface-subtle/60 px-3.5 py-2 text-[11.5px] text-ink-soft">
+                <span>
+                  Mô hình:{" "}
+                  <span className="rounded border border-edgeHair bg-surface px-1.5 py-0.5 text-[11px] text-ink">
+                    {showValue(detail.meta.model) === "—" ? "không dùng AI" : showValue(detail.meta.model)}
+                  </span>
+                </span>
               </div>
               {detail.suites.map((s) => {
                 const isOpen = open[s.uc] ?? false;
                 const usage = s.usage as Record<string, number | undefined>;
                 return (
-                  <div key={s.uc} className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
+                  <div key={s.uc} className="overflow-hidden rounded-xl border border-edgeHair bg-surface">
                     <button
                       onClick={() => setOpen({ ...open, [s.uc]: !isOpen })}
-                      className="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
+                      className="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                       aria-expanded={isOpen}
                     >
-                      <span className="text-zinc-400 text-xs">{isOpen ? "▾" : "▸"}</span>
-                      <span className="font-mono text-xs font-bold uppercase">{s.uc}</span>
-                      <span className="text-sm font-medium flex-1 min-w-[10rem]">{s.title}</span>
-                      <StatusPill state={suiteState(s.status)} label={s.status} />
-                      <span className="text-[11px] text-zinc-500 tabular-nums">
-                        ✓ {s.passed} · ✕ {s.failed} · – {s.not_measured}
+                      <ChevronRight className={`h-4 w-4 shrink-0 text-ink-mute transition-transform duration-150 ${isOpen ? "rotate-90" : ""}`} strokeWidth={2} aria-hidden="true" />
+                      <span className="text-xs font-semibold text-ink-soft">{useCaseLabel(s.uc)}</span>
+                      <span className="text-sm font-medium flex-1 min-w-[10rem] text-ink">{s.title}</span>
+                      <StatusPill state={suiteState(s.status)} label={EVAL_STATUS_LABELS[s.status] ?? "Chưa xác định"} />
+                      <span className="text-[11px] tabular-nums">
+                        <span className="text-status-success">✓ {s.passed}</span>
+                        <span className="text-ink-mute"> · </span>
+                        <span className={s.failed > 0 ? "font-semibold text-status-urgent" : "text-ink-mute"}>✕ {s.failed}</span>
+                        <span className="text-ink-mute"> · </span>
+                        <span className="text-ink-mute">– {s.not_measured}</span>
                       </span>
                     </button>
                     {isOpen && (
                       <div className="px-4 pb-4 space-y-2">
                         {s.blocked_reason && <Notice kind="info">Chưa đo đầy đủ: {s.blocked_reason}</Notice>}
+                        <div className="bizcare-scroll overflow-x-auto rounded-lg border border-edgeHair">
                         <table className="w-full text-xs">
-                          <thead className="text-zinc-500">
+                          <thead className="bg-surface-subtle/70 text-[11px] font-semibold uppercase tracking-wide text-ink-mute">
                             <tr className="text-left">
-                              <th className="py-1.5 font-semibold">Tiêu chí</th>
-                              <th className="py-1.5 font-semibold">Ngưỡng</th>
-                              <th className="py-1.5 font-semibold">Giá trị</th>
-                              {baseline && <th className="py-1.5 font-semibold">So với bản trước</th>}
-                              <th className="py-1.5 font-semibold">Kết quả</th>
+                              <th className="px-3 py-2">Tiêu chí</th>
+                              <th className="px-3 py-2">Ngưỡng</th>
+                              <th className="px-3 py-2">Giá trị</th>
+                              {baseline && <th className="px-3 py-2">So với bản trước</th>}
+                              <th className="px-3 py-2">Kết quả</th>
                             </tr>
                           </thead>
                           <tbody>
                             {s.checks.map((c) => {
                               const before = baselineValues.get(`${s.uc}::${c.name}`);
                               return (
-                                <tr key={c.name} className="border-t border-zinc-100 dark:border-zinc-800 align-top">
-                                  <td className="py-1.5 pr-2">
+                                <tr
+                                  key={c.name}
+                                  className="border-t border-edgeHair align-top motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle/40"
+                                >
+                                  <td className="px-3 py-2 text-ink">
                                     {c.name}
-                                    {c.detail && <div className="text-[10px] text-zinc-500">{c.detail}</div>}
+                                    {c.detail && <div className="text-[10px] text-ink-mute">{c.detail}</div>}
                                   </td>
-                                  <td className="py-1.5 pr-2 font-mono">{c.target}</td>
-                                  <td className="py-1.5 pr-2 font-mono tabular-nums">{showValue(c.value)}</td>
+                                  <td className="px-3 py-2 font-mono text-ink-soft">{c.target}</td>
+                                  <td className="px-3 py-2 font-mono tabular-nums text-ink">{showValue(c.value)}</td>
                                   {baseline && (
-                                    <td className="py-1.5 pr-2 font-mono tabular-nums text-zinc-500">
+                                    <td className="px-3 py-2 font-mono tabular-nums text-ink-mute">
                                       {showValue(before)} {delta(c.value, before) && <span>({delta(c.value, before)})</span>}
                                     </td>
                                   )}
-                                  <td className="py-1.5">
+                                  <td className="px-3 py-2">
                                     <StatusPill state={checkState(c)} />
                                   </td>
                                 </tr>
@@ -186,15 +207,16 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
                             })}
                           </tbody>
                         </table>
+                        </div>
                         {usage && usage.turns ? (
-                          <div className="text-[11px] text-zinc-500">
-                            {usage.turns} lượt, {usage.llm_calls ?? 0} lần gọi LLM · token TB {showValue(usage.tokens_avg)} (p95{" "}
+                          <div className="text-[11px] text-ink-mute">
+                            {usage.turns} lượt, {usage.llm_calls ?? 0} lượt gọi AI · lượng xử lý TB {showValue(usage.tokens_avg)} (p95{" "}
                             {showValue(usage.tokens_p95)}) · chi phí TB ${showValue(usage.cost_usd_avg)} · độ trễ TB {showValue(usage.latency_s_avg)}s (p95{" "}
                             {showValue(usage.latency_s_p95)}s)
                           </div>
                         ) : null}
                         {s.notes.map((n, i) => (
-                          <div key={i} className="text-[11px] text-zinc-500">
+                          <div key={i} className="text-[11px] text-ink-mute">
                             • {n}
                           </div>
                         ))}

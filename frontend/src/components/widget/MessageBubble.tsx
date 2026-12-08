@@ -20,8 +20,8 @@ interface MessageBubbleProps {
 }
 
 /**
- * Message bubble distinguishing User, Agent, and System notifications.
- * Features subtle entry animation, modern gradient for user, and clean border contrast for agent.
+ * Customer messages use a deep ink bubble; agent messages read like a small
+ * written note on white paper. System notices stay as a quiet accent line.
  */
 export function MessageBubble({ message }: MessageBubbleProps) {
   const isUser = message.sender === "user";
@@ -29,8 +29,8 @@ export function MessageBubble({ message }: MessageBubbleProps) {
 
   if (isSystem) {
     return (
-      <div className="flex justify-center my-2 transition-all duration-200">
-        <span className="max-w-[90%] whitespace-pre-line break-words text-center text-[11px] bg-zinc-100/90 dark:bg-zinc-800/90 text-zinc-600 dark:text-zinc-400 px-3 py-1.5 rounded-xl border border-zinc-200/60 dark:border-zinc-700/60 shadow-xs">
+      <div className="my-1 flex justify-center">
+        <span className="max-w-[90%] whitespace-pre-line break-words rounded-full bg-[var(--widget-accent-soft)] px-3 py-1.5 text-center text-[10.5px] font-medium leading-relaxed text-[var(--widget-accent)]">
           {message.text}
         </span>
       </div>
@@ -40,22 +40,18 @@ export function MessageBubble({ message }: MessageBubbleProps) {
   const time = formatMessageTime(message.timestamp);
 
   return (
-    <div
-      className={`flex flex-col transition-all duration-200 ${
-        isUser ? "items-end" : "items-start"
-      }`}
-    >
+    <div className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
       <div
-        className={`max-w-[82%] whitespace-pre-line break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+        className={`max-w-[84%] whitespace-pre-line break-words px-3.5 py-2.5 text-[13.5px] leading-[1.55] ${
           isUser
-            ? "bg-gradient-to-tr from-blue-600 to-indigo-600 text-white rounded-br-sm shadow-sm shadow-blue-500/10"
-            : "bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 rounded-bl-sm border border-zinc-200/70 dark:border-zinc-700/60 shadow-sm"
+            ? "rounded-[18px] rounded-br-[6px] bg-[#23261F] text-[#FBF9F4] shadow-[0_3px_10px_-4px_rgba(35,38,31,0.35)]"
+            : "rounded-[18px] rounded-bl-[6px] border border-[#E7E1D5] bg-white text-[#2B2E28] shadow-[0_1px_2px_rgba(35,38,31,0.04)]"
         }`}
       >
         {isUser ? message.text : renderInline(message.text)}
       </div>
       {time && (
-        <span className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1 px-1 select-none font-medium">
+        <span className="mt-1 px-1 text-[9.5px] font-medium tabular-nums text-[#6F695F] select-none">
           {time}
         </span>
       )}

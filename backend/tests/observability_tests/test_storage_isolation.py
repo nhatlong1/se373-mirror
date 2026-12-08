@@ -43,8 +43,8 @@ def test_save_and_read_own_traces(temp_trace_dir):
     )
     assert len(traces) == 1
     assert traces[0]["run_id"] == "florist-run-001"
-    # Verify PII was masked automatically before writing
-    assert traces[0]["order"]["card"] == "[REDACTED_CARD]"
+    # Verify PII was masked automatically before writing (model alias or canonical token)
+    assert traces[0]["order"]["card"] in ("[REDACTED_CARD]", "[TÀI KHOẢN]")
 
 
 def test_cross_workspace_isolation_denial(temp_trace_dir):

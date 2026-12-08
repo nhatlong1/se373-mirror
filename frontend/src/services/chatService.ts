@@ -10,6 +10,7 @@ import {
 import { ENV } from "@/config/env";
 import { sendMockChatMessage } from "./mockChatClient";
 import {
+  ChatStatusCallback,
   createSupportTicketApi,
   fetchApiChatUpdates,
   fetchTicketNotifications,
@@ -18,7 +19,11 @@ import {
 } from "./apiChatClient";
 
 export interface IChatService {
-  sendMessage(payload: ChatRequestPayload): Promise<ChatResponsePayload>;
+  sendMessage(
+    payload: ChatRequestPayload,
+    signal?: AbortSignal,
+    onStatus?: ChatStatusCallback
+  ): Promise<ChatResponsePayload>;
   /** Cập nhật ticket do nhân viên đổi trạng thái (UC-04) */
   fetchNotifications(workspaceId: string, sessionId: string): Promise<TicketNotificationPayload[]>;
   /** Câu trả lời nhân viên đã duyệt / sửa ở bước người duyệt (Phase 2) */
@@ -35,11 +40,15 @@ export interface IChatService {
  * based on NEXT_PUBLIC_USE_MOCK environment variable.
  */
 export const chatService: IChatService = {
-  async sendMessage(payload: ChatRequestPayload): Promise<ChatResponsePayload> {
+  async sendMessage(
+    payload: ChatRequestPayload,
+    signal?: AbortSignal,
+    onStatus?: ChatStatusCallback
+  ): Promise<ChatResponsePayload> {
     if (ENV.USE_MOCK) {
-      return sendMockChatMessage(payload);
+      return sendMockChatMessage(payload, signal);
     }
-    return sendApiChatMessage(payload);
+    return sendApiChatMessage(payload, signal, onStatus);
   },
   // Bản giả lập không có ticket thật nên không có cập nhật nào
   async fetchNotifications(workspaceId: string, sessionId: string) {

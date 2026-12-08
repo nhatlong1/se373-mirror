@@ -178,3 +178,25 @@ def test_review_can_be_disabled(monkeypatch):
     monkeypatch.setenv("HUMAN_REVIEW_ENABLED", "false")
     orch, _, _ = build(complaint())
     assert orch.handle("Hoa MM10131 héo, sđt 0393826437", "r9").review_status is None
+
+
+def test_check_review_does_not_use_customer_message_as_grounding_evidence():
+    """Customer-claimed prices must not clear the ungrounded-facts review gate."""
+    orch, _, _ = build(intent(["order_status"]), enable_reviewer=True)
+    run_id = "run-review-customer-price"
+    orch._inputs[run_id] = {
+        "message": "Đơn MM10131 giá 150.000đ phải không shop?",
+        "history": [],
+    }
+    state = {
+        "agent_halted": False,
+        "run_id": run_id,
+        "draft": "Dạ đúng, giá 150.000đ ạ.",
+        "details": {
+            "ungrounded_facts": ["150.000đ"],
+            "tool_outputs": [{"status": "ok", "data": {"order": {"total_vnd": 350000}}}],
+        },
+        "intent": intent(["order_status"]),
+    }
+    out = orch._check_review(state)
+    assert out["review_reason"] is not None

@@ -1,4 +1,4 @@
-"""UC-03 Agent Loop for executing multi-tenant customer requests with tools, skills, checkpointer memory, and security guards."""
+"""UC-03 Agent Loop: multi-tenant tool use, skills, checkpointer memory, and security guards."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from tools.confirmation import (
     TurnContext,
     confirmation_question,
 )
-from tools.grounding import find_ungrounded_facts
+from tools.grounding import find_ungrounded_facts, grounding_evidence
 from tools.identity import IdentityGuard
 from tools.langchain_tools import build_ticket_tools, build_tools
 from tools.service import ToolService
@@ -64,10 +64,13 @@ logger = logging.getLogger("bizcare.agents.uc03")
 
 SKIPPED_WHILE_PAUSED = "Chưa chạy vì đang dừng chờ khách xác nhận thao tác ghi ở trên."
 SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi tool trong lượt này. Trả lời khách bằng thông tin đã có."
+# Deterministic read fast path: only high-confidence, single-intent, read-only lookups
+# where UC-01 already extracted both the lookup code and the phone number.
+FAST_PATH_MIN_CONFIDENCE = 0.75
 
 
 class UC03Agent:
-    """Agent loop for UC-03: binds tools, enforces step limits, traces execution, preserves state via checkpointer, and recalls returning customer profiles."""
+    """UC-03 agent loop: tools, step limits, traces, checkpoint state, and returning-customer profiles."""
 
     def __init__(
         self,
@@ -178,6 +181,53 @@ class UC03Agent:
         if customer_name:
             state.update_verified_info("customer_name", str(customer_name))
 
+    @staticmethod
+    def _deterministic_read_call(
+        intent_result: dict[str, Any], tool_map: dict[str, Any]
+    ) -> tuple[str, dict[str, str]] | None:
+        """Choose a read-only lookup tool by code when UC-01 is confident and has code + phone.
+
+        Returns None on anything ambiguous, so the normal LLM loop handles it.
+        """
+        try:
+            confidence = float(intent_result.get("confidence") or 0)
+        except (TypeError, ValueError):
+            return None
+        if confidence < FAST_PATH_MIN_CONFIDENCE:
+            return None
+
+        intents = intent_result.get("intents") or []
+        if len(intents) != 1 or intent_result.get("missing_fields"):
+            return None
+        if intent_result.get("route") in {"clarify", "ticket", "handoff"}:
+            return None
+
+        entities = intent_result.get("entities") or {}
+        primary = str(intent_result.get("primary_intent") or "")
+        order_id = str(entities.get("order_id") or "").strip()
+        booking_id = str(entities.get("booking_id") or "").strip()
+        phone = str(entities.get("phone") or "").strip()
+        if not phone:
+            return None
+
+        if primary == "order_status" and order_id:
+            tool_name = "get_order"
+            args = {"order_code": order_id, "phone": phone}
+        elif primary in {"booking", "order_status"} and booking_id:
+            tool_name = "get_booking"
+            args = {"booking_code": booking_id, "phone": phone}
+        else:
+            return None
+
+        tool = tool_map.get(tool_name)
+        if tool is None or getattr(tool, "args_schema", None) is None:
+            return None
+        try:
+            tool.args_schema.model_validate(args)
+        except Exception:  # noqa: BLE001 - invalid args must fall back to the LLM
+            return None
+        return tool_name, args
+
     def run(
         self,
         message: str,
@@ -186,11 +236,16 @@ class UC03Agent:
         run_id: str | None = None,
         today: str | None = None,
         intent_hint: str | None = None,
+        intent_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver.
 
         `intent_hint`: the UC-01 classification passed in by the main workflow (agents/orchestrator); it is
         added to the system prompt as a hint, and the agent still decides which tools to call.
+
+        `intent_result`: the structured UC-01 result. When it is a high-confidence, single-intent
+        read lookup with both the code and phone number, the first read-only tool call is made by
+        code instead of the LLM. Everything after that (final reply, reviewer, grounding) is unchanged.
         """
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         session_id = session_id or "default_session"
@@ -427,11 +482,39 @@ class UC03Agent:
             *write_messages,
         ]
 
+        # Deterministic read fast path: save one LLM tool-selection call when UC-01 already
+        # extracted a lookup code + phone. Read-only tools only; everything else falls back.
+        prefetched_ai_msg: AIMessage | None = None
+        if intent_result and write_reply is None and self.service.gate.pending(ctx) is None:
+            fast_call = self._deterministic_read_call(intent_result, tool_map)
+            if fast_call is not None:
+                tool_name, tool_args = fast_call
+                prefetched_ai_msg = AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": tool_name,
+                            "args": tool_args,
+                            "id": f"call_fast_{uuid.uuid4().hex[:8]}",
+                        }
+                    ],
+                )
+                tracer.record_fast_path(
+                    {
+                        "used": True,
+                        "tool": tool_name,
+                        "intent": intent_result.get("primary_intent"),
+                        "confidence": intent_result.get("confidence"),
+                    }
+                )
+
         paused_question: str | None = None
         while tool_calls_count < self.max_tool_calls:
-            ai_msg: AIMessage = bound_llm.invoke(
-                messages, config={"callbacks": [tracer]}
-            )
+            if prefetched_ai_msg is not None:
+                ai_msg = prefetched_ai_msg
+                prefetched_ai_msg = None
+            else:
+                ai_msg = bound_llm.invoke(messages, config={"callbacks": [tracer]})
             messages.append(ai_msg)
 
             if not ai_msg.tool_calls:
@@ -549,7 +632,7 @@ class UC03Agent:
             try:
                 ungrounded = find_ungrounded_facts(
                     str(final_reply),
-                    tool_outputs,
+                    grounding_evidence(self.workspace_id, tool_outputs),
                 )
             except Exception as e:  # noqa: BLE001
                 logger.warning("Grounding check failed: %s", e)
@@ -701,4 +784,5 @@ class UC03Agent:
                 else None,
             },
             "is_resumed": is_resumed,
+            "fast_path": tracer.fast_path or {},
         }

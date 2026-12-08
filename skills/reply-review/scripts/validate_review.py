@@ -75,6 +75,8 @@ def validate_review(draft: str, review_data: dict) -> dict:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Validate a ReplyReview JSON against a draft reply.")
     parser.add_argument("--draft", required=True, help="Candidate draft reply text.")
     parser.add_argument("--review-json", required=True, help="Serialized ReplyReview JSON string.")

@@ -94,8 +94,8 @@ def test_lookup_reschedule_and_review_end_to_end(stack):
             "confidence": 0.95,
         }
     )
+    # Deterministic read fast path calls get_order itself; the LLM only writes the reply.
     bound.invoke.side_effect = [
-        tool_call("get_order", order_code="MM10131", phone="0393826437"),
         AIMessage(content="Dạ đơn MM10131 đang giao trong khung 08:00–10:00 ạ."),
     ]
     out = say("e2e", "Đơn MM10131 sđt 0393826437 tới đâu rồi em")

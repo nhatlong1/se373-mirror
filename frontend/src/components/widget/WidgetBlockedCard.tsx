@@ -25,11 +25,11 @@ export function WidgetBlockedCard({
   }, []);
 
   return (
-    <main className="w-full h-screen bg-transparent flex items-end justify-end p-4">
-      <div className="bg-red-50 dark:bg-zinc-900 border border-red-300 dark:border-red-900 text-red-700 dark:text-red-400 p-4 rounded-2xl shadow-xl max-w-sm text-center text-xs">
-        <div className="text-2xl mb-1">{icon}</div>
-        <div className="font-bold text-sm mb-1">{title}</div>
-        <p className="leading-relaxed">{detail}</p>
+    <main className="flex h-screen w-full items-end justify-end bg-transparent p-4">
+      <div className="max-w-sm rounded-[22px] border border-rose-200 bg-[#FFF9F7] p-4 text-center text-rose-800 shadow-[0_28px_70px_-24px_rgba(35,38,31,0.4)]">
+        <div className="mb-1 text-2xl">{icon}</div>
+        <div className="mb-1 text-[13px] font-semibold">{title}</div>
+        <p className="text-[11px] leading-relaxed">{detail}</p>
       </div>
     </main>
   );

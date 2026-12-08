@@ -1,6 +1,22 @@
 import type { Metadata } from "next";
+import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { QueryProvider } from "@/providers/QueryProvider";
+import { HideNextDevBadge } from "@/components/system/HideNextDevBadge";
 import "./globals.css";
+
+const sans = Plus_Jakarta_Sans({
+  subsets: ["latin", "vietnamese"],
+  weight: ["300", "400", "500", "600", "700", "800"],
+  variable: "--font-sans",
+  display: "swap",
+});
+
+const mono = JetBrains_Mono({
+  subsets: ["latin", "vietnamese"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-mono",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: "BizCare — Chat hỗ trợ khách hàng",
@@ -13,9 +29,13 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="vi">
-      <body className="antialiased m-0 p-0 overflow-hidden bg-transparent selection:bg-blue-500 selection:text-white">
+    <html lang="vi" className={`${sans.variable} ${mono.variable}`}>
+      <body
+        suppressHydrationWarning
+        className="antialiased m-0 p-0 overflow-hidden bg-transparent font-sans selection:bg-indigo-500 selection:text-white"
+      >
         <QueryProvider>{children}</QueryProvider>
+        <HideNextDevBadge />
       </body>
     </html>
   );

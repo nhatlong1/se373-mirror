@@ -3,12 +3,23 @@
  */
 
 import { ENV } from "@/config/env";
+import { authService } from "./authService";
 import { ReviewDecision, ReviewStatus, StaffReview } from "@/types/staffReview";
+
+function headers(workspaceId: string): Record<string, string> {
+  const result: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Workspace-ID": workspaceId,
+  };
+  const token = authService.getToken();
+  if (token) result["Authorization"] = `Bearer ${token}`;
+  return result;
+}
 
 async function request<T>(workspaceId: string, path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${ENV.API_BASE_URL}/api/v1${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", "X-Workspace-ID": workspaceId },
+    headers: headers(workspaceId),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));

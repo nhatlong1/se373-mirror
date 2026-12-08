@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
 import { ConnectionCheck, FanpageView, MessengerSend } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
+import { SEND_REASON_LABELS } from "@/config/labels";
 
 function CheckList({ checks }: { checks: ConnectionCheck[] }) {
   return (
@@ -14,7 +15,7 @@ function CheckList({ checks }: { checks: ConnectionCheck[] }) {
           <StatusPill state={c.ok ? "ok" : "fail"} />
           <div>
             <div className="font-medium">{c.label}</div>
-            {c.detail && <div className="text-xs text-zinc-500 break-all">{c.detail}</div>}
+            {c.detail && <div className="text-xs text-ink-mute break-all">{c.detail}</div>}
           </div>
         </li>
       ))}
@@ -46,13 +47,12 @@ function SendList({ sends }: { sends: MessengerSend[] }) {
           <div className="min-w-0">
             <div className="font-medium">
               {SEND_KIND_LABEL[s.kind] ?? s.kind} → khách {s.recipient}
-              <span className="ml-2 text-xs font-normal text-zinc-500">{formatDateTime(s.at)}</span>
+              <span className="ml-2 text-xs font-normal text-ink-mute">{formatDateTime(s.at)}</span>
             </div>
-            {(s.reason || s.run_id) && (
-              <div className="text-xs text-zinc-500 break-all">
-                {s.reason && <code className="mr-2">{s.reason}</code>}
+            {s.reason && (
+              <div className="text-xs text-ink-mute break-all">
+                <span className="mr-2">{SEND_REASON_LABELS[s.reason] ?? "Không gửi được"}</span>
                 {s.detail}
-                {s.run_id && <span className="ml-2">run <code>{s.run_id}</code></span>}
               </div>
             )}
           </div>
@@ -65,9 +65,9 @@ function SendList({ sends }: { sends: MessengerSend[] }) {
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
     <div className="flex gap-4">
-      <div className="w-7 h-7 shrink-0 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center">{n}</div>
-      <div className="flex-1 min-w-0 pb-6 border-b border-zinc-200 dark:border-zinc-800 last:border-0">
-        <h3 className="text-sm font-bold mb-3">{title}</h3>
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-edgeHair bg-surface-subtle text-xs font-semibold text-ink-soft tabular-nums">{n}</div>
+      <div className="flex-1 min-w-0 pb-6 border-b border-edgeHair last:border-0">
+        <h3 className="text-sm font-semibold text-ink mb-3">{title}</h3>
         {children}
       </div>
     </div>
@@ -173,13 +173,11 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <Panel
-      code="S9"
       title="Kết nối Fanpage (Messenger)"
       description={
         <>
-          Chỉ dùng fanpage và tài khoản thử nghiệm của nhóm; Meta App để ở chế độ development (de_tai_03 §1.5.2). Page access token
-          chỉ đi một chiều trình duyệt → server, được mã hoá khi lưu và không xuất hiện trong phản hồi API, log hay trace.
-          Hướng dẫn tạo fanpage thử nghiệm + Meta App: <code>docs/MESSENGER_SETUP.md</code>.
+          Chỉ dùng fanpage và tài khoản thử nghiệm của nhóm. Token của fanpage được mã hoá khi lưu và không hiển thị lại cho trình duyệt.
+          Hướng dẫn thiết lập Messenger có trong tài liệu kỹ thuật của hệ thống.
         </>
       }
       actions={
@@ -227,7 +225,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
         </div>
         <div className="mt-3 flex gap-2">
           <Button onClick={save} disabled={busy !== null || !pageId || Boolean(pageIdError) || (!view.token_saved && !token.trim())}>
-            {busy === "save" ? "Đang lưu..." : "💾 Lưu fanpage"}
+            {busy === "save" ? "Đang lưu..." : "Lưu fanpage"}
           </Button>
           {view.connected && (
             <Button variant="ghost" onClick={disconnect} disabled={busy !== null}>
@@ -242,7 +240,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
           <div className="space-y-3">
             <Field label="Callback URL (dán vào Meta App → Messenger → Webhooks)">
               <div className="flex gap-2">
-                <input className={`${inputClass} font-mono text-xs`} readOnly value={view.callback_url ?? `<PUBLIC_BASE_URL>${view.callback_path}`} />
+                <input className={`${inputClass} text-xs`} readOnly value={view.callback_url ?? "Chưa có địa chỉ công khai"} />
                 <Button
                   variant="outline"
                   size="sm"
@@ -255,22 +253,21 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
             </Field>
             {!view.callback_url && (
               <Notice kind="info">
-                Backend chưa có địa chỉ công khai. Chạy tunnel (vd. <code>cloudflared tunnel --url http://localhost:8000</code>) rồi đặt
-                <code> PUBLIC_BASE_URL</code> trong <code>.env</code> và khởi động lại backend.
+                Backend chưa có địa chỉ công khai. Hãy mở tunnel tới backend, cập nhật địa chỉ công khai trong cấu hình backend rồi khởi động lại.
               </Notice>
             )}
-            <div className="text-xs text-zinc-500">
-              Verify token: giá trị <code>MESSENGER_VERIFY_TOKEN</code> trong <code>.env</code> của backend (không hiển thị ở đây).
+            <div className="text-xs text-ink-mute">
+              Mã xác minh webhook đã được cấu hình trong backend (không hiển thị ở đây).
             </div>
           </div>
           <ul className="space-y-2">
             <li className="flex items-center gap-2">
               <StatusPill state={view.verify_token_configured ? "ok" : "fail"} label={view.verify_token_configured ? "Có" : "Thiếu"} />
-              <span>MESSENGER_VERIFY_TOKEN</span>
+              <span title="MESSENGER_VERIFY_TOKEN">Mã xác minh webhook</span>
             </li>
             <li className="flex items-center gap-2">
               <StatusPill state={view.app_secret_configured ? "ok" : "fail"} label={view.app_secret_configured ? "Có" : "Thiếu"} />
-              <span>MESSENGER_APP_SECRET (xác minh chữ ký X-Hub-Signature-256)</span>
+              <span title="MESSENGER_APP_SECRET">Khoá bảo mật ứng dụng (xác minh chữ ký webhook)</span>
             </li>
             <li className="flex items-center gap-2">
               <StatusPill state={view.webhook_verified_at ? "ok" : "na"} label={view.webhook_verified_at ? "Đã xác minh" : "Chưa"} />
@@ -289,10 +286,10 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Button variant="outline" onClick={testWebhook} disabled={busy !== null}>
-            {busy === "selftest" ? "Đang thử..." : "🌐 Thử đường dẫn webhook"}
+            {busy === "selftest" ? "Đang thử..." : "Thử đường dẫn webhook"}
           </Button>
           <Button variant="outline" onClick={subscribe} disabled={busy !== null || !view.token_saved}>
-            {busy === "subscribe" ? "Đang đăng ký..." : "📨 Đăng ký nhận tin nhắn"}
+            {busy === "subscribe" ? "Đang đăng ký..." : "Đăng ký nhận tin nhắn"}
           </Button>
         </div>
         {selfTest && (
@@ -308,19 +305,19 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
       <Step n={3} title="Kiểm tra kết nối">
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <Button onClick={check} disabled={busy !== null || !view.connected}>
-            {busy === "check" ? "Đang kiểm tra..." : "🔌 Kiểm tra kết nối"}
+            {busy === "check" ? "Đang kiểm tra..." : "Kiểm tra kết nối"}
           </Button>
-          {checks && <span className="text-xs text-zinc-500">Lần kiểm tra gần nhất: {formatDateTime(checks.at)}</span>}
+          {checks && <span className="text-xs text-ink-mute">Lần kiểm tra gần nhất: {formatDateTime(checks.at)}</span>}
         </div>
         {checks && (
           <div
-            className={`rounded-xl border p-4 ${
+            className={`rounded-lg border p-4 ${
               checks.ok
-                ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30"
-                : "border-red-300 dark:border-red-900 bg-red-50/60 dark:bg-red-950/30"
+                ? "border-accent/25 bg-accent-soft"
+                : "border-status-urgent/25 bg-status-urgent/[0.06]"
             }`}
           >
-            <div className="text-sm font-bold mb-3">
+            <div className="text-sm font-semibold mb-3 text-ink">
               {checks.ok ? "✓ Kết nối hoạt động: tin nhắn từ fanpage sẽ tới backend" : "✕ Chưa kết nối được: xem mục không đạt bên dưới"}
             </div>
             <CheckList checks={checks.list} />
@@ -329,23 +326,23 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
       </Step>
 
       <Step n={4} title="Tin nhắn thật trên fanpage">
-        <div className="flex flex-wrap items-center gap-3 mb-3 text-sm">
+        <div className="flex flex-wrap items-center gap-3 mb-3 text-sm text-ink">
           <span>
             Tin khách gần nhất:{" "}
             <b>{view.last_message_at ? formatDateTime(view.last_message_at) : "chưa nhận tin nào"}</b>
           </span>
           <Button variant="outline" size="sm" onClick={refresh} disabled={busy !== null}>
-            {busy === "refresh" ? "Đang tải..." : "↻ Làm mới"}
+            {busy === "refresh" ? "Đang tải..." : "Làm mới"}
           </Button>
         </div>
-        <div className="text-xs text-zinc-500 mb-3">
+        <div className="text-xs text-ink-mute mb-3">
           Nhắn vào fanpage bằng tài khoản có vai trò trong Meta App (chế độ development). Trợ lý chỉ được nhắn trong 24 giờ kể từ
-          tin cuối của khách; ngoài cửa sổ đó tin bị chặn, không gọi Meta, và ghi lý do <code>OUTSIDE_24H_WINDOW</code>.
+          tin cuối của khách; ngoài cửa sổ đó tin bị chặn, không gọi Meta, và ghi lý do ngoài 24 giờ.
         </div>
         {view.recent_sends.length > 0 ? (
           <SendList sends={view.recent_sends} />
         ) : (
-          <div className="text-xs text-zinc-500">Chưa gửi tin nào qua Messenger.</div>
+          <div className="text-xs text-ink-mute">Chưa gửi tin nào qua Messenger.</div>
         )}
       </Step>
     </Panel>

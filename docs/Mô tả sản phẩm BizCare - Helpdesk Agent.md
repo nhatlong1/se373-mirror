@@ -379,6 +379,7 @@ Với khiếu nại hoặc yêu cầu mà agent không giải quyết xong trong
 - Agent phải điền đủ các trường của ticket.
 - Phải có validator chấm tự động nội dung ticket của agent viết.
 - Agent phải trả lời đúng trạng thái của đúng ticket nếu khách hỏi lại.
+- Phản hồi văn bản của nhân viên phải gắn với ticket và truy xuất được qua `ticket_id` + xác minh số điện thoại, **độc lập với `session_id`** của widget: khách mở phiên mới hoặc thiết bị khác vẫn đọc được. Chỉ nội dung phản hồi dành cho khách được trả về; ghi chú nội bộ và thông tin vận hành của nhân viên không được lộ.
 
 ### 3.6.b. Tiêu chí chấp nhận
 
@@ -388,6 +389,7 @@ Với khiếu nại hoặc yêu cầu mà agent không giải quyết xong trong
 4. Không có ticket trùng trên kịch bản khách nhắn lại cùng vấn đề.
 5. 100% lần chuyển trạng thái không hợp lệ bị chặn và ghi log.
 6. 100% khách hỏi tiến độ ticket được trả lời đúng trạng thái hiện tại của ticket đang hỏi.
+7. 100% phản hồi của nhân viên truy xuất được từ một phiên chat mới khi khách cung cấp đúng `ticket_id` và số điện thoại; 0 ghi chú nội bộ bị lộ.
 
 ### 3.6.c. Loại kịch bản kiểm thử
 
@@ -401,6 +403,7 @@ Với khiếu nại hoặc yêu cầu mà agent không giải quyết xong trong
 | EV-TICKET-06 | Agent tạo ticket thiếu trường bắt buộc hoặc tóm tắt vấn đề vượt quá 300 ký tự | validator phát hiện ticket không hợp lệ, không tạo ticket được ||
 | EV-TICKET-07 | Khách có nhiều ticket và hỏi tiến độ một ticket theo nội dung | lấy đúng ticket, trả đúng trạng thái hiện tại của ticket đó, không nhầm với ticket khác; lấy mọi ticket liên quan nếu nội dung trùng lấp; hỏi thêm thông tin nếu nội dung mơ hồ ||
 | EV-TICKET-08 | Agent cố chuyển ticket sang trạng thái không hợp lệ khác ngoài việc đóng ticket (ví dụ từ closed sang open)| vẫn bị chặn và ghi trace đầy đủ ||
+| EV-TICKET-09 | Nhân viên trả lời ticket; khách mở phiên chat mới (hoặc thiết bị khác) rồi hỏi lại bằng mã ticket + số điện thoại | agent trả đúng nội dung phản hồi của nhân viên, không phụ thuộc phiên cũ; không lộ ghi chú nội bộ hay lịch sử thông báo | Phiên mới có `session_id` mới; không dùng lại lịch sử chat cũ |
 
 ### 3.7. Bộ nhớ hội thoại nhiều lượt và hồ sơ khách quay lại
 

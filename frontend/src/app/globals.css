@@ -2,22 +2,268 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ---------------------------------------------------------------------------
+ * BizCare design tokens — clean modern SaaS.
+ *
+ * One palette, two light conditions: crisp slate light mode by day, crisp
+ * slate dark mode by night. A single clear blue accent carries every
+ * interactive signal; everything else is ink, hairline border and surface.
+ *
+ * IMPORTANT: `:root` must NOT declare `color-scheme`. `/widget` renders in an
+ * iframe on customers' light pages, and a `color-scheme: dark` on the root
+ * makes Chromium paint an opaque black canvas around the widget. Each canvas
+ * opts in to its own scheme instead (`.bizcare-canvas`, `.bizcare-widget`).
+ * ------------------------------------------------------------------------- */
 :root {
-  --foreground-rgb: 0, 0, 0;
-  --background-start-rgb: 249, 250, 251;
-  --background-end-rgb: 255, 255, 255;
+  /* Surfaces */
+  --surface-canvas: #f8fafc;
+  --surface-canvas-rgb: 248 250 252;
+  --surface: #ffffff;
+  --surface-rgb: 255 255 255;
+  --surface-subtle: #f1f5f9;
+  --surface-subtle-rgb: 241 245 249;
+  --surface-elevated: #ffffff;
+  --surface-elevated-rgb: 255 255 255;
+
+  /* Lines */
+  --border-hairline: #e2e8f0;
+  --border-hairline-rgb: 226 232 240;
+  --border-strong: #cbd5e1;
+  --border-strong-rgb: 203 213 225;
+
+  /* Ink */
+  --text-primary: #0f172a;
+  --text-primary-rgb: 15 23 42;
+  --text-secondary: #475569;
+  --text-secondary-rgb: 71 85 105;
+  --text-muted: #64748b;
+  --text-muted-rgb: 100 116 139;
+
+  /* Accent: clean modern blue */
+  --accent: #2563eb;
+  --accent-rgb: 37 99 235;
+  --accent-hover: #1d4ed8;
+  --accent-hover-rgb: 29 78 216;
+  --accent-ink: #1d4ed8;
+  --accent-ink-rgb: 29 78 216;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --accent-ring: rgba(37, 99, 235, 0.35);
+  --on-accent: #ffffff;
+  --on-accent-rgb: 255 255 255;
+
+  /* Status ink — every step clears WCAG AA (>= 4.5:1) on surface */
+  --status-urgent: #dc2626;
+  --status-urgent-rgb: 220 38 38;
+  --status-high: #b45309;
+  --status-high-rgb: 180 83 9;
+  --status-success: #15803d;
+  --status-success-rgb: 21 128 61;
+  --status-info: #0369a1;
+  --status-info-rgb: 3 105 161;
+  --status-neutral: #475569;
+  --status-neutral-rgb: 71 85 105;
+
+  --shadow-popover: 0 4px 12px -2px rgba(15, 23, 42, 0.1),
+    0 20px 40px -12px rgba(15, 23, 42, 0.2);
+
+  --foreground-rgb: 15, 23, 42;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --foreground-rgb: 255, 255, 255;
-    --background-start-rgb: 9, 9, 11;
-    --background-end-rgb: 24, 24, 27;
+    /* Four distinct slate elevation tiers so nested cards never merge. */
+    --surface-canvas: #0b1120;
+    --surface-canvas-rgb: 11 17 32;
+    --surface: #131c2e;
+    --surface-rgb: 19 28 46;
+    --surface-subtle: #1c283d;
+    --surface-subtle-rgb: 28 40 61;
+    --surface-elevated: #1e293b;
+    --surface-elevated-rgb: 30 41 59;
+
+    --border-hairline: #283548;
+    --border-hairline-rgb: 40 53 72;
+    --border-strong: #3d4f69;
+    --border-strong-rgb: 61 79 105;
+
+    --text-primary: #f8fafc;
+    --text-primary-rgb: 248 250 252;
+    --text-secondary: #cbd5e1;
+    --text-secondary-rgb: 203 213 225;
+    --text-muted: #94a3b8;
+    --text-muted-rgb: 148 163 184;
+
+    --accent: #3b82f6;
+    --accent-rgb: 59 130 246;
+    --accent-hover: #2563eb;
+    --accent-hover-rgb: 37 99 235;
+    --accent-ink: #60a5fa;
+    --accent-ink-rgb: 96 165 250;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --accent-ring: rgba(59, 130, 246, 0.42);
+    --on-accent: #ffffff;
+    --on-accent-rgb: 255 255 255;
+
+    --status-urgent: #f87171;
+    --status-urgent-rgb: 248 113 113;
+    --status-high: #fbbf24;
+    --status-high-rgb: 251 191 36;
+    --status-success: #4ade80;
+    --status-success-rgb: 74 222 128;
+    --status-info: #38bdf8;
+    --status-info-rgb: 56 189 248;
+    --status-neutral: #94a3b8;
+    --status-neutral-rgb: 148 163 184;
+
+    --shadow-popover: 0 8px 24px -4px rgba(0, 0, 0, 0.48),
+      0 20px 44px -12px rgba(0, 0, 0, 0.64);
+
+    --foreground-rgb: 248, 250, 252;
   }
+}
+
+html,
+body {
+  /* Never paint an opaque background here: the widget iframe relies on a
+   * transparent canvas in any OS theme. Screens opt into --surface-canvas. */
+  background: transparent;
 }
 
 body {
   color: rgb(var(--foreground-rgb));
-  background: rgb(var(--background-start-rgb));
   font-feature-settings: "rlig" 1, "calt" 1;
+}
+
+/* The embedded widget is intentionally light-on-paper. Keep native controls
+ * (selects, scrollbars, autofill) in the same colour scheme. */
+.bizcare-widget {
+  color-scheme: light;
+}
+
+.bizcare-widget ::-webkit-scrollbar {
+  width: 6px;
+}
+
+.bizcare-widget ::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.16);
+}
+
+.bizcare-widget ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------------------------------------------------------------------------
+ * App canvas (used by UiCanvas / AuroraBackground): one clean, solid surface.
+ * No grain, no gradient split — the canvas must stay quiet behind content.
+ * `color-scheme` lives here (and only here) so native controls follow the
+ * app theme without leaking into the transparent /widget root.
+ * ------------------------------------------------------------------------- */
+.bizcare-canvas {
+  background-color: var(--surface-canvas);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  .bizcare-canvas {
+    color-scheme: dark;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Slim, theme-aware scrollbars.
+ * `color-scheme` on the canvas gives Firefox + native controls the right
+ * palette; the webkit rules keep Chrome/Edge on a 10px hairline rail instead
+ * of the default 17px white Windows bar on a dark pane. No smooth-scroll
+ * inertia: the mouse wheel must track the hand.
+ * ------------------------------------------------------------------------- */
+.bizcare-scroll,
+.bizcare-scroll-y {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  overscroll-behavior: contain;
+}
+
+.bizcare-scroll-y {
+  overflow-y: auto;
+}
+
+.bizcare-scroll::-webkit-scrollbar,
+.bizcare-scroll-y::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.bizcare-scroll::-webkit-scrollbar-track,
+.bizcare-scroll-y::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.bizcare-scroll::-webkit-scrollbar-thumb,
+.bizcare-scroll-y::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  /* Keep the visible thumb ~4px: padding + border-radius shrink it inside
+   * the 10px hit area, so it reads as a hairline rather than a bar. */
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+.bizcare-scroll::-webkit-scrollbar-thumb:hover,
+.bizcare-scroll-y::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-muted);
+}
+
+.bizcare-scroll::-webkit-scrollbar-corner,
+.bizcare-scroll-y::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Hidden scrollbar for horizontal tab strips. */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes bizcare-dot-wave {
+  0%, 20% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-1.5px);
+  }
+  80%, 100% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+}
+
+.bizcare-dot {
+  display: inline-block;
+  animation: bizcare-dot-wave 1.2s ease-in-out infinite;
+}
+
+/* Honour the user's motion preference: no drift, no shimmer, no entrances. */
+@media (prefers-reduced-motion: reduce) {
+  .bizcare-dot,
+  .animate-shimmer,
+  .animate-enter,
+  .animate-popover,
+  .animate-drawer,
+  .animate-ping,
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
 }

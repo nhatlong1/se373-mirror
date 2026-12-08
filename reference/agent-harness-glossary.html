@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Glossary — Agent &amp; Harness</title>
+  <link rel="stylesheet" href="../assets/course.css" />
+</head>
+<body>
+  <main class="lesson">
+    <p class="kicker">Reference · Agent &amp; Harness</p>
+    <h1>Glossary — Agent, Harness và các lớp bảo vệ</h1>
+    <p class="lede">
+      Từ vựng chuẩn dùng xuyên suốt các bài học. Mỗi mục là một khái niệm nén, đủ để dùng lại khi đọc code
+      hoặc khi bảo vệ đồ án. Thuật ngữ tiếng Anh được giữ nguyên khi là tên riêng hoặc khái niệm kỹ thuật.
+    </p>
+
+    <p class="source">
+      Nguồn nền: đề bài BizCare §1.1, §4.2; <a href="../RESOURCES.md">RESOURCES.md</a>;
+      tài liệu OpenCode (Agents, Tools, Permissions, Skills, MCP); Anthropic — Building effective agents.
+    </p>
+
+    <hr />
+
+    <h2>1. Nền tảng</h2>
+
+    <p><span class="term">Agent</span> — Hệ thống trong đó model dùng tool, tri thức và bộ nhớ để theo đuổi một mục tiêu qua nhiều bước, có thể tự quyết định bước tiếp theo. Trong đồ án: BizCare là agent CSKH; OpenCode là coding agent.</p>
+
+    <p><span class="term">Model</span> — Phần sinh văn bản/quyết định (LLM). Model không tự đọc file, gọi API hay nhớ hội thoại; nó chỉ nhận context và trả output.</p>
+
+    <p><span class="term">Harness</span> — Toàn bộ phần mềm bao quanh model để biến output thành hành động an toàn: workflow, tool, tri thức, bộ nhớ, guardrail, quan sát. Là phần quyết định sản phẩm khác nhau thế nào khi dùng cùng một model.</p>
+
+    <p><span class="term">Workflow</span> — Chuỗi bước được code-orchestrate theo đường đi định trước. Model có thể quyết định bên trong một bước, nhưng không tự đổi thứ tự tổng thể. BizCare dùng workflow.</p>
+
+    <p><span class="term">Agent loop</span> — Vòng lặp để model tự quyết định gọi tool nào, bao nhiêu lần, dừng khi nào. OpenCode dùng agent loop cho tác vụ coding mở.</p>
+
+    <p><span class="term">Tool</span> — Hành động có schema mà model được phép gọi: đọc file, chạy shell, tra đơn, tạo ticket. Tool phải có mô tả, tham số, timeout và giới hạn quyền.</p>
+
+    <p><span class="term">Skill</span> — Gói hướng dẫn tái sử dụng cho một loại việc, thường là <code>SKILL.md</code>. Skill không phải tool: nó dạy <em>cách làm</em>, không mở thêm quyền thực thi.</p>
+
+    <p><span class="term">Session</span> — Một phiên làm việc có danh tính và lịch sử. BizCare: phiên chat của khách. OpenCode: phiên làm việc của developer, có thể chứa subagent.</p>
+
+    <p><span class="term">Context</span> — Phần thông tin được đưa vào một lần gọi model: chỉ dẫn, lịch sử, kết quả tool, tài liệu truy xuất. Context là tài nguyên hữu hạn; harness phải chọn lọc.</p>
+
+    <p><span class="term">Compaction</span> — Nén lịch sử/context khi vượt ngưỡng, giữ lại thông tin cần thiết để tiếp tục việc. BizCare nén hội thoại; OpenCode có các agent nội bộ cho compaction/title/summary.</p>
+
+    <h2>2. BizCare</h2>
+
+    <p><span class="term">Workspace</span> — Một doanh nghiệp thuê (tenant). Là đơn vị cách ly cho tri thức, hồ sơ khách, ticket, trace và cấu hình agent.</p>
+
+    <p><span class="term">Orchestrator</span> — Workflow tổng một entrypoint cho mọi tin nhắn: load context → classify → route → review → deliver. Nằm trong <code>agents/orchestrator/</code>.</p>
+
+    <p><span class="term">Checkpoint</span> — Ảnh chụp state của workflow được lưu bền vững (SQLite). Cho phép dừng ở chỗ chờ duyệt và chạy tiếp sau restart.</p>
+
+    <p><span class="term">Interrupt</span> — Cơ chế dừng graph tại một node để chờ quyết định con người, rồi resume bằng <code>Command(resume=...)</code>. BizCare dùng cho xác nhận ghi và duyệt câu trả lời.</p>
+
+    <p><span class="term">Human-in-the-loop (HITL)</span> — Con người nằm trong vòng quyết định. BizCare có hai lớp: khách xác nhận thao tác ghi; nhân viên duyệt câu trả lời nhạy cảm.</p>
+
+    <p><span class="term">Confirmation gate</span> — Cổng deterministic bắt buộc khách xác nhận rõ ràng trước khi tool ghi chạy. Không phụ thuộc vào việc model “hiểu đúng”.</p>
+
+    <p><span class="term">Reviewer</span> — Agent chỉ-đọc kiểm tra bản nháp trước khi gửi: chính sách, căn cứ, giọng thương hiệu, an toàn. Không có tool ghi/gửi; trả <code>ReplyReview</code> có cấu trúc.</p>
+
+    <p><span class="term">RAG</span> — Retrieval-Augmented Generation: truy xuất đoạn tri thức liên quan rồi đưa vào context để model trả lời có căn cứ.</p>
+
+    <p><span class="term">Retrieved chunk</span> — Đoạn tri thức đã index, vượt ngưỡng liên quan, kèm <code>doc_id</code>, mục, phiên bản để trích dẫn và truy vết.</p>
+
+    <p><span class="term">Citation verifier</span> — Kiểm tra bằng code: trích dẫn có đúng là đoạn nguyên văn trong tài liệu không, các con số trong câu trả lời có khớp nguồn không. Sai thì sửa hoặc trả “chưa có thông tin”.</p>
+
+    <p><span class="term">Insufficient knowledge</span> — Kết quả bình thường khi không đoạn nào vượt ngưỡng liên quan. Đầu ra là “chưa có thông tin” + đề nghị ticket, không phải lỗi.</p>
+
+    <p id="trace"><span class="term">Trace</span> — Bản ghi có cấu trúc của một lượt chạy: node, intent, tool call, review, token, cost. Là bằng chứng để debug và chấm điểm. Một run có thể có nhiều dòng trace (workflow, uc03, review_decision, channel_send).</p>
+
+    <p id="run-id"><span class="term">Run ID</span> — Mã duy nhất cho một tin nhắn/lượt xử lý. Nhiều dòng trace có thể cùng <code>run_id</code> và được ghép lại khi đọc; thứ tự dòng là thứ tự append, không chắc là thứ tự nhân quả.</p>
+
+    <p><span class="term">Customer profile</span> — Hồ sơ khách quay lại: tên gọi, cách xưng hô, dịch vụ thường dùng, lịch sử ticket. Có allowlist, tách theo workspace, hết hạn sau 30 ngày, có API xem/xóa và audit log.</p>
+
+    <p><span class="term">PII masking</span> — Che dữ liệu cá nhân nhạy cảm trước khi lưu memory, log hoặc trace. Lớp này chạy trước khi model/tool nhìn thấy dữ liệu cần che.</p>
+
+    <h2>3. OpenCode</h2>
+
+    <p><span class="term">Primary agent</span> — Agent chính của một phiên, nhận yêu cầu người dùng và điều phối công việc. OpenCode có các primary built-in như Build và Plan.</p>
+
+    <p><span class="term">Subagent</span> — Agent con chạy trong session riêng, context mới, thường ở chế độ nền; trả báo cáo về cho agent cha. Dùng cho khám phá, review, việc tách biệt.</p>
+
+    <p><span class="term">Permission rule</span> — Bộ ba <code>action</code> / <code>resource</code> / <code>effect</code> với <code>allow | ask | deny</code>. Rule khớp cuối cùng thắng; mặc định là <code>ask</code>.</p>
+
+    <p><span class="term">MCP server</span> — Model Context Protocol server cung cấp tool, prompt, resource bên ngoài. OpenCode kết nối qua stdio hoặc HTTP, có OAuth và permission riêng.</p>
+
+    <p><span class="term">Code Mode</span> — Cách OpenCode gom tool vào một runtime JavaScript (<code>execute</code>) để gọi song song và xử lý kết quả mà không đưa mọi giá trị trung gian vào context.</p>
+
+    <p><span class="term">Worktree</span> — Bản checkout riêng của cùng repo, cho phép session làm việc tách biệt mà không ảnh hưởng checkout chính.</p>
+
+    <p><span class="term">Background service</span> — Tiến trình dùng chung của OpenCode giữ session, config, plugin, permission và tool execution; TUI/CLI là client kết nối vào.</p>
+
+    <h2 id="subagent">4. Subagent &amp; bộ nhớ</h2>
+
+    <p><span class="term">Subagent</span> — Agent con chạy trong một session riêng với context mới, thường ở chế độ nền; nhận một prompt đầy đủ từ agent cha và trả báo cáo khi xong. OpenCode mặc định chỉ cho lồng một cấp.</p>
+
+    <p><span class="term">Delegation</span> — Hành vi giao việc: agent cha gọi tool <code>subagent</code> với agent ID, mô tả ngắn và prompt đầy đủ; con chạy độc lập, cha tiếp tục việc của mình.</p>
+
+    <p><span class="term">Fresh context</span> — Context của subagent bắt đầu mới, không thừa hưởng lịch sử của cha. Đây là điểm mạnh (cách ly, gọn) và điểm yếu (phải kể lại đủ thông tin trong prompt).</p>
+
+    <p><span class="term">KV cache</span> — Bộ nhớ lưu key/value của attention cho các token đã xử lý, để không tính lại từ đầu. KV cache tăng theo số token và theo số sequence đang chạy song song.</p>
+
+    <p><span class="term">GQA / MQA</span> — Grouped/ Multi-Query Attention: nhiều query head dùng chung ít KV head hơn, làm KV cache nhỏ hơn nhiều so với MHA. Khi ước lượng bộ nhớ, dùng số <em>KV head</em>, không phải số query head.</p>
+
+    <p><span class="term">Model weights</span> — Trọng số của model, được nạp một lần ở inference server. Tạo subagent không nhân bản weights; chỉ tạo thêm một sequence/context mới.</p>
+
+    <p><span class="term">Active sequence</span> — Một chuỗi đang được model xử lý. Mỗi subagent đang chạy là một active sequence (và một KV cache) riêng.</p>
+
+    <p><span class="term">Heap snapshot</span> — Ảnh chụp bộ nhớ của tiến trình (OpenCode có <code>opencode debug heap-dump</code>). Dùng để phân biệt bộ nhớ ứng dụng (session, message, tool output) với bộ nhớ model/KV cache.</p>
+
+    <h2>5. Hai kiểu harness</h2>
+
+    <p><span class="term">Vertical harness</span> — Harness chuyên sâu cho một ngành/một quy trình: BizCare cho CSKH đa tenant. Đổi lại: ít linh hoạt ngoài miền, nhưng kiểm soát và đo lường rất chặt.</p>
+
+    <p><span class="term">Horizontal harness</span> — Harness tổng quát cho nhiều loại việc: OpenCode cho coding. Đổi lại: linh hoạt cao, nhưng an toàn dựa nhiều vào permission và phán đoán của người dùng.</p>
+
+    <div class="callout teal">
+      <p><strong>Câu chốt:</strong> cùng một model, khác harness thì khác sản phẩm. Harness mới là thứ trường tồn; model có thể thay.</p>
+    </div>
+
+    <div class="footer">
+      <p><a href="../lessons/0001-agent-harness-bizcare-vs-opencode.html">Bài 1: Agent = Model + Harness</a> ·
+      <a href="../lessons/0002-subagent-delegation-and-memory.html">Bài 2: Subagent &amp; bộ nhớ</a> ·
+      <a href="../lessons/0003-reading-a-trace.html">Bài 3: Đọc trace</a> ·
+      <a href="trace-cheatsheet.html">Trace cheat sheet</a></p>
+      <p><a href="../RESOURCES.md">Danh sách nguồn</a> · <a href="../MISSION.md">Mission</a></p>
+      <p>Nếu một định nghĩa chưa rõ, hỏi lại teacher (agent) — đây là glossary sống, sẽ được chỉnh khi hiểu sâu hơn.</p>
+    </div>
+  </main>
+</body>
+</html>

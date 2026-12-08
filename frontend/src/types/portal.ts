@@ -128,6 +128,59 @@ export interface OperationHandle {
   submitted_at: string;
 }
 
+export interface ReconcileResponse {
+  workspace_id?: string | null;
+  actor: string;
+  stats: {
+    documents_checked?: number;
+    resumed_stored?: number;
+    repaired_active?: number;
+    skipped_in_flight?: number;
+    purged_retracted?: number;
+    [key: string]: unknown;
+  };
+}
+
+export type KnowledgeQueryMethod = "hybrid" | "dense" | "sparse";
+
+export interface KnowledgeQueryRequest {
+  query_text: string;
+  top_k?: number;
+  relevance_threshold?: number | null;
+  prefetch_limit?: number;
+  method?: KnowledgeQueryMethod;
+  task?: string;
+  coalesce?: boolean;
+  max_chunks_per_doc?: number;
+}
+
+export interface RetrievedChunkMetadata {
+  doc_id: string;
+  title: string;
+  version: number;
+  location: string;
+  heading_path?: string[];
+  chunk_index: number;
+  chunk_count: number;
+  page_content: string;
+  is_staging?: boolean;
+  [key: string]: unknown;
+}
+
+export interface RetrievedChunk {
+  similarity: number;
+  fused_rank: number;
+  coalesced_chunk_indices?: number[];
+  chunk_metadata: RetrievedChunkMetadata;
+}
+
+export interface KnowledgeQueryResult {
+  workspace_id: string;
+  status: "RETRIEVED" | "INSUFFICIENT_KNOWLEDGE" | string;
+  relevance_threshold: number;
+  chunks: RetrievedChunk[];
+}
+
 export interface OperationEvent {
   op_id: string;
   parent_id?: string | null;

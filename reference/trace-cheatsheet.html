@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference — Trace cheat sheet</title>
+  <link rel="stylesheet" href="../assets/course.css" />
+</head>
+<body>
+  <main class="lesson">
+    <p class="kicker">Reference · Observability</p>
+    <h1>Trace cheat sheet — đọc một run trong 60 giây</h1>
+    <p class="lede">
+      Bản nén của <a href="../lessons/0003-reading-a-trace.html">Bài 3</a>. Dùng khi cần mở một
+      <code>run_id</code> và trả lời nhanh: ai làm, đi qua đâu, dựa vào gì, ai duyệt, khách thấy gì, tốn bao nhiêu.
+    </p>
+
+    <h2>1. Bốn loại dòng trong một run</h2>
+    <table>
+      <thead>
+        <tr><th>Loại</th><th>Ai ghi</th><th>Field chính</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>workflow</code></td><td>Orchestrator</td><td><code>intent</code>, <code>nodes</code>, <code>retrieval</code>, <code>uc08_review</code>, <code>final_response</code></td></tr>
+        <tr><td><code>uc03</code></td><td>UC-03 agent</td><td><code>tool_calls</code>, <code>ticket_branch</code>, <code>nodes_executed</code>, token</td></tr>
+        <tr><td><code>review_decision</code></td><td>Staff review</td><td><code>review.status</code>, <code>nodes</code> (<code>await_review</code>, <code>deliver</code>)</td></tr>
+        <tr><td><code>channel_send</code></td><td>Channel adapter</td><td><code>tool_calls[].output.status</code> (sent / blocked / failed)</td></tr>
+      </tbody>
+    </table>
+    <p class="source">Gom theo <code>run_id</code>; sắp theo <code>timestamp</code>. Thứ tự dòng trong file là thứ tự append.</p>
+
+    <h2>2. Sáu câu hỏi</h2>
+    <table>
+      <thead>
+        <tr><th>Câu hỏi</th><th>Xem</th><th>Dấu hiệu cần chú ý</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>Ai xử lý?</strong></td><td><code>handler</code>, <code>intent</code>, <code>route</code></td><td>Workflow line là nguồn route; dòng uc03 có thể có intent riêng.</td></tr>
+        <tr><td><strong>Đi qua đâu?</strong></td><td><code>nodes</code> / <code>nodes_executed</code></td><td><code>paused</code> = đang chờ người; latency cao ở đâu.</td></tr>
+        <tr><td><strong>Bằng chứng gì?</strong></td><td><code>tool_calls</code>, <code>retrieval</code>, <code>ticket_branch</code></td><td>Args/output có khớp câu trả lời; citation nào được dùng.</td></tr>
+        <tr><td><strong>Reviewer quyết gì?</strong></td><td><code>uc08_review.rounds</code>, <code>final_verdict</code></td><td><code>revise</code> + findings; <code>approve</code> chưa chắc đã gửi.</td></tr>
+        <tr><td><strong>Khách thấy gì?</strong></td><td><code>final_response</code>, <code>review_decision.review</code></td><td><code>final_response</code> có thể là holding reply.</td></tr>
+        <tr><td><strong>Tốn bao nhiêu?</strong></td><td><code>token_usage</code> từng dòng, cost</td><td>Cộng tất cả; token 0 có thể là điểm mù.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>3. Ba câu trả lời dễ nhầm</h2>
+    <table>
+      <thead>
+        <tr><th>Câu trả lời</th><th>Field</th><th>Khi nào</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Bản nháp reviewer đã duyệt</td><td><code>uc08_review.final_reply</code></td><td>Sau khi approve; dùng để đối chiếu</td></tr>
+        <tr><td>Câu khách thấy ngay</td><td><code>final_response</code> (workflow)</td><td>Khi <code>open_review</code> thay draft bằng holding reply</td></tr>
+        <tr><td>Quyết định của nhân viên</td><td><code>review_decision.review</code></td><td>Sau khi <code>await_review</code> resume</td></tr>
+      </tbody>
+    </table>
+
+    <h2>4. Ba điểm mù</h2>
+    <ul>
+      <li><strong>Token 0 ≠ không có LLM.</strong> Callback có thể bỏ sót usage; đọc thêm latency và review rounds.</li>
+      <li><strong>Intent mỗi dòng có thể khác.</strong> Workflow line quyết định route; đừng lấy một dòng agent rồi kết luận.</li>
+      <li><strong>Thứ tự file ≠ thứ tự nhân quả.</strong> <code>review_decision</code> có thể được ghi sau vài phút.</li>
+    </ul>
+
+    <h2>5. Lệnh đọc nhanh</h2>
+    <pre><code>python assets/trace_reader.py --workspace moc-mien-florist --run run-a85bcae4d6b0
+python assets/trace_reader.py --workspace moc-mien-florist --run run-dfccc33e844b --full</code></pre>
+
+    <div class="callout teal">
+      <p><strong>Case mẫu:</strong> <code>run-a85bcae4d6b0</code> — khiếu nại, 3 dòng, reviewer approve nhưng
+      khách thấy holding reply; nhân viên duyệt sau 2 phút 23 giây. Tổng 43.343 token (~$0,0076).</p>
+    </div>
+
+    <div class="footer">
+      <p><a href="../lessons/0003-reading-a-trace.html">Bài 3: Đọc trace</a> ·
+      <a href="agent-harness-glossary.html#trace">Glossary — Trace</a> ·
+      <a href="../RESOURCES.md">Nguồn tham khảo</a></p>
+      <p>Reference · Teaching workspace của BizCare · Trace đã được PII-mask trước khi ghi đĩa.</p>
+    </div>
+  </main>
+</body>
+</html>

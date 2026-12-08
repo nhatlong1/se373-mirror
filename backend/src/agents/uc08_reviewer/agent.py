@@ -35,7 +35,7 @@ from schemas.reply_review import (
     ReviewVerdict,
 )
 from security.agent_guard import detect_sensitive_pii
-from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts
+from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts, grounding_evidence
 from tools.money_guard import clauses, find_money_promises
 from tools.workspace import workspace_urls
 from utils.pii_mask import detect_pii
@@ -109,6 +109,15 @@ def _find_exact_slice(draft: str, needle: str) -> str | None:
     if idx != -1:
         return draft[idx : idx + len(needle)]
     return None
+
+
+def _is_already_masked(text: str) -> bool:
+    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[REDACTED_PHONE]`).
+
+    A reviewer finding about such a span is a false positive: the customer sees no raw PII.
+    """
+    low = (text or "").lower()
+    return "xxx" in low or "***" in low or "[redacted" in low or "…" in low
 
 
 def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
@@ -324,6 +333,8 @@ class ReviewerAgent:
             llm_findings = self._run_llm_review(ctx)
             existing_rules_spans = {(f.rule, f.span) for f in findings}
             for lf in llm_findings:
+                if lf.rule == "safety" and _is_already_masked(lf.span):
+                    continue
                 exact = _find_exact_slice(draft, lf.span.strip())
                 if exact and (lf.rule, exact) not in existing_rules_spans:
                     findings.append(
@@ -341,6 +352,8 @@ class ReviewerAgent:
         validated_findings: list[ReviewFinding] = []
         seen: set[tuple[str, str]] = set()
         for f in findings:
+            if f.rule == "safety" and _is_already_masked(f.span):
+                continue
             exact_span = _snap_span_to_draft(f.span, draft)
             if not exact_span or exact_span not in draft:
                 continue
@@ -484,7 +497,14 @@ class ReviewerAgent:
         if not (ctx.rag_chunks or ctx.tool_outputs):
             return findings
 
-        facts = _Facts([*ctx.tool_outputs, *ctx.rag_chunks, ctx.customer_message])
+        facts = _Facts(
+            grounding_evidence(
+                ctx.workspace_id,
+                ctx.tool_outputs,
+                rag_chunks=ctx.rag_chunks,
+                verified_info=ctx.verified_info,
+            )
+        )
         day_months = {(d, m) for d, m, _ in facts.dates}
 
         for m_money in MONEY.finditer(draft):
@@ -743,7 +763,7 @@ class ReviewerAgent:
                     )
                 )
 
-        detected_map = detect_sensitive_pii(draft)
+        detected_map = detect_sensitive_pii(draft, spans=pii_spans)
         for lbl, values in detected_map.items():
             if lbl not in (
                 "cccd",
@@ -1009,17 +1029,31 @@ def default_reviser(
                         f"Dạ {repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
                     )
             elif finding.rule == "grounded" and finding.span in repaired:
-                facts = _Facts([*ctx.tool_outputs, *ctx.rag_chunks])
+                facts = _Facts(
+                    grounding_evidence(
+                        ctx.workspace_id,
+                        ctx.tool_outputs,
+                        rag_chunks=ctx.rag_chunks,
+                        verified_info=ctx.verified_info,
+                    )
+                )
                 if MONEY.fullmatch(finding.span.strip()) and facts.amounts:
                     true_amt = sorted(n for n in facts.amounts if n >= 1000)
                     if true_amt:
                         formatted = f"{true_amt[0]:,}đ".replace(",", ".")
                         repaired = repaired.replace(finding.span, formatted, 1)
                         continue
-                repaired = (
-                    "Dạ hiện tại em chưa có thông tin chi tiết về nội dung này trong tài liệu hệ thống. "
-                    "Anh/chị cho em xin số điện thoại để em tạo ticket chuyển nhân viên tư vấn chính xác cho anh/chị ạ."
-                )
+                # Non-destructive repair: drop only the clause carrying the unsupported fact and
+                # keep the rest of the reply intact — notably a verified ticket/order code, which
+                # the customer must still receive (BizCare §3.6.a duplicate-ticket rule).
+                kept = [cl for cl in clauses(repaired) if finding.span not in cl]
+                repaired = ". ".join(kept).strip()
+                if not repaired:
+                    repaired = (
+                        "Dạ hiện tại em chưa có thông tin chi tiết về nội dung này trong tài liệu hệ thống. "
+                        "Anh/chị cho em xin số điện thoại để em tạo ticket "
+                        "chuyển nhân viên tư vấn chính xác cho anh/chị ạ."
+                    )
         return repaired
 
     return _revise

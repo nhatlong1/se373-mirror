@@ -30,22 +30,94 @@ export const HOST_EVENTS = {
   LAYOUT: "BIZCARE_HOST_LAYOUT",
 } as const;
 
+/** Chữ cố định trên Staff Inbox (P3-T14) */
+export const STAFF_UI_TEXT = {
+  LOGIN_TITLE: "Đăng nhập Staff Inbox",
+  LOGIN_SUBTITLE: "Dành cho nhân viên CSKH hoặc chủ doanh nghiệp.",
+  USERNAME_LABEL: "Tên đăng nhập",
+  PASSWORD_LABEL: "Mật khẩu",
+  LOGIN_BUTTON: "Đăng nhập",
+  LOGGING_IN: "Đang đăng nhập...",
+  LOGIN_FAILED: "Đăng nhập thất bại",
+  ROLE_FORBIDDEN: "Tài khoản này không có quyền truy cập Staff Inbox.",
+  SESSION_CHECKING: "Đang kiểm tra phiên đăng nhập...",
+  LOGOUT: "Đăng xuất",
+  TAB_TICKETS: "Ticket",
+  TAB_REVIEWS: "Duyệt phản hồi",
+  TAB_TRACES: "Tiến trình Agent",
+  TAB_ARIA_LABEL: "Khu vực làm việc của Staff Inbox",
+  TRACE_PANEL_TITLE: "Tiến trình & kết quả xử lý",
+  TRACE_PANEL_DESC:
+    "Mỗi tin nhắn của khách là một lượt xử lý: các bước đã chạy, công cụ đã dùng, bước kiểm duyệt và chi phí. Chỉ hiện dữ liệu của doanh nghiệp đang chọn.",
+  REPLY_TITLE: "Phản hồi khách hàng",
+  REPLY_PLACEHOLDER: "Nhập nội dung phản hồi gửi khách...",
+  REPLY_NOTIFY: "Gửi ngay cho khách (widget/Messenger trong 24h)",
+  REPLY_BUTTON: "Gửi phản hồi",
+  REPLY_SENDING: "Đang gửi...",
+  REPLY_SENT: "Đã gửi phản hồi cho khách.",
+  REPLY_CLOSED: "Ticket đã đóng: không thể phản hồi. Hãy tạo ticket mới nếu khách còn vấn đề.",
+  OPEN_TRACE: "Xem tiến trình đầy đủ",
+  NO_CONVERSATION: "Ticket này chưa có hội thoại để mở trace.",
+  TRACE_CONVERSATION_FILTER: "Đang lọc theo hội thoại",
+  CLEAR_FILTER: "Bỏ lọc",
+} as const;
+
+/** Account popover + session management (Part 1) */
+export const SESSION_UI_TEXT = {
+  TITLE: "Phiên đăng nhập",
+  SUBTITLE: "Các thiết bị đang đăng nhập bằng tài khoản này.",
+  CURRENT_BADGE: "Thiết bị này",
+  REVOKE_OTHERS: "Đăng xuất thiết bị khác",
+  CONFIRM_PROMPT:
+    "Đăng xuất tất cả các thiết bị khác? Thiết bị này vẫn được giữ đăng nhập.",
+  CONFIRM: "Xác nhận",
+  CANCEL: "Hủy",
+  EMPTY: "Không tìm thấy phiên đăng nhập nào.",
+  LOADING: "Đang tải danh sách phiên...",
+  ERROR: "Không thể tải danh sách phiên đăng nhập.",
+  RETRY: "Thử lại",
+  SUCCESS: "Đã đăng xuất các thiết bị khác.",
+  REVOKED_NONE: "Không có thiết bị nào khác cần đăng xuất.",
+  REVOKING: "Đang đăng xuất...",
+  CREATED_LABEL: "Đăng nhập lúc",
+  EXPIRES_LABEL: "Hết hạn",
+} as const;
+
+/** Labels for the keyboard-operable account popover */
+export const ACCOUNT_UI_TEXT = {
+  OPEN_MENU: "Mở menu tài khoản",
+  MENU_LABEL: "Menu tài khoản",
+  ACCOUNT: "Tài khoản",
+  LOGOUT: "Đăng xuất",
+  LOGGING_OUT: "Đang đăng xuất...",
+} as const;
+
+/** Shortcut hint shown inside the ticket queue search box */
+export const SEARCH_SHORTCUT_LABEL = "⌘K";
+
+/** Generic accessible labels shared by the UI primitives */
+export const UI_LABELS = {
+  CLOSE: "Đóng",
+  CLOSE_NOTICE: "Đóng thông báo",
+} as const;
+
 /** Chữ cố định trên giao diện widget */
 export const UI_TEXT = {
   AI_NOTICE: "Bạn đang trò chuyện với trợ lý AI",
   TALK_TO_HUMAN: "Gặp nhân viên",
   TALK_TO_HUMAN_HINT: "Xem cách liên hệ nhân viên hỗ trợ",
-  ONLINE_STATUS: "Đang trực tuyến • Trợ lý AI",
+  ONLINE_STATUS: "Đang trực · Trợ lý AI",
   OFFLINE_STATUS: "Ngoại tuyến",
   MINIMIZE: "Thu nhỏ khung chat",
   OPEN_CHAT: "Mở khung chat hỗ trợ",
   CHAT_WINDOW_LABEL: "Khung chat hỗ trợ khách hàng",
   CHAT_LOG_LABEL: "Nội dung cuộc trò chuyện",
-  LOADING_CHAT: "Đang tải cuộc trò chuyện...",
+  EMPTY_CHAT: "Cuộc trò chuyện sẽ bắt đầu ở đây.",
   TYPING: "Trợ lý AI đang trả lời...",
-  INPUT_PLACEHOLDER: "Nhập tin nhắn...",
+  INPUT_PLACEHOLDER: "Nhắn cho trợ lý...",
   INPUT_LABEL: "Nội dung tin nhắn",
   SEND: "Gửi tin nhắn",
+  STOP: "Dừng trả lời",
   GENERIC_TITLE: "Hỗ trợ khách hàng",
 };
 

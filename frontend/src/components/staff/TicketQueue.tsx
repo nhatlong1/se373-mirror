@@ -1,16 +1,18 @@
 "use client";
+import { ChevronDown, Search } from "lucide-react";
 
 import React from "react";
 import {
-  CHANNEL_LABELS_VI,
-  PRIORITY_COLORS,
   PRIORITY_LABELS_VI,
-  STATUS_COLORS,
   STATUS_LABELS_VI,
   StaffTicketSummary,
   TicketPriority,
   TicketStatus,
 } from "@/types/staffTicket";
+import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { SkeletonLine } from "@/components/ui/Skeleton";
+import { cn } from "@/utils";
 
 interface TicketQueueProps {
   tickets: StaffTicketSummary[];
@@ -23,6 +25,8 @@ interface TicketQueueProps {
   searchTerm: string;
   onSearchChange: (search: string) => void;
   isLoading: boolean;
+  counts?: Partial<Record<TicketStatus, number>>;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 const STATUS_TABS: Array<{ id: TicketStatus | null; label: string }> = [
@@ -42,6 +46,39 @@ const PRIORITIES: Array<{ id: TicketPriority | null; label: string }> = [
   { id: "low", label: "Thấp" },
 ];
 
+/** Minimal status cue: colour the label text, no chip. */
+const STATUS_TEXT_COLOR: Record<TicketStatus, string> = {
+  open: "text-status-info",
+  in_progress: "text-accent-ink",
+  waiting_customer: "text-status-high",
+  resolved: "text-status-success",
+  closed: "text-ink-mute",
+};
+
+/**
+ * Glanceable timestamp: "Vừa xong", "12 phút", "14:05" (today),
+ * "Hôm qua", "03/01" (older).
+ */
+function formatQueueTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  if (diffMs >= 0 && diffMs < 60_000) return "Vừa xong";
+  if (diffMs >= 0 && diffMs < 60 * 60_000) {
+    return `${Math.floor(diffMs / 60_000)} phút`;
+  }
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (days <= 0) {
+    return date.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  }
+  if (days === 1) return "Hôm qua";
+  return date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit" });
+}
+
+const TOTAL_KEY = "__total";
+
 export function TicketQueue({
   tickets,
   selectedTicketId,
@@ -53,148 +90,273 @@ export function TicketQueue({
   searchTerm,
   onSearchChange,
   isLoading,
+  counts = {},
+  searchInputRef,
 }: TicketQueueProps) {
+  const totalCount = tickets.length;
+  const totalInCounts = Object.values(counts).reduce((sum, n) => sum + (n ?? 0), 0);
+
+  const filtersActive = statusFilter !== null || priorityFilter !== null || searchTerm.trim() !== "";
+  const resetFilters = () => {
+    onStatusFilterChange(null);
+    onPriorityFilterChange(null);
+    onSearchChange("");
+  };
+
   return (
-    <div className="flex flex-col h-full bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800">
-      {/* Header & Search */}
-      <div className="p-3.5 border-b border-zinc-200 dark:border-zinc-800 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-zinc-800 dark:text-zinc-100 uppercase tracking-wide">
-            Hàng đợi Ticket ({tickets.length})
+    <section
+      aria-label="Hàng đợi ticket"
+      className="flex h-full min-h-0 flex-1 flex-col border-r border-edgeHair bg-surface"
+    >
+      {/* Header: title + priority | search | status chips */}
+      <div className="shrink-0 space-y-2.5 border-b border-edgeHair bg-surface px-3.5 pb-2.5 pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[13px] font-semibold tracking-tight text-ink">
+            Hàng đợi Ticket ({totalCount})
           </h2>
-          {/* Priority filter */}
-          <select
-            value={priorityFilter || ""}
-            onChange={(e) =>
-              onPriorityFilterChange((e.target.value as TicketPriority) || null)
-            }
-            aria-label="Lọc theo mức độ cấp thiết"
-            className="text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-md px-2 py-1 text-zinc-700 dark:text-zinc-300 focus:outline-none focus:ring-1 focus:ring-blue-500"
-          >
-            {PRIORITIES.map((p) => (
-              <option key={p.id || "all"} value={p.id || ""}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-1">
+            {filtersActive && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="cursor-pointer rounded px-1.5 py-0.5 text-[11.5px] font-medium text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+              >
+                Xoá lọc
+              </button>
+            )}
+            <label className="relative">
+              <span className="sr-only">Lọc theo mức độ cấp thiết</span>
+              <select
+                value={priorityFilter || ""}
+                onChange={(e) =>
+                  onPriorityFilterChange((e.target.value as TicketPriority) || null)
+                }
+                aria-label="Lọc theo mức độ cấp thiết"
+                className={cn(
+                  "h-7 cursor-pointer appearance-none rounded-md border py-0.5 pl-2 pr-6 text-[11.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                  priorityFilter
+                    ? "border-edgeHair bg-surface-subtle text-ink"
+                    : "border-transparent bg-transparent text-ink-soft hover:border-edgeHair hover:bg-surface-subtle/60 hover:text-ink"
+                )}
+              >
+                {PRIORITIES.map((p) => (
+                  <option key={p.id || "all"} value={p.id || ""}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
+            </label>
+          </div>
         </div>
 
-        {/* Search input */}
+        {/* Search */}
         <div className="relative">
           <input
-            type="text"
+            ref={searchInputRef}
+            type="search"
             value={searchTerm}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Tìm theo mã ticket, SĐT, đơn hàng, nội dung..."
-            className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 placeholder-zinc-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            placeholder="Tìm mã ticket, SĐT, đơn hàng, nội dung..."
+            aria-label="Tìm kiếm ticket"
+            className="h-8 w-full cursor-text rounded-md border border-edgeHair bg-surface-subtle/50 pl-8 pr-10 text-[12.5px] text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/15 [&::-webkit-search-cancel-button]:appearance-none"
           />
-          <span className="absolute left-2.5 top-2 text-zinc-400 text-xs">
-            🔍
-          </span>
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" strokeWidth={1.75} aria-hidden="true" />
+          {searchTerm ? (
+            <button
+              type="button"
+              onClick={() => onSearchChange("")}
+              aria-label="Xoá từ khoá tìm kiếm"
+              className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+            >
+              ×
+            </button>
+          ) : (
+            <kbd
+              aria-hidden="true"
+              className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-edgeHair bg-surface px-1 py-0.5 font-mono text-[10px] font-medium text-ink-mute"
+            >
+              {SEARCH_SHORTCUT_LABEL}
+            </kbd>
+          )}
         </div>
 
-        {/* Status Filter Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
+        {/* Status filter: quiet text chips, colour lives on the row labels */}
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Lọc theo trạng thái">
           {STATUS_TABS.map((tab) => {
             const active = statusFilter === tab.id;
+            const count =
+              tab.id === null
+                ? totalInCounts > 0
+                  ? totalInCounts
+                  : undefined
+                : counts[tab.id];
             return (
               <button
-                key={tab.id || "all"}
+                key={tab.id || TOTAL_KEY}
+                type="button"
+                aria-pressed={active}
                 onClick={() => onStatusFilterChange(tab.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] leading-4 motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
                   active
-                    ? "bg-blue-600 text-white shadow-sm"
-                    : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                }`}
+                    ? "bg-surface-subtle font-semibold text-ink"
+                    : "bg-transparent font-medium text-ink-mute hover:bg-surface-subtle/60 hover:text-ink"
+                )}
               >
                 {tab.label}
+                {count !== undefined && (
+                  <span
+                    className={cn(
+                      "tabular-nums text-[11px]",
+                      active ? "text-ink-soft" : "text-ink-mute/75"
+                    )}
+                  >
+                    ({count})
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Ticket List */}
-      <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/60">
+      {/* List */}
+      <div
+        className="bizcare-scroll min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+        aria-busy={isLoading}
+      >
         {isLoading ? (
-          <div className="p-8 text-center text-xs text-zinc-500">
-            Đang tải danh sách ticket...
+          <div className="divide-y divide-edgeHair" aria-busy="true" aria-label="Đang tải danh sách ticket...">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="space-y-2 px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <SkeletonLine className="h-2.5 w-16" />
+                  <SkeletonLine className="h-2.5 w-10" />
+                </div>
+                <SkeletonLine className="w-4/5" />
+                <SkeletonLine className="h-2.5 w-2/3" />
+              </div>
+            ))}
           </div>
         ) : tickets.length === 0 ? (
-          <div className="p-8 text-center text-xs text-zinc-400">
-            Không tìm thấy ticket nào phù hợp với bộ lọc.
-          </div>
+          <EmptyState
+            title="Không tìm thấy ticket nào phù hợp với bộ lọc."
+            hint="Hãy thử đổi trạng thái, mức độ ưu tiên hoặc từ khóa tìm kiếm."
+            action={
+              filtersActive ? (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="cursor-pointer rounded-md border border-edgeHair bg-surface px-3 py-1.5 text-[12px] font-medium text-ink motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35"
+                >
+                  Xoá lọc
+                </button>
+              ) : undefined
+            }
+          />
         ) : (
-          tickets.map((t) => {
-            const isSelected = selectedTicketId === t.ticket_id;
-            const pColor = PRIORITY_COLORS[t.priority] || PRIORITY_COLORS.normal;
-            const sColor = STATUS_COLORS[t.status] || STATUS_COLORS.open;
-            const channelText = t.channel
-              ? CHANNEL_LABELS_VI[t.channel] || `Kênh: ${t.channel}`
-              : null;
+          <ul role="listbox" aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
+            {tickets.map((t) => {
+              const isSelected = selectedTicketId === t.ticket_id;
+              const showPriorityDot = t.priority === "urgent" || t.priority === "high";
 
-            return (
-              <div
-                key={t.ticket_id}
-                onClick={() => onSelectTicket(t.ticket_id)}
-                className={`p-3 cursor-pointer transition-colors ${
-                  isSelected
-                    ? "bg-blue-50/70 dark:bg-blue-950/30 border-l-4 border-l-blue-600"
-                    : "hover:bg-zinc-50 dark:hover:bg-zinc-850"
-                }`}
-              >
-                {/* Header line */}
-                <div className="flex items-center justify-between gap-1 mb-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono text-xs font-bold text-zinc-800 dark:text-zinc-200">
-                      {t.ticket_id}
-                    </span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded font-semibold border ${pColor.bg} ${pColor.text} ${pColor.border}`}
-                    >
-                      {PRIORITY_LABELS_VI[t.priority] || t.priority}
-                    </span>
-                  </div>
-
-                  <span
-                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${sColor.bg} ${sColor.text} ${sColor.border}`}
+              return (
+                <li key={t.ticket_id} role="option" aria-selected={isSelected}>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Ticket ${t.ticket_id}: ${t.summary}`}
+                    onClick={() => onSelectTicket(t.ticket_id)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelectTicket(t.ticket_id);
+                      }
+                    }}
+                    className={cn(
+                      "group relative cursor-pointer px-4 py-3 outline-none motion-safe:transition-colors motion-safe:duration-150",
+                      "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40",
+                      isSelected ? "bg-accent/10" : "bg-transparent hover:bg-surface-subtle/50"
+                    )}
                   >
-                    {STATUS_LABELS_VI[t.status] || t.status}
-                  </span>
-                </div>
+                    {/* Zero-shift selection rail: overlays, never shifts text. */}
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "absolute inset-y-0 left-0 w-[2px] motion-safe:transition-colors motion-safe:duration-150",
+                        isSelected ? "bg-accent" : "bg-transparent"
+                      )}
+                    />
 
-                {/* Summary */}
-                <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100 line-clamp-2 mb-1.5">
-                  {t.summary}
-                </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {showPriorityDot && (
+                          <>
+                            <span
+                              aria-hidden="true"
+                              title={PRIORITY_LABELS_VI[t.priority]}
+                              className={cn(
+                                "h-1.5 w-1.5 shrink-0 rounded-full",
+                                t.priority === "urgent" ? "bg-status-urgent" : "bg-status-high"
+                              )}
+                            />
+                            <span className="sr-only">{PRIORITY_LABELS_VI[t.priority]}</span>
+                          </>
+                        )}
+                        <span
+                          className={cn(
+                            "font-mono text-[11.5px] font-medium tabular-nums",
+                            isSelected ? "text-ink-soft" : "text-ink-mute"
+                          )}
+                        >
+                          {t.ticket_id}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11px] tabular-nums text-ink-mute">
+                        {formatQueueTime(t.updated_at)}
+                      </span>
+                    </div>
 
-                {/* Footer metadata */}
-                <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono">{t.customer_phone}</span>
-                    {channelText && (
-                      <span className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/70 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
-                        {channelText}
+                    <p
+                      className={cn(
+                        "mt-1 line-clamp-2 text-[13px] leading-[1.4]",
+                        isSelected ? "font-semibold text-ink" : "font-medium text-ink"
+                      )}
+                    >
+                      {t.summary}
+                    </p>
+
+                    <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-mute">
+                      <span
+                        className={cn(
+                          "shrink-0 font-medium",
+                          STATUS_TEXT_COLOR[t.status] ?? "text-ink-soft"
+                        )}
+                      >
+                        {STATUS_LABELS_VI[t.status] || t.status}
                       </span>
-                    )}
-                    {t.related_order_or_booking && (
-                      <span className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 font-mono text-[10px] text-zinc-700 dark:text-zinc-300">
-                        {t.related_order_or_booking}
-                      </span>
-                    )}
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate tabular-nums text-ink-soft">{t.customer_phone}</span>
+                      {t.related_order_or_booking && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0 font-mono text-[11px] text-ink-mute">
+                            {t.related_order_or_booking}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <span className="text-[10px] text-zinc-400">
-                    {new Date(t.updated_at).toLocaleTimeString("vi-VN", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                </div>
-              </div>
-            );
-          })
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
-    </div>
+    </section>
   );
 }
+
+/** Kept for callers that would otherwise import an unused type. */
+export type { TicketQueueProps };

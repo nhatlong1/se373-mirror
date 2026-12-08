@@ -36,6 +36,7 @@ from schemas.ticket import (
     BlockedTransition,
     Channel,
     HistoryEntry,
+    Notification,
     Ticket,
     TicketDraft,
     TicketStatus,
@@ -47,7 +48,7 @@ from tools.ticket_notify import TicketNotifier
 from tools.ticket_rules import STAFF_ONLY, blocked_reason, check_ticket
 from tools.ticket_store import TicketStore, TicketStoreUnavailable
 from utils.pii_mask import mask_text
-from utils.text import mask_phone
+from utils.text import mask_customer_reply, mask_phone
 
 logger = logging.getLogger("bizcare.tickets")
 
@@ -67,7 +68,9 @@ NEXT_STEP: dict[str, str] = {
     "ok": (
         "Answer only with what is in data. Say the current status in natural Vietnamese: status_label "
         "explains it in English, translate it (e.g. 'nhân viên đang xử lý'), never quote it or the raw "
-        "status code. Do not guess progress, dates or amounts."
+        "status code. If staff_replies is present, relay the text of the relevant reply verbatim "
+        "(quote it); never paraphrase or drop details. This works even in a new chat session. Never "
+        "mention internal staff notes or notification bookkeeping. Do not guess progress, dates or amounts."
     ),
     "not_found": (
         "The ticket id and phone do not match. Do not say whether the ticket exists; ask the customer to "
@@ -122,13 +125,37 @@ LLM_HIDDEN = {
     "verified_customer_info",
 }
 
+# History is internal bookkeeping (staff notes, notification outcomes). Only the free-text replies
+# staff explicitly wrote for the customer may reach the LLM / customer.
+CUSTOMER_VISIBLE_ACTIONS = {"replied"}
+
+
+def staff_replies(ticket: Ticket) -> list[dict]:
+    """Customer-visible staff replies of a ticket, oldest first (identifiers are masked)."""
+    return [
+        {"at": entry.at.isoformat(), "text": mask_customer_reply((entry.note or "").strip())}
+        for entry in ticket.history
+        if entry.actor == Actor.STAFF
+        and entry.action in CUSTOMER_VISIBLE_ACTIONS
+        and (entry.note or "").strip()
+    ]
+
 
 def ticket_view(ticket: Ticket, *, full: bool = False) -> dict:
-    """What the LLM sees: phone always masked; list views drop details / history."""
-    hidden = LLM_HIDDEN if full else LLM_HIDDEN | {"details", "history"}
+    """What the LLM sees: phone always masked; internal history is never exposed.
+
+    A detail view (``full=True``) adds ``staff_replies``: the texts staff sent to the customer.
+    They live on the ticket, so a customer can read them from a later chat session by giving the
+    ticket id and phone (P3-T14, BizCare §3.6). Internal notes are not part of this view.
+    """
+    hidden = LLM_HIDDEN | {"history"}
+    if not full:
+        hidden |= {"details"}
     data = ticket.model_dump(mode="json", exclude=hidden, exclude_none=True)
     data["customer_phone"] = mask_phone(ticket.customer_ref)
     data["status_label"] = STATUS_LABELS[ticket.status]
+    if full:
+        data["staff_replies"] = staff_replies(ticket)
     return data
 
 
@@ -236,9 +263,13 @@ class TicketService:
         ticket = self._customer_ticket(ctx.workspace_id, ticket_id, phone)
         if ticket is None:
             return ticket_result("not_found", NOT_FOUND)
+        message = f"Ticket {ticket.ticket_id}: current status is {ticket.status} ({STATUS_LABELS[ticket.status]})."
+        replies = staff_replies(ticket)
+        if replies:
+            message += f" {len(replies)} staff reply/replies in staff_replies (customer-visible)."
         return ticket_result(
             "ok",
-            f"Ticket {ticket.ticket_id}: current status is {ticket.status} ({STATUS_LABELS[ticket.status]}).",
+            message,
             data={"ticket": ticket_view(ticket, full=True)},
         )
 
@@ -346,6 +377,52 @@ class TicketService:
             self._notify_status_change(ticket, before, now)
         self.store.save(ticket)
         return ticket
+
+    def staff_reply(
+        self,
+        workspace_id: str,
+        ticket_id: str,
+        *,
+        message: str,
+        notify_customer: bool = True,
+    ) -> tuple[Ticket, Notification | None]:
+        """Staff send a free-text reply to the customer (inbox). Closed tickets are final."""
+        ticket = self.store.get(workspace_id, ticket_id)
+        if ticket is None:
+            raise KeyError(ticket_id)
+        if ticket.status == TicketStatus.CLOSED:
+            raise InvalidTransition("Ticket is closed; reply to a new ticket instead.")
+
+        now = self._clock()
+        # Customer-facing text: keep dates/times (PII-Tracer labels "17h" as a private date),
+        # mask identifiers that must never be stored or echoed (phone / email / CCCD / card).
+        text = mask_customer_reply(message.strip())
+        ticket = ticket.model_copy(deep=True)
+        ticket.history.append(
+            HistoryEntry(at=now, actor=Actor.STAFF, action="replied", note=text)
+        )
+        ticket.updated_at = now
+
+        note: Notification | None = None
+        if notify_customer:
+            try:
+                note = self.notifier.reply(ticket, text)
+            except TicketStoreUnavailable as err:  # the reply itself is still saved
+                logger.error("Could not queue the customer reply: %s", err)
+            else:
+                outcome = f"{note.status} via {note.channel}" + (
+                    f" ({note.reason})" if note.reason else ""
+                )
+                ticket.history.append(
+                    HistoryEntry(
+                        at=now,
+                        actor=Actor.STAFF,
+                        action="customer_notified",
+                        note=f"reply: notification {outcome}",
+                    )
+                )
+        self.store.save(ticket)
+        return ticket, note
 
     def _notify_status_change(self, ticket: Ticket, before: TicketStatus, now: datetime) -> None:
         """Queue the customer notification (ticket_notify.py) and note the outcome in the history."""

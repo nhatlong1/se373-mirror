@@ -34,7 +34,7 @@ from tools.confirmation import (
     classify_confirmation,
     confirmation_question,
 )
-from tools.grounding import find_ungrounded_facts
+from tools.grounding import find_ungrounded_facts, grounding_evidence
 from tools.identity import IdentityGuard, VerificationAttempt
 from tools.langchain_tools import (
     TICKET_TOOLS,
@@ -77,5 +77,6 @@ __all__ = [
     "confirmation_question",
     "default_ticket_service",
     "find_ungrounded_facts",
+    "grounding_evidence",
     "load_workspace",
 ]

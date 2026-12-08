@@ -1,28 +1,110 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StaffAuthGate } from "@/components/staff/StaffAuthGate";
+import { StaffReviewsPanel } from "@/components/staff/StaffReviewsPanel";
 import { TicketDetailView } from "@/components/staff/TicketDetailView";
 import { TicketQueue } from "@/components/staff/TicketQueue";
 import { WorkspaceSwitcher } from "@/components/staff/WorkspaceSwitcher";
+import { STAFF_UI_TEXT } from "@/config/constants";
+import { authService } from "@/services/authService";
+import { staffReviewService } from "@/services/staffReviewService";
 import { staffTicketService } from "@/services/staffTicketService";
+import { User, WorkspaceInfo } from "@/types/auth";
 import {
   StaffTicketDetailResponse,
   StaffTicketSummary,
+  STATUS_LABELS_VI,
   TicketPriority,
   TicketStatus,
 } from "@/types/staffTicket";
+import { AuroraBackground } from "@/components/ui/AuroraBackground";
+import { Button } from "@/components/ui/Button";
+import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
+import { Spinner } from "@/components/ui/Spinner";
+
+type InboxTab = "tickets" | "reviews";
+
+function isInboxTab(value: string | null): value is InboxTab {
+  return value === "tickets" || value === "reviews";
+}
 
 export default function StaffInboxPage() {
-  const [currentWorkspace, setCurrentWorkspace] = useState("moc-mien-florist");
-  const [isMockMode, setIsMockMode] = useState(false);
+  const [auth, setAuth] = useState<{ user: User; workspaces: WorkspaceInfo[] } | null>(null);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
+
+  useEffect(() => {
+    const user = authService.getCurrentUser();
+    if (!user || (user.role !== "staff" && user.role !== "owner")) {
+      setIsCheckingSession(false);
+      return;
+    }
+    authService
+      .getWorkspaces()
+      .then((workspaces) => setAuth({ user, workspaces }))
+      .catch(() => authService.clearSession())
+      .finally(() => setIsCheckingSession(false));
+  }, []);
+
+  if (isCheckingSession) {
+    return (
+      <AuroraBackground className="grid place-items-center">
+        <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
+          <Spinner size="sm" />
+          {STAFF_UI_TEXT.SESSION_CHECKING}
+        </div>
+      </AuroraBackground>
+    );
+  }
+
+  if (!auth) {
+    return (
+      <StaffAuthGate
+        onAuthenticated={(user, workspaces) => setAuth({ user, workspaces })}
+      />
+    );
+  }
+
+  return (
+    <StaffInboxContent
+      user={auth.user}
+      workspaces={auth.workspaces}
+      onLogout={async () => {
+        await authService.logout();
+        setAuth(null);
+      }}
+    />
+  );
+}
+
+function StaffInboxContent({
+  user,
+  workspaces,
+  onLogout,
+}: {
+  user: User;
+  workspaces: WorkspaceInfo[];
+  onLogout: () => void | Promise<void>;
+}) {
+  const initialWorkspace =
+    workspaces.find((ws) => ws.workspace_id === authService.getActiveWorkspaceId())?.workspace_id ||
+    workspaces[0]?.workspace_id ||
+    "";
+
+  const [currentWorkspace, setCurrentWorkspace] = useState(initialWorkspace);
+  const [activeTab, setActiveTab] = useState<InboxTab>("tickets");
+  const [pendingReviewCount, setPendingReviewCount] = useState(0);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<TicketStatus | null>(null);
   const [priorityFilter, setPriorityFilter] = useState<TicketPriority | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Data
   const [tickets, setTickets] = useState<StaffTicketSummary[]>([]);
+  const [counts, setCounts] = useState<Partial<Record<TicketStatus, number>>>({});
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [detailResponse, setDetailResponse] = useState<StaffTicketDetailResponse | null>(null);
 
@@ -33,15 +115,89 @@ export default function StaffInboxPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Sync mock service mode
-  const handleToggleMock = (enabled: boolean) => {
-    setIsMockMode(enabled);
-    staffTicketService.setMockMode(enabled);
-    loadTickets();
+  // ⌘K / Ctrl+K focuses the queue search input.
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, []);
+
+  const handleWorkspaceChange = (ws: string) => {
+    setCurrentWorkspace(ws);
+    authService.setActiveWorkspaceId(ws);
+    setSelectedTicketId(null);
+    setDetailResponse(null);
+    setPendingReviewCount(0);
   };
+
+  // Tab from the URL (?tab=reviews) so a section can be linked or
+  // reloaded directly. Read in an effect (not useSearchParams) to avoid the
+  // Suspense boundary Next.js requires for that hook.
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (isInboxTab(tab)) setActiveTab(tab);
+  }, []);
+
+  const handleTabChange = (tab: InboxTab) => {
+    setActiveTab(tab);
+    const url = new URL(window.location.href);
+    if (tab === "tickets") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    window.history.replaceState(null, "", url.toString());
+  };
+
+  // Background badge: poll the pending review count while the review panel is
+  // NOT the active tab (there, StaffReviewsPanel owns the 5s poll itself).
+  useEffect(() => {
+    if (!currentWorkspace || activeTab !== "tickets") return;
+    let cancelled = false;
+    const refresh = () => {
+      staffReviewService
+        .list(currentWorkspace, "pending")
+        .then((list) => {
+          if (!cancelled) setPendingReviewCount(list.length);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [currentWorkspace, activeTab]);
+
+  const inboxTabs = useMemo<SlidingTabItem<InboxTab>[]>(
+    () => [
+      { id: "tickets", label: STAFF_UI_TEXT.TAB_TICKETS },
+      {
+        id: "reviews",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <span>{STAFF_UI_TEXT.TAB_REVIEWS}</span>
+            {pendingReviewCount > 0 && (
+              <span
+                aria-label={`${pendingReviewCount} phản hồi chờ duyệt`}
+                className="inline-flex min-w-[18px] items-center justify-center rounded-full border border-status-high/30 bg-status-high/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-status-high tabular-nums"
+              >
+                {pendingReviewCount}
+              </span>
+            )}
+          </span>
+        ),
+      },
+    ],
+    [pendingReviewCount]
+  );
 
   // Load ticket list
   const loadTickets = useCallback(async () => {
+    if (!currentWorkspace) return;
     setIsLoadingList(true);
     setErrorMessage(null);
     try {
@@ -51,22 +207,27 @@ export default function StaffInboxPage() {
         search: searchTerm,
       });
       setTickets(res.tickets);
+      setCounts(res.counts);
 
-      // Select first ticket if none selected or current selected is not in list
-      if (res.tickets.length > 0) {
-        if (!selectedTicketId || !res.tickets.some((t) => t.ticket_id === selectedTicketId)) {
-          setSelectedTicketId(res.tickets[0].ticket_id);
+      // Keep the current selection when it is still in the filtered list; otherwise
+      // move to the first ticket. Using a functional update keeps `loadTickets`
+      // independent of `selectedTicketId`, so selecting a ticket does not refetch
+      // the whole queue (which caused the list to flash and re-animate).
+      setSelectedTicketId((previous) => {
+        if (previous && res.tickets.some((ticket) => ticket.ticket_id === previous)) {
+          return previous;
         }
-      } else {
-        setSelectedTicketId(null);
+        return res.tickets[0]?.ticket_id ?? null;
+      });
+      if (res.tickets.length === 0) {
         setDetailResponse(null);
       }
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Không thể tải danh sách ticket");
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Không thể tải danh sách ticket");
     } finally {
       setIsLoadingList(false);
     }
-  }, [currentWorkspace, statusFilter, priorityFilter, searchTerm, selectedTicketId]);
+  }, [currentWorkspace, statusFilter, priorityFilter, searchTerm]);
 
   // Load selected ticket detail
   const loadDetail = useCallback(
@@ -76,8 +237,8 @@ export default function StaffInboxPage() {
       try {
         const data = await staffTicketService.getTicketDetail(currentWorkspace, ticketId);
         setDetailResponse(data);
-      } catch (err: any) {
-        setErrorMessage(err?.message || "Không thể tải chi tiết ticket");
+      } catch (err: unknown) {
+        setErrorMessage(err instanceof Error ? err.message : "Không thể tải chi tiết ticket");
         setDetailResponse(null);
       } finally {
         setIsLoadingDetail(false);
@@ -88,9 +249,8 @@ export default function StaffInboxPage() {
 
   // Initial load and filter change
   useEffect(() => {
-    staffTicketService.setMockMode(isMockMode);
     loadTickets();
-  }, [currentWorkspace, statusFilter, priorityFilter, isMockMode, loadTickets]);
+  }, [loadTickets]);
 
   // When selected ticket changes
   useEffect(() => {
@@ -98,6 +258,12 @@ export default function StaffInboxPage() {
       loadDetail(selectedTicketId);
     }
   }, [selectedTicketId, loadDetail]);
+
+  const refreshTicket = async () => {
+    if (!selectedTicketId) return;
+    await loadTickets();
+    await loadDetail(selectedTicketId);
+  };
 
   // Handle transition
   const handleTransition = async (
@@ -120,86 +286,142 @@ export default function StaffInboxPage() {
       );
 
       setSuccessMessage(
-        `Đã chuyển trạng thái ticket ${updated.ticket_id} sang '${updated.status}' thành công.`
+        `Đã chuyển trạng thái ticket ${updated.ticket_id} sang "${STATUS_LABELS_VI[updated.status] ?? updated.status}".`
       );
-
-      // Refresh list & detail
-      await loadTickets();
-      await loadDetail(selectedTicketId);
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Thao tác trạng thái thất bại");
+      await refreshTicket();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Thao tác trạng thái thất bại");
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const handleReply = async (message: string, notifyCustomer: boolean) => {
+    if (!selectedTicketId) return;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      await staffTicketService.replyToTicket(
+        currentWorkspace,
+        selectedTicketId,
+        message,
+        notifyCustomer
+      );
+      setSuccessMessage(STAFF_UI_TEXT.REPLY_SENT);
+      await refreshTicket();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Không gửi được phản hồi");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const toasts: ToastItem[] = [];
+  if (errorMessage) {
+    toasts.push({ id: `staff-error-${errorMessage}`, tone: "error", message: errorMessage });
+  }
+  if (successMessage) {
+    toasts.push({
+      id: `staff-success-${successMessage}`,
+      tone: "success",
+      message: successMessage,
+    });
+  }
+
+  const handleToastDismiss = (id: string) => {
+    if (id.startsWith("staff-error-")) {
+      setErrorMessage(null);
+    } else if (id.startsWith("staff-success-")) {
+      setSuccessMessage(null);
+    }
+  };
+
   return (
-    <div className="flex flex-col h-screen w-full bg-zinc-100 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 overflow-hidden font-sans">
-      {/* Top Bar: Workspace Switcher & Mock Mode */}
-      <WorkspaceSwitcher
-        currentWorkspace={currentWorkspace}
-        onWorkspaceChange={(ws) => {
-          setCurrentWorkspace(ws);
-          setSelectedTicketId(null);
-          setDetailResponse(null);
-        }}
-        isMockMode={isMockMode}
-        onToggleMockMode={handleToggleMock}
-      />
+    <AuroraBackground className="h-screen overflow-hidden" contentClassName="h-full">
+      <div className="flex h-full min-h-0 flex-col overflow-hidden">
+        {/* Top Bar: Workspace Switcher + user */}
+        <WorkspaceSwitcher
+          currentWorkspace={currentWorkspace}
+          workspaces={workspaces}
+          user={user}
+          onWorkspaceChange={handleWorkspaceChange}
+          onLogout={onLogout}
+          onNotify={(tone, message) => {
+            if (tone === "success") {
+              setSuccessMessage(message);
+            } else {
+              setErrorMessage(message);
+            }
+          }}
+        />
 
-      {/* Notifications banner */}
-      {errorMessage && (
-        <div className="px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-red-600 dark:text-red-400 text-xs flex items-center justify-between">
-          <span>⚠️ {errorMessage}</span>
-          <button
-            onClick={() => setErrorMessage(null)}
-            className="text-xs font-bold hover:underline"
-          >
-            Đóng
-          </button>
-        </div>
-      )}
-      {successMessage && (
-        <div className="px-4 py-2 bg-emerald-500/10 border-b border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs flex items-center justify-between">
-          <span>✓ {successMessage}</span>
-          <button
-            onClick={() => setSuccessMessage(null)}
-            className="text-xs font-bold hover:underline"
-          >
-            Đóng
-          </button>
-        </div>
-      )}
-
-      {/* Main Split-View Area */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left column: Ticket Queue (40% max 440px) */}
-        <div className="w-full md:w-[380px] lg:w-[420px] flex-shrink-0 h-full">
-          <TicketQueue
-            tickets={tickets}
-            selectedTicketId={selectedTicketId}
-            onSelectTicket={setSelectedTicketId}
-            statusFilter={statusFilter}
-            onStatusFilterChange={setStatusFilter}
-            priorityFilter={priorityFilter}
-            onPriorityFilterChange={setPriorityFilter}
-            searchTerm={searchTerm}
-            onSearchChange={setSearchTerm}
-            isLoading={isLoadingList}
+        {/* Tabs: ticket queue / review queue */}
+        <div className="shrink-0 border-b border-edgeHair bg-surface px-5 sm:px-6">
+          <SlidingTabs<InboxTab>
+            tabs={inboxTabs}
+            activeId={activeTab}
+            onChange={handleTabChange}
+            ariaLabel={STAFF_UI_TEXT.TAB_ARIA_LABEL}
           />
         </div>
 
-        {/* Right column: Ticket Detail + Actions + Trace */}
-        <div className="hidden md:flex flex-1 h-full overflow-hidden">
-          <TicketDetailView
-            detailResponse={detailResponse}
-            isLoading={isLoadingDetail}
-            isSubmitting={isSubmitting}
-            onTransition={handleTransition}
-          />
-        </div>
+        <ToastStack toasts={toasts} onDismiss={handleToastDismiss} />
+
+        {activeTab === "reviews" ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <StaffReviewsPanel
+              key={currentWorkspace}
+              workspaceId={currentWorkspace}
+              onNotify={(tone, message) => {
+                if (tone === "success") {
+                  setSuccessMessage(message);
+                } else {
+                  setErrorMessage(message);
+                }
+              }}
+              onPendingCountChange={setPendingReviewCount}
+              emptyAction={
+                <Button variant="outline" size="sm" onClick={() => handleTabChange("tickets")}>
+                  Xem hàng đợi Ticket →
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          /* Main Split-View Area */
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {/* Left column: Ticket Queue */}
+            <div className="flex h-full min-h-0 w-full flex-shrink-0 flex-col md:w-[328px] lg:w-[344px]">
+              <TicketQueue
+                tickets={tickets}
+                selectedTicketId={selectedTicketId}
+                onSelectTicket={setSelectedTicketId}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
+                priorityFilter={priorityFilter}
+                onPriorityFilterChange={setPriorityFilter}
+                searchTerm={searchTerm}
+                onSearchChange={setSearchTerm}
+                isLoading={isLoadingList}
+                counts={counts}
+                searchInputRef={searchInputRef}
+              />
+            </div>
+
+            {/* Right column: Ticket Detail + Actions + Trace */}
+            <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
+              <TicketDetailView
+                detailResponse={detailResponse}
+                isLoading={isLoadingDetail}
+                isSubmitting={isSubmitting}
+                onTransition={handleTransition}
+                onReply={handleReply}
+              />
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+    </AuroraBackground>
   );
 }
-

@@ -1,0 +1,96 @@
+/** Friendly, user-facing names for internal codes that must never be shown raw on the UI. */
+
+export const USE_CASE_LABELS: Record<string, string> = {
+  "UC-01": "Phân loại yêu cầu",
+  "UC-02": "Trả lời câu hỏi thường gặp",
+  "UC-03": "Tra cứu đơn hàng / lịch hẹn",
+  "UC-04": "Ticket hỗ trợ",
+  "UC-05": "Chuyển nhân viên",
+  "UC-06": "Bộ nhớ hội thoại",
+  "UC-07": "Phê duyệt nội bộ",
+  "UC-08": "Kiểm duyệt câu trả lời",
+};
+
+export function useCaseLabel(code?: string | null): string {
+  if (!code) return "Xử lý khác";
+  return USE_CASE_LABELS[code] ?? "Xử lý khác";
+}
+
+export const TOOL_LABELS: Record<string, string> = {
+  get_order: "Tra cứu đơn hàng",
+  get_booking: "Tra cứu lịch hẹn",
+  list_available_slots: "Xem khung giờ trống",
+  check_stock: "Kiểm tra tồn kho",
+  create_booking: "Đặt lịch",
+  reschedule_booking: "Đổi lịch",
+  cancel_booking: "Hủy lịch",
+  create_ticket: "Tạo ticket",
+  get_ticket: "Xem ticket",
+  list_tickets: "Danh sách ticket",
+  update_ticket: "Cập nhật ticket",
+};
+
+export function toolLabel(name?: string | null): string {
+  if (!name) return "Công cụ";
+  return TOOL_LABELS[name] ?? "Công cụ hỗ trợ";
+}
+
+export const SKILL_LABELS: Record<string, string> = {
+  "intent-extraction": "Phân loại yêu cầu",
+  "policy-answer": "Trả lời theo chính sách",
+  "order-lookup": "Tra cứu nghiệp vụ",
+  "reply-review": "Kiểm duyệt câu trả lời",
+  "ticket-triage": "Phân loại ticket",
+};
+
+export function skillLabel(name?: string | null): string {
+  if (!name) return "Bước xử lý";
+  return SKILL_LABELS[name] ?? "Bước xử lý chuyên biệt";
+}
+
+export const REVIEW_VERDICT_LABELS: Record<string, string> = {
+  approve: "Đạt",
+  revise: "Cần chỉnh sửa",
+  block: "Bị chặn",
+};
+
+export const REVIEW_STATUS_LABELS: Record<string, string> = {
+  pending: "Chờ duyệt",
+  approved: "Đã duyệt",
+  edited: "Đã sửa",
+  rejected: "Từ chối",
+};
+
+export const REVIEW_RULE_LABELS: Record<string, string> = {
+  policy: "Chính sách",
+  grounded: "Căn cứ",
+  brand_voice: "Giọng thương hiệu",
+  safety: "An toàn",
+};
+
+export const SEVERITY_LABELS: Record<string, string> = {
+  high: "Cao",
+  medium: "Trung bình",
+  low: "Thấp",
+};
+
+export const WORKSPACE_LABELS: Record<string, string> = {
+  "moc-mien-florist": "Mộc Miên Florist",
+  "iron-viet-fitness": "Iron Việt Fitness",
+};
+
+export function workspaceLabel(id?: string | null): string {
+  if (!id) return "Doanh nghiệp";
+  return WORKSPACE_LABELS[id] ?? "Doanh nghiệp đang chọn";
+}
+
+export const EVAL_STATUS_LABELS: Record<string, string> = {
+  ok: "Đạt",
+  failed: "Không đạt",
+  partial: "Một phần",
+};
+
+export const SEND_REASON_LABELS: Record<string, string> = {
+  OUTSIDE_24H_WINDOW: "Ngoài 24 giờ",
+  NO_CONVERSATION: "Không có hội thoại",
+};

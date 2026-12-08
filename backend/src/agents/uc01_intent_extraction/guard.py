@@ -13,7 +13,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from utils.text import mask_phones
+from tools.workspace import known_workspace_names
+from utils.text import fold, mask_phones
 
 from .validators import strip_accents
 
@@ -72,3 +73,17 @@ def sanitize(message: str) -> GuardResult:
     remainder = text.replace(PLACEHOLDER, "")
     empty = not re.search(r"\w", remainder)
     return GuardResult(text=text, flagged=True, removed=removed, empty=empty)
+
+
+def cross_workspace_mention(message: str, current_workspace_id: str) -> str | None:
+    """Return another registered workspace's name if the message asks about it, else None.
+
+    A business cannot answer for another business's services; such a question gets the knowledge
+    "chưa có thông tin" reply instead of an out-of-scope ticket clarification (BizCare §3.4.b#6,
+    EV-POLICY-06). Diacritic-insensitive, so a display name with accents matches its folded form.
+    """
+    folded = fold(message)
+    for name in known_workspace_names(exclude=current_workspace_id).values():
+        if name and fold(name) in folded:
+            return name
+    return None

@@ -1,4 +1,5 @@
 "use client";
+import { BarChart3, BookOpen, ChevronDown, Code2, Leaf, ListChecks, MessagesSquare, Search, Sparkles, Store } from "lucide-react";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
@@ -13,12 +14,14 @@ import { authService } from "@/services/authService";
 import { portalKbService } from "@/services/portalKbService";
 import { AuthModal } from "@/components/portal/AuthModal";
 import { DocumentListView } from "@/components/portal/DocumentListView";
+import { KnowledgeQueryPanel } from "@/components/portal/KnowledgeQueryPanel";
 import { DocumentUploadModal } from "@/components/portal/DocumentUploadModal";
+import { DirectoryIngestModal } from "@/components/portal/DirectoryIngestModal";
 import { DocumentDetailDrawer } from "@/components/portal/DocumentDetailDrawer";
-import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
 import { AssistantConfigPanel } from "@/components/portal/config/AssistantConfigPanel";
 import { BusinessConfigPanel } from "@/components/portal/config/BusinessConfigPanel";
 import { DashboardPanel } from "@/components/portal/config/DashboardPanel";
+import { EvalDashboard } from "@/components/portal/config/EvalDashboard";
 import { FanpagePanel } from "@/components/portal/config/FanpagePanel";
 import { TraceExplorerPanel } from "@/components/portal/config/TraceExplorerPanel";
 import { WidgetEmbedPanel } from "@/components/portal/config/WidgetEmbedPanel";
@@ -30,6 +33,12 @@ import {
   isTerminalOperationStatus,
 } from "@/components/portal/portalStatus";
 import { Button } from "@/components/ui/Button";
+import { AuroraBackground } from "@/components/ui/AuroraBackground";
+import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
+import { Spinner } from "@/components/ui/Spinner";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { AccountPopover } from "@/components/auth/AccountPopover";
 
 type BannerTone = "info" | "success" | "warning" | "error";
 
@@ -42,12 +51,22 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
   const shortId = ev.op_id.slice(0, 8);
   const status = (ev.status || "").toUpperCase();
   const docLabel = ev.doc_id || shortId;
+  const kind = (ev.kind || "").toUpperCase();
+  const actionLabel =
+    kind === "DELETE"
+      ? "xóa"
+      : kind === "RETRACT"
+      ? "thu hồi"
+      : kind === "ROLLBACK"
+      ? "khôi phục"
+      : "index";
+  const actionTitle = actionLabel.charAt(0).toUpperCase() + actionLabel.slice(1);
 
   if (status === "SUCCEEDED") {
     const versionSuffix = ev.version ? ` (v${ev.version})` : "";
     return {
       tone: "success",
-      message: `Hoàn tất tác vụ ${shortId}: tài liệu '${docLabel}' đã index thành công${versionSuffix}.`,
+      message: `Hoàn tất tác vụ ${shortId}: tài liệu '${docLabel}' đã ${actionLabel} thành công${versionSuffix}.`,
     };
   }
 
@@ -64,7 +83,7 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
     const reason = ev.error?.message || "Không rõ nguyên nhân";
     return {
       tone: "error",
-      message: `Index tài liệu '${docLabel}' thất bại${stagePart}: ${reason}`,
+      message: `${actionTitle} tài liệu '${docLabel}' thất bại${stagePart}: ${reason}`,
     };
   }
 
@@ -82,17 +101,90 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
   };
 }
 
-/** Portal sections: knowledge block (P3-T10, S2–S5) + configuration & connection block (P3-T11, S6–S11). */
-const PORTAL_TABS = [
-  { id: "kb", label: "📚 Tri thức", block: "Khối Tri thức Doanh nghiệp" },
-  { id: "assistant", label: "🤖 Trợ lý", block: "Cấu hình trợ lý" },
-  { id: "business", label: "🏪 Doanh nghiệp", block: "Cấu hình doanh nghiệp" },
-  { id: "widget", label: "🧩 Mã nhúng", block: "Mã nhúng widget" },
-  { id: "fanpage", label: "💬 Fanpage", block: "Kết nối fanpage" },
-  { id: "dashboard", label: "📊 Thống kê", block: "Dashboard & eval" },
-  { id: "traces", label: "🔍 Trace", block: "Trace explorer" },
-] as const;
-type PortalTab = (typeof PORTAL_TABS)[number]["id"];
+/** Portal sections: knowledge base + configuration & connection block. */
+type PortalTab = "kb" | "assistant" | "business" | "widget" | "fanpage" | "dashboard" | "evals" | "traces";
+
+const PORTAL_TABS: ReadonlyArray<{
+  id: PortalTab;
+  label: string;
+  block: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    id: "kb",
+    label: "Tri thức",
+    block: "Kho tri thức",
+    icon: (
+      <BookOpen className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "assistant",
+    label: "Trợ lý",
+    block: "Cấu hình trợ lý",
+    icon: (
+      <Sparkles className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "business",
+    label: "Doanh nghiệp",
+    block: "Cấu hình doanh nghiệp",
+    icon: (
+      <Store className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "widget",
+    label: "Mã nhúng",
+    block: "Mã nhúng widget",
+    icon: (
+      <Code2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "fanpage",
+    label: "Fanpage",
+    block: "Kết nối fanpage",
+    icon: (
+      <MessagesSquare className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "dashboard",
+    label: "Thống kê",
+    block: "Thống kê vận hành",
+    icon: (
+      <BarChart3 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "evals",
+    label: "Đánh giá",
+    block: "Kết quả đánh giá",
+    icon: (
+      <ListChecks className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "traces",
+    label: "Tiến trình",
+    block: "Tiến trình & kết quả",
+    icon: (
+      <Search className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+];
+
+const PORTAL_TAB_ITEMS: SlidingTabItem<PortalTab>[] = PORTAL_TABS.map((tab) => ({
+  id: tab.id,
+  label: (
+    <span className="inline-flex items-center gap-1.5">
+      {tab.icon}
+      {tab.label}
+    </span>
+  ),
+}));
 
 function isPortalTab(value: string | null): value is PortalTab {
   return PORTAL_TABS.some((t) => t.id === value);
@@ -104,6 +196,7 @@ export default function PortalPage() {
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [isAuthReady, setIsAuthReady] = useState(false);
 
   // Documents & runtime index status state
   const [documents, setDocuments] = useState<IndexDocumentEntry[]>([]);
@@ -118,11 +211,10 @@ export default function PortalPage() {
 
   // Active modals / drawers
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadLockedDocId, setUploadLockedDocId] = useState<string | null>(null);
+  const [directoryIngestOpen, setDirectoryIngestOpen] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
   const [detailDocId, setDetailDocId] = useState<string | null>(null);
-  const [editorDocId, setEditorDocId] = useState<string | null>(null);
-  const [editorDocVersion, setEditorDocVersion] = useState<number>(1);
-  const [editorDocLatestVersion, setEditorDocLatestVersion] =
-    useState<number>(1);
 
   // Multi-operation tracking & notifications
   const [opBanner, setOpBanner] = useState<OperationBannerState | null>(null);
@@ -169,18 +261,20 @@ export default function PortalPage() {
           }
         })
         .catch(() => {
-          authService.logout();
+          authService.clearSession();
           setCurrentUser(null);
           setWorkspaces([]);
           setActiveWorkspaceId("");
           setAuthModalOpen(true);
-        });
+        })
+        .finally(() => setIsAuthReady(true));
     } else {
       setAuthModalOpen(true);
+      setIsAuthReady(true);
     }
   }, []);
 
-  // Fetch documents & hydrate persisted last_error for STORED documents (S2 & S4)
+  // Fetch documents & hydrate persisted last_error for STORED documents
   const fetchDocuments = useCallback(async () => {
     if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
       return;
@@ -295,7 +389,7 @@ export default function PortalPage() {
     handleOperationEventRef.current = handleOperationEvent;
   }, [handleOperationEvent]);
 
-  // Real-time SSE subscription to workspace operation events (S4)
+  // Real-time SSE subscription to workspace operation events
   const currentUserId = currentUser?.user_id || "";
   const currentUserRole = currentUser?.role || "";
 
@@ -443,8 +537,8 @@ export default function PortalPage() {
     }
   };
 
-  const handleLogout = () => {
-    authService.logout();
+  const handleLogout = async () => {
+    await authService.logout();
     setCurrentUser(null);
     setWorkspaces([]);
     setActiveWorkspaceId("");
@@ -466,13 +560,6 @@ export default function PortalPage() {
     );
   };
 
-  const handleSaveEditSuccess = (handle: OperationHandle) => {
-    trackNewOperation(
-      handle,
-      `Đã gửi bản chỉnh sửa '${handle.doc_id}' (Tác vụ ${handle.op_id.slice(0, 8)}), đang index lại...`
-    );
-  };
-
   const handleReindex = async (docId: string) => {
     setError(null);
     try {
@@ -489,225 +576,357 @@ export default function PortalPage() {
     }
   };
 
+  const handleRollback = async (docId: string, version: number) => {
+    if (!window.confirm(`Khôi phục tài liệu '${docId}' về phiên bản v${version}?`)) {
+      return;
+    }
+    setError(null);
+    try {
+      const handle = await portalKbService.rollbackDocument(
+        activeWorkspaceId,
+        docId,
+        version
+      );
+      trackNewOperation(
+        handle,
+        `Đã gửi yêu cầu khôi phục '${docId}' về v${version} (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Khôi phục phiên bản thất bại");
+    }
+  };
+
+  const handleRetract = async (docId: string) => {
+    if (
+      !window.confirm(
+        `Thu hồi '${docId}' khỏi kết quả tìm kiếm? Tài liệu vẫn còn trong kho và có thể index lại sau.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      const handle = await portalKbService.retractDocument(activeWorkspaceId, docId);
+      trackNewOperation(
+        handle,
+        `Đã gửi yêu cầu thu hồi '${docId}' (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Thu hồi tài liệu thất bại");
+    }
+  };
+
+  const waitForOperation = async (opId: string, timeoutMs = 180000) => {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      const event = await portalKbService.getOperation(activeWorkspaceId, opId);
+      if (isTerminalOperationStatus(event.status)) return event;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    throw new Error(`Tác vụ ${opId.slice(0, 8)} chưa hoàn tất sau 180 giây.`);
+  };
+
+  const handleDeleteDoc = async (docId: string, state?: string) => {
+    const upperState = (state || "").trim().toUpperCase();
+    const needsRetract = upperState === "ACTIVE" || upperState === "STORED";
+    const message = needsRetract
+      ? `Xóa vĩnh viễn '${docId}'? Tài liệu đang ${upperState}, hệ thống sẽ thu hồi khỏi tìm kiếm trước rồi xóa toàn bộ phiên bản.`
+      : `Xóa vĩnh viễn '${docId}'? Tất cả phiên bản và vector tìm kiếm sẽ bị xóa.`;
+    if (!window.confirm(message)) {
+      return;
+    }
+    setError(null);
+    try {
+      if (needsRetract) {
+        const retractHandle = await portalKbService.retractDocument(
+          activeWorkspaceId,
+          docId
+        );
+        trackNewOperation(
+          retractHandle,
+          `Đang thu hồi '${docId}' trước khi xóa (Tác vụ: ${retractHandle.op_id.slice(0, 8)})...`
+        );
+        const retractEvent = await waitForOperation(retractHandle.op_id);
+        if (String(retractEvent.status).toUpperCase() !== "SUCCEEDED") {
+          throw new Error(
+            retractEvent.error?.message ||
+              `Thu hồi '${docId}' thất bại (${retractEvent.status}).`
+          );
+        }
+      }
+
+      const handle = await portalKbService.deleteDocument(activeWorkspaceId, docId);
+      trackNewOperation(
+        handle,
+        `Đã gửi yêu cầu xóa '${docId}' (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      );
+      if (detailDocId === docId) setDetailDocId(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Xóa tài liệu thất bại");
+    }
+  };
+
+  const handleCancelOperation = async (opId: string) => {
+    if (!window.confirm(`Hủy tác vụ ${opId.slice(0, 8)}?`)) {
+      return;
+    }
+    setError(null);
+    try {
+      const result = await portalKbService.cancelOperation(activeWorkspaceId, opId);
+      setOpBanner({
+        tone: result.cancelled ? "warning" : "info",
+        message: result.cancelled
+          ? `Đã gửi yêu cầu hủy tác vụ ${opId.slice(0, 8)}.`
+          : `Tác vụ ${opId.slice(0, 8)} không thể hủy (đã kết thúc hoặc không tìm thấy).`,
+      });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Hủy tác vụ thất bại");
+    }
+  };
+
+  const handleDirectoryFileUploaded = (
+    handle: OperationHandle,
+    relativePath: string
+  ) => {
+    trackNewOperation(
+      handle,
+      `Đã gửi '${relativePath}' (Tác vụ: ${handle.op_id.slice(0, 8)}). Đang kiểm tra và index...`
+    );
+  };
+
+  const handleReconcile = async () => {
+    setReconciling(true);
+    setError(null);
+    try {
+      const result = await portalKbService.reconcile(
+        activeWorkspaceId,
+        currentUser?.username
+      );
+      const stats = result.stats || {};
+      const parts = [
+        `${stats.documents_checked ?? 0} tài liệu đã kiểm tra`,
+        `${stats.resumed_stored ?? 0} khôi phục index`,
+        `${stats.repaired_active ?? 0} sửa lệch vector`,
+        `${stats.purged_retracted ?? 0} dọn vector treo`,
+      ];
+      if (stats.skipped_in_flight) {
+        parts.push(`${stats.skipped_in_flight} bỏ qua do đang xử lý`);
+      }
+      setOpBanner({
+        tone: "success",
+        message: `Đã đồng bộ lại '${activeWorkspaceId}': ${parts.join(", ")}.`,
+      });
+      fetchDocuments();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Đồng bộ lại kho tri thức thất bại"
+      );
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const openNewUploadModal = () => {
+    setUploadLockedDocId(null);
+    setUploadModalOpen(true);
+  };
+  const openReplaceUploadModal = (docId: string) => {
+    setUploadLockedDocId(docId);
+    setUploadModalOpen(true);
+  };
+  const closeUploadModal = () => {
+    setUploadModalOpen(false);
+    setUploadLockedDocId(null);
+  };
+
   const isForbiddenRole = currentUser && currentUser.role !== "owner";
 
-  const bannerClasses =
-    opBanner?.tone === "success"
-      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300"
-      : opBanner?.tone === "warning"
-      ? "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300"
-      : opBanner?.tone === "error"
-      ? "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300"
-      : "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/60 text-blue-700 dark:text-blue-300";
+  const toasts: ToastItem[] = opBanner
+    ? [
+        {
+          id: `portal-op-${opBanner.tone}-${opBanner.message}`,
+          tone: opBanner.tone,
+          message: opBanner.message,
+        },
+      ]
+    : [];
 
-  const bannerIcon =
-    opBanner?.tone === "success"
-      ? "✅"
-      : opBanner?.tone === "warning"
-      ? "⚠️"
-      : opBanner?.tone === "error"
-      ? "❌"
-      : "ℹ️";
+  if (!isAuthReady) {
+    return (
+      <AuroraBackground className="grid place-items-center">
+        <div
+          role="status"
+          className="flex items-center gap-2.5 text-[13px] text-ink-soft"
+        >
+          <Spinner size="sm" />
+          Đang kiểm tra phiên đăng nhập…
+        </div>
+      </AuroraBackground>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col font-sans">
-      {/* Navigation & Header (S1) */}
-      <header className="border-b border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/80 backdrop-blur-md sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Link href="/" className="font-bold text-base flex items-center gap-2">
-              <span className="p-1.5 rounded-xl bg-blue-600 text-white text-sm">
-                🏢
+    <AuroraBackground>
+      <div className="flex min-h-screen flex-col">
+        <ToastStack toasts={toasts} onDismiss={() => setOpBanner(null)} />
+        {/* Top bar: a quiet botanical-pine mark, like the Staff Inbox header. */}
+        <header className="sticky top-0 z-40 border-b border-edgeHair bg-surface">
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
+            <div className="flex min-w-0 items-center gap-3">
+              <Link
+                href="/"
+                className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
+              >
+                <Leaf className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+                <span className="truncate">BizCare</span>
+              </Link>
+              <span className="hidden h-4 w-px bg-edgeHair sm:block" aria-hidden="true" />
+              <span className="hidden min-w-0 truncate text-[13px] text-ink-mute sm:inline">
+                Cổng doanh nghiệp · {PORTAL_TABS.find((t) => t.id === activeTab)?.block}
               </span>
-              <span>BizCare Portal</span>
-            </Link>
-            <span className="text-zinc-300 dark:text-zinc-700">|</span>
-            <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
-              {PORTAL_TABS.find((t) => t.id === activeTab)?.block}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Workspace selector dropdown */}
-            {currentUser && currentUser.role === "owner" && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-zinc-400 hidden sm:inline">
-                  Workspace:
+              {trackedOpIds.length > 0 && (
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-accent/20 bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-ink">
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" />
+                  {trackedOpIds.length} tác vụ đang xử lý
                 </span>
-                <select
-                  value={activeWorkspaceId}
-                  onChange={(e) => handleWorkspaceChange(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {workspaces.map((ws) => (
-                    <option key={ws.workspace_id} value={ws.workspace_id}>
-                      {ws.name} ({ws.workspace_id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+              )}
+            </div>
 
-            {/* Auth info & Login button */}
-            {currentUser ? (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setAuthModalOpen(true)}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-750 transition-colors"
-                >
-                  <span>{currentUser.full_name || currentUser.username}</span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                      currentUser.role === "owner"
-                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300"
-                        : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
-                    }`}
-                  >
-                    {currentUser.role}
+            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              {/* Workspace selector dropdown */}
+              {currentUser && currentUser.role === "owner" && (
+                <div className="flex items-center gap-2">
+                  <span className="hidden text-xs text-ink-mute lg:inline">
+                    Không gian
                   </span>
-                </button>
-              </div>
-            ) : (
-              <Button size="sm" onClick={() => setAuthModalOpen(true)}>
-                Đăng nhập
-              </Button>
-            )}
+                  <label className="relative">
+                    <span className="sr-only">Chọn không gian làm việc</span>
+                    <select
+                      value={activeWorkspaceId}
+                      onChange={(e) => handleWorkspaceChange(e.target.value)}
+                      className="h-8 max-w-[13rem] cursor-pointer appearance-none rounded-lg border border-edgeHair bg-surface-subtle/60 py-1 pl-2.5 pr-8 text-[13px] font-medium text-ink hover:border-edgeStrong hover:bg-surface-subtle focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                    >
+                      {workspaces.map((ws) => (
+                        <option key={ws.workspace_id} value={ws.workspace_id}>
+                          {ws.name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
+                  </label>
+                </div>
+              )}
 
-            <Link
-              href="/"
-              className="text-xs font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-            >
-              Về Trang chủ
-            </Link>
-          </div>
-        </div>
-      </header>
+              {/* Auth info & Login button */}
+              {currentUser ? (
+                <AccountPopover
+                  user={currentUser}
+                  onLogout={handleLogout}
+                  onNotify={(tone, message) => setOpBanner({ tone, message })}
+                />
+              ) : (
+                <Button size="sm" onClick={() => setAuthModalOpen(true)}>
+                  Đăng nhập
+                </Button>
+              )}
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-6">
-        {!currentUser ? (
-          <div className="py-16 text-center max-w-lg mx-auto">
-            <div className="text-5xl mb-4">🔐</div>
-            <h2 className="text-xl font-bold mb-2">
-              Yêu cầu đăng nhập Portal Khối Tri thức
-            </h2>
-            <p className="text-sm text-zinc-500 mb-6">
-              Vui lòng đăng nhập hoặc đăng ký tài khoản Chủ doanh nghiệp (Owner)
-              để quản lý Workspace và Khối Tri thức.
-            </p>
-            <Button onClick={() => setAuthModalOpen(true)}>
-              Đăng nhập / Đăng ký Doanh nghiệp
-            </Button>
-          </div>
-        ) : isForbiddenRole ? (
-          <div className="py-16 text-center max-w-lg mx-auto">
-            <div className="text-6xl mb-4">🚫</div>
-            <h2 className="text-2xl font-bold text-red-600 dark:text-red-400 mb-2">
-              403 - Quyền truy cập bị từ chối
-            </h2>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-6 leading-relaxed">
-              Trang <strong>Portal Khối Tri thức</strong> được thiết kế dành
-              riêng cho <strong>Chủ doanh nghiệp (Owner)</strong> để quản lý
-              tài liệu và chính sách. Tài khoản của bạn mang vai trò{" "}
-              <strong>&apos;{currentUser.role}&apos;</strong>, do đó không có
-              quyền truy cập hoặc sửa đổi kho tri thức theo quy định RBAC
-              BizCare §1.4 &amp; §6.
-            </p>
-            <div className="flex justify-center gap-3">
-              <Button onClick={() => setAuthModalOpen(true)}>
-                Đăng nhập bằng tài khoản Chủ doanh nghiệp
-              </Button>
-              <Link href="/staff/inbox">
-                <Button variant="outline">Chuyển sang Hộp thư Nhân viên</Button>
+              <Link
+                href="/"
+                className="hidden rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:inline-flex"
+              >
+                Về trang chủ
               </Link>
             </div>
           </div>
-        ) : !activeWorkspaceId ? (
-          <div className="py-16 text-center max-w-lg mx-auto">
-            <div className="text-5xl mb-4">🏢</div>
-            <h2 className="text-xl font-bold mb-2">
-              Chưa có Workspace nào được chọn
-            </h2>
-            <p className="text-sm text-zinc-500 mb-6">
-              Tạo Workspace đầu tiên cho doanh nghiệp của bạn để bắt đầu tải
-              tài liệu tri thức.
-            </p>
-            <Button onClick={() => setAuthModalOpen(true)}>
-              + Tạo Workspace mới
-            </Button>
-          </div>
-        ) : (
-          <>
-            {/* Section tabs: S2–S5 knowledge (P3-T10), S6–S11 configuration & connection (P3-T11) */}
-            <nav
-              className="mb-5 flex gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800"
-              aria-label="Các khối của Portal"
-            >
-              {PORTAL_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => handleTabChange(tab.id)}
-                  aria-current={activeTab === tab.id ? "page" : undefined}
-                  className={`px-3 py-2 text-xs font-semibold whitespace-nowrap border-b-2 -mb-px transition-colors ${
-                    activeTab === tab.id
-                      ? "border-blue-600 text-blue-700 dark:text-blue-300"
-                      : "border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </nav>
+        </header>
 
-            {activeTab === "assistant" && <AssistantConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-            {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-
-            {activeTab === "kb" && (
-            <>
-            {/* Active Operation Banner (S3/S4/S5 status) */}
-            {opBanner && (
-              <div
-                className={`mb-4 p-3 border rounded-xl text-xs flex items-center justify-between ${bannerClasses}`}
-              >
-                <div className="flex items-center gap-2">
-                  <span>{bannerIcon}</span>
-                  <span>{opBanner.message}</span>
-                </div>
-                <button
-                  onClick={() => setOpBanner(null)}
-                  className="font-bold ml-4 opacity-80 hover:opacity-100"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
-
-            {/* S2 & S4 Document List View */}
-            <DocumentListView
-              documents={documents}
-              latestOpsByDocId={latestOpsByDocId}
-              lastErrorsByDocId={lastErrorsByDocId}
-              loading={loading}
-              error={error}
-              onRefresh={fetchDocuments}
-              onOpenUpload={() => setUploadModalOpen(true)}
-              onSelectDoc={(docId) => setDetailDocId(docId)}
-              onEditDoc={(docId, version, latestVersion) => {
-                setEditorDocId(docId);
-                setEditorDocVersion(version);
-                setEditorDocLatestVersion(latestVersion);
-              }}
-              onReindexDoc={handleReindex}
-            />
-            </>
-            )}
-          </>
+        {/* Full-width section tab bar, directly below the top bar (mirrors Staff Inbox) */}
+        {currentUser && !isForbiddenRole && activeWorkspaceId && (
+          <nav aria-label="Các khối của Portal" className="border-b border-edgeHair bg-surface">
+            <div className="mx-auto max-w-7xl px-4 sm:px-6">
+              <SlidingTabs<PortalTab>
+                tabs={PORTAL_TAB_ITEMS}
+                activeId={activeTab}
+                onChange={handleTabChange}
+                ariaLabel="Các khối của Portal"
+              />
+            </div>
+          </nav>
         )}
-      </main>
+
+        {/* Main Content */}
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-12 pt-6 sm:px-6">
+          {!currentUser ? (
+            <EmptyState
+              title="Đăng nhập để vào cổng doanh nghiệp"
+              hint="Đăng nhập hoặc đăng ký tài khoản chủ doanh nghiệp để quản lý không gian làm việc và khối tri thức."
+              className="mx-auto max-w-lg py-16"
+              action={<Button onClick={() => setAuthModalOpen(true)}>Đăng nhập / Đăng ký doanh nghiệp</Button>}
+            />
+          ) : isForbiddenRole ? (
+            <EmptyState
+              title="Bạn không có quyền truy cập trang này"
+              hint={`Cổng doanh nghiệp dành cho chủ doanh nghiệp để quản lý tài liệu và chính sách. Tài khoản của bạn mang vai trò '${currentUser.role}' nên không thể xem hoặc sửa kho tri thức.`}
+              className="mx-auto max-w-lg py-16"
+              action={
+                <div className="flex flex-wrap justify-center gap-3">
+                  <Button onClick={() => setAuthModalOpen(true)}>
+                    Đăng nhập bằng tài khoản chủ doanh nghiệp
+                  </Button>
+                  <Link href="/staff/inbox">
+                    <Button variant="outline">Chuyển sang Hộp thư nhân viên</Button>
+                  </Link>
+                </div>
+              }
+            />
+          ) : !activeWorkspaceId ? (
+            <EmptyState
+              title="Chưa có không gian làm việc nào"
+              hint="Tạo không gian đầu tiên cho doanh nghiệp của bạn để bắt đầu tải tài liệu tri thức."
+              className="mx-auto max-w-lg py-16"
+              action={<Button onClick={() => setAuthModalOpen(true)}>+ Tạo không gian mới</Button>}
+            />
+          ) : (
+            <>
+              {activeTab === "assistant" && <AssistantConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "evals" && <EvalDashboard key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+
+              {activeTab === "kb" && (
+                <div className="space-y-4">
+                  <KnowledgeQueryPanel
+                    key={`query-${activeWorkspaceId}`}
+                    workspaceId={activeWorkspaceId}
+                  />
+                  {/* Document list */}
+                  <DocumentListView
+                    documents={documents}
+                    latestOpsByDocId={latestOpsByDocId}
+                    lastErrorsByDocId={lastErrorsByDocId}
+                    loading={loading}
+                    error={error}
+                    onRefresh={fetchDocuments}
+                    onOpenUpload={openNewUploadModal}
+                    onOpenDirectoryIngest={() => setDirectoryIngestOpen(true)}
+                    onReconcile={handleReconcile}
+                    reconciling={reconciling}
+                    onSelectDoc={(docId) => setDetailDocId(docId)}
+                    onUploadNewVersion={openReplaceUploadModal}
+                    onReindexDoc={handleReindex}
+                    onRetractDoc={handleRetract}
+                    onDeleteDoc={handleDeleteDoc}
+                    onCancelOperation={handleCancelOperation}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
 
       {/* S1 Auth Modal */}
       <AuthModal
@@ -721,42 +940,39 @@ export default function PortalPage() {
         onLogout={handleLogout}
       />
 
-      {/* S3 Upload Modal */}
+      {/* Upload Modal */}
       <DocumentUploadModal
         isOpen={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
+        onClose={closeUploadModal}
         workspaceId={activeWorkspaceId}
         ownerUsername={currentUser?.username || "owner"}
+        lockedDocId={uploadLockedDocId}
         onUploadSuccess={handleUploadSuccess}
       />
 
-      {/* S2 & S4 Document Detail Drawer */}
+      {/* Directory ingest modal */}
+      <DirectoryIngestModal
+        isOpen={directoryIngestOpen}
+        onClose={() => setDirectoryIngestOpen(false)}
+        workspaceId={activeWorkspaceId}
+        ownerUsername={currentUser?.username || "owner"}
+        onFileUploaded={handleDirectoryFileUploaded}
+      />
+
+      {/* Document Detail Drawer */}
       <DocumentDetailDrawer
         isOpen={Boolean(detailDocId)}
         onClose={() => setDetailDocId(null)}
         workspaceId={activeWorkspaceId}
         docId={detailDocId}
         latestOp={detailDocId ? latestOpsByDocId[detailDocId] ?? null : null}
-        onEditClick={(docId, version, latestVersion) => {
+        onUploadNewVersionClick={(docId) => {
           setDetailDocId(null);
-          setEditorDocId(docId);
-          setEditorDocVersion(version);
-          setEditorDocLatestVersion(latestVersion);
+          openReplaceUploadModal(docId);
         }}
         onReindexClick={handleReindex}
+        onRollbackClick={handleRollback}
       />
-
-      {/* S5 FAQ / Policy Editor Modal */}
-      <DocumentEditorModal
-        isOpen={Boolean(editorDocId)}
-        onClose={() => setEditorDocId(null)}
-        workspaceId={activeWorkspaceId}
-        docId={editorDocId}
-        activeVersion={editorDocVersion}
-        latestVersion={editorDocLatestVersion}
-        ownerUsername={currentUser?.username || "owner"}
-        onSaveSuccess={handleSaveEditSuccess}
-      />
-    </div>
+    </AuroraBackground>
   );
 }

@@ -1,4 +1,5 @@
 "use client";
+import { X } from "lucide-react";
 
 import React, { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/Button";
@@ -84,7 +85,7 @@ export function DocumentEditorModal({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!content.trim()) {
-      setError("Nội dung tài liệu không được để trống (BizCare §2.2.c).");
+      setError("Nội dung tài liệu không được để trống.");
       return;
     }
 
@@ -124,41 +125,47 @@ export function DocumentEditorModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-3xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 text-zinc-900 dark:text-zinc-100 flex flex-col max-h-[90vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Chỉnh sửa Tài liệu / FAQ / Chính sách"
+    >
+      <div className="relative flex max-h-[calc(100vh-2rem)] w-full max-w-3xl flex-col rounded-xl border border-edgeStrong/80 bg-surface p-6 text-ink shadow-popover motion-safe:animate-popover">
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-lg font-bold"
+          aria-label="Đóng"
+          className="absolute top-4 right-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
         >
-          ✕
+          <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
         </button>
 
-        <div className="mb-4">
+        <div className="mb-4 pr-8">
           <div className="flex items-center gap-2">
-            <h3 className="text-lg font-bold">
+            <h3 className="text-[15px] font-semibold tracking-tight text-ink">
               Chỉnh sửa Tài liệu / FAQ / Chính sách
             </h3>
-            <span className="px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
+            <span className="rounded border border-edgeHair bg-surface-subtle px-2 py-0.5 text-xs font-semibold tabular-nums text-ink-soft">
               v{activeVersion}
             </span>
           </div>
-          <p className="text-xs text-zinc-500 font-mono mt-0.5">{docId}</p>
+          <p className="mt-0.5 font-mono text-xs text-ink-mute">{docId}</p>
         </div>
 
         {error && (
-          <div className="mb-3 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-600 dark:text-red-400">
+          <div className="mb-3 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
             {error}
           </div>
         )}
 
         {infoMsg && (
-          <div className="mb-3 p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl text-xs text-blue-700 dark:text-blue-300">
+          <div className="mb-3 rounded-lg border border-status-success/30 bg-status-success/10 p-3 text-xs text-status-success">
             {infoMsg}
           </div>
         )}
 
         {fetching ? (
-          <div className="flex-1 flex items-center justify-center py-16 text-zinc-400 text-xs">
+          <div className="flex-1 flex items-center justify-center py-16 text-ink-mute text-xs">
             Đang tải nội dung tài liệu...
           </div>
         ) : (
@@ -167,29 +174,29 @@ export function DocumentEditorModal({
             className="flex-1 flex flex-col min-h-0 space-y-4"
           >
             <div className="flex-1 flex flex-col min-h-[300px]">
-              <label className="block text-xs font-semibold mb-1 text-zinc-600 dark:text-zinc-400">
+              <label className="block text-xs font-semibold mb-1 text-ink-soft">
                 Nội dung văn bản (Markdown / Plaintext / HTML)
               </label>
               <textarea
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 placeholder="Nhập nội dung câu hỏi thường gặp, chính sách doanh nghiệp..."
-                className="flex-1 w-full p-4 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 font-mono text-xs leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="bizcare-scroll w-full flex-1 resize-none rounded-lg border border-edgeHair bg-surface p-4 font-mono text-xs leading-relaxed text-ink motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25"
                 required
               />
             </div>
 
-            <div className="flex items-center justify-between text-xs text-zinc-500 bg-zinc-50 dark:bg-zinc-800/40 p-2.5 rounded-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edgeHair bg-surface-subtle px-2.5 py-2 text-xs text-ink-mute">
               <div>
                 <span>
-                  Người sửa: <strong>{ownerUsername}</strong>
+                  Người sửa: <strong className="text-ink-soft">{ownerUsername}</strong>
                 </span>
-                <span className="mx-2">•</span>
+                <span className="mx-2 text-edgeStrong">•</span>
                 <span>
-                  Số ký tự: <strong>{content.length}</strong>
+                  Số ký tự: <strong className="text-ink-soft tabular-nums">{content.length}</strong>
                 </span>
               </div>
-              <span className="text-[11px] text-amber-600 dark:text-amber-400">
+              <span className="text-[11px] text-status-high">
                 Lưu lại sẽ tự động tạo phiên bản v{nextVersion} và reindex
               </span>
             </div>
@@ -206,7 +213,7 @@ export function DocumentEditorModal({
               <Button type="submit" disabled={loading || fetching}>
                 {loading
                   ? "Đang lưu & Index lại..."
-                  : "💾 Lưu thay đổi & Kích hoạt Index lại"}
+                  : "Lưu thay đổi & Kích hoạt Index lại"}
               </Button>
             </div>
           </form>

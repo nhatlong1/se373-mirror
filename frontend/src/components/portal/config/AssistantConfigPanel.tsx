@@ -66,7 +66,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
     if (!form.assistant_name.trim()) e.assistant_name = "Cần đặt tên trợ lý";
     if (form.greeting.trim().length < 10) e.greeting = "Lời chào quá ngắn (tối thiểu 10 ký tự)";
     else if (!hasAiNotice(form.greeting))
-      e.greeting = 'Lời chào phải cho khách biết đang chat với trợ lý AI, vd. "Em là trợ lý AI của tiệm" (de_tai_03 §1.5)';
+      e.greeting = 'Lời chào phải cho khách biết đang chat với trợ lý AI, ví dụ: "Em là trợ lý AI của tiệm".';
     if (form.brand_voice.trim().length < 20) e.brand_voice = "Giọng thương hiệu quá ngắn (tối thiểu 20 ký tự)";
     if (hours.enabled && hours.opens >= hours.closes) e.staff_hours = "Giờ mở phải trước giờ đóng";
     return e;
@@ -101,12 +101,11 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <Panel
-      code="S6"
       title="Cấu hình trợ lý"
-      description="Tên, lời chào và giọng thương hiệu của trợ lý AI. Agent đọc lại cấu hình ở mỗi tin nhắn (brand_voice.md, widget.json, agent.yaml của workspace) nên thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
+      description="Tên, lời chào và giọng thương hiệu của trợ lý AI. Thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
       actions={
         <Button onClick={save} disabled={saving || invalid}>
-          {saving ? "Đang lưu..." : "💾 Lưu cấu hình"}
+          {saving ? "Đang lưu..." : "Lưu cấu hình"}
         </Button>
       }
     >
@@ -129,7 +128,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
             label={`Lời chào đầu (${form.greeting.length}/${MAX_GREETING})`}
             error={errors.greeting}
             hint={
-              <span className="text-emerald-700 dark:text-emerald-400">
+              <span className="text-status-success">
                 ✓ Có thông báo AI. Widget tự thêm câu hướng dẫn nút &quot;{UI_TEXT.TALK_TO_HUMAN}&quot; phía sau.
               </span>
             }
@@ -142,9 +141,9 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
             />
           </Field>
           <Field
-            label={`Giọng thương hiệu — brand_voice.md (${form.brand_voice.length}/${MAX_VOICE})`}
+            label={`Giọng thương hiệu (${form.brand_voice.length}/${MAX_VOICE})`}
             error={errors.brand_voice}
-            hint="Xưng hô, từ cấm, độ dài câu trả lời... Đưa nguyên văn vào prompt UC-02/UC-03 và luật của reviewer UC-08."
+            hint="Xưng hô, từ cấm, độ dài câu trả lời... Đưa nguyên văn vào hướng dẫn trả lời và bước kiểm duyệt."
           >
             <textarea
               className={`${inputClass} min-h-[220px] font-mono text-xs leading-relaxed`}
@@ -175,7 +174,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
                 onChange={(e) => setHours({ ...hours, opens: e.target.value })}
                 aria-label="Giờ bắt đầu"
               />
-              <span className="text-zinc-400">→</span>
+              <span className="text-ink-mute">→</span>
               <input
                 type="time"
                 className={`${inputClass} !w-32`}
@@ -189,13 +188,13 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
         </div>
 
         <aside className="space-y-2">
-          <div className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">Xem trước tin nhắn đầu trên widget</div>
-          <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-4 space-y-3">
-            <div className="text-[11px] px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300">
-              🤖 Bạn đang trò chuyện với trợ lý AI
+          <div className="text-xs font-medium text-ink-soft">Xem trước tin nhắn đầu trên widget</div>
+          <div className="rounded-xl border border-edgeHair bg-surface-subtle p-4 space-y-3">
+            <div className="text-[11px] px-2 py-1 rounded-md border border-edgeHair bg-surface text-ink-soft">
+              Bạn đang trò chuyện với trợ lý AI
             </div>
-            <div className="text-[11px] font-semibold text-zinc-500">{form.assistant_name || "Trợ lý"}</div>
-            <div className="max-w-[90%] rounded-2xl rounded-tl-sm bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 px-3 py-2 text-sm leading-relaxed">
+            <div className="text-[11px] font-medium text-ink-mute">{form.assistant_name || "Trợ lý"}</div>
+            <div className="max-w-[90%] rounded-xl rounded-tl-sm border border-edgeHair bg-surface px-3 py-2 text-sm leading-relaxed text-ink">
               {form.greeting} Khi cần gặp nhân viên, anh/chị bấm nút &quot;{UI_TEXT.TALK_TO_HUMAN}&quot; ở đầu khung chat ạ.
             </div>
           </div>

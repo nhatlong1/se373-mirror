@@ -113,19 +113,33 @@ def get_auth_service_dep() -> AuthService:
     return get_auth_service()
 
 
+def get_bearer_token(
+    authorization: Annotated[str | None, Header(description="Bearer token")] = None,
+) -> str | None:
+    """Extract the raw token from an Authorization Bearer header."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    return authorization[7:].strip() or None
+
+
 def get_current_user_optional(
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
-    authorization: Annotated[str | None, Header(description="Bearer token")] = None,
+    token: Annotated[str | None, Depends(get_bearer_token)],
 ) -> User | None:
     """Extract authenticated user strictly from Authorization Bearer token."""
-    token: str | None = None
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-
     if not token:
         return None
 
     return auth_service.get_user_by_token(token)
+
+
+def require_bearer_token(
+    token: Annotated[str | None, Depends(get_bearer_token)],
+) -> str:
+    """Require a non-empty bearer token for the current request."""
+    if not token:
+        raise UnauthorizedError(detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token.")
+    return token
 
 
 def get_current_user(
@@ -134,6 +148,37 @@ def get_current_user(
     """Require an authenticated user context."""
     if user is None:
         raise UnauthorizedError(detail="Yêu cầu đăng nhập. Vui lòng cung cấp Authorization Bearer token.")
+    return user
+
+
+def require_staff(
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    user: Annotated[User, Depends(get_current_user)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+) -> User:
+    """Ensure the caller is staff (or the workspace owner) with access to this workspace.
+
+    Staff Inbox rules (BizCare §5.3, §6):
+    - 401 when no valid Bearer token is supplied.
+    - 403 for customer accounts.
+    - 403 for a staff/owner account that is not bound to the requested workspace.
+    """
+    if user.role not in (UserRole.STAFF, UserRole.OWNER):
+        raise ForbiddenError(
+            detail=(
+                f"Quyền truy cập bị từ chối: Tài khoản có vai trò '{user.role.value}'. "
+                "Chỉ nhân viên CSKH (staff) hoặc chủ doanh nghiệp (owner) mới được dùng Staff Inbox."
+            )
+        )
+
+    if not auth_service.check_workspace_access(user, tenant.workspace_id):
+        raise ForbiddenError(
+            detail=(
+                f"Truy cập chéo workspace bị từ chối: Tài khoản '{user.username}' "
+                f"không có quyền truy cập trên workspace '{tenant.workspace_id}'."
+            )
+        )
+
     return user
 
 

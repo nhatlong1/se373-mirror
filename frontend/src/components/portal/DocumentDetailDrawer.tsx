@@ -1,8 +1,11 @@
 "use client";
+import { RefreshCw, RotateCcw, Upload } from "lucide-react";
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { SkeletonCard } from "@/components/ui/Skeleton";
+import { SlideDrawer } from "@/components/ui/SlideDrawer";
 import { portalKbService } from "@/services/portalKbService";
 import {
   AuditEvent,
@@ -24,8 +27,9 @@ interface DocumentDetailDrawerProps {
   workspaceId: string;
   docId: string | null;
   latestOp?: OperationEvent | null;
-  onEditClick: (docId: string, version: number, latestVersion: number) => void;
+  onUploadNewVersionClick: (docId: string) => void;
   onReindexClick: (docId: string) => void;
+  onRollbackClick: (docId: string, version: number) => void;
 }
 
 function isTextPreviewable(docId: string): boolean {
@@ -38,8 +42,9 @@ export function DocumentDetailDrawer({
   workspaceId,
   docId,
   latestOp,
-  onEditClick,
+  onUploadNewVersionClick,
   onReindexClick,
+  onRollbackClick,
 }: DocumentDetailDrawerProps) {
   const [manifest, setManifest] = useState<DocumentManifest | null>(null);
   const [versions, setVersions] = useState<DocumentMetadata[]>([]);
@@ -49,6 +54,14 @@ export function DocumentDetailDrawer({
   const [loading, setLoading] = useState(false);
   const [contentLoading, setContentLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Keep the document id visible during the drawer's 240ms exit animation,
+  // even after the parent clears `docId` to close.
+  const [lastDocId, setLastDocId] = useState<string | null>(docId);
+  useEffect(() => {
+    if (docId) setLastDocId(docId);
+  }, [docId]);
+  const displayDocId = docId ?? lastDocId;
 
   const loadVersionContent = useCallback(
     async (v: number, targetDocId: string) => {
@@ -123,9 +136,6 @@ export function DocumentDetailDrawer({
     };
   }, [isOpen, docId, workspaceId, terminalOpKey, loadVersionContent]);
 
-  if (!isOpen || !docId) return null;
-
-  const isPlaintext = isEditableTextDoc(docId);
   const isDeleted = (manifest?.state || "").toUpperCase() === "DELETED";
 
   const activeMeta: DocumentMetadata | null =
@@ -142,323 +152,332 @@ export function DocumentDetailDrawer({
   const stageText = formatPortalStageLabel(resolved.stage);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm">
-      <div className="relative w-full max-w-2xl bg-white dark:bg-zinc-900 border-l border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col h-full text-zinc-900 dark:text-zinc-100">
-        {/* Header */}
-        <div className="p-5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-          <div className="min-w-0 pr-4">
-            <h3 className="text-base font-bold truncate">
-              Chi tiết Tài liệu Tri thức
-            </h3>
-            <p className="text-xs text-zinc-500 font-mono truncate">{docId}</p>
-          </div>
-          <button
-            onClick={onClose}
-            className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-lg font-bold"
-          >
-            ✕
-          </button>
+    <SlideDrawer
+      isOpen={isOpen && Boolean(docId)}
+      onClose={onClose}
+      title="Chi tiết Tài liệu Tri thức"
+      subtitle={displayDocId ? <span className="font-mono">{displayDocId}</span> : undefined}
+      ariaLabel="Chi tiết Tài liệu Tri thức"
+      maxWidthClassName="max-w-2xl"
+      bodyClassName="space-y-6"
+    >
+      {loading ? (
+        <div className="space-y-4" aria-busy="true">
+          <SkeletonCard />
+          <SkeletonCard />
         </div>
-
-        {loading ? (
-          <div className="flex-1 flex items-center justify-center text-zinc-400 text-xs">
-            Đang tải dữ liệu tài liệu...
-          </div>
-        ) : error ? (
-          <div className="p-6">
-            <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-600 dark:text-red-400">
-              {error}
-            </div>
-          </div>
-        ) : manifest ? (
-          <div className="flex-1 overflow-y-auto p-5 space-y-6">
-            {/* Quick Actions */}
-            {!isDeleted && (
-              <div className="flex items-center gap-2">
-                {isPlaintext && (
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      onEditClick(
-                        docId,
-                        manifest.active_version || manifest.latest_version || 1,
-                        manifest.latest_version || manifest.active_version || 1
-                      )
-                    }
-                  >
-                    ✏️ Sửa FAQ / Chính sách
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onReindexClick(docId)}
-                >
-                  🔄 Index lại
-                </Button>
-              </div>
-            )}
-
-            {/* Error reason banner if index failed */}
-            {resolved.status === "failed" && errorMessage && (
-              <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-600 dark:text-red-400 space-y-1">
-                <div>
-                  <span className="font-semibold">Lỗi index gần nhất:</span>{" "}
-                  {errorMessage}
-                </div>
-                {(errorStage || errorAt) && (
-                  <div className="text-[11px] text-red-500/90 dark:text-red-400/80">
-                    {errorStage ? `Giai đoạn: ${errorStage}` : ""}
-                    {errorStage && errorAt ? " • " : ""}
-                    {errorAt
-                      ? `Thời điểm: ${new Date(errorAt).toLocaleString("vi-VN")}`
-                      : ""}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Metadata Card */}
-            <div className="bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 text-xs space-y-2">
-              <div className="font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                Thông tin chung
-              </div>
-              <div className="grid grid-cols-2 gap-y-2 gap-x-4">
-                <div>
-                  <span className="text-zinc-400">Trạng thái Index (S4):</span>{" "}
-                  <Badge
-                    variant={
-                      resolved.status === "indexed"
-                        ? "success"
-                        : resolved.status === "failed"
-                        ? "danger"
-                        : resolved.status === "deleted"
-                        ? "info"
-                        : "warning"
-                    }
-                  >
-                    {resolved.status.toUpperCase()}
-                    {resolved.status === "indexing" && stageText
-                      ? ` - ${stageText}`
-                      : ` (${manifest.state})`}
-                  </Badge>
-                </div>
-                <div>
-                  <span className="text-zinc-400">Phiên bản hiện tại:</span>{" "}
-                  {manifest.active_version > 0 ? (
-                    <>
-                      <span className="font-bold">v{manifest.active_version}</span>{" "}
-                      (mới nhất: v{manifest.latest_version})
-                    </>
-                  ) : (
-                    <span>
-                      Chưa active (mới nhất:{" "}
-                      <span className="font-bold">v{manifest.latest_version}</span>)
-                    </span>
-                  )}
-                </div>
-                <div>
-                  <span className="text-zinc-400">Tên tệp gốc:</span>{" "}
-                  <span className="font-medium">
-                    {activeMeta?.filename || manifest.doc_id}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-zinc-400">Kích thước:</span>{" "}
-                  <span>
-                    {activeMeta
-                      ? `${(activeMeta.size_bytes / 1024).toFixed(1)} KB (${activeMeta.size_bytes} bytes)`
-                      : "Không rõ"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-zinc-400">Người khởi tạo / tải:</span>{" "}
-                  <span className="font-semibold">
-                    {activeMeta?.created_by || "system"}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-zinc-400">Thời điểm cập nhật:</span>{" "}
-                  <span>
-                    {new Date(manifest.updated_at).toLocaleString("vi-VN")}
-                  </span>
-                </div>
-              </div>
-              <div className="pt-2 border-t border-zinc-200 dark:border-zinc-700 text-[11px]">
-                <span className="text-zinc-400">SHA-256:</span>{" "}
-                <code className="text-zinc-600 dark:text-zinc-400 break-all select-all">
-                  {activeMeta?.sha256 || manifest.active_sha256 || manifest.latest_sha256}
-                </code>
-              </div>
-            </div>
-
-            {/* Version History Table */}
-            <div>
-              <div className="font-semibold text-xs mb-2">
-                Lịch sử phiên bản ({versions.length})
-              </div>
-              <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden text-xs">
-                <table className="w-full text-left">
-                  <thead className="bg-zinc-50 dark:bg-zinc-800/60 border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 font-semibold">
-                    <tr>
-                      <th className="py-2 px-3">Phiên bản</th>
-                      <th className="py-2 px-3">Người tải / sửa</th>
-                      <th className="py-2 px-3">Thời điểm</th>
-                      <th className="py-2 px-3">Trạng thái</th>
-                      <th className="py-2 px-3 text-right">Xem nội dung</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                    {versions.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={5}
-                          className="py-4 text-center text-zinc-400"
-                        >
-                          Chưa có bản ghi phiên bản
-                        </td>
-                      </tr>
-                    ) : (
-                      versions.map((ver) => {
-                        const stateUpper = (manifest.state || "").toUpperCase();
-                        const isActiveVersion =
-                          ver.version === manifest.active_version &&
-                          stateUpper === "ACTIVE";
-                        const verStatus = isActiveVersion
-                          ? "active"
-                          : stateUpper === "RETRACTED" &&
-                            ver.version === manifest.active_version
-                          ? "retracted"
-                          : stateUpper === "DELETED"
-                          ? "deleted"
-                          : ver.version === manifest.latest_version &&
-                            stateUpper === "STORED"
-                          ? resolved.status === "failed"
-                            ? "failed"
-                            : "pending"
-                          : "superseded";
-
-                        return (
-                          <tr
-                            key={ver.version}
-                            className={`hover:bg-zinc-50 dark:hover:bg-zinc-800/30 ${
-                              selectedVersion === ver.version
-                                ? "bg-blue-50/50 dark:bg-blue-950/20"
-                                : ""
-                            }`}
-                          >
-                            <td className="py-2 px-3 font-bold">
-                              v{ver.version}
-                            </td>
-                            <td className="py-2 px-3">{ver.created_by}</td>
-                            <td className="py-2 px-3 text-zinc-500">
-                              {new Date(ver.created_at).toLocaleString("vi-VN")}
-                            </td>
-                            <td className="py-2 px-3">
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                  verStatus === "active"
-                                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400"
-                                    : verStatus === "failed"
-                                    ? "bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400"
-                                    : verStatus === "pending"
-                                    ? "bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400"
-                                    : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                                }`}
-                              >
-                                {verStatus}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3 text-right">
-                              <button
-                                onClick={() => {
-                                  setSelectedVersion(ver.version);
-                                  loadVersionContent(ver.version, docId);
-                                }}
-                                className="text-blue-600 hover:text-blue-800 dark:text-blue-400 text-xs font-semibold"
-                              >
-                                {selectedVersion === ver.version
-                                  ? "● Đang xem"
-                                  : "Xem"}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Content Preview */}
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="font-semibold text-xs">
-                  Xem trước nội dung (Phiên bản v
-                  {selectedVersion ??
-                    (manifest.active_version || manifest.latest_version || 1)}
-                  )
+      ) : error ? (
+        <div className="rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
+          {error}
+        </div>
+      ) : manifest ? (
+        <>
+          {/* Quick Actions */}
+          {!isDeleted && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => displayDocId && onUploadNewVersionClick(displayDocId)}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Upload className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                  Tải phiên bản mới
                 </span>
-                {contentLoading && (
-                  <span className="text-[11px] text-zinc-400">
-                    Đang tải nội dung...
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => displayDocId && onReindexClick(displayDocId)}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                  Index lại
+                </span>
+              </Button>
+            </div>
+          )}
+
+          {/* Error reason banner if index failed */}
+          {resolved.status === "failed" && errorMessage && (
+            <div className="space-y-1 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
+              <div>
+                <span className="font-semibold">Lỗi index gần nhất:</span>{" "}
+                {errorMessage}
+              </div>
+              {(errorStage || errorAt) && (
+                <div className="text-[11px] opacity-90">
+                  {errorStage ? `Giai đoạn: ${errorStage}` : ""}
+                  {errorStage && errorAt ? " • " : ""}
+                  {errorAt
+                    ? `Thời điểm: ${new Date(errorAt).toLocaleString("vi-VN")}`
+                    : ""}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Metadata Card */}
+          <div className="space-y-2 rounded-xl border border-edgeHair bg-surface-subtle p-4 text-xs text-ink-soft">
+            <div className="mb-1 text-[13px] font-semibold text-ink">
+              Thông tin chung
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+              <div>
+                <span className="text-ink-mute">Trạng thái Index:</span>{" "}
+                <Badge
+                  variant={
+                    resolved.status === "indexed"
+                      ? "success"
+                      : resolved.status === "failed"
+                      ? "danger"
+                      : resolved.status === "deleted"
+                      ? "info"
+                      : "warning"
+                  }
+                  pulseDot={resolved.status === "indexing"}
+                >
+                  {resolved.status.toUpperCase()}
+                  {resolved.status === "indexing" && stageText
+                    ? ` - ${stageText}`
+                    : ` (${manifest.state})`}
+                </Badge>
+              </div>
+              <div>
+                <span className="text-ink-mute">Phiên bản hiện tại:</span>{" "}
+                {manifest.active_version > 0 ? (
+                  <>
+                    <span className="font-bold">v{manifest.active_version}</span>{" "}
+                    (mới nhất: v{manifest.latest_version})
+                  </>
+                ) : (
+                  <span>
+                    Chưa active (mới nhất:{" "}
+                    <span className="font-bold">v{manifest.latest_version}</span>)
                   </span>
                 )}
               </div>
-              <div className="bg-zinc-950 text-zinc-200 font-mono text-xs p-4 rounded-xl max-h-60 overflow-y-auto leading-relaxed border border-zinc-800 whitespace-pre-wrap select-text">
-                {versionContent || "(Đang tải nội dung...)"}
+              <div>
+                <span className="text-ink-mute">Tên tệp gốc:</span>{" "}
+                <span className="font-medium">
+                  {activeMeta?.filename || manifest.doc_id}
+                </span>
+              </div>
+              <div>
+                <span className="text-ink-mute">Kích thước:</span>{" "}
+                <span>
+                  {activeMeta
+                    ? `${(activeMeta.size_bytes / 1024).toFixed(1)} KB (${activeMeta.size_bytes} bytes)`
+                    : "Không rõ"}
+                </span>
+              </div>
+              <div>
+                <span className="text-ink-mute">Người khởi tạo / tải:</span>{" "}
+                <span className="font-semibold">
+                  {activeMeta?.created_by || "system"}
+                </span>
+              </div>
+              <div>
+                <span className="text-ink-mute">Thời điểm cập nhật:</span>{" "}
+                <span>
+                  {new Date(manifest.updated_at).toLocaleString("vi-VN")}
+                </span>
               </div>
             </div>
+            <div className="border-t border-edgeHair pt-2 text-[11px]">
+              <span className="text-ink-mute">Mã kiểm tra nội dung:</span>{" "}
+              <code className="select-all break-all text-ink-mute">
+                {activeMeta?.sha256 || manifest.active_sha256 || manifest.latest_sha256}
+              </code>
+            </div>
+          </div>
 
-            {/* Append-only Audit Trail (S5) */}
-            <div>
-              <div className="font-semibold text-xs mb-2">
-                Nhật ký kiểm toán / Audit Log ({auditEvents.length})
-              </div>
-              <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden text-xs">
-                {auditEvents.length === 0 ? (
-                  <div className="p-4 text-center text-zinc-400">
-                    Chưa có sự kiện audit nào được ghi nhận.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                    {auditEvents.map((evt) => (
-                      <div
-                        key={evt.event_id}
-                        className="p-3 flex items-start justify-between gap-3"
+          {/* Version History Table */}
+          <div>
+            <div className="mb-2 text-[13px] font-semibold text-ink">
+              Lịch sử phiên bản ({versions.length})
+            </div>
+            <div className="overflow-hidden rounded-xl border border-edgeHair text-xs">
+              <table className="w-full text-left">
+                <thead className="border-b border-edgeHair bg-surface-subtle font-semibold text-ink-soft">
+                  <tr>
+                    <th className="py-2 px-3">Phiên bản</th>
+                    <th className="py-2 px-3">Người tải / sửa</th>
+                    <th className="py-2 px-3">Thời điểm</th>
+                    <th className="py-2 px-3">Trạng thái</th>
+                    <th className="py-2 px-3 text-right">Khôi phục</th>
+                    <th className="py-2 px-3 text-right">Xem nội dung</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-edgeHair ">
+                  {versions.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="py-4 text-center text-ink-mute"
                       >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 font-mono text-[10px] font-bold uppercase">
-                              {evt.event}
+                        Chưa có bản ghi phiên bản
+                      </td>
+                    </tr>
+                  ) : (
+                    versions.map((ver) => {
+                      const stateUpper = (manifest.state || "").toUpperCase();
+                      const isActiveVersion =
+                        ver.version === manifest.active_version &&
+                        stateUpper === "ACTIVE";
+                      const verStatus = isActiveVersion
+                        ? "active"
+                        : stateUpper === "RETRACTED" &&
+                          ver.version === manifest.active_version
+                        ? "retracted"
+                        : stateUpper === "DELETED"
+                        ? "deleted"
+                        : ver.version === manifest.latest_version &&
+                          stateUpper === "STORED"
+                        ? resolved.status === "failed"
+                          ? "failed"
+                          : "pending"
+                        : "superseded";
+
+                      return (
+                        <tr
+                          key={ver.version}
+                          className={`motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle ${
+                            selectedVersion === ver.version
+                              ? "bg-accent-soft"
+                              : ""
+                          }`}
+                        >
+                          <td className="py-2 px-3 font-bold">
+                            v{ver.version}
+                          </td>
+                          <td className="py-2 px-3">{ver.created_by}</td>
+                          <td className="py-2 px-3 text-ink-mute">
+                            {new Date(ver.created_at).toLocaleString("vi-VN")}
+                          </td>
+                          <td className="py-2 px-3">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                verStatus === "active"
+                                  ? "bg-status-success/15 text-status-success"
+                                  : verStatus === "failed"
+                                  ? "bg-status-urgent/10 text-status-urgent"
+                                  : verStatus === "pending"
+                                  ? "bg-status-high/10 text-status-high"
+                                  : "bg-surface-subtle text-ink-soft"
+                              }`}
+                            >
+                              {verStatus}
                             </span>
-                            <span className="font-semibold text-zinc-700 dark:text-zinc-200">
-                              v{evt.version}
-                            </span>
-                            <span className="text-zinc-400">
-                              ({evt.from_state} → {evt.to_state})
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-zinc-500">
-                            Thực hiện bởi{" "}
-                            <span className="font-semibold text-zinc-700 dark:text-zinc-300">
-                              {evt.actor}
-                            </span>
-                          </div>
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {!isActiveVersion && stateUpper !== "DELETED" ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!displayDocId) return;
+                                  onRollbackClick(displayDocId, ver.version);
+                                }}
+                                title={`Khôi phục phiên bản v${ver.version}`}
+                                aria-label={`Khôi phục phiên bản v${ver.version}`}
+                                className="inline-flex cursor-pointer items-center justify-end rounded p-1 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                              </button>
+                            ) : (
+                              <span className="text-ink-mute">—</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!displayDocId) return;
+                                setSelectedVersion(ver.version);
+                                loadVersionContent(ver.version, displayDocId);
+                              }}
+                              className="cursor-pointer rounded text-xs font-semibold text-accent-ink motion-safe:transition-colors motion-safe:duration-150 hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                            >
+                              {selectedVersion === ver.version
+                                ? "● Đang xem"
+                                : "Xem"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Content Preview */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[13px] font-semibold text-ink">
+                Xem trước nội dung (Phiên bản v
+                {selectedVersion ??
+                  (manifest.active_version || manifest.latest_version || 1)}
+                )
+              </span>
+              {contentLoading && (
+                <span className="text-[11px] text-ink-mute">
+                  Đang tải nội dung...
+                </span>
+              )}
+            </div>
+            <div className="bizcare-scroll max-h-60 select-text overflow-y-auto whitespace-pre-wrap rounded-xl border border-edgeHair bg-surface-subtle p-4 font-mono text-xs leading-relaxed text-ink-soft">
+              {versionContent || "(Đang tải nội dung...)"}
+            </div>
+          </div>
+
+          {/* Append-only Audit Trail */}
+          <div>
+            <div className="mb-2 text-[13px] font-semibold text-ink">
+              Nhật ký kiểm toán / Audit Log ({auditEvents.length})
+            </div>
+            <div className="overflow-hidden rounded-xl border border-edgeHair text-xs">
+              {auditEvents.length === 0 ? (
+                <div className="p-4 text-center text-ink-mute">
+                  Chưa có sự kiện audit nào được ghi nhận.
+                </div>
+              ) : (
+                <div className="divide-y divide-edgeHair">
+                  {auditEvents.map((evt) => (
+                    <div
+                      key={evt.event_id}
+                      className="flex items-start justify-between gap-3 p-3"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-ink-soft">
+                            {evt.event}
+                          </span>
+                          <span className="font-semibold text-ink">
+                            v{evt.version}
+                          </span>
+                          <span className="text-ink-mute">
+                            ({evt.from_state} → {evt.to_state})
+                          </span>
                         </div>
-                        <div className="text-[11px] text-zinc-400 whitespace-nowrap">
-                          {new Date(evt.at).toLocaleString("vi-VN")}
+                        <div className="text-[11px] text-ink-mute">
+                          Thực hiện bởi{" "}
+                          <span className="font-semibold text-ink">
+                            {evt.actor}
+                          </span>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      <div className="whitespace-nowrap text-[11px] text-ink-mute">
+                        {new Date(evt.at).toLocaleString("vi-VN")}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
-        ) : null}
-      </div>
-    </div>
+        </>
+      ) : null}
+    </SlideDrawer>
   );
 }

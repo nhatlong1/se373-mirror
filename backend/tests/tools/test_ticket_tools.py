@@ -22,7 +22,7 @@ from ticket_support import (
 )
 
 from schemas.ticket import Actor, TicketStatus
-from tools import InvalidTransition, TicketService, TicketStore, build_ticket_tools
+from tools import InvalidTransition, TicketService, TicketStore, TurnContext, build_ticket_tools
 from tools.ticket_rules import check_ticket
 from utils.text import mask_phones
 
@@ -178,6 +178,81 @@ def test_ev03_wrong_phone_reveals_nothing(ticket_tools):
         result["message"] == unknown["message"]
     )  # does not reveal whether the ticket exists
     assert "data" not in result
+
+
+# EV-TICKET-09 (P3-T14) ---------------------------------------------------------------------
+def test_ev09_staff_reply_is_readable_from_a_new_session(ticket_tools, ticket_service):
+    """A staff reply is stored on the ticket, so a brand-new chat session can still read it."""
+    ticket_id = created_id(ticket_tools["create_ticket"].invoke(wrong_color()))
+    ticket_service.staff_reply(
+        WS,
+        ticket_id,
+        message="Dạ em đã kiểm tra đơn và sẽ gọi lại cho anh/chị ạ.",
+        notify_customer=False,
+    )
+
+    new_session = TurnContext(WS, "conv-brand-new", 1, "", "run-new")
+    new_tools = {
+        tool.name: tool for tool in build_ticket_tools(new_session, ticket_service)
+    }
+    result = new_tools["get_ticket"].invoke(
+        {"ticket_id": ticket_id, "phone": PHONE}
+    )
+
+    assert result["status"] == "ok"
+    assert "staff_replies" in result["message"]
+    assert [
+        reply["text"] for reply in result["data"]["ticket"]["staff_replies"]
+    ] == ["Dạ em đã kiểm tra đơn và sẽ gọi lại cho anh/chị ạ."]
+    assert "history" not in result["data"]["ticket"]
+
+
+def test_ev09_internal_staff_notes_never_reach_the_customer_view(
+    ticket_tools, ticket_service
+):
+    ticket_id = created_id(ticket_tools["create_ticket"].invoke(wrong_color()))
+    ticket_service.staff_update(
+        WS,
+        ticket_id,
+        status=TicketStatus.IN_PROGRESS,
+        note="Nội bộ: khách khó tính, không giảm giá.",
+        notify_customer=False,
+    )
+
+    result = ticket_tools["get_ticket"].invoke(
+        {"ticket_id": ticket_id, "phone": PHONE}
+    )
+
+    assert result["status"] == "ok"
+    assert result["data"]["ticket"]["staff_replies"] == []
+    assert "Nội bộ" not in str(result)
+    assert "history" not in result["data"]["ticket"]
+
+
+def test_ev09_staff_reply_masks_identifiers_but_keeps_dates(
+    ticket_tools, ticket_service
+):
+    ticket_id = created_id(ticket_tools["create_ticket"].invoke(wrong_color()))
+    ticket_service.staff_reply(
+        WS,
+        ticket_id,
+        message=(
+            "Số mới của em là 0912345678, em gọi lại trước 17h ngày 12/12/2026. "
+            "CCCD 079123456789."
+        ),
+        notify_customer=False,
+    )
+
+    result = ticket_tools["get_ticket"].invoke(
+        {"ticket_id": ticket_id, "phone": PHONE}
+    )
+
+    reply = result["data"]["ticket"]["staff_replies"][0]["text"]
+    assert "0912345678" not in reply
+    assert "079123456789" not in reply
+    assert "0912 xxx 678" in reply
+    assert "17h" in reply
+    assert "12/12/2026" in reply
 
 
 # EV-TICKET-04 ------------------------------------------------------------------------------

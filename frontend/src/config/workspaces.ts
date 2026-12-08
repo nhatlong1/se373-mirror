@@ -6,6 +6,13 @@ import { CHAT_TEXT, UI_TEXT } from "./constants";
  * Chỉ ghi những thông tin nhóm đã chốt (từ agent.yaml / policy.yaml / widget.json) — không tự thêm giá, chính sách, địa chỉ...
  * Bao gồm public_key, allowed_domains (de_tai_03 §1.5, BizCare §6) và popup menu trả lời cố định kiểu Telegram.
  */
+export interface WidgetTheme {
+  /** Màu nhấn chính, dùng cho nút gửi, menu và các chi tiết nhỏ */
+  accent: string;
+  /** Nền nhạt cùng tông, dùng cho banner AI và trạng thái hover */
+  accentSoft: string;
+}
+
 export interface WorkspaceProfile {
   /** Trùng với workspace_id gửi lên backend */
   id: string;
@@ -23,11 +30,17 @@ export interface WorkspaceProfile {
   publicKey?: string;
   /** Danh sách domain được phép nhúng widget (BizCare §6) */
   allowedDomains?: string[];
-  /** Danh sách nút câu trả lời / hành động nhanh (tương tự inline buttons Telegram) */
-  quickReplies?: string[];
+  /** Bảng màu riêng của từng doanh nghiệp cho widget */
+  theme?: WidgetTheme;
   /** Popup menu phân nhánh dạng fix cứng câu trả lời (giống menu Telegram bot, giảm phụ thuộc regex agent) */
   quickMenu?: QuickMenuItem[];
 }
+
+/** Widget dùng chung cho workspace chưa cấu hình màu thương hiệu. */
+export const DEFAULT_WIDGET_THEME: WidgetTheme = {
+  accent: "#3F5B4C",
+  accentSoft: "#E9EFEA",
+};
 
 const WORKSPACES = new Map<string, WorkspaceProfile>([
   [
@@ -49,12 +62,10 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
         "tiemhoamocmien.com",
         "demo.bizcare.vn",
       ],
-      quickReplies: [
-        "📋 Chính sách đặt & cọc",
-        "📞 Hotline & Zalo",
-        "📦 Tra cứu đơn hàng",
-        "🙋 Gặp nhân viên hỗ trợ",
-      ],
+      theme: {
+        accent: "#982E39",
+        accentSoft: "#F4E6E6",
+      },
       quickMenu: [
         {
           id: "mm-policy",
@@ -122,12 +133,10 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
         "ironvietfitness.com",
         "demo.bizcare.vn",
       ],
-      quickReplies: [
-        "🏋️ Quy định đặt/hủy lớp & PT",
-        "📞 Hotline CSKH",
-        "💳 Bảo lưu & hoàn phí",
-        "🙋 Gặp nhân viên hỗ trợ",
-      ],
+      theme: {
+        accent: "#B52E27",
+        accentSoft: "#F8E6E3",
+      },
       quickMenu: [
         {
           id: "iv-booking",
@@ -208,10 +217,7 @@ export function getWorkspaceProfile(workspaceId: string): WorkspaceProfile {
       greeting: CHAT_TEXT.GENERIC_GREETING,
       publicKey: `pk_live_${workspaceId}`,
       allowedDomains: ["localhost", "127.0.0.1"],
-      quickReplies: [
-        "❓ Hướng dẫn hỗ trợ",
-        "🙋 Gặp nhân viên hỗ trợ",
-      ],
+      theme: DEFAULT_WIDGET_THEME,
       quickMenu: [
         {
           id: "gen-guide",

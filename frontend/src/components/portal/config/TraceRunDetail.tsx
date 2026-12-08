@@ -3,17 +3,26 @@
 import React, { useState } from "react";
 import { TraceRunDetail as Detail, TraceToolCall } from "@/types/portalConfig";
 import { StatusPill, formatDateTime, formatNumber, formatUsd } from "./shared";
+import {
+  REVIEW_RULE_LABELS,
+  REVIEW_STATUS_LABELS,
+  REVIEW_VERDICT_LABELS,
+  SEVERITY_LABELS,
+  skillLabel,
+  toolLabel,
+  useCaseLabel,
+} from "@/config/labels";
 
 const NODE_LABELS: Record<string, string> = {
-  load_context: "Nạp ngữ cảnh hội thoại (UC-06)",
-  classify: "Phân loại ý định (UC-01)",
-  uc01_reply: "Trả lời trực tiếp (UC-01)",
-  uc02: "Trả lời FAQ có trích dẫn (UC-02)",
-  uc03: "Agent tra cứu / ticket (UC-03, UC-04)",
-  uc08_review: "Reviewer kiểm tra bản nháp (UC-08)",
+  load_context: "Nạp ngữ cảnh hội thoại",
+  classify: "Phân loại ý định",
+  uc01_reply: "Trả lời trực tiếp",
+  uc02: "Trả lời câu hỏi thường gặp có trích dẫn",
+  uc03: "Tra cứu & tạo ticket",
+  uc08_review: "Kiểm tra bản nháp",
   check_review: "Kiểm tra cần nhân viên duyệt",
   open_review: "Mở yêu cầu duyệt",
-  await_review: "Chờ nhân viên duyệt (interrupt)",
+  await_review: "Chờ nhân viên duyệt",
   deliver: "Gửi câu trả lời",
 };
 
@@ -30,11 +39,14 @@ export function JsonBlock({ value, max = 600 }: { value: unknown; max?: number }
   const long = (text ?? "").length > max;
   return (
     <div>
-      <pre className="text-[11px] font-mono bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg p-2 overflow-x-auto whitespace-pre-wrap break-all">
+      <pre className="text-[11px] font-mono bg-surface-subtle border border-edgeHair rounded-lg p-2 overflow-x-auto whitespace-pre-wrap break-all text-ink-soft">
         {long && !full ? `${text.slice(0, max)}…` : text}
       </pre>
       {long && (
-        <button className="text-[11px] text-blue-600 hover:underline mt-1" onClick={() => setFull(!full)}>
+        <button
+          className="mt-1 cursor-pointer rounded text-[11px] font-medium text-accent-ink hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          onClick={() => setFull(!full)}
+        >
           {full ? "Thu gọn" : "Xem đầy đủ"}
         </button>
       )}
@@ -44,10 +56,10 @@ export function JsonBlock({ value, max = 600 }: { value: unknown; max?: number }
 
 function Section({ title, badge, children }: { title: string; badge?: string; children: React.ReactNode }) {
   return (
-    <section className="border-t border-zinc-200 dark:border-zinc-800 pt-4">
-      <h4 className="text-xs font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-400 mb-2 flex items-center gap-2">
+    <section className="border-t border-edgeHair pt-4">
+      <h4 className="text-xs font-semibold text-ink-soft mb-2 flex items-center gap-2">
         {title}
-        {badge && <span className="normal-case font-mono text-[10px] px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-700 dark:text-blue-300">{badge}</span>}
+        {badge && <span className="font-mono text-[10px] font-normal px-1.5 py-0.5 rounded border border-edgeHair bg-surface-subtle text-ink-mute">{badge}</span>}
       </h4>
       {children}
     </section>
@@ -58,21 +70,21 @@ function ToolCallCard({ call }: { call: TraceToolCall }) {
   const [open, setOpen] = useState(false);
   const failed = call.status === "error";
   return (
-    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800">
-      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs" aria-expanded={open}>
-        <span className="text-zinc-400">{open ? "▾" : "▸"}</span>
-        <span className="font-mono font-semibold">{call.tool_name}</span>
+    <div className="rounded-lg border border-edgeHair">
+      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" aria-expanded={open}>
+        <span className="text-ink-mute">{open ? "▾" : "▸"}</span>
+        <span className="font-semibold text-ink" title={call.tool_name}>{toolLabel(call.tool_name)}</span>
         <StatusPill state={failed ? "fail" : "ok"} label={failed ? "lỗi" : (call.status ?? "ok")} />
-        <span className="ml-auto text-zinc-500 tabular-nums">{call.latency_ms !== undefined ? `${call.latency_ms} ms` : ""}</span>
+        <span className="ml-auto text-ink-mute tabular-nums">{call.latency_ms !== undefined ? `${call.latency_ms} ms` : ""}</span>
       </button>
       {open && (
         <div className="px-3 pb-3 grid md:grid-cols-2 gap-2">
           <div>
-            <div className="text-[10px] font-semibold text-zinc-500 mb-1">Tham số</div>
+            <div className="text-[10px] font-semibold text-ink-mute mb-1">Tham số</div>
             <JsonBlock value={call.arguments} />
           </div>
           <div>
-            <div className="text-[10px] font-semibold text-zinc-500 mb-1">Kết quả</div>
+            <div className="text-[10px] font-semibold text-ink-mute mb-1">Kết quả</div>
             <JsonBlock value={call.error ?? call.output} />
           </div>
         </div>
@@ -100,73 +112,73 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
     <div className="space-y-4 text-sm">
       <header className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          <code className="text-xs font-bold">{s.run_id}</code>
+          <span className="text-xs font-semibold text-ink" title={s.run_id}>Lượt xử lý</span>
           <StatusPill
             state={s.status === "success" ? "ok" : s.status === "error" ? "fail" : "warn"}
             label={s.status === "success" ? "Thành công" : s.status === "error" ? "Lỗi" : "Chờ nhân viên duyệt"}
           />
           {s.use_cases.map((uc) => (
-            <span key={uc} className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-700 dark:text-blue-300">
-              {uc}
+            <span key={uc} className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-edgeHair bg-surface-subtle text-ink-soft">
+              {useCaseLabel(uc)}
             </span>
           ))}
         </div>
-        <div className="text-xs text-zinc-500 flex flex-wrap gap-x-4 gap-y-1">
-          <span>
-            Hội thoại: <code>{s.conversation_id}</code> ({s.channel}
-            {s.delivery ? `, gửi qua Messenger: ${DELIVERY_LABEL[s.delivery] ?? s.delivery}` : ""})
+        <div className="text-xs text-ink-mute flex flex-wrap gap-x-4 gap-y-1">
+          <span title={s.conversation_id}>
+            Hội thoại ({s.channel}
+            {s.delivery ? `, gửi qua Messenger: ${DELIVERY_LABEL[s.delivery] ?? "đã xử lý"}` : ""})
           </span>
           <span>{formatDateTime(s.timestamp)}</span>
           <span>Độ trễ: {s.latency_ms !== null ? `${formatNumber(Math.round(s.latency_ms))} ms` : "—"}</span>
-          <span>Token: {formatNumber(detail.tokens.total_tokens)}</span>
+          <span>Lượng xử lý: {formatNumber(detail.tokens.total_tokens)}</span>
           <span>Chi phí ước tính: {formatUsd(detail.tokens.estimated_cost_usd)}</span>
         </div>
       </header>
 
-      <Section title="Tin nhắn & câu trả lời" badge="đã che PII">
+      <Section title="Tin nhắn & câu trả lời" badge="đã ẩn thông tin cá nhân">
         <div className="space-y-2">
-          <div className="rounded-lg bg-zinc-100 dark:bg-zinc-800 px-3 py-2 text-xs"><b>Khách:</b> {detail.input_message || "—"}</div>
-          <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 px-3 py-2 text-xs"><b>Trợ lý:</b> {detail.final_response || "—"}</div>
+          <div className="rounded-lg bg-surface-subtle px-3 py-2 text-xs text-ink"><b>Khách:</b> {detail.input_message || "—"}</div>
+          <div className="rounded-lg bg-accent-soft px-3 py-2 text-xs text-ink border border-accent/15"><b>Trợ lý:</b> {detail.final_response || "—"}</div>
         </div>
       </Section>
 
-      <Section title="Các node đã chạy" badge={`${detail.nodes.length}`}>
+      <Section title="Các bước đã chạy" badge={`${detail.nodes.length}`}>
         {detail.nodes.length === 0 ? (
-          <div className="text-xs text-zinc-500">Trace cũ (trước P3-T11) chưa ghi danh sách node của workflow.</div>
+          <div className="text-xs text-ink-mute">Dữ liệu cũ chưa ghi danh sách bước xử lý.</div>
         ) : (
           <ol className="space-y-1">
             {detail.nodes.map((n, i) => (
               <li key={i} className="grid grid-cols-[1.5rem_minmax(0,1fr)_8rem_4.5rem] items-center gap-2 text-xs">
-                <span className="text-zinc-400 tabular-nums">{i + 1}.</span>
-                <span className="truncate">
-                  {n.scope === "uc03" && <span className="text-zinc-400">UC-03 › </span>}
-                  {n.scope === "staff_review" && <span className="text-zinc-400">Sau duyệt › </span>}
-                  {NODE_LABELS[n.node] ?? n.node} <code className="text-[10px] text-zinc-400">{n.node}</code>
+                <span className="text-ink-mute tabular-nums">{i + 1}.</span>
+                <span className="truncate text-ink">
+                  {n.scope === "uc03" && <span className="text-ink-mute">Tra cứu › </span>}
+                  {n.scope === "staff_review" && <span className="text-ink-mute">Sau duyệt › </span>}
+                  {NODE_LABELS[n.node] ?? "Bước xử lý"}
                   {n.status && n.status !== "success" && (
                     <span className="ml-1"><StatusPill state={n.status === "error" ? "fail" : "warn"} label={n.status} /></span>
                   )}
                 </span>
-                <span className="h-2 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
-                  <span className="block h-full bg-blue-600 dark:bg-blue-500 rounded-full" style={{ width: `${((n.latency_ms ?? 0) / maxNode) * 100}%` }} />
+                <span className="h-2 rounded-full bg-surface-subtle overflow-hidden">
+                  <span className="block h-full bg-accent/80 rounded-full" style={{ width: `${((n.latency_ms ?? 0) / maxNode) * 100}%` }} />
                 </span>
-                <span className="text-right tabular-nums text-zinc-500">{n.latency_ms !== undefined ? `${n.latency_ms} ms` : ""}</span>
+                <span className="text-right tabular-nums text-ink-mute">{n.latency_ms !== undefined ? `${n.latency_ms} ms` : ""}</span>
               </li>
             ))}
           </ol>
         )}
       </Section>
 
-      <Section title="Phân loại ý định" badge="UC-01">
-        {detail.classification ? <JsonBlock value={detail.classification} /> : <div className="text-xs text-zinc-500">Không có (lượt đang chờ xác nhận ghi bỏ qua bước phân loại).</div>}
+      <Section title="Phân loại ý định">
+        {detail.classification ? <JsonBlock value={detail.classification} /> : <div className="text-xs text-ink-mute">Không có (lượt đang chờ xác nhận ghi bỏ qua bước phân loại).</div>}
       </Section>
 
       {retrieval && (
-        <Section title="Đoạn truy xuất" badge="UC-02">
+        <Section title="Đoạn truy xuất">
           {retrieval.no_info && <div className="text-xs mb-2"><StatusPill state="warn" label="Không có thông tin trong kho" /> {retrieval.reason}</div>}
           <table className="w-full text-xs">
-            <thead className="text-zinc-500 text-left">
+            <thead className="text-ink-mute text-left">
               <tr>
-                <th className="py-1 font-semibold">doc_id</th>
+                <th className="py-1 font-semibold">Tài liệu</th>
                 <th className="py-1 font-semibold">Phiên bản</th>
                 <th className="py-1 font-semibold">Mục</th>
                 <th className="py-1 font-semibold text-right">Điểm</th>
@@ -174,20 +186,20 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
             </thead>
             <tbody>
               {(retrieval.documents ?? []).map((d, i) => (
-                <tr key={i} className="border-t border-zinc-100 dark:border-zinc-800">
-                  <td className="py-1 font-mono break-all">{d.doc_id}</td>
-                  <td className="py-1">{d.version ? `v${d.version}` : "—"}</td>
-                  <td className="py-1">{d.section || d.title}</td>
-                  <td className="py-1 text-right tabular-nums">{d.score ?? "—"}</td>
+                <tr key={i} className="border-t border-edgeHair">
+                  <td className="py-1 break-all text-ink" title={d.doc_id}>{d.title || d.section || "Tài liệu"}</td>
+                  <td className="py-1 text-ink-soft">{d.version ? `v${d.version}` : "—"}</td>
+                  <td className="py-1 text-ink-soft">{d.section || "—"}</td>
+                  <td className="py-1 text-right tabular-nums text-ink">{d.score ?? "—"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           {(retrieval.citations ?? []).length > 0 && (
-            <ul className="mt-2 space-y-1 text-xs">
+            <ul className="mt-2 space-y-1 text-xs text-ink-soft">
               {(retrieval.citations ?? []).map((c, i) => (
                 <li key={i}>
-                  <b>[{i + 1}]</b> {c.title} · {c.section} {c.quote && <q className="text-zinc-500">{c.quote}</q>}
+                  <b className="text-ink">[{i + 1}]</b> {c.title} · {c.section} {c.quote && <q className="text-ink-mute">{c.quote}</q>}
                 </li>
               ))}
             </ul>
@@ -196,7 +208,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
       )}
 
       {detail.tool_calls.length > 0 && (
-        <Section title="Tool call" badge={`${detail.tool_calls.length}`}>
+        <Section title="Công cụ đã dùng" badge={`${detail.tool_calls.length}`}>
           <div className="space-y-2">
             {detail.tool_calls.map((c, i) => (
               <ToolCallCard key={i} call={c} />
@@ -205,62 +217,62 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
         </Section>
       )}
 
-      <Section title="Skill đã gọi">
+      <Section title="Bước xử lý chuyên biệt">
         {detail.skills.length === 0 ? (
-          <div className="text-xs text-zinc-500">Không ghi nhận.</div>
+          <div className="text-xs text-ink-mute">Không ghi nhận.</div>
         ) : (
           <div className="flex flex-wrap gap-2">
             {detail.skills.map((sk, i) => (
-              <span key={i} className="text-xs px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700">
-                <code className="font-semibold">{sk.skill}</code> <span className="text-zinc-400">← {sk.node}</span>
+              <span key={i} className="text-xs px-2 py-1 rounded-lg border border-edgeHair text-ink-soft">
+                <span className="font-semibold text-ink">{skillLabel(sk.skill)}</span>
               </span>
             ))}
           </div>
         )}
       </Section>
 
-      <Section title="Review" badge="UC-08 + nhân viên">
-        <div className="space-y-2 text-xs">
+      <Section title="Kiểm duyệt" badge="Tự động + nhân viên">
+        <div className="space-y-2 text-xs text-ink-soft">
           <div className="flex flex-wrap gap-4">
-            <span>Reviewer: {detail.review.uc08_verdict ? <b>{detail.review.uc08_verdict}</b> : "—"}</span>
-            <span>Nhân viên duyệt: {detail.review.staff_status ? <b>{detail.review.staff_status}</b> : "không cần"}</span>
+            <span>Kiểm duyệt tự động: {detail.review.uc08_verdict ? <b className="text-ink">{REVIEW_VERDICT_LABELS[detail.review.uc08_verdict] ?? "Đã kiểm tra"}</b> : "—"}</span>
+            <span>Nhân viên duyệt: {detail.review.staff_status ? <b className="text-ink">{REVIEW_STATUS_LABELS[detail.review.staff_status] ?? "Đã xử lý"}</b> : "không cần"}</span>
             {detail.review.staff_reason && <span>Lý do: {detail.review.staff_reason}</span>}
           </div>
           {rounds.map((r, i) => (
-            <div key={i} className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-2 space-y-1">
-              <div className="font-semibold">
-                Vòng {r.round_index ?? i}: {r.review?.verdict ?? "—"}{" "}
-                <span className="text-zinc-400 font-normal">{r.reviewer_latency_ms ? `${Math.round(r.reviewer_latency_ms)} ms` : ""}</span>
+            <div key={i} className="rounded-lg border border-edgeHair p-2 space-y-1">
+              <div className="font-semibold text-ink">
+                Vòng {r.round_index ?? i}: {REVIEW_VERDICT_LABELS[r.review?.verdict ?? ""] ?? "Đã kiểm tra"}{" "}
+                <span className="text-ink-mute font-normal">{r.reviewer_latency_ms ? `${Math.round(r.reviewer_latency_ms)} ms` : ""}</span>
               </div>
-              {r.draft && <div className="text-zinc-500">Bản nháp: {r.draft}</div>}
+              {r.draft && <div className="text-ink-soft">Bản nháp: {r.draft}</div>}
               {(r.review?.findings ?? []).map((f, j) => (
-                <div key={j} className="pl-2 border-l-2 border-amber-400">
-                  <b>{f.rule}</b> ({f.severity}): {f.message} {f.span && <q className="text-zinc-500">{f.span}</q>}
+                <div key={j} className="pl-2 border-l-2 border-status-high">
+                  <b>{REVIEW_RULE_LABELS[f.rule ?? ""] ?? "Quy tắc"}</b> ({SEVERITY_LABELS[f.severity ?? ""] ?? "Mức độ"}): {f.message} {f.span && <q className="text-ink-mute">{f.span}</q>}
                 </div>
               ))}
-              {r.revised_draft && <div>Viết lại: {r.revised_draft}</div>}
+              {r.revised_draft && <div className="text-ink-soft">Viết lại: {r.revised_draft}</div>}
             </div>
           ))}
         </div>
       </Section>
 
-      <Section title="Token & chi phí ước tính">
+      <Section title="Lượng xử lý & chi phí">
         <table className="w-full text-xs">
-          <thead className="text-zinc-500 text-left">
+          <thead className="text-ink-mute text-left">
             <tr>
-              <th className="py-1 font-semibold">Nguồn</th>
-              <th className="py-1 font-semibold text-right">Prompt</th>
-              <th className="py-1 font-semibold text-right">Completion</th>
+              <th className="py-1 font-semibold">Nguồn xử lý</th>
+              <th className="py-1 font-semibold text-right">Đầu vào</th>
+              <th className="py-1 font-semibold text-right">Đầu ra</th>
               <th className="py-1 font-semibold text-right">Tổng</th>
               <th className="py-1 font-semibold text-right">Chi phí</th>
             </tr>
           </thead>
           <tbody className="tabular-nums">
             {detail.tokens.sources.map((src, i) => (
-              <tr key={i} className="border-t border-zinc-100 dark:border-zinc-800">
+              <tr key={i} className="border-t border-edgeHair text-ink-soft">
                 <td className="py-1">
                   {src.source}
-                  {src.llm_calls ? <span className="text-zinc-400"> · {src.llm_calls} lần gọi LLM</span> : null}
+                  {src.llm_calls ? <span className="text-ink-mute"> · {src.llm_calls} lượt gọi AI</span> : null}
                 </td>
                 <td className="py-1 text-right">{formatNumber(src.prompt_tokens)}</td>
                 <td className="py-1 text-right">{formatNumber(src.completion_tokens)}</td>
@@ -268,7 +280,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
                 <td className="py-1 text-right">{formatUsd(src.estimated_cost_usd)}</td>
               </tr>
             ))}
-            <tr className="border-t border-zinc-300 dark:border-zinc-700 font-semibold">
+            <tr className="border-t border-edgeStrong font-semibold text-ink">
               <td className="py-1">Cả lượt</td>
               <td className="py-1 text-right">{formatNumber(detail.tokens.prompt_tokens)}</td>
               <td className="py-1 text-right">{formatNumber(detail.tokens.completion_tokens)}</td>
@@ -283,14 +295,14 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
         <Section title="Bộ nhớ, ticket, xác nhận">
           <div className="grid md:grid-cols-2 gap-2">
             {detail.memory && (
-              <div className="text-xs">
-                <b>UC-06 bộ nhớ:</b> nạp {detail.memory.history_turns ?? 0} tin nhắn trước của hội thoại
+              <div className="text-xs text-ink-soft">
+                <b className="text-ink">Bộ nhớ hội thoại:</b> nạp {detail.memory.history_turns ?? 0} tin nhắn trước
               </div>
             )}
-            {detail.compaction && <div><div className="text-[10px] font-semibold text-zinc-500">UC-06 nén context</div><JsonBlock value={detail.compaction} /></div>}
-            {detail.ticket_branch.length > 0 && <div><div className="text-[10px] font-semibold text-zinc-500">UC-04 ticket</div><JsonBlock value={detail.ticket_branch} /></div>}
-            {detail.money_guard && <div><div className="text-[10px] font-semibold text-zinc-500">Chặn hứa tiền</div><JsonBlock value={detail.money_guard} /></div>}
-            {detail.confirmations.length > 0 && <div><div className="text-[10px] font-semibold text-zinc-500">Xác nhận ghi</div><JsonBlock value={detail.confirmations} /></div>}
+            {detail.compaction && <div><div className="text-[10px] font-semibold text-ink-mute">Tóm tắt ngữ cảnh</div><JsonBlock value={detail.compaction} /></div>}
+            {detail.ticket_branch.length > 0 && <div><div className="text-[10px] font-semibold text-ink-mute">Ticket</div><JsonBlock value={detail.ticket_branch} /></div>}
+            {detail.money_guard && <div><div className="text-[10px] font-semibold text-ink-mute">Chặn hứa tiền</div><JsonBlock value={detail.money_guard} /></div>}
+            {detail.confirmations.length > 0 && <div><div className="text-[10px] font-semibold text-ink-mute">Xác nhận ghi</div><JsonBlock value={detail.confirmations} /></div>}
           </div>
         </Section>
       )}
@@ -298,14 +310,17 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
       {detail.errors.length > 0 && (
         <Section title="Lỗi">
           {detail.errors.map((e, i) => (
-            <div key={i} className="text-xs text-red-600 dark:text-red-400 font-mono">{e}</div>
+            <div key={i} className="text-xs text-status-urgent font-mono">{e}</div>
           ))}
         </Section>
       )}
 
-      <Section title="Trace gốc (JSONL)">
-        <button className="text-xs text-blue-600 hover:underline" onClick={() => setShowRaw(!showRaw)}>
-          {showRaw ? "Ẩn" : `Xem ${detail.raw.length} dòng trace gốc`}
+      <Section title="Dữ liệu gốc">
+        <button
+          className="cursor-pointer rounded text-xs font-medium text-accent-ink hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          onClick={() => setShowRaw(!showRaw)}
+        >
+          {showRaw ? "Ẩn" : `Xem ${detail.raw.length} dòng dữ liệu gốc`}
         </button>
         {showRaw && <div className="mt-2"><JsonBlock value={detail.raw} max={200000} /></div>}
       </Section>

@@ -30,7 +30,8 @@
 - **Package Manager**: pnpm 10.26.0 only (never npm/yarn for project dependencies).
 - Next.js 16 has breaking changes: read the matching guide in `node_modules/next/dist/docs/` before using an unfamiliar API.
 - `next lint` was removed in Next.js 16, so the `lint` script in `package.json` does not work yet.
-- `next.config.mjs`: `agentRules: false` (stops `next dev` from appending text to this file), `devIndicators: false` (the dev badge would cover the widget inside the iframe).
+- `next.config.mjs`: `agentRules: false` (stops `next dev` from appending text to this file), `devIndicators: false`.
+- Next.js 16 still renders its DevTools issues/insights toast even with `devIndicators: false`; `src/components/system/HideNextDevBadge.tsx` hides only that toast in development (the error overlay stays available).
 
 ## 3. Architecture
 
@@ -61,6 +62,7 @@ Support staff  ──► /inbox/...  (login) ──► APIs pending agreement wi
 - Query params: `workspace_id` (public identifier, tenant isolation) and optional `session_id`. No login, no secrets.
 - Mandatory UI (brief): fixed notice _"Bạn đang trò chuyện với trợ lý AI"_, _"Gặp nhân viên"_ button, first message says it is an AI assistant + how to reach staff, typing indicator, session kept on reload and after closing the tab (`localStorage` per workspace, 7-day expiry).
 - `postMessage`: `BIZCARE_WIDGET_EXPAND` / `BIZCARE_WIDGET_MINIMIZE` (widget → host), `BIZCARE_HOST_LAYOUT { fullscreen }` (host → widget). `embed.js` checks `event.origin` and `event.source`.
+- The quick-help area is a single `Menu` trigger that opens the branched popup; do not add a horizontal row of quick-reply pills.
 
 ## 6. Portal & Inbox Rules (planned — do not build before the API is agreed)
 

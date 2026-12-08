@@ -1,4 +1,5 @@
 "use client";
+import { User, X } from "lucide-react";
 
 import React, { useState } from "react";
 import { chatService } from "@/services/chatService";
@@ -19,6 +20,11 @@ const CATEGORIES = [
   { value: "billing", label: "Thanh toán / Hóa đơn" },
   { value: "other", label: "Yêu cầu hỗ trợ khác" },
 ];
+
+const FIELD_CLASS =
+  "w-full rounded-xl border border-[#E1DBCF] bg-white px-3 py-2 text-[13px] text-[#23261F] placeholder:text-[#7A7469] outline-none motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]";
+
+const LABEL_CLASS = "mb-1 block text-[11px] font-semibold text-[#5D5A52]";
 
 export function SupportTicketModal({
   isOpen,
@@ -52,12 +58,12 @@ export function SupportTicketModal({
     const cleanPhone = digits.join("");
 
     if (cleanPhone.length !== 10 || !cleanPhone.startsWith("0")) {
-      setError("Số điện thoại không hợp lệ. Vui lòng nhập số điện thoại Việt Nam 10 chữ số bắt đầu bằng số 0.");
+      setError("Số điện thoại chưa hợp lệ. Anh/chị nhập giúp em số 10 chữ số bắt đầu bằng 0 nhé.");
       return;
     }
 
     if (!summary.trim()) {
-      setError("Vui lòng nhập tóm tắt vấn đề cần nhân viên hỗ trợ.");
+      setError("Anh/chị mô tả ngắn gọn vấn đề để nhân viên nắm được trước khi liên hệ.");
       return;
     }
 
@@ -75,7 +81,6 @@ export function SupportTicketModal({
 
       onTicketCreated(res.ticket_id, cleanPhone, summary.trim());
       onClose();
-      // Reset form
       setPhone("");
       setCustomerName("");
       setSummary("");
@@ -88,70 +93,69 @@ export function SupportTicketModal({
   };
 
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 select-none">
-      <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-4 text-zinc-900 dark:text-zinc-100 flex flex-col max-h-[92%] overflow-y-auto">
-        <div className="flex items-center justify-between pb-2 border-b border-zinc-200 dark:border-zinc-800">
-          <div className="flex items-center gap-2">
-            <span className="p-1 rounded-lg bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 text-sm">
-              🧑‍💼
+    <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#23261F]/45 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[92%] w-full max-w-sm flex-col overflow-y-auto rounded-[22px] border border-[#E7E1D5] bg-[#FBF9F4] p-4 text-[#23261F] shadow-[0_28px_70px_-24px_rgba(35,38,31,0.55)]">
+        <div className="flex items-start justify-between gap-3 border-b border-[#E7E1D5] pb-3">
+          <div className="flex items-start gap-2.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--widget-accent)]">
+              <User className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
             </span>
-            <h4 className="font-bold text-sm">Yêu cầu Gặp Nhân viên</h4>
+            <div>
+              <h4 className="text-[14px] font-semibold tracking-[-0.01em]">Gặp nhân viên</h4>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[#6F695F]">
+                Điền thông tin để CSKH liên hệ lại. Trong lúc chờ, anh/chị vẫn chat được với trợ lý AI.
+              </p>
+            </div>
           </div>
           <button
             onClick={onClose}
             type="button"
-            className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 font-bold text-base px-1.5"
+            aria-label="Đóng biểu mẫu"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6F695F] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
           >
-            ✕
+            <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
 
-        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 my-2 leading-relaxed">
-          Theo quy định <strong>BizCare §1.4.3</strong>, yêu cầu của anh/chị sẽ được chuyển thành phiếu hỗ trợ (ticket) để nhân viên CSKH tiếp nhận và xử lý.
-        </p>
-
         {error && (
-          <div className="mb-2 p-2 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-[11px] text-red-600 dark:text-red-400">
+          <div
+            role="alert"
+            className="mt-3 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-[11px] leading-relaxed text-rose-700"
+          >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-2.5 text-xs">
+        <form onSubmit={handleSubmit} className="mt-3 space-y-2.5">
           <div>
-            <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 mb-0.5">
-              Số điện thoại liên hệ *
-            </label>
+            <label className={LABEL_CLASS}>Số điện thoại liên hệ *</label>
             <input
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="0912 345 678"
-              className="w-full px-3 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className={FIELD_CLASS}
               required
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 mb-0.5">
-              Họ tên của anh/chị (tùy chọn)
-            </label>
+            <label className={LABEL_CLASS}>Họ tên (tùy chọn)</label>
             <input
               type="text"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
               placeholder="VD: Anh Nam, Chị Linh..."
-              className="w-full px-3 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className={FIELD_CLASS}
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 mb-0.5">
-              Danh mục vấn đề
-            </label>
+            <label className={LABEL_CLASS}>Vấn đề cần hỗ trợ</label>
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs"
+              className={FIELD_CLASS}
             >
               {CATEGORIES.map((c) => (
                 <option key={c.value} value={c.value}>
@@ -162,54 +166,43 @@ export function SupportTicketModal({
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 mb-0.5">
-              Tóm tắt vấn đề cần hỗ trợ *
-            </label>
+            <label className={LABEL_CLASS}>Tóm tắt vấn đề *</label>
             <input
               type="text"
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
               placeholder="VD: Hoa giao trễ giờ, cần đổi mẫu gấp..."
-              className="w-full px-3 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className={FIELD_CLASS}
               required
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 mb-0.5">
-              Chi tiết thêm (tùy chọn)
-            </label>
+            <label className={LABEL_CLASS}>Chi tiết thêm (tùy chọn)</label>
             <textarea
               value={details}
               onChange={(e) => setDetails(e.target.value)}
-              placeholder="Mô tả cụ thể mã đơn hàng, thời gian hoặc yêu cầu..."
+              placeholder="Mã đơn hàng, thời gian hoặc yêu cầu cụ thể..."
               rows={2}
-              className="w-full px-3 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs resize-none"
+              className={`${FIELD_CLASS} resize-none`}
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+          <div className="flex justify-end gap-2 border-t border-[#E7E1D5] pt-3">
             <button
               type="button"
               onClick={onClose}
               disabled={loading}
-              className="px-3 py-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-medium text-xs transition-colors"
+              className="rounded-full border border-[#E1DBCF] px-3.5 py-1.5 text-[11px] font-semibold text-[#5D5A52] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--widget-accent)] disabled:opacity-50"
             >
               Hủy
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-full bg-[var(--widget-accent)] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-[0_8px_18px_-8px_var(--widget-accent)] motion-safe:transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              {loading ? (
-                <span>Đang gửi...</span>
-              ) : (
-                <>
-                  <span>Gửi yêu cầu</span>
-                  <span>➔</span>
-                </>
-              )}
+              {loading ? "Đang gửi..." : "Gửi yêu cầu"}
             </button>
           </div>
         </form>

@@ -1,10 +1,10 @@
 "use client";
+import { ChevronDown, Menu, X } from "lucide-react";
 
 import React, { useState } from "react";
 import { QuickMenuItem } from "@/types";
 
 interface QuickRepliesProps {
-  replies: string[];
   menuItems?: QuickMenuItem[];
   onSelect: (reply: string) => void;
   onSelectMenuItem?: (item: QuickMenuItem) => void;
@@ -13,14 +13,13 @@ interface QuickRepliesProps {
 }
 
 /**
- * Popup menu phân nhánh dạng inline keyboard kiểu Telegram + dải nút gợi ý nhanh.
- * Cho phép khách chọn đáp án fix cứng đã kiểm chứng (không phải qua regex phân tích ý định)
- * hoặc mở form Gặp nhân viên tạo ticket (W4).
+ * Một lối vào duy nhất cho các câu trả lời đã kiểm chứng: nút Menu.
+ * Menu phân nhánh kiểu Telegram giúp khách tìm nhanh chính sách/liên hệ mà
+ * không biến khung chat thành một hàng nút ngang dài.
  *
  * STRICT CONSTRAINT: No regular expressions are used in this component.
  */
 export function QuickReplies({
-  replies,
   menuItems = [],
   onSelect,
   onSelectMenuItem,
@@ -30,36 +29,11 @@ export function QuickReplies({
   const [menuOpen, setMenuOpen] = useState(false);
   const [navStack, setNavStack] = useState<QuickMenuItem[]>([]);
 
-  const hasReplies = replies && replies.length > 0;
-  const hasMenu = menuItems && menuItems.length > 0;
-  if (!hasReplies && !hasMenu) return null;
+  const hasMenu = menuItems.length > 0;
+  if (!hasMenu) return null;
 
   const currentParent = navStack.length > 0 ? navStack[navStack.length - 1] : null;
   const currentItems = currentParent?.children ?? menuItems;
-
-  const handleQuickPillClick = (itemText: string) => {
-    if (disabled) return;
-    const lower = itemText.toLowerCase();
-    if (lower.includes("gặp nhân viên") || lower.includes("hỗ trợ")) {
-      onOpenSupportTicket();
-      return;
-    }
-    // Nếu khớp một nhánh có câu trả lời fix cứng ở menu chính, dùng luôn nhánh đó
-    for (const m of menuItems) {
-      if (m.label === itemText || (m.children && itemText.includes("Chính sách"))) {
-        if (m.children && m.children.length > 0) {
-          setNavStack([m]);
-          setMenuOpen(true);
-          return;
-        }
-        if (m.answer && onSelectMenuItem) {
-          onSelectMenuItem(m);
-          return;
-        }
-      }
-    }
-    onSelect(itemText);
-  };
 
   const handleMenuItemClick = (item: QuickMenuItem) => {
     if (disabled) return;
@@ -84,26 +58,25 @@ export function QuickReplies({
 
   return (
     <div className="relative select-none">
-      {/* Telegram-style Bot Popup Menu Panel */}
-      {menuOpen && hasMenu && (
+      {menuOpen && (
         <div
-          role="dialog"
-          aria-label="Menu chọn nhanh thông tin"
-          className="absolute bottom-full left-2 right-2 mb-1.5 z-30 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-2xl overflow-hidden"
+          role="menu"
+          aria-label="Menu câu hỏi nhanh"
+          className="absolute bottom-full left-3 right-3 z-30 mb-2 overflow-hidden rounded-2xl border border-[#E7E1D5] bg-[#FFFDF9] shadow-[0_20px_55px_-22px_rgba(35,38,31,0.5)]"
         >
-          <div className="flex items-center justify-between px-3 py-2 bg-zinc-50 dark:bg-zinc-800/80 border-b border-zinc-200 dark:border-zinc-800">
-            <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 border-b border-[#EFEAE0] px-4 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               {navStack.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setNavStack((prev) => prev.slice(0, -1))}
-                  className="text-xs px-1.5 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-300 dark:hover:bg-zinc-600 transition-colors"
+                  className="rounded-full border border-[#E1DBCF] px-2 py-0.5 text-[10px] font-semibold text-[#6F695F] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
                 >
                   ← Quay lại
                 </button>
               )}
-              <span className="text-xs font-bold text-zinc-800 dark:text-zinc-100 truncate">
-                {currentParent ? currentParent.label : "☰ Menu chọn nhanh (Đáp án chuẩn)"}
+              <span className="truncate text-[12px] font-semibold text-[#3B3E37]">
+                {currentParent ? currentParent.label : "Menu câu hỏi nhanh"}
               </span>
             </div>
             <button
@@ -113,32 +86,33 @@ export function QuickReplies({
                 setNavStack([]);
               }}
               aria-label="Đóng menu"
-              className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 text-xs font-bold px-1.5 py-0.5"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#6F695F] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
             >
-              ✕
+              <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
             </button>
           </div>
 
-          <div className="max-h-56 overflow-y-auto p-2 space-y-1.5">
+          <div className="max-h-60 overflow-y-auto">
             {currentItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
+                role="menuitem"
                 disabled={disabled}
                 onClick={() => handleMenuItemClick(item)}
-                className="w-full text-left px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-800/40 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:border-blue-400 transition-all flex items-center justify-between gap-2 disabled:opacity-50"
+                className="flex w-full items-center justify-between gap-3 border-b border-[#F1ECE3] px-4 py-2.5 text-left last:border-b-0 motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[color:var(--widget-accent)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate">
+                <span className="min-w-0">
+                  <span className="block truncate text-[12.5px] font-semibold text-[#353831]">
                     {item.label}
-                  </div>
+                  </span>
                   {item.description && (
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                    <span className="mt-0.5 block truncate text-[10.5px] text-[#6F695F]">
                       {item.description}
-                    </div>
+                    </span>
                   )}
-                </div>
-                <span className="text-xs text-zinc-400 shrink-0">
+                </span>
+                <span className="shrink-0 text-[13px] text-[#B0A99D]">
                   {item.children && item.children.length > 0 ? "›" : "↵"}
                 </span>
               </button>
@@ -147,46 +121,28 @@ export function QuickReplies({
         </div>
       )}
 
-      {/* Horizontal quick bar + Telegram-style Menu trigger */}
-      <div className="px-3 py-2 border-t border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/60 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-        {hasMenu && (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => {
-              setMenuOpen((prev) => !prev);
-              setNavStack([]);
-            }}
-            aria-expanded={menuOpen}
-            className={`whitespace-nowrap shrink-0 text-xs px-2.5 py-1 rounded-full font-semibold transition-all duration-200 border shadow-xs active:scale-95 disabled:opacity-50 ${
-              menuOpen
-                ? "bg-blue-600 text-white border-blue-600"
-                : "bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700"
-            }`}
-          >
-            ☰ Menu
-          </button>
-        )}
-
-        {replies.map((reply) => {
-          const lower = reply.toLowerCase();
-          const isSupport = lower.includes("gặp nhân viên") || lower.includes("hỗ trợ");
-          return (
-            <button
-              key={reply}
-              type="button"
-              disabled={disabled}
-              onClick={() => handleQuickPillClick(reply)}
-              className={`whitespace-nowrap shrink-0 text-xs px-2.5 py-1 rounded-full font-medium transition-all duration-200 border shadow-xs active:scale-95 disabled:opacity-50 ${
-                isSupport
-                  ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30 hover:bg-amber-500/20"
-                  : "bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-950/20"
-              }`}
-            >
-              {reply}
-            </button>
-          );
-        })}
+      <div className="flex items-center bg-[#FBF9F4] px-4 pb-1 pt-2">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => {
+            setMenuOpen((prev) => !prev);
+            setNavStack([]);
+          }}
+          aria-expanded={menuOpen}
+          aria-haspopup="menu"
+          className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-semibold motion-safe:transition-[background-color,border-color,color,box-shadow] motion-safe:duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
+            menuOpen
+              ? "border-[color:var(--widget-accent)] bg-[var(--widget-accent-soft)] text-[var(--widget-accent)]"
+              : "border-[#E1DBCF] bg-white/70 text-[#5D5A52] hover:border-[color:var(--widget-accent)] hover:text-[var(--widget-accent)] hover:shadow-[0_4px_12px_-6px_rgba(35,38,31,0.25)]"
+          }`}
+        >
+          <Menu className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+          Menu
+          <ChevronDown className={`h-3 w-3 text-[#6F695F] motion-safe:transition-transform ${
+              menuOpen ? "rotate-180" : ""
+            }`} strokeWidth={2} aria-hidden="true" />
+        </button>
       </div>
     </div>
   );

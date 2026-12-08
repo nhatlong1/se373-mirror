@@ -1,4 +1,5 @@
 "use client";
+import { MessageCircle } from "lucide-react";
 
 import React from "react";
 import { ChatMessage } from "@/types";
@@ -10,13 +11,14 @@ import { TypingIndicator } from "./TypingIndicator";
 interface MessageListProps {
   messages: ChatMessage[];
   isLoading: boolean;
+  typingStatus?: string | null;
 }
 
 /**
  * Message list with automatic scroll-to-bottom behavior.
  * Typing indicator nằm trong vùng cuộn nên cũng được cuộn tới.
  */
-export function MessageList({ messages, isLoading }: MessageListProps) {
+export function MessageList({ messages, isLoading, typingStatus }: MessageListProps) {
   const listRef = useAutoScroll<HTMLDivElement>([messages, isLoading]);
 
   return (
@@ -25,16 +27,21 @@ export function MessageList({ messages, isLoading }: MessageListProps) {
       role="log"
       aria-live="polite"
       aria-label={UI_TEXT.CHAT_LOG_LABEL}
-      className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3"
+      className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain bg-[#FBF9F4] px-4 py-4"
     >
       {messages.length === 0 ? (
-        <div className="h-full flex items-center justify-center text-center text-xs text-zinc-400">
-          {UI_TEXT.LOADING_CHAT}
+        <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--widget-accent)]">
+            <MessageCircle className="h-5 w-5" strokeWidth={1.7} aria-hidden="true" />
+          </div>
+          <p className="max-w-[220px] text-xs leading-relaxed text-[#6F695F]">
+            {UI_TEXT.EMPTY_CHAT}
+          </p>
         </div>
       ) : (
         messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
       )}
-      {isLoading && <TypingIndicator />}
+      {isLoading && <TypingIndicator statusText={typingStatus} />}
     </div>
   );
 }

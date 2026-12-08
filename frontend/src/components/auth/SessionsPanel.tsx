@@ -1,0 +1,203 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { SESSION_UI_TEXT } from "@/config/constants";
+import { authService } from "@/services/authService";
+import { SessionInfo } from "@/types/auth";
+import { SkeletonLine } from "@/components/ui/Skeleton";
+import { Button } from "@/components/ui/Button";
+import { cn } from "@/utils";
+
+interface SessionsPanelProps {
+  onNotify?: (tone: "success" | "error", message: string) => void;
+  onSessionRevoked?: () => void;
+}
+
+function formatSessionDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("vi-VN", {
+    dateStyle: "short",
+    timeStyle: "short",
+  });
+}
+
+/** Lists the account's active sessions and lets the user revoke the other devices. */
+export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps) {
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await authService.listSessions();
+      setSessions(list);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : SESSION_UI_TEXT.ERROR);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleRevoke = async () => {
+    setRevoking(true);
+    try {
+      const result = await authService.revokeOtherSessions(true);
+      onNotify?.(
+        "success",
+        result.revoked_count > 0 ? SESSION_UI_TEXT.SUCCESS : SESSION_UI_TEXT.REVOKED_NONE
+      );
+      onSessionRevoked?.();
+      setConfirming(false);
+      await load();
+    } catch (err: unknown) {
+      onNotify?.(
+        "error",
+        err instanceof Error ? err.message : SESSION_UI_TEXT.ERROR
+      );
+    } finally {
+      setRevoking(false);
+    }
+  };
+
+  return (
+    <section aria-label={SESSION_UI_TEXT.TITLE} className="space-y-3">
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-ink">{SESSION_UI_TEXT.TITLE}</h3>
+          {!loading && !error && (
+            <span className="rounded-full border border-edgeHair bg-surface px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-ink-soft">
+              {sessions.length}
+            </span>
+          )}
+        </div>
+        <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-mute">
+          {SESSION_UI_TEXT.SUBTITLE}
+        </p>
+      </div>
+
+      {loading ? (
+        <div className="space-y-2" aria-busy="true" aria-label={SESSION_UI_TEXT.LOADING}>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="rounded-lg border border-edgeHair bg-surface p-3">
+              <SkeletonLine className="w-1/2" />
+              <SkeletonLine className="mt-2 w-2/3" />
+            </div>
+          ))}
+        </div>
+      ) : error ? (
+        <div className="rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-3 py-2.5 text-[11.5px] text-status-urgent">
+          <p className="leading-relaxed">{error || SESSION_UI_TEXT.ERROR}</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="mt-2 cursor-pointer rounded font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          >
+            {SESSION_UI_TEXT.RETRY}
+          </button>
+        </div>
+      ) : sessions.length === 0 ? (
+        <p className="rounded-lg border border-edgeHair bg-surface px-3 py-4 text-center text-[11.5px] text-ink-mute">
+          {SESSION_UI_TEXT.EMPTY}
+        </p>
+      ) : (
+        <ul className="bizcare-scroll max-h-52 space-y-2 overflow-y-auto pr-1">
+          {sessions.map((session) => (
+            <li
+              key={session.session_id}
+              className={cn(
+                "rounded-lg px-3 py-2.5",
+                session.is_current
+                  ? "border border-accent/35 bg-accent-soft/60"
+                  : "border border-edgeHair bg-surface"
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <code
+                  className="truncate font-mono text-[11.5px] font-semibold text-ink"
+                  title={session.session_id}
+                >
+                  {session.session_id}
+                </code>
+                {session.is_current && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/30 bg-surface px-2 py-0.5 text-[10px] font-semibold text-accent-ink">
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent" />
+                    {SESSION_UI_TEXT.CURRENT_BADGE}
+                  </span>
+                )}
+              </div>
+              <dl className="mt-2 grid grid-cols-2 gap-2 border-t border-edgeHair/60 pt-2">
+                <div>
+                  <dt className="text-[10px] font-medium text-ink-mute">
+                    {SESSION_UI_TEXT.CREATED_LABEL}
+                  </dt>
+                  <dd className="mt-0.5 font-mono text-[11px] tabular-nums text-ink-soft">
+                    {formatSessionDate(session.created_at)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] font-medium text-ink-mute">
+                    {SESSION_UI_TEXT.EXPIRES_LABEL}
+                  </dt>
+                  <dd className="mt-0.5 font-mono text-[11px] tabular-nums text-ink-soft">
+                    {formatSessionDate(session.expires_at)}
+                  </dd>
+                </div>
+              </dl>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!loading && !error && sessions.length > 0 && (
+        <div className="border-t border-edgeHair pt-3">
+          {confirming ? (
+            <div className="space-y-2.5 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.06] p-3">
+              <p className="text-[11.5px] leading-relaxed text-ink">
+                {SESSION_UI_TEXT.CONFIRM_PROMPT}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="danger"
+                  onClick={() => void handleRevoke()}
+                  disabled={revoking}
+                >
+                  {revoking ? SESSION_UI_TEXT.REVOKING : SESSION_UI_TEXT.CONFIRM}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirming(false)}
+                  disabled={revoking}
+                >
+                  {SESSION_UI_TEXT.CANCEL}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="danger"
+              onClick={() => setConfirming(true)}
+              className="w-full"
+            >
+              {SESSION_UI_TEXT.REVOKE_OTHERS}
+            </Button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -22,7 +22,7 @@ from tools.ticket_rules import SUMMARY_MAX_CHARS
 from utils.text import mask_phones, normalize_phone
 
 from .classifier import ClassificationFailure, IntentClassifier
-from .guard import sanitize
+from .guard import cross_workspace_mention, sanitize
 from .router import MONEY_INTENTS, PlanStep, build_plan, decide, question_target
 from .schemas import Entities, Intent, IntentResult, Route, Sentiment, validate_result
 from .tenant import ProfileLoader, TenantProfile, load_profile
@@ -57,6 +57,13 @@ NO_MONEY_PROMISE = (
 )
 _PHONE_IN_TEXT = re.compile(r"(?:\+?84|0)[\d .\-]{8,12}\d")
 
+# EV-POLICY-06: a question about another business's services gets the knowledge "no information"
+# reply (with a ticket offer), never the other business's name and never a phone clarification.
+CROSS_WORKSPACE_NO_INFO = (
+    "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "
+    "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
+)
+
 
 def default_ticket_creator(
     workspace_id: str,
@@ -88,6 +95,7 @@ class UC01State(TypedDict, total=False):
     profile: TenantProfile
     safe_message: str
     guard_flagged: bool
+    cross_workspace_name: str | None
     llm: dict[str, Any]
     attempts: int
     max_repairs: int
@@ -218,24 +226,59 @@ class UC01Workflow:
         guard = sanitize(state["message"])
         if guard.flagged:
             trace_event(trace, "guard", injection=True, removed=guard.removed)
+        other = cross_workspace_mention(state["message"], state["workspace"])
+        if other:
+            trace_event(trace, "guard", cross_workspace=other)
+            last_error = "__cross_workspace__"
+        else:
+            last_error = "" if not guard.empty else "__empty__"
         return {
             "profile": profile,
             "safe_message": guard.text,
             "guard_flagged": guard.flagged,
+            "cross_workspace_name": other,
             "invalid_fields": [],
             "dropped_fields": [],
             "trace": trace,
-            "last_error": "" if not guard.empty else "__empty__",
+            "last_error": last_error,
         }
 
     def _after_prepare(self, state: UC01State):
         if "profile" not in state:
             return "failure"
-        return "blocked" if state.get("last_error") == "__empty__" else "classify"
+        if state.get("last_error") in ("__empty__", "__cross_workspace__"):
+            return "blocked"
+        return "classify"
 
     def _blocked_input(self, state: UC01State):
-        """The whole message is an injection command: do not call the model, classify as out_of_scope."""
+        """Deterministic decline: a cross-workspace question, or a whole-message injection command."""
         trace = list(state["trace"])
+        other = state.get("cross_workspace_name")
+        if other:
+            result = IntentResult(
+                intents=[Intent.OUT_OF_SCOPE],
+                primary_intent=Intent.OUT_OF_SCOPE,
+                sentiment=Sentiment.NEUTRAL,
+                confidence=1.0,
+                route=Route.ANSWER,
+                rationale="question about another workspace's services",
+            )
+            trace_event(
+                trace,
+                "route",
+                primary_intent="out_of_scope",
+                confidence=1.0,
+                repair_rounds=0,
+                route="answer",
+                next="cross_workspace_no_info",
+            )
+            return {
+                "result": result.model_dump(mode="json"),
+                "route": Route.ANSWER.value,
+                "plan": [],
+                "response": CROSS_WORKSPACE_NO_INFO,
+                "trace": trace,
+            }
         result = IntentResult(
             intents=[Intent.OUT_OF_SCOPE],
             primary_intent=Intent.OUT_OF_SCOPE,

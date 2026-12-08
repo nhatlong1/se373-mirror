@@ -14,6 +14,9 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -164,8 +167,9 @@ def main() -> None:
             except Exception as e:  # noqa: BLE001
                 print(f"  TRUY XUẤT LỖI: {type(e).__name__}: {str(e)[:150]}")
                 continue
+            best_similarity = max((h.similarity or 0 for h in hits.chunks), default=0.0)
             print(
-                f"  truy xuất {1000 * (time.perf_counter() - t):.0f} ms | relevant={len(hits.chunks)} | max similarity={fmt(max((h.similarity or 0) for h in hits.chunks))} dense, {fmt(max((h.similarity or 0) for h in hits.chunks))} bm25"
+                f"  truy xuất {1000 * (time.perf_counter() - t):.0f} ms | relevant={len(hits.chunks)} | max similarity={fmt(best_similarity)}"
                 f" (ngưỡng dense {hits.relevance_threshold})"
             )
             for h in hits.chunks:

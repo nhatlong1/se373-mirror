@@ -96,6 +96,8 @@ def test_degraded_fallback_masks_phone_without_server(monkeypatch):
     """Server down: mask_text does not raise and still masks phone numbers with a regex (fallback)."""
     import utils.pii_mask as pm
 
+    # mask_text is lru_cached: an earlier test may have cached the live-model result for this text.
+    pm.mask_text.cache_clear()
     monkeypatch.setattr(
         pm, "_get_client", lambda: (_ for _ in ()).throw(ConnectionError("down"))
     )
@@ -103,3 +105,45 @@ def test_degraded_fallback_masks_phone_without_server(monkeypatch):
     assert "0912345678" not in masked
     assert "0912 xxx 678" in masked  # cùng format với utils.text.mask_phones
     assert mask_phones(NAME_MSG) == masked or "0912 xxx 678" in masked
+
+
+def test_detect_pii_caches_successful_lookups(monkeypatch):
+    """The same draft is scanned by reviewer rounds and trace masking: call the model once."""
+    import utils.pii_mask as pm
+
+    pm.detect_pii.cache_clear()
+    calls: list[str] = []
+
+    class FakeClient:
+        def predict(self, text: str):
+            calls.append(text)
+            return [], None
+
+    monkeypatch.setattr(pm, "_get_client", lambda: FakeClient())
+    try:
+        assert pm.detect_pii("Hello 123") == []
+        assert pm.detect_pii("Hello 123") == []
+        assert len(calls) == 1
+    finally:
+        pm.detect_pii.cache_clear()
+
+
+def test_detect_pii_does_not_cache_failures(monkeypatch):
+    """A temporary tracer outage must not pin an empty result into the cache."""
+    import utils.pii_mask as pm
+
+    pm.detect_pii.cache_clear()
+    calls: list[str] = []
+
+    class DownClient:
+        def predict(self, text: str):
+            calls.append(text)
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(pm, "_get_client", lambda: DownClient())
+    try:
+        assert pm.detect_pii("Hello 456") == []
+        assert pm.detect_pii("Hello 456") == []
+        assert len(calls) == 2
+    finally:
+        pm.detect_pii.cache_clear()

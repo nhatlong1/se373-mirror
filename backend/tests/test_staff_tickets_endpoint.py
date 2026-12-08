@@ -227,6 +227,8 @@ def test_get_ticket_detail_contains_verified_customer_info_masked(
     assert ticket["verified_customer_info"]["order_or_booking"] == "MM10001"
     assert ticket["run_id"] == "run-mm-001"
     assert ticket["status"] == "open"
+    # The raw phone must never reach the browser (BizCare §5.3 gạch 2, §6).
+    assert "0912345678" not in response.text
 
 
 # ==============================================================================

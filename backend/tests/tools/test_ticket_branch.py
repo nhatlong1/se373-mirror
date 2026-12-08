@@ -437,3 +437,29 @@ def test_uc01_three_ticket_intents_still_fit_the_summary_limit():
     wf.invoke(long_text, "florist")
     draft = tk.calls[0][2]
     assert len(draft.summary) <= 300 and check_ticket(draft) == []
+
+
+def test_money_guard_accepts_customer_visible_staff_reply():
+    """A staff-approved refund in get_ticket.staff_replies is evidence, not a bot promise."""
+    from unittest.mock import MagicMock
+
+    from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
+
+    turn = TurnTools(MagicMock())
+    turn.add(
+        "get_ticket",
+        {},
+        {
+            "status": "ok",
+            "data": {
+                "ticket": {
+                    "ticket_id": "TK-STAFF-REPLY",
+                    "staff_replies": [
+                        {"at": "2026-12-08T10:00:00+00:00", "text": "Bên em đã duyệt hoàn 200.000đ ạ."}
+                    ],
+                }
+            },
+        },
+    )
+    reply = "Dạ bên em đã duyệt hoàn 200.000đ cho anh/chị ạ."
+    assert guard_reply(reply, turn) == reply

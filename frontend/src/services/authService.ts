@@ -1,5 +1,13 @@
 import { ENV } from "@/config/env";
-import { AuthResponse, User, WorkspaceInfo, UserRole } from "@/types/auth";
+import {
+  AuthResponse,
+  RevokeSessionsResponse,
+  SessionInfo,
+  SessionListResponse,
+  User,
+  WorkspaceInfo,
+  UserRole,
+} from "@/types/auth";
 
 const TOKEN_KEY = "bizcare_auth_token";
 const USER_KEY = "bizcare_auth_user";
@@ -99,11 +107,35 @@ export const authService = {
     }
   },
 
-  logout(): void {
+  /** Local-only cleanup. Always safe to call, even after a failed network logout. */
+  clearSession(): void {
     if (typeof window === "undefined") return;
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(WORKSPACE_KEY);
+  },
+
+  /**
+   * Best-effort server-side logout + guaranteed local cleanup.
+   * The user must never be left stuck in an authenticated state because the
+   * backend or the network is temporarily unavailable.
+   */
+  async logout(): Promise<void> {
+    try {
+      const token = this.getToken();
+      if (token) {
+        await fetch(`${ENV.API_BASE_URL}/api/v1/auth/logout`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+      }
+    } catch {
+      // Ignore HTTP/network errors: local cleanup below is unconditional.
+    } finally {
+      this.clearSession();
+    }
   },
 
   async login(usernameOrEmail: string, password: string): Promise<AuthResponse> {
@@ -183,6 +215,59 @@ export const authService = {
       localStorage.setItem(USER_KEY, JSON.stringify(user));
     }
     return user;
+  },
+
+  /** Active sessions of the current account; the current one is flagged `is_current`. */
+  async listSessions(): Promise<SessionInfo[]> {
+    const token = this.getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(`${ENV.API_BASE_URL}/api/v1/auth/sessions`, {
+      headers,
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await parseApiError(response, "Không thể tải danh sách phiên đăng nhập")
+      );
+    }
+
+    const data = (await response.json()) as SessionListResponse | { sessions?: SessionInfo[] };
+    if (Array.isArray(data)) {
+      return data;
+    }
+    if (data && Array.isArray(data.sessions)) {
+      return data.sessions;
+    }
+    return [];
+  },
+
+  /** Revoke every other device's session, keeping the current one by default. */
+  async revokeOtherSessions(keepCurrent = true): Promise<RevokeSessionsResponse> {
+    const token = this.getToken();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(`${ENV.API_BASE_URL}/api/v1/auth/sessions/revoke`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ keep_current: keepCurrent }),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await parseApiError(response, "Không thể đăng xuất các thiết bị khác")
+      );
+    }
+
+    return (await response.json()) as RevokeSessionsResponse;
   },
 
   async getWorkspaces(): Promise<WorkspaceInfo[]> {

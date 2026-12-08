@@ -1,0 +1,73 @@
+"""UC-08 reviewer grounding regressions (BizCare §3.8).
+
+1. Configured staff hours are legitimate evidence -> no false grounded finding.
+2. A grounded revision must never destroy a verified ticket ID (duplicate-ticket reply).
+
+The tool evidence deliberately contains a known delivery window/date so the reviewer's
+time/date grounding checks actually run (they are skipped when evidence has no times/dates).
+"""
+
+from __future__ import annotations
+
+from agents.uc08_reviewer import ReviewContext, ReviewerAgent, run_review_loop
+
+WS = "moc-mien-florist"  # agent.yaml: staff_hours 07:00-21:00
+
+
+def _tool_outputs(ticket_id: str = "TK542665") -> list[dict]:
+    return [
+        {
+            "status": "done",
+            "message": f"Created ticket {ticket_id}",
+            "data": {"ticket": {"ticket_id": ticket_id, "status": "open"}},
+        },
+        {
+            "status": "ok",
+            "data": {
+                "order": {
+                    "code": "MM10004",
+                    "status": "completed",
+                    "fulfillment": {
+                        "scheduled_date": "2026-10-15",
+                        "window_label": "15:00-17:00",
+                    },
+                }
+            },
+        },
+    ]
+
+
+def test_configured_staff_hours_are_not_a_grounding_finding():
+    reviewer = ReviewerAgent(workspace_id=WS)  # no LLM: deterministic checks only
+    draft = (
+        "Dạ em đã ghi nhận phiếu TK542665 ạ. "
+        "Nhân viên sẽ phản hồi trong khung 07:00-21:00 ạ."
+    )
+    ctx = ReviewContext(
+        workspace_id=WS,
+        draft=draft,
+        customer_message="Đơn MM10004 sđt 0912345678 bị dập, phiếu TK542665",
+        tool_outputs=_tool_outputs(),
+    )
+    review = reviewer.review_context(ctx)
+    grounded = [f.span for f in review.findings if f.rule == "grounded"]
+    assert "07:00" not in grounded
+    assert "21:00" not in grounded
+    assert review.verdict == "approve"
+
+
+def test_grounded_revision_preserves_verified_ticket_id():
+    reviewer = ReviewerAgent(workspace_id=WS)
+    # A genuinely unsupported time/date, but the ticket ID is verified by the tool result.
+    draft = (
+        "Dạ phiếu TK542665 đã được ghi nhận ạ. "
+        "Nhân viên gọi lại lúc 23:45 ngày 31/12 ạ."
+    )
+    ctx = ReviewContext(
+        workspace_id=WS,
+        draft=draft,
+        customer_message="phiếu TK542665 của tôi tới đâu rồi",
+        tool_outputs=_tool_outputs(),
+    )
+    trace = run_review_loop(reviewer, ctx, llm=None, max_rounds=2)
+    assert "TK542665" in trace.final_reply

@@ -97,9 +97,13 @@ TICKET_DESCRIPTIONS = {
         "the ticket was NOT created: fix the listed problems and call again."
     ),
     "get_ticket": (
-        "Read the current status and history of ONE ticket when the customer gives its id (like TK123456). "
+        "Read the current status and the customer-visible staff replies of ONE ticket when the customer "
+        "gives its id (like TK123456). "
         f"Requires BOTH the ticket id AND the customer's phone: {ASK_DONT_GUESS_EN}. If the customer does not "
-        "remember the id, use list_tickets. status_label explains the status; do not guess progress."
+        "remember the id, use list_tickets. When the customer asks what staff answered, quote the matching "
+        "item in staff_replies verbatim, even if this is a new chat session; never paraphrase or drop "
+        "details, and never reveal internal notes or the notification history. status_label explains the "
+        "status; do not guess progress."
     ),
     "list_tickets": (
         "List the customer's tickets by phone (newest first), optionally filtered by status or order / booking "

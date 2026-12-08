@@ -10,6 +10,13 @@ import {
 import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
 
+export interface ChatStreamStatus {
+  stage: string;
+  message: string;
+}
+
+export type ChatStatusCallback = (status: ChatStreamStatus) => void;
+
 /** Phản hồi phải có `reply` là chuỗi; sai định dạng thì coi là lỗi thay vì hiện bong bóng rỗng */
 function isChatResponse(data: unknown): data is ChatResponsePayload {
   return (
@@ -19,43 +26,198 @@ function isChatResponse(data: unknown): data is ChatResponsePayload {
   );
 }
 
-/**
- * Real Backend API Client targeting POST /api/chat/message.
- * Quá CHAT_CONSTANTS.API_TIMEOUT_MS chưa có phản hồi thì huỷ request và báo lỗi.
- */
-export async function sendApiChatMessage(
-  payload: ChatRequestPayload
+interface ParsedSseFrame {
+  event: string;
+  data: string;
+}
+
+/** Extract complete SSE frames delimited by blank lines, keeping any trailing partial frame. */
+function extractSseFrames(buffer: string): { frames: ParsedSseFrame[]; remainder: string } {
+  const normalized = buffer.replace(/\r\n/g, "\n");
+  const blocks = normalized.split("\n\n");
+  const remainder = blocks.pop() ?? "";
+  const frames: ParsedSseFrame[] = [];
+
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    let eventName = "message";
+    const dataLines: string[] = [];
+
+    for (const rawLine of block.split("\n")) {
+      if (!rawLine || rawLine.startsWith(":")) continue;
+      if (rawLine.startsWith("event:")) {
+        eventName = rawLine.slice(6).trim() || "message";
+      } else if (rawLine.startsWith("data:")) {
+        const value = rawLine.slice(5);
+        dataLines.push(value.startsWith(" ") ? value.slice(1) : value);
+      }
+    }
+
+    if (dataLines.length > 0) {
+      frames.push({ event: eventName, data: dataLines.join("\n") });
+    }
+  }
+
+  return { frames, remainder };
+}
+
+async function sendLegacyChatMessage(
+  payload: ChatRequestPayload,
+  signal: AbortSignal
 ): Promise<ChatResponsePayload> {
   const endpoint = `${ENV.API_BASE_URL}/api/chat/message`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(`Chat API error: ${response.status} ${response.statusText}`);
+  }
+
+  const data: unknown = await response.json();
+  if (!isChatResponse(data)) {
+    throw new Error("Chat API error: phản hồi không có trường reply");
+  }
+  return data;
+}
+
+/**
+ * Real Backend API Client targeting POST /api/chat/message/stream (SSE) with JSON fallback.
+ * Emits intermediate status updates via `onStatus` while the orchestrator runs, then resolves
+ * with the final `ChatResponsePayload` on the `done` event.
+ * Quá CHAT_CONSTANTS.API_TIMEOUT_MS chưa có phản hồi thì huỷ request và báo lỗi.
+ * If the caller's `signal` aborts (e.g. the customer pressed "Dừng trả lời"), the
+ * promise rejects with an `AbortError` so callers can tell it apart from a timeout.
+ */
+export async function sendApiChatMessage(
+  payload: ChatRequestPayload,
+  signal?: AbortSignal,
+  onStatus?: ChatStatusCallback
+): Promise<ChatResponsePayload> {
+  const endpoint = `${ENV.API_BASE_URL}/api/chat/message/stream`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), CHAT_CONSTANTS.API_TIMEOUT_MS);
+
+  // Bridge the caller's signal into our own controller so either source can abort the request.
+  const onCallerAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", onCallerAbort);
 
   try {
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Accept: "text/event-stream",
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
+      cache: "no-store",
     });
+
+    if (response.status === 404 || response.status === 405) {
+      return await sendLegacyChatMessage(payload, controller.signal);
+    }
 
     if (!response.ok) {
       throw new Error(`Chat API error: ${response.status} ${response.statusText}`);
     }
 
-    const data: unknown = await response.json();
-    if (!isChatResponse(data)) {
-      throw new Error("Chat API error: phản hồi không có trường reply");
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.includes("text/event-stream") || !response.body) {
+      const data: unknown = await response.json();
+      if (!isChatResponse(data)) {
+        throw new Error("Chat API error: phản hồi không có trường reply");
+      }
+      return data;
     }
-    return data;
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let finalResponse: ChatResponsePayload | null = null;
+
+    const handleFrame = (frame: ParsedSseFrame) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(frame.data);
+      } catch {
+        return;
+      }
+
+      if (frame.event === "status" && typeof parsed === "object" && parsed !== null) {
+        const record = parsed as Record<string, unknown>;
+        if (typeof record.message === "string" && record.message.trim()) {
+          onStatus?.({
+            stage: typeof record.stage === "string" ? record.stage : "",
+            message: record.message.trim(),
+          });
+        }
+        return;
+      }
+
+      if (frame.event === "error") {
+        const detail =
+          typeof parsed === "object" &&
+          parsed !== null &&
+          typeof (parsed as Record<string, unknown>).detail === "string"
+            ? String((parsed as Record<string, unknown>).detail)
+            : "Chat API stream error";
+        throw new Error(detail);
+      }
+
+      if (frame.event === "done") {
+        if (!isChatResponse(parsed)) {
+          throw new Error("Chat API error: phản hồi không có trường reply");
+        }
+        finalResponse = parsed;
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const { frames, remainder } = extractSseFrames(buffer);
+      buffer = remainder;
+      for (const frame of frames) {
+        handleFrame(frame);
+      }
+    }
+
+    if (buffer.trim()) {
+      const { frames } = extractSseFrames(`${buffer}\n\n`);
+      for (const frame of frames) {
+        handleFrame(frame);
+      }
+    }
+
+    if (!finalResponse) {
+      throw new Error("Chat API error: luồng phản hồi kết thúc khi chưa có kết quả");
+    }
+    return finalResponse;
   } catch (err) {
     if (controller.signal.aborted) {
+      // The caller cancelled on purpose → not a timeout.
+      if (signal?.aborted) {
+        const abortErr = new Error("Aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
       throw new Error(`Chat API timeout: quá ${CHAT_CONSTANTS.API_TIMEOUT_MS / 1000} giây chưa có phản hồi`);
     }
     throw err;
   } finally {
     clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 }
 
