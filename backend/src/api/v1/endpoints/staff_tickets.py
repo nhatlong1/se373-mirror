@@ -91,6 +91,13 @@ class StaffTicketDetail(BaseSchema):
 
 
 class StaffTicketDetailResponse(BaseSchema):
+    """Ticket detail plus the selected ticket's own run trace.
+
+    Staff cannot browse workspace-wide traces (``/staff/traces`` was removed). ``agent_trace`` is
+    limited to the run that created/updated this ticket, so staff can resolve the ticket without
+    access to other conversations.
+    """
+
     ticket: StaffTicketDetail
     agent_trace: dict[str, Any] | None = None
 

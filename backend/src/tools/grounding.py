@@ -176,21 +176,20 @@ def grounding_evidence(
     tool_outputs: Iterable[Any],
     *,
     rag_chunks: Iterable[Any] = (),
-    customer_message: str = "",
     verified_info: Any = None,
 ) -> list[Any]:
     """Every legitimate source of truth for grounding a reply's figures in this workspace.
 
     A figure is grounded when it appears in the turn's tool results, the retrieved knowledge,
-    the customer's own message, verified info, or the workspace's configured staff hours. This is
+    verified info, or the workspace's configured staff hours. The customer's message is
+    deliberately not evidence: a customer can state any price/date/status, so the agent must not
+    repeat it as a fact unless a tool or the knowledge base confirms it. This is
     the single seam both UC-03's grounding check and the UC-08 reviewer consult, so they agree on
     what counts as evidence (BizCare §3.5.a, §3.8.a). Staff hours come from configuration, not from
     a tool call, yet are a legitimate fact to state. Policy compliance is checked separately, so the
     policy blob is deliberately not a blanket source of figures here.
     """
     sources: list[Any] = [*tool_outputs, *rag_chunks]
-    if customer_message:
-        sources.append(customer_message)
     if verified_info:
         sources.append(verified_info)
     hours = _configured_staff_hours(workspace_id)

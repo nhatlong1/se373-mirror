@@ -502,7 +502,6 @@ class ReviewerAgent:
                 ctx.workspace_id,
                 ctx.tool_outputs,
                 rag_chunks=ctx.rag_chunks,
-                customer_message=ctx.customer_message,
                 verified_info=ctx.verified_info,
             )
         )
@@ -1035,7 +1034,6 @@ def default_reviser(
                         ctx.workspace_id,
                         ctx.tool_outputs,
                         rag_chunks=ctx.rag_chunks,
-                        customer_message=ctx.customer_message,
                         verified_info=ctx.verified_info,
                     )
                 )

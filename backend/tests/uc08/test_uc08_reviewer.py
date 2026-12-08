@@ -464,3 +464,18 @@ def test_reviewer_scales_to_new_workspace_without_hardcoding():
     assert ("safety", "SPA999") in rules_spans
     assert ("brand_voice", "xấu xí") in rules_spans
     assert defective_res.verify_spans(defective_draft)
+
+
+def test_reviewer_does_not_trust_customer_claimed_price_as_grounding_evidence():
+    """A price the customer typed is not a business fact; the tool result is the source of truth."""
+    reviewer = ReviewerAgent(workspace_id="moc-mien-florist")
+    ctx = ReviewContext(
+        workspace_id="moc-mien-florist",
+        customer_message="Đơn MM10131 giá 150.000đ phải không shop?",
+        draft="Dạ đúng, giá 150.000đ ạ.",
+        tool_outputs=[{"status": "ok", "data": {"order": {"total_vnd": 350000}}}],
+        policy=load_workspace_policy("moc-mien-florist"),
+        brand_voice=load_workspace_brand_voice("moc-mien-florist"),
+    )
+    review = reviewer.review_context(ctx)
+    assert any(f.rule == "grounded" and "150.000" in f.span for f in review.findings)

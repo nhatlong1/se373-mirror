@@ -827,7 +827,6 @@ class BizCareOrchestrator:
                     self.workspace_id,
                     details.get("tool_outputs") or [],
                     rag_chunks=rag,
-                    customer_message=self._input(state)["message"],
                     verified_info=details.get("verified_info"),
                 ),
             )
