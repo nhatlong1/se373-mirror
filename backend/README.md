@@ -160,6 +160,19 @@ The API router is assembled in [src/main.py](src/main.py). The service exposes 6
 | 62 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile | None | CustomerProfileResponse |
 | 63 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile | None | DeleteProfileResponse |
 | 64 | GET | /health | Health Check Probe | None | HealthResponse |
+### Web UI usage and backend-only routes
+
+The owner/staff web UI calls 56 of the 64 canonical operations. The remaining routes are intentionally backend-only:
+
+| Route | Decision |
+|---|---|
+| `GET /health` | Infrastructure liveness probe. |
+| `POST /api/v1/kb/documents/ingest-directory` | Keep for CLI/admin batch jobs only. It accepts a filesystem path on the backend host, so the deployed web UI never calls it; owners use drag-and-drop folder upload (one /documents/ingest call per file). |
+| `GET /api/v1/kb/operations/{op_id}/events` | Keep for API completeness; the web UI uses the workspace-wide `/kb/operations/events` SSE stream. |
+| `GET /api/v1/staff/reviews/{review_id}` | Keep for API completeness; the list response already carries the full review. |
+| `GET/POST /api/v1/webhook/messenger` | Meta webhook; never called by the browser. |
+| `GET/DELETE /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | Optional privacy tooling, not wired into the current UI. |
+
 ---
 
 ## Core Services
