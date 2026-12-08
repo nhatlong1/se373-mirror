@@ -15,7 +15,11 @@ Tài nguyên được chọn lọc cho mission: hiểu harness của BizCare và
 - [Repo: `backend/src/services/trace_explorer.py`](backend/src/services/trace_explorer.py)
   Cách gom nhiều dòng trace cùng `run_id` (workflow, uc03, review_decision, channel_send) và dựng timeline. Dùng cho: bài đọc trace và dashboard.
 - [Repo: `backend/src/agents/orchestrator/graph.py`](backend/src/agents/orchestrator/graph.py)
-  `_check_review`, `_open_review`, `_await_review`, `_deliver`: cổng review và holding reply. Dùng cho: giải thích vì sao khách thấy câu chờ duyệt.
+  `_uc08_review`, `_check_review`, `_open_review`, `_await_review`, `_deliver`: cổng review đa tác tử, cổng fail-closed và holding reply. Dùng cho: giải thích luồng kiểm duyệt và vì sao khách thấy câu chờ duyệt.
+- [Repo: `docs/UC08.md`](docs/UC08.md) & [`docs/UC08_OVERHEAD.md`](docs/UC08_OVERHEAD.md)
+  Đặc tả kiến trúc Generator–Critic UC-08, 48 ca eval (`evals/uc08/cases.jsonl`), Recall 100% / FPR 0% và đo đạc latency overhead. Dùng cho: thuyết trình UC-08 Reviewer Agent.
+- [Repo: `backend/src/agents/uc08_reviewer/`](backend/src/agents/uc08_reviewer/agent.py) & [`schemas/reply_review.py`](backend/src/schemas/reply_review.py)
+  `ReviewerPermissionManifest`, `ReplyReview` (evidence-first schema), 4 bộ kiểm tra tất định + LLM, `_snap_span_to_draft()`, và `run_review_loop(max_rounds=2)`. Dùng cho: ghép intent thiết kế với code thật.
 - [Repo: `backend/docs/adr/0007-per-workspace-physical-storage-isolation.md`](backend/docs/adr/0007-per-workspace-physical-storage-isolation.md)
   Quyết định cách ly vật lý theo workspace. Dùng cho: multi-tenant isolation.
 - [Anthropic — _Building effective agents_](https://www.anthropic.com/research/building-effective-agents)

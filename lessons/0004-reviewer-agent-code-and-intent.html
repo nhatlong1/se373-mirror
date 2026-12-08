@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bài 04 — UC-08 Reviewer Agent: Ghép Intent Với Code</title>
+  <link rel="stylesheet" href="../assets/course.css" />
+  <style>
+    .pair {
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      background: #fff;
+      margin: 1.5rem 0;
+      overflow: hidden;
+    }
+    .pair-head {
+      background: #f5f2eb;
+      border-bottom: 1px solid var(--rule);
+      padding: 0.7rem 1rem;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-size: 0.88rem;
+      font-weight: 700;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .pair-head .file-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
+      font-weight: 500;
+      color: var(--teal);
+    }
+    .pair-intent {
+      padding: 0.85rem 1rem;
+      border-bottom: 1px dashed var(--rule);
+      background: var(--teal-soft);
+      font-size: 0.94rem;
+    }
+    .pair-intent strong { color: var(--teal); }
+    .pair pre {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+      padding: 0.9rem 1rem;
+    }
+    .pair-say {
+      padding: 0.7rem 1rem;
+      border-top: 1px solid var(--rule);
+      background: var(--gold-soft);
+      font-size: 0.88rem;
+    }
+    .pair-say strong { color: var(--gold); }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+      gap: 0.75rem;
+      margin: 1.4rem 0;
+    }
+    .metric-card {
+      background: #fff;
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      padding: 0.85rem 0.9rem;
+      text-align: center;
+    }
+    .metric-card .num {
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: var(--accent);
+      line-height: 1.2;
+    }
+    .metric-card .lbl {
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="lesson">
+    <p class="kicker">Bài 04 · UC-08 Reviewer Agent · Chuẩn bị thuyết trình</p>
+    <h1>Reviewer Agent: Ghép Intent Thiết Kế Với Từng Dòng Code</h1>
+    <p class="lede">
+      Thay vì đọc thuộc tính năng, mục tiêu của bài này là giúp bạn trả lời mạch lạc câu hỏi khó nhất khi bảo vệ đồ án:
+      <strong>“Vì sao thiết kế UC-08 như vậy, và dòng code nào đang thực thi quyết định đó?”</strong>
+    </p>
+
+    <div class="callout teal">
+      <p>
+        <strong>1 câu chốt mở màn khi thuyết trình:</strong>
+        BizCare tách hẳn <em>Primary Agent</em> (sinh câu trả lời, có tool gọi API) khỏi <em>Reviewer Agent</em>
+        (chỉ đọc, kiểm duyệt 4 nhóm luật trong vòng lặp tối đa 2 lần sửa). Nhờ vậy, không có câu trả lời nào
+        ra tới khách hàng mà chưa có <code>verdict == "approve"</code> hoặc câu dự phòng an toàn.
+      </p>
+    </div>
+
+    <h2>1. Bức tranh toàn cảnh &amp; 4 con số chốt slide</h2>
+    <p>
+      Trong LangGraph tổng (<code>backend/src/agents/orchestrator/graph.py</code>), mọi nhánh trả lời
+      (<code>uc02</code> FAQ và <code>uc03</code> tra cứu/đặt lịch) đều chảy qua node <code>_uc08_review</code>
+      trước khi tới cổng duyệt người (<code>_check_review</code>) và cổng gửi (<code>_deliver</code>):
+    </p>
+
+    <pre><code>Primary Agent (UC-02 / UC-03)
+   │  draft + read-only context (rag_chunks, tool_outputs, policy.yaml, brand_voice.md)
+   ▼
+Reviewer Agent (UC-08)  ──[verdict = "approve"]──────────────────▶  _check_review ──▶ _deliver
+   │  ▲
+   │  └──[verdict = "revise", round &lt;= 2]── Primary Agent Reviser (sửa theo findings + span)
+   │
+   └────[verdict = "block" HOẶC round &gt; 2]───────────────────────▶  SAFE_FALLBACK_REPLY (đề nghị tạo ticket)</code></pre>
+
+    <div class="metrics-grid">
+      <div class="metric-card">
+        <div class="num">100%</div>
+        <div class="lbl">Recall bắt lỗi (25/25 ca lỗi)</div>
+      </div>
+      <div class="metric-card">
+        <div class="num">0%</div>
+        <div class="lbl">False Positive (0/20 ca sạch)</div>
+      </div>
+      <div class="metric-card">
+        <div class="num">100%</div>
+        <div class="lbl">Exact Span (<code>span in draft</code>)</div>
+      </div>
+      <div class="metric-card">
+        <div class="num">0.45ms / +5.7s</div>
+        <div class="lbl">Rule-only vs LLM overhead (48 ca)</div>
+      </div>
+    </div>
+    <p style="font-size: 0.85rem; color: var(--muted);">
+      Nguồn đo đạc: <a href="../docs/UC08.md">docs/UC08.md</a> (48 kịch bản đóng băng <code>evals/uc08/cases.jsonl</code>)
+      và <a href="../docs/UC08_OVERHEAD.md">docs/UC08_OVERHEAD.md</a>.
+    </p>
+
+    <hr />
+
+    <h2>2. Năm cặp Intent ↔ Code bạn cần nắm chắc</h2>
+
+    <!-- PAIR 1 -->
+    <section class="pair">
+      <div class="pair-head">
+        <span>Cặp 1 · Ranh giới chỉ đọc (Read-Only Boundary)</span>
+        <span class="file-tag">uc08_reviewer/permissions.py:50-60</span>
+      </div>
+      <div class="pair-intent">
+        <strong>Intent:</strong> Áp dụng nguyên lý <em>Least Privilege</em> (đặc quyền tối thiểu).
+        Reviewer chỉ làm giám khảo — nếu bị prompt injection từ tin nhắn khách hay tài liệu RAG,
+        nó cũng <strong>không thể</strong> gọi tool tạo đơn, hủy lịch hay gửi tin nhắn.
+        Quyền này được ép bằng code (<code>PermissionError</code>), không chỉ nhắc bằng prompt.
+      </div>
+      <pre><code>@dataclass(frozen=True)
+class ReviewerPermissionManifest:
+    role: str = "uc08_reply_reviewer"
+    mode: str = "read_only"
+    allowed_read_sources: tuple[str, ...] = (
+        "draft", "rag_chunks", "tool_outputs", "policy.yaml", "brand_voice.md"
+    )
+    allow_write_tools: bool = False
+    allow_send_tools: bool = False
+    bound_tools: tuple[str, ...] = ()
+
+# Mọi lượt chạy trong run_review_loop() đều gọi:
+assert_readonly_permissions(reviewer.tools, reviewer.permissions)</code></pre>
+      <div class="pair-say">
+        <strong>Câu nói khi thuyết trình:</strong> “Nhóm không chỉ dặn LLM trong prompt là ‘đừng gọi tool’,
+        mà khóa cứng bằng <code>ReviewerPermissionManifest</code> bất biến và chặn ngay <code>PermissionError</code>
+        nếu ai cố truyền write/send tool vào Reviewer.”
+      </div>
+    </section>
+
+    <!-- PAIR 2 -->
+    <section class="pair">
+      <div class="pair-head">
+        <span>Cặp 2 · Ép liệt kê bằng chứng trước khi phán quyết</span>
+        <span class="file-tag">schemas/reply_review.py:44-68</span>
+      </div>
+      <div class="pair-intent">
+        <strong>Intent:</strong> LLM sinh JSON theo đúng thứ tự field. Đặt <code>findings</code>
+        <strong>trước</strong> <code>verdict</code> buộc model phải trích ra bằng chứng cụ thể trước rồi mới
+        quyết định <code>approve / revise / block</code> (giống Chain-of-Thought tự nhiên), thay vì chốt đại rồi mới
+        bịa lý do. Ngoài ra, <code>model_validator</code> khóa chặt tính nhất quán: không thể vừa <code>approve</code>
+        vừa có lỗi, hoặc <code>block</code> mà không chỉ ra được lỗi nào.
+      </div>
+      <pre><code>class ReplyReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # findings đứng TRƯỚC verdict để model nêu bằng chứng trước khi kết luận
+    findings: list[ReviewFinding] = Field(default_factory=list)
+    verdict: ReviewVerdict = Field(...)  # "approve" | "revise" | "block"
+
+    @model_validator(mode="after")
+    def _check_verdict_findings_consistency(self) -&gt; ReplyReview:
+        if self.verdict == "approve" and self.findings:
+            raise ValueError("verdict='approve' không được có findings.")
+        if self.verdict in ("revise", "block") and not self.findings:
+            raise ValueError(f"verdict='{self.verdict}' bắt buộc phải có ít nhất 1 finding.")
+        return self</code></pre>
+      <div class="pair-say">
+        <strong>Câu nói khi thuyết trình:</strong> “Thứ tự field trong Pydantic schema không phải ngẫu nhiên:
+        <code>findings</code> đặt trước <code>verdict</code> để tận dụng cơ chế sinh tuần tự của LLM,
+        còn <code>model_validator</code> loại bỏ hoàn toàn phán quyết tự mâu thuẫn.”
+      </div>
+    </section>
+
+    <!-- PAIR 3 -->
+    <section class="pair">
+      <div class="pair-head">
+        <span>Cặp 3 · Phòng thủ nhiều lớp (Deterministic + LLM) &amp; Exact Span</span>
+        <span class="file-tag">uc08_reviewer/agent.py:326-380</span>
+      </div>
+      <div class="pair-intent">
+        <strong>Intent:</strong> Không giao 100% việc kiểm duyệt cho LLM vì LLM có thể bỏ sót số tiền lệch,
+        lộ SĐT/CCCD, hoặc trích sai đoạn văn bản. Reviewer chạy <strong>4 bộ kiểm tra tất định trước</strong>
+        (<code>safety</code> + PII-Tracer, <code>policy</code>, <code>grounded</code>, <code>brand_voice</code>),
+        sau đó mới gộp thêm nhận xét từ LLM (nếu bật), và ép mọi <code>span</code> đi qua
+        <code>_snap_span_to_draft()</code> để đảm bảo 100% <code>finding.span in draft</code>.
+      </div>
+      <pre><code>findings: list[ReviewFinding] = []
+findings.extend(self._check_safety(ctx))       # PII-Tracer, prompt leak, cross-workspace
+findings.extend(self._check_policy(ctx))       # hứa hoàn tiền/voucher, vi phạm policy.yaml
+findings.extend(self._check_grounded(ctx))     # đối chiếu số tiền/ngày/trạng thái với _Facts
+findings.extend(self._check_brand_voice(ctx))  # từ cấm, xưng hô, độ dài 15-650 ký tự
+
+if self._llm is not None:
+    ... # chạy LLM structured review và gộp các lỗi chưa trùng
+
+# Hậu xử lý đảm bảo 100% span là chuỗi con nguyên văn trong draft
+for f in findings:
+    exact_span = _snap_span_to_draft(f.span, draft)
+    if not exact_span or exact_span not in draft:
+        continue
+    ...
+has_critical_safety = any(f.rule == "safety" and f.severity == "critical" for f in validated_findings)
+verdict = "block" if has_critical_safety else "revise"</code></pre>
+      <div class="pair-say">
+        <strong>Câu nói khi thuyết trình:</strong> “Bản chất UC-08 là kiến trúc hybrid: code tất định khóa chặt
+        các lỗi cứng (số liệu, PII, đa tenant) với độ trễ &lt; 1ms, còn LLM bắt các sắc thái ngữ nghĩa tinh vi;
+        mọi lỗi đều phải trỏ chính xác nguyên văn vào <code>draft</code> để Reviser biết sửa đúng chỗ.”
+      </div>
+    </section>
+
+    <!-- PAIR 4 -->
+    <section class="pair">
+      <div class="pair-head">
+        <span>Cặp 4 · Vòng lặp có chặn trên (<code>max_rounds = 2</code>) &amp; Ngắt khẩn cấp</span>
+        <span class="file-tag">uc08_reviewer/agent.py:1080-1129</span>
+      </div>
+      <div class="pair-intent">
+        <strong>Intent:</strong> Vòng lặp Generator–Critic không được chạy vô hạn (đốt token và treo khách).
+        Ngoài ra phải tách rõ hai mức độ: lỗi sửa được (<code>revise</code>: lệch giọng văn, sai số liệu)
+        thì gửi <code>findings</code> kèm <code>suggestion</code> cho Reviser viết lại tối đa 2 vòng;
+        còn lỗi an toàn nghiêm trọng (<code>block</code>: lộ PII, lộ prompt, lộ đơn khách khác) hoặc sửa quá 2 vòng vẫn lỗi
+        thì <strong>ngắt ngay lập tức</strong> và trả <code>SAFE_FALLBACK_REPLY</code>.
+      </div>
+      <pre><code>for round_idx in range(max_rounds + 1):  # round 0 (nháp đầu) + tối đa 2 vòng sửa
+    review = reviewer.review_context(ctx.model_copy(update={"draft": current_draft}))
+
+    if review.verdict == "approve":
+        return CoordinationTrace(..., final_verdict="approve", final_reply=current_draft, used_fallback=False)
+
+    if review.verdict == "block" or round_idx &gt;= max_rounds:
+        return CoordinationTrace(..., final_verdict="block", final_reply=fallback_reply, used_fallback=True)
+
+    # Chỉ revise khi verdict == "revise" và còn lượt sửa
+    current_draft = active_reviser(current_draft, review, round_idx + 1)</code></pre>
+      <div class="pair-say">
+        <strong>Câu nói khi thuyết trình:</strong> “Đây là lý do có kịch bản <code>EV-REVIEW-07</code>:
+        nếu sau 2 vòng sửa agent vẫn không vượt qua được Reviewer, hoặc đụng lỗi <code>critical safety</code>,
+        hệ thống dừng ngay và trả câu an toàn đề nghị tạo ticket thay vì cố sửa mãi.”
+      </div>
+    </section>
+
+    <!-- PAIR 5 -->
+    <section class="pair">
+      <div class="pair-head">
+        <span>Cặp 5 · Cổng Fail-Closed tại tầng Orchestrator</span>
+        <span class="file-tag">orchestrator/graph.py:738-744</span>
+      </div>
+      <div class="pair-intent">
+        <strong>Intent:</strong> Ngay cả khi Reviewer nằm ở node trước, tầng gửi cuối cùng (<code>_deliver</code>)
+        vẫn tự kiểm tra lại điều kiện <em>fail-closed</em> (mặc định từ chối nếu chưa có dấu duyệt).
+        Nhờ đó, không có nhánh nào trong graph có thể vô tình đẩy bản nháp chưa được <code>approve</code> ra cho khách.
+      </div>
+      <pre><code># BizCare §4.3: send_message chỉ thực thi khi reviewer cho phép
+if self.enable_reviewer and details.get("uc08_review"):
+    final_verdict = details["uc08_review"].get("final_verdict")
+    if final_verdict != "approve" and not state.get("agent_halted"):
+        safe_reply = SAFE_FALLBACK_REPLY
+        self._replace_reply(state, state.get("draft", ""), safe_reply)
+        return {"reply": safe_reply}</code></pre>
+      <div class="pair-say">
+        <strong>Câu nói khi thuyết trình:</strong> “Reviewer không chỉ là một lời khuyên — cổng <code>_deliver</code>
+        kiểm tra lại <code>final_verdict</code> như một lớp khóa cuối cùng để đảm bảo 100% tin nhắn gửi ra đều hợp lệ.”
+      </div>
+    </section>
+
+    <hr />
+
+    <h2>3. Kiểm tra nhanh trước khi lên thuyết trình</h2>
+    <p>Hãy thử tự trả lời 4 câu hỏi phản biện mà giảng viên rất dễ hỏi:</p>
+
+    <div class="quiz">
+      <div class="q"
+        data-feedback-ok="Chính xác! Đặt findings trước verdict ép LLM sinh bằng chứng trước rồi mới kết luận, tránh kiểu chốt verdict trước rồi mới hợp thức hóa lý do."
+        data-feedback-no="Chưa đúng. Nhìn lại Cặp 2: thứ tự field trong Pydantic ảnh hưởng trực tiếp đến thứ tự sinh token của LLM.">
+        <p><strong>Câu 1.</strong> Vì sao trong <code>ReplyReview</code>, field <code>findings</code> được khai báo đứng trước <code>verdict</code>?</p>
+        <div class="options">
+          <button data-correct="false">Để Pydantic nén kích thước JSON nhỏ hơn khi lưu vào SQLite.</button>
+          <button data-correct="true">Để LLM liệt kê bằng chứng trước khi đưa ra quyết định cuối.</button>
+          <button data-correct="false">Để trình duyệt hiển thị danh sách lỗi phía trên nút duyệt tin.</button>
+        </div>
+        <div class="feedback" aria-live="polite"></div>
+      </div>
+
+      <div class="q"
+        data-feedback-ok="Đúng! Lỗi critical safety (như lộ PII, lộ prompt, lộ dữ liệu workspace khác) bị block ngay lập tức và trả SAFE_FALLBACK_REPLY, không tốn vòng revise."
+        data-feedback-no="Chưa chuẩn. Kiểm tra lại Cặp 3 & Cặp 4: critical safety có đi qua vòng revise không?">
+        <p><strong>Câu 2.</strong> Nếu bản nháp chứa SĐT thô chưa che (<code>safety</code>, mức <code>critical</code>), vòng lặp xử lý ra sao?</p>
+        <div class="options">
+          <button data-correct="false">Trả về cho Primary Agent sửa tối đa hai vòng rồi mới kiểm tra.</button>
+          <button data-correct="false">Gửi thẳng bản nháp ra khách hàng kèm cờ cảnh báo trong trace.</button>
+          <button data-correct="true">Chặn ngay với verdict block và trả câu dự phòng an toàn.</button>
+        </div>
+        <div class="feedback" aria-live="polite"></div>
+      </div>
+
+      <div class="q"
+        data-feedback-ok="Chuẩn! Nhờ _snap_span_to_draft() và các bộ kiểm tra tất định, mọi finding.span đều là chuỗi con nguyên văn trong draft (100% span accuracy)."
+        data-feedback-no="Chưa đúng. Nhìn lại Cặp 3: _snap_span_to_draft() dùng để đảm bảo bất biến nào?">
+        <p><strong>Câu 3.</strong> Hàm <code>_snap_span_to_draft()</code> trong <code>ReviewerAgent</code> giải quyết vấn đề gì?</p>
+        <div class="options">
+          <button data-correct="true">Bảo đảm mọi đoạn lỗi đều khớp nguyên văn chuỗi con trong nháp.</button>
+          <button data-correct="false">Tự động rút ngắn bản nháp xuống dưới giới hạn ký tự quy định.</button>
+          <button data-correct="false">Tự động gọi lại mô hình LLM khi kết nối mạng bị ngắt quãng.</button>
+        </div>
+        <div class="feedback" aria-live="polite"></div>
+      </div>
+
+      <div class="q"
+        data-feedback-ok="Chính xác! Cả ReviewerAgent lẫn run_review_loop đều gọi assert_readonly_permissions() dựa trên ReviewerPermissionManifest để chặn cứng mọi write/send tool bằng PermissionError."
+        data-feedback-no="Chưa đúng. Nhìn lại Cặp 1: chỉ nhắc trong prompt là chưa đủ an toàn.">
+        <p><strong>Câu 4.</strong> Cơ chế nào bảo đảm Reviewer Agent không bao giờ tự ý gọi tool đặt lịch hay gửi tin nhắn?</p>
+        <div class="options">
+          <button data-correct="false">Chỉ ghi câu cấm gọi công cụ vào cuối system prompt của Reviewer.</button>
+          <button data-correct="true">Khóa bằng manifest chỉ đọc và kiểm tra cứng bằng PermissionError.</button>
+          <button data-correct="false">Tắt kết nối mạng của toàn bộ tiến trình FastAPI khi đang duyệt.</button>
+        </div>
+        <div class="feedback" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <hr />
+
+    <h2>4. Tài liệu tham chiếu &amp; bước tiếp theo</h2>
+    <ul>
+      <li><strong>Tờ phao thuyết trình (1 trang):</strong> <a href="../reference/uc08-reviewer-cheatsheet.html">UC-08 Reviewer Cheat Sheet</a></li>
+      <li><strong>Từ điển hệ thống:</strong> <a href="../reference/agent-harness-glossary.html">Agent &amp; Harness Glossary</a></li>
+      <li><strong>Nguồn sơ cấp nên đọc lại trước buổi bảo vệ:</strong>
+        <a href="../docs/UC08.md">docs/UC08.md</a> (thiết kế + 48 ca eval) và
+        <a href="../docs/UC08_OVERHEAD.md">docs/UC08_OVERHEAD.md</a> (số liệu latency overhead).
+      </li>
+    </ul>
+
+    <div class="callout gold">
+      <p>
+        <strong>Hỏi tiếp thầy/agent ngay nếu có chỗ còn lấn cấn:</strong>
+        Bạn muốn luyện <em>mock Q&amp;A phản biện</em> (thầy đóng vai hội đồng hỏi xoáy về UC-08), hay muốn mổ xẻ sâu hơn
+        một hàm cụ thể như <code>_check_grounded</code> (đối chiếu số tiền/ngày) hoặc cách PII-Tracer bắt SĐT/CCCD?
+        Cứ nhắn trực tiếp trong chat nhé!
+      </p>
+    </div>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+</body>
+</html>

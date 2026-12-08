@@ -34,3 +34,9 @@
 - Case study: `run-a85bcae4d6b0` (khiếu nại, 3 dòng trace, human gate, holding reply); bài tập: FAQ `run-ebcc6c90afa8`, injection `run-65272310b031`, tra đơn `run-dfccc33e844b`.
 - Điểm sư phạm cần giữ: (1) một run nhiều dòng, (2) workflow line quyết định route, (3) `final_response` khác `final_reply` khi qua review, (4) token 0 không chứng minh không có LLM.
 - Bài tiếp theo có thể là guardrail code-vs-prompt hoặc PII/multi-tenant; người học chưa chốt.
+
+## Buổi 4
+
+- Người học chuẩn bị **thuyết trình UC-08 Reviewer Agent**, muốn ghép rõ **intent thiết kế với từng đoạn code**, viết bằng tiếng Việt.
+- Đã tạo `lessons/0004-reviewer-agent-code-and-intent.html` (5 cặp Intent ↔ Code + quiz phản biện 4 câu) và `reference/uc08-reviewer-cheatsheet.html` (tờ phao 1 trang cho buổi thuyết trình).
+- 5 cặp trọng tâm: (1) Read-Only Boundary (`permissions.py`), (2) Evidence-first `findings` trước `verdict` (`reply_review.py`), (3) Hybrid 4 lớp + `_snap_span_to_draft` (`agent.py`), (4) `max_rounds = 2` & `block` vs `revise` (`run_review_loop`), (5) Fail-closed gate tại `_deliver` (`orchestrator/graph.py`).

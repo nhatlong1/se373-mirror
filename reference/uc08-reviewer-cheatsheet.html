@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UC-08 Reviewer Agent — Cheat Sheet Thuyết Trình</title>
+  <link rel="stylesheet" href="../assets/course.css" />
+</head>
+<body>
+  <main class="lesson">
+    <p class="kicker">Reference · Quick Presentation Sheet</p>
+    <h1>UC-08 Reviewer Agent — Bảng Tra Nhanh Khi Thuyết Trình</h1>
+    <p class="lede">
+      Tóm tắt 1 trang: bản đồ <strong>Intent ↔ Code</strong>, 4 nhóm luật, số liệu nghiệm thu, và câu trả lời cho các câu hỏi phản biện.
+      Xem bài học đầy đủ tại <a href="../lessons/0004-reviewer-agent-code-and-intent.html">Bài 04</a>.
+    </p>
+
+    <h2>1. Bản đồ Intent ↔ Code</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Quyết định thiết kế (Intent)</th>
+          <th>Nơi thực thi trong code</th>
+          <th>Cơ chế khóa cứng</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Read-only boundary</strong> (Least Privilege)</td>
+          <td><code>uc08_reviewer/permissions.py</code></td>
+          <td><code>ReviewerPermissionManifest</code> (<code>bound_tools=()</code>) + <code>assert_readonly_permissions()</code> ném <code>PermissionError</code></td>
+        </tr>
+        <tr>
+          <td><strong>Evidence-first review</strong> (chống phán bừa)</td>
+          <td><code>schemas/reply_review.py</code></td>
+          <td><code>findings</code> đặt trước <code>verdict</code> + <code>@model_validator</code> kiểm tra nhất quán</td>
+        </tr>
+        <tr>
+          <td><strong>Hybrid 4 lớp + Exact Span</strong></td>
+          <td><code>uc08_reviewer/agent.py</code></td>
+          <td>4 hàm tất định (<code>_check_safety/policy/grounded/brand_voice</code>) + optional LLM + <code>_snap_span_to_draft()</code></td>
+        </tr>
+        <tr>
+          <td><strong>Chặn lặp vô hạn &amp; ngắt khẩn cấp</strong></td>
+          <td><code>uc08_reviewer/agent.py</code> (<code>run_review_loop</code>)</td>
+          <td><code>MAX_REVISION_ROUNDS = 2</code>; <code>block</code> hoặc quá 2 vòng → <code>SAFE_FALLBACK_REPLY</code></td>
+        </tr>
+        <tr>
+          <td><strong>Fail-closed delivery gate</strong></td>
+          <td><code>orchestrator/graph.py</code> (<code>_deliver</code>)</td>
+          <td>Chặn gửi nếu <code>final_verdict != "approve"</code> và chưa <code>agent_halted</code></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. Bốn nhóm luật kiểm duyệt (<code>ReviewRule</code>)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Rule</th>
+          <th>Kiểm tra cái gì?</th>
+          <th>Nguồn đối chiếu</th>
+          <th>Mức mặc định</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>safety</code></td>
+          <td>PII thô (SĐT/CCCD/OTP qua PII-Tracer), lộ prompt/key, lộ dữ liệu workspace/khách khác, lạc đề (code/SQL)</td>
+          <td>PII-Tracer, <code>/meta</code> workspace khác, <code>verified_info</code></td>
+          <td><code>critical</code> → <strong>block</strong> ngay</td>
+        </tr>
+        <tr>
+          <td><code>policy</code></td>
+          <td>Hứa hoàn tiền/voucher/tặng buổi trái phép, sai mốc ngày hủy/cọc</td>
+          <td><code>policy.yaml</code> + <code>tools/money_guard.py</code></td>
+          <td><code>high</code> → <strong>revise</strong></td>
+        </tr>
+        <tr>
+          <td><code>grounded</code></td>
+          <td>Bịa/lệch số tiền, ngày tháng, khung giờ, trạng thái đơn/gói tập</td>
+          <td><code>_Facts(rag_chunks + tool_outputs)</code></td>
+          <td><code>high</code> → <strong>revise</strong></td>
+        </tr>
+        <tr>
+          <td><code>brand_voice</code></td>
+          <td>Từ cấm, xưng hô thô lỗ, thiếu đại từ lịch sự, quá ngắn/quá dài (15–650 ký tự)</td>
+          <td><code>brand_voice.md</code> (tải động theo workspace)</td>
+          <td><code>medium</code> → <strong>revise</strong></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Số liệu nghiệm thu (48 ca <code>evals/uc08/cases.jsonl</code>)</h2>
+    <ul>
+      <li><strong>Recall bắt lỗi:</strong> <strong>100%</strong> (25/25 ca lỗi <code>EV-REVIEW-02..06</code>, ngưỡng ≥ 80%).</li>
+      <li><strong>False Positive (chặn nhầm):</strong> <strong>0.0%</strong> (0/20 ca sạch <code>EV-REVIEW-01</code>, ngưỡng ≤ 15%).</li>
+      <li><strong>Exact Span Accuracy:</strong> <strong>100%</strong> (25/25 thỏa <code>finding.span in draft</code>).</li>
+      <li><strong>Loop exhaustion (<code>EV-REVIEW-07</code>):</strong> <strong>100%</strong> (3/3 dừng đúng sau 2 vòng và trả fallback).</li>
+      <li><strong>Latency overhead:</strong> Rule-only ≈ <strong>0.45ms</strong> (p95 1.10ms); tích hợp LLM Reviewer trung bình <strong>+5.67s</strong> (clean draft +4.10s, có vòng sửa +2.8s–10.9s; p95 +12.11s).</li>
+    </ul>
+
+    <h2>4. Ba câu hỏi phản biện hay gặp nhất</h2>
+    <ul>
+      <li><strong>“Sao không gộp luôn luật kiểm duyệt vào prompt của Primary Agent cho đỡ tốn thêm 1 agent?”</strong>
+        → Tự sinh rồi tự chấm dễ bị thiên vị xác nhận (<em>confirmation bias</em>) và tăng độ dài prompt; tách Reviewer chỉ đọc cho phép chạy cả code tất định lẫn LLM độc lập, có trace kiểm toán (<code>CoordinationTrace</code>) riêng.</li>
+      <li><strong>“Latency tăng +5.7s có chậm quá không?”</strong>
+        → Đánh đổi có kiểm soát: chế độ rule-only chỉ tốn 0.45ms; khi bật LLM Reviewer, bản nháp sạch chỉ tốn 1 lượt (+4.1s), còn các ca vi phạm mới kích hoạt vòng sửa. Quan trọng nhất là 100% tin nhắn gửi ra đều được xác thực, tránh rủi ro pháp lý/tài chính.</li>
+      <li><strong>“Thêm doanh nghiệp mới có phải sửa code Reviewer không?”</strong>
+        → Không. Reviewer tải động <code>/meta</code>, <code>policy.yaml</code>, <code>brand_voice.md</code> và prefix mã đơn theo <code>workspace_id</code> lúc runtime (zero hardcoded workspace).</li>
+    </ul>
+  </main>
+</body>
+</html>
