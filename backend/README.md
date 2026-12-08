@@ -160,6 +160,7 @@ The API router is assembled in [src/main.py](src/main.py). The service exposes 6
 | 62 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile | None | CustomerProfileResponse |
 | 63 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile | None | DeleteProfileResponse |
 | 64 | GET | /health | Health Check Probe | None | HealthResponse |
+
 ### Web UI usage and backend-only routes
 
 The owner/staff web UI calls 56 of the 64 canonical operations. The remaining routes are intentionally backend-only:

@@ -72,6 +72,7 @@ The service exposes 64 canonical operations across 55 route paths. Every `/api/v
 | GET | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Get Customer Profile | None | CustomerProfileResponse |
 | DELETE | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Delete Customer Profile | None | DeleteProfileResponse |
 | GET | `/health` | `None` | Health Check Probe | None | HealthResponse |
+
 ## Source structure mapping
 
 The endpoint layer implementation is partitioned according to the following file hierarchy:
