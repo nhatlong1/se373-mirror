@@ -1,0 +1,73 @@
+name: bizcare-app
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    env_file: ./backend.prod.env
+    restart: unless-stopped
+    depends_on: [mock-moc, mock-gym]
+    volumes:
+      - bizcare-data:/app/data
+      - bizcare-workspaces:/app/mock_apis/data
+      - bizcare-traces:/app/traces
+      # Optional: only needed for the first KB ingestion
+      # - ../data/moc-mien-florist/knowledge:/knowledge/moc-mien-florist/knowledge:ro
+      # - ../data/gym_center/knowledge_base:/knowledge/gym_center/knowledge_base:ro
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_USE_MOCK: "false"
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-https://api.example.com}
+        NEXT_PUBLIC_DEFAULT_WORKSPACE_ID: ${NEXT_PUBLIC_DEFAULT_WORKSPACE_ID:-moc-mien-florist}
+    restart: unless-stopped
+
+  mock-moc:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    command: ["uv", "run", "python", "-m", "mock_apis", "moc-mien-florist", "--port", "8010", "--reset"]
+    restart: unless-stopped
+    volumes:
+      - bizcare-workspaces:/app/mock_apis/data
+      - bizcare-mock-state:/app/mock_apis/.state
+
+  mock-gym:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    command: ["uv", "run", "python", "-m", "mock_apis", "iron-viet-fitness", "--port", "8001", "--reset"]
+    restart: unless-stopped
+    volumes:
+      - bizcare-workspaces:/app/mock_apis/data
+      - bizcare-mock-state:/app/mock_apis/.state
+
+  demo:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.demo
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [api, web, demo]
+
+volumes:
+  bizcare-data:
+  bizcare-workspaces:
+  bizcare-traces:
+  bizcare-mock-state:
+  caddy-data:
+  caddy-config:

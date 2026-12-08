@@ -1,0 +1,14 @@
+app.example.com {
+    reverse_proxy web:3000
+}
+
+api.example.com {
+    reverse_proxy api:8000 {
+        # Keep SSE / chat streaming unbuffered.
+        flush_interval -1
+    }
+}
+
+demo.example.com {
+    reverse_proxy demo:80
+}
