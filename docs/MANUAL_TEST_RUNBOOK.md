@@ -2,6 +2,7 @@
 
 > Dùng file này để test tay từng use case. Mỗi case đã có **câu prompt copy-paste được** và **kỳ vọng cụ thể**.
 > Kịch bản chi tiết/đầy đủ hơn (Portal, Messenger, eval): [`MANUAL_TEST_SCENARIO.md`](./MANUAL_TEST_SCENARIO.md).
+> **Demo P3-T14 (UI mới + ảnh bằng chứng):** [`DEMO_SCRIPT_P3_T14.md`](./DEMO_SCRIPT_P3_T14.md).
 >
 > **Trạng thái lúc tạo runbook:** 05/12/2026, 08:13 (giờ máy). 5 process lõi + trace viewer đã được bật và health check OK.
 > Log/PID nằm ở `D:\TempFile\Temp\opencode\bizcare-run\`.

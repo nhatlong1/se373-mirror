@@ -92,44 +92,74 @@ Runtime settings are loaded from environment variables and .env files, validated
 
 ## HTTP Endpoints
 
-The API router is assembled in [src/main.py](src/main.py). All tenant endpoints are scoped under canonical API versions. `kb_router` enforces `Authorization: Bearer` authentication, `X-Workspace-ID` validation, and workspace owner access at the router level via `APIRouter(dependencies=[Depends(require_portal_owner)])` across all `/api/v1/kb/*` endpoints (including `/api/v1/kb/query`) and their `/api/kb/*` aliases. For detailed payload models and dependency injection providers, see [docs/api/](docs/api/README.md).
+The API router is assembled in [src/main.py](src/main.py). The service exposes 64 canonical operations (55 route paths); every `/api/v1/*` route has an identical `/api/*` alias. All tenant endpoints are scoped under canonical API versions. `kb_router` enforces `Authorization: Bearer` authentication, `X-Workspace-ID` validation, and workspace owner access at the router level via `APIRouter(dependencies=[Depends(require_portal_owner)])` across all `/api/v1/kb/*` endpoints (including `/api/v1/kb/query`) and their `/api/kb/*` aliases. For detailed payload models and dependency injection providers, see [docs/api/](docs/api/README.md).
 
 | # | Method | Endpoint | Description | Request Schema | Response Schema |
 |---|---|---|---|---|---|
-| 1 | GET | /health | Application liveness probe returning service health, version, and UTC timestamp | None | [HealthResponse](src/schemas/common.py#L11-L16) |
-| 2 | POST | /api/v1/auth/register | Register a new user account with optional atomic initial owner workspace provisioning and active session (Canonical; /api/auth/register mounted as alias) | [RegisterRequest](src/schemas/auth.py#L62-L98) | [AuthResponse](src/schemas/auth.py#L138-L143) |
-| 3 | POST | /api/v1/auth/login | Authenticate with username or email and password to issue a Bearer session token and accessible workspaces (Canonical; /api/auth/login mounted as alias) | [LoginRequest](src/schemas/auth.py#L101-L105) | [AuthResponse](src/schemas/auth.py#L138-L143) |
-| 4 | GET | /api/v1/auth/me | Return profile details for the user authenticated via Authorization Bearer token (Canonical; /api/auth/me mounted as alias) | None | [User](src/schemas/auth.py#L51-L59) |
-| 5 | GET | /api/v1/workspaces | List workspaces bound to the user authenticated via Authorization Bearer token (Canonical; /api/workspaces mounted as alias) | None | [list[WorkspaceInfo]](src/schemas/auth.py#L108-L116) |
-| 6 | POST | /api/v1/workspaces | Create and provision a new workspace owned by the authenticated business owner (owner role required; Canonical; /api/workspaces mounted as alias) | [WorkspaceCreateRequest](src/schemas/auth.py#L119-L135) | [WorkspaceInfo](src/schemas/auth.py#L108-L116) |
-| 7 | POST | /api/v1/chat/message | Conversational customer turn processing via UC-03 agent loop (Canonical; /api/chat/message mounted as alias) | [ChatRequest](src/api/v1/endpoints/chat.py#L47-L52) | [ChatResponse](src/api/v1/endpoints/chat.py#L55-L77) |
-| 8 | GET | /api/v1/kb/documents | Fetch workspace directory index from S3; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents mounted as alias) | None | [DirectoryIndex](src/services/knowledge/schemas.py#L108-L114) |
-| 9 | POST | /api/v1/kb/documents/ingest | Schedule upload and ingestion of a single document file; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/ingest mounted as alias) | Multipart Form Data | [OperationHandle](src/services/knowledge/schemas.py#L448-L465) |
-| 10 | POST | /api/v1/kb/documents/{doc_id}/edit | Edit an existing plaintext FAQ or policy document and schedule re-indexing; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id}/edit mounted as alias) | [EditDocumentRequest](src/schemas/kb.py#L107-L126) | [OperationHandle](src/services/knowledge/schemas.py#L448-L465) |
-| 11 | POST | /api/v1/kb/documents/ingest-directory | Schedule batch ingestion for a directory of documents; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/ingest-directory mounted as alias) | [IngestDirectoryRequest](src/schemas/kb.py#L76-L90) | [OperationHandle](src/services/knowledge/schemas.py#L448-L465) |
-| 12 | GET | /api/v1/kb/documents/{doc_id}/versions/{v}/content | Stream raw content bytes for a document version; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id}/versions/{v}/content mounted as alias) | None | Binary Stream (application/octet-stream) |
-| 13 | GET | /api/v1/kb/documents/{doc_id}/versions | List complete version metadata history for a document; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id}/versions mounted as alias) | None | [list[DocumentMetadata]](src/services/knowledge/schemas.py#L46-L63) |
-| 14 | GET | /api/v1/kb/documents/{doc_id}/audit | List recent append-only audit trail events for a document bounded by limit (default 50, range 1 to 200); requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id}/audit mounted as alias) | None | [list[AuditEvent]](src/services/knowledge/schemas.py#L128-L156) |
-| 15 | GET | /api/v1/kb/documents/{doc_id} | Fetch document manifest from S3; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id} mounted as alias) | None | [DocumentManifest](src/services/knowledge/schemas.py#L74-L94) |
-| 16 | POST | /api/v1/kb/documents/{doc_id}/index | Schedule discrete reindexing for a document; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id}/index mounted as alias) | None | [OperationHandle](src/services/knowledge/schemas.py#L448-L465) |
-| 17 | POST | /api/v1/kb/documents/{doc_id}/rollback | Schedule discrete rollback to previous version; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id}/rollback mounted as alias) | [RollbackRequest](src/schemas/kb.py#L93-L104) | [OperationHandle](src/services/knowledge/schemas.py#L448-L465) |
-| 18 | POST | /api/v1/kb/documents/{doc_id}/retract | Schedule discrete vector retraction from search index; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/documents/{doc_id}/retract mounted as alias) | None | [OperationHandle](src/services/knowledge/schemas.py#L448-L465) |
-| 19 | DELETE | /api/v1/kb/documents/{doc_id} | Schedule discrete document deletion; requires Authorization Bearer owner token via require_portal_owner (Canonical; POST .../delete and /api/kb/... mounted as aliases) | None | [OperationHandle](src/services/knowledge/schemas.py#L448-L465) |
-| 20 | GET | /api/v1/kb/operations/events | Persistent workspace-wide Server-Sent Events stream with keepalive pings; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/operations/events mounted as alias) | None | SSE Stream (text/event-stream) |
-| 21 | GET | /api/v1/kb/operations/{op_id}/events | Single-operation Server-Sent Events stream auto-closing on terminal event; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/operations/{op_id}/events mounted as alias) | None | SSE Stream (text/event-stream) |
-| 22 | POST | /api/v1/kb/operations/{op_id}/cancel | Request cooperative cancellation for directory batch operation; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/operations/{op_id}/cancel mounted as alias) | None | [CancelOperationResponse](src/schemas/kb.py#L129-L139) |
-| 23 | GET | /api/v1/kb/operations/{op_id} | Fetch current status snapshot of an operation; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/operations/{op_id} mounted as alias) | None | [OperationEvent](src/services/knowledge/schemas.py#L399-L445) |
-| 24 | POST | /api/v1/kb/reconcile | Trigger administrative crash recovery and reconciliation pass; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/reconcile mounted as alias) | None | [ReconcileResponse](src/schemas/kb.py#L142-L156) |
-| 25 | POST | /api/v1/kb/query | Execute knowledge retrieval query using hybrid, dense, or sparse search and dense relevance gate; requires Authorization Bearer owner token via require_portal_owner (Canonical; /api/kb/query mounted as alias) | [KnowledgeQueryRequest](src/schemas/kb.py#L16-L73) | [KnowledgeQueryResult](src/services/knowledge/schemas.py#L527-L536) |
-| 26 | GET | /api/v1/chat/updates | Poll staff-approved reply updates for a chat session (Canonical; /api/chat/updates mounted as alias) | None | [ChatUpdatesResponse](src/api/v1/endpoints/chat.py#L87-L88) |
-| 27 | GET | /api/v1/chat/widget-config | Validate widget workspace public key and host domain allowlist (Canonical; /api/chat/widget-config mounted as alias) | None | [WidgetConfigResponse](src/api/v1/endpoints/chat.py#L91-L95) |
-| 28 | POST | /api/v1/chat/tickets | Create an asynchronous support ticket from the widget handoff button (Canonical; /api/chat/tickets mounted as alias) | [CreateSupportTicketRequest](src/api/v1/endpoints/chat.py#L98-L107) | [CreateSupportTicketResponse](src/api/v1/endpoints/chat.py#L110-L114) |
-| 29 | POST | /api/v1/webhook/messenger | Receive Meta Messenger webhook events with HMAC-SHA256 signature verification (Canonical; /api/webhook/messenger mounted as alias) | Raw JSON payload | JSON object (status, processed, replies) |
-| 30 | GET | /api/v1/webhook/messenger | Respond to Meta Messenger webhook subscription verification challenge (Canonical; /api/webhook/messenger mounted as alias) | None | Plain text challenge (text/plain) |
-| 31 | POST | /api/v1/staff/tickets/{ticket_id}/reply | Send a free-text staff reply to the customer on the ticket channel; requires a staff/owner Bearer token and workspace membership (Messenger only inside the 24-hour window) | [StaffReplyRequest](src/api/v1/endpoints/staff_tickets.py#L101-L103) | [StaffTransitionResponse](src/api/v1/endpoints/staff_tickets.py#L99-L101) |
-| 32 | GET | /api/v1/staff/traces | List agent runs of the staff's workspace for I5 (filter by conversation / use case / query); requires a staff/owner Bearer token | None | JSON run summaries |
-| 33 | GET | /api/v1/staff/traces/{run_id} | Full run detail with workflow nodes, tool calls, UC-08 reviewer rounds, tokens and cost; requires a staff/owner Bearer token | None | JSON run detail |
-
+| 1 | POST | /api/v1/auth/login | Log in and issue a bearer session token | LoginRequest | AuthResponse |
+| 2 | POST | /api/v1/auth/logout | Log out and revoke the calling bearer session token | None | LogoutResponse |
+| 3 | GET | /api/v1/auth/me | Get current user profile from bearer token | None | User |
+| 4 | POST | /api/v1/auth/register | Register a new user account (owner, staff, or customer) | RegisterRequest | AuthResponse |
+| 5 | GET | /api/v1/auth/sessions | List active sessions for the authenticated user | None | JSON object |
+| 6 | POST | /api/v1/auth/sessions/revoke | Revoke the authenticated user's sessions | RevokeSessionsRequest | RevokeSessionsResponse |
+| 7 | POST | /api/v1/chat/message | Send Chat Message | ChatRequest | ChatResponse |
+| 8 | POST | /api/v1/chat/message/stream | Stream Chat Message | ChatRequest | JSON object |
+| 9 | GET | /api/v1/chat/notifications | Fetch Notifications | None | JSON object |
+| 10 | POST | /api/v1/chat/tickets | Create support ticket from widget button (W4) | CreateSupportTicketRequest | CreateSupportTicketResponse |
+| 11 | GET | /api/v1/chat/updates | Get Chat Updates | None | ChatUpdatesResponse |
+| 12 | GET | /api/v1/chat/widget-config | Get Widget Config | None | WidgetConfigResponse |
+| 13 | GET | /api/v1/kb/documents | List all documents in workspace index | None | DirectoryIndex |
+| 14 | POST | /api/v1/kb/documents/ingest | Ingest a single document file | Multipart Form Data | OperationHandle |
+| 15 | POST | /api/v1/kb/documents/ingest-directory | Ingest a directory of documents | IngestDirectoryRequest | OperationHandle |
+| 16 | GET | /api/v1/kb/documents/{doc_id} | Get document manifest | None | DocumentManifest |
+| 17 | DELETE | /api/v1/kb/documents/{doc_id} | Delete a retracted document | None | OperationHandle |
+| 18 | GET | /api/v1/kb/documents/{doc_id}/audit | List recent append-only audit trail events for a document | None | JSON object |
+| 19 | POST | /api/v1/kb/documents/{doc_id}/edit | Edit FAQ or policy content and trigger re-indexing (S5) | EditDocumentRequest | OperationHandle |
+| 20 | POST | /api/v1/kb/documents/{doc_id}/index | Reindex a stored document | None | OperationHandle |
+| 21 | POST | /api/v1/kb/documents/{doc_id}/retract | Retract document vectors from search index | None | OperationHandle |
+| 22 | POST | /api/v1/kb/documents/{doc_id}/rollback | Rollback a document to a previous version | RollbackRequest | OperationHandle |
+| 23 | GET | /api/v1/kb/documents/{doc_id}/versions | List all version metadata for a document | None | JSON object |
+| 24 | GET | /api/v1/kb/documents/{doc_id}/versions/{v}/content | Stream raw content bytes for a specific document version | None | JSON object |
+| 25 | GET | /api/v1/kb/operations/events | Persistent workspace-wide Server-Sent Events stream | None | JSON object |
+| 26 | GET | /api/v1/kb/operations/{op_id} | Get operation event snapshot | None | OperationEvent |
+| 27 | POST | /api/v1/kb/operations/{op_id}/cancel | Cancel a directory batch operation | None | CancelOperationResponse |
+| 28 | GET | /api/v1/kb/operations/{op_id}/events | Subscribe to SSE stream for a single operation until auto-closure | None | JSON object |
+| 29 | POST | /api/v1/kb/query | Query workspace knowledge base using hybrid search and relevance gate | KnowledgeQueryRequest | KnowledgeQueryResult |
+| 30 | POST | /api/v1/kb/reconcile | Trigger administrative state reconciliation for workspace | None | ReconcileResponse |
+| 31 | GET | /api/v1/portal/assistant | S6: cấu hình trợ lý | None | AssistantConfigView |
+| 32 | PUT | /api/v1/portal/assistant | S6: lưu cấu hình trợ lý | AssistantConfig | AssistantConfigView |
+| 33 | GET | /api/v1/portal/business | S7: cấu hình doanh nghiệp | None | BusinessConfigView |
+| 34 | PUT | /api/v1/portal/business | S7: lưu cấu hình doanh nghiệp | BusinessConfig | BusinessConfigView |
+| 35 | GET | /api/v1/portal/dashboard | S10: dashboard thống kê | None | JSON object |
+| 36 | GET | /api/v1/portal/evals | S10: danh sách lần chạy eval | None | JSON object |
+| 37 | GET | /api/v1/portal/evals/{tag}/{stamp} | S10: chi tiết một lần chạy eval | None | JSON object |
+| 38 | GET | /api/v1/portal/fanpage | S9: trạng thái kết nối fanpage | None | FanpageView |
+| 39 | PUT | /api/v1/portal/fanpage | S9: lưu fanpage + token (mã hoá phía server) | FanpageUpdate | FanpageView |
+| 40 | DELETE | /api/v1/portal/fanpage | S9: gỡ kết nối fanpage | None | FanpageView |
+| 41 | POST | /api/v1/portal/fanpage/check | S9: kiểm tra kết nối | None | FanpageCheckResult |
+| 42 | POST | /api/v1/portal/fanpage/subscribe | S9: đăng ký nhận tin nhắn | None | FanpageCheckResult |
+| 43 | POST | /api/v1/portal/fanpage/webhook-self-test | S9: thử đường dẫn webhook | None | ConnectionCheck |
+| 44 | GET | /api/v1/portal/traces | S11: danh sách run của workspace | None | JSON object |
+| 45 | GET | /api/v1/portal/traces/{run_id} | S11: chi tiết trace một run | None | JSON object |
+| 46 | GET | /api/v1/portal/widget | S8: public key + allowlist domain | None | WidgetConfigView |
+| 47 | PUT | /api/v1/portal/widget | S8: lưu allowlist domain | WidgetConfigUpdate | WidgetConfigView |
+| 48 | POST | /api/v1/portal/widget/rotate-key | S8: đổi public key | None | WidgetConfigView |
+| 49 | GET | /api/v1/staff/reviews | List Reviews | None | ReviewListResponse |
+| 50 | GET | /api/v1/staff/reviews/{review_id} | Get Review | None | ReviewOut |
+| 51 | POST | /api/v1/staff/reviews/{review_id}/decision | Decide Review | ReviewDecisionRequest | ReviewOut |
+| 52 | GET | /api/v1/staff/tickets | List Staff Tickets | None | StaffTicketListResponse |
+| 53 | GET | /api/v1/staff/tickets/{ticket_id} | Get Staff Ticket Detail | None | StaffTicketDetailResponse |
+| 54 | POST | /api/v1/staff/tickets/{ticket_id}/reply | Reply Staff Ticket | StaffReplyRequest | StaffTransitionResponse |
+| 55 | POST | /api/v1/staff/tickets/{ticket_id}/transition | Transition Staff Ticket | StaffTransitionRequest | StaffTransitionResponse |
+| 56 | GET | /api/v1/staff/traces | I5: danh sách run agent của workspace | None | JSON object |
+| 57 | GET | /api/v1/staff/traces/{run_id} | I5: chi tiết một run agent | None | JSON object |
+| 58 | POST | /api/v1/webhook/messenger | Meta Messenger Webhook receiver | None | JSON object |
+| 59 | GET | /api/v1/webhook/messenger | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
+| 60 | GET | /api/v1/workspaces | List workspaces accessible to the authenticated user | None | JSON object |
+| 61 | POST | /api/v1/workspaces | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
+| 62 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile | None | CustomerProfileResponse |
+| 63 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile | None | DeleteProfileResponse |
+| 64 | GET | /health | Health Check Probe | None | HealthResponse |
 ---
 
 ## Core Services

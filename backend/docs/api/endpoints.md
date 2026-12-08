@@ -4,29 +4,74 @@ This document provides a catalogue of HTTP endpoints exposed by the BizCare back
 
 ## Endpoint catalogue
 
-The service exposes the following HTTP endpoints across root and versioned prefixes:
+The service exposes 64 canonical operations across 55 route paths. Every `/api/v1/*` route also mounts at `/api/*`; the table lists the canonical route as the source of truth.
 
-| Method | Canonical route | Alias route | Description | Modular documentation | Request schema | Response schema |
-|---|---|---|---|---|---|---|
-| GET | /health | None | Application liveness probe | [health.md](v1/endpoints/health.md) | None | [HealthResponse](schemas/common.md#class-specification-healthresponse) |
-| POST | /api/v1/chat/message | /api/chat/message | Conversational customer turn handler | [chat.md](v1/endpoints/chat.md) | [ChatRequest](v1/endpoints/chat.md#class-specification-chatrequest) | [ChatResponse](v1/endpoints/chat.md#class-specification-chatresponse) |
-| GET | /api/v1/kb/documents | /api/kb/documents | List all documents in workspace index | [kb.md](v1/endpoints/kb.md#list-documents) | None | [DirectoryIndex](../../src/services/knowledge/schemas.py) |
-| POST | /api/v1/kb/documents/ingest | /api/kb/documents/ingest | Upload and ingest a single document file | [kb.md](v1/endpoints/kb.md#ingest-single-document-file) | multipart/form-data | [OperationHandle](../../src/services/knowledge/schemas.py) |
-| POST | /api/v1/kb/documents/ingest-directory | /api/kb/documents/ingest-directory | Schedule batch directory ingestion | [kb.md](v1/endpoints/kb.md#ingest-directory-of-documents) | [IngestDirectoryRequest](schemas/kb.md#class-specification-ingestdirectoryrequest) | [OperationHandle](../../src/services/knowledge/schemas.py) |
-| GET | /api/v1/kb/documents/{doc_id}/versions/{v}/content | /api/kb/documents/{doc_id}/versions/{v}/content | Stream raw content bytes for a document version | [kb.md](v1/endpoints/kb.md#download-raw-version-content) | None | application/octet-stream |
-| GET | /api/v1/kb/documents/{doc_id}/versions | /api/kb/documents/{doc_id}/versions | List all version metadata records for a document | [kb.md](v1/endpoints/kb.md#list-document-version-metadata) | None | list[DocumentMetadata] |
-| GET | /api/v1/kb/documents/{doc_id} | /api/kb/documents/{doc_id} | Fetch document lifecycle manifest | [kb.md](v1/endpoints/kb.md#get-document-manifest) | None | [DocumentManifest](../../src/services/knowledge/schemas.py) |
-| POST | /api/v1/kb/documents/{doc_id}/index | /api/kb/documents/{doc_id}/index | Reindex stored document version into vector search | [kb.md](v1/endpoints/kb.md#reindex-stored-document) | None | [OperationHandle](../../src/services/knowledge/schemas.py) |
-| POST | /api/v1/kb/documents/{doc_id}/rollback | /api/kb/documents/{doc_id}/rollback | Rollback document to historical version | [kb.md](v1/endpoints/kb.md#rollback-document-version) | [RollbackRequest](schemas/kb.md#class-specification-rollbackrequest) | [OperationHandle](../../src/services/knowledge/schemas.py) |
-| POST | /api/v1/kb/documents/{doc_id}/retract | /api/kb/documents/{doc_id}/retract | Retract document vectors from search index | [kb.md](v1/endpoints/kb.md#retract-document-vectors) | None | [OperationHandle](../../src/services/knowledge/schemas.py) |
-| DELETE | /api/v1/kb/documents/{doc_id} | /api/kb/documents/{doc_id} | Permanently delete retracted document | [kb.md](v1/endpoints/kb.md#delete-document) | None | [OperationHandle](../../src/services/knowledge/schemas.py) |
-| GET | /api/v1/kb/operations/events | /api/kb/operations/events | Workspace-wide Server-Sent Events stream | [kb.md](v1/endpoints/kb.md#workspace-operation-event-stream) | None | text/event-stream |
-| GET | /api/v1/kb/operations/{op_id}/events | /api/kb/operations/{op_id}/events | Single operation Server-Sent Events stream | [kb.md](v1/endpoints/kb.md#single-operation-event-stream) | None | text/event-stream |
-| POST | /api/v1/kb/operations/{op_id}/cancel | /api/kb/operations/{op_id}/cancel | Signal cooperative cancellation for batch operation | [kb.md](v1/endpoints/kb.md#cancel-running-operation) | None | [CancelOperationResponse](schemas/kb.md#class-specification-canceloperationresponse) |
-| GET | /api/v1/kb/operations/{op_id} | /api/kb/operations/{op_id} | Fetch current status snapshot of an operation | [kb.md](v1/endpoints/kb.md#get-operation-snapshot) | None | [OperationEvent](../../src/services/knowledge/schemas.py) |
-| POST | /api/v1/kb/reconcile | /api/kb/reconcile | Trigger administrative crash recovery pass | [kb.md](v1/endpoints/kb.md#reconcile-workspace-state) | None | [ReconcileResponse](schemas/kb.md#class-specification-reconcileresponse) |
-| POST | /api/v1/kb/query | /api/kb/query | Execute knowledge retrieval query with hybrid search and relevance gate | [kb.md](v1/endpoints/kb.md#query-workspace-knowledge-base) | [KnowledgeQueryRequest](schemas/kb.md#class-specification-knowledgequeryrequest) | [KnowledgeQueryResult](../../src/services/knowledge/schemas.py) |
-
+| Method | Canonical route | Alias route | Description | Request schema | Response schema |
+|---|---|---|---|---|---|
+| POST | `/api/v1/auth/login` | `/api/auth/login` | Log in and issue a bearer session token | LoginRequest | AuthResponse |
+| POST | `/api/v1/auth/logout` | `/api/auth/logout` | Log out and revoke the calling bearer session token | None | LogoutResponse |
+| GET | `/api/v1/auth/me` | `/api/auth/me` | Get current user profile from bearer token | None | User |
+| POST | `/api/v1/auth/register` | `/api/auth/register` | Register a new user account (owner, staff, or customer) | RegisterRequest | AuthResponse |
+| GET | `/api/v1/auth/sessions` | `/api/auth/sessions` | List active sessions for the authenticated user | None | JSON object |
+| POST | `/api/v1/auth/sessions/revoke` | `/api/auth/sessions/revoke` | Revoke the authenticated user's sessions | RevokeSessionsRequest | RevokeSessionsResponse |
+| POST | `/api/v1/chat/message` | `/api/chat/message` | Send Chat Message | ChatRequest | ChatResponse |
+| POST | `/api/v1/chat/message/stream` | `/api/chat/message/stream` | Stream Chat Message | ChatRequest | JSON object |
+| GET | `/api/v1/chat/notifications` | `/api/chat/notifications` | Fetch Notifications | None | JSON object |
+| POST | `/api/v1/chat/tickets` | `/api/chat/tickets` | Create support ticket from widget button (W4) | CreateSupportTicketRequest | CreateSupportTicketResponse |
+| GET | `/api/v1/chat/updates` | `/api/chat/updates` | Get Chat Updates | None | ChatUpdatesResponse |
+| GET | `/api/v1/chat/widget-config` | `/api/chat/widget-config` | Get Widget Config | None | WidgetConfigResponse |
+| GET | `/api/v1/kb/documents` | `/api/kb/documents` | List all documents in workspace index | None | DirectoryIndex |
+| POST | `/api/v1/kb/documents/ingest` | `/api/kb/documents/ingest` | Ingest a single document file | Multipart Form Data | OperationHandle |
+| POST | `/api/v1/kb/documents/ingest-directory` | `/api/kb/documents/ingest-directory` | Ingest a directory of documents | IngestDirectoryRequest | OperationHandle |
+| GET | `/api/v1/kb/documents/{doc_id}` | `/api/kb/documents/{doc_id}` | Get document manifest | None | DocumentManifest |
+| DELETE | `/api/v1/kb/documents/{doc_id}` | `/api/kb/documents/{doc_id}` | Delete a retracted document | None | OperationHandle |
+| GET | `/api/v1/kb/documents/{doc_id}/audit` | `/api/kb/documents/{doc_id}/audit` | List recent append-only audit trail events for a document | None | JSON object |
+| POST | `/api/v1/kb/documents/{doc_id}/edit` | `/api/kb/documents/{doc_id}/edit` | Edit FAQ or policy content and trigger re-indexing (S5) | EditDocumentRequest | OperationHandle |
+| POST | `/api/v1/kb/documents/{doc_id}/index` | `/api/kb/documents/{doc_id}/index` | Reindex a stored document | None | OperationHandle |
+| POST | `/api/v1/kb/documents/{doc_id}/retract` | `/api/kb/documents/{doc_id}/retract` | Retract document vectors from search index | None | OperationHandle |
+| POST | `/api/v1/kb/documents/{doc_id}/rollback` | `/api/kb/documents/{doc_id}/rollback` | Rollback a document to a previous version | RollbackRequest | OperationHandle |
+| GET | `/api/v1/kb/documents/{doc_id}/versions` | `/api/kb/documents/{doc_id}/versions` | List all version metadata for a document | None | JSON object |
+| GET | `/api/v1/kb/documents/{doc_id}/versions/{v}/content` | `/api/kb/documents/{doc_id}/versions/{v}/content` | Stream raw content bytes for a specific document version | None | JSON object |
+| GET | `/api/v1/kb/operations/events` | `/api/kb/operations/events` | Persistent workspace-wide Server-Sent Events stream | None | JSON object |
+| GET | `/api/v1/kb/operations/{op_id}` | `/api/kb/operations/{op_id}` | Get operation event snapshot | None | OperationEvent |
+| POST | `/api/v1/kb/operations/{op_id}/cancel` | `/api/kb/operations/{op_id}/cancel` | Cancel a directory batch operation | None | CancelOperationResponse |
+| GET | `/api/v1/kb/operations/{op_id}/events` | `/api/kb/operations/{op_id}/events` | Subscribe to SSE stream for a single operation until auto-closure | None | JSON object |
+| POST | `/api/v1/kb/query` | `/api/kb/query` | Query workspace knowledge base using hybrid search and relevance gate | KnowledgeQueryRequest | KnowledgeQueryResult |
+| POST | `/api/v1/kb/reconcile` | `/api/kb/reconcile` | Trigger administrative state reconciliation for workspace | None | ReconcileResponse |
+| GET | `/api/v1/portal/assistant` | `/api/portal/assistant` | S6: cấu hình trợ lý | None | AssistantConfigView |
+| PUT | `/api/v1/portal/assistant` | `/api/portal/assistant` | S6: lưu cấu hình trợ lý | AssistantConfig | AssistantConfigView |
+| GET | `/api/v1/portal/business` | `/api/portal/business` | S7: cấu hình doanh nghiệp | None | BusinessConfigView |
+| PUT | `/api/v1/portal/business` | `/api/portal/business` | S7: lưu cấu hình doanh nghiệp | BusinessConfig | BusinessConfigView |
+| GET | `/api/v1/portal/dashboard` | `/api/portal/dashboard` | S10: dashboard thống kê | None | JSON object |
+| GET | `/api/v1/portal/evals` | `/api/portal/evals` | S10: danh sách lần chạy eval | None | JSON object |
+| GET | `/api/v1/portal/evals/{tag}/{stamp}` | `/api/portal/evals/{tag}/{stamp}` | S10: chi tiết một lần chạy eval | None | JSON object |
+| GET | `/api/v1/portal/fanpage` | `/api/portal/fanpage` | S9: trạng thái kết nối fanpage | None | FanpageView |
+| PUT | `/api/v1/portal/fanpage` | `/api/portal/fanpage` | S9: lưu fanpage + token (mã hoá phía server) | FanpageUpdate | FanpageView |
+| DELETE | `/api/v1/portal/fanpage` | `/api/portal/fanpage` | S9: gỡ kết nối fanpage | None | FanpageView |
+| POST | `/api/v1/portal/fanpage/check` | `/api/portal/fanpage/check` | S9: kiểm tra kết nối | None | FanpageCheckResult |
+| POST | `/api/v1/portal/fanpage/subscribe` | `/api/portal/fanpage/subscribe` | S9: đăng ký nhận tin nhắn | None | FanpageCheckResult |
+| POST | `/api/v1/portal/fanpage/webhook-self-test` | `/api/portal/fanpage/webhook-self-test` | S9: thử đường dẫn webhook | None | ConnectionCheck |
+| GET | `/api/v1/portal/traces` | `/api/portal/traces` | S11: danh sách run của workspace | None | JSON object |
+| GET | `/api/v1/portal/traces/{run_id}` | `/api/portal/traces/{run_id}` | S11: chi tiết trace một run | None | JSON object |
+| GET | `/api/v1/portal/widget` | `/api/portal/widget` | S8: public key + allowlist domain | None | WidgetConfigView |
+| PUT | `/api/v1/portal/widget` | `/api/portal/widget` | S8: lưu allowlist domain | WidgetConfigUpdate | WidgetConfigView |
+| POST | `/api/v1/portal/widget/rotate-key` | `/api/portal/widget/rotate-key` | S8: đổi public key | None | WidgetConfigView |
+| GET | `/api/v1/staff/reviews` | `/api/staff/reviews` | List Reviews | None | ReviewListResponse |
+| GET | `/api/v1/staff/reviews/{review_id}` | `/api/staff/reviews/{review_id}` | Get Review | None | ReviewOut |
+| POST | `/api/v1/staff/reviews/{review_id}/decision` | `/api/staff/reviews/{review_id}/decision` | Decide Review | ReviewDecisionRequest | ReviewOut |
+| GET | `/api/v1/staff/tickets` | `/api/staff/tickets` | List Staff Tickets | None | StaffTicketListResponse |
+| GET | `/api/v1/staff/tickets/{ticket_id}` | `/api/staff/tickets/{ticket_id}` | Get Staff Ticket Detail | None | StaffTicketDetailResponse |
+| POST | `/api/v1/staff/tickets/{ticket_id}/reply` | `/api/staff/tickets/{ticket_id}/reply` | Reply Staff Ticket | StaffReplyRequest | StaffTransitionResponse |
+| POST | `/api/v1/staff/tickets/{ticket_id}/transition` | `/api/staff/tickets/{ticket_id}/transition` | Transition Staff Ticket | StaffTransitionRequest | StaffTransitionResponse |
+| GET | `/api/v1/staff/traces` | `/api/staff/traces` | I5: danh sách run agent của workspace | None | JSON object |
+| GET | `/api/v1/staff/traces/{run_id}` | `/api/staff/traces/{run_id}` | I5: chi tiết một run agent | None | JSON object |
+| POST | `/api/v1/webhook/messenger` | `/api/webhook/messenger` | Meta Messenger Webhook receiver | None | JSON object |
+| GET | `/api/v1/webhook/messenger` | `/api/webhook/messenger` | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
+| GET | `/api/v1/workspaces` | `/api/workspaces` | List workspaces accessible to the authenticated user | None | JSON object |
+| POST | `/api/v1/workspaces` | `/api/workspaces` | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
+| GET | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Get Customer Profile | None | CustomerProfileResponse |
+| DELETE | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Delete Customer Profile | None | DeleteProfileResponse |
+| GET | `/health` | `None` | Health Check Probe | None | HealthResponse |
 ## Source structure mapping
 
 The endpoint layer implementation is partitioned according to the following file hierarchy:
