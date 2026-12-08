@@ -101,6 +101,157 @@ _PLACEHOLDER_RE = re.compile(r"\[[A-ZÀ-Ỹa-z\s_]+\]")
 # SĐT Việt Nam 10 số bắt đầu bằng 0 (model đôi khi gán nhãn account_number cho SĐT).
 _VN_PHONE_10_RE = re.compile(r"^0\d{9}$")
 
+# Regex dự phòng khi KHÔNG gọi được PII-Tracer (server down): che thêm CCCD 12 số và thẻ/tài khoản
+# 13-19 số — cùng nguyên tắc với memory.sanitizer.EXTRA_PATTERNS. SĐT vẫn do utils.text.mask_phones lo.
+_FALLBACK_PATTERNS = [
+    (
+        re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"),
+        "[CCCD]",
+    ),
+    (re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"), "[TÀI KHOẢN]"),
+]
+
+# Định danh NỘI BỘ của workflow (node / intent / skill / mã use case) KHÔNG phải PII:
+# uc01, uc01_reply, uc08_review, fast_reply, load_context, chitchat, out_of_scope, human_request,
+# order_status, reschedule_cancel, refund_return, discount_request, intent-extraction,
+# policy-answer, order-lookup, reply-review, ticket-triage...
+# Model đôi khi nhận nhầm các token này thành tên người / tài khoản (vd "order-status" -> [TÊN]),
+# nên cần một "cửa" bỏ qua rẻ tiền TRƯỚC khi gọi remote PII-Tracer. Chỉ áp dụng khi toàn bộ chuỗi
+# là các token định danh nội bộ có phân cách; chuỗi có bất kỳ token khác (chữ khác, số thô, SĐT,
+# CCCD...) sẽ vẫn đi qua model đầy đủ nên thông tin PII thật không bao giờ bị bỏ sót.
+# Lưu ý: tiền tố UC-xx (uc01...uc99, không giới hạn ở các use case đang có) để bất kỳ mã nào
+# dạng "ucNN" cũng không kích hoạt remote call.
+_INTERNAL_CODE_RE = re.compile(r"uc\d{2}(?:_reply|_review)?", re.IGNORECASE)
+_INTERNAL_WORD_RE = re.compile(r"[a-z][a-z_]*", re.IGNORECASE)
+_INTERNAL_TOKEN_SEPARATOR_RE = re.compile(r"[\s,\-_:/|()\[\]\"'>=]+")
+_INTERNAL_STOPWORDS = frozenset(
+    {
+        "out",
+        "of",
+        "scope",
+        "chitchat",
+        "chat",
+        "reply",
+        "review",
+        "fast",
+        "load",
+        "context",
+        "classify",
+        "check",
+        "open",
+        "await",
+        "deliver",
+        "human",
+        "extraction",
+        "policy",
+        "answer",
+        "order",
+        "intent",
+        "triage",
+        "ticket",
+        "status",
+        "request",
+        "lookup",
+        "reschedule",
+        "cancel",
+        "refund",
+        "return",
+        "discount",
+    }
+)
+
+
+def _is_internal_token(token: str) -> bool:
+    if _INTERNAL_CODE_RE.fullmatch(token):
+        return True
+    return bool(_INTERNAL_WORD_RE.fullmatch(token)) and (
+        token.lower() in _INTERNAL_STOPWORDS
+    )
+
+
+def is_internal_workflow_token(text: str) -> bool:
+    """True when the whole string is only internal workflow identifiers (never PII).
+
+    Deliberately strict: every token must be an internal identifier (``uc01``/``uc08_review``-style
+    code, or a hyphen/underscore identifier made of known workflow words such as ``intent-extraction``,
+    ``order_status``, ``human_request``). Anything else — free text, digits, phone numbers, CCCD, card
+    numbers, mixed masked + unmasked PII — returns False so the remote PII-Tracer still runs on it.
+    """
+    if not text or not text.strip():
+        return True
+    tokens = [t for t in _INTERNAL_TOKEN_SEPARATOR_RE.split(text) if t]
+    # Chỉ chấp nhận chữ số nằm trong mã ucNN; mọi chữ số khác (SĐT, CCCD, thẻ...) -> không bỏ qua.
+    return bool(tokens) and all(_is_internal_token(t) for t in tokens)
+
+
+def should_skip_remote_masking(text: str) -> bool:
+    """Cheap local gate shared by ``mask_text`` / ``redact_text`` / ``mask_text_comprehensive``.
+
+    Skips the remote PII-Tracer only for empty text, timestamps, and strings whose whole content is
+    internal workflow identifiers (``uc03``, ``uc08_review``, ``intent-extraction``...) — see
+    ``is_internal_workflow_token``. Already-masked placeholders are handled by the dedicated
+    placeholder fast paths below; text mixing a placeholder with raw PII still gets full detection.
+    """
+    if not text or not text.strip():
+        return True
+    return is_internal_workflow_token(text.strip())
+
+
+def _overlaps_business_code(text: str, start: int, end: int) -> bool:
+    """True if [start, end) lies entirely inside a business code (MM10131, BKS001, TV2003...)."""
+    for m in _BUSINESS_CODE_RE.finditer(text):
+        if m.start() <= start and end <= m.end():
+            return True
+    return False
+
+
+def _make_business_code_aware(text: str, spans):
+    """Tighten model spans that only exist because a business code was read as a name/account number.
+
+    The model often fuses surrounding conversation into one span (``MM10131 sđt`` -> private_person,
+    ``MM10131 sđt 0393826437`` -> account_number). Removing just the code leaves the real PII in that
+    span undetected, so the span is replaced by aligned sub-spans over any phone/card/CCCD it contains.
+    The leftover words (``sđt`` / ``Đơn``) are only kept as a name when nothing else in the span is PII
+    and they still look like a name; otherwise the span is dropped entirely.
+    """
+    from pii_tracer_client.decoder import PredictedSpan
+    from pii_tracer_client.postprocess import is_vietnamese_cccd
+
+    out = []
+    for s in spans:
+        codes = [
+            m
+            for m in _BUSINESS_CODE_RE.finditer(text)
+            if s.start <= m.start() and m.end() <= s.end()
+        ]
+        if not codes:
+            out.append(s)
+            continue
+        de_coded = text[s.start : s.end]
+        for m in reversed(codes):
+            de_coded = (
+                de_coded[: m.start() - s.start]
+                + " " * (m.end() - m.start())
+                + de_coded[m.end() - s.start :]
+            )
+        found = []
+        for m in re.finditer(r"(?:\+?84|0)\d[\d .\-()]{7,}\d|\d[\d .\-]{11,}\d", de_coded):
+            digits = re.sub(r"\D", "", m.group())
+            if is_vietnamese_cccd(m.group()):
+                lbl = "cccd"
+            elif _VN_PHONE_10_RE.fullmatch(digits):
+                lbl = "private_phone"
+            elif 12 <= len(digits) <= 19:
+                lbl = "account_number"
+            else:
+                continue
+            found.append((s.start + m.start(), s.start + m.end(), lbl))
+        if found:
+            out.extend(PredictedSpan(a, b, lbl, s.score) for a, b, lbl in found)
+        elif any(ch.isupper() for ch in de_coded.replace("sđt", "").strip()):
+            out.append(s)
+    return out
+
 
 def _drop_existing_placeholder_spans(text: str, spans):
     """Skip any span that overlaps / is nested inside an existing [TYPE_NAME] placeholder."""
@@ -214,6 +365,10 @@ def _clean_and_resolve_spans(text: str, spans):
             trimmed_text = text[start:end]
             if sum(ch.isdigit() for ch in trimmed_text) == 0:
                 continue
+            # Span số nằm gọn trong một mã nghiệp vụ (vd model gán nhãn riêng "10131" của "MM10131")
+            # -> đây là mã đơn/đặt lịch, không phải SĐT / số tài khoản.
+            if _overlaps_business_code(text, start, end):
+                continue
 
             lbl = s.label
             clean_digits = re.sub(r"[ .\-]", "", trimmed_text)
@@ -239,6 +394,7 @@ def _clean_and_resolve_spans(text: str, spans):
 
 def _prepare_spans(text: str, spans):
     """Normalise the whole span list before replacing."""
+    spans = _make_business_code_aware(text, spans)
     spans = _drop_existing_placeholder_spans(text, spans)
     spans = _clean_and_resolve_spans(text, spans)
     spans = _complete_digit_boundary(text, spans)
@@ -271,7 +427,12 @@ def _apply_spans(text: str, spans, *, partial: bool) -> str:
 
 
 def _regex_mask(text: str) -> str:
-    """Fallback when the model cannot be called: mask only phone numbers with a regex (meets the minimum requirement)."""
+    """Fallback when the model cannot be called: mask phones, plus CCCD/card/card-like numbers with a regex.
+
+    The phone-only fallback (utils.text.mask_phones) leaves CCCD / bank cards in clear text, which would
+    weaken PII protection whenever the PII-Tracer server is down. The extra patterns mirror
+    memory.sanitizer.EXTRA_PATTERNS so the regex-only path still covers the same identifiers.
+    """
     global _degraded
     if not _degraded:
         _degraded = True
@@ -279,19 +440,33 @@ def _regex_mask(text: str) -> str:
             "[pii_mask] Không gọi được PII-Tracer — chỉ che SĐT bằng regex (hạ cấp).",
             file=sys.stderr,
         )
-    return regex_mask_phones(text)
+    masked = regex_mask_phones(text)
+    for pattern, rep in _FALLBACK_PATTERNS:
+        masked = pattern.sub(rep, masked)
+    return masked
 
 
 def detect_pii(text: str) -> list[dict]:
-    """Detect sensitive spans in the text with the PII-Tracer model; returns nothing if the server fails."""
+    """Detect sensitive spans in the text with the PII-Tracer model; returns nothing if the server fails.
+
+    The model call is cached per exact text (reviewer rounds and trace masking often scan the same
+    draft/message more than once). Failures are not cached, so the tracer can recover.
+    """
     if not text or not text.strip():
         return []
     try:
-        spans, _ = _get_client().predict(text)
-        spans = _prepare_spans(text, spans)
+        spans = _detect_pii_cached(text)
     except Exception:  # noqa: BLE001
         return []
-    return [
+    return [dict(span) for span in spans]
+
+
+@functools.lru_cache(maxsize=1024)
+def _detect_pii_cached(text: str) -> tuple[dict, ...]:
+    """Cached model detection; raises on transport failure so failures are never cached."""
+    spans, _ = _get_client().predict(text)
+    spans = _prepare_spans(text, spans)
+    return tuple(
         {
             "start": s.start,
             "end": s.end,
@@ -300,7 +475,17 @@ def detect_pii(text: str) -> list[dict]:
             "text": text[s.start : s.end],
         }
         for s in spans
-    ]
+    )
+
+
+# Explicit cache controls for tests / long-running workers after a tracer restart.
+detect_pii.cache_clear = _detect_pii_cached.cache_clear  # type: ignore[attr-defined]
+
+
+def clear_pii_caches() -> None:
+    """Clear the in-process PII detection and masking caches."""
+    _detect_pii_cached.cache_clear()
+    mask_text.cache_clear()
 
 
 @functools.lru_cache(maxsize=2048)
@@ -308,15 +493,8 @@ def mask_text(text: str) -> str:
     """Mask ALL detected sensitive data — run before writing to memory / logs / traces."""
     if not text or not text.strip():
         return text or ""
-    # Fast path: already redacted token or timestamp
-    if (
-        text.startswith("[REDACTED_")
-        or text.startswith("[CCCD]")
-        or text.startswith("[SĐT]")
-        or text.startswith("[TÀI KHOẢN]")
-        or text.startswith("[BÍ MẬT]")
-        or _ISO_TIMESTAMP_RE.match(text)
-    ):
+    # Fast path: already redacted token / timestamp / internal workflow identifier (không gọi remote model)
+    if should_skip_remote_masking(text):
         return text
     # Fast path: short single ASCII token without spaces and without digits cannot contain PII
     if (
@@ -340,14 +518,7 @@ def redact_text(text: str) -> str:
     """Partially mask (keep a few leading/trailing characters) — when the shape of the data must be readable in the trace."""
     if not text or not text.strip():
         return text or ""
-    if (
-        text.startswith("[REDACTED_")
-        or text.startswith("[CCCD]")
-        or text.startswith("[SĐT]")
-        or text.startswith("[TÀI KHOẢN]")
-        or text.startswith("[BÍ MẬT]")
-        or _ISO_TIMESTAMP_RE.match(text)
-    ):
+    if should_skip_remote_masking(text):
         return text
     if (
         len(text) <= 30

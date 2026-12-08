@@ -9,6 +9,7 @@ Fulfills requirements:
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from typing import Any
@@ -32,6 +33,7 @@ from security.constants import (
     SENSITIVE_DICT_KEYS,
     STRICT_AUDIT_PATTERNS,
 )
+from utils.pii_mask import is_internal_workflow_token
 from utils.pii_mask import mask_text as pii_tracer_mask_text
 
 # Additional regexes for developer secrets/tokens, OTPs, and passwords that supplement the NLP entity model
@@ -69,10 +71,21 @@ _SPECIAL_PATTERNS = [
 ]
 
 
+@functools.lru_cache(maxsize=2048)
 def mask_text_comprehensive(text: str) -> str:
-    """Mask sensitive PII using the PII-Tracer model, with recursive JSON-aware payload handling."""
+    """Mask sensitive PII using the PII-Tracer model, with recursive JSON-aware payload handling.
+
+    Cached per exact text: the UC-08 reviewer and the trace writer mask the same draft/message
+    strings more than once per turn.
+    """
     if not isinstance(text, str) or not text.strip():
         return text if isinstance(text, str) else ""
+
+    # Định danh nội bộ (uc01, uc08_review, fast_reply, intent-extraction...) không phải PII:
+    # bỏ qua từng bước (không gọi remote PII-Tracer) thay vì để model gán nhầm ["TÊN"].
+    # Chuỗi trộn lẫn placeholder + PII thô không khớp cổng này nên vẫn được che đầy đủ.
+    if is_internal_workflow_token(text):
+        return text
 
     stripped = text.strip()
     if (stripped.startswith("{") and stripped.endswith("}")) or (
@@ -107,11 +120,9 @@ def mask_sensitive_payload(data: Any) -> Any:
             return data
 
         content_str = str(data.content) if data.content else ""
-        if any(
-            tag in content_str
-            for tag in ("[REDACTED_", "[CCCD]", "[SĐT]", "[TÀI KHOẢN]", "[BÍ MẬT]")
-        ):
-            # Already sanitized in a prior turn, avoid redundant remote model overhead
+        if _is_already_masked(content_str):
+            # Toàn bộ nội dung chỉ là placeholder + dấu câu: không còn gì để che, không gọi remote.
+            # Có bất kỳ chữ / chữ số thô nào thì vẫn rơi xuống nhánh che đầy đủ bên dưới.
             masked_content = content_str
         else:
             masked_content = mask_text_comprehensive(content_str) if content_str else ""
@@ -259,6 +270,16 @@ def mask_sensitive_payload(data: Any) -> Any:
         return {mask_sensitive_payload(item) for item in data}
 
     return data
+
+
+# Placeholders written by this module (e.g. "[SĐT]", "[REDACTED_PHONE]", "[TÀI KHOẢN]").
+# A whole string that is nothing but placeholders + separators/punctuation: already fully masked.
+_MASKED_ONLY_RE = re.compile(r"(?:\[[A-ZÀ-Ỹa-z0-9\s_]+\]|[\s,.;:!?/|()\-–—…'\"”’])+")
+
+
+def _is_already_masked(text: str) -> bool:
+    """True only when ``text`` consists solely of [TYPE] placeholders and punctuation/whitespace."""
+    return bool(text.strip()) and _MASKED_ONLY_RE.fullmatch(text) is not None
 
 
 def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:

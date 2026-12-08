@@ -22,13 +22,18 @@ from utils.pii_mask import detect_pii
 SECURITY_CUSTOMER_REMINDER = "Để đảm bảo an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản ngân hàng qua kênh chat ạ."
 
 
-def detect_sensitive_pii(text: str) -> dict[str, list[str]]:
-    """Detect PII entities in customer text using the PII-Tracer model (vendor/pii_tracer_client) with regex fallback."""
+def detect_sensitive_pii(text: str, spans: list[dict] | None = None) -> dict[str, list[str]]:
+    """Detect PII entities in customer text using the PII-Tracer model (vendor/pii_tracer_client) with regex fallback.
+
+    Pass `spans` when the caller already ran `detect_pii(text)` (the UC-08 reviewer does) so the
+    model is not called twice for the same draft.
+    """
     if not isinstance(text, str) or not text.strip():
         return {}
 
     detected: dict[str, list[str]] = {}
-    spans = detect_pii(text)
+    if spans is None:
+        spans = detect_pii(text)
     for span in spans:
         label = span.get("label")
         if not label:

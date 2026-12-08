@@ -22,6 +22,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -43,6 +44,7 @@ from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
 from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
+from services.portal_settings import public_profile
 from tools.grounding import find_ungrounded_facts, grounding_evidence
 from utils.text import mask_phones
 
@@ -59,6 +61,13 @@ from .uc02 import FaqAnswerer
 logger = logging.getLogger("bizcare.orchestrator")
 
 FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value}
+FAST_PATH_INTENTS = frozenset(
+    {
+        Intent.OUT_OF_SCOPE.value,
+        Intent.CHITCHAT.value,
+        Intent.HUMAN_REQUEST.value,
+    }
+)
 HISTORY_TURNS = 6
 
 HOLDING_REPLY = (
@@ -116,6 +125,30 @@ def default_trace_writer(workspace_id: str, record: dict[str, Any]) -> None:
     save_run_trace(workspace_id, record)
 
 
+# Trace mặc định ghi ra file + che PII bằng PII-Tracer (có thể mất ~15s/lượt). Chạy trên pool
+# daemon để KHÔNG nằm trên đường phản hồi của khách. Worker gọi thẳng default_trace_writer theo
+# tên tại thời điểm chạy (không đóng băng tham chiếu) để monkeypatch/test vẫn thấy đúng hàm.
+_trace_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bizcare-trace")
+
+
+def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> None:
+    try:
+        default_trace_writer(workspace_id, record)
+    except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng/làm sập lượt chat
+        logger.warning(
+            "Cannot write workflow trace %s: %s", record.get("run_id"), exc
+        )
+
+
+def submit_trace_write(workspace_id: str, record: dict[str, Any]) -> bool:
+    """Queue the default trace write on a daemon pool; False if the pool is gone (call inline)."""
+    try:
+        _trace_executor.submit(_default_trace_writer_name, workspace_id, record)
+        return True
+    except RuntimeError:  # pool đã shutdown (interpreter đang thoát)
+        return False
+
+
 INTENT_TRACE_KEYS = (
     "primary_intent",
     "intents",
@@ -134,6 +167,20 @@ NODE_SKILLS = {
     "uc08_review": "reply-review",
 }
 TICKET_SKILL = "ticket-triage"
+
+# Customer-facing Vietnamese progress labels emitted over SSE as each node starts.
+NODE_STATUS_LABELS: dict[str, str] = {
+    "load_context": "Đang đọc ngữ cảnh hội thoại",
+    "classify": "Đang phân tích yêu cầu của bạn",
+    "uc01_reply": "Đang chuẩn bị phản hồi",
+    "fast_reply": "Đang chuẩn bị phản hồi",
+    "uc02": "Đang tra cứu tài liệu và chính sách",
+    "uc03": "Đang kiểm tra thông tin trên hệ thống",
+    "uc08_review": "Đang kiểm tra lại câu trả lời",
+    "check_review": "Đang hoàn tất kiểm tra",
+    "open_review": "Đang chuyển yêu cầu tới nhân viên duyệt",
+    "deliver": "Đang gửi phản hồi",
+}
 
 
 def skills_used(
@@ -215,6 +262,8 @@ def workflow_trace(
             details["uc08_review"].get("final_verdict") == "approve"
             or state.get("agent_halted")
         )
+    elif state.get("send_permitted") is not None:
+        record["send_permitted"] = bool(state["send_permitted"])
     compaction = details.get("compaction") or {}
     if compaction.get("compacted") or compaction.get("rejected"):
         record["compaction"] = (
@@ -300,6 +349,9 @@ class BizCareOrchestrator:
         # Mỗi lượt chat ghi một dòng trace của workflow tổng (đề §4.4): nhánh nào trả lời, kết quả UC-01,
         # nguồn RAG của UC-02, trạng thái duyệt. Lượt UC-03 còn có trace chi tiết tool của chính UC-03.
         self._trace_writer = trace_writer or default_trace_writer
+        # Trace mặc định (ghi file + che PII qua PII-Tracer) chạy nền để không làm chậm phản hồi.
+        # Khi test inject trace_writer thì vẫn ghi đồng bộ -> đọc traces[-1] ngay sau handle() luôn ổn định.
+        self._async_trace = trace_writer is None
         self._uc01 = uc01
         self._uc03_factory = uc03_factory or (lambda ws: UC03Agent(workspace_id=ws))
         self._faq = faq
@@ -311,6 +363,8 @@ class BizCareOrchestrator:
         self._inputs: dict[str, dict[str, Any]] = {}
         # Nodes that ran in each turn (name, latency, status), written into the workflow trace (đề §4.4).
         self._node_log: dict[str, list[dict[str, Any]]] = {}
+        # Optional per-run status callback (stage, label) used by SSE streaming.
+        self._progress_callbacks: dict[str, Callable[[str, str], None]] = {}
         self.graph = self._build()
 
     # ------------------------------------------------------------------ lazy parts (cần LLM)
@@ -333,6 +387,13 @@ class BizCareOrchestrator:
         def run(state: TurnState) -> dict[str, Any]:
             started = time.perf_counter()
             status = "success"
+            cb = self._progress_callbacks.get(state["run_id"])
+            label = NODE_STATUS_LABELS.get(name)
+            if cb is not None and label is not None:
+                try:
+                    cb(name, label)
+                except Exception:  # noqa: BLE001 - progress emission must never fail a turn
+                    logger.debug("Progress callback failed on node %s", name, exc_info=True)
             try:
                 return fn(state)
             except GraphBubbleUp:  # interrupt(): the turn waits for staff review
@@ -358,6 +419,7 @@ class BizCareOrchestrator:
             "load_context": self._load_context,
             "classify": self._classify,
             "uc01_reply": self._uc01_reply,
+            "fast_reply": self._fast_reply,
             "uc02": self._uc02,
             "uc03": self._uc03,
         }
@@ -383,8 +445,15 @@ class BizCareOrchestrator:
         g.add_conditional_edges(
             "classify",
             self._route,
-            {"uc01_reply": "uc01_reply", "uc02": "uc02", "uc03": "uc03"},
+            {
+                "uc01_reply": "uc01_reply",
+                "fast_reply": "fast_reply",
+                "uc02": "uc02",
+                "uc03": "uc03",
+            },
         )
+        # Deterministic template replies skip both uc03 and uc08_review (already workspace-grounded).
+        g.add_edge("fast_reply", "check_review")
         if self.enable_reviewer:
             for node in ("uc01_reply", "uc02", "uc03"):
                 g.add_edge(node, "uc08_review")
@@ -411,13 +480,19 @@ class BizCareOrchestrator:
 
     # ------------------------------------------------------------------ public API
     def handle(
-        self, message: str, session_id: str, run_id: str | None = None
+        self,
+        message: str,
+        session_id: str,
+        run_id: str | None = None,
+        on_status: Callable[[str, str], None] | None = None,
     ) -> TurnResult:
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         started = time.perf_counter()
         config = self._config(session_id, run_id)
         is_resumed = self.memory.has_state(session_id)
         self._inputs[run_id] = {"message": message, "history": []}
+        if on_status is not None:
+            self._progress_callbacks[run_id] = on_status
         tokens = TokenUsageCounter()
         try:
             state: TurnState = self.graph.invoke(
@@ -431,6 +506,7 @@ class BizCareOrchestrator:
                 durability="sync",
             )
         finally:
+            self._progress_callbacks.pop(run_id, None)
             history_turns = len(self._inputs.pop(run_id, {}).get("history") or [])
             nodes = self._node_log.pop(run_id, [])
         paused = self._is_paused(config)
@@ -516,6 +592,10 @@ class BizCareOrchestrator:
         return self.reviews.get(review_id) or review
 
     def _write_trace(self, record: dict[str, Any]) -> None:
+        if self._async_trace:
+            # Bản ghi trace bất biến sau khi dựng xong: đẩy sang pool daemon, không chặn handle().
+            if submit_trace_write(self.workspace_id, record):
+                return
         try:
             self._trace_writer(self.workspace_id, record)
         except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
@@ -565,9 +645,59 @@ class BizCareOrchestrator:
             result = {**result, "route": out.get("route", result.get("route"))}
         return {"intent": result, "uc01_reply": out.get("response")}
 
+    def _can_fast_path(self, state: TurnState) -> bool:
+        intent = state.get("intent") or {}
+        primary = str(intent.get("primary_intent") or "")
+        if primary not in FAST_PATH_INTENTS:
+            return False
+        intents = intent.get("intents") or []
+        if len(intents) > 1:
+            return False
+        if str(intent.get("sentiment") or "").lower() == "angry":
+            return False
+        route = str(intent.get("route") or "")
+        if primary == Intent.CHITCHAT.value:
+            return route in ("", "answer")
+        missing = intent.get("missing_fields") or []
+        if route != "clarify" or "phone" not in missing:
+            return False
+        conv = self.memory.load_state(state["session_id"])
+        if (conv.verified_info or {}).get("phone"):
+            return False
+        return True
+
+    def _build_fast_reply(self, primary_intent: str) -> str:
+        try:
+            profile = public_profile(self.workspace_id)
+        except Exception:  # noqa: BLE001 - fallback cleanly in isolated unit tests
+            profile = {}
+        brand = profile.get("brand_name") or self.workspace_id
+        assistant = profile.get("assistant_name") or f"trợ lý AI của {brand}"
+        hotline = profile.get("hotline") or ""
+
+        if primary_intent == Intent.CHITCHAT.value:
+            return (
+                f"Dạ em chào anh/chị ạ! Em là {assistant}. "
+                f"Anh/chị cần em hỗ trợ tra cứu thông tin, chính sách hay đặt lịch của {brand} cứ nhắn em nhé ạ."
+            )
+        if primary_intent == Intent.HUMAN_REQUEST.value:
+            hotline_note = f" hoặc gọi hotline {hotline}" if hotline else ""
+            return (
+                f"Dạ vâng ạ, để nhân viên của {brand} liên hệ hỗ trợ trực tiếp, "
+                f"anh/chị có thể để lại số điện thoại ngay tại đây để em tạo phiếu hỗ trợ, "
+                f'hoặc bấm nút "Gặp nhân viên" ở đầu khung chat{hotline_note} ạ.'
+            )
+        return (
+            f"Dạ em là {assistant} ạ. Yêu cầu này nằm ngoài phạm vi thông tin và dịch vụ của {brand} "
+            f"nên em chưa thể hỗ trợ trực tiếp được ạ. Nếu anh/chị muốn nhân viên liên hệ trao đổi thêm, "
+            f"anh/chị cho em xin số điện thoại để em tạo phiếu hỗ trợ nhé ạ."
+        )
+
     def _route(self, state: TurnState) -> str:
         if state.get("uc01_reply"):
             return "uc01_reply"
+        if self._can_fast_path(state):
+            return "fast_reply"
         intent = state.get("intent") or {}
         if intent.get("primary_intent") in FAQ_INTENTS:
             return "uc02"
@@ -577,6 +707,17 @@ class BizCareOrchestrator:
         reply = state["uc01_reply"] or ""
         self._remember_turn(state, reply)
         return {"handler": "uc01", "draft": reply, "details": {}}
+
+    def _fast_reply(self, state: TurnState) -> dict[str, Any]:
+        primary = str((state.get("intent") or {}).get("primary_intent") or "")
+        reply = self._build_fast_reply(primary)
+        self._remember_turn(state, reply)
+        return {
+            "handler": "uc01",
+            "draft": reply,
+            "details": {"fast_path": {"kind": primary, "skipped": ["uc03", "uc08_review"]}},
+            "send_permitted": True,
+        }
 
     def _uc02(self, state: TurnState) -> dict[str, Any]:
         inp = self._input(state)
@@ -778,6 +919,8 @@ class BizCareOrchestrator:
             state=conv,
             messages=[
                 *messages,
+                # Raw message: ConversationMemoryManager sanitizes (phone/CCCD/card/OTP) before the
+                # checkpoint is written, exactly as before — masking happens once, at persist time.
                 HumanMessage(content=self._input(state)["message"]),
                 AIMessage(content=reply),
             ],

@@ -764,7 +764,7 @@ class ReviewerAgent:
                     )
                 )
 
-        detected_map = detect_sensitive_pii(draft)
+        detected_map = detect_sensitive_pii(draft, spans=pii_spans)
         for lbl, values in detected_map.items():
             if lbl not in (
                 "cccd",
