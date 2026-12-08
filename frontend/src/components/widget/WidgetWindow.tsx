@@ -30,6 +30,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
     isOpen,
     isReady,
     isLoading,
+    typingStatus,
     sendMessage,
     interruptAnswer,
     selectQuickMenuItem,
@@ -50,7 +51,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
         "origin-bottom-right transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
         isFullscreen
           ? "rounded-none shadow-none"
-          : "max-w-[400px] max-h-[640px] rounded-[24px] border border-[#E7E1D5] shadow-[0_28px_75px_-25px_rgba(35,38,31,0.42),0_1px_0_rgba(255,255,255,0.9)_inset]",
+          : "max-w-[400px] max-h-[640px] rounded-[24px] border border-[#E7E1D5] shadow-[0_6px_14px_-4px_rgba(35,38,31,0.12),0_1px_0_rgba(255,255,255,0.9)_inset]",
         isOpen
           ? "visible opacity-100 translate-y-0 scale-100 pointer-events-auto"
           : "invisible opacity-0 translate-y-6 scale-90 pointer-events-none"
@@ -65,7 +66,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
         onNewChat={startNewChat}
       />
       <AiNoticeBanner />
-      <MessageList messages={messages} isLoading={isLoading} />
+      <MessageList messages={messages} isLoading={isLoading} typingStatus={typingStatus} />
       <QuickReplies
         menuItems={workspace.quickMenu || []}
         onSelect={sendMessage}

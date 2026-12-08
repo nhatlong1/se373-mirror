@@ -1,4 +1,5 @@
 "use client";
+import { RefreshCw } from "lucide-react";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -165,9 +166,7 @@ export function StaffReviewsPanel({
             </div>
             <Button variant="ghost" size="sm" onClick={() => void load()}>
               <span className="inline-flex items-center gap-1.5">
-                <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12a7.5 7.5 0 0113.15-4.9L20 9.5m0-5v5h-5m4.5 2.5a7.5 7.5 0 01-13.15 4.9L4 14.5m0 5v-5h5" />
-                </svg>
+                <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                 Làm mới
               </span>
             </Button>

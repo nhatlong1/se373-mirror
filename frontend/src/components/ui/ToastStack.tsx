@@ -1,4 +1,5 @@
 "use client";
+import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UI_LABELS } from "@/config/constants";
@@ -33,29 +34,21 @@ function ToastIcon({ tone }: { tone: ToastTone }) {
   } as const;
   if (tone === "success") {
     return (
-      <svg {...common}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
+      <CheckCircle2 {...common} />
     );
   }
   if (tone === "error") {
     return (
-      <svg {...common}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
+      <XCircle {...common} />
     );
   }
   if (tone === "warning") {
     return (
-      <svg {...common}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0 3.75h.007M10.34 3.94l-8.4 14.54A1.5 1.5 0 003.24 21h17.52a1.5 1.5 0 001.3-2.52l-8.4-14.54a1.5 1.5 0 00-2.6 0z" />
-      </svg>
+      <AlertTriangle {...common} />
     );
   }
   return (
-    <svg {...common}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
-    </svg>
+    <Info {...common} />
   );
 }
 
@@ -93,9 +86,7 @@ export function Toast({
         aria-label={UI_LABELS.CLOSE_NOTICE}
         className="cursor-pointer rounded-md p-0.5 opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       >
-        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true" className="h-3.5 w-3.5">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-        </svg>
+        <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
       </button>
     </div>
   );

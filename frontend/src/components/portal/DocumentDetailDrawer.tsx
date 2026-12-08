@@ -1,4 +1,5 @@
 "use client";
+import { RefreshCw, RotateCcw, Upload } from "lucide-react";
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/Button";
@@ -28,6 +29,7 @@ interface DocumentDetailDrawerProps {
   latestOp?: OperationEvent | null;
   onUploadNewVersionClick: (docId: string) => void;
   onReindexClick: (docId: string) => void;
+  onRollbackClick: (docId: string, version: number) => void;
 }
 
 function isTextPreviewable(docId: string): boolean {
@@ -42,6 +44,7 @@ export function DocumentDetailDrawer({
   latestOp,
   onUploadNewVersionClick,
   onReindexClick,
+  onRollbackClick,
 }: DocumentDetailDrawerProps) {
   const [manifest, setManifest] = useState<DocumentManifest | null>(null);
   const [versions, setVersions] = useState<DocumentMetadata[]>([]);
@@ -177,9 +180,7 @@ export function DocumentDetailDrawer({
                 onClick={() => displayDocId && onUploadNewVersionClick(displayDocId)}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                  </svg>
+                  <Upload className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                   Tải phiên bản mới
                 </span>
               </Button>
@@ -189,9 +190,7 @@ export function DocumentDetailDrawer({
                 onClick={() => displayDocId && onReindexClick(displayDocId)}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12a7.5 7.5 0 0113.15-4.9L20 9.5m0-5v5h-5m4.5 2.5a7.5 7.5 0 01-13.15 4.9L4 14.5m0 5v-5h5" />
-                  </svg>
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                   Index lại
                 </span>
               </Button>
@@ -305,6 +304,7 @@ export function DocumentDetailDrawer({
                     <th className="py-2 px-3">Người tải / sửa</th>
                     <th className="py-2 px-3">Thời điểm</th>
                     <th className="py-2 px-3">Trạng thái</th>
+                    <th className="py-2 px-3 text-right">Khôi phục</th>
                     <th className="py-2 px-3 text-right">Xem nội dung</th>
                   </tr>
                 </thead>
@@ -312,7 +312,7 @@ export function DocumentDetailDrawer({
                   {versions.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={5}
+                        colSpan={6}
                         className="py-4 text-center text-ink-mute"
                       >
                         Chưa có bản ghi phiên bản
@@ -368,6 +368,24 @@ export function DocumentDetailDrawer({
                             >
                               {verStatus}
                             </span>
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {!isActiveVersion && stateUpper !== "DELETED" ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!displayDocId) return;
+                                  onRollbackClick(displayDocId, ver.version);
+                                }}
+                                title={`Khôi phục phiên bản v${ver.version}`}
+                                aria-label={`Khôi phục phiên bản v${ver.version}`}
+                                className="inline-flex cursor-pointer items-center justify-end rounded p-1 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                              </button>
+                            ) : (
+                              <span className="text-ink-mute">—</span>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-right">
                             <button

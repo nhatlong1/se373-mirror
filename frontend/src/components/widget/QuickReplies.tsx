@@ -1,4 +1,5 @@
 "use client";
+import { ChevronDown, Menu, X } from "lucide-react";
 
 import React, { useState } from "react";
 import { QuickMenuItem } from "@/types";
@@ -87,16 +88,7 @@ export function QuickReplies({
               aria-label="Đóng menu"
               className="flex h-6 w-6 items-center justify-center rounded-full text-[#6F695F] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
             >
-              <svg
-                className="h-3.5 w-3.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-                aria-hidden="true"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
+              <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
             </button>
           </div>
 
@@ -145,33 +137,11 @@ export function QuickReplies({
               : "border-[#E1DBCF] bg-white/70 text-[#5D5A52] hover:border-[color:var(--widget-accent)] hover:text-[var(--widget-accent)] hover:shadow-[0_4px_12px_-6px_rgba(35,38,31,0.25)]"
           }`}
         >
-          <svg
-            className="h-3.5 w-3.5"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            aria-hidden="true"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M4 6h16M4 12h16M4 18h16"
-            />
-          </svg>
+          <Menu className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
           Menu
-          <svg
-            className={`h-3 w-3 text-[#6F695F] motion-safe:transition-transform ${
+          <ChevronDown className={`h-3 w-3 text-[#6F695F] motion-safe:transition-transform ${
               menuOpen ? "rotate-180" : ""
-            }`}
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-            aria-hidden="true"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
-          </svg>
+            }`} strokeWidth={2} aria-hidden="true" />
         </button>
       </div>
     </div>

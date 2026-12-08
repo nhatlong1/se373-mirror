@@ -68,6 +68,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
   // Ref song song với state để đọc giá trị mới nhất mà không tạo stale closure.
   // Mọi thay đổi đi qua setQueue() nên effect dequeue không bao giờ thấy hàng đợi cũ.
   const queuedMessagesRef = useRef<QueuedMessage[]>([]);
+  const [typingStatus, setTypingStatus] = useState<string | null>(null);
   // Đã đăng ký một lượt gửi (gọi mutate) mà promise chưa kết thúc → đừng gửi thêm.
   // Chặn gửi đúp khi StrictMode / effect chạy lại trước khi isPending cập nhật.
   const inFlightRef = useRef(false);
@@ -108,6 +109,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
       // để UI/input không bị kẹt sau một lần mạng trục trặc.
       inFlightRef.current = false;
       abortControllerRef.current = null;
+      setTypingStatus(null);
       resetMutationStateRef.current?.();
     },
   });
@@ -209,7 +211,12 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
       // TanStack Query executes the service call and transitions states (loading -> success / error)
       const controller = new AbortController();
       abortControllerRef.current = controller;
-      sendMessageMutation.mutate({ payload, signal: controller.signal });
+      setTypingStatus(null);
+      sendMessageMutation.mutate({
+        payload,
+        signal: controller.signal,
+        onStatus: ({ message }) => setTypingStatus(message),
+      });
     },
     [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation, setQueue]
   );
@@ -220,6 +227,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
+    setTypingStatus(null);
     if (controller) controller.abort();
     sendMessageMutation.reset();
     setMessages((prev) => [...prev, createMessage("system", "Đã dừng trả lời.")]);
@@ -294,6 +302,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
+    setTypingStatus(null);
     if (controller) controller.abort();
     sendMessageMutation.reset();
     const newId = createId();
@@ -327,6 +336,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
     isReady,
     // States managed by TanStack Query:
     isLoading: sendMessageMutation.isPending, // loading state (đang gửi/chờ phản hồi)
+    typingStatus,
     isPending: sendMessageMutation.isPending,
     isSuccess: sendMessageMutation.isSuccess, // success state (gọi API thành công)
     isError: sendMessageMutation.isError,     // error state (gọi API thành công/thất bại)

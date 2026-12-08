@@ -1,4 +1,5 @@
 "use client";
+import { User, X } from "lucide-react";
 
 import React, { useState } from "react";
 import { chatService } from "@/services/chatService";
@@ -97,20 +98,7 @@ export function SupportTicketModal({
         <div className="flex items-start justify-between gap-3 border-b border-[#E7E1D5] pb-3">
           <div className="flex items-start gap-2.5">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--widget-accent)]">
-              <svg
-                className="h-4 w-4"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={1.8}
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M12 12a4 4 0 100-8 4 4 0 000 8zm-7 9a7 7 0 1114 0"
-                />
-              </svg>
+              <User className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
             </span>
             <div>
               <h4 className="text-[14px] font-semibold tracking-[-0.01em]">Gặp nhân viên</h4>
@@ -125,16 +113,7 @@ export function SupportTicketModal({
             aria-label="Đóng biểu mẫu"
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6F695F] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
           >
-            <svg
-              className="h-3.5 w-3.5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-              aria-hidden="true"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
+            <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
 

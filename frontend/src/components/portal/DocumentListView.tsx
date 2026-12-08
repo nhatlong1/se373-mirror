@@ -1,4 +1,5 @@
 "use client";
+import { Ban, Eye, FolderInput, MoreHorizontal, Plus, RefreshCw, Search, Square, Trash2, Upload } from "lucide-react";
 
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -13,6 +14,7 @@ import { SkeletonLine } from "@/components/ui/Skeleton";
 import {
   formatPortalStageLabel,
   getFormatGroup,
+  isActiveOperationStatus,
   resolveDocumentPortalStatus,
 } from "@/components/portal/portalStatus";
 
@@ -24,9 +26,15 @@ interface DocumentListViewProps {
   error: string | null;
   onRefresh: () => void;
   onOpenUpload: () => void;
+  onOpenDirectoryIngest: () => void;
+  onReconcile: () => void;
+  reconciling: boolean;
   onSelectDoc: (docId: string) => void;
   onUploadNewVersion: (docId: string) => void;
   onReindexDoc: (docId: string) => void;
+  onRetractDoc: (docId: string) => void;
+  onDeleteDoc: (docId: string, state?: string) => void;
+  onCancelOperation: (opId: string) => void;
 }
 
 const CARD =
@@ -83,11 +91,7 @@ function DocumentRowActionsMenu({ actions, openUp = false }: { actions: Document
         onClick={() => setOpen((v) => !v)}
         className="cursor-pointer rounded-lg border border-transparent p-1.5 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeHair hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       >
-        <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-          <circle cx="10" cy="4" r="1.6" />
-          <circle cx="10" cy="10" r="1.6" />
-          <circle cx="10" cy="16" r="1.6" />
-        </svg>
+        <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
       </button>
 
       {open && (
@@ -141,13 +145,21 @@ export function DocumentListView({
   error,
   onRefresh,
   onOpenUpload,
+  onOpenDirectoryIngest,
+  onReconcile,
+  reconciling,
   onSelectDoc,
   onUploadNewVersion,
   onReindexDoc,
+  onRetractDoc,
+  onDeleteDoc,
+  onCancelOperation,
 }: DocumentListViewProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [formatFilter, setFormatFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const filteredDocs = documents.filter((doc) => {
     // Search filter without regex
@@ -177,6 +189,19 @@ export function DocumentListView({
     return true;
   });
 
+  const totalPages = Math.max(1, Math.ceil(filteredDocs.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIndex = (safePage - 1) * pageSize;
+  const pageDocs = filteredDocs.slice(startIndex, startIndex + pageSize);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchTerm, formatFilter, statusFilter, pageSize]);
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
   return (
     <div className="space-y-4">
       {/* Control bar */}
@@ -190,16 +215,7 @@ export function DocumentListView({
               placeholder="Tìm kiếm tài liệu theo tên..."
               className={`${PANE_FIELD} w-full cursor-text pl-8 pr-3`}
             />
-            <svg
-              aria-hidden="true"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m1.6-5.4a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" strokeWidth={2} aria-hidden="true" />
           </div>
           <select
             value={formatFilter}
@@ -226,24 +242,32 @@ export function DocumentListView({
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={onOpenDirectoryIngest} disabled={loading || reconciling}>
+            <span className="inline-flex items-center gap-1.5">
+              <FolderInput className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+              Tải thư mục
+            </span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={onReconcile} disabled={loading || reconciling}>
+            <span className="inline-flex items-center gap-1.5">
+              <RefreshCw className={`h-3.5 w-3.5 ${reconciling ? "animate-spin" : ""}`} strokeWidth={2} aria-hidden="true" />
+              {reconciling ? "Đang đồng bộ..." : "Đồng bộ lại"}
+            </span>
+          </Button>
           <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>
             {loading ? (
               "Đang tải..."
             ) : (
               <span className="inline-flex items-center gap-1.5">
-                <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12a7.5 7.5 0 0113.15-4.9L20 9.5m0-5v5h-5m4.5 2.5a7.5 7.5 0 01-13.15 4.9L4 14.5m0 5v-5h5" />
-                </svg>
+                <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                 Làm mới
               </span>
             )}
           </Button>
           <Button size="sm" onClick={onOpenUpload}>
             <span className="inline-flex items-center gap-1.5">
-              <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-              </svg>
+              <Plus className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
               Tải tài liệu
             </span>
           </Button>
@@ -296,9 +320,7 @@ export function DocumentListView({
               documents.length === 0 ? (
                 <Button size="sm" onClick={onOpenUpload}>
                   <span className="inline-flex items-center gap-1.5">
-                    <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                    </svg>
+                    <Plus className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                     Tải tài liệu đầu tiên
                   </span>
                 </Button>
@@ -306,7 +328,8 @@ export function DocumentListView({
             }
           />
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-edgeHair bg-surface-subtle text-[10px] font-semibold uppercase tracking-wider text-ink-soft">
                 <tr>
@@ -319,7 +342,7 @@ export function DocumentListView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-edgeHair">
-                {filteredDocs.map((doc, index) => {
+                {pageDocs.map((doc, index) => {
                   const fmt = getFormatGroup(doc.doc_id);
                   const isDeleted = (doc.state || "").toUpperCase() === "DELETED";
                   const resolved = resolveDocumentPortalStatus(
@@ -327,6 +350,8 @@ export function DocumentListView({
                     latestOpsByDocId?.[doc.doc_id],
                     lastErrorsByDocId?.[doc.doc_id]
                   );
+                  const activeOp = latestOpsByDocId?.[doc.doc_id];
+                  const canCancel = Boolean(activeOp && isActiveOperationStatus(activeOp.status));
                   const targetVer = doc.active_version || doc.latest_version || 1;
                   const latestVer = doc.latest_version || targetVer;
                   const stageText = formatPortalStageLabel(resolved.stage);
@@ -422,16 +447,25 @@ export function DocumentListView({
                       </td>
                       <td className="py-2 px-4 text-right">
                         <DocumentRowActionsMenu
-                          openUp={filteredDocs.length > 2 && index >= filteredDocs.length - 2}
+                          openUp={pageDocs.length > 2 && index >= pageDocs.length - 2}
                           actions={[
+                            ...(canCancel
+                              ? [
+                                  {
+                                    key: "cancel",
+                                    label: "Hủy tác vụ đang chạy",
+                                    icon: (
+                                      <Square className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                                    ),
+                                    onSelect: () => onCancelOperation(activeOp!.op_id),
+                                  },
+                                ]
+                              : []),
                             {
                               key: "detail",
                               label: "Xem chi tiết",
                               icon: (
-                                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-                                  <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12s3.75-7.5 9.75-7.5S21.75 12 21.75 12s-3.75 7.5-9.75 7.5S2.25 12 2.25 12z" />
-                                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                                </svg>
+                                <Eye className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                               ),
                               onSelect: () => onSelectDoc(doc.doc_id),
                             },
@@ -441,9 +475,7 @@ export function DocumentListView({
                                     key: "upload-version",
                                     label: "Tải phiên bản mới",
                                     icon: (
-                                      <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                                      </svg>
+                                      <Upload className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                                     ),
                                     onSelect: () => onUploadNewVersion(doc.doc_id),
                                   },
@@ -455,11 +487,33 @@ export function DocumentListView({
                                     key: "reindex",
                                     label: "Index lại",
                                     icon: (
-                                      <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12a7.5 7.5 0 0113.15-4.9L20 9.5m0-5v5h-5m4.5 2.5a7.5 7.5 0 01-13.15 4.9L4 14.5m0 5v-5h5" />
-                                      </svg>
+                                      <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                                     ),
                                     onSelect: () => onReindexDoc(doc.doc_id),
+                                  },
+                                ]
+                              : []),
+                            ...(!isDeleted
+                              ? [
+                                  {
+                                    key: "retract",
+                                    label: "Thu hồi khỏi tìm kiếm",
+                                    icon: (
+                                      <Ban className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                                    ),
+                                    onSelect: () => onRetractDoc(doc.doc_id),
+                                  },
+                                ]
+                              : []),
+                            ...(!isDeleted
+                              ? [
+                                  {
+                                    key: "delete",
+                                    label: "Xóa tài liệu",
+                                    icon: (
+                                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                                    ),
+                                    onSelect: () => onDeleteDoc(doc.doc_id, doc.state),
                                   },
                                 ]
                               : []),
@@ -471,7 +525,91 @@ export function DocumentListView({
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-edgeHair bg-surface px-4 py-3 text-xs text-ink-soft">
+              <div>
+                Hiển thị{" "}
+                <span className="font-semibold text-ink">
+                  {filteredDocs.length === 0 ? 0 : startIndex + 1}–
+                  {Math.min(startIndex + pageSize, filteredDocs.length)}
+                </span>{" "}
+                / {filteredDocs.length} tài liệu
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Số dòng</span>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => setPageSize(Number(e.target.value))}
+                    className={PANE_FIELD}
+                  >
+                    {[10, 25, 50, 100].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPage(1)}
+                  disabled={safePage <= 1}
+                  aria-label="Trang đầu"
+                >
+                  «
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPage(Math.max(1, safePage - 1))}
+                  disabled={safePage <= 1}
+                  aria-label="Trang trước"
+                >
+                  ‹
+                </Button>
+
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Trang</span>
+                  <select
+                    value={safePage}
+                    onChange={(e) => setPage(Number(e.target.value))}
+                    className={PANE_FIELD}
+                    aria-label="Chọn trang"
+                  >
+                    {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                  <span>/ {totalPages}</span>
+                </label>
+
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+                  disabled={safePage >= totalPages}
+                  aria-label="Trang sau"
+                >
+                  ›
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPage(totalPages)}
+                  disabled={safePage >= totalPages}
+                  aria-label="Trang cuối"
+                >
+                  »
+                </Button>
+              </div>
+            </div>
+          </>
         )}
       </div>
     </div>

@@ -1,4 +1,5 @@
 "use client";
+import { ChevronDown } from "lucide-react";
 
 import React, { useState } from "react";
 import { AgentTraceData } from "@/types/staffTicket";
@@ -48,19 +49,10 @@ export function AgentTraceViewer({ trace, runId }: AgentTraceViewerProps) {
           {typeof trace?.latency_ms === "number" && (
             <span className="tabular-nums">{trace.latency_ms} ms</span>
           )}
-          <svg
-            aria-hidden="true"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={1.75}
-            className={cn(
+          <ChevronDown className={cn(
               "h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150",
               isOpen && "rotate-180"
-            )}
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="m6 9 6 6 6-6" />
-          </svg>
+            )} strokeWidth={1.75} aria-hidden="true" />
         </span>
       </button>
 

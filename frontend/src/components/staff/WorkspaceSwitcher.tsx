@@ -1,4 +1,5 @@
 "use client";
+import { ChevronDown, Leaf } from "lucide-react";
 
 import React from "react";
 import { User, WorkspaceInfo } from "@/types/auth";
@@ -30,21 +31,7 @@ export function WorkspaceSwitcher({
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-edgeHair bg-surface px-5 sm:px-6">
       <div className="flex min-w-0 items-center gap-4">
         <div className="flex min-w-0 shrink-0 items-center gap-2.5">
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            fill="none"
-            className="h-5 w-5 shrink-0 text-accent"
-          >
-            {/* A sprig: stem + two leaves, echoing the BizCare mark. */}
-            <path
-              d="M12 21V8m0 0c0-2.5 2-4.5 4.5-4.5 0 2.5-2 4.5-4.5 4.5Zm0 4c-2.2 0-4-1.8-4-4 2.2 0 4 1.8 4 4Z"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
+          <Leaf className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
           <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
           <span className="h-4 w-px bg-edgeHair" aria-hidden="true" />
           <span className="text-[13px] font-medium text-ink-soft">Hộp thư hỗ trợ</span>
@@ -68,20 +55,7 @@ export function WorkspaceSwitcher({
                   </option>
                 ))}
               </select>
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 20 20"
-                fill="none"
-                className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
-              >
-                <path
-                  d="m6 8 4 4 4-4"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
             </label>
           ) : (
             <span className="truncate text-[13px] font-medium text-ink">

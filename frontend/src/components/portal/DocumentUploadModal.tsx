@@ -1,4 +1,5 @@
 "use client";
+import { FileUp, FolderOpen, X } from "lucide-react";
 
 import React, { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/Button";
@@ -225,9 +226,7 @@ export function DocumentUploadModal({
           aria-label="Đóng"
           className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
+          <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
         </button>
 
         <h3 className="mb-1 pr-8 text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
@@ -239,9 +238,7 @@ export function DocumentUploadModal({
 
         {isReplaceMode && (
           <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-accent/25 bg-accent-soft px-3.5 py-2.5 text-xs">
-            <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="mt-0.5 h-4 w-4 shrink-0 text-accent-ink">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 3.75V16.5L12 12l-4.5 4.5V3.75m9 0H18A2.25 2.25 0 0120.25 6v12A2.25 2.25 0 0118 20.25H6A2.25 2.25 0 013.75 18V6A2.25 2.25 0 016 3.75h1.5m9 0h-9" />
-            </svg>
+            <FileUp className="mt-0.5 h-4 w-4 shrink-0 text-accent-ink" strokeWidth={1.8} aria-hidden="true" />
             <div className="min-w-0">
               <div className="font-semibold text-ink">Tài liệu sẽ được cập nhật</div>
               <div className="mt-0.5 truncate font-mono text-[11.5px] text-accent-ink" title={lockedDocId!}>
@@ -287,16 +284,7 @@ export function DocumentUploadModal({
               className="hidden"
             />
             <label htmlFor="file-upload" className="block cursor-pointer">
-              <svg
-                aria-hidden="true"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={1.6}
-                className="mx-auto mb-2 h-8 w-8 text-accent-ink"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 9.75V6a2.25 2.25 0 012.25-2.25h3.31c.597 0 1.17.237 1.591.659l1.09 1.09c.421.422.994.659 1.59.659h5.169A2.25 2.25 0 0121 8.25v9.75a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 18V9.75z" />
-              </svg>
+              <FolderOpen className="mx-auto mb-2 h-8 w-8 text-accent-ink" strokeWidth={1.6} aria-hidden="true" />
               {selectedFile ? (
                 <div>
                   <div className="text-sm font-semibold text-ink">

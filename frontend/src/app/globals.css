@@ -228,8 +228,29 @@ body {
   display: none;
 }
 
+@keyframes bizcare-dot-wave {
+  0%, 20% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-1.5px);
+  }
+  80%, 100% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+}
+
+.bizcare-dot {
+  display: inline-block;
+  animation: bizcare-dot-wave 1.2s ease-in-out infinite;
+}
+
 /* Honour the user's motion preference: no drift, no shimmer, no entrances. */
 @media (prefers-reduced-motion: reduce) {
+  .bizcare-dot,
   .animate-shimmer,
   .animate-enter,
   .animate-popover,

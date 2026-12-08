@@ -1,4 +1,5 @@
 "use client";
+import { X } from "lucide-react";
 
 import React, { useEffect, useState } from "react";
 import { User, WorkspaceInfo, UserRole } from "@/types/auth";
@@ -232,9 +233,7 @@ export function AuthModal({
           aria-label={UI_LABELS.CLOSE}
           className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
         >
-          <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} className="h-4 w-4">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
+          <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
         </button>
 
         <div className="mb-5 pr-6">

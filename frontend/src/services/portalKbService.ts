@@ -5,8 +5,11 @@ import {
   DirectoryIndex,
   DocumentManifest,
   DocumentMetadata,
+  KnowledgeQueryRequest,
+  KnowledgeQueryResult,
   OperationHandle,
   OperationEvent,
+  ReconcileResponse,
 } from "@/types/portal";
 
 function getHeaders(
@@ -188,6 +191,28 @@ export const portalKbService = {
     return await response.json();
   },
 
+  async reconcile(
+    workspaceId: string,
+    actor?: string
+  ): Promise<ReconcileResponse> {
+    const query = actor && actor.trim().length > 0
+      ? `?actor=${encodeURIComponent(actor.trim())}`
+      : "";
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/reconcile${query}`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: getHeaders(workspaceId),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await parseKbError(response, "Đồng bộ lại kho tri thức thất bại")
+      );
+    }
+
+    return await response.json();
+  },
+
   async editDocument(
     workspaceId: string,
     docId: string,
@@ -225,6 +250,103 @@ export const portalKbService = {
 
     if (!response.ok) {
       throw new Error(await parseKbError(response, "Kích hoạt index lại thất bại"));
+    }
+
+    return await response.json();
+  },
+
+  async rollbackDocument(
+    workspaceId: string,
+    docId: string,
+    targetVersion: number
+  ): Promise<OperationHandle> {
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/rollback`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: getHeaders(workspaceId, {
+        "Content-Type": "application/json",
+      }),
+      body: JSON.stringify({ target_version: targetVersion }),
+    });
+
+    if (!response.ok) {
+      throw new Error(await parseKbError(response, "Khôi phục phiên bản thất bại"));
+    }
+
+    return await response.json();
+  },
+
+  async retractDocument(
+    workspaceId: string,
+    docId: string
+  ): Promise<OperationHandle> {
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/retract`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: getHeaders(workspaceId),
+    });
+
+    if (!response.ok) {
+      throw new Error(await parseKbError(response, "Thu hồi tài liệu thất bại"));
+    }
+
+    return await response.json();
+  },
+
+  async deleteDocument(
+    workspaceId: string,
+    docId: string
+  ): Promise<OperationHandle> {
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}`;
+    const response = await fetch(url, {
+      method: "DELETE",
+      headers: getHeaders(workspaceId),
+    });
+
+    if (!response.ok) {
+      throw new Error(await parseKbError(response, "Xóa tài liệu thất bại"));
+    }
+
+    return await response.json();
+  },
+
+  async queryKnowledge(
+    workspaceId: string,
+    payload: KnowledgeQueryRequest
+  ): Promise<KnowledgeQueryResult> {
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/query`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: getHeaders(workspaceId, {
+        "Content-Type": "application/json",
+      }),
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await parseKbError(response, "Truy xuất tri thức thất bại")
+      );
+    }
+
+    return await response.json();
+  },
+
+  async cancelOperation(
+    workspaceId: string,
+    opId: string
+  ): Promise<{ op_id: string; cancelled: boolean }> {
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/${encodeURIComponent(opId)}/cancel`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: getHeaders(workspaceId),
+    });
+
+    if (!response.ok) {
+      throw new Error(await parseKbError(response, "Hủy tác vụ thất bại"));
     }
 
     return await response.json();

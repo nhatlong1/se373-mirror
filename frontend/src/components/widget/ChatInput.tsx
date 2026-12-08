@@ -1,4 +1,5 @@
 "use client";
+import { ArrowRight, X } from "lucide-react";
 
 import React, { useEffect, useRef, useState } from "react";
 import { CHAT_CONSTANTS, UI_TEXT } from "@/config/constants";
@@ -20,9 +21,12 @@ interface ChatInputProps {
   onRemoveQueued?: (id: string) => void;
 }
 
+const MIN_TEXTAREA_HEIGHT_PX = 42;
+const MAX_TEXTAREA_HEIGHT_PX = 120;
+
 /**
- * Chat input: one rounded field and a single accent send button. The field keeps
- * a 16px text size so iOS Safari does not zoom the embedded widget.
+ * Chat input: one auto-growing rounded textarea and a single accent send button.
+ * Starts as a single-line pill and expands dynamically as text wraps to new lines.
  */
 export function ChatInput({
   onSend,
@@ -33,7 +37,7 @@ export function ChatInput({
   onRemoveQueued,
 }: ChatInputProps) {
   const [text, setText] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const hasSentRef = useRef(false);
 
   // Restore focus to input after reply arrives
@@ -43,12 +47,41 @@ export function ChatInput({
     }
   }, [disabled]);
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  // Keep single-line pill height initially; grow dynamically only when text wraps
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    if (!text) {
+      el.style.height = `${MIN_TEXTAREA_HEIGHT_PX}px`;
+      el.style.overflowY = "hidden";
+      return;
+    }
+    el.style.height = `${MIN_TEXTAREA_HEIGHT_PX}px`;
+    const nextHeight = Math.max(
+      MIN_TEXTAREA_HEIGHT_PX,
+      Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT_PX)
+    );
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT_PX ? "auto" : "hidden";
+  }, [text]);
+
+  const submitMessage = () => {
     if (!text.trim() || disabled) return;
     hasSentRef.current = true;
     onSend(text);
     setText("");
+  };
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    submitMessage();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      submitMessage();
+    }
   };
 
   const isSendDisabled = disabled || !text.trim();
@@ -85,16 +118,7 @@ export function ChatInput({
                   title="Bỏ khỏi hàng đợi"
                   className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#8A8478] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
                 >
-                  <svg
-                    className="h-3 w-3"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2.2}
-                    aria-hidden="true"
-                  >
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
+                  <X className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -104,19 +128,22 @@ export function ChatInput({
 
       <form
         onSubmit={handleSubmit}
-        className="flex items-center gap-2 border-t border-[#E7E1D5] bg-[#FBF9F4] p-3"
+        className="flex items-end gap-2 border-t border-[#E7E1D5] bg-[#FBF9F4] p-3"
       >
-        <input
+        <textarea
           ref={inputRef}
-          type="text"
+          rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onKeyDown={handleKeyDown}
           placeholder={UI_TEXT.INPUT_PLACEHOLDER}
           aria-label={UI_TEXT.INPUT_LABEL}
           maxLength={CHAT_CONSTANTS.MAX_MESSAGE_LENGTH}
           disabled={disabled}
+          style={{ height: `${MIN_TEXTAREA_HEIGHT_PX}px` }}
           className={cn(
-            "min-w-0 flex-1 rounded-full border border-[#E1DBCF] bg-white px-4 py-2.5 text-[15px] text-[#23261F] outline-none",
+            "min-w-0 max-h-[120px] flex-1 resize-none overflow-hidden whitespace-pre-wrap break-words",
+            "rounded-[22px] border border-[#E1DBCF] bg-white px-4 py-2.5 text-[15px] leading-[1.35] text-[#23261F] outline-none",
             "placeholder:text-[#7A7469]",
             "motion-safe:transition-[border-color,box-shadow,background-color] motion-safe:duration-200",
             "hover:border-[#CFC8BA] focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]",
@@ -158,20 +185,7 @@ export function ChatInput({
               : "cursor-pointer hover:opacity-90 hover:shadow-[0_10px_22px_-8px_var(--widget-accent)] active:scale-95"
           )}
         >
-          <svg
-            className="h-4 w-4"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-            aria-hidden="true"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M4.5 12h15m0 0l-6-6m6 6l-6 6"
-            />
-          </svg>
+          <ArrowRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
         </button>
       </form>
     </div>

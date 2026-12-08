@@ -1,4 +1,5 @@
 "use client";
+import { BarChart3, BookOpen, ChevronDown, Code2, Leaf, ListChecks, MessagesSquare, Search, Sparkles, Store } from "lucide-react";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
@@ -13,11 +14,14 @@ import { authService } from "@/services/authService";
 import { portalKbService } from "@/services/portalKbService";
 import { AuthModal } from "@/components/portal/AuthModal";
 import { DocumentListView } from "@/components/portal/DocumentListView";
+import { KnowledgeQueryPanel } from "@/components/portal/KnowledgeQueryPanel";
 import { DocumentUploadModal } from "@/components/portal/DocumentUploadModal";
+import { DirectoryIngestModal } from "@/components/portal/DirectoryIngestModal";
 import { DocumentDetailDrawer } from "@/components/portal/DocumentDetailDrawer";
 import { AssistantConfigPanel } from "@/components/portal/config/AssistantConfigPanel";
 import { BusinessConfigPanel } from "@/components/portal/config/BusinessConfigPanel";
 import { DashboardPanel } from "@/components/portal/config/DashboardPanel";
+import { EvalDashboard } from "@/components/portal/config/EvalDashboard";
 import { FanpagePanel } from "@/components/portal/config/FanpagePanel";
 import { TraceExplorerPanel } from "@/components/portal/config/TraceExplorerPanel";
 import { WidgetEmbedPanel } from "@/components/portal/config/WidgetEmbedPanel";
@@ -32,6 +36,7 @@ import { Button } from "@/components/ui/Button";
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
 import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
+import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AccountPopover } from "@/components/auth/AccountPopover";
 
@@ -46,12 +51,22 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
   const shortId = ev.op_id.slice(0, 8);
   const status = (ev.status || "").toUpperCase();
   const docLabel = ev.doc_id || shortId;
+  const kind = (ev.kind || "").toUpperCase();
+  const actionLabel =
+    kind === "DELETE"
+      ? "xóa"
+      : kind === "RETRACT"
+      ? "thu hồi"
+      : kind === "ROLLBACK"
+      ? "khôi phục"
+      : "index";
+  const actionTitle = actionLabel.charAt(0).toUpperCase() + actionLabel.slice(1);
 
   if (status === "SUCCEEDED") {
     const versionSuffix = ev.version ? ` (v${ev.version})` : "";
     return {
       tone: "success",
-      message: `Hoàn tất tác vụ ${shortId}: tài liệu '${docLabel}' đã index thành công${versionSuffix}.`,
+      message: `Hoàn tất tác vụ ${shortId}: tài liệu '${docLabel}' đã ${actionLabel} thành công${versionSuffix}.`,
     };
   }
 
@@ -68,7 +83,7 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
     const reason = ev.error?.message || "Không rõ nguyên nhân";
     return {
       tone: "error",
-      message: `Index tài liệu '${docLabel}' thất bại${stagePart}: ${reason}`,
+      message: `${actionTitle} tài liệu '${docLabel}' thất bại${stagePart}: ${reason}`,
     };
   }
 
@@ -87,7 +102,7 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
 }
 
 /** Portal sections: knowledge base + configuration & connection block. */
-type PortalTab = "kb" | "assistant" | "business" | "widget" | "fanpage" | "dashboard" | "traces";
+type PortalTab = "kb" | "assistant" | "business" | "widget" | "fanpage" | "dashboard" | "evals" | "traces";
 
 const PORTAL_TABS: ReadonlyArray<{
   id: PortalTab;
@@ -100,9 +115,7 @@ const PORTAL_TABS: ReadonlyArray<{
     label: "Tri thức",
     block: "Kho tri thức",
     icon: (
-      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
-      </svg>
+      <BookOpen className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -110,9 +123,7 @@ const PORTAL_TABS: ReadonlyArray<{
     label: "Trợ lý",
     block: "Cấu hình trợ lý",
     icon: (
-      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
-      </svg>
+      <Sparkles className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -120,9 +131,7 @@ const PORTAL_TABS: ReadonlyArray<{
     label: "Doanh nghiệp",
     block: "Cấu hình doanh nghiệp",
     icon: (
-      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 21v-7.5a.75.75 0 01.75-.75h3a.75.75 0 01.75.75V21m-4.5 0H2.36m11.14 0H18m0 0h3.64m-1.39 0V9.349m-16.5 11.65V9.35m0 0a3.001 3.001 0 003.75-.615A2.993 2.993 0 009.75 9.75c.896 0 1.7-.393 2.25-1.016a2.993 2.993 0 002.25 1.016c.896 0 1.7-.393 2.25-1.016a3.001 3.001 0 003.75.614m-16.5 0a3.004 3.004 0 01-.621-4.72L4.318 3.44A1.5 1.5 0 015.378 3h13.243a1.5 1.5 0 011.06.44l1.19 1.189a3 3 0 01-.621 4.72" />
-      </svg>
+      <Store className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -130,9 +139,7 @@ const PORTAL_TABS: ReadonlyArray<{
     label: "Mã nhúng",
     block: "Mã nhúng widget",
     icon: (
-      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M17.25 6.75L22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3l-4.5 16.5" />
-      </svg>
+      <Code2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -140,9 +147,7 @@ const PORTAL_TABS: ReadonlyArray<{
     label: "Fanpage",
     block: "Kết nối fanpage",
     icon: (
-      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M8 10.5h8m-8 4h5m8-2.5a8 8 0 11-3.6-6.67L21 4.5v5.25a8.001 8.001 0 01-4 5.75" />
-      </svg>
+      <MessagesSquare className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -150,9 +155,15 @@ const PORTAL_TABS: ReadonlyArray<{
     label: "Thống kê",
     block: "Thống kê vận hành",
     icon: (
-      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
-      </svg>
+      <BarChart3 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "evals",
+    label: "Đánh giá",
+    block: "Kết quả đánh giá",
+    icon: (
+      <ListChecks className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -160,9 +171,7 @@ const PORTAL_TABS: ReadonlyArray<{
     label: "Tiến trình",
     block: "Tiến trình & kết quả",
     icon: (
-      <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} className="h-3.5 w-3.5">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
-      </svg>
+      <Search className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
 ];
@@ -187,6 +196,7 @@ export default function PortalPage() {
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [isAuthReady, setIsAuthReady] = useState(false);
 
   // Documents & runtime index status state
   const [documents, setDocuments] = useState<IndexDocumentEntry[]>([]);
@@ -202,6 +212,8 @@ export default function PortalPage() {
   // Active modals / drawers
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadLockedDocId, setUploadLockedDocId] = useState<string | null>(null);
+  const [directoryIngestOpen, setDirectoryIngestOpen] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
   const [detailDocId, setDetailDocId] = useState<string | null>(null);
 
   // Multi-operation tracking & notifications
@@ -254,9 +266,11 @@ export default function PortalPage() {
           setWorkspaces([]);
           setActiveWorkspaceId("");
           setAuthModalOpen(true);
-        });
+        })
+        .finally(() => setIsAuthReady(true));
     } else {
       setAuthModalOpen(true);
+      setIsAuthReady(true);
     }
   }, []);
 
@@ -562,6 +576,156 @@ export default function PortalPage() {
     }
   };
 
+  const handleRollback = async (docId: string, version: number) => {
+    if (!window.confirm(`Khôi phục tài liệu '${docId}' về phiên bản v${version}?`)) {
+      return;
+    }
+    setError(null);
+    try {
+      const handle = await portalKbService.rollbackDocument(
+        activeWorkspaceId,
+        docId,
+        version
+      );
+      trackNewOperation(
+        handle,
+        `Đã gửi yêu cầu khôi phục '${docId}' về v${version} (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Khôi phục phiên bản thất bại");
+    }
+  };
+
+  const handleRetract = async (docId: string) => {
+    if (
+      !window.confirm(
+        `Thu hồi '${docId}' khỏi kết quả tìm kiếm? Tài liệu vẫn còn trong kho và có thể index lại sau.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      const handle = await portalKbService.retractDocument(activeWorkspaceId, docId);
+      trackNewOperation(
+        handle,
+        `Đã gửi yêu cầu thu hồi '${docId}' (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Thu hồi tài liệu thất bại");
+    }
+  };
+
+  const waitForOperation = async (opId: string, timeoutMs = 180000) => {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      const event = await portalKbService.getOperation(activeWorkspaceId, opId);
+      if (isTerminalOperationStatus(event.status)) return event;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    throw new Error(`Tác vụ ${opId.slice(0, 8)} chưa hoàn tất sau 180 giây.`);
+  };
+
+  const handleDeleteDoc = async (docId: string, state?: string) => {
+    const upperState = (state || "").trim().toUpperCase();
+    const needsRetract = upperState === "ACTIVE" || upperState === "STORED";
+    const message = needsRetract
+      ? `Xóa vĩnh viễn '${docId}'? Tài liệu đang ${upperState}, hệ thống sẽ thu hồi khỏi tìm kiếm trước rồi xóa toàn bộ phiên bản.`
+      : `Xóa vĩnh viễn '${docId}'? Tất cả phiên bản và vector tìm kiếm sẽ bị xóa.`;
+    if (!window.confirm(message)) {
+      return;
+    }
+    setError(null);
+    try {
+      if (needsRetract) {
+        const retractHandle = await portalKbService.retractDocument(
+          activeWorkspaceId,
+          docId
+        );
+        trackNewOperation(
+          retractHandle,
+          `Đang thu hồi '${docId}' trước khi xóa (Tác vụ: ${retractHandle.op_id.slice(0, 8)})...`
+        );
+        const retractEvent = await waitForOperation(retractHandle.op_id);
+        if (String(retractEvent.status).toUpperCase() !== "SUCCEEDED") {
+          throw new Error(
+            retractEvent.error?.message ||
+              `Thu hồi '${docId}' thất bại (${retractEvent.status}).`
+          );
+        }
+      }
+
+      const handle = await portalKbService.deleteDocument(activeWorkspaceId, docId);
+      trackNewOperation(
+        handle,
+        `Đã gửi yêu cầu xóa '${docId}' (Tác vụ: ${handle.op_id.slice(0, 8)}).`
+      );
+      if (detailDocId === docId) setDetailDocId(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Xóa tài liệu thất bại");
+    }
+  };
+
+  const handleCancelOperation = async (opId: string) => {
+    if (!window.confirm(`Hủy tác vụ ${opId.slice(0, 8)}?`)) {
+      return;
+    }
+    setError(null);
+    try {
+      const result = await portalKbService.cancelOperation(activeWorkspaceId, opId);
+      setOpBanner({
+        tone: result.cancelled ? "warning" : "info",
+        message: result.cancelled
+          ? `Đã gửi yêu cầu hủy tác vụ ${opId.slice(0, 8)}.`
+          : `Tác vụ ${opId.slice(0, 8)} không thể hủy (đã kết thúc hoặc không tìm thấy).`,
+      });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Hủy tác vụ thất bại");
+    }
+  };
+
+  const handleDirectoryFileUploaded = (
+    handle: OperationHandle,
+    relativePath: string
+  ) => {
+    trackNewOperation(
+      handle,
+      `Đã gửi '${relativePath}' (Tác vụ: ${handle.op_id.slice(0, 8)}). Đang kiểm tra và index...`
+    );
+  };
+
+  const handleReconcile = async () => {
+    setReconciling(true);
+    setError(null);
+    try {
+      const result = await portalKbService.reconcile(
+        activeWorkspaceId,
+        currentUser?.username
+      );
+      const stats = result.stats || {};
+      const parts = [
+        `${stats.documents_checked ?? 0} tài liệu đã kiểm tra`,
+        `${stats.resumed_stored ?? 0} khôi phục index`,
+        `${stats.repaired_active ?? 0} sửa lệch vector`,
+        `${stats.purged_retracted ?? 0} dọn vector treo`,
+      ];
+      if (stats.skipped_in_flight) {
+        parts.push(`${stats.skipped_in_flight} bỏ qua do đang xử lý`);
+      }
+      setOpBanner({
+        tone: "success",
+        message: `Đã đồng bộ lại '${activeWorkspaceId}': ${parts.join(", ")}.`,
+      });
+      fetchDocuments();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Đồng bộ lại kho tri thức thất bại"
+      );
+    } finally {
+      setReconciling(false);
+    }
+  };
+
   const openNewUploadModal = () => {
     setUploadLockedDocId(null);
     setUploadModalOpen(true);
@@ -587,6 +751,20 @@ export default function PortalPage() {
       ]
     : [];
 
+  if (!isAuthReady) {
+    return (
+      <AuroraBackground className="grid place-items-center">
+        <div
+          role="status"
+          className="flex items-center gap-2.5 text-[13px] text-ink-soft"
+        >
+          <Spinner size="sm" />
+          Đang kiểm tra phiên đăng nhập…
+        </div>
+      </AuroraBackground>
+    );
+  }
+
   return (
     <AuroraBackground>
       <div className="flex min-h-screen flex-col">
@@ -599,21 +777,7 @@ export default function PortalPage() {
                 href="/"
                 className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
               >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  className="h-5 w-5 shrink-0 text-accent"
-                >
-                  {/* A sprig: stem + two leaves, echoing the BizCare mark. */}
-                  <path
-                    d="M12 21V8m0 0c0-2.5 2-4.5 4.5-4.5 0 2.5-2 4.5-4.5 4.5Zm0 4c-2.2 0-4-1.8-4-4 2.2 0 4 1.8 4 4Z"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                <Leaf className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
                 <span className="truncate">BizCare</span>
               </Link>
               <span className="hidden h-4 w-px bg-edgeHair sm:block" aria-hidden="true" />
@@ -648,20 +812,7 @@ export default function PortalPage() {
                         </option>
                       ))}
                     </select>
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 20 20"
-                      fill="none"
-                      className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
-                    >
-                      <path
-                        d="m6 8 4 4 4-4"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
                   </label>
                 </div>
               )}
@@ -742,10 +893,15 @@ export default function PortalPage() {
               {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "evals" && <EvalDashboard key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
 
               {activeTab === "kb" && (
-                <>
+                <div className="space-y-4">
+                  <KnowledgeQueryPanel
+                    key={`query-${activeWorkspaceId}`}
+                    workspaceId={activeWorkspaceId}
+                  />
                   {/* Document list */}
                   <DocumentListView
                     documents={documents}
@@ -755,11 +911,17 @@ export default function PortalPage() {
                     error={error}
                     onRefresh={fetchDocuments}
                     onOpenUpload={openNewUploadModal}
+                    onOpenDirectoryIngest={() => setDirectoryIngestOpen(true)}
+                    onReconcile={handleReconcile}
+                    reconciling={reconciling}
                     onSelectDoc={(docId) => setDetailDocId(docId)}
                     onUploadNewVersion={openReplaceUploadModal}
                     onReindexDoc={handleReindex}
+                    onRetractDoc={handleRetract}
+                    onDeleteDoc={handleDeleteDoc}
+                    onCancelOperation={handleCancelOperation}
                   />
-                </>
+                </div>
               )}
             </>
           )}
@@ -788,6 +950,15 @@ export default function PortalPage() {
         onUploadSuccess={handleUploadSuccess}
       />
 
+      {/* Directory ingest modal */}
+      <DirectoryIngestModal
+        isOpen={directoryIngestOpen}
+        onClose={() => setDirectoryIngestOpen(false)}
+        workspaceId={activeWorkspaceId}
+        ownerUsername={currentUser?.username || "owner"}
+        onFileUploaded={handleDirectoryFileUploaded}
+      />
+
       {/* Document Detail Drawer */}
       <DocumentDetailDrawer
         isOpen={Boolean(detailDocId)}
@@ -800,6 +971,7 @@ export default function PortalPage() {
           openReplaceUploadModal(docId);
         }}
         onReindexClick={handleReindex}
+        onRollbackClick={handleRollback}
       />
     </AuroraBackground>
   );

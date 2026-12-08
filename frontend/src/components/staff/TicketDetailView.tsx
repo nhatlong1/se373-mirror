@@ -1,4 +1,5 @@
 "use client";
+import { Check } from "lucide-react";
 
 import React from "react";
 import {
@@ -410,17 +411,7 @@ export function TicketDetailView({
                   value={
                     <span className="inline-flex items-center gap-1.5">
                       <span className="font-mono text-[12px] tabular-nums">{phone}</span>
-                      <svg
-                        aria-hidden="true"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        strokeWidth={2.5}
-                        className="h-3.5 w-3.5 shrink-0 text-status-success"
-                      >
-                        <title>Đã xác minh</title>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                      </svg>
+                      <Check className="h-3.5 w-3.5 shrink-0 text-status-success" strokeWidth={2.5} aria-hidden="true" />
                     </span>
                   }
                 />

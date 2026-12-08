@@ -1,4 +1,5 @@
 "use client";
+import { Check } from "lucide-react";
 
 import React, { useState } from "react";
 import {
@@ -115,16 +116,7 @@ export function StateActionControls({
                   )}
                 >
                   {isSelected && (
-                    <svg
-                      aria-hidden="true"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth={2.5}
-                      className="h-3.5 w-3.5"
-                    >
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                    </svg>
+                    <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
                   )}
                   {action.label}
                 </button>

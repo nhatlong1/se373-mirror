@@ -1,4 +1,5 @@
 "use client";
+import { ChevronRight, MessageSquare } from "lucide-react";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
@@ -87,19 +88,10 @@ interface TraceExplorerPanelProps {
 
 function Chevron({ expanded }: { expanded: boolean }) {
   return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.8}
-      className={cn(
+    <ChevronRight className={cn(
         "h-3.5 w-3.5 text-ink-mute motion-safe:transition-transform motion-safe:duration-150",
         expanded && "rotate-90"
-      )}
-    >
-      <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 4.5L13 10l-5.5 5.5" />
-    </svg>
+      )} strokeWidth={1.8} aria-hidden="true" />
   );
 }
 
@@ -115,9 +107,7 @@ function ChatCount({ count }: { count: number }) {
   return (
     <span className="inline-flex items-center justify-end gap-1.5 tabular-nums text-ink">
       {formatNumber(count)}
-      <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} className="h-3.5 w-3.5 text-status-success">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5v-9z" />
-      </svg>
+      <MessageSquare className="h-3.5 w-3.5 text-status-success" strokeWidth={1.6} aria-hidden="true" />
     </span>
   );
 }

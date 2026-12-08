@@ -1,4 +1,5 @@
 "use client";
+import { MessageCircle } from "lucide-react";
 
 import React from "react";
 import { UI_TEXT } from "@/config/constants";
@@ -35,20 +36,7 @@ export function WidgetLauncher({ onClick, isHidden = false }: WidgetLauncherProp
             : "visible scale-100 rotate-0 opacity-100 pointer-events-auto"
         )}
       >
-        <svg
-          className="h-6 w-6 text-white"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={1.8}
-          aria-hidden="true"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M8 10.5h8m-8 4h5m-8.5 5.5l1.6-3.2A8.5 8.5 0 1119.5 12a8.5 8.5 0 01-8.5 8.5H4.5v-.5z"
-          />
-        </svg>
+        <MessageCircle className="h-6 w-6 text-white" strokeWidth={1.8} aria-hidden="true" />
 
         <span
           className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#FBF9F4] bg-emerald-400 shadow-sm"

@@ -1,4 +1,5 @@
 "use client";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { portalConfigService } from "@/services/portalConfigService";
@@ -108,14 +109,7 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
                     </option>
                   ))}
                 </select>
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 20 20"
-                  fill="none"
-                  className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
-                >
-                  <path d="m6 8 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
               </span>
             </label>
             <label className="text-xs font-medium text-ink-soft">
@@ -135,14 +129,7 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
                       </option>
                     ))}
                 </select>
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 20 20"
-                  fill="none"
-                  className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
-                >
-                  <path d="m6 8 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
               </span>
             </label>
           </div>
@@ -167,16 +154,7 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
                       className="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                       aria-expanded={isOpen}
                     >
-                      <svg
-                        aria-hidden="true"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        strokeWidth={2}
-                        className={`h-4 w-4 shrink-0 text-ink-mute transition-transform duration-150 ${isOpen ? "rotate-90" : ""}`}
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-                      </svg>
+                      <ChevronRight className={`h-4 w-4 shrink-0 text-ink-mute transition-transform duration-150 ${isOpen ? "rotate-90" : ""}`} strokeWidth={2} aria-hidden="true" />
                       <span className="text-xs font-semibold text-ink-soft">{useCaseLabel(s.uc)}</span>
                       <span className="text-sm font-medium flex-1 min-w-[10rem] text-ink">{s.title}</span>
                       <StatusPill state={suiteState(s.status)} label={EVAL_STATUS_LABELS[s.status] ?? "Chưa xác định"} />

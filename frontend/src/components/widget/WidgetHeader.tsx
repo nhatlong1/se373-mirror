@@ -1,4 +1,5 @@
 "use client";
+import { Minus, RefreshCw, User } from "lucide-react";
 
 import React from "react";
 import { UI_TEXT } from "@/config/constants";
@@ -65,20 +66,7 @@ export function WidgetHeader({
           aria-label={UI_TEXT.TALK_TO_HUMAN}
           className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DED8CC] bg-white/70 px-2 py-1.5 text-[11px] font-semibold text-[#5D5A52] motion-safe:transition-[background-color,border-color,color,box-shadow] motion-safe:duration-200 hover:border-[color:var(--widget-accent)] hover:text-[var(--widget-accent)] hover:shadow-[0_4px_12px_-6px_rgba(35,38,31,0.25)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FBF9F4]"
         >
-          <svg
-            className="h-3.5 w-3.5"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            aria-hidden="true"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M12 12a4 4 0 100-8 4 4 0 000 8zm-7 9a7 7 0 1114 0"
-            />
-          </svg>
+          <User className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
           <span>{UI_TEXT.TALK_TO_HUMAN}</span>
         </button>
 
@@ -90,20 +78,7 @@ export function WidgetHeader({
             aria-label="Cuộc trò chuyện mới"
             className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[#6F695F] motion-safe:transition-[background-color,color,transform] motion-safe:duration-200 hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] motion-safe:hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FBF9F4] min-[420px]:flex"
           >
-            <svg
-              className="h-3.5 w-3.5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={1.9}
-              aria-hidden="true"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-              />
-            </svg>
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.9} aria-hidden="true" />
           </button>
         )}
 
@@ -114,16 +89,7 @@ export function WidgetHeader({
           title={UI_TEXT.MINIMIZE}
           className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[#6F695F] motion-safe:transition-[background-color,color,transform] motion-safe:duration-200 hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] motion-safe:hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FBF9F4]"
         >
-          <svg
-            className="h-4 w-4"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2.2}
-            aria-hidden="true"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 12h-15" />
-          </svg>
+          <Minus className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
         </button>
       </div>
     </div>

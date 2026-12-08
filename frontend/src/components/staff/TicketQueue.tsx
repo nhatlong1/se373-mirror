@@ -1,4 +1,5 @@
 "use client";
+import { ChevronDown, Search } from "lucide-react";
 
 import React from "react";
 import {
@@ -144,14 +145,7 @@ export function TicketQueue({
                   </option>
                 ))}
               </select>
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 20 20"
-                fill="none"
-                className="pointer-events-none absolute right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
-              >
-                <path d="m6 8 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
             </label>
           </div>
         </div>
@@ -167,16 +161,7 @@ export function TicketQueue({
             aria-label="Tìm kiếm ticket"
             className="h-8 w-full cursor-text rounded-md border border-edgeHair bg-surface-subtle/50 pl-8 pr-10 text-[12.5px] text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/15 [&::-webkit-search-cancel-button]:appearance-none"
           />
-          <svg
-            aria-hidden="true"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={1.75}
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m1.6-5.4a7 7 0 11-14 0 7 7 0 0114 0z" />
-          </svg>
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" strokeWidth={1.75} aria-hidden="true" />
           {searchTerm ? (
             <button
               type="button"
