@@ -1,74 +1,269 @@
+# BizCare application stack for Portainer.
+#
+# Portainer deploys this file from its stack editor. A stack created without
+# GitOps has no repository checkout and no build context, so this file must
+# not contain `build:`, relative `env_file:` paths, or relative bind mounts.
+# Build the three images first, push them to a registry, then deploy this file.
+# Full walkthrough: deploy/README.md.
+#
+# Image variables:
+# - BIZCARE_IMAGE_REGISTRY (default: ghcr.io/se373agenticengineering/nhom-02)
+# - BIZCARE_IMAGE_TAG      (default: latest)
+#
+# Required stack variables:
+# - QDRANT_URL, QDRANT_API_KEY
+# - FS_S3_ENDPOINT, SEAWEEDFS_ACCESS_KEY, SEAWEEDFS_SECRET_KEY
+# - EMBEDDING_ENDPOINT, EMBEDDING_MODEL
+# - MODEL_ID
+# - OPENAI_API_KEY and OPENAI_BASE_URL when MODEL_PROVIDER=openai
+#
+# Optional stack variables are listed in deploy/.env.example.
+#
+# Published ports bind to 127.0.0.1 by default. Set BIZCARE_BIND_ADDRESS to a
+# Tailscale or LAN address when the reverse proxy is not on this Docker host.
+
 name: bizcare-app
 
 services:
   api:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.backend
-    env_file: ./backend.prod.env
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:-latest}
+    container_name: bizcare-api
     restart: unless-stopped
-    depends_on: [mock-moc, mock-gym]
+    stop_grace_period: 30s
+
+    ports:
+      - "${BIZCARE_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
+
+    environment:
+      # --- App ---
+      APP_NAME: ${APP_NAME:-BizCare API}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      APP_ENV: ${APP_ENV:-development}
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      APP_DEBUG: ${APP_DEBUG:-false}
+      APP_CORS_ORIGINS: "${APP_CORS_ORIGINS:-*}"
+      DOCS_URL: ${DOCS_URL:-/docs}
+      OPENAPI_URL: ${OPENAPI_URL:-/openapi.json}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+
+      # --- Hosted infrastructure (required) ---
+      QDRANT_URL: ${QDRANT_URL:?set QDRANT_URL in the Portainer stack environment}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in the Portainer stack environment}
+      QDRANT_GRPC_URL: ${QDRANT_GRPC_URL:-}
+      FS_S3_ENDPOINT: ${FS_S3_ENDPOINT:?set FS_S3_ENDPOINT in the Portainer stack environment}
+      FS_S3_REGION: ${FS_S3_REGION:-us-east-1}
+      SEAWEEDFS_ACCESS_KEY: ${SEAWEEDFS_ACCESS_KEY:?set SEAWEEDFS_ACCESS_KEY in the Portainer stack environment}
+      SEAWEEDFS_SECRET_KEY: ${SEAWEEDFS_SECRET_KEY:?set SEAWEEDFS_SECRET_KEY in the Portainer stack environment}
+      EMBEDDING_ENDPOINT: ${EMBEDDING_ENDPOINT:?set EMBEDDING_ENDPOINT in the Portainer stack environment}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:?set EMBEDDING_MODEL in the Portainer stack environment}
+      KNOWLEDGE_RECONCILE_ON_STARTUP: ${KNOWLEDGE_RECONCILE_ON_STARTUP:-true}
+
+      # --- LLM ---
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-openai}
+      MODEL_ID: ${MODEL_ID:?set MODEL_ID in the Portainer stack environment}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GOOGLE_PROJECT_ID: ${GOOGLE_PROJECT_ID:-}
+      GOOGLE_LOCATION: ${GOOGLE_LOCATION:-global}
+
+      # --- Mock business APIs (service names on this stack network) ---
+      WORKSPACE_API_URLS: ${WORKSPACE_API_URLS:-moc-mien-florist=http://mock-moc:8010,iron-viet-fitness=http://mock-gym:8001}
+
+      # --- Persistent paths (mounted volumes) ---
+      WORKSPACE_CONFIG_DIR: /app/mock_apis/data
+      AUTH_DB_PATH: /app/data/auth.db
+      TICKETS_DB_PATH: /app/data/tickets.db
+      CHANNELS_DB_PATH: /app/data/channels.db
+      CUSTOMER_PROFILES_DB_PATH: /app/data/customer_profiles.db
+      CHECKPOINT_DIR: /app/data/checkpoints
+      AUDIT_DIR: /app/data/audit
+      LOCAL_TRACE_DIR: /app/traces
+
+      # --- Encryption and demo auth ---
+      PENDING_ACTION_KEY: ${PENDING_ACTION_KEY:-}
+      ENABLE_DEV_AUTH_FIXTURES: ${ENABLE_DEV_AUTH_FIXTURES:-}
+
+      # --- Meta Messenger (optional) ---
+      MESSENGER_APP_SECRET: ${MESSENGER_APP_SECRET:-}
+      MESSENGER_VERIFY_TOKEN: ${MESSENGER_VERIFY_TOKEN:-}
+      MESSENGER_DEFAULT_WORKSPACE_ID: ${MESSENGER_DEFAULT_WORKSPACE_ID:-moc-mien-florist}
+      MESSENGER_GRAPH_API_VERSION: ${MESSENGER_GRAPH_API_VERSION:-}
+
+      # --- UC-02 and agent tuning (blank = application default) ---
+      UC02_AGENT: ${UC02_AGENT:-agents.uc02_faq.agent:create}
+      UC02_MODEL: ${UC02_MODEL:-}
+      HUMAN_REVIEW_ENABLED: ${HUMAN_REVIEW_ENABLED:-true}
+      KB_RELEVANCE_THRESHOLD: ${KB_RELEVANCE_THRESHOLD:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-}
+      TOOL_TIMEOUT_SECONDS: ${TOOL_TIMEOUT_SECONDS:-}
+      TOOL_MAX_RETRIES: ${TOOL_MAX_RETRIES:-}
+      MAX_TOOL_CALLS: ${MAX_TOOL_CALLS:-}
+      MAX_REPAIR_ROUNDS: ${MAX_REPAIR_ROUNDS:-}
+      COMPACTION_TURN_THRESHOLD: ${COMPACTION_TURN_THRESHOLD:-}
+      COMPACTION_MESSAGE_THRESHOLD: ${COMPACTION_MESSAGE_THRESHOLD:-}
+      CUSTOMER_PROFILE_RETENTION_DAYS: ${CUSTOMER_PROFILE_RETENTION_DAYS:-}
+      STAFF_HOURS: ${STAFF_HOURS:-}
+
+      # --- PII and tracing (optional) ---
+      PII_TRACER_URL: ${PII_TRACER_URL:-}
+      PII_TRACER_TIMEOUT: ${PII_TRACER_TIMEOUT:-15}
+      LANGCHAIN_TRACING_V2: ${LANGCHAIN_TRACING_V2:-false}
+      LANGCHAIN_API_KEY: ${LANGCHAIN_API_KEY:-}
+      LANGCHAIN_PROJECT: ${LANGCHAIN_PROJECT:-helpdesk-agent-se373}
+      LANGCHAIN_ENDPOINT: ${LANGCHAIN_ENDPOINT:-https://api.smith.langchain.com}
+
     volumes:
       - bizcare-data:/app/data
       - bizcare-workspaces:/app/mock_apis/data
       - bizcare-traces:/app/traces
-      # Optional: only needed for the first KB ingestion
-      # - ../data/moc-mien-florist/knowledge:/knowledge/moc-mien-florist/knowledge:ro
-      # - ../data/gym_center/knowledge_base:/knowledge/gym_center/knowledge_base:ro
 
-  web:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.frontend
-      args:
-        NEXT_PUBLIC_USE_MOCK: "false"
-        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-https://api.example.com}
-        NEXT_PUBLIC_DEFAULT_WORKSPACE_ID: ${NEXT_PUBLIC_DEFAULT_WORKSPACE_ID:-moc-mien-florist}
-    restart: unless-stopped
+    depends_on:
+      mock-moc:
+        condition: service_healthy
+      mock-gym:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
 
   mock-moc:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.backend
-    command: ["uv", "run", "python", "-m", "mock_apis", "moc-mien-florist", "--port", "8010", "--reset"]
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:-latest}
+    container_name: bizcare-mock-moc
     restart: unless-stopped
+    stop_grace_period: 10s
+
+    command:
+      - uv
+      - run
+      - python
+      - -m
+      - mock_apis
+      - moc-mien-florist
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8010"
+      - --reset
+
     volumes:
       - bizcare-workspaces:/app/mock_apis/data
       - bizcare-mock-state:/app/mock_apis/.state
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8010/meta"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
 
   mock-gym:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.backend
-    command: ["uv", "run", "python", "-m", "mock_apis", "iron-viet-fitness", "--port", "8001", "--reset"]
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:-latest}
+    container_name: bizcare-mock-gym
     restart: unless-stopped
+    stop_grace_period: 10s
+
+    command:
+      - uv
+      - run
+      - python
+      - -m
+      - mock_apis
+      - iron-viet-fitness
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --reset
+
     volumes:
       - bizcare-workspaces:/app/mock_apis/data
       - bizcare-mock-state:/app/mock_apis/.state
 
-  demo:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.demo
-    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8001/meta"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
-  caddy:
-    image: caddy:2-alpine
-    profiles: ["caddy"]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
+  web:
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/web:${BIZCARE_IMAGE_TAG:-latest}
+    container_name: bizcare-web
     restart: unless-stopped
+    stop_grace_period: 10s
+
     ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    depends_on: [api, web, demo]
+      - "${BIZCARE_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000"
+
+    depends_on: [api]
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
+  demo:
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/demo:${BIZCARE_IMAGE_TAG:-latest}
+    container_name: bizcare-demo
+    restart: unless-stopped
+    stop_grace_period: 5s
+
+    ports:
+      - "${BIZCARE_BIND_ADDRESS:-127.0.0.1}:${DEMO_PORT:-8080}:80"
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
+networks:
+  default:
+    name: bizcare-app
 
 volumes:
   bizcare-data:
   bizcare-workspaces:
   bizcare-traces:
   bizcare-mock-state:
-  caddy-data:
-  caddy-config:

@@ -1,3 +1,10 @@
+# Optional reference for a Caddy reverse proxy that runs outside compose.yml.
+# Portainer web-editor stacks cannot mount this relative file, so Caddy is not
+# part of the app stack. The upstreams below assume Caddy runs as a container
+# on the bizcare-app network. For Caddy on the host, replace them with
+# 127.0.0.1:3000, 127.0.0.1:8000, and 127.0.0.1:8080.
+# Replace the example domains before use.
+
 app.example.com {
     reverse_proxy web:3000
 }

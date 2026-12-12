@@ -2,6 +2,11 @@
 
 > Dành cho trường hợp **Qdrant, SeaweedFS, embedding, PII-Tracer, LLM đã chạy sẵn trên server**.
 > Mục tiêu: deploy backend + frontend + 2 mock API + 2 website mẫu, chỉ đổi `.env` để trỏ về hạ tầng có sẵn.
+>
+> **Cập nhật Portainer:** `deploy/compose.yml` chỉ dùng image dựng sẵn, không còn
+> `build:`. Build và push image trước, sau đó làm theo [`deploy/README.md`](../deploy/README.md).
+> Các lệnh `--build` cũ trong tài liệu này không còn đúng. `compose.host-proxy.yml`
+> giờ chỉ là override debug cho 2 mock API, không dùng cho Portainer.
 
 ---
 
@@ -22,6 +27,8 @@ Nội bộ Docker:
 
 Chạy **1 instance backend** cho demo. Lý do: admission gate, orchestrator, SSE và một số state nằm trong RAM; nhiều worker/replica sẽ làm lệch state và tăng lock SQLite.
 
+Stack `deploy/compose.yml` dành cho **Docker Standalone** (Portainer Docker environment), không dùng cho Swarm: có `container_name`, `depends_on` health condition và `restart` policy.
+
 ---
 
 ## 2. Copy gì lên server
@@ -38,27 +45,38 @@ bizcare/
 │   ├── Dockerfile.backend
 │   ├── Dockerfile.frontend
 │   ├── Dockerfile.demo
-│   ├── compose.yml
-│   ├── compose.host-proxy.yml
-│   ├── Caddyfile                # optional
-│   ├── backend.prod.env.example
-│   └── .env.example
+│   ├── compose.yml              # Portainer stack, image dựng sẵn
+│   ├── compose.host-proxy.yml   # debug local cho mock API
+│   ├── Caddyfile                # tham chiếu reverse proxy
+│   ├── README.md                # walkthrough build + Portainer
+│   ├── backend.prod.env.example # tham chiếu backend; compose không tự nạp
+│   └── .env.example             # mẫu env đầy đủ cho stack
 └── docs/DEPLOY_CLOUD.md
 ```
 
-Không copy: `.venv`, `node_modules`, `.next`, `.pytest_cache`, `.ruff_cache`, `docs`, `evals`, `tests`, `mock_apis/data/vibe-bakery` (workspace test).
+Không copy: `.venv`, `node_modules`, `.next`, `.pytest_cache`, `.ruff_cache`, `docs`, `evals`, `tests`.
 
 ---
 
-## 3. `deploy/backend.prod.env`
+## 3. Deploy env (`deploy/.env`)
+
+`deploy/.env.example` là mẫu đầy đủ. Với Portainer, dán các key cần thiết vào
+stack environment; compose không tự nạp file env.
 
 ```dotenv
+# --- Image và port ---
+BIZCARE_IMAGE_REGISTRY=ghcr.io/se373agenticengineering/nhom-02
+BIZCARE_IMAGE_TAG=latest
+BIZCARE_BIND_ADDRESS=127.0.0.1
+API_PORT=8000
+WEB_PORT=3000
+DEMO_PORT=8080
+
 # --- App ---
 APP_ENV=development            # demo: bật dev fixtures; production thật đổi thành production
-APP_HOST=0.0.0.0
-APP_PORT=8000
 APP_DEBUG=false
-APP_CORS_ORIGINS=https://app.example.com
+# Thêm mọi origin trình duyệt tải Portal hoặc widget.
+APP_CORS_ORIGINS=https://app.example.com,https://demo.example.com
 PUBLIC_BASE_URL=https://api.example.com
 DOCS_URL=/docs
 OPENAPI_URL=/openapi.json
@@ -72,6 +90,7 @@ SEAWEEDFS_ACCESS_KEY=...
 SEAWEEDFS_SECRET_KEY=...
 EMBEDDING_ENDPOINT=https://embedding.example.com/v1
 EMBEDDING_MODEL=embeddinggemma
+KNOWLEDGE_RECONCILE_ON_STARTUP=true
 PII_TRACER_URL=https://pii.example.com
 PII_TRACER_TIMEOUT=15
 
@@ -89,8 +108,14 @@ WORKSPACE_CONFIG_DIR=/app/mock_apis/data
 AUTH_DB_PATH=/app/data/auth.db
 TICKETS_DB_PATH=/app/data/tickets.db
 CHANNELS_DB_PATH=/app/data/channels.db
+CUSTOMER_PROFILES_DB_PATH=/app/data/customer_profiles.db
 CHECKPOINT_DIR=/app/data/checkpoints
+AUDIT_DIR=/app/data/audit
 LOCAL_TRACE_DIR=/app/traces
+
+# --- Workflow ---
+UC02_AGENT=agents.uc02_faq.agent:create
+HUMAN_REVIEW_ENABLED=true
 
 # --- Bắt buộc giữ cố định nếu đã có token Meta / pending actions ---
 PENDING_ACTION_KEY=<chuỗi Fernet key>
@@ -118,44 +143,43 @@ deploy/
 ├── Dockerfile.backend
 ├── Dockerfile.frontend
 ├── Dockerfile.demo
-├── compose.yml
-├── compose.host-proxy.yml   # override khi đã có reverse proxy trên host
-├── Caddyfile                # optional
-├── backend.prod.env.example
-└── .env.example
+├── compose.yml              # Portainer stack, image dựng sẵn
+├── compose.host-proxy.yml   # debug local cho mock API
+├── Caddyfile                # tham chiếu reverse proxy
+├── README.md                # walkthrough build + Portainer
+├── backend.prod.env.example # tham chiếu backend; compose không tự nạp
+└── .env.example             # mẫu env đầy đủ cho stack
 ```
 
 - `Dockerfile.backend` copy `backend/`, `vendor/`, `mock_apis/` để giữ đúng đường dẫn `pii_tracer_client` và chạy được mock API.
-- `Dockerfile.frontend` build Next.js với các `NEXT_PUBLIC_*` truyền từ compose.
+- `Dockerfile.frontend` build Next.js với các `NEXT_PUBLIC_*` truyền lúc build image (không phải lúc chạy stack).
 - `Dockerfile.demo` chỉ copy `demo/` vào Nginx.
-- `compose.yml` chạy api, web, mock-moc, mock-gym, demo; **Caddy nằm trong profile `caddy`, không bắt buộc**; Qdrant/SeaweedFS/embedding/PII là dịch vụ ngoài.
+- `compose.yml` chạy api, web, mock-moc, mock-gym, demo từ image dựng sẵn; **không còn `build:`**; Caddy không nằm trong stack, dùng reverse proxy riêng. Qdrant/SeaweedFS/embedding/PII là dịch vụ ngoài.
 - `.dockerignore` ở repo root loại `.venv`, `node_modules`, `.next`, tests, cached/state.
 
 Chuẩn bị file env:
 
 ```bash
 cd deploy
-cp backend.prod.env.example backend.prod.env
 cp .env.example .env
-# sửa domain/API URL trong backend.prod.env, .env và (nếu dùng) Caddyfile
+# sửa domain/API URL trong .env
+# backend.prod.env.example chỉ là bản tham chiếu backend; compose không tự nạp
 ```
 
-### Cách A — dùng Caddy đi kèm (optional)
+### Cách A — Portainer (khuyến nghị)
+
+Xem hướng dẫn build image, push registry và tạo stack trong
+[`deploy/README.md`](../deploy/README.md).
+
+### Cách B — CLI trên máy có Docker
+
+Image phải được build và push trước; compose không còn `build:`.
 
 ```bash
-docker compose --profile caddy up -d --build
-docker compose logs -f api
+docker compose --env-file .env -f compose.yml up -d
 ```
 
-### Cách B — server đã có Nginx/Traefik/Caddy riêng
-
-Không bật profile `caddy`; dùng override để mở port nội bộ:
-
-```bash
-docker compose -f compose.yml -f compose.host-proxy.yml up -d --build
-```
-
-Sau đó trỏ reverse proxy hiện có:
+`compose.yml` đã publish api/web/demo trên `127.0.0.1`. Trỏ reverse proxy hiện có:
 
 ```text
 app.example.com  -> http://127.0.0.1:3000
@@ -163,14 +187,16 @@ api.example.com  -> http://127.0.0.1:8000
 demo.example.com -> http://127.0.0.1:8080
 ```
 
-`compose.host-proxy.yml` chỉ bind `127.0.0.1`, không mở port ra Internet.
+`compose.host-proxy.yml` chỉ còn là override debug local cho 2 mock API; nó
+bind `127.0.0.1` và không cần cho Portainer.
 
 ## 5. Kiểm tra
 
 ```bash
+# Từ thư mục gốc repo
 curl https://api.example.com/health
-curl http://127.0.0.1:8010/meta
-curl http://127.0.0.1:8001/meta
+docker compose --env-file deploy/.env -f deploy/compose.yml exec mock-moc curl -fsS http://127.0.0.1:8010/meta
+docker compose --env-file deploy/.env -f deploy/compose.yml exec mock-gym curl -fsS http://127.0.0.1:8001/meta
 ```
 
 Lần đầu backend sẽ chạy reconcile KB hơi lâu; chờ `Application startup complete`.
@@ -187,15 +213,21 @@ Nếu dùng production, tạo owner qua Portal hoặc seed riêng trước khi m
 ### KB của 2 workspace
 
 Nếu Qdrant/SeaweedFS trên server **đã có dữ liệu** của `moc-mien-florist` và `iron-viet-fitness` thì bỏ qua bước này.
-Nếu chưa, bật 2 dòng volume `knowledge` (đã comment sẵn trong `compose.yml`) rồi ingest một lần:
+Nếu chưa, ingest một lần. Stack Portainer không có source checkout nên `compose.yml`
+không mount thư mục tài liệu; truyền thư mục đó bằng `-v` khi chạy một container tạm.
+Thay `<knowledge-dir>` bằng thư mục tài liệu thật trên máy chạy lệnh:
 
 ```bash
-# mount thư mục data/moc-mien-florist/knowledge và data/gym_center/knowledge_base vào container
-docker compose -f deploy/compose.yml exec api \
+# Chạy từ thư mục gốc repo, trên máy có Docker và có thư mục tài liệu.
+docker compose --env-file deploy/.env -f deploy/compose.yml run --rm \
+  -v "<knowledge-dir>:/knowledge:ro" api \
   uv run python scripts/ingest_synthetic_docs.py \
   --workspaces moc-mien-florist iron-viet-fitness \
-  --workspace-dirs /knowledge/moc-mien-florist/knowledge /knowledge/gym_center/knowledge_base
+  --workspace-dirs /knowledge/moc-mien-florist /knowledge/gym_center
 ```
+
+Repo này không kèm sẵn thư mục knowledge; nếu tài liệu chỉ có trong Portal, tải lên
+qua **Portal → Tri thức** thay vì chạy lệnh trên.
 
 Sau đó kiểm tra:
 
@@ -209,7 +241,8 @@ Portal -> Tri thức -> Kiểm thử truy xuất
 
 ## 7. Sửa 2 website mẫu
 
-Trong `demo/moc-mien/index.html` và `demo/iron-viet/index.html`:
+Trong `demo/moc-mien/index.html` và `demo/iron-viet/index.html` (và
+`demo/unauthorized/index.html` nếu trang này còn được publish):
 
 ```html
 <script
@@ -237,7 +270,7 @@ https://demo.example.com/iron-viet/
 
 Bấm widget → gửi thử “Tiệm mở cửa mấy giờ?”.
 
-> `demo/serve.mjs` chỉ dùng local; trên cloud dùng Nginx hoặc reverse proxy hiện có (Caddy chỉ là option).
+> `demo/serve.mjs` chỉ dùng local; trên cloud dùng Nginx trong image `demo` hoặc reverse proxy hiện có (Caddy chỉ là tham chiếu).
 
 ---
 
@@ -247,7 +280,7 @@ Bấm widget → gửi thử “Tiệm mở cửa mấy giờ?”.
 2. Lấy **Page access token** (không dùng User token).
 3. Portal → **Fanpage** → nhập Page ID + token → Lưu.
    - Backend seal token bằng `PENDING_ACTION_KEY`, không trả token ra API.
-4. `.env` backend:
+4. Stack environment trong Portainer (hoặc `deploy/.env` khi chạy CLI):
    ```dotenv
    MESSENGER_APP_SECRET=...
    MESSENGER_VERIFY_TOKEN=...
@@ -280,7 +313,7 @@ Lưu ý:
 [ ] Meta S9: token saved, webhook verified, subscribe OK
 [ ] Gửi thử tin Messenger từ Page
 [ ] PENDING_ACTION_KEY cố định
-[ ] Volume data/ + mock_apis/data/ + mock_apis/.state/ + traces/ cố định
+[ ] Named volume bizcare-data + bizcare-workspaces + bizcare-mock-state + bizcare-traces còn nguyên
 ```
 
 ---
@@ -291,14 +324,14 @@ Hệ thống **cố ý tách nhiều DB** để giảm tranh chấp:
 
 | DB | Mặc định | Dùng cho |
 |---|---|---|
-| `auth.db` | `data/auth.db` | user, session, workspace membership |
-| `tickets.db` | `data/tickets.db` | ticket UC-04 |
-| `channels.db` | `data/channels.db` | fanpage + Messenger outbound |
-| `customer_profiles.db` | `data/customer_profiles.db` | hồ sơ khách UC-06 (WAL) |
-| `checkpoints.db` | mỗi workspace | LangGraph checkpoint |
-| `reviews.db` | mỗi workspace | review queue UC-08 |
-| `pending_actions.db` | mỗi workspace | pending write |
-| `mock_apis/.state/<workspace>.db` | mock | state giả lập |
+| `auth.db` | `/app/data/auth.db` | user, session, workspace membership |
+| `tickets.db` | `/app/data/tickets.db` | ticket UC-04 |
+| `channels.db` | `/app/data/channels.db` | fanpage + Messenger outbound |
+| `customer_profiles.db` | `/app/data/customer_profiles.db` | hồ sơ khách UC-06 (WAL) |
+| `checkpoints.db` | `<CHECKPOINT_DIR>/<workspace>/` | LangGraph checkpoint |
+| `reviews.db` | `<CHECKPOINT_DIR>/<workspace>/` | review queue UC-08 |
+| `pending_actions.db` | `<CHECKPOINT_DIR>/<workspace>/` | pending write |
+| `mock_apis/.state/<workspace>.db` | `/app/mock_apis/.state/` | state giả lập |
 
 Điều này giúp **giảm lock giữa các feature**, nhưng không loại bỏ hoàn toàn:
 - `auth`, `tickets`, `channels`, `customer_profiles` vẫn **dùng chung** cho mọi workspace.
