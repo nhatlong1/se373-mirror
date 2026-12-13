@@ -26,17 +26,32 @@ class Category(StrEnum):
 
 
 CATEGORY_HINTS = {
-    Category.ORDER_PROBLEM: "problem with an order or product: wrong color/model, missing, damaged, wilted, late",
-    Category.SERVICE_PROBLEM: "problem with a service: session/consultation quality, staff attitude, facilities",
-    Category.HEALTH_SAFETY: "health or safety: allergy, skin reaction after a treatment, injury, accident on site",
-    Category.BILLING: "payment, wrong or double charge, invoice request (VAT / company invoice)",
-    Category.REFUND_RETURN: "customer wants a refund, return or compensation (staff must approve)",
+    Category.ORDER_PROBLEM: (
+        "problem with an order or product: wrong color/model, missing, damaged, wilted, late, not delivered"
+    ),
+    Category.SERVICE_PROBLEM: (
+        "problem with a service: session/consultation quality, staff attitude, a trainer or staff not showing "
+        "up, dirty or broken facilities"
+    ),
+    Category.HEALTH_SAFETY: (
+        "health or safety: allergy, skin reaction after a treatment, injury, accident on site, harassment or "
+        "being filmed without consent"
+    ),
+    Category.BILLING: "payment, wrong or double charge (also auto-renewal), invoice request (VAT / company invoice)",
+    Category.REFUND_RETURN: (
+        "money back, a return or compensation is what the customer mainly wants (staff must approve)"
+    ),
     Category.BOOKING_CHANGE: (
         "booking work the assistant cannot do itself: staff must book/move/cancel, booking system down"
     ),
-    Category.ACCOUNT_DATA: "account, membership card, edit/delete personal data",
+    Category.ACCOUNT_DATA: "account, membership card locked or not working, edit/delete personal data",
     Category.OTHER: "none of the above",
 }
+# Same order as skills/ticket-triage/references/triage-taxonomy.md (tie-break).
+CATEGORY_TIE_BREAK = (
+    "If several fit: health_safety first; then refund_return only when money back or compensation is what the "
+    "customer mainly wants (not when a redelivery, exchange or fix would do); otherwise what actually happened."
+)
 
 
 class Priority(StrEnum):
@@ -48,14 +63,20 @@ class Priority(StrEnum):
 
 PRIORITY_HINTS = {
     Priority.URGENT: (
-        "the customer's health or safety is affected right now, or their event in the next few hours is ruined"
+        "the customer's health or safety is affected: any allergy, skin or body reaction, injury, harassment or "
+        "danger linked to the business's product, service or premises, even if it sounds mild; or their event "
+        "in the next few hours is ruined"
     ),
     Priority.HIGH: (
-        "customer lost money / was charged wrongly, repeated complaint, very upset or threatens to post "
-        "publicly, event in the next 1-2 days is affected"
+        "money taken wrongly (double or disputed charge, paid but not delivered, refund short), repeated "
+        "complaint, very upset or threatens to post publicly, event in the next 1-2 days is affected"
     ),
-    Priority.NORMAL: "ordinary complaint or request, not time-critical",
-    Priority.LOW: "information request, feedback, nothing is harmed if handled later",
+    Priority.NORMAL: (
+        "ordinary complaint or request that is not time-critical: a wrong, damaged or wilted item, rude staff, "
+        "a missed session, broken facilities, a booking change. Having paid for the order does not by itself "
+        "make it high"
+    ),
+    Priority.LOW: "information request, small feedback the customer says is fine, nothing is harmed if handled later",
 }
 PRIORITY_RANK = {
     Priority.LOW: 0,

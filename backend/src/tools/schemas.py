@@ -26,6 +26,7 @@ from business_api.contract import (
 )
 from schemas.ticket import (
     CATEGORY_HINTS,
+    CATEGORY_TIE_BREAK,
     PRIORITY_HINTS,
     Category,
     Priority,
@@ -216,7 +217,7 @@ def _options(hints: dict) -> str:
 class CreateTicketArgs(BaseModel):
     phone: PhoneArg = TICKET_PHONE
     category: Category = Field(
-        description=f"Kind of problem. {_options(CATEGORY_HINTS)}"
+        description=f"Kind of problem. {_options(CATEGORY_HINTS)}. {CATEGORY_TIE_BREAK}"
     )
     priority: Priority = Field(description=f"Urgency. {_options(PRIORITY_HINTS)}")
     priority_reason: str = Field(description="One sentence: why this priority")
@@ -259,7 +260,9 @@ class UpdateTicketArgs(BaseModel):
     )
     status: TicketStatus | None = Field(
         None,
-        description="Only in_progress, and only when the ticket is waiting_customer and the customer sent what was asked",
+        description=(
+            "Only in_progress, and only when the ticket is waiting_customer and the customer sent what was asked"
+        ),
     )
 
 
