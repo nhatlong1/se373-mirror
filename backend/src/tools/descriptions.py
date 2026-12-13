@@ -95,6 +95,9 @@ TICKET_DESCRIPTIONS = {
         f"Requires the customer's phone: {ASK_DONT_GUESS_EN}. No confirmation step is needed. The system "
         "deduplicates: the same issue within 24 hours updates the old ticket and returns its id. On invalid_args "
         "the ticket was NOT created: fix the listed problems and call again."
+        " When the customer reports a problem or request that needs staff and you have their phone, call it in "
+        "this same turn (also right after they accept a ticket you offered): do not ask whether they want a "
+        "ticket, and never say staff will follow up without creating one."
     ),
     "get_ticket": (
         "Read the current status and the customer-visible staff replies of ONE ticket when the customer "
