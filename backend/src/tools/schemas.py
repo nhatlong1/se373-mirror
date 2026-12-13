@@ -60,7 +60,7 @@ def _location_field(locations: list[Location]) -> tuple:
     names = "; ".join(f"{loc.id}: {loc.name}" for loc in locations)
     return (
         choice([loc.id for loc in locations]) | None,
-        Field(None, description=f"Chi nhánh ({names}); bỏ trống = tất cả"),
+        Field(None, description=f"Chi nhánh ({names}); chỉ điền khi khách nói rõ, bỏ trống = tất cả"),
     )
 
 
@@ -191,10 +191,16 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
                 str | None,
                 Field(
                     None,
-                    description="Tên sản phẩm / loại hàng khách hỏi, vd 'tulip', 'hồng'",
+                    description=(
+                        "Tên sản phẩm / loại hàng khách hỏi, vd 'tulip', 'hồng'; không kèm mã "
+                        "sản phẩm, vì mọi từ phải khớp tên sản phẩm"
+                    ),
                 ),
             ),
-            sku=(str | None, Field(None, description="Mã sản phẩm nếu khách nói")),
+            sku=(
+                str | None,
+                Field(None, description="Mã sản phẩm nếu khách nói; có mã thì để trống query"),
+            ),
             location_id=_location_field(meta.locations),
         )
     return models
