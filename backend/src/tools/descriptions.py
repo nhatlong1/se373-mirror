@@ -53,14 +53,16 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             "còn giờ nào, hoặc hỏi một lớp / khung giờ còn chỗ không. Không cần SĐT. Gọi trước "
             "create_booking / "
             "reschedule_booking để lấy slot_id. Không dùng để tra một lịch khách đã đặt: dùng "
-            "get_booking."
+            "get_booking. Chỉ lọc theo điều khách nói rõ: mã HLV / tư vấn viên khách nêu thì điền "
+            "resource_id; khách không nói chi nhánh thì bỏ trống location_id."
         )
     if endpoint == Endpoint.CHECK_STOCK:
         note = f" Lưu ý: {s.note}." if s.note else ""
         return (
             f"Kiểm tra {s.label} còn hàng không ở từng chi nhánh, kèm giá và số giờ cần đặt trước. "
             "Dùng khi khách hỏi còn sản phẩm / loại hàng nào không. Không cần SĐT, không cần mã "
-            f"đơn.{note}"
+            "đơn. Khách không nói chi nhánh thì gọi luôn để xem mọi chi nhánh, không hỏi lại. "
+            f"Khách nói mã sản phẩm thì chỉ điền sku.{note}"
         )
     if endpoint == Endpoint.CREATE_BOOKING:
         needs = ["SĐT", *(CUSTOMER_FIELD_LABELS[f].lower() for f in b.customer_fields)]
@@ -72,7 +74,8 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
     if endpoint == Endpoint.RESCHEDULE_BOOKING:
         return (
             f"Đổi một {b.label} đã có sang khung khác (cần mã lịch + SĐT người đặt + new_slot_id "
-            "từ list_available_slots). Nếu khung mới đã kín, tool trả về các khung còn trống để "
+            "từ list_available_slots). Không cần get_booking trước: tool tự kiểm mã + SĐT. Nếu "
+            "khung mới đã kín, tool trả về các khung còn trống để "
             f"gợi ý. {GATE_NOTE}"
         )
     if endpoint == Endpoint.CANCEL_BOOKING:
