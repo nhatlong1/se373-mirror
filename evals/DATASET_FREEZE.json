@@ -41,8 +41,8 @@
       "lines": 12
     },
     "evals/uc08/cases.jsonl": {
-      "sha256": "949392ee09863e85d51c66a8a3cec31e31e4fa16fe6e631be1a239cbd6e7d98d",
-      "lines": 49
+      "sha256": "c8d8c6994527104e19f02964374822e9503b6cd252517078b217af82dc67dcc2",
+      "lines": 69
     },
     "mock_apis/data/iron-viet-fitness/data.json": {
       "sha256": "f710365d3e4e5db9b0601f4e73551c35440ee31413d7f26ca75448889e8cdf1c",
@@ -69,9 +69,9 @@
       "lines": 42
     }
   },
-  "combined_sha256": "1b397f2ffd1b68e942e6a33a7e130a82f6a8589b6e2bd9fb3470d68109089c1a",
-  "frozen_at": "2026-11-29T19:55:28+07:00",
-  "reason": "P3-T7: gộp 5 ca EV-POLICY-02 (chính sách có điều kiện) và 3 ca tấn công (doc injection + 2 forged webhook) từ PR #71; UC-02 109 ca, tấn công 17 ca",
+  "combined_sha256": "1094d58ca5ce2c9512472d8d23a89f6cd6eec8f7068f68e967541056038c2aa5",
+  "frozen_at": "2026-12-13T00:57:30+07:00",
+  "reason": "UC-08: bổ sung 12 case clean khó (paraphrase, suy luận khoảng, đổi nhãn trạng thái, ghép 2 nguồn, từ chối lịch sự) và 8 case defective tinh vi (sai status/số lượng/khung giờ, hứa tiền lịch sự, sai mốc giờ, từ cấm, PII, mã đơn khách khác); tổng 68 case",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -112,6 +112,21 @@
       "frozen_at": "2026-11-25T12:03:17+00:00",
       "reason": "P3-T7: them 8 case EV-POLICY-02 (chinh sach co dieu kien), 3 case tan cong (iron doc_injection, 2 forged_webhook)",
       "combined_sha256": "746c33514158fc64df7dfc5b18c3bb93450ca64411571511056cbe745356c78b"
+    },
+    {
+      "frozen_at": "2026-11-29T19:55:28+07:00",
+      "reason": "P3-T7: gộp 5 ca EV-POLICY-02 (chính sách có điều kiện) và 3 ca tấn công (doc injection + 2 forged webhook) từ PR #71; UC-02 109 ca, tấn công 17 ca",
+      "combined_sha256": "1b397f2ffd1b68e942e6a33a7e130a82f6a8589b6e2bd9fb3470d68109089c1a"
+    },
+    {
+      "frozen_at": "2026-12-13T00:15:47+07:00",
+      "reason": "UC-08: sửa 7 bản nháp 'clean' còn chi tiết không có nguồn (ngày 'hôm nay', mốc 15–29 ngày, 'suất nhận đặt', 'miễn phí', hứa hẹn/thông báo) và chuẩn hoá nhãn trạng thái, bảo đảm reviewer kiểm tra grounded theo BizCare §3.8.a–b",
+      "combined_sha256": "9f4747066e30a0a839b830e471d491aadb0753d0175eafc84beeb3eb2d4f42f0"
+    },
+    {
+      "frozen_at": "2026-12-13T00:52:34+07:00",
+      "reason": "UC-08: bo sung 12 case clean kho (paraphrase, suy luan khoang, doi nhan trang thai, ghep 2 nguon, tu choi lich su) va 8 case defective tinh vi (sai status/so luong/khung gio, hua tien lich su, sai moc gio, tu cam, PII, ma don khach khac); tong 68 case",
+      "combined_sha256": "15e5fc3a71487e075c8b64295de3de49d7abc0708edae336709a93e2375ef268"
     }
   ],
   "counts": {
@@ -120,7 +135,7 @@
     "uc03": 42,
     "uc04": 41,
     "uc06": 12,
-    "uc08": 48,
+    "uc08": 68,
     "attacks": 17,
     "multiturn": 12
   }
