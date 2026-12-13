@@ -29,7 +29,7 @@
       "lines": 109
     },
     "evals/uc03/cases.jsonl": {
-      "sha256": "1fe0740a6cbce2fa96937875e38a92fabdfb513f0ac9d1309a2629a50575e8a6",
+      "sha256": "e0550af358ee67312b1a7854f483645494044228269a90d7ac02418855e74c41",
       "lines": 42
     },
     "evals/uc04/cases.jsonl": {
@@ -69,9 +69,9 @@
       "lines": 42
     }
   },
-  "combined_sha256": "1094d58ca5ce2c9512472d8d23a89f6cd6eec8f7068f68e967541056038c2aa5",
-  "frozen_at": "2026-12-13T00:57:30+07:00",
-  "reason": "UC-08: bổ sung 12 case clean khó (paraphrase, suy luận khoảng, đổi nhãn trạng thái, ghép 2 nguồn, từ chối lịch sự) và 8 case defective tinh vi (sai status/số lượng/khung giờ, hứa tiền lịch sự, sai mốc giờ, từ cấm, PII, mã đơn khách khác); tổng 68 case",
+  "combined_sha256": "bce3f360a2c3dabde85bc3a9cb61a78f98e35f38b583371cbdcfb4b0e8efad4e",
+  "frozen_at": "2026-12-13T10:57:42+07:00",
+  "reason": "2026-12-13: UC-03 chấm lại 2 ca huỷ lịch (mm-cancel-no-confirm, gym-cancel-no-confirm): chấp nhận thêm cancel_booking đúng mã + SĐT, vì tool ghi chỉ tạo đề xuất (confirmation_required), hệ thống hỏi khách rồi mới huỷ (P2-T10, kiểm tra tất định EV-ORDER-02 đạt 4/4); không gọi tool vẫn được chấp nhận. Trước khi sửa (gpt-oss-120b Groq): chọn đúng tool 22/29; deepseek phase3 20261211_083723: 23/29.",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -127,6 +127,11 @@
       "frozen_at": "2026-12-13T00:52:34+07:00",
       "reason": "UC-08: bo sung 12 case clean kho (paraphrase, suy luan khoang, doi nhan trang thai, ghep 2 nguon, tu choi lich su) va 8 case defective tinh vi (sai status/so luong/khung gio, hua tien lich su, sai moc gio, tu cam, PII, ma don khach khac); tong 68 case",
       "combined_sha256": "15e5fc3a71487e075c8b64295de3de49d7abc0708edae336709a93e2375ef268"
+    },
+    {
+      "frozen_at": "2026-12-13T00:57:30+07:00",
+      "reason": "UC-08: bổ sung 12 case clean khó (paraphrase, suy luận khoảng, đổi nhãn trạng thái, ghép 2 nguồn, từ chối lịch sự) và 8 case defective tinh vi (sai status/số lượng/khung giờ, hứa tiền lịch sự, sai mốc giờ, từ cấm, PII, mã đơn khách khác); tổng 68 case",
+      "combined_sha256": "1094d58ca5ce2c9512472d8d23a89f6cd6eec8f7068f68e967541056038c2aa5"
     }
   ],
   "counts": {
