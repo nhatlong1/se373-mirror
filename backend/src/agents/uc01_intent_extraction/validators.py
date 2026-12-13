@@ -1,9 +1,11 @@
 """
 Deterministic validation (no LLM) for UC-01 entities.
 
-Three steps, in order: (1) normalization, (2) format validation, and (3) checking whether the value actually appears in the message (to prevent hallucinations).
+Three steps, in order: (1) normalization, (2) format validation, and (3) checking whether the value actually appears
+in the message (to prevent hallucinations).
 
-Values with invalid formats or values that do not appear in the message are removed from `entities`; incorrectly formatted fields are marked as invalid...
+Values with invalid formats or values that do not appear in the message are removed from `entities`; incorrectly
+formatted fields are marked as invalid...
 """
 
 from __future__ import annotations
@@ -23,7 +25,10 @@ FORMAT_CHECKED = ("phone", "order_id", "booking_id", "email", "date_time")
 
 
 def strip_accents(text: str) -> str:
-    """Strip diacritics and lowercase while KEEPING the length (one character -> one character) so positions can be mapped."""
+    """Strip diacritics and lowercase while KEEPING the length (one character -> one character).
+
+    Positions in the folded text therefore map back to the original message.
+    """
     out = []
     for ch in text:
         base = unicodedata.normalize("NFD", ch)[0]
@@ -69,9 +74,7 @@ def validate_code(value: str, pattern: re.Pattern[str] | None) -> bool:
 
 
 # ---- kiểm tra "có trong tin nhắn" -----------------------------------------------------------
-def _in_message(
-    field_name: str, value: str, message: str, profile: TenantProfile
-) -> bool:
+def _in_message(field_name: str, value: str, message: str, profile: TenantProfile) -> bool:
     msg_plain = strip_accents(message)
     if field_name == "phone":
         digits = re.sub(r"\D", "", message)
@@ -82,18 +85,22 @@ def _in_message(
     if field_name == "email":
         return value.strip().lower() in message.lower()
     if field_name == "date_time":
-        return (
-            True  # ISO do model quy đổi từ "tuần sau", "thứ Bảy"...: chỉ kiểm định dạng
-        )
+        return True  # ISO do model quy đổi từ "tuần sau", "thứ Bảy"...: chỉ kiểm định dạng
     needle = strip_accents(value).strip()
     if field_name == "branch":
         for loc_id, loc_name in profile.locations:
             if needle in (strip_accents(loc_id), strip_accents(loc_name)):
-                return (
-                    strip_accents(loc_name) in msg_plain
-                    or strip_accents(loc_id) in msg_plain
-                )
+                return strip_accents(loc_name) in msg_plain or strip_accents(loc_id) in msg_plain
     return bool(needle) and needle in msg_plain
+
+
+def _branch_name(value: str, profile: TenantProfile) -> str:
+    """A branch given as its id ("quan-7") or as its name is stored as the business's branch name ("Quận 7")."""
+    needle = strip_accents(value).strip()
+    for loc_id, loc_name in profile.locations:
+        if needle in (strip_accents(loc_id), strip_accents(loc_name)):
+            return loc_name
+    return value
 
 
 @dataclass
@@ -138,4 +145,6 @@ def clean_entities(raw: Entities, message: str, profile: TenantProfile) -> Entit
             data[name] = normalize_phone(value)
         elif name in patterns:
             data[name] = _alnum_upper(value)
+        elif name == "branch":
+            data[name] = _branch_name(value, profile)
     return EntityReport(Entities(**data), invalid, ungrounded)

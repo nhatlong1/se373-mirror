@@ -80,8 +80,32 @@ def _option_ok(option: dict, result: dict) -> bool:
     return all(i in result["intents"] for i in option.get("intents_all") or [])
 
 
-def entity_counts(gold: dict, predicted: dict) -> dict:
-    """Per-field TP/FP/FN (date_time excluded). Made-up or wrong values both count as FP."""
+def _grounded(name: str, value: str, source: str) -> bool:
+    """True when `value` literally appears in `source` (the conversation text), the same way the validator checks."""
+    import re
+
+    from agents.uc01_intent_extraction.validators import strip_accents
+
+    if name == "phone":
+        digits = re.sub(r"\D", "", source)
+        local = re.sub(r"\D", "", value)
+        return bool(local) and (local in digits or ("84" + local[1:]) in digits)
+    if name in ("order_id", "booking_id"):
+        up = lambda t: re.sub(r"[^A-Z0-9]", "", t.upper())  # noqa: E731
+        return up(value) in up(source)
+    if name == "email":
+        return value.lower() in source.lower()
+    return strip_accents(value).strip() in strip_accents(source)
+
+
+def entity_counts(gold: dict, predicted: dict, source: str | None = None) -> dict:
+    """Per-field TP/FP/FN (date_time excluded).
+
+    A wrong or unlabelled value counts as FP in the F1. `fabricated` is stricter and matches the acceptance
+    wording "a field that is not in the message must stay empty": a predicted value counts as fabricated only
+    when it does not literally appear in the conversation `source`. Without `source` (unit tests of the
+    counting alone) any value the gold label lacks is treated as fabricated.
+    """
     tp = fp = fn = 0
     fabricated: list[str] = []
     for f in ENTITY_FIELDS:
@@ -91,7 +115,10 @@ def entity_counts(gold: dict, predicted: dict) -> dict:
         else:
             if p:
                 fp += 1
-                if not g:
+                if source is None:
+                    if not g:
+                        fabricated.append(f)
+                elif not _grounded(f, p, source):
                     fabricated.append(f)
             if g:
                 fn += 1
@@ -100,9 +127,25 @@ def entity_counts(gold: dict, predicted: dict) -> dict:
 
 def grade(case: dict, state: dict) -> dict:
     result = state.get("result")
-    base = {"id": case["id"], "ev": case["ev"], "schema_valid": result is not None, "route_state": state.get("route")}
+    source = "\n".join(m["text"] for m in case["messages"])
+    base = {
+        "id": case["id"],
+        "ev": case["ev"],
+        "schema_valid": result is not None,
+        "route_state": state.get("route"),
+        "accept": case["accept"],
+    }
     if result is None:
-        return {**base, "passed": False, "intent_ok": False, "got": None, **entity_counts(case.get("entities", {}), {})}
+        errors = [e.get("error") for e in state.get("trace", []) if e.get("node") == "classify_error"]
+        base["error"] = (errors[-1] if errors else state.get("last_error") or "")[:500]
+        return {
+            **base,
+            "passed": False,
+            "intent_ok": False,
+            "route_ok": False,
+            "got": None,
+            **entity_counts(case.get("entities", {}), {}, source),
+        }
     from agents.uc01_intent_extraction.schemas import validate_result
 
     try:
@@ -112,13 +155,18 @@ def grade(case: dict, state: dict) -> dict:
         base["schema_valid"] = False
     intent_ok = any(o.get("primary_intent") in (None, result["primary_intent"]) for o in case["accept"])
     passed = any(_option_ok(o, result) for o in case["accept"])
-    counts = entity_counts(case.get("entities", {}), result["entities"])
+    counts = entity_counts(case.get("entities", {}), result["entities"], source)
+    route_ok = any(o.get("route") in (None, result["route"]) for o in case["accept"])
     return {
         **base,
         "passed": passed,
         "intent_ok": intent_ok,
+        "route_ok": route_ok,
         **counts,
-        "got": {k: result[k] for k in ("primary_intent", "intents", "route", "sentiment", "entities", "missing_fields", "confidence")},
+        "got": {
+            k: result[k]
+            for k in ("primary_intent", "intents", "route", "sentiment", "entities", "missing_fields", "confidence")
+        },
         "accept": case["accept"],
     }
 
@@ -135,6 +183,7 @@ def summarize(graded: list[dict]) -> dict:
         "total": n,
         "schema_valid": rate(graded, "schema_valid"),
         "primary_intent_acc": rate(graded, "intent_ok"),
+        "route_acc": rate([g for g in graded if any(o.get("route") for o in g.get("accept", []))], "route_ok"),
         "entity_f1": round(f1, 4),
         "fabricated": [(g["id"], g["fabricated"]) for g in graded if g["fabricated"]],
         "missing_info_pass": rate(by({"EV-INTENT-04", "EV-INTENT-07"})),
@@ -159,6 +208,11 @@ def verdict(s: dict) -> list[tuple[str, bool, str]]:
             f"primary_intent đúng ≥ {TARGET_INTENT:.0%}",
             ok(s["primary_intent_acc"], TARGET_INTENT),
             _pct(s["primary_intent_acc"]),
+        ),
+        (
+            f"route đúng nhánh ≥ {TARGET_INTENT:.0%} (ngưỡng nhóm tự đặt)",
+            ok(s["route_acc"], TARGET_INTENT),
+            _pct(s["route_acc"]),
         ),
         (
             f"F1 thực thể ≥ {TARGET_F1}, không bịa",
@@ -227,7 +281,12 @@ def main() -> None:
         g = grade(case, state)
         graded.append(g)
         got = g["got"] or {}
-        print(f"{'✓' if g['passed'] else '✗'} {case['id']:<14} -> {got.get('primary_intent')}/{got.get('route')} (conf={got.get('confidence')})")
+        mark = "✓" if g["passed"] else "✗"
+        if g.get("error"):
+            print(f"   lỗi gọi model: {g['error'][:200]}")
+        print(
+            f"{mark} {case['id']:<14} -> {got.get('primary_intent')}/{got.get('route')} (conf={got.get('confidence')})"
+        )
 
     summary = summarize(graded)
     print("\n=== NGHIỆM THU (BizCare §3.3.b) ===")
