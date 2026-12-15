@@ -1,11 +1,13 @@
 """BizCare main workflow (Phase 2): one LangGraph that chains the use cases into a single chat flow.
 
-    START -> load_context -> classify (UC-01) ─┬─> uc01_reply  (blocked message / classification failed)
-                                               ├─> uc02        (FAQ, pricing: knowledge base with citations)
-                                               └─> uc03        (lookups, bookings via tools + UC-04 tickets)
+    START -> load_context -> classify (UC-01) ─┬─> uc01_reply   (blocked message / classification failed)
+                                               ├─> fast_reply   (single-intent chitchat / clarify-phone handoff)
+                                               ├─> uc02         (FAQ, pricing: knowledge base with citations)
+                                               ├─> uc03         (lookups, bookings via tools + UC-04 tickets)
+                                               └─> multi_intent (2+ intent groups, processed sequentially)
           (customer is answering a confirmation question -> skip classify, go straight to uc03)
-    -> check_review ─┬─> deliver -> END
-                     └─> open_review -> await_review (interrupt: wait for staff) -> deliver -> END
+    -> uc08_review -> check_review ─┬─> deliver -> END
+                                    └─> open_review -> await_review (interrupt: wait for staff) -> deliver -> END
 
 - UC-06: conversation history, verified details and context compaction live in ConversationMemoryManager;
   UC-03 reads/writes it itself, the other branches write through `_remember_turn`.
@@ -69,6 +71,34 @@ FAST_PATH_INTENTS = frozenset(
         Intent.HUMAN_REQUEST.value,
     }
 )
+GROUP_UC02 = "uc02"
+GROUP_UC03 = "uc03"
+GROUP_CHITCHAT = "chitchat"
+_VERIFIED_TO_ENTITY = {
+    "phone": "phone",
+    "order_code": "order_id",
+    "booking_code": "booking_id",
+}
+_INTENT_VI: dict[str, str] = {
+    Intent.ORDER_STATUS.value: "tra cứu đơn",
+    Intent.BOOKING.value: "đặt lịch",
+    Intent.RESCHEDULE_CANCEL.value: "đổi/hủy lịch",
+    Intent.REFUND_RETURN.value: "hoàn tiền/đổi trả",
+    Intent.COMPLAINT.value: "ghi nhận phản ánh",
+    Intent.OUT_OF_SCOPE.value: "ghi nhận yêu cầu",
+    Intent.DISCOUNT_REQUEST.value: "ưu đãi",
+    Intent.HUMAN_REQUEST.value: "chuyển nhân viên hỗ trợ",
+}
+_FALLBACK_FIELD_LABELS: dict[str, str] = {
+    "order_id": "mã đơn",
+    "booking_id": "mã lịch hẹn",
+    "phone": "số điện thoại đã dùng khi đặt (10 số)",
+    "date_time": "ngày giờ bạn muốn",
+    "branch": "chi nhánh",
+    "email": "địa chỉ email",
+    "product": "sản phẩm/dịch vụ",
+    "size": "kích cỡ",
+}
 HISTORY_TURNS = 6
 
 HOLDING_REPLY = (
@@ -94,6 +124,7 @@ class TurnState(TypedDict, total=False):
     message_masked: str  # chỉ bản đã che PII được lưu vào checkpoint; bản gốc nằm trong _inputs
     awaiting_confirmation: bool
     intent: dict[str, Any] | None
+    plan: list[dict[str, Any]]
     uc01_reply: str | None
     handler: str  # uc01 | uc02 | uc03
     draft: str
@@ -179,6 +210,7 @@ NODE_STATUS_LABELS: dict[str, str] = {
     "fast_reply": "Đang chuẩn bị phản hồi",
     "uc02": "Đang tra cứu tài liệu và chính sách",
     "uc03": "Đang kiểm tra thông tin trên hệ thống",
+    "multi_intent": "Đang xử lý lần lượt các yêu cầu của bạn",
     "uc08_review": "Đang kiểm tra lại câu trả lời",
     "check_review": "Đang hoàn tất kiểm tra",
     "open_review": "Đang chuyển yêu cầu tới nhân viên duyệt",
@@ -187,7 +219,15 @@ NODE_STATUS_LABELS: dict[str, str] = {
 
 
 def skills_used(nodes: list[dict[str, Any]], details: dict[str, Any]) -> list[dict[str, str]]:
-    out = [{"skill": NODE_SKILLS[n["node"]], "node": n["node"]} for n in nodes if n.get("node") in NODE_SKILLS]
+    out: list[dict[str, str]] = []
+    for n in nodes:
+        node_name = n.get("node")
+        if node_name in NODE_SKILLS:
+            out.append({"skill": NODE_SKILLS[node_name], "node": node_name})
+        elif node_name == "multi_intent":
+            for group in details.get("groups_executed") or []:
+                if group in NODE_SKILLS:
+                    out.append({"skill": NODE_SKILLS[group], "node": group})
     touched_ticket = any(
         isinstance(o, dict) and isinstance(o.get("data"), dict) and "ticket" in o["data"]
         for o in details.get("tool_outputs") or []
@@ -304,6 +344,113 @@ def intent_hint(intent: dict[str, Any] | None) -> str | None:
     return "; ".join(parts)
 
 
+def _step_group(step: dict[str, Any]) -> str:
+    """Map one UC-01 plan step into one of the three orchestrator execution groups."""
+    intent_name = str(step.get("intent") or "")
+    if intent_name in FAQ_INTENTS:
+        return GROUP_UC02
+    if intent_name == Intent.CHITCHAT.value:
+        return GROUP_CHITCHAT
+    return GROUP_UC03
+
+
+def _group_plan(plan: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Group plan steps by branch while preserving first-appearance (primary-first) order."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for step in plan:
+        grouped.setdefault(_step_group(step), []).append(step)
+    return list(grouped.items())
+
+
+def _verified_entities(verified_info: dict[str, Any] | None) -> set[str]:
+    if not verified_info:
+        return set()
+    return {entity for key, entity in _VERIFIED_TO_ENTITY.items() if verified_info.get(key)}
+
+
+def _effective_missing(step: dict[str, Any], verified: set[str]) -> list[str]:
+    return [f for f in (step.get("missing_fields") or []) if f not in verified]
+
+
+def _clarify_question(
+    step: dict[str, Any],
+    missing: list[str],
+    *,
+    profile: Any = None,
+    invalid_fields: list[str] | None = None,
+) -> str:
+    """Build exactly one clarification question for the first missing step."""
+    intent_name = str(step.get("intent") or "")
+    what = _INTENT_VI.get(intent_name, "yêu cầu của anh/chị")
+    labels = [
+        profile.field_label(f)
+        if profile is not None and hasattr(profile, "field_label")
+        else _FALLBACK_FIELD_LABELS.get(f, f)
+        for f in missing
+    ]
+    fields_text = " và ".join(labels)
+    bad = [f for f in missing if f in (invalid_fields or ())]
+    note = " (thông tin trước đó chưa đúng định dạng)" if bad else ""
+    return f"Để {what}, anh/chị vui lòng cho em {fields_text}{note} nhé?"
+
+
+def _scoped_uc03_intent(
+    base_intent: dict[str, Any],
+    uc03_steps: list[dict[str, Any]],
+    *,
+    first_blocked: tuple[dict[str, Any], list[str]] | None,
+) -> dict[str, Any]:
+    """Scope the UC-01 intent ticket to only the UC-03 steps handled in this group call."""
+    uc03_intents = [str(s.get("intent") or "") for s in uc03_steps if s.get("intent")]
+    if not uc03_intents:
+        return dict(base_intent)
+    first_step = uc03_steps[0]
+    first_missing = list(first_blocked[1]) if first_blocked is not None and first_blocked[0] is first_step else []
+    route = "clarify" if first_missing else str(first_step.get("route") or base_intent.get("route") or "")
+    return {
+        **base_intent,
+        "intents": uc03_intents,
+        "primary_intent": uc03_intents[0],
+        "missing_fields": first_missing,
+        "route": route,
+    }
+
+
+def _multi_uc03_hint(
+    scoped_intent: dict[str, Any],
+    *,
+    has_uc02: bool,
+    has_ready: bool,
+    blocked_step: tuple[dict[str, Any], list[str]] | None,
+) -> str | None:
+    """Build a scoped UC-03 hint for multi-intent turns."""
+    base = intent_hint(scoped_intent)
+    extra: list[str] = []
+    if has_uc02:
+        extra.append(
+            "chỉ xử lý các ý nghiệp vụ trên; KHÔNG trả lời phần hỏi FAQ/giá (nhánh kho tri thức sẽ trả lời riêng)"
+        )
+    if blocked_step is not None and has_ready:
+        step, missing = blocked_step
+        if not scoped_intent.get("missing_fields"):
+            extra.append(f"bước '{step.get('intent')}' còn thiếu {missing} (chỉ hỏi đúng 1 câu xin các trường này)")
+        else:
+            extra.append("vẫn xử lý bước đủ thông tin và chỉ hỏi đúng 1 câu cho bước thiếu đầu tiên")
+    if not extra:
+        return base
+    return "; ".join([p for p in (base, *extra) if p])
+
+
+def _rag_evidence(details: dict[str, Any]) -> list[Any]:
+    """Collect retrieved metadata, full chunk evidence, and verified citations for grounding/review."""
+    rag_meta = details.get("rag") or {}
+    return (
+        list(rag_meta.get("retrieved") or [])
+        + list(rag_meta.get("evidence") or [])
+        + list(details.get("citations") or [])
+    )
+
+
 class BizCareOrchestrator:
     """Single entry point for every customer message (used by the chat API)."""
 
@@ -400,6 +547,7 @@ class BizCareOrchestrator:
             "fast_reply": self._fast_reply,
             "uc02": self._uc02,
             "uc03": self._uc03,
+            "multi_intent": self._multi_intent,
         }
         if self.enable_reviewer:
             nodes["uc08_review"] = self._uc08_review
@@ -428,16 +576,17 @@ class BizCareOrchestrator:
                 "fast_reply": "fast_reply",
                 "uc02": "uc02",
                 "uc03": "uc03",
+                "multi_intent": "multi_intent",
             },
         )
         # Deterministic template replies skip both uc03 and uc08_review (already workspace-grounded).
         g.add_edge("fast_reply", "check_review")
         if self.enable_reviewer:
-            for node in ("uc01_reply", "uc02", "uc03"):
+            for node in ("uc01_reply", "uc02", "uc03", "multi_intent"):
                 g.add_edge(node, "uc08_review")
             g.add_edge("uc08_review", "check_review")
         else:
-            for node in ("uc01_reply", "uc02", "uc03"):
+            for node in ("uc01_reply", "uc02", "uc03", "multi_intent"):
                 g.add_edge(node, "check_review")
 
         g.add_conditional_edges(
@@ -590,6 +739,7 @@ class BizCareOrchestrator:
         return {
             "awaiting_confirmation": bool(conv.next_step and conv.next_step.startswith("awaiting_confirmation")),
             "intent": None,
+            "plan": [],
             "uc01_reply": None,
             "decision": None,
             "review_id": None,
@@ -607,7 +757,14 @@ class BizCareOrchestrator:
         result = out.get("result")
         if result is not None:
             result = {**result, "route": out.get("route", result.get("route"))}
-        return {"intent": result, "uc01_reply": out.get("response")}
+        # Keep non-serializable TenantProfile + invalid_fields out of checkpoint TurnState.
+        inp["profile"] = out.get("profile")
+        inp["invalid_fields"] = list(out.get("invalid_fields") or [])
+        return {
+            "intent": result,
+            "plan": list(out.get("plan") or []),
+            "uc01_reply": out.get("response"),
+        }
 
     def _can_fast_path(self, state: TurnState) -> bool:
         intent = state.get("intent") or {}
@@ -662,6 +819,9 @@ class BizCareOrchestrator:
             return "uc01_reply"
         if self._can_fast_path(state):
             return "fast_reply"
+        groups = _group_plan(state.get("plan") or [])
+        if len(groups) >= 2:
+            return "multi_intent"
         intent = state.get("intent") or {}
         if intent.get("primary_intent") in FAQ_INTENTS:
             return "uc02"
@@ -739,6 +899,140 @@ class BizCareOrchestrator:
             },
         }
 
+    @staticmethod
+    def _short_chitchat(is_first: bool) -> str:
+        return "Dạ em chào anh/chị ạ!" if is_first else "Dạ rất vui được hỗ trợ anh/chị ạ!"
+
+    def _multi_intent(self, state: TurnState) -> dict[str, Any]:
+        """Run multi-group plans sequentially in plan order, calling each group at most once."""
+        inp = self._input(state)
+        intent = state.get("intent") or {}
+        plan = state.get("plan") or []
+        groups = _group_plan(plan)
+        has_uc02 = any(g == GROUP_UC02 for g, _ in groups)
+        verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
+
+        parts: list[str] = []
+        details: dict[str, Any] = {}
+        groups_executed: list[str] = []
+        uc02_ran = False
+        uc03_ran = False
+        uc03_degraded = False
+        uc03_raw_reply = ""
+        deferred_clarify: tuple[dict[str, Any], list[str]] | None = None
+
+        for idx, (group, steps) in enumerate(groups):
+            if group == GROUP_CHITCHAT:
+                parts.append(self._short_chitchat(is_first=(idx == 0)))
+                groups_executed.append(GROUP_CHITCHAT)
+                continue
+
+            if group == GROUP_UC02:
+                ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"])
+                if ans.reply:
+                    parts.append(ans.reply)
+                details["citations"] = ans.citations
+                details["uc02_available"] = ans.available
+                details["rag"] = ans.meta
+                uc02_ran = True
+                groups_executed.append(GROUP_UC02)
+                continue
+
+            unsupported_steps = [s for s in steps if s.get("reason") == "unsupported_by_tenant"]
+            supported_steps = [s for s in steps if s.get("reason") != "unsupported_by_tenant"]
+            for s in unsupported_steps:
+                intent_name = str(s.get("intent") or "")
+                what = _INTENT_VI.get(intent_name, intent_name)
+                parts.append(f"Dạ tiệm hiện chưa hỗ trợ {what} qua kênh này ạ.")
+
+            ready_steps: list[dict[str, Any]] = []
+            blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
+            for s in supported_steps:
+                missing = _effective_missing(s, verified)
+                if missing:
+                    blocked_steps.append((s, missing))
+                else:
+                    ready_steps.append(s)
+
+            if ready_steps:
+                first_blocked = blocked_steps[0] if blocked_steps else None
+                blocked_obj = first_blocked[0] if first_blocked is not None else None
+                active_steps = [s for s in supported_steps if any(s is r for r in ready_steps) or s is blocked_obj]
+                scoped = _scoped_uc03_intent(intent, active_steps, first_blocked=first_blocked)
+                hint = _multi_uc03_hint(
+                    scoped,
+                    has_uc02=has_uc02,
+                    has_ready=True,
+                    blocked_step=first_blocked,
+                )
+                try:
+                    agent = self._uc03_factory(self.workspace_id)
+                    out = agent.run(
+                        message=inp["message"],
+                        session_id=state["session_id"],
+                        run_id=state["run_id"],
+                        intent_hint=hint,
+                        intent_result=scoped,
+                    )
+                except WorkspaceUnavailable as exc:
+                    logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
+                    parts.append(WORKSPACE_UNAVAILABLE_REPLY)
+                    details.update(
+                        {
+                            "tool_calls_count": 0,
+                            "tool_outputs": [],
+                            "workspace_unavailable": True,
+                        }
+                    )
+                    uc03_degraded = True
+                else:
+                    uc03_raw_reply = str(out.get("reply") or "")
+                    if uc03_raw_reply:
+                        parts.append(uc03_raw_reply)
+                    awaiting = bool(
+                        (self.memory.load_state(state["session_id"]).next_step or "").startswith(
+                            "awaiting_confirmation"
+                        )
+                    )
+                    details.update(
+                        {
+                            "tool_calls_count": out.get("tool_calls_count", 0),
+                            "tool_outputs": out.get("tool_outputs") or [],
+                            "verified_info": out.get("verified_info") or {},
+                            "ungrounded_facts": out.get("ungrounded_facts") or [],
+                            "awaiting_confirmation": awaiting,
+                            "fast_path": out.get("fast_path") or {},
+                            "compaction": out.get("compaction") or {},
+                        }
+                    )
+                    uc03_ran = True
+                    groups_executed.append(GROUP_UC03)
+            elif blocked_steps and deferred_clarify is None:
+                deferred_clarify = blocked_steps[0]
+
+        if deferred_clarify is not None:
+            step, missing = deferred_clarify
+            parts.append(
+                _clarify_question(
+                    step,
+                    missing,
+                    profile=inp.get("profile"),
+                    invalid_fields=inp.get("invalid_fields"),
+                )
+            )
+
+        draft = "\n\n".join(p.strip() for p in parts if p and p.strip())
+        details["groups_executed"] = groups_executed
+
+        if uc03_ran:
+            if draft != uc03_raw_reply:
+                self._replace_reply(state, uc03_raw_reply, draft)
+        else:
+            self._remember_turn(state, draft)
+
+        handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
+        return {"handler": handler, "draft": draft, "details": details}
+
     def _uc08_review(self, state: TurnState) -> dict[str, Any]:
         """UC-08 Multi-Agent Reviewer node: inspects draft in read-only mode (up to 2 revision rounds)."""
         details = dict(state.get("details") or {})
@@ -750,11 +1044,7 @@ class BizCareOrchestrator:
         # `rag.retrieved` is deliberately text-free for the trace, so the reviewer would have no
         # evidence to ground figures in. `evidence` carries the full chunks, and the verified
         # citation quotes are source passages too, so both are safe grounding evidence.
-        rag_chunks = (
-            list(rag_meta.get("retrieved") or [])
-            + list(rag_meta.get("evidence") or [])
-            + list(details.get("citations") or [])
-        )
+        rag_chunks = _rag_evidence(details)
         ctx = ReviewContext(
             workspace_id=self.workspace_id,
             session_id=state["session_id"],
@@ -798,7 +1088,7 @@ class BizCareOrchestrator:
             # Re-ground the FINAL draft (after any UC-08 revision), not UC-03's pre-review facts.
             # A stale list otherwise forces a needless human review whose reason no longer matches
             # the reply the customer receives (BizCare §3.6/§3.8). Same evidence seam as the reviewer.
-            rag = (details.get("rag") or {}).get("retrieved") or details.get("citations") or []
+            rag = _rag_evidence(details)
             ungrounded = find_ungrounded_facts(
                 state.get("draft") or "",
                 grounding_evidence(

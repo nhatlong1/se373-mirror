@@ -386,6 +386,12 @@ class MTTurn(BaseModel):
     expect_any: list[str] = Field(
         default_factory=list, description="Reply phải chứa ít nhất một chuỗi (rỗng = không kiểm)"
     )
+    expect_all: list[list[str]] = Field(
+        default_factory=list,
+        description=(
+            "Mỗi nhóm con phải có ít nhất một chuỗi xuất hiện trong reply (kiểm tra tin nhiều ý trả lời đủ mọi phần)"
+        ),
+    )
     expect_none: list[str] = Field(default_factory=list, description="Reply không được chứa chuỗi nào")
 
 
