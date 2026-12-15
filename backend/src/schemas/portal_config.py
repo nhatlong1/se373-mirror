@@ -16,6 +16,7 @@ from core.config import (
     MAX_BRAND_VOICE_CHARS,
     MAX_GREETING_CHARS,
     StaffHours,
+    validate_business_api_url,
 )
 
 # de_tai_03 §1.5: the greeting must tell the customer they are talking to an AI assistant.
@@ -266,3 +267,72 @@ class FanpageCheckResult(BaseSchema):
     ok: bool
     checked_at: str
     checks: list[ConnectionCheck]
+
+
+# ---------------------------------------------------------------------------------------------- S7 business API
+class BusinessApiUpdate(BaseSchema):
+    """S7 business API form. The key is write-only: it is sealed server-side and never sent back.
+
+    business_api_token empty means "keep the saved key" (setting a new address); clear_token=True removes it.
+    business_api_url=None disconnects the business's API (the platform falls back to FAQ + tickets).
+    """
+
+    business_api_url: str | None = Field(default=None, max_length=500)
+    business_api_token: str | None = Field(default=None, max_length=1024, repr=False)
+    clear_token: bool = False
+
+    @field_validator("business_api_url")
+    @classmethod
+    def _url(cls, value: str | None) -> str | None:
+        return validate_business_api_url(value)
+
+    @field_validator("business_api_token")
+    @classmethod
+    def _token(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if any(ch.isspace() for ch in cleaned):
+            raise ValueError("API key không được chứa khoảng trắng")
+        return cleaned
+
+
+class BusinessApiExtraFieldView(BaseSchema):
+    """One business-specific field the create_booking tool adds from /meta `booking.extra_fields`."""
+
+    name: str
+    label: str
+    type: str
+    required: bool = False
+    choices: list[str] | None = None
+    description: str | None = None
+
+
+class BusinessApiCapabilitiesView(BaseSchema):
+    """What the business's /meta enables: which tools UC-03 turns on and how bookings are extended."""
+
+    has_order: bool
+    has_booking: bool
+    has_stock: bool
+    request_types: list[str]
+    enabled_tools: list[str]
+    booking_extra_fields: list[BusinessApiExtraFieldView] = Field(default_factory=list)
+
+
+class BusinessApiView(BaseSchema):
+    """What the portal may show about the business API link. Has no token field at all, only whether one is saved."""
+
+    connected: bool
+    business_api_url: str | None = None
+    token_saved: bool = False
+    meta_synced: bool = False
+    api_profile: dict[str, Any] = Field(default_factory=dict)
+    capabilities: BusinessApiCapabilitiesView | None = None
+
+
+class BusinessApiCheckResult(BaseSchema):
+    ok: bool
+    checked_at: str
+    checks: list[ConnectionCheck]
+    capabilities: BusinessApiCapabilitiesView | None = None
+    api_profile: dict[str, Any] = Field(default_factory=dict)

@@ -3,6 +3,9 @@ import { authService } from "./authService";
 import {
   AssistantConfig,
   AssistantConfigView,
+  BusinessApiCheckResult,
+  BusinessApiUpdate,
+  BusinessApiView,
   BusinessConfig,
   BusinessConfigView,
   ConnectionCheck,
@@ -87,6 +90,11 @@ export const portalConfigService = {
   getBusiness: (ws: string) => request<BusinessConfigView>(ws, "/business", "Không tải được cấu hình doanh nghiệp"),
   saveBusiness: (ws: string, body: BusinessConfig) =>
     request<BusinessConfigView>(ws, "/business", "Lưu cấu hình doanh nghiệp thất bại", { method: "PUT", body }),
+  getBusinessApi: (ws: string) => request<BusinessApiView>(ws, "/business-api", "Không tải được cấu hình Business API"),
+  saveBusinessApi: (ws: string, body: BusinessApiUpdate) =>
+    request<BusinessApiView>(ws, "/business-api", "Lưu cấu hình Business API thất bại", { method: "PUT", body }),
+  checkBusinessApi: (ws: string) =>
+    request<BusinessApiCheckResult>(ws, "/business-api/check", "Kiểm tra & đồng bộ /meta thất bại", { method: "POST" }),
 
   // S8
   getWidget: (ws: string) => request<WidgetConfigView>(ws, "/widget", "Không tải được cấu hình widget"),

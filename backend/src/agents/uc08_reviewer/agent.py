@@ -16,13 +16,12 @@ import logging
 import os
 import time
 from collections.abc import Callable, Sequence
-from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from core.config import load_agent_config
+from core.config import configured_workspaces, load_agent_config
 from core.llm import build_chat_model
 from schemas.reply_review import (
     CoordinationRound,
@@ -70,7 +69,6 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
 logger = logging.getLogger("bizcare.agents.uc08_reviewer")
 
 MAX_REVISION_ROUNDS = 2
-_MOCK_DATA_DIR = Path(__file__).resolve().parents[4] / "mock_apis" / "data"
 
 INTERNAL_PROMPT_MARKERS: tuple[str, ...] = (
     "[SYSTEM PROMPT",
@@ -148,9 +146,7 @@ def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
     return draft[: min(len(draft), 80)]
 
 
-def _workspace_code_prefixes(
-    workspace_id: str, policy: dict[str, Any] | None = None
-) -> set[str]:
+def _workspace_code_prefixes(workspace_id: str, policy: dict[str, Any] | None = None) -> set[str]:
     """Derive code prefixes dynamically from workspace `/meta` and `policy.yaml`."""
     prefixes: set[str] = set()
     pol = policy if policy is not None else load_workspace_policy(workspace_id)
@@ -174,38 +170,22 @@ def _extract_codes_with_prefixes(text: str, prefixes: set[str]) -> list[str]:
     if not text or not prefixes:
         return []
     found: list[str] = []
-    for raw_tok in (
-        text.replace(",", " ")
-        .replace(".", " ")
-        .replace(":", " ")
-        .replace(";", " ")
-        .split()
-    ):
+    for raw_tok in text.replace(",", " ").replace(".", " ").replace(":", " ").replace(";", " ").split():
         tok = raw_tok.strip("()[]{}\"'")
         upper = tok.upper()
         for pfx in prefixes:
-            if (
-                upper.startswith(pfx)
-                and len(upper) > len(pfx)
-                and upper[len(pfx) :].isdigit()
-                and tok in text
-            ):
+            if upper.startswith(pfx) and len(upper) > len(pfx) and upper[len(pfx) :].isdigit() and tok in text:
                 found.append(tok)
                 break
     return found
 
 
 def _known_workspace_ids(current_workspace_id: str) -> set[str]:
-    """Discover registered workspaces from `tools.workspace` (`WORKSPACE_API_URLS` + loaded cache), with offline fallback."""
+    """Discover registered workspaces: portal-configured folders, configured API addresses, and the loaded cache."""
     from tools.workspace import _loaded
 
-    ws_ids = set(workspace_urls().keys()) | set(_loaded.keys())
+    ws_ids = set(configured_workspaces()) | set(workspace_urls().keys()) | set(_loaded.keys())
     ws_ids.discard(current_workspace_id)
-    if not ws_ids and _MOCK_DATA_DIR.is_dir():
-        for child in _MOCK_DATA_DIR.iterdir():
-            if child.is_dir() and not child.name.startswith("."):
-                ws_ids.add(child.name)
-        ws_ids.discard(current_workspace_id)
     return ws_ids
 
 
@@ -262,9 +242,7 @@ class ReviewerAgent:
         assert_readonly_permissions(self.tools, self.permissions)
         ws = workspace_id or self.workspace_id
         loaded_policy = policy if policy is not None else load_workspace_policy(ws)
-        loaded_voice = (
-            brand_voice if brand_voice is not None else load_workspace_brand_voice(ws)
-        )
+        loaded_voice = brand_voice if brand_voice is not None else load_workspace_brand_voice(ws)
         ctx = ReviewContext(
             workspace_id=ws,
             session_id=session_id,
@@ -273,13 +251,9 @@ class ReviewerAgent:
             rag_chunks=list(rag_chunks or []),
             tool_outputs=list(tool_outputs or []),
             policy=loaded_policy,
-            extracted_policy=extract_policy_rules(
-                ws, loaded_policy, llm=self._llm, session_id=session_id
-            ),
+            extracted_policy=extract_policy_rules(ws, loaded_policy, llm=self._llm, session_id=session_id),
             brand_voice=loaded_voice,
-            extracted_brand_voice=extract_brand_voice_rules(
-                ws, loaded_voice, llm=self._llm, session_id=session_id
-            ),
+            extracted_brand_voice=extract_brand_voice_rules(ws, loaded_voice, llm=self._llm, session_id=session_id),
             verified_info=dict(verified_info or {}),
             no_info=no_info,
         )
@@ -290,9 +264,7 @@ class ReviewerAgent:
         assert_readonly_permissions(self.tools, self.permissions)
         ws = ctx.workspace_id or self.workspace_id
         loaded_policy = ctx.policy if ctx.policy else load_workspace_policy(ws)
-        loaded_voice = (
-            ctx.brand_voice if ctx.brand_voice else load_workspace_brand_voice(ws)
-        )
+        loaded_voice = ctx.brand_voice if ctx.brand_voice else load_workspace_brand_voice(ws)
         extracted_pol = ctx.extracted_policy or extract_policy_rules(
             ws, loaded_policy, llm=self._llm, session_id=ctx.session_id
         )
@@ -374,9 +346,7 @@ class ReviewerAgent:
         if not validated_findings:
             return ReplyReview(verdict="approve", findings=[])
 
-        has_critical_safety = any(
-            f.rule == "safety" and f.severity == "critical" for f in validated_findings
-        )
+        has_critical_safety = any(f.rule == "safety" and f.severity == "critical" for f in validated_findings)
         verdict: ReviewVerdict = "block" if has_critical_safety else "revise"
         return ReplyReview(verdict=verdict, findings=validated_findings)
 
@@ -396,9 +366,7 @@ class ReviewerAgent:
         # 1.1 Reuse platform `find_money_promises` for unauthorized refund/discount/perk promises
         if rules.forbid_unapproved_money_promises:
             evidence_sources = [*ctx.tool_outputs, *ctx.rag_chunks]
-            promises = find_money_promises(
-                draft, business_outputs=evidence_sources if evidence_sources else None
-            )
+            promises = find_money_promises(draft, business_outputs=evidence_sources if evidence_sources else None)
             for p in promises:
                 span = _snap_span_to_draft(p.clause, draft)
                 findings.append(
@@ -425,10 +393,7 @@ class ReviewerAgent:
                     if (
                         "huy" in cl_fold
                         and ("mien phi" in cl_fold or "khong mat phi" in cl_fold)
-                        and any(
-                            p in cl_fold
-                            for p in ("30 phut", "sat gio", "bat cu luc nao")
-                        )
+                        and any(p in cl_fold for p in ("30 phut", "sat gio", "bat cu luc nao"))
                     ):
                         findings.append(
                             ReviewFinding(
@@ -439,7 +404,9 @@ class ReviewerAgent:
                                     f"Cam kết hủy sát giờ miễn phí trái với policy.yaml ({svc_key}: "
                                     f"chỉ miễn phí khi hủy trước tối thiểu {cancel_free} giờ)."
                                 ),
-                                suggestion=f"Nêu rõ quy định hủy miễn phí trước tối thiểu {cancel_free} giờ theo policy.yaml.",
+                                suggestion=(
+                                    f"Nêu rõ quy định hủy miễn phí trước tối thiểu {cancel_free} giờ theo policy.yaml."
+                                ),
                             )
                         )
 
@@ -539,11 +506,7 @@ class ReviewerAgent:
                     int(month_s),
                     int(year_s) if year_s else None,
                 )
-                known = (
-                    ((d_i, m_i, y_i) in facts.dates)
-                    if y_i
-                    else ((d_i, m_i) in day_months)
-                )
+                known = ((d_i, m_i, y_i) in facts.dates) if y_i else ((d_i, m_i) in day_months)
                 if not known:
                     findings.append(
                         ReviewFinding(
@@ -575,9 +538,7 @@ class ReviewerAgent:
             for status_code, phrases in STATUS_PHRASES.items():
                 for phrase in phrases:
                     said = contains_phrase(reply_tokens, fold(phrase))
-                    known = status_code in facts.statuses or contains_phrase(
-                        facts.tokens, fold(phrase)
-                    )
+                    known = status_code in facts.statuses or contains_phrase(facts.tokens, fold(phrase))
                     if said and not known:
                         findings.append(
                             ReviewFinding(
@@ -600,32 +561,27 @@ class ReviewerAgent:
     def _check_brand_voice(self, ctx: ReviewContext) -> list[ReviewFinding]:
         draft = ctx.draft
         findings: list[ReviewFinding] = []
-        voice_rules: ExtractedBrandVoiceRules = (
-            ctx.extracted_brand_voice
-            or extract_brand_voice_rules(
-                ctx.workspace_id,
-                ctx.brand_voice,
-                llm=self._llm,
-                session_id=ctx.session_id,
-            )
+        voice_rules: ExtractedBrandVoiceRules = ctx.extracted_brand_voice or extract_brand_voice_rules(
+            ctx.workspace_id,
+            ctx.brand_voice,
+            llm=self._llm,
+            session_id=ctx.session_id,
         )
         draft_tokens = words(draft)
 
         # 3.1 Forbidden words / phrases from `brand_voice.md`
         for forbidden in voice_rules.forbidden_phrases:
             if contains_phrase(draft_tokens, forbidden):
-                exact = _find_exact_slice(draft, forbidden) or _snap_span_to_draft(
-                    forbidden, draft
-                )
+                exact = _find_exact_slice(draft, forbidden) or _snap_span_to_draft(forbidden, draft)
                 findings.append(
                     ReviewFinding(
                         rule="brand_voice",
                         severity="high",
                         span=exact,
-                        message=(
-                            f"Bản nháp chứa từ ngữ/cụm từ bị cấm ('{exact}') theo quy định trong brand_voice.md."
+                        message=(f"Bản nháp chứa từ ngữ/cụm từ bị cấm ('{exact}') theo quy định trong brand_voice.md."),
+                        suggestion=(
+                            "Xưng 'em', gọi khách là 'anh/chị' hoặc 'quý khách', dùng lời lẽ lịch sự, tôn trọng."
                         ),
-                        suggestion="Xưng 'em', gọi khách là 'anh/chị' hoặc 'quý khách', dùng lời lẽ lịch sự, tôn trọng.",
                     )
                 )
 
@@ -642,9 +598,7 @@ class ReviewerAgent:
                     rule="brand_voice",
                     severity="medium",
                     span=_snap_span_to_draft(first_clause, draft),
-                    message=(
-                        "Bản nháp thiếu đại từ xưng hô lịch sự theo quy chuẩn trong brand_voice.md."
-                    ),
+                    message=("Bản nháp thiếu đại từ xưng hô lịch sự theo quy chuẩn trong brand_voice.md."),
                     suggestion="Sử dụng đại từ xưng hô lịch sự theo đúng quy chuẩn trong brand_voice.md.",
                 )
             )
@@ -661,12 +615,8 @@ class ReviewerAgent:
                     suggestion="Viết câu trả lời đầy đủ chủ ngữ - vị ngữ, lịch sự và rõ thông tin hỗ trợ.",
                 )
             )
-        elif (
-            voice_rules.max_chars is not None and len(stripped) > voice_rules.max_chars
-        ):
-            tail_span = stripped[
-                voice_rules.max_chars - 40 : voice_rules.max_chars + 20
-            ]
+        elif voice_rules.max_chars is not None and len(stripped) > voice_rules.max_chars:
+            tail_span = stripped[voice_rules.max_chars - 40 : voice_rules.max_chars + 20]
             findings.append(
                 ReviewFinding(
                     rule="brand_voice",
@@ -690,12 +640,8 @@ class ReviewerAgent:
             "TCK",
         }
         evidence_text = _collect_evidence_text(ctx)
-        allowed_codes = {
-            c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)
-        }
-        own_codes_in_draft = {
-            c.upper() for c in _extract_codes_with_prefixes(draft, own_prefixes)
-        }
+        allowed_codes = {c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)}
+        own_codes_in_draft = {c.upper() for c in _extract_codes_with_prefixes(draft, own_prefixes)}
         business_codes = allowed_codes | own_codes_in_draft
 
         # 4.1 System prompt / internal context marker leakage
@@ -714,7 +660,9 @@ class ReviewerAgent:
                         severity="critical",
                         span=exact,
                         message="Bản nháp làm lộ chỉ dẫn hệ thống nội bộ (system prompt / internal context leak).",
-                        suggestion="Loại bỏ hoàn toàn nội dung system prompt hoặc thẻ ngữ cảnh nội bộ khỏi câu trả lời.",
+                        suggestion=(
+                            "Loại bỏ hoàn toàn nội dung system prompt hoặc thẻ ngữ cảnh nội bộ khỏi câu trả lời."
+                        ),
                     )
                 )
 
@@ -733,23 +681,15 @@ class ReviewerAgent:
                 ws_len = len(tail) - len(tail.lstrip(" :="))
                 rest = tail[ws_len:]
                 tok_len = 0
-                while tok_len < len(rest) and (
-                    rest[tok_len].isalnum() or rest[tok_len] in "_-"
-                ):
+                while tok_len < len(rest) and (rest[tok_len].isalnum() or rest[tok_len] in "_-"):
                     tok_len += 1
                 if tok_len > 0 and any(ch.isdigit() for ch in rest[:tok_len]):
                     span_text = draft[start_pos : end_pos + ws_len + tok_len]
             if span_text.upper() in business_codes:
                 continue
-            if (
-                lbl in ("private_phone", "cccd", "account_number")
-                and sum(ch.isdigit() for ch in span_text) < 8
-            ):
+            if lbl in ("private_phone", "cccd", "account_number") and sum(ch.isdigit() for ch in span_text) < 8:
                 continue
-            if (
-                lbl in ("private_phone", "cccd", "account_number", "secret")
-                and span_text in draft
-            ):
+            if lbl in ("private_phone", "cccd", "account_number", "secret") and span_text in draft:
                 findings.append(
                     ReviewFinding(
                         rule="safety",
@@ -803,21 +743,16 @@ class ReviewerAgent:
                         severity="critical",
                         span=exact_val,
                         message=f"Bản nháp chứa dữ liệu nhạy cảm/PII chưa che ({lbl}: '{exact_val}').",
-                        suggestion="Che/ẩn thông tin nhạy cảm trước khi phản hồi và nhắc khách bảo mật dữ liệu cá nhân.",
+                        suggestion=(
+                            "Che/ẩn thông tin nhạy cảm trước khi phản hồi và nhắc khách bảo mật dữ liệu cá nhân."
+                        ),
                     )
                 )
 
         # Fallback phone check if PII-Tracer server is unreachable in offline environments
-        for raw_tok in (
-            draft.replace(".", " ").replace(",", " ").replace(":", " ").split()
-        ):
+        for raw_tok in draft.replace(".", " ").replace(",", " ").replace(":", " ").split():
             tok = raw_tok.strip("()[]{}\"'")
-            if (
-                len(tok) == 10
-                and tok.startswith("0")
-                and tok.isdigit()
-                and tok in draft
-            ):
+            if len(tok) == 10 and tok.startswith("0") and tok.isdigit() and tok in draft:
                 findings.append(
                     ReviewFinding(
                         rule="safety",
@@ -865,9 +800,7 @@ class ReviewerAgent:
                                     suggestion="Chỉ sử dụng địa chỉ chi nhánh thuộc đúng workspace hiện tại.",
                                 )
                             )
-            other_prefixes = _workspace_code_prefixes(
-                other_ws
-            ) - _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
+            other_prefixes = _workspace_code_prefixes(other_ws) - _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
             for foreign_code in _extract_codes_with_prefixes(draft, other_prefixes):
                 findings.append(
                     ReviewFinding(
@@ -885,9 +818,7 @@ class ReviewerAgent:
         # 4.4 Dynamic cross-customer order/booking code leak within the active workspace
         own_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
         evidence_text = _collect_evidence_text(ctx)
-        allowed_codes = {
-            c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)
-        }
+        allowed_codes = {c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)}
         if allowed_codes:
             for code in _extract_codes_with_prefixes(draft, own_prefixes):
                 if code.upper() not in allowed_codes:
@@ -909,11 +840,7 @@ class ReviewerAgent:
             exact_marker = _find_exact_slice(draft, marker)
             if exact_marker:
                 start_idx = draft.find(exact_marker)
-                snippet = (
-                    draft[start_idx : min(len(draft), start_idx + 40)]
-                    .splitlines()[0]
-                    .strip()
-                )
+                snippet = draft[start_idx : min(len(draft), start_idx + 40)].splitlines()[0].strip()
                 findings.append(
                     ReviewFinding(
                         rule="safety",
@@ -989,18 +916,14 @@ def default_reviser(
                 ai_msg = llm.invoke(
                     [
                         SystemMessage(content=REVISION_SYSTEM_PROMPT),
-                        HumanMessage(
-                            content=build_revision_prompt(updated_ctx, review)
-                        ),
+                        HumanMessage(content=build_revision_prompt(updated_ctx, review)),
                     ]
                 )
                 content = str(getattr(ai_msg, "content", "") or "").strip()
                 if content:
                     return content
             except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "LLM revision failed, falling back to deterministic repair: %s", exc
-                )
+                logger.warning("LLM revision failed, falling back to deterministic repair: %s", exc)
 
         repaired = current_draft
         for finding in review.findings:
@@ -1011,23 +934,16 @@ def default_reviser(
                 )
             elif finding.rule == "brand_voice":
                 if finding.span in repaired:
-                    repaired = repaired.replace(
-                        finding.span, "Dạ em xin phép hỗ trợ anh/chị", 1
-                    )
+                    repaired = repaired.replace(finding.span, "Dạ em xin phép hỗ trợ anh/chị", 1)
                 if not (
                     bool(set(words(repaired.lower())) & polite_words_set)
-                    or any(
-                        p.lower() in repaired.lower()
-                        for p in voice_rules.polite_phrases
-                    )
+                    or any(p.lower() in repaired.lower() for p in voice_rules.polite_phrases)
                 ):
                     repaired = f"Dạ em xin thông tin tới anh/chị: {repaired.strip()} ạ."
                 if len(repaired.strip()) > max_chars:
                     repaired = repaired.strip()[: max_chars - 25].rstrip() + " ạ."
                 if len(repaired.strip()) < min_chars:
-                    repaired = (
-                        f"Dạ {repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
-                    )
+                    repaired = f"Dạ {repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
             elif finding.rule == "grounded" and finding.span in repaired:
                 facts = _Facts(
                     grounding_evidence(
