@@ -18,16 +18,18 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import ValidationError
 
-from business_api.contract import RequestType
+from business_api.contract import BusinessMeta, Endpoint, RequestType
 from core.config import (
     AGENT_FILE,
     BRAND_VOICE_FILE,
@@ -38,6 +40,7 @@ from core.config import (
     WorkspaceAgentFile,
     load_agent_config,
     load_policy,
+    seal_secret,
     workspace_file,
 )
 from core.exceptions import BadRequestError, NotFoundError
@@ -45,12 +48,23 @@ from schemas.portal_config import (
     ApprovalThreshold,
     AssistantConfig,
     AssistantConfigView,
+    BusinessApiCapabilitiesView,
+    BusinessApiCheckResult,
+    BusinessApiExtraFieldView,
+    BusinessApiUpdate,
+    BusinessApiView,
     BusinessConfig,
     BusinessConfigView,
+    ConnectionCheck,
     WidgetConfigUpdate,
     WidgetConfigView,
     has_ai_notice,
 )
+from tools.api_client import BusinessApiClient
+from tools.schemas import build_arg_models
+from tools.workspace import invalidate_workspace, resolve_workspace_url
+
+logger = logging.getLogger("bizcare.services.portal_settings")
 
 _write_lock = threading.Lock()
 PUBLIC_KEY_PREFIX = "pk_live_"
@@ -257,6 +271,179 @@ def save_business_config(workspace_id: str, cfg: BusinessConfig) -> BusinessConf
             yaml.safe_dump(policy, allow_unicode=True, sort_keys=False),
         )
     return get_business_config(workspace_id)
+
+
+# ---------------------------------------------------------------------------------------------- S7 business API
+def _capabilities_view(meta: BusinessMeta) -> BusinessApiCapabilitiesView:
+    """What /meta enables: the same build_arg_models() that decides which UC-03 tools the agent gets."""
+    extra_fields: list[BusinessApiExtraFieldView] = []
+    if meta.booking is not None:
+        extra_fields = [
+            BusinessApiExtraFieldView(
+                name=f.name,
+                label=f.label,
+                type=str(getattr(f.type, "value", f.type)),
+                required=f.required,
+                choices=f.choices,
+                description=f.description,
+            )
+            for f in meta.booking.extra_fields
+        ]
+    return BusinessApiCapabilitiesView(
+        has_order=meta.order is not None,
+        has_booking=meta.booking is not None,
+        has_stock=meta.stock is not None,
+        request_types=[str(t.value) for t in meta.request_types],
+        enabled_tools=[str(ep.value) for ep in build_arg_models(meta).keys()],
+        booking_extra_fields=extra_fields,
+    )
+
+
+def _business_api_client(url: str, *, timeout: float, token: str | None) -> BusinessApiClient:
+    """One-shot client for the portal "check & sync" action (no retries: the owner is waiting)."""
+    return BusinessApiClient(url, timeout=timeout, max_retries=0, token=token)
+
+
+def _saved_meta(workspace_id: str) -> BusinessMeta | None:
+    """meta.json of the workspace as a validated /meta, or None when absent/invalid."""
+    try:
+        path = _path(workspace_id, META_FILE_NAME)
+    except NotFoundError:
+        return None
+    if not path.is_file():
+        return None
+    try:
+        return BusinessMeta.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def get_business_api_config(workspace_id: str) -> BusinessApiView:
+    agent_file = read_agent_file(workspace_id)
+    url = agent_file.get("business_api_url") or resolve_workspace_url(workspace_id)
+    token_saved = bool(agent_file.get("business_api_token"))
+    meta = _saved_meta(workspace_id)
+    return BusinessApiView(
+        connected=bool(url),
+        business_api_url=str(url) if url else None,
+        token_saved=token_saved,
+        meta_synced=meta is not None,
+        api_profile=_api_profile(workspace_id) if meta is not None else {},
+        capabilities=_capabilities_view(meta) if meta is not None else None,
+    )
+
+
+def save_business_api_config(workspace_id: str, payload: BusinessApiUpdate) -> BusinessApiView:
+    """Write the address / key into agent.yaml, seal the key, and drop the cached Workspace so the next turn uses it."""
+    updates: dict[str, Any] = {"business_api_url": payload.business_api_url}
+    if payload.business_api_url is None:
+        # Disconnected: the key is useless without an address, and the saved /meta no longer describes it.
+        updates["business_api_token"] = None
+        _path(workspace_id, META_FILE_NAME).unlink(missing_ok=True)
+    elif payload.clear_token:
+        updates["business_api_token"] = None
+    elif payload.business_api_token:
+        updates["business_api_token"] = seal_secret(payload.business_api_token)
+    update_agent_file(workspace_id, updates)
+    invalidate_workspace(workspace_id)
+    return get_business_api_config(workspace_id)
+
+
+def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
+    """Call the business's GET /meta; on full success save it as meta.json so the agent works from it offline."""
+    checked_at = datetime.now(UTC).isoformat()
+    url = resolve_workspace_url(workspace_id)
+    meta = _saved_meta(workspace_id)
+    if not url:
+        return BusinessApiCheckResult(
+            ok=False,
+            checked_at=checked_at,
+            checks=[
+                ConnectionCheck(
+                    key="url_configured",
+                    label="Đã cấu hình địa chỉ Business API",
+                    ok=False,
+                    detail="Chưa có địa chỉ Business API",
+                ),
+                ConnectionCheck(
+                    key="reachable",
+                    label="Gọi được /meta",
+                    ok=False,
+                    detail="Chưa có địa chỉ nên chưa gọi được",
+                ),
+                ConnectionCheck(
+                    key="contract_valid",
+                    label="/meta đúng chuẩn hợp đồng v1",
+                    ok=False,
+                    detail="Chưa kiểm tra được",
+                ),
+            ],
+            capabilities=_capabilities_view(meta) if meta is not None else None,
+            api_profile=_api_profile(workspace_id) if meta is not None else {},
+        )
+
+    # Never log or return the key: only the base address (without any query string) is reported.
+    base = url.split("?", 1)[0]
+    cfg = load_agent_config(workspace_id)
+    client = _business_api_client(url, timeout=cfg.tool_timeout_seconds, token=cfg.business_api_token)
+    try:
+        resp = client.get(f"/{Endpoint.META}")
+    finally:
+        client.close()
+
+    url_check = ConnectionCheck(
+        key="url_configured",
+        label="Đã cấu hình địa chỉ Business API",
+        ok=True,
+        detail=base,
+    )
+    reachable = resp.ok and isinstance(resp.data, dict)
+    reachable_check = ConnectionCheck(
+        key="reachable",
+        label="Gọi được /meta",
+        ok=reachable,
+        detail=base if reachable else (resp.message or "Không gọi được /meta"),
+    )
+
+    checked_meta: BusinessMeta | None = None
+    contract_detail = ""
+    if not reachable:
+        contract_detail = "Chưa gọi được /meta nên chưa kiểm tra"
+    else:
+        try:
+            candidate = BusinessMeta.model_validate(resp.data)
+        except ValidationError as exc:
+            contract_detail = f"/meta sai chuẩn: {str(exc).splitlines()[0]}"
+        else:
+            if candidate.workspace_id != workspace_id:
+                # Another tenant's API: never overwrite this workspace's meta.json with it.
+                contract_detail = f"/meta trả về workspace '{candidate.workspace_id}' không khớp '{workspace_id}'"
+            else:
+                checked_meta = candidate
+    contract_ok = checked_meta is not None
+    contract_check = ConnectionCheck(
+        key="contract_valid",
+        label="/meta đúng chuẩn hợp đồng v1",
+        ok=contract_ok,
+        detail="" if contract_ok else contract_detail,
+    )
+    checks = [url_check, reachable_check, contract_check]
+
+    if contract_ok and checked_meta is not None:
+        _write_atomic(
+            _path(workspace_id, META_FILE_NAME),
+            json.dumps(checked_meta.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+        )
+        invalidate_workspace(workspace_id)
+        meta = checked_meta
+
+    return BusinessApiCheckResult(
+        ok=all(c.ok for c in checks),
+        checked_at=checked_at,
+        checks=checks,
+        capabilities=_capabilities_view(meta) if meta is not None else None,
+        api_profile=_api_profile(workspace_id) if meta is not None else {},
+    )
 
 
 # ---------------------------------------------------------------------------------------------- S8 widget

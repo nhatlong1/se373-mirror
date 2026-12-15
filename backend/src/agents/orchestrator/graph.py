@@ -46,6 +46,7 @@ from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
 from tools.grounding import find_ungrounded_facts, grounding_evidence
+from tools.workspace import WorkspaceUnavailable
 from utils.text import mask_phones
 
 from .policy import review_reason
@@ -78,15 +79,19 @@ REJECTED_REPLY = (
     "Dạ nhân viên của tiệm sẽ liên hệ trực tiếp với anh/chị để hỗ trợ yêu cầu này ạ. "
     "Em cảm ơn anh/chị đã kiên nhẫn chờ."
 )
+# UC-03 hạ cấp khi không đọc được /meta của doanh nghiệp: khách vẫn được trả lời và để lại SĐT cho nhân viên.
+WORKSPACE_UNAVAILABLE_REPLY = (
+    "Dạ hiện hệ thống tra cứu thông tin của doanh nghiệp đang tạm bảo trì nên em chưa tra cứu được ngay ạ. "
+    "Anh/chị vui lòng để lại số điện thoại (kèm mã đơn hoặc mã lịch hẹn nếu có) để nhân viên liên hệ hỗ trợ "
+    "trực tiếp cho mình nhé ạ."
+)
 
 
 class TurnState(TypedDict, total=False):
     workspace_id: str
     session_id: str
     run_id: str
-    message_masked: (
-        str  # chỉ bản đã che PII được lưu vào checkpoint; bản gốc nằm trong _inputs
-    )
+    message_masked: str  # chỉ bản đã che PII được lưu vào checkpoint; bản gốc nằm trong _inputs
     awaiting_confirmation: bool
     intent: dict[str, Any] | None
     uc01_reply: str | None
@@ -135,9 +140,7 @@ def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> Non
     try:
         default_trace_writer(workspace_id, record)
     except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng/làm sập lượt chat
-        logger.warning(
-            "Cannot write workflow trace %s: %s", record.get("run_id"), exc
-        )
+        logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
 
 
 def submit_trace_write(workspace_id: str, record: dict[str, Any]) -> bool:
@@ -183,18 +186,10 @@ NODE_STATUS_LABELS: dict[str, str] = {
 }
 
 
-def skills_used(
-    nodes: list[dict[str, Any]], details: dict[str, Any]
-) -> list[dict[str, str]]:
-    out = [
-        {"skill": NODE_SKILLS[n["node"]], "node": n["node"]}
-        for n in nodes
-        if n.get("node") in NODE_SKILLS
-    ]
+def skills_used(nodes: list[dict[str, Any]], details: dict[str, Any]) -> list[dict[str, str]]:
+    out = [{"skill": NODE_SKILLS[n["node"]], "node": n["node"]} for n in nodes if n.get("node") in NODE_SKILLS]
     touched_ticket = any(
-        isinstance(o, dict)
-        and isinstance(o.get("data"), dict)
-        and "ticket" in o["data"]
+        isinstance(o, dict) and isinstance(o.get("data"), dict) and "ticket" in o["data"]
         for o in details.get("tool_outputs") or []
     )
     if touched_ticket:
@@ -219,9 +214,7 @@ def workflow_trace(
     """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
     details = state.get("details") or {}
     intent = dict(state.get("intent") or {})
-    intent["entities"] = {
-        k: v for k, v in (intent.get("entities") or {}).items() if v
-    }  # bỏ trường rỗng
+    intent["entities"] = {k: v for k, v in (intent.get("entities") or {}).items() if v}  # bỏ trường rỗng
     record: dict[str, Any] = {
         "run_id": run_id,
         "node": "workflow",
@@ -231,11 +224,7 @@ def workflow_trace(
         "total_latency_ms": latency_ms,
         "input_message": message,
         "handler": state.get("handler", ""),
-        "intent": {
-            k: intent.get(k)
-            for k in INTENT_TRACE_KEYS
-            if intent.get(k) not in (None, [], {})
-        },
+        "intent": {k: intent.get(k) for k in INTENT_TRACE_KEYS if intent.get(k) not in (None, [], {})},
         "tool_calls": [],
         "tool_calls_count": int(details.get("tool_calls_count", 0)),
         "review": {
@@ -259,21 +248,16 @@ def workflow_trace(
         record["uc08_review"] = details["uc08_review"]
         record["review_verdict"] = details["uc08_review"].get("final_verdict")
         record["send_permitted"] = bool(
-            details["uc08_review"].get("final_verdict") == "approve"
-            or state.get("agent_halted")
+            details["uc08_review"].get("final_verdict") == "approve" or state.get("agent_halted")
         )
     elif state.get("send_permitted") is not None:
         record["send_permitted"] = bool(state["send_permitted"])
     compaction = details.get("compaction") or {}
     if compaction.get("compacted") or compaction.get("rejected"):
-        record["compaction"] = (
-            compaction  # UC-06: context compaction happened (or was rejected) this turn
-        )
+        record["compaction"] = compaction  # UC-06: context compaction happened (or was rejected) this turn
     rag = details.get("rag")
     if rag:
-        titles = {
-            c.get("doc_id"): c.get("title") for c in details.get("citations") or []
-        }
+        titles = {c.get("doc_id"): c.get("title") for c in details.get("citations") or []}
         record["retrieval"] = {
             "no_info": rag.get("no_info"),
             "reason": rag.get("reason"),
@@ -285,9 +269,7 @@ def workflow_trace(
                     "version": d.get("version"),
                     "title": titles.get(d.get("doc_id")) or d.get("section"),
                     "section": d.get("section"),
-                    "score": round(float(d["dense_score"]), 3)
-                    if d.get("dense_score") is not None
-                    else d.get("score"),
+                    "score": round(float(d["dense_score"]), 3) if d.get("dense_score") is not None else d.get("score"),
                 }
                 for d in rag.get("retrieved") or []
             ],
@@ -295,9 +277,7 @@ def workflow_trace(
                 {
                     "doc_id": c.get("doc_id"),
                     "title": c.get("title"),
-                    "section": display_section(
-                        c.get("title") or "", c.get("section") or ""
-                    ),
+                    "section": display_section(c.get("title") or "", c.get("section") or ""),
                     "quote": c.get("quote"),
                 }
                 for c in details.get("citations") or []
@@ -318,9 +298,7 @@ def intent_hint(intent: dict[str, Any] | None) -> str | None:
         f"route={intent.get('route')}",
     ]
     if intent.get("missing_fields"):
-        parts.append(
-            f"missing_fields={intent['missing_fields']} (hỏi khách đúng các trường này)"
-        )
+        parts.append(f"missing_fields={intent['missing_fields']} (hỏi khách đúng các trường này)")
     if entities:
         parts.append(f"entities={entities}")
     return "; ".join(parts)
@@ -473,9 +451,7 @@ class BizCareOrchestrator:
         return g.compile(checkpointer=self._checkpointer)
 
     def _config(self, session_id: str, run_id: str) -> dict[str, Any]:
-        thread = (
-            f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
-        )
+        thread = f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
         return {"configurable": {"thread_id": thread}}
 
     # ------------------------------------------------------------------ public API
@@ -538,9 +514,7 @@ class BizCareOrchestrator:
             is_resumed=is_resumed,
         )
 
-    def decide(
-        self, review_id: str, decision: str, reply: str | None = None, note: str = ""
-    ) -> Review:
+    def decide(self, review_id: str, decision: str, reply: str | None = None, note: str = "") -> Review:
         """Staff settle a pending turn: approve | edit | reject. The graph resumes from the await_review node."""
         review = self.reviews.get(review_id)
         if review is None or review.workspace_id != self.workspace_id:
@@ -553,9 +527,7 @@ class BizCareOrchestrator:
             raise ValueError("Sửa câu trả lời thì phải gửi kèm nội dung mới (reply)")
         config = self._config(review.session_id, review.run_id)
         if not self._is_paused(config):
-            raise ValueError(
-                f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt"
-            )
+            raise ValueError(f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt")
         try:
             self.graph.invoke(
                 Command(
@@ -599,9 +571,7 @@ class BizCareOrchestrator:
         try:
             self._trace_writer(self.workspace_id, record)
         except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
-            logger.warning(
-                "Cannot write workflow trace %s: %s", record.get("run_id"), exc
-            )
+            logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
 
     def take_updates(self, session_id: str) -> list[Review]:
         """Staff-approved replies that the customer's widget has not received yet."""
@@ -615,16 +585,10 @@ class BizCareOrchestrator:
     def _load_context(self, state: TurnState) -> dict[str, Any]:
         session = state["session_id"]
         conv = self.memory.load_state(session)
-        humans = [
-            str(m.content)
-            for m in self.memory.load_messages(session)
-            if isinstance(m, HumanMessage)
-        ]
+        humans = [str(m.content) for m in self.memory.load_messages(session) if isinstance(m, HumanMessage)]
         self._input(state)["history"] = humans[-HISTORY_TURNS:]
         return {
-            "awaiting_confirmation": bool(
-                conv.next_step and conv.next_step.startswith("awaiting_confirmation")
-            ),
+            "awaiting_confirmation": bool(conv.next_step and conv.next_step.startswith("awaiting_confirmation")),
             "intent": None,
             "uc01_reply": None,
             "decision": None,
@@ -734,18 +698,32 @@ class BizCareOrchestrator:
         }
 
     def _uc03(self, state: TurnState) -> dict[str, Any]:
-        agent = self._uc03_factory(self.workspace_id)
-        out = agent.run(
-            message=self._input(state)["message"],
-            session_id=state["session_id"],
-            run_id=state["run_id"],
-            intent_hint=intent_hint(state.get("intent")),
-            intent_result=state.get("intent"),
-        )
-        awaiting = bool(
-            (self.memory.load_state(state["session_id"]).next_step or "").startswith(
-                "awaiting_confirmation"
+        try:
+            agent = self._uc03_factory(self.workspace_id)
+            out = agent.run(
+                message=self._input(state)["message"],
+                session_id=state["session_id"],
+                run_id=state["run_id"],
+                intent_hint=intent_hint(state.get("intent")),
+                intent_result=state.get("intent"),
             )
+        except WorkspaceUnavailable as exc:
+            # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
+            # and keep the turn in memory instead of failing the request with a 500.
+            logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
+            reply = WORKSPACE_UNAVAILABLE_REPLY
+            self._remember_turn(state, reply)
+            return {
+                "handler": "uc03",
+                "draft": reply,
+                "details": {
+                    "tool_calls_count": 0,
+                    "tool_outputs": [],
+                    "workspace_unavailable": True,
+                },
+            }
+        awaiting = bool(
+            (self.memory.load_state(state["session_id"]).next_step or "").startswith("awaiting_confirmation")
         )
         return {
             "handler": "uc03",
@@ -899,9 +877,7 @@ class BizCareOrchestrator:
         return {"reply": final}
 
     def _input(self, state: TurnState) -> dict[str, Any]:
-        return self._inputs.setdefault(
-            state["run_id"], {"message": state.get("message_masked", ""), "history": []}
-        )
+        return self._inputs.setdefault(state["run_id"], {"message": state.get("message_masked", ""), "history": []})
 
     # ------------------------------------------------------------------ memory helpers (UC-06)
     def _remember_turn(self, state: TurnState, reply: str) -> None:
@@ -932,11 +908,7 @@ class BizCareOrchestrator:
         candidates = {old, str(sanitize_message(AIMessage(content=old)).content)}
         for i in range(len(messages) - 1, -1, -1):
             m = messages[i]
-            if (
-                isinstance(m, AIMessage)
-                and not m.tool_calls
-                and str(m.content) in candidates
-            ):
+            if isinstance(m, AIMessage) and not m.tool_calls and str(m.content) in candidates:
                 messages[i] = AIMessage(content=new)
                 break
         else:

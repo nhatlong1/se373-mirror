@@ -41,6 +41,49 @@ export interface BusinessConfigView extends BusinessConfig {
   api_profile: ApiProfile;
 }
 
+/** One dynamic input declared by `/meta` for `create_booking` (e.g. "Số người", "Loại hoa"). */
+export interface BusinessApiExtraFieldView {
+  name: string;
+  label: string;
+  type: string;
+  required: boolean;
+  choices?: string[] | null;
+  description?: string | null;
+}
+
+export interface BusinessApiCapabilitiesView {
+  has_order: boolean;
+  has_booking: boolean;
+  has_stock: boolean;
+  request_types: string[];
+  enabled_tools: string[];
+  booking_extra_fields: BusinessApiExtraFieldView[];
+}
+
+export interface BusinessApiView {
+  connected: boolean;
+  business_api_url: string | null;
+  token_saved: boolean;
+  meta_synced: boolean;
+  api_profile: ApiProfile;
+  capabilities: BusinessApiCapabilitiesView | null;
+}
+
+export interface BusinessApiUpdate {
+  business_api_url: string | null;
+  /** Write-only: sent once, sealed server-side, never returned. */
+  business_api_token?: string | null;
+  clear_token?: boolean;
+}
+
+export interface BusinessApiCheckResult {
+  ok: boolean;
+  checked_at: string;
+  checks: ConnectionCheck[];
+  capabilities: BusinessApiCapabilitiesView | null;
+  api_profile: ApiProfile;
+}
+
 // S8
 export interface WidgetConfigView {
   workspace_id: string;

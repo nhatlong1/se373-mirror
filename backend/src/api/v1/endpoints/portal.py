@@ -2,6 +2,8 @@
 
 S6  GET/PUT  /portal/assistant            assistant name, greeting (must say AI), brand voice, staff hours
 S7  GET/PUT  /portal/business             business info + relevance / retention / approval thresholds
+    GET/PUT  /portal/business-api         base address + API key (write-only, sealed) of the Business API
+    POST     /portal/business-api/check   call /meta, validate it, and sync it as meta.json
 S8  GET/PUT  /portal/widget               public key + domain allowlist; POST /portal/widget/rotate-key
 S9  GET/PUT/DELETE /portal/fanpage        fanpage id + page token (write-only, sealed server-side)
     POST /portal/fanpage/check | /subscribe | /webhook-self-test
@@ -30,6 +32,9 @@ from schemas.common import TenantContext
 from schemas.portal_config import (
     AssistantConfig,
     AssistantConfigView,
+    BusinessApiCheckResult,
+    BusinessApiUpdate,
+    BusinessApiView,
     BusinessConfig,
     BusinessConfigView,
     ConnectionCheck,
@@ -80,6 +85,49 @@ def put_business(payload: BusinessConfig, owner: Owner, tenant: Tenant) -> Busin
     saved = portal_settings.save_business_config(tenant.workspace_id, payload)
     logger.info("Business config of %s updated by %s", tenant.workspace_id, owner.username)
     return saved
+
+
+@router.get(
+    "/business-api",
+    response_model=BusinessApiView,
+    summary="S7: trạng thái kết nối Business API của doanh nghiệp",
+)
+def get_business_api(owner: Owner, tenant: Tenant) -> BusinessApiView:
+    return portal_settings.get_business_api_config(tenant.workspace_id)
+
+
+@router.put(
+    "/business-api",
+    response_model=BusinessApiView,
+    summary="S7: lưu địa chỉ + khoá Business API (khoá được mã hoá phía server)",
+)
+def put_business_api(payload: BusinessApiUpdate, owner: Owner, tenant: Tenant) -> BusinessApiView:
+    saved = portal_settings.save_business_api_config(tenant.workspace_id, payload)
+    # Only the workspace, the owner and the connection state: never the key, never the address.
+    logger.info(
+        "Business API of %s saved by %s (connected=%s, token_saved=%s)",
+        tenant.workspace_id,
+        owner.username,
+        saved.connected,
+        saved.token_saved,
+    )
+    return saved
+
+
+@router.post(
+    "/business-api/check",
+    response_model=BusinessApiCheckResult,
+    summary="S7: kiểm tra /meta của doanh nghiệp và đồng bộ",
+)
+def check_business_api(owner: Owner, tenant: Tenant) -> BusinessApiCheckResult:
+    result = portal_settings.check_and_sync_business_api(tenant.workspace_id)
+    logger.info(
+        "Business API check of %s by %s: ok=%s",
+        tenant.workspace_id,
+        owner.username,
+        result.ok,
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------------------------- S8

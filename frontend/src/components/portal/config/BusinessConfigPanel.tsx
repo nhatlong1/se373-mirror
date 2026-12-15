@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
-import { ApprovalThreshold, BusinessConfigView, RequestType } from "@/types/portalConfig";
+import { ApprovalThreshold, BusinessApiView, BusinessConfigView, RequestType } from "@/types/portalConfig";
+import { BusinessApiCard } from "./BusinessApiCard";
 import { Field, LoadingRow, Notice, Panel, inputClass } from "./shared";
 
 const REQUEST_TYPES: { type: RequestType; label: string }[] = [
@@ -31,16 +32,29 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [apiView, setApiView] = useState<BusinessApiView | null>(null);
+
+  /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
+  const reloadBusiness = useCallback(async () => {
+    const cfg = await portalConfigService.getBusiness(workspaceId);
+    setForm({ ...cfg, approval_thresholds: withAllTypes(cfg.approval_thresholds) });
+  }, [workspaceId]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setNotice(null);
+    setApiView(null);
     portalConfigService
       .getBusiness(workspaceId)
       .then((cfg) => !cancelled && setForm({ ...cfg, approval_thresholds: withAllTypes(cfg.approval_thresholds) }))
       .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
       .finally(() => !cancelled && setLoading(false));
+    // The Business API block is independent: a failure here must not block the main form.
+    portalConfigService
+      .getBusinessApi(workspaceId)
+      .then((v) => !cancelled && setApiView(v))
+      .catch(() => !cancelled && setApiView(null));
     return () => {
       cancelled = true;
     };
@@ -91,18 +105,18 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     }
   };
 
-  const api = form.api_profile || {};
   return (
-    <Panel
-      title="Cấu hình doanh nghiệp & ngưỡng"
-      description="Thông tin hiển thị cho khách và các ngưỡng chủ doanh nghiệp tự đặt: độ liên quan của kho tri thức, hạn lưu hồ sơ khách, ngưỡng duyệt yêu cầu liên quan tới tiền."
-      actions={
-        <Button onClick={save} disabled={saving || Object.keys(errors).length > 0}>
-          {saving ? "Đang lưu..." : "Lưu cấu hình"}
-        </Button>
-      }
-    >
-      <div className="grid lg:grid-cols-[1fr_320px] gap-6">
+    <div className="space-y-6">
+      <BusinessApiCard key={workspaceId} workspaceId={workspaceId} view={apiView} onViewChange={setApiView} onSynced={reloadBusiness} />
+      <Panel
+        title="Cấu hình doanh nghiệp & ngưỡng"
+        description="Thông tin hiển thị cho khách và các ngưỡng chủ doanh nghiệp tự đặt: độ liên quan của kho tri thức, hạn lưu hồ sơ khách, ngưỡng duyệt yêu cầu liên quan tới tiền."
+        actions={
+          <Button onClick={save} disabled={saving || Object.keys(errors).length > 0}>
+            {saving ? "Đang lưu..." : "Lưu cấu hình"}
+          </Button>
+        }
+      >
         <div className="space-y-5">
           {notice && (
             <Notice kind={notice.kind} onClose={() => setNotice(null)}>
@@ -201,26 +215,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
             </div>
           </div>
         </div>
-
-        <aside className="rounded-xl border border-edgeHair bg-surface-subtle p-4 text-xs space-y-2 h-fit">
-          <div className="font-semibold text-ink">Thông tin từ API nghiệp vụ (chỉ đọc)</div>
-          <p className="text-ink-mute">Trợ lý lấy chi nhánh, ngành và múi giờ từ thông tin doanh nghiệp.</p>
-          <dl className="space-y-1">
-            <div><dt className="inline text-ink-mute">Tên: </dt><dd className="inline text-ink">{api.name || "—"}</dd></div>
-            <div><dt className="inline text-ink-mute">Ngành: </dt><dd className="inline text-ink">{api.industry || "—"}</dd></div>
-            <div><dt className="inline text-ink-mute">Múi giờ: </dt><dd className="inline text-ink">{api.timezone || "—"}</dd></div>
-          </dl>
-          {api.locations && api.locations.length > 0 && (
-            <ul className="list-disc pl-4 space-y-1 text-ink-soft">
-              {api.locations.map((loc) => (
-                <li key={loc.id}>
-                  <span className="font-semibold text-ink">{loc.name}</span>: {loc.address}
-                </li>
-              ))}
-            </ul>
-          )}
-        </aside>
-      </div>
-    </Panel>
+      </Panel>
+    </div>
   );
 }
