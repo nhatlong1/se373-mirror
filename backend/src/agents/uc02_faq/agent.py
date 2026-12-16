@@ -44,7 +44,7 @@ NO_INFO_REPLY = (
     "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
 )
 
-TOP_K = 5  # Number of chunks returned (Recall@5) and passed to the LLM so all citations stay within top-5.
+TOP_K = 10  # Number of chunks returned and passed to the LLM so all citations stay within top-10.
 SHORT_FOLLOWUP_WORDS = 5
 
 # Some OpenAI-compatible proxies ignore the structured-output response_format and return the JSON

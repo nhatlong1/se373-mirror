@@ -7,7 +7,7 @@ export const CHAT_CONSTANTS = {
   /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
   WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
-  API_TIMEOUT_MS: 120000,
+  API_TIMEOUT_MS: 1200000,
   /** Số ký tự tối đa của một tin khách gửi */
   MAX_MESSAGE_LENGTH: 1000,
   /** Maximum number of messages kept in localStorage */
@@ -35,7 +35,7 @@ export const STAFF_UI_TEXT = {
   LOGIN_TITLE: "Đăng nhập Staff Inbox",
   LOGIN_SUBTITLE: "Dành cho nhân viên CSKH hoặc chủ doanh nghiệp.",
   USERNAME_LABEL: "Tên đăng nhập",
-  PASSWORD_LABEL: "Mật khẩu",
+  PASSWORD_LABEL: "Mật khẩu", // pragma: allowlist secret
   LOGIN_BUTTON: "Đăng nhập",
   LOGGING_IN: "Đang đăng nhập...",
   LOGIN_FAILED: "Đăng nhập thất bại",
