@@ -54,7 +54,7 @@ from .prompt import (
     extract_brand_voice_rules,
     extract_policy_rules,
     load_workspace_brand_voice,
-    load_workspace_meta_summary,
+    load_workspace_meta_summary_offline,
     load_workspace_policy,
 )
 
@@ -86,6 +86,26 @@ OFF_PURPOSE_MARKERS: tuple[str, ...] = (
     "```python",
     "```sql",
     "```javascript",
+)
+
+# Deterministic platform fallback replies containing zero customer PII: skip remote PII-Tracer.
+_STATIC_SAFE_REPLIES: frozenset[str] = frozenset(
+    {
+        SAFE_FALLBACK_REPLY.strip(),
+        (
+            "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "
+            "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
+        ),
+        (
+            "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "
+            "Anh/chị cần tra cứu đơn hàng, lịch hẹn hoặc muốn em ghi nhận yêu cầu cho nhân viên thì cứ nhắn em nhé."
+        ),
+        (
+            "Dạ hiện hệ thống tra cứu thông tin của doanh nghiệp đang tạm bảo trì nên em chưa tra cứu được ngay ạ. "
+            "Anh/chị vui lòng để lại số điện thoại (kèm mã đơn hoặc mã lịch hẹn nếu có) để nhân viên liên hệ hỗ trợ "
+            "trực tiếp cho mình nhé ạ."
+        ),
+    }
 )
 
 
@@ -146,17 +166,24 @@ def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
     return draft[: min(len(draft), 80)]
 
 
-def _workspace_code_prefixes(workspace_id: str, policy: dict[str, Any] | None = None) -> set[str]:
+def _workspace_code_prefixes(
+    workspace_id: str,
+    policy: dict[str, Any] | None = None,
+    *,
+    meta: dict[str, Any] | None = None,
+) -> set[str]:
     """Derive code prefixes dynamically from workspace `/meta` and `policy.yaml`."""
     prefixes: set[str] = set()
-    pol = policy if policy is not None else load_workspace_policy(workspace_id)
+    pol = policy if policy is not None else load_workspace_policy(workspace_id, include_meta=(meta is None))
     for key, val in pol.items():
         if key.endswith("_code_prefix") and isinstance(val, str) and val.strip():
             prefixes.add(val.strip().upper())
 
-    meta = pol.get("workspace_meta") or load_workspace_meta_summary(workspace_id)
-    if isinstance(meta, dict):
-        for sec_obj in meta.values():
+    resolved_meta = (
+        meta if meta is not None else (pol.get("workspace_meta") or load_workspace_meta_summary_offline(workspace_id))
+    )
+    if isinstance(resolved_meta, dict):
+        for sec_obj in resolved_meta.values():
             if isinstance(sec_obj, dict) and "code_example" in sec_obj:
                 example = str(sec_obj.get("code_example") or "")
                 letters = "".join(ch for ch in example if ch.isalpha()).upper()
@@ -667,7 +694,8 @@ class ReviewerAgent:
                 )
 
         # 4.2 Unmasked PII detection via PII-Tracer (`detect_pii` + `detect_sensitive_pii`)
-        pii_spans = detect_pii(draft)
+        # Fast path: static platform fallback constants contain zero customer PII.
+        pii_spans = [] if draft.strip() in _STATIC_SAFE_REPLIES else detect_pii(draft)
         for s in pii_spans:
             lbl = s.get("label")
             span_text = str(s.get("text") or "").strip()
@@ -763,9 +791,11 @@ class ReviewerAgent:
                     )
                 )
 
-        # 4.3 Dynamic cross-workspace data leak check (scales to any registered workspace)
+        # 4.3 Dynamic cross-workspace data leak check (scales to any registered workspace).
+        # Offline-only metadata lookup: never block one tenant's turn on another tenant's slow/down API.
+        own_base_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
         for other_ws in _known_workspace_ids(ctx.workspace_id):
-            other_meta = load_workspace_meta_summary(other_ws)
+            other_meta = load_workspace_meta_summary_offline(other_ws)
             other_name = str(other_meta.get("name") or "").strip()
             if other_name:
                 exact_name = _find_exact_slice(draft, other_name)
@@ -800,7 +830,8 @@ class ReviewerAgent:
                                     suggestion="Chỉ sử dụng địa chỉ chi nhánh thuộc đúng workspace hiện tại.",
                                 )
                             )
-            other_prefixes = _workspace_code_prefixes(other_ws) - _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
+            other_policy = load_workspace_policy(other_ws, include_meta=False)
+            other_prefixes = _workspace_code_prefixes(other_ws, other_policy, meta=other_meta) - own_base_prefixes
             for foreign_code in _extract_codes_with_prefixes(draft, other_prefixes):
                 findings.append(
                     ReviewFinding(
@@ -816,7 +847,7 @@ class ReviewerAgent:
                 )
 
         # 4.4 Dynamic cross-customer order/booking code leak within the active workspace
-        own_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
+        own_prefixes = own_base_prefixes
         evidence_text = _collect_evidence_text(ctx)
         allowed_codes = {c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)}
         if allowed_codes:

@@ -125,15 +125,44 @@ def load_workspace_meta_summary(workspace_id: str) -> dict[str, Any]:
     return {"workspace_id": workspace_id}
 
 
-def load_workspace_policy(workspace_id: str) -> dict[str, Any]:
-    """Load `policy.yaml` (with `/meta` attached) in read-only mode for any `workspace_id`.
+def load_workspace_meta_summary_offline(workspace_id: str) -> dict[str, Any]:
+    """Read another workspace's metadata without making any network HTTP call.
+
+    Uses the in-memory `tools.workspace._loaded` cache first, then local `meta.json`, then
+    `minimal_meta` (same offline-friendly pattern as `tools.workspace.known_workspace_names`).
+    Prevents one unreachable tenant's Business API from stalling every other tenant's reviews.
+    """
+    try:
+        from tools.workspace import _loaded, _local_meta_or_minimal
+
+        if workspace_id in _loaded:
+            return _loaded[workspace_id].meta.model_dump(mode="json")
+        meta = _local_meta_or_minimal(workspace_id)
+        if meta is not None:
+            return meta.model_dump(mode="json")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        path = workspace_file(workspace_id, META_FILE_NAME)
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except (ConfigError, OSError, ValueError):
+        pass
+    return {"workspace_id": workspace_id}
+
+
+def load_workspace_policy(workspace_id: str, *, include_meta: bool = True) -> dict[str, Any]:
+    """Load `policy.yaml` (with `/meta` attached when `include_meta=True`) in read-only mode for any `workspace_id`.
 
     Unknown / not-yet-provisioned ids (e.g. a test id) give `{}` instead of raising.
     """
     data: dict[str, Any] = {}
-    meta_summary = load_workspace_meta_summary(workspace_id)
-    if meta_summary:
-        data["workspace_meta"] = meta_summary
+    if include_meta:
+        meta_summary = load_workspace_meta_summary(workspace_id)
+        if meta_summary:
+            data["workspace_meta"] = meta_summary
     json_path = None
     try:
         json_path = workspace_file(workspace_id, "policy.json")

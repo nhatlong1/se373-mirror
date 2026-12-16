@@ -1,4 +1,4 @@
-"""Mask customers' sensitive information (pii_mask) with the PII-Tracer model — section 4.4 and UC-06 of the project brief.
+"""Mask customers' sensitive information (pii_mask) with the PII-Tracer model — §4.4 and UC-06.
 
 The brief requires: all data stored in memory / logs / traces must go through `pii_mask` FIRST, masking national ID
 numbers, bank card/account numbers, passwords, OTPs and detailed addresses (policy.yaml `pii_masking.fields`).
@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,7 @@ _ISO_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}")
 # sẵn trong assets/, chỉ cần numpy + tokenizers + safetensors, không cần PyTorch.
 # Đưa thư mục vendor vào sys.path NGAY LÚC IMPORT MODULE (không đợi đến lúc gọi hàm) để mọi
 # lệnh `import pii_tracer_client` từ đâu cũng chạy được, không phụ thuộc thứ tự import.
-_VENDOR_DIR = (
-    Path(__file__).resolve().parents[3] / "vendor"
-)  # backend/src/utils -> <repo>/vendor
+_VENDOR_DIR = Path(__file__).resolve().parents[3] / "vendor"  # backend/src/utils -> <repo>/vendor
 if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
     sys.path.insert(0, str(_VENDOR_DIR))
 
@@ -54,9 +53,7 @@ def _import_client():
 
 
 # Nhãn của PII-Tracer được coi là nhạy cảm cho đề tài này. CCCD là nhãn riêng của model VN.
-SENSITIVE_LABELS = frozenset(
-    {"cccd", "private_phone", "private_email", "private_person", "private_address"}
-)
+SENSITIVE_LABELS = frozenset({"cccd", "private_phone", "private_email", "private_person", "private_address"})
 # account_number: thẻ / tài khoản ngân hàng; secret: OTP / mật khẩu.
 LABEL_VI = {
     "cccd": "CCCD",
@@ -70,6 +67,30 @@ LABEL_VI = {
 
 _client = None  # nạp lười: đọc heads.safetensors + tokenizer một lần duy nhất
 _degraded = False  # đã cảnh báo hạ cấp chưa (chỉ cảnh báo một lần)
+_FAILURE_COOLDOWN_SECONDS = 60.0
+_cooldown_until = 0.0  # monotonic timestamp; > now => skip remote PII-Tracer after a timeout
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    """True when `exc` (or its cause chain) came from a socket/HTTP timeout."""
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, TimeoutError) or "timed out" in str(cur).lower():
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _in_cooldown() -> bool:
+    return _cooldown_until > 0.0 and time.monotonic() < _cooldown_until
+
+
+def _record_failure(exc: BaseException) -> None:
+    global _cooldown_until
+    if _is_timeout_error(exc):
+        _cooldown_until = time.monotonic() + _FAILURE_COOLDOWN_SECONDS
 
 
 def _placeholder(label: str) -> str:
@@ -79,21 +100,15 @@ def _placeholder(label: str) -> str:
 def _get_client():
     global _client
     if _client is None:
-        cfg = (
-            load_agent_config()
-        )  # PII_TRACER_URL / PII_TRACER_TIMEOUT (core/config.py)
-        _client = _import_client()(
-            endpoint=cfg.pii_tracer_url, timeout=cfg.pii_tracer_timeout_seconds
-        )
+        cfg = load_agent_config()  # PII_TRACER_URL / PII_TRACER_TIMEOUT (core/config.py)
+        _client = _import_client()(endpoint=cfg.pii_tracer_url, timeout=cfg.pii_tracer_timeout_seconds)
     return _client
 
 
 # Mã nghiệp vụ KHÔNG phải PII: mã đơn MMxxxx, đăng ký gói MSxxxx, lịch TVxxxx/BKSxxxx,
 # yêu cầu YCxxxx/RQxxxx, gói định kỳ GDxxxx, mã hội viên MBxxxx. Model đôi khi nhận nhầm
 # mã số thành account_number; che mã thì tra cứu/duyệt không còn chạy được, nên bỏ qua.
-_BUSINESS_CODE_RE = re.compile(
-    r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB|TCK|TK)(?:-[A-Za-z0-9]+)*-?\d{3,}\b", re.IGNORECASE
-)
+_BUSINESS_CODE_RE = re.compile(r"\b(?:MM|MS|TV|BKS|YC|RQ|GD|MB|TCK|TK)(?:-[A-Za-z0-9]+)*-?\d{3,}\b", re.IGNORECASE)
 
 # Placeholders đã được che từ trước (tránh model phân loại nhầm phần chữ trong placeholder thành PII khác)
 _PLACEHOLDER_RE = re.compile(r"\[[A-ZÀ-Ỹa-z\s_]+\]")
@@ -164,9 +179,7 @@ _INTERNAL_STOPWORDS = frozenset(
 def _is_internal_token(token: str) -> bool:
     if _INTERNAL_CODE_RE.fullmatch(token):
         return True
-    return bool(_INTERNAL_WORD_RE.fullmatch(token)) and (
-        token.lower() in _INTERNAL_STOPWORDS
-    )
+    return bool(_INTERNAL_WORD_RE.fullmatch(token)) and (token.lower() in _INTERNAL_STOPWORDS)
 
 
 def is_internal_workflow_token(text: str) -> bool:
@@ -219,21 +232,13 @@ def _make_business_code_aware(text: str, spans):
 
     out = []
     for s in spans:
-        codes = [
-            m
-            for m in _BUSINESS_CODE_RE.finditer(text)
-            if s.start <= m.start() and m.end() <= s.end()
-        ]
+        codes = [m for m in _BUSINESS_CODE_RE.finditer(text) if s.start <= m.start() and m.end() <= s.end()]
         if not codes:
             out.append(s)
             continue
         de_coded = text[s.start : s.end]
         for m in reversed(codes):
-            de_coded = (
-                de_coded[: m.start() - s.start]
-                + " " * (m.end() - m.start())
-                + de_coded[m.end() - s.start :]
-            )
+            de_coded = de_coded[: m.start() - s.start] + " " * (m.end() - m.start()) + de_coded[m.end() - s.start :]
         found = []
         for m in re.finditer(r"(?:\+?84|0)\d[\d .\-()]{7,}\d|\d[\d .\-]{11,}\d", de_coded):
             digits = re.sub(r"\D", "", m.group())
@@ -260,17 +265,14 @@ def _drop_existing_placeholder_spans(text: str, spans):
         return spans
     out = []
     for s in spans:
-        if any(
-            not (s.end <= p_start or s.start >= p_end)
-            for p_start, p_end in placeholders
-        ):
+        if any(not (s.end <= p_start or s.start >= p_end) for p_start, p_end in placeholders):
             continue
         out.append(s)
     return out
 
 
 def _complete_digit_boundary(text: str, spans):
-    """Extend a numeric span left/right to cover the whole run of adjacent digits (if the model missed the first/last digits)."""
+    """Extend a numeric span left/right to cover adjacent digits if the model missed edge digits."""
     from pii_tracer_client.decoder import PredictedSpan
     from pii_tracer_client.postprocess import is_vietnamese_cccd
 
@@ -293,14 +295,12 @@ def _complete_digit_boundary(text: str, spans):
         start, end = s.start, s.end
         # Chỉ mở rộng sang trái khi ký tự liền kề là số hoặc phân cách đơn kèm số
         while start > 0 and (
-            text[start - 1].isdigit()
-            or (text[start - 1] in ".- " and start > 1 and text[start - 2].isdigit())
+            text[start - 1].isdigit() or (text[start - 1] in ".- " and start > 1 and text[start - 2].isdigit())
         ):
             start -= 1
         # Chỉ mở rộng sang phải khi ký tự liền kề là số hoặc phân cách đơn kèm số
         while end < len(text) and (
-            text[end].isdigit()
-            or (text[end] in ".- " and end + 1 < len(text) and text[end + 1].isdigit())
+            text[end].isdigit() or (text[end] in ".- " and end + 1 < len(text) and text[end + 1].isdigit())
         ):
             end += 1
         # Trim ký tự phân cách ở hai mép
@@ -310,9 +310,7 @@ def _complete_digit_boundary(text: str, spans):
             end -= 1
 
         span_text = text[start:end]
-        if span_text and sum(ch.isdigit() for ch in span_text) > sum(
-            ch.isdigit() for ch in original
-        ):
+        if span_text and sum(ch.isdigit() for ch in span_text) > sum(ch.isdigit() for ch in original):
             new_label = "cccd" if is_vietnamese_cccd(span_text) else s.label
             s = PredictedSpan(start, end, new_label, s.score)
         elif is_vietnamese_cccd(span_text):
@@ -349,15 +347,11 @@ def _clean_and_resolve_spans(text: str, spans):
                 continue
             start, end = s.start, s.end
             # Trim ký tự chữ / từ hội thoại không phải số ở đầu
-            while start < end and not (
-                text[start].isdigit()
-                or (s.label == "private_phone" and text[start] in "+(")
-            ):
+            while start < end and not (text[start].isdigit() or (s.label == "private_phone" and text[start] in "+(")):
                 start += 1
             # Trim ký tự chữ / từ hội thoại thừa ở cuối
             while end > start and not (
-                text[end - 1].isdigit()
-                or (s.label == "private_phone" and text[end - 1] == ")")
+                text[end - 1].isdigit() or (s.label == "private_phone" and text[end - 1] == ")")
             ):
                 end -= 1
             if start >= end:
@@ -374,9 +368,7 @@ def _clean_and_resolve_spans(text: str, spans):
             clean_digits = re.sub(r"[ .\-]", "", trimmed_text)
             if is_vietnamese_cccd(trimmed_text):
                 lbl = "cccd"
-            elif is_vietnamese_phone(trimmed_text) or _VN_PHONE_10_RE.fullmatch(
-                clean_digits
-            ):
+            elif is_vietnamese_phone(trimmed_text) or _VN_PHONE_10_RE.fullmatch(clean_digits):
                 lbl = "private_phone"
             cleaned.append(PredictedSpan(start, end, lbl, s.score))
         else:
@@ -446,27 +438,36 @@ def _regex_mask(text: str) -> str:
     return masked
 
 
+@functools.lru_cache(maxsize=2048)
+def _predict_spans_cached(text: str) -> tuple[Any, ...]:
+    """Single shared cache of prepared PII spans across `detect_pii`, `mask_text`, and `redact_text`.
+
+    Raises on transport failure so failures are never pinned into the cache; timeouts trip the
+    short circuit-breaker cooldown so one slow/unreachable tracer does not stall a turn for minutes.
+    """
+    if _in_cooldown():
+        raise TimeoutError("PII-Tracer in cooldown after recent timeout")
+    try:
+        spans, _ = _get_client().predict(text)
+    except Exception as exc:  # noqa: BLE001
+        _record_failure(exc)
+        raise
+    return tuple(_prepare_spans(text, spans))
+
+
 def detect_pii(text: str) -> list[dict]:
     """Detect sensitive spans in the text with the PII-Tracer model; returns nothing if the server fails.
 
-    The model call is cached per exact text (reviewer rounds and trace masking often scan the same
-    draft/message more than once). Failures are not cached, so the tracer can recover.
+    Shares `_predict_spans_cached` with `mask_text` / `redact_text` so a draft already masked during
+    memory persistence is an instant cache hit in the UC-08 reviewer.
     """
     if not text or not text.strip():
         return []
     try:
-        spans = _detect_pii_cached(text)
+        spans = _predict_spans_cached(text)
     except Exception:  # noqa: BLE001
         return []
-    return [dict(span) for span in spans]
-
-
-@functools.lru_cache(maxsize=1024)
-def _detect_pii_cached(text: str) -> tuple[dict, ...]:
-    """Cached model detection; raises on transport failure so failures are never cached."""
-    spans, _ = _get_client().predict(text)
-    spans = _prepare_spans(text, spans)
-    return tuple(
+    return [
         {
             "start": s.start,
             "end": s.end,
@@ -475,69 +476,62 @@ def _detect_pii_cached(text: str) -> tuple[dict, ...]:
             "text": text[s.start : s.end],
         }
         for s in spans
-    )
-
-
-# Explicit cache controls for tests / long-running workers after a tracer restart.
-detect_pii.cache_clear = _detect_pii_cached.cache_clear  # type: ignore[attr-defined]
+    ]
 
 
 def clear_pii_caches() -> None:
-    """Clear the in-process PII detection and masking caches."""
-    _detect_pii_cached.cache_clear()
-    mask_text.cache_clear()
+    """Clear the in-process PII detection/masking cache and reset the timeout cooldown."""
+    global _cooldown_until
+    _cooldown_until = 0.0
+    _predict_spans_cached.cache_clear()
 
 
-@functools.lru_cache(maxsize=2048)
+# Explicit cache controls for tests / long-running workers after a tracer restart.
+detect_pii.cache_clear = clear_pii_caches  # type: ignore[attr-defined]
+
+
+def _is_trivial_ascii_token(text: str) -> bool:
+    """Short single ASCII token without spaces or digits cannot contain PII."""
+    return len(text) <= 30 and text.isascii() and " " not in text and not any(ch.isdigit() for ch in text)
+
+
 def mask_text(text: str) -> str:
     """Mask ALL detected sensitive data — run before writing to memory / logs / traces."""
     if not text or not text.strip():
         return text or ""
     # Fast path: already redacted token / timestamp / internal workflow identifier (không gọi remote model)
-    if should_skip_remote_masking(text):
-        return text
-    # Fast path: short single ASCII token without spaces and without digits cannot contain PII
-    if (
-        len(text) <= 30
-        and text.isascii()
-        and " " not in text
-        and not any(ch.isdigit() for ch in text)
-    ):
+    if should_skip_remote_masking(text) or _is_trivial_ascii_token(text):
         return text
 
     try:
-        spans, _ = _get_client().predict(text)
-        spans = _prepare_spans(text, spans)
+        spans = _predict_spans_cached(text)
         return _apply_spans(text, spans, partial=False)
     except Exception:  # noqa: BLE001
         return _regex_mask(text)
 
 
-@functools.lru_cache(maxsize=2048)
+mask_text.cache_clear = clear_pii_caches  # type: ignore[attr-defined]
+
+
 def redact_text(text: str) -> str:
-    """Partially mask (keep a few leading/trailing characters) — when the shape of the data must be readable in the trace."""
+    """Partially mask (keep leading/trailing chars) so the data shape stays readable in traces."""
     if not text or not text.strip():
         return text or ""
-    if should_skip_remote_masking(text):
-        return text
-    if (
-        len(text) <= 30
-        and text.isascii()
-        and " " not in text
-        and not any(ch.isdigit() for ch in text)
-    ):
+    if should_skip_remote_masking(text) or _is_trivial_ascii_token(text):
         return text
 
     try:
-        spans, _ = _get_client().predict(text)
-        spans = _prepare_spans(text, spans)
+        spans = _predict_spans_cached(text)
         return _apply_spans(text, spans, partial=True)
     except Exception:  # noqa: BLE001
         return _regex_mask(text)
 
 
+redact_text.cache_clear = clear_pii_caches  # type: ignore[attr-defined]
+
+
 def mask_args(value: Any) -> Any:
-    """Recursively mask phone/card/OTP/national ID values in tool parameters (dict/list/str) before storing the trace."""
+    """Recursively mask phone/card/OTP/CCCD values in tool parameters before storing the trace."""
     if isinstance(value, dict):
         return {k: mask_args(v) for k, v in value.items()}
     if isinstance(value, list):
