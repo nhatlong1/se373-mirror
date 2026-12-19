@@ -15,6 +15,11 @@ import {
   FanpageCheckResult,
   FanpageUpdate,
   FanpageView,
+  StaffCreatePayload,
+  StaffDeleteResponse,
+  StaffListResponse,
+  StaffMember,
+  StaffUpdatePayload,
   TraceListResponse,
   TraceRunDetail,
   WidgetConfigView,
@@ -149,4 +154,22 @@ export const portalConfigService = {
   },
   getTrace: (ws: string, runId: string) =>
     request<TraceRunDetail>(ws, `/traces/${encodeURIComponent(runId)}`, "Không tải được trace"),
+
+  // Staff Management (Issue #92)
+  listStaff: (ws: string) =>
+    request<StaffListResponse>(ws, "/staff", "Không tải được danh sách nhân viên"),
+  createStaff: (ws: string, body: StaffCreatePayload) =>
+    request<StaffMember>(ws, "/staff", "Tạo tài khoản nhân viên thất bại", {
+      method: "POST",
+      body,
+    }),
+  updateStaff: (ws: string, userId: string, body: StaffUpdatePayload) =>
+    request<StaffMember>(ws, `/staff/${encodeURIComponent(userId)}`, "Cập nhật nhân viên thất bại", {
+      method: "PATCH",
+      body,
+    }),
+  removeStaff: (ws: string, userId: string) =>
+    request<StaffDeleteResponse>(ws, `/staff/${encodeURIComponent(userId)}`, "Gỡ nhân viên thất bại", {
+      method: "DELETE",
+    }),
 };

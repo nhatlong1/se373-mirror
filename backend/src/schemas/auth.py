@@ -168,3 +168,65 @@ class SessionInfo(BaseSchema):
     created_at: str = Field(..., description="UTC ISO timestamp of session creation")
     expires_at: str = Field(..., description="UTC ISO timestamp of session expiry")
     is_current: bool = Field(..., description="Whether this is the calling session")
+
+
+class StaffMember(BaseSchema):
+    """Workspace staff account managed by a workspace owner."""
+
+    user_id: str = Field(..., description="Unique user identifier")
+    username: str = Field(..., description="Unique staff username")
+    email: str = Field(..., description="Staff email address")
+    full_name: str = Field(default="", description="Staff display name")
+    role: UserRole = Field(default=UserRole.STAFF, description="Account role (staff)")
+    is_active: bool = Field(default=True, description="Whether this staff account can log in")
+    workspace_id: str = Field(..., description="Workspace this staff member belongs to")
+    created_at: str = Field(..., description="UTC ISO timestamp of account creation")
+
+
+class StaffListResponse(BaseSchema):
+    """List of staff accounts belonging to a single workspace."""
+
+    workspace_id: str = Field(..., description="Workspace identifier")
+    staff: list[StaffMember] = Field(default_factory=list, description="Staff members in this workspace")
+
+
+class StaffCreateRequest(BaseSchema):
+    """Payload for a workspace owner to create a new staff account bound to their workspace."""
+
+    username: str = Field(..., min_length=3, max_length=32, description="Unique staff username")
+    email: str = Field(..., description="Staff email address")
+    password: str = Field(..., min_length=6, description="Initial password (min 6 chars)")
+    full_name: str = Field(default="", max_length=100, description="Staff display name")
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, v: str) -> str:
+        return validate_identifier_string(v, "Username", min_len=3, max_len=32)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@")[-1] or len(cleaned) < 5:
+            raise ValueError("Email format is invalid.")
+        return cleaned
+
+
+class StaffUpdateRequest(BaseSchema):
+    """Payload for a workspace owner to lock/unlock, rename, or reset password of a staff account."""
+
+    is_active: bool | None = Field(default=None, description="Lock (false) or unlock (true) staff account")
+    password: str | None = Field(
+        default=None,
+        min_length=6,
+        description="Optional temporary replacement password (min 6 chars)",
+    )
+    full_name: str | None = Field(default=None, max_length=100, description="Optional updated display name")
+
+
+class StaffDeleteResponse(BaseSchema):
+    """Confirmation payload after removing a staff member from a workspace."""
+
+    status: str = Field(default="removed", description="Removal outcome status")
+    user_id: str = Field(..., description="Removed staff user identifier")
+    workspace_id: str = Field(..., description="Workspace identifier")
