@@ -348,7 +348,7 @@ def test_dod_pii_and_secret_masking(test_env):
     assert "[REDACTED_CARD]" in content or "[TÀI KHOẢN]" in content
     assert "[REDACTED_OTP]" in content or "[BÍ MẬT]" in content
     assert "[REDACTED_PASSWORD]" in content or "[BÍ MẬT]" in content
-    assert "[REDACTED_SECRET]" in content
+    assert "[REDACTED_SECRET]" in content or "[BÍ MẬT]" in content
 
 
 # ==============================================================================

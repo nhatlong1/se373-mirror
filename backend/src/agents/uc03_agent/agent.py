@@ -39,9 +39,9 @@ from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
 from observability.tracer import HelpdeskTraceCallbackHandler
 from security.agent_guard import (
+    SENSITIVE_REPLY_GUARD_LABELS,
     detect_sensitive_pii,
     enforce_sensitive_reply_guard,
-    is_pii_type,
     process_health_consent_turn,
 )
 from tools.confirmation import (
@@ -460,12 +460,11 @@ class UC03Agent:
                 # Refresh interaction date (extends 30-day retention window)
                 self._profile_store.update_interaction(self.workspace_id, active_phone)
 
-        # 5. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
-        detected_sensitive = detect_sensitive_pii(message)
+        # 5. Check for unmasked sensitive credentials (CCCD, card/bank account, OTP, password, secret)
+        detected_sensitive = detect_sensitive_pii(message, workspace_id=self.workspace_id)
         has_pii = any(
-            is_pii_type(lbl)
+            lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals)
             for lbl, vals in detected_sensitive.items()
-            if vals and lbl not in ("cards", "bank_account")
         )
 
         # 6. Per-turn context blocks (summary, verified info, profile, PII warning, pending write, UC-01 hint)
@@ -604,8 +603,10 @@ class UC03Agent:
             final_reply = final_ai.content
             messages.append(AIMessage(content=str(final_reply)))
 
-        # Enforce security reply guard: anti-repetition of sensitive numbers + customer reminder
-        final_reply = enforce_sensitive_reply_guard(str(final_reply), detected_sensitive)
+        # Enforce security reply guard: anti-repetition of sensitive credentials + customer reminder
+        final_reply = enforce_sensitive_reply_guard(
+            str(final_reply), detected_sensitive, workspace_id=self.workspace_id
+        )
 
         # No promise of money or perks (BizCare §6): a reply that promises is replaced as a whole.
         # The turn's tool calls are read back from the messages (ticket trace events + guard input).
