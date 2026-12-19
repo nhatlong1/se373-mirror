@@ -338,3 +338,39 @@ export interface TraceRunDetail {
   final_response: string | null;
   raw: Record<string, unknown>[];
 }
+
+// Staff Management (Issue #92)
+export interface StaffMember {
+  user_id: string;
+  username: string;
+  email: string;
+  full_name: string;
+  role: "staff";
+  is_active: boolean;
+  workspace_id: string;
+  created_at: string;
+}
+
+export interface StaffListResponse {
+  workspace_id: string;
+  staff: StaffMember[];
+}
+
+export interface StaffCreatePayload {
+  username: string;
+  email: string;
+  password: string;
+  full_name?: string;
+}
+
+export interface StaffUpdatePayload {
+  is_active?: boolean;
+  password?: string;
+  full_name?: string;
+}
+
+export interface StaffDeleteResponse {
+  status: string;
+  user_id: string;
+  workspace_id: string;
+}

@@ -9,6 +9,11 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Spinner } from "@/components/ui/Spinner";
 import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
 import { UI_LABELS } from "@/config/constants";
+import {
+  DEMO_ACCOUNTS,
+  getDemoAccountPassword,
+  isDemoAccountsEnabled,
+} from "@/config/demoAccounts";
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -334,28 +339,38 @@ export function AuthModal({
                 )}
               </Button>
             </div>
-            <div className="space-y-1 pt-2 text-center text-[11px] text-ink-mute">
-              <div>
-                Owner mẫu:{" "}
-                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
-                  owner_mocmien
-                </code>{" "}
-                /{" "}
-                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
-                  password123
-                </code>
+            {isDemoAccountsEnabled() && (
+              <div className="space-y-2 border-t border-edgeHair pt-3">
+                <div className="text-[11px] font-semibold text-ink-soft">
+                  Chọn nhanh tài khoản mẫu (Demo)
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {DEMO_ACCOUNTS.map((acc) => (
+                    <button
+                      key={acc.username}
+                      type="button"
+                      disabled={loading}
+                      onClick={() => {
+                        setLoginUsername(acc.username);
+                        setLoginPassword(getDemoAccountPassword());
+                        setError(null);
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-edgeHair bg-surface-subtle px-2.5 py-2 text-left text-xs motion-safe:transition-colors hover:border-accent/50 hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-ink">{acc.label}</div>
+                        <div className="truncate text-[10.5px] text-ink-mute">
+                          <code className="font-mono text-ink-soft">{acc.username}</code> · {acc.workspaceLabel}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-full border border-edgeHair bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-soft">
+                        {acc.role === "owner" ? "Owner" : "Staff"}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div>
-                Thử RBAC Staff:{" "}
-                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
-                  staff_mocmien
-                </code>{" "}
-                /{" "}
-                <code className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-ink-soft">
-                  password123
-                </code>
-              </div>
-            </div>
+            )}
           </form>
         )}
 
