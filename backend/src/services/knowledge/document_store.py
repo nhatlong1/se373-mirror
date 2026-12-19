@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_AUDIT_EVENTS_LIMIT = 50
 MAX_AUDIT_EVENTS_LIMIT = 200
+_UNSET: Any = object()
 
 _INDEX_LOCKS_GUARD = threading.Lock()
 _WORKSPACE_INDEX_LOCKS: dict[str, threading.Lock] = {}
@@ -604,6 +605,7 @@ class DocumentStore:
                         latest_version=manifest.latest_version,
                         updated_at=manifest.updated_at,
                         source_url=manifest.source_url,
+                        show_quote=manifest.show_quote,
                     )
                     self._upsert_index_entry(bucket, workspace_id, entry, manifest.updated_at)
             return manifest.active_version, True, manifest.state
@@ -622,6 +624,7 @@ class DocumentStore:
         doc_type: DocType = DocType.MARKDOWN,
         title: str | None = None,
         source_url: str | None = None,
+        show_quote: bool | None = None,
     ) -> str:
         """Store a document following the S3 layout and state machine write order.
 
@@ -672,6 +675,7 @@ class DocumentStore:
                 latest_version=existing_manifest.latest_version,
                 updated_at=existing_manifest.updated_at,
                 source_url=existing_manifest.source_url,
+                show_quote=existing_manifest.show_quote,
             )
             self._upsert_index_entry(bucket, workspace_id, entry, existing_manifest.updated_at)
             return self.get_content_key(doc_key, version)
@@ -733,6 +737,11 @@ class DocumentStore:
             if source_url is not None
             else (existing_manifest.source_url if existing_manifest else None)
         )
+        resolved_show_quote = (
+            bool(show_quote)
+            if show_quote is not None
+            else (existing_manifest.show_quote if existing_manifest else True)
+        )
 
         manifest = DocumentManifest(
             schema_version=1,
@@ -749,6 +758,7 @@ class DocumentStore:
             created_at=(existing_manifest.created_at if existing_manifest else now_iso),
             updated_at=now_iso,
             source_url=resolved_source_url,
+            show_quote=resolved_show_quote,
         )
         self._s3.put_object(
             Bucket=bucket,
@@ -766,6 +776,7 @@ class DocumentStore:
             latest_version=version,
             updated_at=now_iso,
             source_url=resolved_source_url,
+            show_quote=resolved_show_quote,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -876,6 +887,7 @@ class DocumentStore:
             latest_version=manifest.latest_version,
             updated_at=now_iso,
             source_url=manifest.source_url,
+            show_quote=manifest.show_quote,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -960,6 +972,7 @@ class DocumentStore:
             latest_version=manifest.latest_version,
             updated_at=now_iso,
             source_url=manifest.source_url,
+            show_quote=manifest.show_quote,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1060,6 +1073,7 @@ class DocumentStore:
             latest_version=manifest.latest_version,
             updated_at=now_iso,
             source_url=manifest.source_url,
+            show_quote=manifest.show_quote,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1146,6 +1160,7 @@ class DocumentStore:
             latest_version=manifest.latest_version,
             updated_at=now_iso,
             source_url=manifest.source_url,
+            show_quote=manifest.show_quote,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1412,6 +1427,7 @@ class DocumentStore:
                                 latest_version=manifest.latest_version,
                                 updated_at=manifest.updated_at,
                                 source_url=manifest.source_url,
+                                show_quote=manifest.show_quote,
                             )
                         )
 
@@ -1445,25 +1461,16 @@ class DocumentStore:
         workspace_id: str,
         doc_id: str,
         *,
-        source_url: str | None,
+        source_url: str | None = _UNSET,
+        show_quote: bool | None = _UNSET,
         actor: str,
     ) -> DocumentManifest:
-        """Update mutable business metadata (such as source_url) without re-indexing.
+        """Update mutable business metadata (source_url, show_quote) without re-indexing.
 
-        Args:
-            workspace_id: Tenant workspace ID.
-            doc_id: Relative document POSIX path.
-            source_url: New public URL (or None / blank to clear).
-            actor: Identity of actor performing the update.
-
-        Returns:
-            Updated DocumentManifest.
-
-        Raises:
-            ValueError: If the document is missing, DELETED, or source_url is invalid.
+        Fields left as `_UNSET` preserve their existing values on the manifest so partial
+        PATCH calls never wipe unrelated metadata.
         """
         norm_doc_id = normalize_doc_id(doc_id)
-        normalized_url = normalize_source_url(source_url)
         doc_key = self.get_doc_key(norm_doc_id)
         bucket = self.ensure_bucket_exists(workspace_id)
 
@@ -1474,11 +1481,21 @@ class DocumentStore:
             raise ValueError(f"Cannot update metadata for DELETED document '{norm_doc_id}'.")
 
         prev_url = manifest.source_url
-        if prev_url == normalized_url:
+        prev_show_quote = manifest.show_quote
+
+        next_url = prev_url if source_url is _UNSET else normalize_source_url(source_url)
+        next_show_quote = (
+            prev_show_quote
+            if show_quote is _UNSET or show_quote is None
+            else bool(show_quote)
+        )
+
+        if prev_url == next_url and prev_show_quote == next_show_quote:
             return manifest
 
         now_iso = datetime.now(UTC).isoformat()
-        manifest.source_url = normalized_url
+        manifest.source_url = next_url
+        manifest.show_quote = next_show_quote
         manifest.updated_at = now_iso
 
         self._s3.put_object(
@@ -1495,7 +1512,8 @@ class DocumentStore:
             active_version=manifest.active_version,
             latest_version=manifest.latest_version,
             updated_at=now_iso,
-            source_url=normalized_url,
+            source_url=next_url,
+            show_quote=next_show_quote,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1510,17 +1528,20 @@ class DocumentStore:
             version=max(manifest.active_version, 1),
             sha256=manifest.active_sha256,
             detail={
-                "source_url": normalized_url,
+                "source_url": next_url,
                 "previous_source_url": prev_url,
+                "show_quote": next_show_quote,
+                "previous_show_quote": prev_show_quote,
             },
         )
         self._write_audit_event(bucket, doc_key, audit_event)
         logger.info(
-            "Updated metadata for document '%s' (ws=%s, actor=%s, source_url=%s)",
+            "Updated metadata for document '%s' (ws=%s, actor=%s, source_url=%s, show_quote=%s)",
             norm_doc_id,
             workspace_id,
             actor,
-            normalized_url,
+            next_url,
+            next_show_quote,
         )
         return manifest
 
@@ -1528,3 +1549,16 @@ class DocumentStore:
         """Return a mapping of doc_id -> source_url for documents that have a URL configured."""
         directory_index = self.get_index(workspace_id)
         return {entry.doc_id: entry.source_url for entry in directory_index.documents if entry.source_url}
+
+    def get_citation_settings_map(
+        self, workspace_id: str
+    ) -> tuple[dict[str, str], dict[str, bool]]:
+        """Return (source_url_map, show_quote_map) from a single S3 index.json read."""
+        directory_index = self.get_index(workspace_id)
+        source_urls: dict[str, str] = {}
+        show_quotes: dict[str, bool] = {}
+        for entry in directory_index.documents:
+            if entry.source_url:
+                source_urls[entry.doc_id] = entry.source_url
+            show_quotes[entry.doc_id] = bool(entry.show_quote)
+        return source_urls, show_quotes

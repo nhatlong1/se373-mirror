@@ -47,6 +47,7 @@ export interface IndexDocumentEntry {
   latest_version: number;
   updated_at: string;
   source_url?: string | null;
+  show_quote?: boolean;
 }
 
 export interface DirectoryIndex {
@@ -100,6 +101,7 @@ export interface DocumentManifest {
   deleted_by?: string | null;
   last_error?: DocumentError | null;
   source_url?: string | null;
+  show_quote?: boolean;
 }
 
 export interface AuditEvent {

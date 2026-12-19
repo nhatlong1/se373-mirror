@@ -77,4 +77,80 @@ describe("MessageBubble citations UX", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(screen.getByText("Tài liệu nội bộ")).toBeInTheDocument();
   });
+
+  it("handles all 4 (source_url, show_quote) citation matrix combinations", () => {
+    const message: ChatMessage = {
+      id: "msg-matrix",
+      sender: "agent",
+      timestamp: "2026-12-19T10:00:00Z",
+      text: "Thông tin chính sách tổng hợp.",
+      citations: [
+        {
+          index: 1,
+          doc_id: "doc-1.md",
+          title: "Case 1 Public + Quote",
+          section: "Mục 1",
+          quote: "Đoạn trích Case 1.",
+          source_url: "https://shop.example.com/case-1",
+          show_quote: true,
+        },
+        {
+          index: 2,
+          doc_id: "doc-2.md",
+          title: "Case 2 Public + No Quote",
+          section: "Mục 2",
+          quote: "",
+          source_url: "https://shop.example.com/case-2",
+          show_quote: false,
+        },
+        {
+          index: 3,
+          doc_id: "doc-3.md",
+          title: "Case 3 Internal + Quote",
+          section: "Mục 3",
+          quote: "Đoạn trích Case 3.",
+          source_url: null,
+          show_quote: true,
+        },
+        {
+          index: 4,
+          doc_id: "doc-4.md",
+          title: "Case 4 Internal + No Quote",
+          section: "Mục 4",
+          quote: "Không được hiển thị dù còn trong object",
+          source_url: null,
+          show_quote: false,
+        },
+      ],
+    };
+
+    render(<MessageBubble message={message} />);
+
+    // Cases 1 & 2 render clickable links
+    expect(screen.getByRole("link", { name: /Case 1 Public \+ Quote/i })).toHaveAttribute(
+      "href",
+      "https://shop.example.com/case-1"
+    );
+    expect(screen.getByRole("link", { name: /Case 2 Public \+ No Quote/i })).toHaveAttribute(
+      "href",
+      "https://shop.example.com/case-2"
+    );
+
+    // Cases 3 & 4 render internal badge and title/section
+    expect(screen.getByText("Case 3 Internal + Quote")).toBeInTheDocument();
+    expect(screen.getByText("Case 4 Internal + No Quote")).toBeInTheDocument();
+    expect(screen.getByText("Mục 4")).toBeInTheDocument();
+    expect(screen.getAllByText("Tài liệu nội bộ")).toHaveLength(2);
+
+    // Only Cases 1 & 3 show the "Trích dẫn" toggle button; Cases 2 & 4 hide quote completely
+    const quoteButtons = screen.getAllByRole("button", { name: /Trích dẫn/i });
+    expect(quoteButtons).toHaveLength(2);
+    expect(screen.queryByText(/Không được hiển thị dù còn trong object/)).not.toBeInTheDocument();
+
+    // Expanding both buttons shows only Case 1 and Case 3 quotes
+    fireEvent.click(quoteButtons[0]);
+    fireEvent.click(quoteButtons[1]);
+    expect(screen.getByText(/Đoạn trích Case 1\./)).toBeInTheDocument();
+    expect(screen.getByText(/Đoạn trích Case 3\./)).toBeInTheDocument();
+  });
 });

@@ -128,11 +128,15 @@ class EditDocumentRequest(BaseSchema):
 
 
 class UpdateDocumentMetadataRequest(BaseSchema):
-    """Payload for updating mutable document metadata (such as source_url) without re-indexing."""
+    """Payload for updating mutable document metadata (source_url, show_quote) without re-indexing."""
 
     source_url: str | None = Field(
         default=None,
         description="Optional public business URL (http/https) for clickable citations. Empty string clears it.",
+    )
+    show_quote: bool | None = Field(
+        default=None,
+        description="Optional toggle controlling whether verbatim citation excerpts (quote) are shown to customers.",
     )
 
     @field_validator("source_url")

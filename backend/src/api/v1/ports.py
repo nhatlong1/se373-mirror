@@ -36,10 +36,12 @@ class KnowledgeServiceProtocol(Protocol):
         workspace_id: str,
         doc_id: str,
         *,
-        source_url: str | None,
+        source_url: str | None = ...,
+        update_source_url: bool = ...,
+        show_quote: bool | None = ...,
         actor: str = ...,
     ) -> DocumentManifest | None:
-        """Update mutable business metadata (such as source_url) without re-indexing."""
+        """Update mutable business metadata (source_url, show_quote) without re-indexing."""
         ...
 
     async def list_versions(self, workspace_id: str, doc_id: str) -> list[DocumentMetadata]:
@@ -68,6 +70,7 @@ class KnowledgeServiceProtocol(Protocol):
         ingestion_root: Path | str | None = ...,
         cleanup_on_completion: bool = ...,
         source_url: str | None = ...,
+        show_quote: bool | None = ...,
     ) -> OperationHandle:
         """Schedule single-file ingestion."""
         ...

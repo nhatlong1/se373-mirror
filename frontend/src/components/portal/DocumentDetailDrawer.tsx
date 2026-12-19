@@ -57,7 +57,9 @@ export function DocumentDetailDrawer({
   const [contentLoading, setContentLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sourceUrlInput, setSourceUrlInput] = useState("");
+  const [showQuote, setShowQuote] = useState(true);
   const [savingUrl, setSavingUrl] = useState(false);
+  const [savingShowQuote, setSavingShowQuote] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [urlSavedMsg, setUrlSavedMsg] = useState<string | null>(null);
 
@@ -120,6 +122,7 @@ export function DocumentDetailDrawer({
         if (cancelled) return;
         setManifest(docManifest);
         setSourceUrlInput(docManifest.source_url ?? "");
+        setShowQuote(docManifest.show_quote ?? true);
         setUrlError(null);
         setUrlSavedMsg(null);
         setVersions(vers);
@@ -163,14 +166,15 @@ export function DocumentDetailDrawer({
       const updated = await portalKbService.updateDocumentMetadata(
         workspaceId,
         displayDocId,
-        trimmed || null
+        { source_url: trimmed || null }
       );
       setManifest(updated);
       setSourceUrlInput(updated.source_url ?? "");
+      setShowQuote(updated.show_quote ?? true);
       setUrlSavedMsg(
         updated.source_url
           ? "Đã lưu URL nguồn. Khách hàng có thể bấm mở trực tiếp từ trích dẫn."
-          : "Đã gỡ URL nguồn. Trích dẫn sẽ hiển thị dạng tài liệu nội bộ kèm đoạn trích xác thực."
+          : "Đã gỡ URL nguồn. Trích dẫn sẽ hiển thị dạng tài liệu nội bộ."
       );
       onMetadataUpdated?.();
     } catch (err: unknown) {
@@ -179,6 +183,36 @@ export function DocumentDetailDrawer({
       );
     } finally {
       setSavingUrl(false);
+    }
+  };
+
+  const handleToggleShowQuote = async (nextValue: boolean) => {
+    if (!displayDocId || !manifest) return;
+    setSavingShowQuote(true);
+    setUrlError(null);
+    setUrlSavedMsg(null);
+    try {
+      const updated = await portalKbService.updateDocumentMetadata(
+        workspaceId,
+        displayDocId,
+        { show_quote: nextValue }
+      );
+      setManifest(updated);
+      setShowQuote(updated.show_quote ?? nextValue);
+      setUrlSavedMsg(
+        nextValue
+          ? "Đã bật hiển thị đoạn trích nguyên văn (quote) cho khách hàng."
+          : "Đã ẩn đoạn trích nguyên văn (quote) khỏi API và khung chat khách hàng."
+      );
+      onMetadataUpdated?.();
+    } catch (err: unknown) {
+      setUrlError(
+        err instanceof Error
+          ? err.message
+          : "Không thể cập nhật tùy chọn hiển thị đoạn trích."
+      );
+    } finally {
+      setSavingShowQuote(false);
     }
   };
 
@@ -404,12 +438,13 @@ export function DocumentDetailDrawer({
                           const updated = await portalKbService.updateDocumentMetadata(
                             workspaceId,
                             displayDocId,
-                            null
+                            { source_url: null }
                           );
                           setManifest(updated);
                           setSourceUrlInput("");
+                          setShowQuote(updated.show_quote ?? true);
                           setUrlSavedMsg(
-                            "Đã gỡ URL nguồn. Trích dẫn sẽ hiển thị dạng tài liệu nội bộ kèm đoạn trích xác thực."
+                            "Đã gỡ URL nguồn. Trích dẫn sẽ hiển thị dạng tài liệu nội bộ."
                           );
                           onMetadataUpdated?.();
                         } catch (err: unknown) {
@@ -427,6 +462,27 @@ export function DocumentDetailDrawer({
                     </Button>
                   )}
                 </div>
+              </div>
+              <div className="flex items-start justify-between gap-3 border-t border-edgeHair pt-2.5">
+                <label
+                  htmlFor="drawer-show-quote"
+                  className="cursor-pointer space-y-0.5"
+                >
+                  <div className="text-[12px] font-medium text-ink">
+                    Cho phép xem đoạn trích nguyên văn
+                  </div>
+                  <div className="text-[11px] leading-relaxed text-ink-soft">
+                    Khi tắt, nội dung đoạn trích (quote) sẽ bị loại bỏ khỏi API trả lời và ẩn nút “Trích dẫn” trên khung chat khách hàng.
+                  </div>
+                </label>
+                <input
+                  id="drawer-show-quote"
+                  type="checkbox"
+                  checked={showQuote}
+                  disabled={savingShowQuote || savingUrl}
+                  onChange={(e) => handleToggleShowQuote(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-edgeHair accent-accent disabled:cursor-not-allowed disabled:opacity-60"
+                />
               </div>
               {urlError && (
                 <div className="rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-2.5 py-1.5 text-[11px] text-status-urgent">

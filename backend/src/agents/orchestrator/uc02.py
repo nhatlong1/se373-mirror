@@ -62,6 +62,17 @@ def _resolve_source_urls(workspace_id: str) -> dict[str, str]:
         return {}
 
 
+def _resolve_citation_settings(workspace_id: str) -> tuple[dict[str, str], dict[str, bool]]:
+    """Fetch (source_url_map, show_quote_map) from S3 index.json; fails fast to ({}, {}) if unavailable."""
+    try:
+        from services.knowledge.document_store import DocumentStore
+
+        store = DocumentStore(timeout=1.5, max_attempts=1)
+        return store.get_citation_settings_map(workspace_id)
+    except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
+        return {}, {}
+
+
 class FaqAnswerer:
     def __init__(
         self,
@@ -87,8 +98,10 @@ class FaqAnswerer:
             logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc)
             return FaqAnswer(NO_INFO_REPLY, available=True)
         citations = list(out.get("citations") or [])
-        source_urls = _resolve_source_urls(workspace_id) if citations else {}
-        enriched_citations = dedupe_citations(citations, source_urls) if citations else []
+        source_urls, show_quote_map = _resolve_citation_settings(workspace_id) if citations else ({}, {})
+        enriched_citations = (
+            dedupe_citations(citations, source_urls, show_quote_map) if citations else []
+        )
         reply = str(out.get("reply") or NO_INFO_REPLY)
         meta = {
             "no_info": bool(out.get("no_info", not citations)),

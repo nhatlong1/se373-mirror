@@ -118,6 +118,10 @@ class DocumentManifest(BaseSchema):
         default=None,
         description="Optional business-configured public URL for opening this document from citations.",
     )
+    show_quote: bool = Field(
+        default=True,
+        description="Whether verbatim excerpt (quote) from this document may be displayed in customer citations.",
+    )
 
 
 class IndexDocumentEntry(BaseSchema):
@@ -132,6 +136,10 @@ class IndexDocumentEntry(BaseSchema):
     source_url: str | None = Field(
         default=None,
         description="Optional business-configured public URL for this document.",
+    )
+    show_quote: bool = Field(
+        default=True,
+        description="Whether verbatim excerpt (quote) from this document may be displayed in customer citations.",
     )
 
 
