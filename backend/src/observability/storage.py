@@ -72,9 +72,7 @@ def get_workspace_traces(
         PermissionError: If requester_workspace_id != target_workspace_id.
     """
     if not requester_workspace_id or not target_workspace_id:
-        raise ValueError(
-            "Both requester_workspace_id and target_workspace_id are required."
-        )
+        raise ValueError("Both requester_workspace_id and target_workspace_id are required.")
 
     # Strict multi-tenant authorization check
     if requester_workspace_id != target_workspace_id:

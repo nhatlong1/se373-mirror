@@ -462,10 +462,7 @@ class UC03Agent:
 
         # 5. Check for unmasked sensitive credentials (CCCD, card/bank account, OTP, password, secret)
         detected_sensitive = detect_sensitive_pii(message, workspace_id=self.workspace_id)
-        has_pii = any(
-            lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals)
-            for lbl, vals in detected_sensitive.items()
-        )
+        has_pii = any(lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals) for lbl, vals in detected_sensitive.items())
 
         # 6. Per-turn context blocks (summary, verified info, profile, PII warning, pending write, UC-01 hint)
         pending_summary = write_reply.summary if write_reply is not None and write_reply.verdict == "unclear" else None

@@ -59,8 +59,7 @@ def test_reply_guard_never_masks_booking_dates_names_addresses_or_shop_hotline()
 
 def test_reply_guard_still_strips_cccd_card_bank_account_and_secrets():
     reply = (
-        "Em đã nhận CCCD 079201012345, thẻ 9704151234567890, "
-        "mã OTP 889911 và mật khẩu SecretPass999 của anh chị."
+        "Em đã nhận CCCD 079201012345, thẻ 9704151234567890, " "mã OTP 889911 và mật khẩu SecretPass999 của anh chị."
     )
     detected = {
         "cccd": ["079201012345"],
@@ -326,9 +325,7 @@ def test_iron_viet_public_entities_whitelisted_by_workspace(monkeypatch):
         TimeoutError("PII-Tracer request timed out"),
     ],
 )
-def test_offline_or_timeout_fallback_masks_100_percent_of_customer_pii_in_trace(
-    monkeypatch, tmp_path, exc
-):
+def test_offline_or_timeout_fallback_masks_100_percent_of_customer_pii_in_trace(monkeypatch, tmp_path, exc):
     pm.clear_pii_caches()
 
     class FailingClient:
@@ -346,7 +343,7 @@ def test_offline_or_timeout_fallback_masks_100_percent_of_customer_pii_in_trace(
                 "Khách đặt lịch 22/10 lúc 2026-10-22T14:00 tại CN02 giá 250000đ. "
                 "CCCD 079206001234, thẻ 9704151234567890, mã OTP: 654321, "
                 "mật khẩu: SuperPass@2026, SĐT 0987654321 và +84912345678, "
-                "email khach@example.com, token sk-proj-1234567890abcdefghijk, "
+                "email khach@example.com, token sk-proj-1234567890abcdefghijk, "  # pragma: allowlist secret
                 "giao tại số 45 đường Trần Văn Hoài, Cần Thơ."
             ),
             "final_response": (
@@ -370,7 +367,7 @@ def test_offline_or_timeout_fallback_masks_100_percent_of_customer_pii_in_trace(
             "0987654321",
             "+84912345678",
             "khach@example.com",
-            "sk-proj-1234567890abcdefghijk",
+            "sk-proj-1234567890abcdefghijk",  # pragma: allowlist secret
             "số 45 đường Trần Văn Hoài",
         ):
             assert secret not in content, f"Raw customer PII leaked in fallback trace: {secret}"

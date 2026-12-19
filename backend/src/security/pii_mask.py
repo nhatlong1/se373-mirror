@@ -288,9 +288,7 @@ def mask_text_comprehensive(
         return text
 
     stripped = text.strip()
-    if (stripped.startswith("{") and stripped.endswith("}")) or (
-        stripped.startswith("[") and stripped.endswith("]")
-    ):
+    if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
         try:
             parsed = json.loads(stripped)
             masked_obj = mask_sensitive_payload(
@@ -469,16 +467,11 @@ def mask_sensitive_payload(
                         "secret",
                     )
                 )
-                or (
-                    key_lower == "key"
-                    and isinstance(v, str)
-                    and (v.startswith("sk-") or "secret" in v.lower())
-                )
+                or (key_lower == "key" and isinstance(v, str) and (v.startswith("sk-") or "secret" in v.lower()))
             ):
                 cleaned[k] = REDACTED_SECRET
             elif (
-                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai")
-                or key_lower.endswith("_phone")
+                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
             ) and key_lower != "phone_masked":
                 cleaned[k] = REDACTED_PHONE
             elif key_lower in ("email", "mail"):
@@ -541,11 +534,7 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     def _check_text(text: str) -> None:
         for name, pattern in STRICT_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
-                val = (
-                    match.group(1)
-                    if (match.groups() and match.group(1))
-                    else match.group(0)
-                )
+                val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
                 if not val.startswith("[") and val not in (
                     REDACTED_OTP,
                     REDACTED_PASSWORD,
@@ -560,10 +549,7 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     elif isinstance(data, dict):
         for k, v in data.items():
             key_lower = str(k).lower()
-            if any(
-                s in key_lower
-                for s in ("access_token", "api_key", "secret", "private_key")
-            ):
+            if any(s in key_lower for s in ("access_token", "api_key", "secret", "private_key")):
                 if isinstance(v, str) and not v.startswith("["):
                     violations.append(f"Unmasked SECRET in key '{k}': '{v[:10]}...'")
             if isinstance(v, str):

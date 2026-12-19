@@ -77,11 +77,7 @@ def detect_sensitive_pii(
     # Fallback to regex patterns if model is offline or missed entities
     for name, pattern in STRICT_AUDIT_PATTERNS:
         for match in pattern.finditer(text):
-            val = (
-                match.group(1)
-                if (match.groups() and match.group(1))
-                else match.group(0)
-            )
+            val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
             val = val.strip()
             if not val or val.startswith("["):
                 continue
@@ -141,10 +137,7 @@ def enforce_sensitive_reply_guard(
                 cleaned_reply = cleaned_reply.replace(val, "[THÔNG TIN BẢO MẬT]")
 
     # 2. Customer reminder: only when user submitted sensitive credentials (CCCD, Cards, Bank Account, Secrets)
-    has_sensitive = any(
-        lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals)
-        for lbl, vals in detected_inputs.items()
-    )
+    has_sensitive = any(lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals) for lbl, vals in detected_inputs.items())
     if has_sensitive:
         reminder_keywords = (
             "không cung cấp",
@@ -156,13 +149,9 @@ def enforce_sensitive_reply_guard(
             "an toàn thông tin",
         )
         text_without_placeholder = cleaned_reply.replace("[THÔNG TIN BẢO MẬT]", "")
-        has_reminder = any(
-            k in text_without_placeholder.lower() for k in reminder_keywords
-        )
+        has_reminder = any(k in text_without_placeholder.lower() for k in reminder_keywords)
         if not has_reminder:
-            cleaned_reply = (
-                f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
-            )
+            cleaned_reply = f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
 
     return cleaned_reply
 
@@ -181,9 +170,7 @@ def process_health_consent_turn(
     """
     updated_meta = dict(metadata or {})
     pending_terms = updated_meta.get("pending_health_terms", [])
-    consent_status = updated_meta.get(
-        "health_consent_status", ConsentDecision.NONE.value
-    )
+    consent_status = updated_meta.get("health_consent_status", ConsentDecision.NONE.value)
 
     # Case 1: Currently awaiting user's consent response
     if consent_status == ConsentDecision.PENDING.value and pending_terms:

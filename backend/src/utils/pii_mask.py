@@ -193,6 +193,64 @@ class _WorkspacePublicEntities:
 _EMPTY_PUBLIC_ENTITIES = _WorkspacePublicEntities()
 _BRAND_SUFFIXES = (" florist", " fitness", " gym", " spa", " studio", " shop", " store")
 _LEADING_HOUSE_NUM_RE = re.compile(r"^\s*(?:số\s+)?(\d+[A-Za-z0-9/-]*)\b", re.IGNORECASE)
+_VI_GREETING_PRONOUN_STOPWORDS = frozenset(
+    {
+        "dạ",
+        "da",
+        "vâng",
+        "vang",
+        "chào",
+        "chao",
+        "xin",
+        "em",
+        "anh",
+        "chị",
+        "chi",
+        "tôi",
+        "toi",
+        "mình",
+        "minh",
+        "bạn",
+        "ban",
+        "quý",
+        "quy",
+        "khách",
+        "khach",
+        "hàng",
+        "hang",
+        "shop",
+        "tiệm",
+        "tiem",
+        "cửa",
+        "cua",
+        "chính",
+        "chinh",
+        "nhánh",
+        "nhanh",
+        "studio",
+        "cơ",
+        "co",
+        "sở",
+        "so",
+        "phòng",
+        "phong",
+        "tập",
+        "tap",
+        "trợ",
+        "tro",
+        "lý",
+        "ly",
+        "ở",
+        "o",
+        "tại",
+        "tai",
+        "là",
+        "la",
+        "của",
+        "và",
+        "va",
+    }
+)
 
 
 def _norm_space_lower(text: str) -> str:
@@ -344,6 +402,18 @@ def is_workspace_public_entity(workspace_id: str | None, text: str, *, label: st
             return True
         if any(street in norm for street in entities.street_keys):
             return True
+        # Nhãn chi nhánh ghép tên thương hiệu + tên chi nhánh (vd "Mộc Miên Cái Răng ở", "cửa hàng Mộc Miên Ninh Kiều")
+        remainder = norm
+        matched_pub = False
+        for pub_name in sorted(entities.names, key=len, reverse=True):
+            if len(pub_name) >= 4 and pub_name in remainder:
+                remainder = remainder.replace(pub_name, " ")
+                matched_pub = True
+        if matched_pub:
+            rem_words = [w.strip(".,;:!?()-–—\"'") for w in remainder.split()]
+            rem_words = [w for w in rem_words if w]
+            if not rem_words or all(w in _VI_GREETING_PRONOUN_STOPWORDS for w in rem_words):
+                return True
         # Cho phép phần địa chỉ con của cửa hàng (vd "phường Ninh Kiều, TP. Cần Thơ"), nhưng KHÔNG
         # whitelist địa chỉ khách có số nhà khác trên cùng con đường (vd "45 Trần Văn Hoài" vs "86 Trần Văn Hoài").
         span_house = _LEADING_HOUSE_NUM_RE.match(norm)
@@ -356,6 +426,7 @@ def is_workspace_public_entity(workspace_id: str | None, text: str, *, label: st
                 return True
 
     return False
+
 
 _client = None  # nạp lười: đọc heads.safetensors + tokenizer một lần duy nhất
 _degraded = False  # đã cảnh báo hạ cấp chưa (chỉ cảnh báo một lần)
@@ -575,8 +646,16 @@ def _make_business_code_aware(text: str, spans):
             found.append((s.start + m.start(), s.start + m.end(), lbl))
         if found:
             out.extend(PredictedSpan(a, b, lbl, s.score) for a, b, lbl in found)
-        elif any(ch.isupper() for ch in de_coded.replace("sđt", "").strip()):
-            out.append(s)
+        else:
+            # Never keep the original span over a business code (e.g. "Đơn MM10131 sđt" -> "[TÊN]").
+            # Only preserve a separate multi-word capitalized person name outside the code itself.
+            for seg in re.finditer(r"[^\s,;:]+(?:\s+[^\s,;:]+)*", de_coded):
+                words_in_seg = [
+                    w for w in seg.group().split() if w.lower() not in {"sđt", "sdt", "đơn", "mã", "lịch", "gói"}
+                ]
+                cap_words = [w for w in words_in_seg if w[0].isupper()]
+                if len(cap_words) >= 2 and s.label == "private_person":
+                    out.append(PredictedSpan(s.start + seg.start(), s.start + seg.end(), s.label, s.score))
     return out
 
 
@@ -670,14 +749,25 @@ def _clean_and_resolve_spans(text: str, spans):
             if _PUBLIC_URL_RE.match(span_text) and not _URL_SECRET_PARAM_RE.search(span_text):
                 continue
 
-        # Tên người trong tiếng Việt phải có ký tự viết hoa; danh từ thường không viết hoa là nhận nhầm
-        if s.label == "private_person" and not any(ch.isupper() for ch in span_text):
-            continue
-        # Nếu model gán private_person nhưng ngữ cảnh trước đó là mật khẩu / token -> sửa thành secret
+        # Tên người trong tiếng Việt phải có ký tự viết hoa; danh từ thường / đại từ xưng hô không phải tên riêng
         if s.label == "private_person":
+            if not any(ch.isupper() for ch in span_text):
+                continue
+            person_tokens = [w.strip(".,;:!?()-–—\"'").lower() for w in span_text.split()]
+            person_tokens = [w for w in person_tokens if w]
+            if not person_tokens or all(w in _VI_GREETING_PRONOUN_STOPWORDS for w in person_tokens):
+                continue
+            # Nếu model gán private_person nhưng ngữ cảnh trước đó là mật khẩu / token -> sửa thành secret
             preceding = text[max(0, s.start - 30) : s.start]
             if _SECRET_KEYWORD_RE.search(preceding):
                 s = PredictedSpan(s.start, s.end, "secret", s.score)
+
+        # Bỏ các mảnh câu mở đầu / giới từ ngắn bị model gắn nhầm private_address (vd "Dạ,", "cửa hàng chính", "ở")
+        if s.label == "private_address":
+            addr_tokens = [w.strip(".,;:!?()-–—\"'").lower() for w in span_text.split()]
+            addr_tokens = [w for w in addr_tokens if w]
+            if len(span_text) < 4 or not addr_tokens or all(w in _VI_GREETING_PRONOUN_STOPWORDS for w in addr_tokens):
+                continue
 
         # Các nhãn số / định danh: CCCD, tài khoản, SĐT, other_pii
         if s.label in {"account_number", "cccd", "private_phone", "other_pii"}:
@@ -773,8 +863,9 @@ def _prepare_spans(text: str, spans):
     """Normalise the whole span list before replacing."""
     spans = _make_business_code_aware(text, spans)
     spans = _drop_existing_placeholder_spans(text, spans)
-    spans = _clean_and_resolve_spans(text, spans)
+    # Extend truncated numeric spans (e.g. "912345678" inside "sđt 0912345678") BEFORE length/label validation
     spans = _complete_digit_boundary(text, spans)
+    spans = _clean_and_resolve_spans(text, spans)
     # Bổ sung các secret/password/OTP/token theo ngữ cảnh nếu model bị bỏ sót
     from pii_tracer_client.decoder import PredictedSpan
 
