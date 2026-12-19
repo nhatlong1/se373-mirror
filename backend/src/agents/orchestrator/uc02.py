@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from services.knowledge.citation import CitationVerifier
+from services.knowledge.citation import CitationVerifier, dedupe_citations
 
 logger = logging.getLogger("bizcare.orchestrator.uc02")
 
@@ -37,9 +37,7 @@ NO_INFO_REPLY = (
 class FaqAnswer:
     reply: str
     citations: list[dict[str, Any]] = field(default_factory=list)
-    available: bool = (
-        False  # False = chưa đặt UC02_AGENT (nhánh FAQ trả "chưa có thông tin")
-    )
+    available: bool = False  # False = chưa đặt UC02_AGENT (nhánh FAQ trả "chưa có thông tin")
     meta: dict[str, Any] = field(
         default_factory=dict
     )  # cho trace: no_info, reason, retrieved (metadata) + evidence (text cho UC-08)
@@ -51,6 +49,17 @@ def load_uc02_factory() -> Callable[..., Any] | None:
         return None
     module, _, attr = spec.partition(":")
     return getattr(importlib.import_module(module), attr)
+
+
+def _resolve_source_urls(workspace_id: str) -> dict[str, str]:
+    """Fetch doc_id -> source_url mapping from S3 document store; fails fast and returns {} if unavailable."""
+    try:
+        from services.knowledge.document_store import DocumentStore
+
+        store = DocumentStore(timeout=1.5, max_attempts=1)
+        return store.get_source_url_map(workspace_id)
+    except Exception:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
+        return {}
 
 
 class FaqAnswerer:
@@ -78,6 +87,8 @@ class FaqAnswerer:
             logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc)
             return FaqAnswer(NO_INFO_REPLY, available=True)
         citations = list(out.get("citations") or [])
+        source_urls = _resolve_source_urls(workspace_id) if citations else {}
+        enriched_citations = dedupe_citations(citations, source_urls) if citations else []
         reply = str(out.get("reply") or NO_INFO_REPLY)
         meta = {
             "no_info": bool(out.get("no_info", not citations)),
@@ -111,8 +122,8 @@ class FaqAnswerer:
             ],
         }
         return FaqAnswer(
-            reply + self._verifier.format_citations(citations),
-            citations,
+            reply + self._verifier.format_citations(enriched_citations),
+            enriched_citations,
             available=True,
             meta=meta,
         )

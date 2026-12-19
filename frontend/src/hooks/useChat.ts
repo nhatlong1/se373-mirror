@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { ChatMessage, ChatRequestPayload, MessageSender, QuickMenuItem } from "@/types";
+import { ChatCitation, ChatMessage, ChatRequestPayload, MessageSender, QuickMenuItem } from "@/types";
 import { ENV } from "@/config/env";
 import {
   CHAT_CONSTANTS,
@@ -26,14 +26,23 @@ export interface QueuedMessage {
   text: string;
 }
 
-function createMessage(sender: MessageSender, text: string, timestamp?: string): ChatMessage {
+function createMessage(
+  sender: MessageSender,
+  text: string,
+  timestamp?: string,
+  citations?: ChatCitation[]
+): ChatMessage {
   const isValidTime = timestamp !== undefined && !Number.isNaN(Date.parse(timestamp));
-  return {
+  const msg: ChatMessage = {
     id: createId(),
     sender,
     text,
     timestamp: isValidTime ? timestamp : new Date().toISOString(),
   };
+  if (citations && citations.length > 0) {
+    msg.citations = citations;
+  }
+  return msg;
 }
 
 /**
@@ -91,7 +100,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
     onSuccess: (response) => {
       setMessages((prev) => [
         ...prev,
-        createMessage("agent", response.reply, response.timestamp),
+        createMessage("agent", response.reply, response.timestamp, response.citations),
       ]);
       const reviewId = response.review_id;
       if (response.review_status === "pending" && reviewId) {
@@ -176,7 +185,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
         if (updates.length === 0) return;
         setMessages((prev) => [
           ...prev,
-          ...updates.map((u) => createMessage("agent", u.reply, u.timestamp)),
+          ...updates.map((u) => createMessage("agent", u.reply, u.timestamp, u.citations)),
         ]);
         const done = new Set(updates.map((u) => u.review_id));
         setPendingReviews((prev) => prev.filter((id) => !done.has(id)));

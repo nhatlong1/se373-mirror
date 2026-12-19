@@ -1,5 +1,5 @@
 "use client";
-import { Ban, Eye, FolderInput, MoreHorizontal, Plus, RefreshCw, Search, Square, Trash2, Upload } from "lucide-react";
+import { Ban, ExternalLink, Eye, FolderInput, MoreHorizontal, Plus, RefreshCw, Search, Square, Trash2, Upload } from "lucide-react";
 
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -369,6 +369,18 @@ export function DocumentListView({
                         >
                           {doc.doc_id}
                         </button>
+                        {doc.source_url && (
+                          <a
+                            href={doc.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={doc.source_url}
+                            className="mt-0.5 inline-flex max-w-xs items-center gap-1 truncate text-[10.5px] text-ink-mute hover:text-accent-ink hover:underline sm:max-w-md"
+                          >
+                            <ExternalLink className="h-2.5 w-2.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                            <span className="truncate">{doc.source_url}</span>
+                          </a>
+                        )}
                       </td>
                       <td className="py-3 px-3">
                         <span

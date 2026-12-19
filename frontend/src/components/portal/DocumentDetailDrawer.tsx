@@ -1,5 +1,5 @@
 "use client";
-import { RefreshCw, RotateCcw, Upload } from "lucide-react";
+import { ExternalLink, Link2, RefreshCw, RotateCcw, Upload } from "lucide-react";
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/Button";
@@ -30,6 +30,7 @@ interface DocumentDetailDrawerProps {
   onUploadNewVersionClick: (docId: string) => void;
   onReindexClick: (docId: string) => void;
   onRollbackClick: (docId: string, version: number) => void;
+  onMetadataUpdated?: () => void;
 }
 
 function isTextPreviewable(docId: string): boolean {
@@ -45,6 +46,7 @@ export function DocumentDetailDrawer({
   onUploadNewVersionClick,
   onReindexClick,
   onRollbackClick,
+  onMetadataUpdated,
 }: DocumentDetailDrawerProps) {
   const [manifest, setManifest] = useState<DocumentManifest | null>(null);
   const [versions, setVersions] = useState<DocumentMetadata[]>([]);
@@ -54,6 +56,10 @@ export function DocumentDetailDrawer({
   const [loading, setLoading] = useState(false);
   const [contentLoading, setContentLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sourceUrlInput, setSourceUrlInput] = useState("");
+  const [savingUrl, setSavingUrl] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const [urlSavedMsg, setUrlSavedMsg] = useState<string | null>(null);
 
   // Keep the document id visible during the drawer's 240ms exit animation,
   // even after the parent clears `docId` to close.
@@ -113,6 +119,9 @@ export function DocumentDetailDrawer({
       .then(([docManifest, vers, audits]) => {
         if (cancelled) return;
         setManifest(docManifest);
+        setSourceUrlInput(docManifest.source_url ?? "");
+        setUrlError(null);
+        setUrlSavedMsg(null);
         setVersions(vers);
         setAuditEvents(audits);
         const v = docManifest.active_version || docManifest.latest_version || 1;
@@ -137,6 +146,41 @@ export function DocumentDetailDrawer({
   }, [isOpen, docId, workspaceId, terminalOpKey, loadVersionContent]);
 
   const isDeleted = (manifest?.state || "").toUpperCase() === "DELETED";
+
+  const handleSaveSourceUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!displayDocId || !manifest) return;
+    const trimmed = sourceUrlInput.trim();
+    if (trimmed.length > 0 && !/^https?:\/\/\S+$/i.test(trimmed)) {
+      setUrlError("URL phải bắt đầu bằng http:// hoặc https:// và không chứa khoảng trắng.");
+      setUrlSavedMsg(null);
+      return;
+    }
+    setSavingUrl(true);
+    setUrlError(null);
+    setUrlSavedMsg(null);
+    try {
+      const updated = await portalKbService.updateDocumentMetadata(
+        workspaceId,
+        displayDocId,
+        trimmed || null
+      );
+      setManifest(updated);
+      setSourceUrlInput(updated.source_url ?? "");
+      setUrlSavedMsg(
+        updated.source_url
+          ? "Đã lưu URL nguồn. Khách hàng có thể bấm mở trực tiếp từ trích dẫn."
+          : "Đã gỡ URL nguồn. Trích dẫn sẽ hiển thị dạng tài liệu nội bộ kèm đoạn trích xác thực."
+      );
+      onMetadataUpdated?.();
+    } catch (err: unknown) {
+      setUrlError(
+        err instanceof Error ? err.message : "Không thể cập nhật URL nguồn."
+      );
+    } finally {
+      setSavingUrl(false);
+    }
+  };
 
   const activeMeta: DocumentMetadata | null =
     versions.find((v) => v.version === manifest?.active_version) ||
@@ -290,6 +334,112 @@ export function DocumentDetailDrawer({
               </code>
             </div>
           </div>
+
+          {/* Public Source URL Configuration */}
+          {!isDeleted && (
+            <form
+              onSubmit={handleSaveSourceUrl}
+              className="space-y-2.5 rounded-xl border border-edgeHair bg-surface p-4 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="drawer-source-url"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-accent-ink" strokeWidth={2} aria-hidden="true" />
+                  URL trang tài liệu (cho trích dẫn)
+                </label>
+                {manifest.source_url ? (
+                  <a
+                    href={manifest.source_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-ink hover:underline"
+                  >
+                    Mở thử
+                    <ExternalLink className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                  </a>
+                ) : (
+                  <span className="rounded-full border border-edgeHair bg-surface-subtle px-2 py-0.5 text-[10px] font-medium text-ink-mute">
+                    Tài liệu nội bộ
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] leading-relaxed text-ink-soft">
+                Nhập link trang chính thức trên website doanh nghiệp. Cập nhật có hiệu lực ngay, không cần index lại. Nếu để trống, khung chat vẫn hiển thị tên tài liệu và đoạn trích nguyên văn.
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="drawer-source-url"
+                  type="url"
+                  value={sourceUrlInput}
+                  onChange={(e) => {
+                    setSourceUrlInput(e.target.value);
+                    setUrlError(null);
+                    setUrlSavedMsg(null);
+                  }}
+                  placeholder="https://website-cua-ban.vn/chinh-sach-doi-tra"
+                  className="min-w-0 flex-1 rounded-lg border border-edgeHair bg-surface px-3 py-1.5 text-xs text-ink placeholder:text-ink-mute focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                />
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={savingUrl || sourceUrlInput.trim() === (manifest.source_url ?? "")}
+                  >
+                    {savingUrl ? "Đang lưu..." : "Lưu URL"}
+                  </Button>
+                  {manifest.source_url && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={savingUrl}
+                      onClick={async () => {
+                        if (!displayDocId) return;
+                        setSavingUrl(true);
+                        setUrlError(null);
+                        setUrlSavedMsg(null);
+                        try {
+                          const updated = await portalKbService.updateDocumentMetadata(
+                            workspaceId,
+                            displayDocId,
+                            null
+                          );
+                          setManifest(updated);
+                          setSourceUrlInput("");
+                          setUrlSavedMsg(
+                            "Đã gỡ URL nguồn. Trích dẫn sẽ hiển thị dạng tài liệu nội bộ kèm đoạn trích xác thực."
+                          );
+                          onMetadataUpdated?.();
+                        } catch (err: unknown) {
+                          setUrlError(
+                            err instanceof Error
+                              ? err.message
+                              : "Không thể gỡ URL nguồn."
+                          );
+                        } finally {
+                          setSavingUrl(false);
+                        }
+                      }}
+                    >
+                      Gỡ URL
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {urlError && (
+                <div className="rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-2.5 py-1.5 text-[11px] text-status-urgent">
+                  {urlError}
+                </div>
+              )}
+              {urlSavedMsg && (
+                <div className="rounded-lg border border-status-success/30 bg-status-success/10 px-2.5 py-1.5 text-[11px] text-status-success">
+                  {urlSavedMsg}
+                </div>
+              )}
+            </form>
+          )}
 
           {/* Version History Table */}
           <div>

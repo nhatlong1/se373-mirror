@@ -276,6 +276,7 @@ class KnowledgeService:
         actor: str = "system",
         ingestion_root: Path | str | None = None,
         cleanup_on_completion: bool = False,
+        source_url: str | None = None,
     ) -> OperationHandle:
         """Schedule a single file ingestion through admission and worker pool.
 
@@ -326,6 +327,7 @@ class KnowledgeService:
                         actor,
                         root,
                         reporter,
+                        source_url,
                     )
             except asyncio.CancelledError:
                 logger.info("Ingest file operation %s cancelled", handle.op_id)
@@ -737,6 +739,37 @@ class KnowledgeService:
             workspace_id,
             doc_key,
         )
+
+    async def update_document_metadata(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        *,
+        source_url: str | None,
+        actor: str = "system",
+    ) -> DocumentManifest | None:
+        """Update mutable business metadata (such as source_url) directly in S3 without re-indexing."""
+        norm_doc_id = normalize_doc_id(doc_id)
+        doc_key = self.document_store.get_doc_key(norm_doc_id)
+        loop = asyncio.get_running_loop()
+        existing = await loop.run_in_executor(
+            self._executor,
+            self.document_store.get_manifest,
+            workspace_id,
+            doc_key,
+        )
+        if existing is None or existing.state == DocumentState.DELETED:
+            return None
+
+        def _update() -> DocumentManifest:
+            return self.document_store.update_document_metadata(
+                workspace_id,
+                norm_doc_id,
+                source_url=source_url,
+                actor=actor,
+            )
+
+        return await loop.run_in_executor(self._executor, _update)
 
     async def list_versions(self, workspace_id: str, doc_id: str) -> list[DocumentMetadata]:
         """Fetch version history and metadata directly, bypassing admission gate.

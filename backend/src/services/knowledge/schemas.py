@@ -3,11 +3,33 @@
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import Field
 from qdrant_client import models
 
 from core.base_schema import BaseSchema
+
+MAX_SOURCE_URL_LENGTH = 2048
+
+
+def normalize_source_url(url: str | None) -> str | None:
+    """Validate and normalize an optional business-configured document URL.
+
+    Allows only http:// and https:// URLs with a valid network location.
+    Blank strings normalize to None.
+    """
+    if url is None:
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_SOURCE_URL_LENGTH:
+        raise ValueError(f"URL tài liệu quá dài (tối đa {MAX_SOURCE_URL_LENGTH} ký tự).")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL tài liệu phải bắt đầu bằng http:// hoặc https:// và có tên miền hợp lệ.")
+    return cleaned
 
 
 class DocType(StrEnum):
@@ -92,6 +114,10 @@ class DocumentManifest(BaseSchema):
     deleted_at: str | None = Field(default=None, description="ISO-8601 UTC deletion timestamp.")
     deleted_by: str | None = Field(default=None, description="Actor who deleted the document.")
     last_error: DocumentError | None = Field(default=None, description="Last recorded processing error.")
+    source_url: str | None = Field(
+        default=None,
+        description="Optional business-configured public URL for opening this document from citations.",
+    )
 
 
 class IndexDocumentEntry(BaseSchema):
@@ -103,6 +129,10 @@ class IndexDocumentEntry(BaseSchema):
     active_version: int = Field(ge=0, description="Active version number.")
     latest_version: int = Field(ge=0, description="Latest version number.")
     updated_at: str = Field(description="ISO-8601 UTC update timestamp.")
+    source_url: str | None = Field(
+        default=None,
+        description="Optional business-configured public URL for this document.",
+    )
 
 
 class DirectoryIndex(BaseSchema):
@@ -123,6 +153,7 @@ class AuditEventType(StrEnum):
     ROLLBACK = "rollback"
     RETRACT = "retract"
     DELETE = "delete"
+    UPDATE_METADATA = "update_metadata"
 
 
 class AuditEvent(BaseSchema):
@@ -311,6 +342,7 @@ class OperationKind(StrEnum):
     ROLLBACK = "rollback"
     RETRACT = "retract"
     DELETE = "delete"
+    UPDATE_METADATA = "update_metadata"
     INGEST_DIRECTORY = "ingest_directory"
 
 

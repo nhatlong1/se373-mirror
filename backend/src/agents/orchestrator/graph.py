@@ -25,7 +25,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
@@ -148,6 +148,7 @@ class TurnResult:
     review_id: str | None = None
     tool_calls_count: int = 0
     is_resumed: bool = False
+    citations: list[dict[str, Any]] = field(default_factory=list)
 
 
 Uc03Factory = Callable[[str], UC03Agent]
@@ -652,6 +653,7 @@ class BizCareOrchestrator:
                 history_turns=history_turns,
             )
         )
+        citations = [] if (paused or state.get("agent_halted")) else list(details.get("citations") or [])
         return TurnResult(
             reply=reply,
             run_id=run_id,
@@ -661,6 +663,7 @@ class BizCareOrchestrator:
             review_id=state.get("review_id"),
             tool_calls_count=int(details.get("tool_calls_count", 0)),
             is_resumed=is_resumed,
+            citations=citations,
         )
 
     def decide(self, review_id: str, decision: str, reply: str | None = None, note: str = "") -> Review:
@@ -1117,6 +1120,7 @@ class BizCareOrchestrator:
                 draft_reply=state["draft"],
                 reason=state["review_reason"] or "",
                 intent=str(intent.get("primary_intent") or ""),
+                citations=list((state.get("details") or {}).get("citations") or []),
             )
         )
         # Khách chưa thấy bản nháp: trong bộ nhớ hội thoại thay nó bằng câu "đang chờ nhân viên".

@@ -972,6 +972,7 @@ export default function PortalPage() {
         }}
         onReindexClick={handleReindex}
         onRollbackClick={handleRollback}
+        onMetadataUpdated={fetchDocuments}
       />
     </AuroraBackground>
   );

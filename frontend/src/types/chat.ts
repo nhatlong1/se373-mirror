@@ -31,6 +31,15 @@ export interface TicketNotificationPayload {
   created_at: string;
 }
 
+export interface ChatCitation {
+  index: number;
+  doc_id: string;
+  title: string;
+  section?: string;
+  quote?: string;
+  source_url?: string | null;
+}
+
 export interface ChatResponsePayload {
   reply: string;
   timestamp: string;
@@ -40,6 +49,8 @@ export interface ChatResponsePayload {
   /** "pending" khi câu trả lời đang chờ nhân viên duyệt */
   review_status?: string | null;
   review_id?: string | null;
+  /** Trích dẫn tài liệu có cấu trúc (kèm URL doanh nghiệp nếu đã cấu hình) */
+  citations?: ChatCitation[];
 }
 
 /** Câu trả lời nhân viên vừa duyệt xong (GET /api/chat/updates) */
@@ -48,6 +59,7 @@ export interface ChatUpdate {
   reply: string;
   status: string;
   timestamp: string;
+  citations?: ChatCitation[];
 }
 
 export type MessageSender = "user" | "agent" | "system";
@@ -58,6 +70,8 @@ export interface ChatMessage {
   text: string;
   /** Thời điểm dạng ISO 8601; component tự đổi sang kiểu "14:05" khi hiển thị */
   timestamp: string;
+  /** Danh sách nguồn tài liệu được trích dẫn cho câu trả lời */
+  citations?: ChatCitation[];
 }
 
 export interface ChatSessionState {

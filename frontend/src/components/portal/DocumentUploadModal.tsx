@@ -31,6 +31,7 @@ export function DocumentUploadModal({
 }: DocumentUploadModalProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [customDocId, setCustomDocId] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +48,7 @@ export function DocumentUploadModal({
       }
       setSelectedFile(null);
       setCustomDocId("");
+      setSourceUrl("");
       setError(null);
       setInfoMsg(null);
       setIsDragging(false);
@@ -54,6 +56,7 @@ export function DocumentUploadModal({
     }
     // Fresh cycle: seed the locked id in replace mode and clear any leftovers.
     setCustomDocId(lockedDocId?.trim() ?? "");
+    setSourceUrl("");
     setSelectedFile(null);
     setError(null);
     setInfoMsg(null);
@@ -165,6 +168,12 @@ export function DocumentUploadModal({
       }
     }
 
+    const trimmedSourceUrl = sourceUrl.trim();
+    if (trimmedSourceUrl.length > 0 && !/^https?:\/\/\S+$/i.test(trimmedSourceUrl)) {
+      setError("URL tài liệu phải bắt đầu bằng http:// hoặc https:// và không chứa khoảng trắng.");
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setInfoMsg(null);
@@ -173,7 +182,8 @@ export function DocumentUploadModal({
       const handle = await portalKbService.uploadDocument(
         workspaceId,
         selectedFile,
-        effectiveDocId || undefined
+        effectiveDocId || undefined,
+        trimmedSourceUrl || undefined
       );
 
       setInfoMsg(
@@ -184,6 +194,7 @@ export function DocumentUploadModal({
         closeTimerRef.current = null;
         setSelectedFile(null);
         setCustomDocId("");
+        setSourceUrl("");
         setInfoMsg(null);
         onClose();
       }, 700);
@@ -346,6 +357,26 @@ export function DocumentUploadModal({
                 className="w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30"
               />
             )}
+          </div>
+
+          <div>
+            <label
+              htmlFor="document-source-url"
+              className="mb-1 block text-xs font-semibold text-ink-soft"
+            >
+              URL trang tài liệu công khai (tùy chọn)
+            </label>
+            <input
+              id="document-source-url"
+              type="url"
+              value={sourceUrl}
+              onChange={(e) => setSourceUrl(e.target.value)}
+              placeholder="https://website-cua-ban.vn/chinh-sach-doi-tra"
+              className="w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30"
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-ink-mute">
+              Nếu gắn URL, khách có thể bấm vào trích dẫn trong khung chat để mở trang gốc. Nếu để trống, trích dẫn vẫn hiển thị đầy đủ với đoạn trích xác thực dạng tài liệu nội bộ.
+            </p>
           </div>
 
           <div className="space-y-1 rounded-lg border border-edgeHair bg-surface-subtle p-3 text-xs text-ink-soft">

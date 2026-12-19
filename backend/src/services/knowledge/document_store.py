@@ -32,6 +32,7 @@ from services.knowledge.schemas import (
     DocumentMetadata,
     DocumentState,
     IndexDocumentEntry,
+    normalize_source_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -602,6 +603,7 @@ class DocumentStore:
                         active_version=manifest.active_version,
                         latest_version=manifest.latest_version,
                         updated_at=manifest.updated_at,
+                        source_url=manifest.source_url,
                     )
                     self._upsert_index_entry(bucket, workspace_id, entry, manifest.updated_at)
             return manifest.active_version, True, manifest.state
@@ -619,6 +621,7 @@ class DocumentStore:
         extra_metadata: dict[str, Any] | None = None,
         doc_type: DocType = DocType.MARKDOWN,
         title: str | None = None,
+        source_url: str | None = None,
     ) -> str:
         """Store a document following the S3 layout and state machine write order.
 
@@ -668,6 +671,7 @@ class DocumentStore:
                 active_version=existing_manifest.active_version,
                 latest_version=existing_manifest.latest_version,
                 updated_at=existing_manifest.updated_at,
+                source_url=existing_manifest.source_url,
             )
             self._upsert_index_entry(bucket, workspace_id, entry, existing_manifest.updated_at)
             return self.get_content_key(doc_key, version)
@@ -724,6 +728,12 @@ class DocumentStore:
         from_state = existing_manifest.state if existing_manifest else DocumentState.NONE
         to_state = DocumentState.STORED
 
+        resolved_source_url = (
+            normalize_source_url(source_url)
+            if source_url is not None
+            else (existing_manifest.source_url if existing_manifest else None)
+        )
+
         manifest = DocumentManifest(
             schema_version=1,
             workspace_id=workspace_id,
@@ -738,6 +748,7 @@ class DocumentStore:
             indexed_version=(existing_manifest.indexed_version if existing_manifest else None),
             created_at=(existing_manifest.created_at if existing_manifest else now_iso),
             updated_at=now_iso,
+            source_url=resolved_source_url,
         )
         self._s3.put_object(
             Bucket=bucket,
@@ -754,6 +765,7 @@ class DocumentStore:
             active_version=version,
             latest_version=version,
             updated_at=now_iso,
+            source_url=resolved_source_url,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -863,6 +875,7 @@ class DocumentStore:
             active_version=manifest.active_version,
             latest_version=manifest.latest_version,
             updated_at=now_iso,
+            source_url=manifest.source_url,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -946,6 +959,7 @@ class DocumentStore:
             active_version=manifest.active_version,
             latest_version=manifest.latest_version,
             updated_at=now_iso,
+            source_url=manifest.source_url,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1045,6 +1059,7 @@ class DocumentStore:
             active_version=target_version,
             latest_version=manifest.latest_version,
             updated_at=now_iso,
+            source_url=manifest.source_url,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1130,6 +1145,7 @@ class DocumentStore:
             active_version=manifest.active_version,
             latest_version=manifest.latest_version,
             updated_at=now_iso,
+            source_url=manifest.source_url,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1395,6 +1411,7 @@ class DocumentStore:
                                 active_version=manifest.active_version,
                                 latest_version=manifest.latest_version,
                                 updated_at=manifest.updated_at,
+                                source_url=manifest.source_url,
                             )
                         )
 
@@ -1422,3 +1439,92 @@ class DocumentStore:
             )
 
         return directory_index
+
+    def update_document_metadata(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        *,
+        source_url: str | None,
+        actor: str,
+    ) -> DocumentManifest:
+        """Update mutable business metadata (such as source_url) without re-indexing.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_id: Relative document POSIX path.
+            source_url: New public URL (or None / blank to clear).
+            actor: Identity of actor performing the update.
+
+        Returns:
+            Updated DocumentManifest.
+
+        Raises:
+            ValueError: If the document is missing, DELETED, or source_url is invalid.
+        """
+        norm_doc_id = normalize_doc_id(doc_id)
+        normalized_url = normalize_source_url(source_url)
+        doc_key = self.get_doc_key(norm_doc_id)
+        bucket = self.ensure_bucket_exists(workspace_id)
+
+        manifest = self.get_manifest(workspace_id, doc_key)
+        if manifest is None:
+            raise ValueError(f"Document '{norm_doc_id}' does not exist.")
+        if manifest.state == DocumentState.DELETED:
+            raise ValueError(f"Cannot update metadata for DELETED document '{norm_doc_id}'.")
+
+        prev_url = manifest.source_url
+        if prev_url == normalized_url:
+            return manifest
+
+        now_iso = datetime.now(UTC).isoformat()
+        manifest.source_url = normalized_url
+        manifest.updated_at = now_iso
+
+        self._s3.put_object(
+            Bucket=bucket,
+            Key=self.get_manifest_key(doc_key),
+            Body=manifest.model_dump_json(indent=2).encode("utf-8"),
+            ContentType="application/json",
+        )
+
+        entry = IndexDocumentEntry(
+            doc_id=norm_doc_id,
+            doc_key=doc_key,
+            state=manifest.state,
+            active_version=manifest.active_version,
+            latest_version=manifest.latest_version,
+            updated_at=now_iso,
+            source_url=normalized_url,
+        )
+        self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+
+        audit_event = AuditEvent(
+            event_id=str(uuid4()),
+            at=now_iso,
+            actor=actor,
+            doc_id=norm_doc_id,
+            event=AuditEventType.UPDATE_METADATA,
+            from_state=manifest.state,
+            to_state=manifest.state,
+            version=max(manifest.active_version, 1),
+            sha256=manifest.active_sha256,
+            detail={
+                "source_url": normalized_url,
+                "previous_source_url": prev_url,
+            },
+        )
+        self._write_audit_event(bucket, doc_key, audit_event)
+        logger.info(
+            "Updated metadata for document '%s' (ws=%s, actor=%s, source_url=%s)",
+            norm_doc_id,
+            workspace_id,
+            actor,
+            normalized_url,
+        )
+        return manifest
+
+    def get_source_url_map(self, workspace_id: str) -> dict[str, str]:
+        """Return a mapping of doc_id -> source_url for documents that have a URL configured."""
+        directory_index = self.get_index(workspace_id)
+        return {entry.doc_id: entry.source_url for entry in directory_index.documents if entry.source_url}

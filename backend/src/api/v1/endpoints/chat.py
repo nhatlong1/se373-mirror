@@ -58,6 +58,20 @@ class ChatRequest(BaseSchema):
     message: str = Field(..., description="Customer message text")
 
 
+class ChatCitation(BaseSchema):
+    """Structured document citation attached to an assistant reply."""
+
+    index: int = Field(..., ge=1, description="1-based citation display index")
+    doc_id: str = Field(..., description="Normalized knowledge base document identifier")
+    title: str = Field(..., description="Customer-facing document title")
+    section: str = Field("", description="Optional section breadcrumb within the document")
+    quote: str = Field("", description="Verified verbatim excerpt from the cited chunk")
+    source_url: str | None = Field(
+        None,
+        description="Optional business-configured public URL for opening the document",
+    )
+
+
 class ChatResponse(BaseSchema):
     """Payload matching frontend ChatResponsePayload."""
 
@@ -71,6 +85,10 @@ class ChatResponse(BaseSchema):
     intent: dict[str, Any] | None = Field(None, description="UC-01 classification result")
     review_status: str | None = Field(None, description="'pending' when the reply waits for staff review")
     review_id: str | None = Field(None, description="Staff review id when review_status is set")
+    citations: list[ChatCitation] = Field(
+        default_factory=list,
+        description="Structured citations with optional business-configured URLs",
+    )
 
 
 class ChatUpdate(BaseSchema):
@@ -78,6 +96,7 @@ class ChatUpdate(BaseSchema):
     reply: str
     status: str
     timestamp: str
+    citations: list[ChatCitation] = Field(default_factory=list)
 
 
 class ChatUpdatesResponse(BaseSchema):
@@ -126,6 +145,28 @@ def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
         return _orchestrators[workspace_id]
 
 
+def _to_chat_citations(raw: list[dict[str, Any]] | None) -> list[ChatCitation]:
+    out: list[ChatCitation] = []
+    for idx, item in enumerate(raw or [], 1):
+        if not isinstance(item, dict):
+            continue
+        doc_id = str(item.get("doc_id") or "")
+        title = str(item.get("title") or doc_id)
+        if not title:
+            continue
+        out.append(
+            ChatCitation(
+                index=int(item.get("index") or idx),
+                doc_id=doc_id,
+                title=title,
+                section=str(item.get("section") or ""),
+                quote=str(item.get("quote") or ""),
+                source_url=str(item["source_url"]) if item.get("source_url") else None,
+            )
+        )
+    return out
+
+
 def _build_chat_response(result: Any, thread_id: str) -> ChatResponse:
     return ChatResponse(
         reply=result.reply or "Dạ, em đã nhận được tin nhắn của anh/chị ạ.",
@@ -138,6 +179,7 @@ def _build_chat_response(result: Any, thread_id: str) -> ChatResponse:
         intent=result.intent,
         review_status=result.review_status,
         review_id=result.review_id,
+        citations=_to_chat_citations(getattr(result, "citations", None)),
     )
 
 
@@ -251,6 +293,7 @@ def get_chat_updates(
                 reply=r.final_reply,
                 status=r.status,
                 timestamp=r.decided_at,
+                citations=_to_chat_citations(r.citations) if r.status != "rejected" else [],
             )
             for r in reviews
         ]
