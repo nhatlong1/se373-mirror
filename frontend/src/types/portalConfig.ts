@@ -55,6 +55,7 @@ export interface BusinessApiCapabilitiesView {
   has_order: boolean;
   has_booking: boolean;
   has_stock: boolean;
+  has_product?: boolean;
   request_types: string[];
   enabled_tools: string[];
   booking_extra_fields: BusinessApiExtraFieldView[];

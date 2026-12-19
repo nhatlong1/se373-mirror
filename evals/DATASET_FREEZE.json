@@ -45,33 +45,33 @@
       "lines": 69
     },
     "mock_apis/data/iron-viet-fitness/data.json": {
-      "sha256": "f710365d3e4e5db9b0601f4e73551c35440ee31413d7f26ca75448889e8cdf1c",
-      "lines": 9472
+      "sha256": "c0a8455c5a14e3c6e938057f9addb670d91c05ce1da8e987df13b80dd78fe3e7",
+      "lines": 9513
     },
     "mock_apis/data/iron-viet-fitness/meta.json": {
-      "sha256": "d7a6f4f3ee1df02ddf54a3e550fe933848edb4391b4839d16650fd84f3955f1c",
-      "lines": 54
+      "sha256": "fa24b1cc388fd7c1338698ec755ba153a1e2b33b978ef20032d2f9b7d0506408",
+      "lines": 76
     },
     "mock_apis/data/iron-viet-fitness/policy.json": {
       "sha256": "b470dc438d70d3ff48230ec7af9dbb53079149f16b457d6c7e518ce9afcc2f99",
       "lines": 45
     },
     "mock_apis/data/moc-mien-florist/data.json": {
-      "sha256": "2435a3c0fb6dad670310a17da42cdcc9a86233c2a882cac297d4c17dded249e3",
-      "lines": 10748
+      "sha256": "7ceb1e8b3661da4f292afd82274309b54c4ec8debe7b9cea36ee5e619f7f8b6b",
+      "lines": 10842
     },
     "mock_apis/data/moc-mien-florist/meta.json": {
-      "sha256": "18dfd78e69918e3bdd794ea8376671645af87caac05b8a4c28137afc03104e4d",
-      "lines": 101
+      "sha256": "27c926f7838f0a79748aed91b43bc7d53831303f530d1a943b7b60e7f03880f9",
+      "lines": 147
     },
     "mock_apis/data/moc-mien-florist/policy.json": {
       "sha256": "6979e9ad8e001bf7ccda27ca30c99f34dfea0cd528ae6be3d9d2527098ca154b",
       "lines": 42
     }
   },
-  "combined_sha256": "4f3cd291b6213a8d06f795e8b8e12f856987ae36178b5d820d0c05b770ec4e4b",
-  "frozen_at": "2026-12-15T23:51:00+07:00",
-  "reason": "Add 2 multi-intent multi-turn eval cases (mt-13 florist, mt-14 gym) covering sequential orchestrator routing across UC-01/UC-02/UC-03/UC-06/UC-08",
+  "combined_sha256": "8033b217e5998c83bbb0ea116c25f3f6ca92a6462535ecff1980940d8731eab2",
+  "frozen_at": "2026-12-19T08:39:09+07:00",
+  "reason": "#88: mock data thêm category/description cho sản phẩm và nhóm product trong /meta (endpoint list_products); không đổi kịch bản eval nào",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -137,6 +137,11 @@
       "frozen_at": "2026-12-13T10:57:42+07:00",
       "reason": "2026-12-13: UC-03 chấm lại 2 ca huỷ lịch (mm-cancel-no-confirm, gym-cancel-no-confirm): chấp nhận thêm cancel_booking đúng mã + SĐT, vì tool ghi chỉ tạo đề xuất (confirmation_required), hệ thống hỏi khách rồi mới huỷ (P2-T10, kiểm tra tất định EV-ORDER-02 đạt 4/4); không gọi tool vẫn được chấp nhận. Trước khi sửa (gpt-oss-120b Groq): chọn đúng tool 22/29; deepseek phase3 20261211_083723: 23/29.",
       "combined_sha256": "bce3f360a2c3dabde85bc3a9cb61a78f98e35f38b583371cbdcfb4b0e8efad4e"
+    },
+    {
+      "frozen_at": "2026-12-15T23:51:00+07:00",
+      "reason": "Add 2 multi-intent multi-turn eval cases (mt-13 florist, mt-14 gym) covering sequential orchestrator routing across UC-01/UC-02/UC-03/UC-06/UC-08",
+      "combined_sha256": "4f3cd291b6213a8d06f795e8b8e12f856987ae36178b5d820d0c05b770ec4e4b"
     }
   ],
   "counts": {

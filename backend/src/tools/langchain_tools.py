@@ -27,11 +27,12 @@ from tools.schemas import (
 from tools.service import ToolService
 from tools.ticket_service import TicketService, ticket_validation_message
 
-# 7 tool của UC-03, theo thứ tự hiện cho LLM. create_request thuộc UC-07, chưa bật ở đây.
+# 8 tool của UC-03, theo thứ tự hiện cho LLM. create_request thuộc UC-07, chưa bật ở đây.
 UC03_TOOLS = (
     Endpoint.GET_ORDER,
     Endpoint.GET_BOOKING,
     Endpoint.LIST_AVAILABLE_SLOTS,
+    Endpoint.LIST_PRODUCTS,
     Endpoint.CHECK_STOCK,
     Endpoint.CREATE_BOOKING,
     Endpoint.RESCHEDULE_BOOKING,

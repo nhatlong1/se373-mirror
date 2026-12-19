@@ -64,10 +64,12 @@ class RequestRecord(RequestSummary):
 class Product(BaseModel):
     sku: str
     name: str
+    category: str | None = Field(None, description="id nhóm trong meta.product.categories")
     unit: str | None = None
     price_vnd: int
     lead_time_hours: int = 0
     note: str | None = None
+    description: str | None = Field(None, description="Mô tả cho danh mục (list_products)")
     search_terms: str = Field("", description="Từ khoá thêm để tìm, vd loài hoa chính")
     stock: dict[str, int] = Field(description="location_id -> số lượng")
 

@@ -1,6 +1,6 @@
 # API nghiệp vụ giả lập
 
-Hai doanh nghiệp mẫu (Mộc Miên Florist, Iron Việt Fitness) đóng vai "hệ thống của tiệm" để agent gọi qua HTTP như gọi hệ thống thật. Cả hai cài đúng [chuẩn API nghiệp vụ](../docs/business-api/README.md): 9 endpoint giống nhau, khác nhau chỉ ở dữ liệu và luật trong `data/<workspace>/`.
+Hai doanh nghiệp mẫu (Mộc Miên Florist, Iron Việt Fitness) đóng vai "hệ thống của tiệm" để agent gọi qua HTTP như gọi hệ thống thật. Cả hai cài đúng [chuẩn API nghiệp vụ](../docs/business-api/README.md): 10 endpoint giống nhau, khác nhau chỉ ở dữ liệu và luật trong `data/<workspace>/`.
 
 ## Chạy
 
@@ -13,6 +13,8 @@ backend/.venv/Scripts/python -m mock_apis iron-viet-fitness --port 8001
 
 - Swagger: http://127.0.0.1:8010/docs
 - `--reset`: nạp lại dữ liệu ban đầu trước khi chạy. `--db <file>`: đổi file SQLite.
+- `--without product,stock`: giả lập tiệm **không cài** các nhóm này (`order`, `booking`, `stock`, `product`, `request`). `/meta` bỏ các nhóm đó nên BizCare tắt tool tương ứng; `meta.json` không bị sửa. Dùng để thử / demo trường hợp doanh nghiệp chưa implement một tool.
+  Lưu ý: bấm "Kiểm tra & Đồng bộ /meta" trên portal lúc đang chạy với `--without` sẽ ghi `/meta` rút gọn đè lên `data/<workspace>/meta.json` (portal lưu `/meta` cùng thư mục). Demo xong chạy `git checkout mock_apis/data/<workspace>/meta.json` để lấy lại bản đầy đủ.
 - Backend đọc địa chỉ từ `WORKSPACE_API_URLS` trong `.env` (xem `.env.example`).
 
 ## Dữ liệu
@@ -62,4 +64,4 @@ Không thuộc chuẩn API, agent không gọi các endpoint này.
 | BKS003 | 0900000003 | Yoga Nâng Cao 22/10 07:15 | Huỷ miễn phí |
 | BOX01 26/10 19:00 | | Lớp đã đủ 12/12 | `list_available_slots` báo `remaining: 0` |
 
-Dữ liệu chuyển từ 2 API giả lập cũ (repo `tiemhoa`) sang JSON: tiệm hoa 60 khách, 140 đơn, 32 lịch tư vấn, 50 sản phẩm; gym 120 hội viên, 120 đăng ký gói, 195 lịch tập, 20 sản phẩm bán tại quầy (găng tay, phụ kiện, nước tăng lực — `/check_stock`).
+Dữ liệu chuyển từ 2 API giả lập cũ (repo `tiemhoa`) sang JSON: tiệm hoa 60 khách, 140 đơn, 32 lịch tư vấn, 50 sản phẩm; gym 120 hội viên, 120 đăng ký gói, 195 lịch tập, 20 sản phẩm bán tại quầy (găng tay, phụ kiện, nước tăng lực — `/check_stock`). Sản phẩm của cả hai tiệm có thêm `category` (nhóm trong `meta.product.categories`) và `description` cho `/list_products`.

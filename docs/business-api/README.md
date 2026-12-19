@@ -28,7 +28,7 @@ Khách nhắn  ->  Agent chọn tool get_order(order_code, phone)
 | Ngày, giờ | ISO 8601: ngày `2026-10-21`, giờ có múi giờ `2026-10-21T09:00:00+07:00` |
 | SĐT | 10 số bắt đầu bằng 0; BizCare đã chuẩn hoá `+84...` trước khi gửi |
 | Mã đơn / lịch | Không phân biệt hoa thường; BizCare gửi dạng chữ hoa, bỏ khoảng trắng (`tv 2003` → `TV2003`) |
-| Trạng thái | Dùng các enum ở mục 7, kèm `status_label` tiếng Việt để hiển thị cho khách |
+| Trạng thái | Dùng các enum ở mục 8, kèm `status_label` tiếng Việt để hiển thị cho khách |
 | Thời gian chờ | BizCare chờ tối đa **5 giây**. Lệnh đọc và lệnh preview (`dry_run: true`) được thử lại tối đa 2 lần khi lỗi 5xx / quá giờ. Lệnh ghi thật (không có `dry_run`) **không** được gửi lại nếu có thể đã tới server, để không ghi trùng |
 
 ## 2. Danh sách endpoint
@@ -45,9 +45,10 @@ Tên endpoint trùng tên tool của agent; body là tham số của tool. Mọi
 | `POST /reschedule_booking` | booking | Đổi lịch | ✓ | ✓ |
 | `POST /cancel_booking` | booking | Huỷ lịch | ✓ | ✓ |
 | `POST /check_stock` | stock | Tồn kho | | |
+| `POST /list_products` | product | Danh mục và giá sản phẩm (mục 7) | | |
 | `POST /create_request` | request | Ghi nhận yêu cầu hoàn tiền / đổi trả / mã giảm giá | ✓ | ✓ |
 
-Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo trong `/meta`; nhóm nào không khai báo thì agent không có tool của nhóm đó. Nên khai báo đủ nhóm nghiệp vụ thật của mình — ví dụ phòng gym bán phụ kiện và đồ drink tại quầy thì khai báo `stock` và cài `/check_stock`.
+Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo trong `/meta`; nhóm nào không khai báo thì agent không có tool của nhóm đó. Nên khai báo đủ nhóm nghiệp vụ thật của mình — ví dụ phòng gym bán phụ kiện và đồ drink tại quầy thì khai báo `stock` và cài `/check_stock`; muốn agent báo giá sản phẩm từ chính hệ thống của mình (thay vì tài liệu tri thức) thì khai báo `product` và cài `/list_products`.
 
 ## 3. `GET /meta`: doanh nghiệp tự mô tả
 
@@ -61,6 +62,7 @@ Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo tr
 | `booking.customer_fields` | Khi đặt lịch, ngoài SĐT cần hỏi khách thêm gì (`full_name`, `member_code`, `email`) |
 | `booking.extra_fields` | Trường riêng của tiệm khi đặt lịch (vd ngày cưới, địa điểm). BizCare thêm các trường này vào tham số tool `create_booking` và gửi trong `extra` |
 | `stock.label`, `stock.note` | Mô tả tool `check_stock`; `null` thì tắt tool này |
+| `product.label`, `product.note`, `product.categories` | Mô tả tool `list_products`; `categories` (id + tên nhóm) thành danh sách giá trị agent được dùng để lọc. `null` thì tắt tool này |
 | `request_types` | Loại yêu cầu tiệm nhận qua `create_request` |
 | `max_failed_verifications` | Số lần khách được nhập sai mã / SĐT trong một hội thoại trước khi bị khoá tra cứu (theo `policy.yaml`) |
 | `locations` | Giá trị `location_id` hợp lệ và tên chi nhánh để đọc cho khách |
@@ -85,7 +87,15 @@ Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo tr
 - `slot_id` do doanh nghiệp tự đặt, miễn duy nhất (vd `studio@2026-10-21T09:00`, `ZUMBA01@2026-10-26T19:30`). BizCare truyền lại **nguyên văn** khi đặt hoặc đổi lịch.
 - Khung đã kín lúc đặt / đổi: trả `409 SLOT_UNAVAILABLE` kèm `details.alternatives`, tối đa 5 khung còn trống gần giờ khách muốn nhất.
 
-## 7. Enum
+## 7. Danh mục sản phẩm (`list_products`)
+
+- Mọi trường của body đều tuỳ chọn: `query` (từ khoá tên / thành phần, so khớp không phân biệt dấu và hoa thường), `category` (id trong `product.categories`), `sku`, `min_price_vnd`, `max_price_vnd`. Body rỗng `{}` = xem danh mục.
+- Trả `items` (tối đa 20 sản phẩm khớp nhất) và `total` (tổng số sản phẩm khớp). Mỗi sản phẩm: `sku`, `name`, `category`, `price_vnd`, `unit`, `description`, tuỳ chọn `available` (còn bán / còn hàng ở ít nhất một chi nhánh).
+- Đây là lệnh đọc: BizCare chờ tối đa 5 giây và thử lại khi lỗi 5xx / quá giờ như mọi lệnh đọc khác.
+- Tồn kho từng chi nhánh vẫn là việc của `/check_stock`; `/list_products` chỉ trả lời "tiệm có gì, giá bao nhiêu".
+- Khách hỏi giá có nêu tên sản phẩm thì BizCare tra danh mục này trước. Danh mục không có kết quả (vd khách hỏi gói dịch vụ, gói tập) hoặc API lỗi thì BizCare trả lời phần đó từ kho tri thức, nên tài liệu bảng giá vẫn nên giữ trong kho tri thức.
+
+## 8. Enum
 
 | Enum | Giá trị |
 |---|---|
@@ -100,7 +110,7 @@ Doanh nghiệp chỉ cần cài endpoint của các **nhóm** mình khai báo tr
 
 Trạng thái nội bộ khác thì quy về giá trị gần nhất về mặt nghiệp vụ và ghi đúng chữ của tiệm vào `status_label`. Ví dụ tiệm hoa: hợp đồng cưới đã ký, sự kiện chưa diễn ra → `confirmed` với `status_label` "Đã ký hợp đồng".
 
-## 8. Lỗi
+## 9. Lỗi
 
 Mọi lỗi có dạng `{"error": {"code": "...", "message": "câu tiếng Việt", "details": {...}}}`.
 
@@ -113,7 +123,7 @@ Mọi lỗi có dạng `{"error": {"code": "...", "message": "câu tiếng Việ
 | `NOT_ALLOWED` | 409 | Chính sách không cho phép: quá hạn đổi / huỷ, quá số lần đổi trong tháng... `message` nêu lý do và mã luật |
 | `INTERNAL_ERROR` | 500 | Lỗi phía doanh nghiệp; BizCare thử lại rồi báo khách, không bịa trạng thái |
 
-## 9. Ví dụ
+## 10. Ví dụ
 
 Tra đơn, mã và SĐT khớp:
 
@@ -134,9 +144,9 @@ Cùng mã đó nhưng SĐT sai, hoặc mã không tồn tại:
      "message": "Không tìm thấy thông tin khớp với mã và số điện thoại đã cung cấp."}}
 ```
 
-Thêm ví dụ khung giờ, đặt lịch preview (`dry_run: true`), huỷ cần duyệt, đổi sang lớp đã kín: [examples/exchanges.json](examples/exchanges.json).
+Thêm ví dụ khung giờ, đặt lịch preview (`dry_run: true`), huỷ cần duyệt, đổi sang lớp đã kín, xem danh mục theo nhóm + khoảng giá: [examples/exchanges.json](examples/exchanges.json).
 
-## 10. Checklist cho doanh nghiệp mới
+## 11. Checklist cho doanh nghiệp mới
 
 1. Viết `/meta`, khai báo các nhóm nghiệp vụ có hỗ trợ.
 2. Cài các endpoint của nhóm đó theo [openapi.yaml](openapi.yaml).

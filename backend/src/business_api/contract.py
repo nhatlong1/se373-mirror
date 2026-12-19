@@ -9,6 +9,7 @@ Translating internal data into this standard is the business's job.
     POST /get_booking           look up a booking by code + phone
     POST /list_available_slots  time slots on a given day
     POST /check_stock           stock levels
+    POST /list_products         product catalog with prices
     POST /create_booking        create a booking
     POST /reschedule_booking    reschedule a booking
     POST /cancel_booking        cancel a booking
@@ -16,7 +17,8 @@ Translating internal data into this standard is the business's job.
 
 `/meta` is what lets the platform "understand" each business without custom code: labels and sample codes go
 into the tool descriptions, `extra_fields` become extra parameters of create_booking, and if a business does not
-declare `stock` the platform does not enable check_stock. Documentation for businesses: docs/business-api/README.md.
+declare `stock` (or `product`) the platform does not enable check_stock (or list_products).
+Documentation for businesses: docs/business-api/README.md.
 
 Writes have two layers: every write schema has an OPTIONAL `dry_run` (default `false`) used only to VALIDATE /
 preview (nothing is written). BizCare uses it internally when preparing the confirmation question; the agent's
@@ -33,6 +35,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 CONTRACT_VERSION = "1.0"
+MAX_PRODUCT_ITEMS = 20  # list_products trả tối đa chừng này sản phẩm mỗi lần
 Day = date  # trường tên "date" không được trùng tên với kiểu của nó
 
 
@@ -47,6 +50,7 @@ class Endpoint(StrEnum):
     GET_BOOKING = "get_booking"
     LIST_AVAILABLE_SLOTS = "list_available_slots"
     CHECK_STOCK = "check_stock"
+    LIST_PRODUCTS = "list_products"
     CREATE_BOOKING = "create_booking"
     RESCHEDULE_BOOKING = "reschedule_booking"
     CANCEL_BOOKING = "cancel_booking"
@@ -59,6 +63,7 @@ class Capability(StrEnum):
     ORDER = "order"
     BOOKING = "booking"
     STOCK = "stock"
+    PRODUCT = "product"
     REQUEST = "request"
 
 
@@ -247,6 +252,23 @@ class StockCapability(BaseModel):
     )
 
 
+class ProductCategory(BaseModel):
+    id: str = Field(description="Mã nhóm sản phẩm, dùng để lọc list_products", examples=["bo-hoa"])
+    label: str = Field(examples=["Bó hoa"])
+
+
+class ProductCapability(BaseModel):
+    label: str = Field(
+        description="Tiệm bán gì, theo cách nói với khách", examples=["hoa tươi, giỏ quà và kệ hoa"]
+    )
+    note: str | None = Field(
+        None, description="Lưu ý chung về giá: đã gồm VAT chưa, phí giao tính riêng, giá theo mùa..."
+    )
+    categories: list[ProductCategory] = Field(
+        default_factory=list, description="Các nhóm sản phẩm; agent chỉ lọc theo các id này"
+    )
+
+
 class BusinessMeta(BaseModel):
     contract_version: str = CONTRACT_VERSION
     workspace_id: str = Field(examples=["demo-business"])
@@ -267,6 +289,9 @@ class BusinessMeta(BaseModel):
     )
     stock: StockCapability | None = Field(
         None, description="null = không có tra tồn kho"
+    )
+    product: ProductCapability | None = Field(
+        None, description="null = không có tra danh mục & giá sản phẩm"
     )
     request_types: list[RequestType] = Field(
         default_factory=list, description="Loại yêu cầu tiệm nhận qua create_request"
@@ -410,6 +435,20 @@ class StockItem(BaseModel):
     stock: list[StockLevel]
 
 
+class Product(BaseModel):
+    """One catalog entry: what it is and what it costs (stock per branch is check_stock's job)."""
+
+    sku: str = Field(examples=["BH01"])
+    name: str = Field(examples=["Bó Nắng Sớm"])
+    category: str | None = Field(None, description="id nhóm trong meta.product.categories")
+    price_vnd: Money
+    unit: str | None = Field(None, examples=["bó"])
+    description: str | None = Field(None, description="Thành phần, kích cỡ, dịp dùng, lưu ý theo mùa...")
+    available: bool | None = Field(
+        None, description="Còn bán / còn hàng ở ít nhất một chi nhánh; null = tiệm không báo"
+    )
+
+
 # ==============================================================================================
 # Request / response của từng endpoint (request = tham số tool; dry_run tuỳ chọn chỉ để preview)
 # ==============================================================================================
@@ -456,6 +495,25 @@ class CheckStockIn(BaseModel):
 
 class CheckStockOut(BaseModel):
     items: list[StockItem]
+    note: str | None = None
+
+
+class ListProductsIn(BaseModel):
+    """Every field is optional: an empty body lists the catalog (the first items, see ListProductsOut.total)."""
+
+    query: str | None = Field(
+        None,
+        description="Từ khoá tên / thành phần sản phẩm; tiệm so khớp không phân biệt dấu và hoa thường",
+    )
+    category: str | None = Field(None, description="id nhóm trong meta.product.categories")
+    sku: str | None = None
+    min_price_vnd: Money | None = None
+    max_price_vnd: Money | None = None
+
+
+class ListProductsOut(BaseModel):
+    items: list[Product] = Field(description=f"Tối đa {MAX_PRODUCT_ITEMS} sản phẩm khớp nhất")
+    total: int = Field(ge=0, description="Tổng số sản phẩm khớp, có thể nhiều hơn số trong items")
     note: str | None = None
 
 
@@ -580,6 +638,12 @@ ENDPOINTS: dict[Endpoint, EndpointSpec] = {
         CheckStockOut,
         Capability.STOCK,
         "Tồn kho theo từ khoá / mã sản phẩm",
+    ),
+    Endpoint.LIST_PRODUCTS: EndpointSpec(
+        ListProductsIn,
+        ListProductsOut,
+        Capability.PRODUCT,
+        "Danh mục và giá sản phẩm theo từ khoá / nhóm / khoảng giá",
     ),
     Endpoint.CREATE_BOOKING: EndpointSpec(
         CreateBookingIn, WriteResult, Capability.BOOKING, "Đặt lịch", write=True

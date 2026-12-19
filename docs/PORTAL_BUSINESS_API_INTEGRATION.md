@@ -158,7 +158,7 @@ Làm theo đúng mẫu **S9 Fanpage** (`GET/PUT` + `POST .../check`):
      - Input `Base URL của Business API` (validate sơ bộ `http://` / `https://` ở client).
      - Input `API Key / Token` dạng password (có chú thích giữ trống để giữ khoá cũ, hiện badge `Đã lưu khoá` khi `token_saved === true` giống `FanpagePanel.tsx`).
      - Hai nút hành động rõ ràng: **Lưu kết nối** (`PUT /portal/business-api`) và **Kiểm tra & Đồng bộ `/meta`** (`POST /portal/business-api/check`).
-     - Sau khi check thành công, tự refresh `BusinessConfigPanel` (`getBusiness`) để cập nhật ngay card `Thông tin từ API nghiệp vụ` (chi nhánh, ngành, múi giờ) và hiển thị danh sách **Tool đang bật** (`get_order`, `get_booking`, `list_available_slots`, `create_booking`, `reschedule_booking`, `cancel_booking`, `check_stock`) cùng `extra_fields` của `create_booking`.
+     - Sau khi check thành công, tự refresh `BusinessConfigPanel` (`getBusiness`) để cập nhật ngay card `Thông tin từ API nghiệp vụ` (chi nhánh, ngành, múi giờ) và hiển thị danh sách **Tool đang bật** (`get_order`, `get_booking`, `list_available_slots`, `create_booking`, `reschedule_booking`, `cancel_booking`, `list_products`, `check_stock`) cùng `extra_fields` của `create_booking`.
    - *(Tuỳ chọn tiện lợi cho UX)*: Trong `AuthModal` hoặc banner trống ở tab `Doanh nghiệp` khi mới đăng ký workspace xong, nhắc chủ doanh nghiệp nối `Business API` nếu muốn bật tra đơn / đặt lịch (còn FAQ & Ticket đã dùng được ngay).
 
 ---

@@ -952,6 +952,7 @@ def test_check_syncs_meta_and_enables_tools_without_restart(client, mm, env, mon
     assert all(c["ok"] for c in body["checks"])
     caps = body["capabilities"]
     assert caps["has_order"] is True and caps["has_booking"] is True
+    assert caps["has_product"] is True and "list_products" in caps["enabled_tools"]  # /meta khai báo product
     assert "get_order" in caps["enabled_tools"] and "list_available_slots" in caps["enabled_tools"]
     assert [f["name"] for f in caps["booking_extra_fields"]][:2] == ["event_type", "event_date"]
     assert body["api_profile"]["name"]

@@ -32,7 +32,7 @@ bookings, slots, stock and tickets come ONLY from tool results; never invent or 
 customer's phone: if one is missing, ask for exactly that (it is for verification) and do not call the tool yet. \
 Use only values the customer gave or that are listed as verified below; never make one up.
 3. Call the tool. Turn relative dates ("hôm nay", "mai", "thứ hai tuần tới") into YYYY-MM-DD from today below. \
-A product code goes into `sku` of check_stock.
+A product code goes into `sku` of check_stock / list_products.
 4. Answer only from the results. If no tool covers the question or the result is not_found / an error, say you do \
 not have that information (e.g. "Dạ em chưa có thông tin này ạ") and offer a ticket for staff.
 
@@ -94,6 +94,8 @@ def format_capabilities(meta: BusinessMeta) -> str:
         )
     if meta.stock:
         caps.append(f"- Tồn kho: {meta.stock.label}")
+    if meta.product:
+        caps.append(f"- Danh mục và giá: {meta.product.label}")
     return "\n".join(caps) if caps else "- Hỗ trợ CSKH chung"
 
 

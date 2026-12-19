@@ -314,6 +314,7 @@ class BusinessApiCapabilitiesView(BaseSchema):
     has_order: bool
     has_booking: bool
     has_stock: bool
+    has_product: bool = False
     request_types: list[str]
     enabled_tools: list[str]
     booking_extra_fields: list[BusinessApiExtraFieldView] = Field(default_factory=list)

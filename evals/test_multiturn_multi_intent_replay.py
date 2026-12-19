@@ -28,6 +28,10 @@ from evals.harness.suites.base import Ctx
 
 _CUSTOMER_MSG_RE = re.compile(r"<customer_message>\s*(.*?)\s*</customer_message>", re.DOTALL)
 _VERIFIED_PHONE_RE = re.compile(r"Số điện thoại:\s*(0\d{9})")
+_PHONE_IN_TEXT_RE = re.compile(r"\b(0\d{9})\b")
+# A price / product question routed to UC-03 (#88): the scripted LLM finds no catalog item, so the orchestrator
+# falls back to the knowledge base for that part.
+_CATALOG_HINT_RE = re.compile(r"primary_intent=(pricing|faq)\b")
 
 
 def _msg_text(msg: Any) -> str:
@@ -300,7 +304,8 @@ class _ScriptedAgentRunnable:
             return AIMessage(content="Dạ em đã kiểm tra thông tin trên hệ thống ạ.")
 
         human = next((_msg_text(m) for m in reversed(messages) if isinstance(m, HumanMessage)), "")
-        phone = _verified_phone_from_system(messages)
+        phone_in_text = _PHONE_IN_TEXT_RE.search(human)
+        phone = _verified_phone_from_system(messages) or (phone_in_text.group(1) if phone_in_text else "")
         if "mã phiếu" in human.lower():
             return AIMessage(
                 content="",
@@ -344,6 +349,8 @@ class _ScriptedAgentRunnable:
                     }
                 ],
             )
+        if _CATALOG_HINT_RE.search(_msg_text(messages[0])):
+            return AIMessage(content="Dạ em chưa tìm thấy sản phẩm này trong danh mục ạ.")
         raise AssertionError(f"Unexpected UC-03 tool prompt in replay: {human!r}")
 
 
@@ -504,10 +511,12 @@ def test_mt13_and_mt14_replay_through_real_orchestrator(monkeypatch, tmp_path: P
     assert turns13["1.3"]["tool_calls_count"] == 0
     assert turns13["1.3"]["reply"].count("?") == 1
 
-    # Verified phone from 1.1 unblocks 1.4, 1.5 (FAQ primary before order), and 1.6 (after restart)
+    # Verified phone from 1.1 unblocks 1.4, 1.5 (FAQ primary before order), and 1.6 (after restart).
+    # 1.6 (complaint + product price): the price moves to UC-03's catalog tools (#88), so the plan is one UC-03
+    # group; the catalog finds nothing in this replay and the knowledge base answers the price after the ticket.
     for t_key in ("1.4", "1.5", "1.6", "2.1"):
         t = turns13[t_key]
-        assert "multi_intent" in t["nodes"]
+        assert ("uc03" if t_key == "1.6" else "multi_intent") in t["nodes"], (t_key, t["nodes"])
         assert "uc08_review" in t["nodes"] and t["uc08_verdict"] == "approve"
         assert "order-lookup" in t["skills"] and "policy-answer" in t["skills"]
         assert t["tool_calls_count"] >= 1 and t["has_retrieval"] is True

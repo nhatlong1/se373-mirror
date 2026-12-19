@@ -2,7 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from mock_apis.app import create_app
+from mock_apis.app import create_app, drop_capabilities
 from mock_apis.store import Store
 
 from business_api.contract import BookingStatus, OrderStatus
@@ -168,3 +168,48 @@ def test_gym_has_stock_endpoint_with_three_statuses():
         ][1]["status"]
         == "out_of_stock"
     )
+
+
+# ---------------------------------------------------------------- danh mục sản phẩm (list_products)
+
+
+@pytest.mark.parametrize("workspace", [MM, GYM])
+def test_every_product_belongs_to_a_declared_group(workspace):
+    _, store = client(workspace)
+    groups = {c.id for c in store.meta.product.categories}
+    assert {p.category for p in store.all("products")} == groups
+
+
+def test_catalog_search_filters_by_words_group_and_price():
+    api, _ = client(MM)
+    roses = api.post("/list_products", json={"query": "hoa hồng", "max_price_vnd": 500000}).json()
+    assert roses["items"] and all(i["price_vnd"] <= 500000 for i in roses["items"])
+    assert roses["total"] == len(roses["items"])
+    assert {i["category"] for i in api.post("/list_products", json={"category": "chia-buon"}).json()["items"]} == {
+        "chia-buon"
+    }
+    everything = api.post("/list_products", json={}).json()
+    assert everything["total"] == 50 and len(everything["items"]) == 20  # tối đa 20, total cho biết còn nữa
+    assert everything["items"][0]["sku"] == "BH01"  # giữ thứ tự danh mục của tiệm
+    tulip = api.post("/list_products", json={"sku": "bh06"}).json()["items"]
+    assert [i["sku"] for i in tulip] == ["BH06"] and "tháng 10" in tulip[0]["description"]
+
+
+def test_catalog_falls_back_to_best_partial_match():
+    api, _ = client(GYM)
+    # "găng tay đỏ": không sản phẩm nào có đủ 3 từ -> trả các găng tay (khớp nhiều từ nhất) thay vì rỗng.
+    items = api.post("/list_products", json={"query": "găng tay đỏ"}).json()["items"]
+    assert {i["sku"] for i in items[:2]} == {"GT01", "GT02"}
+    nothing = api.post("/list_products", json={"query": "xyz"}).json()
+    assert nothing["items"] == [] and nothing["total"] == 0
+
+
+def test_without_flag_hides_groups_from_meta_and_drops_their_endpoints():
+    store = Store(MM, ":memory:")
+    store.meta = drop_capabilities(store.meta, ["product", "stock", "request"])
+    api = TestClient(create_app(MM, store))
+    meta = api.get("/meta").json()
+    assert "product" not in meta and "stock" not in meta and not meta.get("request_types")
+    assert meta["order"] and meta["booking"]  # nhóm khác giữ nguyên
+    assert api.post("/list_products", json={}).status_code == 404
+    assert api.post("/check_stock", json={"query": "hồng"}).status_code == 404

@@ -293,6 +293,7 @@ def _capabilities_view(meta: BusinessMeta) -> BusinessApiCapabilitiesView:
         has_order=meta.order is not None,
         has_booking=meta.booking is not None,
         has_stock=meta.stock is not None,
+        has_product=meta.product is not None,
         request_types=[str(t.value) for t in meta.request_types],
         enabled_tools=[str(ep.value) for ep in build_arg_models(meta).keys()],
         booking_extra_fields=extra_fields,
