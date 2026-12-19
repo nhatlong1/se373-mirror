@@ -5,7 +5,7 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
@@ -320,6 +320,21 @@ class BusinessApiCapabilitiesView(BaseSchema):
     booking_extra_fields: list[BusinessApiExtraFieldView] = Field(default_factory=list)
 
 
+class GenericToolStatus(BaseSchema):
+    """One standard UC-03 tool of Business API Contract v1.0 and whether this workspace has it turned on."""
+
+    name: str  # tool name = endpoint name, e.g. get_order
+    label: str  # short Vietnamese name for the portal
+    endpoint: str  # e.g. "POST /get_order"
+    capability: str  # the /meta group that turns the tool on
+    description: str
+    write: bool = False  # write tools only run after the customer confirms
+    enabled: bool
+    # Why the tool is off: no Business API address, /meta not synced yet, or /meta does not declare its group.
+    reason: Literal["not_connected", "not_synced", "not_declared"] | None = None
+    reason_text: str | None = None
+
+
 class BusinessApiView(BaseSchema):
     """What the portal may show about the business API link. Has no token field at all, only whether one is saved."""
 
@@ -329,6 +344,7 @@ class BusinessApiView(BaseSchema):
     meta_synced: bool = False
     api_profile: dict[str, Any] = Field(default_factory=dict)
     capabilities: BusinessApiCapabilitiesView | None = None
+    generic_tools: list[GenericToolStatus] = Field(default_factory=list)
 
 
 class BusinessApiCheckResult(BaseSchema):
@@ -337,3 +353,4 @@ class BusinessApiCheckResult(BaseSchema):
     checks: list[ConnectionCheck]
     capabilities: BusinessApiCapabilitiesView | None = None
     api_profile: dict[str, Any] = Field(default_factory=dict)
+    generic_tools: list[GenericToolStatus] = Field(default_factory=list)

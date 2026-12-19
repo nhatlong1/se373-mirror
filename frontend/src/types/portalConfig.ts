@@ -61,6 +61,22 @@ export interface BusinessApiCapabilitiesView {
   booking_extra_fields: BusinessApiExtraFieldView[];
 }
 
+/** Why a generic tool is off: no Business API address, `/meta` not synced yet, or `/meta` lacks its group. */
+export type GenericToolOffReason = "not_connected" | "not_synced" | "not_declared";
+
+/** One standard tool of Business API Contract v1.0 and whether this workspace has it on (labels come from the backend). */
+export interface GenericToolStatus {
+  name: string;
+  label: string;
+  endpoint: string;
+  capability: string;
+  description: string;
+  write: boolean;
+  enabled: boolean;
+  reason?: GenericToolOffReason | null;
+  reason_text?: string | null;
+}
+
 export interface BusinessApiView {
   connected: boolean;
   business_api_url: string | null;
@@ -68,6 +84,7 @@ export interface BusinessApiView {
   meta_synced: boolean;
   api_profile: ApiProfile;
   capabilities: BusinessApiCapabilitiesView | null;
+  generic_tools?: GenericToolStatus[];
 }
 
 export interface BusinessApiUpdate {
@@ -83,6 +100,7 @@ export interface BusinessApiCheckResult {
   checks: ConnectionCheck[];
   capabilities: BusinessApiCapabilitiesView | null;
   api_profile: ApiProfile;
+  generic_tools?: GenericToolStatus[];
 }
 
 // S8
