@@ -19,9 +19,7 @@ def test_chat_message_success():
         intent={"primary_intent": "order_status"},
         tool_calls_count=1,
     )
-    with patch(
-        "api.v1.endpoints.chat.get_orchestrator", return_value=orchestrator
-    ) as factory:
+    with patch("api.v1.endpoints.chat.get_orchestrator", return_value=orchestrator) as factory:
         response = client.post(
             "/api/chat/message",
             json={
@@ -44,16 +42,11 @@ def test_chat_message_success():
     } <= data.keys()
     factory.assert_called_once_with("moc-mien-florist")
     kwargs = orchestrator.handle.call_args.kwargs
-    assert (
-        kwargs["message"] == "Cho mình kiểm tra đơn hoa MM10001"
-        and kwargs["session_id"] == "sess-abc"
-    )
+    assert kwargs["message"] == "Cho mình kiểm tra đơn hoa MM10001" and kwargs["session_id"] == "sess-abc"
 
 
 def test_chat_message_validation_error():
-    response = client.post(
-        "/api/chat/message", json={"workspace_id": "moc-mien-florist"}
-    )
+    response = client.post("/api/chat/message", json={"workspace_id": "moc-mien-florist"})
     assert response.status_code == 422
 
 
@@ -108,11 +101,7 @@ def test_chat_message_stream_done_event_includes_awaiting_confirmation():
 
     assert response.status_code == 200
     body = response.text
-    done_lines = [
-        block
-        for block in body.split("\n\n")
-        if block.startswith("event: done\n")
-    ]
+    done_lines = [block for block in body.split("\n\n") if block.startswith("event: done\n")]
     assert len(done_lines) == 1
     payload_str = done_lines[0].split("data: ", 1)[1]
     done_data = json.loads(payload_str)

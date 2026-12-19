@@ -232,9 +232,7 @@ def classify_confirmation(message: str, action: str) -> Verdict:
     if not (confirm_words or _hits(text, verbs)) or "?" in message:
         return "unclear"
     tokens = text.split()
-    allowed = FILLER | {
-        word for phrase in confirm_phrases + verbs for word in phrase.split()
-    }
+    allowed = FILLER | {word for phrase in confirm_phrases + verbs for word in phrase.split()}
     if len(tokens) > MAX_CONFIRM_WORDS or any(t not in allowed for t in tokens):
         return "unclear"
     return "confirm"
@@ -249,9 +247,7 @@ class TurnContext:
 
     workspace_id: str
     conversation_id: str
-    turn_id: (
-        int  # số thứ tự tin nhắn của khách trong hội thoại, tăng 1 mỗi lần khách nhắn
-    )
+    turn_id: int  # số thứ tự tin nhắn của khách trong hội thoại, tăng 1 mỗi lần khách nhắn
     customer_message: str  # nguyên văn tin nhắn khách vừa gửi ở lượt này
     run_id: str | None = None  # run ID của lượt (trùng với trace)
 
@@ -273,9 +269,7 @@ class PendingAction(BaseModel):
     decided_turn: int | None = None
     decided_run_id: str | None = None
     decided_at: datetime | None = None
-    customer_message: str | None = (
-        None  # tin nhắn xác nhận / từ chối của khách (đã che PII)
-    )
+    customer_message: str | None = None  # tin nhắn xác nhận / từ chối của khách (đã che PII)
     result: dict[str, Any] | None = None
 
     def trace_info(self) -> dict[str, Any]:
@@ -345,8 +339,7 @@ class PendingActionStore:
         """
         with self._lock, self._db:
             changed = self._db.execute(
-                "UPDATE pending_actions SET status = ?, body = ?"
-                " WHERE action_id = ? AND status = ?",
+                "UPDATE pending_actions SET status = ?, body = ?" " WHERE action_id = ? AND status = ?",
                 (
                     action.status,
                     action.model_dump_json(),
@@ -358,9 +351,7 @@ class PendingActionStore:
 
     def get(self, action_id: str) -> PendingAction | None:
         with self._lock:
-            row = self._db.execute(
-                "SELECT body FROM pending_actions WHERE action_id = ?", (action_id,)
-            ).fetchone()
+            row = self._db.execute("SELECT body FROM pending_actions WHERE action_id = ?", (action_id,)).fetchone()
         return PendingAction.model_validate_json(row[0]) if row else None
 
     def history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
@@ -409,9 +400,7 @@ class PendingWrite:
     summary: str
 
     def matches(self, tool_name: str, args: dict[str, Any]) -> bool:
-        return self.action.tool_name == tool_name and _material(self.args) == _material(
-            args
-        )
+        return self.action.tool_name == tool_name and _material(self.args) == _material(args)
 
 
 @dataclass
@@ -478,9 +467,7 @@ class ConfirmationGate:
         graph.add_edge(START, "await_confirmation")
         graph.add_conditional_edges(
             "await_confirmation",
-            lambda state: (
-                "execute_write" if state["decision"]["verdict"] == "confirm" else END
-            ),
+            lambda state: ("execute_write" if state["decision"]["verdict"] == "confirm" else END),
             ["execute_write", END],
         )
         graph.add_edge("execute_write", END)
@@ -488,9 +475,7 @@ class ConfirmationGate:
 
     def _await_confirmation(self, state: WriteGateState) -> dict[str, Any]:
         # Điểm dừng. LangGraph chạy lại node từ đầu khi resume nên trước interrupt không có gì khác.
-        decision = interrupt(
-            {"action_id": state["action_id"], "tool_name": state["tool_name"]}
-        )
+        decision = interrupt({"action_id": state["action_id"], "tool_name": state["tool_name"]})
         action = self.store.get(state["action_id"])
         # Ghi nhận quyết định TRƯỚC khi chạy, để trace còn sự kiện kể cả khi API lỗi.
         self.store.transition(
@@ -532,9 +517,7 @@ class ConfirmationGate:
         elif action.result is not None:  # bên khác đã chạy xong: dùng lại kết quả đó
             result = ToolResult.model_validate(action.result)
         else:  # lần chạy trước chết giữa chừng: không biết đã ghi chưa nên KHÔNG gọi lại
-            result = tool_result(
-                "api_unavailable", OUTCOME_UNKNOWN, error_code="WRITE_OUTCOME_UNKNOWN"
-            )
+            result = tool_result("api_unavailable", OUTCOME_UNKNOWN, error_code="WRITE_OUTCOME_UNKNOWN")
             self._record_result(claimed, result)
         return {
             "sealed_result": seal(result.dump()),
@@ -563,9 +546,7 @@ class ConfirmationGate:
             "run_id": ctx.run_id,
             "customer_message": _mask_message(ctx.customer_message),
         }
-        return self._graph.invoke(
-            Command(resume=decision), self._config(ctx), durability="sync"
-        )
+        return self._graph.invoke(Command(resume=decision), self._config(ctx), durability="sync")
 
     def _paused(self, ctx: TurnContext) -> tuple[PendingAction, dict | None] | None:
         """The proposal paused waiting for the customer + its raw part (None if the sealed data cannot be opened)."""
@@ -646,18 +627,14 @@ class ConfirmationGate:
             self._resume(ctx, "expired")
             return self._closed("expired", action, "expired", PROPOSAL_EXPIRED)
         verdict = classify_confirmation(ctx.customer_message, action.tool_name)
-        if (
-            verdict == "unclear"
-        ):  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
+        if verdict == "unclear":  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
             return ReplyOutcome("unclear", action, summary=request["summary"])
         values = self._resume(ctx, verdict)
         if verdict == "reject":
             return self._closed("reject", action, "declined", PROPOSAL_DECLINED)
         return self._finished("confirm", action.action_id, values, request["args"])
 
-    def _closed(
-        self, verdict: str, action: PendingAction, status: str, message: str
-    ) -> ReplyOutcome:
+    def _closed(self, verdict: str, action: PendingAction, status: str, message: str) -> ReplyOutcome:
         """The proposal is closed without calling the API."""
         closed = self.store.get(action.action_id)
         result = tool_result(status, message, confirmation=closed.trace_info())
@@ -672,17 +649,13 @@ class ConfirmationGate:
         args = unseal(values["sealed_request"])["args"]
         return self._finished("recovered", values["action_id"], values, args)
 
-    def _finished(
-        self, verdict: str, action_id: str, values: dict[str, Any], args: dict[str, Any]
-    ) -> ReplyOutcome:
+    def _finished(self, verdict: str, action_id: str, values: dict[str, Any], args: dict[str, Any]) -> ReplyOutcome:
         action = self.store.get(action_id)
         result = ToolResult.model_validate(unseal(values["sealed_result"]))
         result.confirmation = action.trace_info()
         return ReplyOutcome(verdict, action, result=result, args=args)
 
-    def finished_this_turn(
-        self, ctx: TurnContext, tool_name: str, args: dict[str, Any]
-    ) -> ToolResult | None:
+    def finished_this_turn(self, ctx: TurnContext, tool_name: str, args: dict[str, Any]) -> ToolResult | None:
         """The LLM repeated the exact write that just ran in this turn: return the previous result instead of a new proposal."""
         values = self._graph.get_state(self._config(ctx)).values
         if not values.get("sealed_result"):
