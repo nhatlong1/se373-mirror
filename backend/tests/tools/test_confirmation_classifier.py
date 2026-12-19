@@ -12,6 +12,7 @@ CONFIRMS = [
     ("Ok em", CANCEL),
     ("👍", CREATE),
     ("đồng ý", CREATE),
+    ("Đồng ý", CREATE),
     ("dong y", CREATE),
     ("xác nhận", RESCHEDULE),
     ("vâng ạ", CANCEL),
@@ -38,6 +39,10 @@ REJECTS = [
     ("thôi không huỷ nữa", CANCEL),
     ("đừng huỷ", CANCEL),
     ("thoi khoi huy", CANCEL),
+    ("Không đồng ý", CREATE),
+    ("không đồng ý", CANCEL),
+    ("khong dong y", RESCHEDULE),
+    ("không xác nhận", CREATE),
 ]
 
 # Không bao giờ được coi là xác nhận (có thể là "reject" hoặc "unclear").

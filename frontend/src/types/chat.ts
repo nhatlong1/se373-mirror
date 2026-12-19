@@ -51,6 +51,10 @@ export interface ChatResponsePayload {
   review_id?: string | null;
   /** Trích dẫn tài liệu có cấu trúc (kèm URL doanh nghiệp nếu đã cấu hình) */
   citations?: ChatCitation[];
+  /** True khi trợ lý đang chờ khách xác nhận thao tác ghi (đặt/đổi/hủy lịch...) */
+  awaiting_confirmation?: boolean;
+  /** Danh sách nhãn nút xác nhận do backend trả về (mặc định ["Đồng ý", "Không đồng ý"]) */
+  confirmation_actions?: string[];
 }
 
 /** Câu trả lời nhân viên vừa duyệt xong (GET /api/chat/updates) */
@@ -72,6 +76,10 @@ export interface ChatMessage {
   timestamp: string;
   /** Danh sách nguồn tài liệu được trích dẫn cho câu trả lời */
   citations?: ChatCitation[];
+  /** True khi tin nhắn này đang chờ khách bấm nút Đồng ý / Không đồng ý */
+  awaiting_confirmation?: boolean;
+  /** Nhãn các nút xác nhận hiển thị ngay dưới tin nhắn */
+  confirmation_actions?: string[];
 }
 
 export interface ChatSessionState {
@@ -106,4 +114,5 @@ export interface WidgetConfigResponse {
   public_key: string;
   allowed: boolean;
   allowed_domains: string[];
+  profile?: Record<string, string>;
 }

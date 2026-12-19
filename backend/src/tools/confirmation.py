@@ -93,6 +93,33 @@ REJECT_ASCII = (
     "nghi them", "nghi lai", "xem lai", "de sau", "no", "nope",
 )
 # fmt: on
+CONFIRMATION_ACTION_LABELS: tuple[str, str] = ("Đồng ý", "Không đồng ý")
+
+NEGATED_CONFIRM_VI = (
+    "không đồng ý",
+    "ko đồng ý",
+    "k đồng ý",
+    "hông đồng ý",
+    "hổng đồng ý",
+    "chưa đồng ý",
+    "không xác nhận",
+    "ko xác nhận",
+    "k xác nhận",
+    "không chốt",
+    "không tiến hành",
+)
+NEGATED_CONFIRM_ASCII = (
+    "khong dong y",
+    "ko dong y",
+    "k dong y",
+    "hong dong y",
+    "chua dong y",
+    "khong xac nhan",
+    "ko xac nhan",
+    "k xac nhan",
+    "khong chot",
+    "khong tien hanh",
+)
 # Động từ của chính hành động đang chờ xác nhận cũng tính là đồng ý ("ừ huỷ đi", "đặt luôn").
 ACTION_VERBS = {
     "create_booking": ("đặt", "dat", "book", "đăng ký", "dang ky"),
@@ -187,9 +214,18 @@ def classify_confirmation(message: str, action: str) -> Verdict:
     typed_without_accents = fold(text) == text
     confirm_phrases = CONFIRM_VI + (CONFIRM_ASCII if typed_without_accents else ())
     reject_phrases = REJECT_VI + (REJECT_ASCII if typed_without_accents else ())
+    negated_confirms = NEGATED_CONFIRM_VI + (NEGATED_CONFIRM_ASCII if typed_without_accents else ())
     verbs = ACTION_VERBS.get(action, ())
 
-    confirm_words = _hits(text, confirm_phrases)
+    # Strip explicit negated-agreement phrases ("không đồng ý", "chưa đồng ý", "không xác nhận"...)
+    # before scanning confirm_phrases so clicking the "Không đồng ý" button is classified as "reject"
+    # rather than a mixed confirm+reject ("unclear") signal.
+    text_for_confirm = f" {text} "
+    for neg in negated_confirms:
+        text_for_confirm = text_for_confirm.replace(f" {neg} ", " ")
+    text_for_confirm = " ".join(text_for_confirm.split())
+
+    confirm_words = _hits(text_for_confirm, confirm_phrases) if text_for_confirm else []
     if _hits(text, reject_phrases):
         # "thôi không huỷ nữa": động từ nằm trong câu phủ định nên không tính là đồng ý.
         return "unclear" if confirm_words else "reject"

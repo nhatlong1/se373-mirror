@@ -16,8 +16,10 @@ export interface WidgetTheme {
 export interface WorkspaceProfile {
   /** Trùng với workspace_id gửi lên backend */
   id: string;
-  /** Tên hiển thị trên thanh tiêu đề widget */
+  /** Tên thương hiệu / doanh nghiệp */
   displayName: string;
+  /** Tên trợ lý AI cấu hình trên Portal (ưu tiên làm tên hiển thị khung chat) */
+  assistantName?: string;
   /** Tên ngắn dùng trong câu, vd "Mộc Miên" */
   shortName?: string;
   /** Câu chào đầu theo giọng thương hiệu, có câu tự giới thiệu là trợ lý AI */
@@ -48,6 +50,7 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
     {
       id: "moc-mien-florist",
       displayName: "Mộc Miên Florist",
+      assistantName: "Trợ lý Mộc Miên",
       shortName: "Mộc Miên",
       greeting: "Dạ, Mộc Miên xin chào anh/chị ạ! Em là trợ lý AI của tiệm.",
       hotline: "0292 3 868 186",
@@ -120,6 +123,7 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
     {
       id: "iron-viet-fitness",
       displayName: "Iron Việt Fitness",
+      assistantName: "IronBot",
       shortName: "Iron Việt",
       greeting:
         "Dạ, Iron Việt xin chào anh/chị ạ! Em là IronBot, trợ lý AI của phòng tập.",
@@ -194,15 +198,26 @@ export interface PublicProfileOverride {
 /** Built-in profile overridden by the portal values (only the fields the owner actually set). */
 export function withPublicProfile(base: WorkspaceProfile, override?: PublicProfileOverride): WorkspaceProfile {
   if (!override) return base;
-  const renamed = override.brand_name && override.brand_name !== base.displayName;
+  const brandName = override.brand_name?.trim() || "";
+  const assistantName = override.assistant_name?.trim() || "";
+  const renamed = Boolean(brandName && brandName !== base.displayName);
   return {
     ...base,
-    displayName: override.brand_name || base.displayName,
-    shortName: renamed ? override.brand_name : base.shortName,
-    greeting: override.greeting || base.greeting,
-    hotline: override.hotline || base.hotline,
-    zalo: override.zalo || base.zalo,
+    displayName: brandName || base.displayName,
+    assistantName: assistantName || base.assistantName,
+    shortName: renamed ? brandName : base.shortName,
+    greeting: override.greeting?.trim() || base.greeting,
+    hotline: override.hotline?.trim() || base.hotline,
+    zalo: override.zalo?.trim() || base.zalo,
   };
+}
+
+/** Ưu tiên tên trợ lý (assistant_name cấu hình trên Portal) làm tên hiển thị cuộc trò chuyện. */
+export function resolveChatTitle(
+  workspace: Pick<WorkspaceProfile, "assistantName" | "displayName">
+): string {
+  const assistant = workspace.assistantName?.trim();
+  return assistant || workspace.displayName;
 }
 
 /**

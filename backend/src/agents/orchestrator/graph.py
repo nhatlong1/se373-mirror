@@ -47,6 +47,7 @@ from memory.thread import build_thread_id
 from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
+from tools.confirmation import CONFIRMATION_ACTION_LABELS
 from tools.grounding import find_ungrounded_facts, grounding_evidence
 from tools.workspace import WorkspaceUnavailable
 from utils.text import mask_phones
@@ -149,6 +150,8 @@ class TurnResult:
     tool_calls_count: int = 0
     is_resumed: bool = False
     citations: list[dict[str, Any]] = field(default_factory=list)
+    awaiting_confirmation: bool = False
+    confirmation_actions: list[str] = field(default_factory=list)
 
 
 Uc03Factory = Callable[[str], UC03Agent]
@@ -654,6 +657,10 @@ class BizCareOrchestrator:
             )
         )
         citations = [] if (paused or state.get("agent_halted")) else list(details.get("citations") or [])
+        awaiting_confirmation = (
+            False if (paused or state.get("agent_halted")) else bool(details.get("awaiting_confirmation"))
+        )
+        confirmation_actions = list(CONFIRMATION_ACTION_LABELS) if awaiting_confirmation else []
         return TurnResult(
             reply=reply,
             run_id=run_id,
@@ -664,6 +671,8 @@ class BizCareOrchestrator:
             tool_calls_count=int(details.get("tool_calls_count", 0)),
             is_resumed=is_resumed,
             citations=citations,
+            awaiting_confirmation=awaiting_confirmation,
+            confirmation_actions=confirmation_actions,
         )
 
     def decide(self, review_id: str, decision: str, reply: str | None = None, note: str = "") -> Review:
