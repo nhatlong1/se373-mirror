@@ -1484,11 +1484,7 @@ class DocumentStore:
         prev_show_quote = manifest.show_quote
 
         next_url = prev_url if source_url is _UNSET else normalize_source_url(source_url)
-        next_show_quote = (
-            prev_show_quote
-            if show_quote is _UNSET or show_quote is None
-            else bool(show_quote)
-        )
+        next_show_quote = prev_show_quote if show_quote is _UNSET or show_quote is None else bool(show_quote)
 
         if prev_url == next_url and prev_show_quote == next_show_quote:
             return manifest
@@ -1550,9 +1546,7 @@ class DocumentStore:
         directory_index = self.get_index(workspace_id)
         return {entry.doc_id: entry.source_url for entry in directory_index.documents if entry.source_url}
 
-    def get_citation_settings_map(
-        self, workspace_id: str
-    ) -> tuple[dict[str, str], dict[str, bool]]:
+    def get_citation_settings_map(self, workspace_id: str) -> tuple[dict[str, str], dict[str, bool]]:
         """Return (source_url_map, show_quote_map) from a single S3 index.json read."""
         directory_index = self.get_index(workspace_id)
         source_urls: dict[str, str] = {}

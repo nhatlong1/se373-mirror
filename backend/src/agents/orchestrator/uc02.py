@@ -99,9 +99,7 @@ class FaqAnswerer:
             return FaqAnswer(NO_INFO_REPLY, available=True)
         citations = list(out.get("citations") or [])
         source_urls, show_quote_map = _resolve_citation_settings(workspace_id) if citations else ({}, {})
-        enriched_citations = (
-            dedupe_citations(citations, source_urls, show_quote_map) if citations else []
-        )
+        enriched_citations = dedupe_citations(citations, source_urls, show_quote_map) if citations else []
         reply = str(out.get("reply") or NO_INFO_REPLY)
         meta = {
             "no_info": bool(out.get("no_info", not citations)),
