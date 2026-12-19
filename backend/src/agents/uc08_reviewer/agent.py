@@ -21,7 +21,7 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from core.config import configured_workspaces, load_agent_config
+from core.config import configured_workspaces, load_agent_config, workspace_contacts
 from core.llm import build_chat_model
 from schemas.reply_review import (
     CoordinationRound,
@@ -136,6 +136,28 @@ def _is_already_masked(text: str) -> bool:
     """
     low = (text or "").lower()
     return "xxx" in low or "***" in low or "[redacted" in low or "…" in low
+
+
+def _published_contact_digits(workspace_id: str) -> tuple[str, ...]:
+    """Digits of the hotline / Zalo the business published on the portal (widget.json)."""
+    digits = ("".join(ch for ch in value if ch.isdigit()) for value in workspace_contacts(workspace_id).values())
+    return tuple(d for d in digits if d)
+
+
+def _is_published_contact(span: str, contacts: Sequence[str]) -> bool:
+    """A safety finding about the business's own hotline / Zalo, which replies give customers on purpose (#90).
+
+    True only when every digit of the span belongs to a published contact, so a customer's phone next to it still
+    counts as PII.
+    """
+    digits = "".join(ch for ch in span or "" if ch.isdigit())
+    if not digits or not contacts:
+        return False
+    if any(digits in c for c in contacts):
+        return True
+    for c in sorted(contacts, key=len, reverse=True):
+        digits = digits.replace(c, "")
+    return not digits
 
 
 def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
@@ -350,8 +372,9 @@ class ReviewerAgent:
         # Guarantee 100% exact substring span accuracy
         validated_findings: list[ReviewFinding] = []
         seen: set[tuple[str, str]] = set()
+        contacts = _published_contact_digits(ws)
         for f in findings:
-            if f.rule == "safety" and _is_already_masked(f.span):
+            if f.rule == "safety" and (_is_already_masked(f.span) or _is_published_contact(f.span, contacts)):
                 continue
             exact_span = _snap_span_to_draft(f.span, draft)
             if not exact_span or exact_span not in draft:

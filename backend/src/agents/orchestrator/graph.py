@@ -1,12 +1,14 @@
 """BizCare main workflow (Phase 2): one LangGraph that chains the use cases into a single chat flow.
 
     START -> load_context -> classify (UC-01) ─┬─> uc01_reply   (blocked message / classification failed)
-                                               ├─> fast_reply   (single-intent chitchat / clarify-phone handoff)
+                                               ├─> fast_reply   (single-intent chitchat / clarify-phone handoff /
+                                               │                 requests the business does not offer + ticket offer)
                                                ├─> uc02         (FAQ, pricing: knowledge base with citations)
                                                ├─> uc03         (lookups, bookings, product catalog via tools
                                                │                 + UC-04 tickets)
                                                └─> multi_intent (2+ intent groups, processed sequentially)
-          (customer is answering a confirmation question -> skip classify, go straight to uc03)
+          (customer is answering a confirmation question -> skip classify, go straight to uc03;
+           a phone number right after a ticket offer -> classify, then uc03 opens the ticket)
     -> uc08_review -> check_review ─┬─> deliver -> END
                                     └─> open_review -> await_review (interrupt: wait for staff) -> deliver -> END
 
@@ -41,6 +43,7 @@ from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc03_agent.agent import UC03Agent
 from agents.uc08_reviewer import ReviewContext, ReviewerAgent, run_review_loop
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
+from core.config import contact_phrase
 from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
@@ -50,7 +53,7 @@ from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
 from tools.grounding import find_ungrounded_facts, grounding_evidence
 from tools.workspace import WorkspaceUnavailable
-from utils.text import mask_phones
+from utils.text import fold, mask_phones
 
 from .policy import review_reason
 from .review_store import (
@@ -105,6 +108,31 @@ _FALLBACK_FIELD_LABELS: dict[str, str] = {
     "product": "sản phẩm/dịch vụ",
     "size": "kích cỡ",
 }
+# #90: requests this chat cannot run, as marked by the UC-01 router. The business does not offer it (absent from
+# /meta) -> say so and offer a ticket; /meta unreadable this turn -> "system under maintenance".
+UNSUPPORTED = "unsupported_by_tenant"
+META_DOWN = "workspace_unavailable"
+SKIPPED_REASONS = frozenset({UNSUPPORTED, META_DOWN})
+# Customer-facing names of the generic tool groups a business may leave out of /meta.
+_UNSUPPORTED_VI: dict[str, str] = {
+    Intent.ORDER_STATUS.value: "tra cứu đơn hàng",
+    Intent.BOOKING.value: "đặt lịch hẹn",
+    Intent.RESCHEDULE_CANCEL.value: "đổi / huỷ lịch hẹn",
+}
+# conv.next_step after such a reply asked for a phone number. It lasts one turn: the customer's next message with a
+# phone goes to UC-03, which opens a ticket (UC-04) instead of refusing again.
+TICKET_OFFER = "awaiting_ticket_phone:"
+TICKET_OFFER_HINT = (
+    "lượt trước em đã báo khách yêu cầu {what} chưa xử lý tự động được qua chat và xin SĐT để tạo phiếu hỗ trợ. "
+    "Khách vừa gửi SĐT: gọi create_ticket (tóm tắt khách cần gì) rồi báo mã ticket; không từ chối lại"
+)
+# When UC-03 runs anyway for the message's other requests, the fixed reply for these goes right after its answer.
+SKIPPED_HINT = (
+    "yêu cầu {what}: chat chưa xử lý được, hệ thống tự trả lời phần này ngay sau câu của em; em KHÔNG nhắc tới và "
+    "không hứa xử lý phần này"
+)
+# Words of the fixed replies (folded): when UC-03 said it anyway, the fixed paragraph is not repeated.
+_SKIPPED_MARKERS = {UNSUPPORTED: "chua ho tro", META_DOWN: "bao tri"}
 HISTORY_TURNS = 6
 
 HOLDING_REPLY = (
@@ -142,6 +170,7 @@ class TurnState(TypedDict, total=False):
     review_verdict: str | None
     agent_halted: bool
     send_permitted: bool
+    ticket_offer: str | None  # intents of last turn's ticket offer (TICKET_OFFER), e.g. "order_status"
 
 
 @dataclass
@@ -292,6 +321,8 @@ def workflow_trace(
         record["memory"] = {"history_turns": history_turns}
     if details.get("fast_path"):
         record["fast_path"] = details["fast_path"]
+    if details.get("unsupported"):
+        record["unsupported"] = details["unsupported"]
     if details.get("uc08_review"):
         record["uc08_review"] = details["uc08_review"]
         record["review_verdict"] = details["uc08_review"].get("final_verdict")
@@ -391,6 +422,28 @@ def _found_items(outputs: list[Any] | None) -> bool:
     return any(
         isinstance(o, dict) and isinstance(o.get("data"), dict) and o["data"].get("items") for o in outputs or []
     )
+
+
+def _skipped_steps(plan: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Plan steps this chat cannot run (UNSUPPORTED / META_DOWN)."""
+    return [s for s in plan or [] if s.get("reason") in SKIPPED_REASONS]
+
+
+def _only_skipped(plan: list[dict[str, Any]] | None) -> bool:
+    """Every request of the message (greetings aside) is one this chat cannot run."""
+    steps = [s for s in plan or [] if s.get("intent") != Intent.CHITCHAT.value]
+    return bool(steps) and all(s.get("reason") in SKIPPED_REASONS for s in steps)
+
+
+def _offer_value(steps: list[dict[str, Any]]) -> str:
+    """The skipped intents, deduplicated, as stored after TICKET_OFFER."""
+    return ",".join(dict.fromkeys(str(s.get("intent") or "") for s in steps))
+
+
+def _request_names(intents: list[str]) -> str:
+    """["order_status", "booking"] -> "tra cứu đơn hàng và đặt lịch hẹn"."""
+    names = dict.fromkeys(_UNSUPPORTED_VI.get(i) or _INTENT_VI.get(i, i) for i in intents if i)
+    return " và ".join(names)
 
 
 def _step_group(step: dict[str, Any], catalog: frozenset[str] = frozenset()) -> str:
@@ -790,8 +843,10 @@ class BizCareOrchestrator:
         conv = self.memory.load_state(session)
         humans = [str(m.content) for m in self.memory.load_messages(session) if isinstance(m, HumanMessage)]
         self._input(state)["history"] = humans[-HISTORY_TURNS:]
+        next_step = conv.next_step or ""
         return {
-            "awaiting_confirmation": bool(conv.next_step and conv.next_step.startswith("awaiting_confirmation")),
+            "awaiting_confirmation": next_step.startswith("awaiting_confirmation"),
+            "ticket_offer": next_step.removeprefix(TICKET_OFFER) if next_step.startswith(TICKET_OFFER) else None,
             "intent": None,
             "plan": [],
             "uc01_reply": None,
@@ -841,11 +896,14 @@ class BizCareOrchestrator:
             return False
         return True
 
-    def _build_fast_reply(self, primary_intent: str) -> str:
+    def _public_profile(self) -> dict[str, Any]:
         try:
-            profile = public_profile(self.workspace_id)
+            return public_profile(self.workspace_id)
         except Exception:  # noqa: BLE001 - fallback cleanly in isolated unit tests
-            profile = {}
+            return {}
+
+    def _build_fast_reply(self, primary_intent: str) -> str:
+        profile = self._public_profile()
         brand = profile.get("brand_name") or self.workspace_id
         assistant = profile.get("assistant_name") or f"trợ lý AI của {brand}"
         hotline = profile.get("hotline") or ""
@@ -868,13 +926,54 @@ class BizCareOrchestrator:
             f"anh/chị cho em xin số điện thoại để em tạo phiếu hỗ trợ nhé ạ."
         )
 
+    def _unsupported_reply(self, intents: list[str]) -> str:
+        """The business does not offer these requests: say so by name and give the ways to reach staff (#90)."""
+        brand = self._public_profile().get("brand_name") or self.workspace_id
+        options = [
+            "để lại số điện thoại để em tạo phiếu hỗ trợ cho nhân viên liên hệ",
+            'bấm nút "Gặp nhân viên" ở đầu khung chat',
+        ]
+        contacts = contact_phrase(self.workspace_id)
+        if contacts:
+            options.append(f"liên hệ {contacts}")
+        return (
+            f"Dạ hiện tại {brand} chưa hỗ trợ {_request_names(intents)} tự động qua kênh chat này ạ. "
+            f"Nếu anh/chị cần, anh/chị có thể {', '.join(options[:-1])} hoặc {options[-1]} ạ."
+        )
+
+    def _skipped_reply(self, steps: list[dict[str, Any]]) -> str:
+        """One reply for the requests this chat cannot run (both kinds never occur in the same turn)."""
+        unsupported = [str(s.get("intent") or "") for s in steps if s.get("reason") == UNSUPPORTED]
+        parts = [self._unsupported_reply(unsupported)] if unsupported else []
+        if any(s.get("reason") == META_DOWN for s in steps):
+            parts.append(WORKSPACE_UNAVAILABLE_REPLY)
+        return "\n\n".join(parts)
+
+    def _after_uc03(self, uc03_reply: str, steps: list[dict[str, Any]]) -> str:
+        """Fixed reply for the skipped requests that UC-03's own answer did not already cover."""
+        folded = fold(uc03_reply)
+        rest = [s for s in steps if _SKIPPED_MARKERS.get(str(s.get("reason"))) not in folded]
+        return self._skipped_reply(rest) if rest else ""
+
+    def _ticket_follow_up(self, state: TurnState) -> bool:
+        """The customer answers last turn's ticket offer with a phone number (and asks no knowledge question)."""
+        if not state.get("ticket_offer"):
+            return False
+        intent = state.get("intent") or {}
+        if _intent_names(intent) & FAQ_INTENTS:
+            return False
+        message = self._input(state)["message"]
+        return bool((intent.get("entities") or {}).get("phone")) or mask_phones(message) != message
+
     def _catalog(self, state: TurnState) -> frozenset[str]:
         return catalog_intents(state.get("intent"), self._input(state).get("profile"))
 
     def _route(self, state: TurnState) -> str:
         if state.get("uc01_reply"):
             return "uc01_reply"
-        if self._can_fast_path(state):
+        if self._ticket_follow_up(state):
+            return "uc03"
+        if self._can_fast_path(state) or _only_skipped(state.get("plan")):
             return "fast_reply"
         catalog = self._catalog(state)
         groups = _group_plan(state.get("plan") or [], catalog)
@@ -891,15 +990,24 @@ class BizCareOrchestrator:
         return {"handler": "uc01", "draft": reply, "details": {}}
 
     def _fast_reply(self, state: TurnState) -> dict[str, Any]:
-        primary = str((state.get("intent") or {}).get("primary_intent") or "")
-        reply = self._build_fast_reply(primary)
-        self._remember_turn(state, reply)
-        return {
-            "handler": "uc01",
-            "draft": reply,
-            "details": {"fast_path": {"kind": primary, "skipped": ["uc03", "uc08_review"]}},
-            "send_permitted": True,
-        }
+        plan = state.get("plan") or []
+        details: dict[str, Any] = {}
+        offer: str | None = None
+        if _only_skipped(plan):
+            # Nothing UC-03 could run: a fixed reply, and the customer's next message with a phone opens a ticket.
+            steps = _skipped_steps(plan)
+            reply = self._skipped_reply(steps)
+            kind = UNSUPPORTED if any(s.get("reason") == UNSUPPORTED for s in steps) else META_DOWN
+            offer = _offer_value(steps)
+            details["unsupported"] = {"reason": kind, "requests": offer.split(","), "ticket_offer": True}
+            if kind == META_DOWN:
+                details["workspace_unavailable"] = True
+        else:
+            kind = str((state.get("intent") or {}).get("primary_intent") or "")
+            reply = self._build_fast_reply(kind)
+        self._remember_turn(state, reply, ticket_offer=offer)
+        details["fast_path"] = {"kind": kind, "skipped": ["uc03", "uc08_review"]}
+        return {"handler": "uc01", "draft": reply, "details": details, "send_permitted": True}
 
     def _uc02(self, state: TurnState) -> dict[str, Any]:
         inp = self._input(state)
@@ -917,9 +1025,20 @@ class BizCareOrchestrator:
 
     def _uc03(self, state: TurnState) -> dict[str, Any]:
         intent = state.get("intent")
-        catalog = self._catalog(state)
+        follow_up = self._ticket_follow_up(state)
+        catalog = frozenset() if follow_up else self._catalog(state)
         only_catalog = _only_catalog(intent, catalog)
+        skipped = [] if follow_up else _skipped_steps(state.get("plan"))
         hint = intent_hint(intent)
+        intent_result = intent
+        if follow_up:
+            # Last turn offered a ticket for an unsupported request and the customer sent a phone: UC-03's LLM
+            # opens it with create_ticket (the classification of a bare phone number would only mislead it).
+            what = _request_names((state.get("ticket_offer") or "").split(","))
+            hint, intent_result = TICKET_OFFER_HINT.format(what=what), None
+        elif skipped:
+            what = _request_names([str(s.get("intent") or "") for s in skipped])
+            hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
         if catalog and not only_catalog:
             hint = "; ".join(p for p in (hint, CATALOG_HINT) if p)
         try:
@@ -929,7 +1048,7 @@ class BizCareOrchestrator:
                 session_id=state["session_id"],
                 run_id=state["run_id"],
                 intent_hint=hint,
-                intent_result=intent,
+                intent_result=intent_result,
             )
         except WorkspaceUnavailable as exc:
             # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
@@ -959,6 +1078,19 @@ class BizCareOrchestrator:
             "fast_path": out.get("fast_path") or {},
             "compaction": out.get("compaction") or {},
         }
+        if follow_up:
+            offered = (state.get("ticket_offer") or "").split(",")
+            details["unsupported"] = {"ticket_follow_up": True, "requests": offered}
+        elif skipped:
+            # UC-03 answered the other requests; the fixed reply for the skipped ones goes after it.
+            draft = "\n\n".join(p.strip() for p in (reply, self._after_uc03(reply, skipped)) if p and p.strip())
+            if draft != reply:
+                self._replace_reply(state, reply, draft)
+                reply = draft
+            offer = _offer_value(skipped)
+            if not awaiting:
+                self._offer_ticket(state, offer)
+            details["unsupported"] = {"requests": offer.split(","), "ticket_offer": not awaiting}
         if not catalog or awaiting or _found_items(out.get("tool_outputs")):
             return {"handler": "uc03", "draft": reply, "details": details}
 
@@ -1008,6 +1140,7 @@ class BizCareOrchestrator:
         uc03_degraded = False
         uc03_raw_reply = ""
         deferred_clarify: tuple[dict[str, Any], list[str]] | None = None
+        skipped_all: list[dict[str, Any]] = []
 
         for idx, (group, steps) in enumerate(groups):
             if group == GROUP_CHITCHAT:
@@ -1026,12 +1159,9 @@ class BizCareOrchestrator:
                 groups_executed.append(GROUP_UC02)
                 continue
 
-            unsupported_steps = [s for s in steps if s.get("reason") == "unsupported_by_tenant"]
-            supported_steps = [s for s in steps if s.get("reason") != "unsupported_by_tenant"]
-            for s in unsupported_steps:
-                intent_name = str(s.get("intent") or "")
-                what = _INTENT_VI.get(intent_name, intent_name)
-                parts.append(f"Dạ tiệm hiện chưa hỗ trợ {what} qua kênh này ạ.")
+            skipped_steps = _skipped_steps(steps)
+            supported_steps = [s for s in steps if s.get("reason") not in SKIPPED_REASONS]
+            skipped_all.extend(skipped_steps)
 
             ready_steps: list[dict[str, Any]] = []
             blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
@@ -1056,6 +1186,9 @@ class BizCareOrchestrator:
                     blocked_step=first_blocked,
                     catalog=bool(moved) and not only_moved,
                 )
+                if skipped_steps:
+                    what = _request_names([str(s.get("intent") or "") for s in skipped_steps])
+                    hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
                 try:
                     agent = self._uc03_factory(self.workspace_id)
                     out = agent.run(
@@ -1067,6 +1200,9 @@ class BizCareOrchestrator:
                     )
                 except WorkspaceUnavailable as exc:
                     logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
+                    unsupported = [s for s in skipped_steps if s.get("reason") == UNSUPPORTED]
+                    if unsupported:
+                        parts.append(self._skipped_reply(unsupported))
                     parts.append(WORKSPACE_UNAVAILABLE_REPLY)
                     details.update(
                         {
@@ -1108,8 +1244,13 @@ class BizCareOrchestrator:
                         details.update(self._kb_details(ans))
                         uc02_ran = True
                         groups_executed.append(GROUP_UC02)
-            elif blocked_steps and deferred_clarify is None:
-                deferred_clarify = blocked_steps[0]
+                    if skipped_steps:  # after UC-03's answer, unless it already said so
+                        parts.append(self._after_uc03(uc03_raw_reply, skipped_steps))
+            else:
+                if skipped_steps:  # UC-03 does not run for this group: the fixed reply covers them
+                    parts.append(self._skipped_reply(skipped_steps))
+                if blocked_steps and deferred_clarify is None:
+                    deferred_clarify = blocked_steps[0]
 
         if deferred_clarify is not None:
             step, missing = deferred_clarify
@@ -1124,12 +1265,20 @@ class BizCareOrchestrator:
 
         draft = "\n\n".join(p.strip() for p in parts if p and p.strip())
         details["groups_executed"] = groups_executed
+        offer = _offer_value(skipped_all) if skipped_all else None
+        awaiting = bool(details.get("awaiting_confirmation"))
+        if offer:
+            details["unsupported"] = {"requests": offer.split(","), "ticket_offer": not awaiting}
+            if any(s.get("reason") == META_DOWN for s in skipped_all):
+                details["workspace_unavailable"] = True
 
         if uc03_ran:
             if draft != uc03_raw_reply:
                 self._replace_reply(state, uc03_raw_reply, draft)
+            if offer and not awaiting:
+                self._offer_ticket(state, offer)
         else:
-            self._remember_turn(state, draft)
+            self._remember_turn(state, draft, ticket_offer=offer)
 
         handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
         return {"handler": handler, "draft": draft, "details": details}
@@ -1271,8 +1420,11 @@ class BizCareOrchestrator:
         return self._inputs.setdefault(state["run_id"], {"message": state.get("message_masked", ""), "history": []})
 
     # ------------------------------------------------------------------ memory helpers (UC-06)
-    def _remember_turn(self, state: TurnState, reply: str) -> None:
-        """Branches that skip UC-03 must still go into conversation memory so the next turn has context."""
+    def _remember_turn(self, state: TurnState, reply: str, *, ticket_offer: str | None = None) -> None:
+        """Branches that skip UC-03 must still go into conversation memory so the next turn has context.
+
+        `ticket_offer` (skipped intents) is kept as next_step for one turn; any other reply drops an older offer.
+        """
         session = state["session_id"]
         conv = self.memory.load_state(session)
         messages = self.memory.load_messages(session)
@@ -1280,6 +1432,10 @@ class BizCareOrchestrator:
         if intent.get("primary_intent"):
             conv.primary_intent = str(intent["primary_intent"])
         conv.turn_count += 1
+        if ticket_offer:
+            conv.next_step = TICKET_OFFER + ticket_offer
+        elif (conv.next_step or "").startswith(TICKET_OFFER):
+            conv.next_step = None
         self.memory.save_state(
             conversation_id=session,
             state=conv,
@@ -1290,6 +1446,20 @@ class BizCareOrchestrator:
                 HumanMessage(content=self._input(state)["message"]),
                 AIMessage(content=reply),
             ],
+            run_id=state["run_id"],
+        )
+
+    def _offer_ticket(self, state: TurnState, offer: str) -> None:
+        """Keep a ticket offer after UC-03 ran this turn (UC-03 rewrites next_step at the end of every run)."""
+        session = state["session_id"]
+        conv = self.memory.load_state(session)
+        if (conv.next_step or "").startswith("awaiting_confirmation"):
+            return
+        conv.next_step = TICKET_OFFER + offer
+        self.memory.save_state(
+            conversation_id=session,
+            state=conv,
+            messages=self.memory.load_messages(session),
             run_id=state["run_id"],
         )
 

@@ -2,7 +2,10 @@
 
 Same tables as `backend/src/agents/uc01_intent_extraction/schemas.py` and `router.py`. Shared by every business;
 a business that has no matching capability in its `/meta` (no orders, no bookings) answers that intent instead
-(`unsupported_by_tenant`).
+(`unsupported_by_tenant`): the orchestrator names the request, offers a ticket (the customer's next message with a
+phone number opens it in UC-03), the "Gặp nhân viên" button and the hotline / Zalo from the portal. When `/meta`
+cannot be read this turn the step is `workspace_unavailable` instead, answered with the "system under maintenance"
+reply, so a broken API is never presented as a missing feature.
 
 ## 1. Intents
 

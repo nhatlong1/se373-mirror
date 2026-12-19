@@ -73,7 +73,10 @@ python skills/order-lookup/scripts/validate_lookup.py --code <CODE> --phone <PHO
 1. `not_verified` → say the code and phone do not match, with the fixed platform text; reveal nothing about the
    record. `verification_locked` → lookups are locked for this conversation; offer staff help.
 2. `api_unavailable` → apologise and offer a ticket; never invent a status.
-3. `ok` → answer only from `data`, translate statuses into the business's own wording (`status_label`), mask
+3. The business did not declare the group in `/meta` (no order / booking / stock tool) → say the request is not
+   supported via chat yet, naming it, offer a ticket (ask for the phone), the "Gặp nhân viên" button and the
+   hotline / Zalo the owner published; when the phone arrives, open the ticket with `create_ticket`.
+4. `ok` → answer only from `data`, translate statuses into the business's own wording (`status_label`), mask
    phone numbers, follow the brand voice.
 
 ---

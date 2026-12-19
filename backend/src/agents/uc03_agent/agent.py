@@ -24,6 +24,7 @@ from agents.uc03_agent.ticket_branch import TurnTools, guard_reply
 from core.config import (
     AgentConfig,
     configured_workspaces,
+    contact_phrase,
     load_agent_config,
     load_brand_voice,
 )
@@ -105,6 +106,7 @@ class UC03Agent:
         self._profile_store = profile_store or default_profile_store()
 
         # Load workspace first to validate workspace existence and prevent path traversal
+        self._meta_unavailable = False  # /meta unreadable: no tools for now, which is not "not supported"
         if service is not None:
             self.service = service
             self.workspace = service.workspace
@@ -120,6 +122,7 @@ class UC03Agent:
                     raise
                 logger.warning("UC-03 starts offline for %s: %s", workspace_id, exc)
                 self.workspace = offline_workspace(workspace_id)
+                self._meta_unavailable = True
 
         self._memory = memory_manager or ConversationMemoryManager(
             workspace_id=self.workspace_id,
@@ -158,6 +161,7 @@ class UC03Agent:
         if fresh.meta == self.workspace.meta and fresh.api_header_signature == self.workspace.api_header_signature:
             return
         self.workspace = fresh
+        self._meta_unavailable = False
         self.service = ToolService(fresh, self.service.gate, self._guard)
 
     @property
@@ -440,6 +444,8 @@ class UC03Agent:
             today=today,
             brand_voice=load_brand_voice(self.workspace_id),
             staff_hours=self.config.staff_hours,
+            contacts=contact_phrase(self.workspace_id),
+            meta_unavailable=self._meta_unavailable,
         )
 
         # 3.1. Check returning customer profile in long-term memory (BizCare §3.7.a, EV-MEMORY-03, EV-MEMORY-04)

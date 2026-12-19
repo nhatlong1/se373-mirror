@@ -60,7 +60,7 @@ Branches:
 {locations}
 Supported:
 {capabilities}
-{staff_line}<brand_voice>
+{unsupported_line}{staff_line}<brand_voice>
 {brand_voice}
 </brand_voice>
 Today: {today} ({timezone}).
@@ -70,6 +70,34 @@ STAFF_LINE = (
     "Staff answer tickets and handoffs during {staff_hours} ({timezone}). Outside these hours, say staff will "
     "contact the customer when they are back; never promise an immediate call.\n"
 )
+
+
+# Generic tool groups (Business API Contract v1.0) a business may leave out of /meta. Products are not listed: a
+# price question without list_products is answered from the knowledge base.
+UNSUPPORTED_LINE = (
+    "Not supported automatically in this chat: {missing}. If the customer asks for one of these, say plainly that it "
+    "is not supported via chat yet, naming it, then offer a support ticket (ask for their phone number), mention the "
+    '"Gặp nhân viên" button at the top of the chat{contacts}. When they send the phone number, open the ticket with '
+    "create_ticket and give the ticket ID; do not refuse again.\n"
+)
+
+
+def format_unsupported(meta: BusinessMeta, contacts: str = "") -> str:
+    missing = [
+        name
+        for present, name in (
+            (meta.order, "tra cứu đơn hàng"),
+            (meta.booking, "đặt / đổi / huỷ lịch hẹn"),
+            (meta.stock, "kiểm tra tồn kho"),
+        )
+        if not present
+    ]
+    if not missing:
+        return ""
+    return UNSUPPORTED_LINE.format(
+        missing=", ".join(missing),
+        contacts=f" and the business's contacts ({contacts})" if contacts else "",
+    )
 
 
 def format_locations(meta: BusinessMeta) -> str:
@@ -105,10 +133,14 @@ def build_uc03_system_prompt(
     *,
     brand_voice: str = DEFAULT_BRAND_VOICE,
     staff_hours: StaffHours | None = None,
+    contacts: str = "",
+    meta_unavailable: bool = False,
 ) -> str:
     """Build dynamic system prompt for UC-03 agent adhering to hybrid prompt standard.
 
-    brand_voice is the workspace's brand_voice.md and staff_hours its agent.yaml value (core/config.py).
+    brand_voice is the workspace's brand_voice.md and staff_hours its agent.yaml value (core/config.py); contacts is
+    the hotline / Zalo the owner published on the portal (core.config.contact_phrase). meta_unavailable: /meta could
+    not be read, so the missing groups are down for now, not unsupported, and are not listed as such.
     """
     if today is None:
         try:
@@ -129,6 +161,7 @@ def build_uc03_system_prompt(
             name=meta.name,
             locations=format_locations(meta),
             capabilities=format_capabilities(meta),
+            unsupported_line="" if meta_unavailable else format_unsupported(meta, contacts),
             staff_line=staff_line,
             brand_voice=brand_voice.strip(),
             today=today,
