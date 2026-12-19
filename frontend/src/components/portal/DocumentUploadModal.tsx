@@ -32,6 +32,7 @@ export function DocumentUploadModal({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [customDocId, setCustomDocId] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
+  const [showQuote, setShowQuote] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +50,7 @@ export function DocumentUploadModal({
       setSelectedFile(null);
       setCustomDocId("");
       setSourceUrl("");
+      setShowQuote(true);
       setError(null);
       setInfoMsg(null);
       setIsDragging(false);
@@ -57,6 +59,7 @@ export function DocumentUploadModal({
     // Fresh cycle: seed the locked id in replace mode and clear any leftovers.
     setCustomDocId(lockedDocId?.trim() ?? "");
     setSourceUrl("");
+    setShowQuote(true);
     setSelectedFile(null);
     setError(null);
     setInfoMsg(null);
@@ -183,7 +186,8 @@ export function DocumentUploadModal({
         workspaceId,
         selectedFile,
         effectiveDocId || undefined,
-        trimmedSourceUrl || undefined
+        trimmedSourceUrl || undefined,
+        showQuote
       );
 
       setInfoMsg(
@@ -375,8 +379,29 @@ export function DocumentUploadModal({
               className="w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30"
             />
             <p className="mt-1 text-[11px] leading-relaxed text-ink-mute">
-              Nếu gắn URL, khách có thể bấm vào trích dẫn trong khung chat để mở trang gốc. Nếu để trống, trích dẫn vẫn hiển thị đầy đủ với đoạn trích xác thực dạng tài liệu nội bộ.
+              Nếu gắn URL, khách có thể bấm vào trích dẫn trong khung chat để mở trang gốc. Nếu để trống, trích dẫn hiển thị dạng tài liệu nội bộ.
             </p>
+          </div>
+
+          <div className="flex items-start justify-between gap-3 rounded-lg border border-edgeHair bg-surface px-3 py-2.5">
+            <label
+              htmlFor="document-show-quote"
+              className="cursor-pointer space-y-0.5"
+            >
+              <div className="text-xs font-semibold text-ink">
+                Cho phép xem đoạn trích nguyên văn
+              </div>
+              <div className="text-[11px] leading-relaxed text-ink-mute">
+                Bật mặc định. Tắt để chỉ hiển thị tên/mục tài liệu (và URL nếu có), không gửi nội dung trích dẫn nguyên văn ra khung chat.
+              </div>
+            </label>
+            <input
+              id="document-show-quote"
+              type="checkbox"
+              checked={showQuote}
+              onChange={(e) => setShowQuote(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-edgeHair accent-accent"
+            />
           </div>
 
           <div className="space-y-1 rounded-lg border border-edgeHair bg-surface-subtle p-3 text-xs text-ink-soft">

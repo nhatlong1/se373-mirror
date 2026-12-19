@@ -613,6 +613,7 @@ class IngestionPipeline:
         ingestion_root: Path,
         reporter: Reporter | None = None,
         source_url: str | None = None,
+        show_quote: bool | None = None,
     ) -> DocumentIngestionStatus:
         """Process a single document through steps 1 to 6 (discrete ingest).
 
@@ -714,12 +715,16 @@ class IngestionPipeline:
                     workspace_id, doc_id, raw_bytes
                 )
                 if is_unchanged:
-                    if source_url is not None:
+                    if source_url is not None or show_quote is not None:
+                        meta_kwargs: dict[str, object] = {"actor": actor}
+                        if source_url is not None:
+                            meta_kwargs["source_url"] = source_url
+                        if show_quote is not None:
+                            meta_kwargs["show_quote"] = show_quote
                         self.document_store.update_document_metadata(
                             workspace_id=workspace_id,
                             doc_id=doc_id,
-                            source_url=source_url,
-                            actor=actor,
+                            **meta_kwargs,
                         )
                     if cur_state == DocumentState.STORED:
                         logger.info(
@@ -816,6 +821,7 @@ class IngestionPipeline:
                     doc_type=doc_type,
                     title=title,
                     source_url=source_url,
+                    show_quote=show_quote,
                 )
             except Exception as store_exc:  # noqa: BLE001
                 return self._fail(

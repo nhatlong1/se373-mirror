@@ -35,7 +35,9 @@ function isSafeExternalUrl(url: string | null | undefined): url is string {
 function CitationCard({ citation }: { citation: ChatCitation }) {
   const [expanded, setExpanded] = useState(false);
   const hasUrl = isSafeExternalUrl(citation.source_url);
-  const hasQuote = Boolean(citation.quote && citation.quote.trim().length > 0);
+  const hasQuote =
+    citation.show_quote !== false &&
+    Boolean(citation.quote && citation.quote.trim().length > 0);
   const displayIndex = citation.index || 1;
   const label = citation.title || citation.doc_id;
 

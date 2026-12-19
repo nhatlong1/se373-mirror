@@ -70,6 +70,10 @@ class ChatCitation(BaseSchema):
         None,
         description="Optional business-configured public URL for opening the document",
     )
+    show_quote: bool = Field(
+        True,
+        description="Whether verbatim excerpt (quote) is allowed to be shown to customers",
+    )
 
 
 class ChatResponse(BaseSchema):
@@ -154,14 +158,16 @@ def _to_chat_citations(raw: list[dict[str, Any]] | None) -> list[ChatCitation]:
         title = str(item.get("title") or doc_id)
         if not title:
             continue
+        show_quote = True if item.get("show_quote") is None else bool(item.get("show_quote"))
         out.append(
             ChatCitation(
                 index=int(item.get("index") or idx),
                 doc_id=doc_id,
                 title=title,
                 section=str(item.get("section") or ""),
-                quote=str(item.get("quote") or ""),
+                quote=str(item.get("quote") or "") if show_quote else "",
                 source_url=str(item["source_url"]) if item.get("source_url") else None,
+                show_quote=show_quote,
             )
         )
     return out
