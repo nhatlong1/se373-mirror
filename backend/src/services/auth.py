@@ -476,9 +476,7 @@ class AuthService:
                     raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
 
                 if not bool(row["is_active"]):
-                    raise ForbiddenError(
-                        detail="Tài khoản đã bị khóa. Vui lòng liên hệ chủ doanh nghiệp."
-                    )
+                    raise ForbiddenError(detail="Tài khoản đã bị khóa. Vui lòng liên hệ chủ doanh nghiệp.")
 
                 token = secrets.token_hex(32)
                 now = datetime.now(UTC)
@@ -805,9 +803,7 @@ class AuthService:
                     (uname, em),
                 )
                 if cursor.fetchone():
-                    raise BadRequestError(
-                        detail="Tên đăng nhập hoặc email đã được sử dụng trên hệ thống."
-                    )
+                    raise BadRequestError(detail="Tên đăng nhập hoặc email đã được sử dụng trên hệ thống.")
 
                 cursor.execute(
                     """
@@ -866,9 +862,7 @@ class AuthService:
                 )
                 row = cursor.fetchone()
                 if row is None:
-                    raise NotFoundError(
-                        detail=f"Không tìm thấy nhân viên '{target_id}' trong workspace '{ws_id}'."
-                    )
+                    raise NotFoundError(detail=f"Không tìm thấy nhân viên '{target_id}' trong workspace '{ws_id}'.")
 
                 next_active = bool(row["is_active"]) if is_active is None else bool(is_active)
                 next_name = row["full_name"] if full_name is None else (full_name.strip() or row["username"])
@@ -925,9 +919,7 @@ class AuthService:
                     (target_id, ws_id, UserRole.STAFF.value),
                 )
                 if cursor.fetchone() is None:
-                    raise NotFoundError(
-                        detail=f"Không tìm thấy nhân viên '{target_id}' trong workspace '{ws_id}'."
-                    )
+                    raise NotFoundError(detail=f"Không tìm thấy nhân viên '{target_id}' trong workspace '{ws_id}'.")
 
                 cursor.execute(
                     "DELETE FROM user_workspaces WHERE user_id = ? AND workspace_id = ?",

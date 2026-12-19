@@ -55,7 +55,7 @@ def test_owner_crud_staff_lifecycle_and_session_revocation(staff_client) -> None
         json={
             "username": "staff_hoa_moi",
             "email": "hoamoi@mocmien.vn",
-            "password": "tempPass123",
+            "password": "tempPass123",  # pragma: allowlist secret
             "full_name": "Nguyễn Hoa Mới",
         },
     )
@@ -74,7 +74,7 @@ def test_owner_crud_staff_lifecycle_and_session_revocation(staff_client) -> None
         json={
             "username": "staff_hoa_moi",
             "email": "other@mocmien.vn",
-            "password": "tempPass123",
+            "password": "tempPass123",  # pragma: allowlist secret
         },
     )
     assert res_dup.status_code == 400
@@ -110,7 +110,7 @@ def test_owner_crud_staff_lifecycle_and_session_revocation(staff_client) -> None
 
     res_login_locked = client.post(
         "/api/v1/auth/login",
-        json={"username_or_email": "staff_hoa_moi", "password": "tempPass123"},
+        json={"username_or_email": "staff_hoa_moi", "password": "tempPass123"},  # pragma: allowlist secret
     )
     assert res_login_locked.status_code == 403
 
@@ -118,7 +118,11 @@ def test_owner_crud_staff_lifecycle_and_session_revocation(staff_client) -> None
     res_unlock = client.patch(
         f"/api/v1/portal/staff/{staff_id}",
         headers=headers,
-        json={"is_active": True, "password": "resetPass456", "full_name": "Nguyễn Hoa Đã Sửa"},
+        json={
+            "is_active": True,
+            "password": "resetPass456",  # pragma: allowlist secret
+            "full_name": "Nguyễn Hoa Đã Sửa",
+        },
     )
     assert res_unlock.status_code == 200
     assert res_unlock.json()["is_active"] is True
@@ -127,7 +131,7 @@ def test_owner_crud_staff_lifecycle_and_session_revocation(staff_client) -> None
     assert (
         client.post(
             "/api/v1/auth/login",
-            json={"username_or_email": "staff_hoa_moi", "password": "tempPass123"},
+            json={"username_or_email": "staff_hoa_moi", "password": "tempPass123"},  # pragma: allowlist secret
         ).status_code
         == 401
     )
@@ -138,10 +142,7 @@ def test_owner_crud_staff_lifecycle_and_session_revocation(staff_client) -> None
     assert res_del.status_code == 200
     assert res_del.json()["status"] == "removed"
 
-    assert (
-        client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new_staff_token}"}).status_code
-        == 401
-    )
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new_staff_token}"}).status_code == 401
     res_after = client.get("/api/v1/portal/staff", headers=headers)
     assert all(m["user_id"] != staff_id for m in res_after.json()["staff"])
 
@@ -169,7 +170,11 @@ def test_staff_management_strict_rbac_and_cross_tenant_isolation(staff_client) -
         client.post(
             "/api/v1/portal/staff",
             headers={"Authorization": f"Bearer {staff_token}", "X-Workspace-ID": "moc-mien-florist"},
-            json={"username": "evil_staff", "email": "evil@mocmien.vn", "password": "password123"},
+            json={
+                "username": "evil_staff",
+                "email": "evil@mocmien.vn",
+                "password": "password123",  # pragma: allowlist secret
+            },
         ).status_code
         == 403
     )
