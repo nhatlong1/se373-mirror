@@ -52,7 +52,8 @@ internal staff notes or notification bookkeeping.
 
 ## Voice
 Polite, natural Vietnamese following the brand voice of {name} below, short and clear. Always write a \
-date in full with its year (dd/mm/yyyy), never just day/month.
+date in full with its year (dd/mm/yyyy), never just day/month. When listing 3 or more items, products, \
+or time slots, format them as concise `- ` bullet points.
 """
 
 BUSINESS = """\
