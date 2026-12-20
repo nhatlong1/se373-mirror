@@ -15,7 +15,8 @@ The mechanism is LangGraph's `interrupt`, persisted by the checkpointer so it su
 
 Double writes are prevented by two locks: executed_action_ids in the state, and store.transition() claiming the
 right to run before calling the API. The second lock is needed because if the process crashes mid-node, LangGraph
-reruns the whole node and the state has not recorded anything yet; better to report "outcome unknown" than to call the API again.
+reruns the whole node and the state has not recorded anything yet; better to report "outcome unknown" than to call
+the API again.
 Every proposal and decision (with the customer's confirmation message) is stored so it can be looked up in the trace.
 """
 
@@ -369,7 +370,8 @@ class PendingActionStore:
 
 
 def new_action_id() -> str:
-    """Base32 proposal id: a hex id has about a 3% chance of accidentally containing a digit run that looks like a card / national ID number."""
+    """Base32 proposal id: a hex id has ~3% chance of accidentally containing a digit run
+    that looks like a card or national ID number."""
     return base64.b32encode(uuid.uuid4().bytes).decode().rstrip("=").lower()
 
 
@@ -383,11 +385,68 @@ def _mask_message(text: str) -> str:
     return mask_text(sanitize_text(text))
 
 
+def _format_bullet_item(part: str) -> str:
+    cleaned = part.strip().rstrip(".").strip()
+    if not cleaned:
+        return ""
+    if ":" in cleaned:
+        label, value = cleaned.split(":", 1)
+        label = label.strip()
+        value = value.strip()
+        if label and value and len(label) <= 45:
+            pretty_label = label[0].upper() + label[1:]
+            return f"- **{pretty_label}:** {value}"
+    return f"- {cleaned}"
+
+
+def _format_confirmation_summary(summary: str) -> str:
+    """Turn a business API dry-run summary into a clean Vietnamese markdown bullet list."""
+    raw = (summary or "").strip()
+    if not raw:
+        return "- (chưa có tóm tắt thao tác)"
+    if "\n- " in raw or raw.startswith("- "):
+        return raw
+
+    # Extract trailing "Lưu ý: ..." warnings appended by ToolService.
+    warning_parts: list[str] = []
+    main = raw
+    if " Lưu ý: " in main:
+        segments = main.split(" Lưu ý: ")
+        main = segments[0].strip()
+        warning_parts = [f"Lưu ý: {w.strip()}" for w in segments[1:] if w.strip()]
+
+    # Extract trailing fee sentence ("Miễn phí." or "Phí 300.000đ.") if present.
+    fee_line: str | None = None
+    for marker, label in ((". Miễn phí.", "Phí: Miễn phí"), (". Miễn phí", "Phí: Miễn phí")):
+        if main.endswith(marker):
+            main = main[: -len(marker)].strip()
+            fee_line = label
+            break
+    if fee_line is None and ". Phí " in main:
+        idx = main.rfind(". Phí ")
+        tail = main[idx + 2 :].strip().rstrip(".")
+        if len(tail) <= 60:
+            main = main[:idx].strip()
+            fee_line = f"Phí: {tail.removeprefix('Phí ').strip()}"
+
+    parts = [p.strip() for p in main.split(";") if p.strip()]
+    if fee_line:
+        parts.append(fee_line)
+    parts.extend(warning_parts)
+
+    bullets = [_format_bullet_item(p) for p in parts]
+    bullets = [b for b in bullets if b]
+    return "\n".join(bullets) if bullets else f"- {raw}"
+
+
 def confirmation_question(summary: str) -> str:
-    """The question to the customer: composed by code from the business's summary, so the LLM cannot forget to ask or say "done"."""
+    """The question to the customer: composed by code from the business's summary,
+    so the LLM cannot forget to ask or say "done"."""
+    formatted = _format_confirmation_summary(summary)
     return (
-        f"Dạ, em xin xác nhận lại với anh/chị: {summary}\n"
-        'Anh/chị đồng ý để em thực hiện không ạ? (trả lời "đồng ý" hoặc "không")'
+        "Dạ, em xin xác nhận lại thông tin với anh/chị:\n\n"
+        f"{formatted}\n\n"
+        "Anh/chị đồng ý để em thực hiện không ạ?"
     )
 
 
@@ -656,7 +715,8 @@ class ConfirmationGate:
         return ReplyOutcome(verdict, action, result=result, args=args)
 
     def finished_this_turn(self, ctx: TurnContext, tool_name: str, args: dict[str, Any]) -> ToolResult | None:
-        """The LLM repeated the exact write that just ran in this turn: return the previous result instead of a new proposal."""
+        """The LLM repeated the exact write that just ran in this turn:
+        return the previous result instead of a new proposal."""
         values = self._graph.get_state(self._config(ctx)).values
         if not values.get("sealed_result"):
             return None
