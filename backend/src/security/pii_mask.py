@@ -23,6 +23,7 @@ from langchain_core.messages import (
 )
 
 from security.constants import (
+    REDACTED_ADDRESS,
     REDACTED_CARD,
     REDACTED_CCCD,
     REDACTED_EMAIL,
@@ -33,10 +34,162 @@ from security.constants import (
     SENSITIVE_DICT_KEYS,
     STRICT_AUDIT_PATTERNS,
 )
-from utils.pii_mask import is_internal_workflow_token
+from utils.pii_mask import (
+    _SECRET_VALUE_STOPWORDS,
+    is_internal_workflow_token,
+    is_workspace_public_entity,
+    register_pii_cache_clearer,
+)
 from utils.pii_mask import mask_text as pii_tracer_mask_text
 
-# Additional regexes for developer secrets/tokens, OTPs, and passwords that supplement the NLP entity model
+# Legacy placeholders emitted by memory/sanitizer.py and observability/pii_masker.py.
+# Normalizing them on trace persistence unifies every trace file onto the canonical Vietnamese tags
+# ([SĐT], [CCCD], [TÀI KHOẢN], [BÍ MẬT], [EMAIL], [ĐỊA CHỈ]) with zero [REDACTED_PHONE] drift.
+_LEGACY_PLACEHOLDER_MAP: tuple[tuple[str, str], ...] = (
+    ("[REDACTED_PHONE]", REDACTED_PHONE),
+    ("[REDACTED_CCCD]", REDACTED_CCCD),
+    ("[REDACTED_CARD]", REDACTED_CARD),
+    ("[REDACTED_OTP]", REDACTED_OTP),
+    ("[REDACTED_PASSWORD]", REDACTED_PASSWORD),
+    ("[REDACTED_SECRET]", REDACTED_SECRET),
+    ("[REDACTED_EMAIL]", REDACTED_EMAIL),
+    ("[REDACTED_ADDRESS]", REDACTED_ADDRESS),
+)
+
+# Structured business / workflow / observability keys that carry machine metadata, KB identifiers,
+# slot timestamps, branch codes, or prices rather than customer PII.
+_STRUCTURED_ALLOWLIST_KEYS = frozenset(
+    {
+        # Verified business entities & identifiers
+        "customer_name",
+        "customer",
+        "order_code",
+        "booking_code",
+        "ticket_id",
+        "id",
+        "tool_call_id",
+        "run_id",
+        "conversation_id",
+        "workspace_id",
+        "action_id",
+        "review_id",
+        "proposed_run_id",
+        "decided_run_id",
+        "location_id",
+        "branch_id",
+        "branch",
+        "service_id",
+        "service_label",
+        "slot_id",
+        "zone_id",
+        "code",
+        "sku",
+        "product_code",
+        # KB / RAG metadata (doc_id, source_url, section must never be scanned by PII-Tracer)
+        "doc_id",
+        "source_url",
+        "section",
+        "version",
+        "title",
+        "score",
+        "dense_score",
+        "show_quote",
+        "chunk_index",
+        "documents_count",
+        "attempts",
+        "flagged_injection",
+        "no_info",
+        # Timestamps, booking dates & slot bounds
+        "timestamp",
+        "created_at",
+        "updated_at",
+        "at",
+        "start_time",
+        "end_time",
+        "start_at",
+        "end_at",
+        "proposed_at",
+        "decided_at",
+        "date",
+        "time",
+        "date_time",
+        "event_date",
+        "event_type",
+        "timezone",
+        # Pricing & numeric business fields
+        "price",
+        "unit_price",
+        "total",
+        "subtotal",
+        "discount",
+        "fee",
+        "deposit",
+        # Workflow, routing, review & telemetry metadata
+        "status",
+        "category",
+        "priority",
+        "status_label",
+        "action",
+        "actor",
+        "endpoint",
+        "type",
+        "label",
+        "route",
+        "node",
+        "handler",
+        "skill",
+        "verdict",
+        "final_verdict",
+        "primary_intent",
+        "intents",
+        "sentiment",
+        "confidence",
+        "missing_fields",
+        "channel",
+        "phone_masked",
+        "tool_name",
+        "tool_calls_count",
+        "proposed_turn",
+        "decided_turn",
+        "rounds_count",
+        "reviewer_overhead_ms",
+        "history_turns",
+        "used",
+        "tool",
+        "intent",
+        "rule",
+        "severity",
+        "event",
+        "reviewer_role",
+        "send_permitted",
+        "reply_replaced",
+        "compacted",
+        "rejected",
+        "model_name",
+        "sender",
+        "receiver",
+        "round",
+        "source",
+        "total_latency_ms",
+        "latency_ms",
+        "token_usage",
+    }
+)
+
+# Public KB excerpts and internal reviewer instructions: NEVER send to the noisy NLP PII-Tracer
+# (which corrupts product names, CSV prices, shop addresses, and static "mã OTP trong..." guidance);
+# still run strict deterministic credential/secret audit masking so leaked API keys/CCCDs never slip through.
+_DETERMINISTIC_SECRET_ONLY_KEYS = frozenset({"quote", "chunk_text", "suggestion"})
+
+_CCCD_HARD_RE = re.compile(r"(?<!\d)(?:0\d{2}[ .\-]?\d{3}[ .\-]?\d{3}[ .\-]?\d{3}|\d{12})(?!\d)")
+_CARD_HARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+_PASSWORD_PATTERN = re.compile(
+    r'(?i)(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?'
+    r'(?P<sep>[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)[:\s="]*'
+    r'|\s*[:=]\s*["\']?|\s+)|\bpass(?P<psep>[:=]\s*))([^\s,;"\']+)'
+)
+
+# Additional regexes for developer secrets/tokens, OTPs, and emails that supplement the NLP entity model
 _SPECIAL_PATTERNS = [
     # 1. Bearer Tokens & Secret Keys (sk-, ghp_, EAAG, lsv2)
     (
@@ -52,18 +205,12 @@ _SPECIAL_PATTERNS = [
     # 2. OTP Codes (4 to 6 digits accompanied by keywords)
     (
         re.compile(
-            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*)([0-9]{4,6})\b'
+            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?'
+            r'[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*)([0-9]{4,6})\b'
         ),
         r"\g<1>" + REDACTED_OTP,
     ),
-    # 3. Passwords (accompanying password/mật khẩu keywords)
-    (
-        re.compile(
-            r'(?i)(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*|\bpass[:=]\s*)([^\s,;"\']+)'
-        ),
-        r"\g<1>" + REDACTED_PASSWORD,
-    ),
-    # 4. Email addresses
+    # 3. Email addresses
     (
         re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),
         REDACTED_EMAIL,
@@ -71,12 +218,65 @@ _SPECIAL_PATTERNS = [
 ]
 
 
+def _apply_special_patterns(text: str) -> str:
+    sanitized = text
+    for pattern, rep in _SPECIAL_PATTERNS:
+        sanitized = pattern.sub(rep, sanitized)
+
+    def _replace_password(m: re.Match[str]) -> str:
+        val = m.group(4).strip()
+        if not val or val.startswith("["):
+            return m.group(0)
+        sep = m.group("sep") or m.group("psep") or ""
+        has_explicit_sep = (":" in sep) or ("=" in sep) or ("là" in sep.lower()) or ("la" in sep.lower())
+        if not has_explicit_sep and val.strip(".,;:!?()[]{}\"'").lower() in _SECRET_VALUE_STOPWORDS:
+            return m.group(0)
+        return f"{m.group(1)}{REDACTED_PASSWORD}"
+
+    return _PASSWORD_PATTERN.sub(_replace_password, sanitized)
+
+
+def normalize_legacy_placeholders(text: str) -> str:
+    """Replace legacy [REDACTED_*] placeholders with canonical Vietnamese placeholders ([SĐT], [CCCD], ...)."""
+    if not isinstance(text, str) or "[REDACTED_" not in text:
+        return text
+    out = text
+    for old, new in _LEGACY_PLACEHOLDER_MAP:
+        if old in out:
+            out = out.replace(old, new)
+    return out
+
+
+def _mask_secrets_only(text: str, *, workspace_id: str | None = None, normalize_placeholders: bool = False) -> str:
+    """Deterministic credential-only sanitizer for KB quotes & internal reviewer suggestions."""
+    sanitized = _apply_special_patterns(text)
+
+    def _sub_cccd(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        return raw if is_workspace_public_entity(workspace_id, raw, label="private_phone") else REDACTED_CCCD
+
+    def _sub_card(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        return raw if is_workspace_public_entity(workspace_id, raw, label="account_number") else REDACTED_CARD
+
+    sanitized = _CCCD_HARD_RE.sub(_sub_cccd, sanitized)
+    sanitized = _CARD_HARD_RE.sub(_sub_card, sanitized)
+    if normalize_placeholders:
+        sanitized = normalize_legacy_placeholders(sanitized)
+    return sanitized
+
+
 @functools.lru_cache(maxsize=2048)
-def mask_text_comprehensive(text: str) -> str:
+def mask_text_comprehensive(
+    text: str,
+    *,
+    workspace_id: str | None = None,
+    normalize_placeholders: bool = False,
+) -> str:
     """Mask sensitive PII using the PII-Tracer model, with recursive JSON-aware payload handling.
 
-    Cached per exact text: the UC-08 reviewer and the trace writer mask the same draft/message
-    strings more than once per turn.
+    Cached per exact (text, workspace_id, normalize_placeholders): the UC-08 reviewer and the trace
+    writer mask the same draft/message strings more than once per turn.
     """
     if not isinstance(text, str) or not text.strip():
         return text if isinstance(text, str) else ""
@@ -88,31 +288,53 @@ def mask_text_comprehensive(text: str) -> str:
         return text
 
     stripped = text.strip()
-    if (stripped.startswith("{") and stripped.endswith("}")) or (
-        stripped.startswith("[") and stripped.endswith("]")
-    ):
+    if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
         try:
             parsed = json.loads(stripped)
-            masked_obj = mask_sensitive_payload(parsed)
+            masked_obj = mask_sensitive_payload(
+                parsed,
+                workspace_id=workspace_id,
+                normalize_placeholders=normalize_placeholders,
+            )
             res = json.dumps(masked_obj, ensure_ascii=False)
-            for pattern, rep in _SPECIAL_PATTERNS:
-                res = pattern.sub(rep, res)
+            res = _apply_special_patterns(res)
+            if normalize_placeholders:
+                res = normalize_legacy_placeholders(res)
             return res
-        except Exception:
+        except (ValueError, TypeError):
             pass
 
-    sanitized = text
-    for pattern, rep in _SPECIAL_PATTERNS:
-        sanitized = pattern.sub(rep, sanitized)
-
-    sanitized = pii_tracer_mask_text(sanitized)
+    sanitized = _apply_special_patterns(text)
+    sanitized = pii_tracer_mask_text(
+        sanitized,
+        workspace_id=workspace_id,
+        phone_placeholder=REDACTED_PHONE,
+    )
+    if normalize_placeholders:
+        sanitized = normalize_legacy_placeholders(sanitized)
     return sanitized
 
 
-def mask_sensitive_payload(data: Any) -> Any:
+register_pii_cache_clearer(mask_text_comprehensive.cache_clear)
+
+
+def _is_allowlisted_structured_key(key_lower: str) -> bool:
+    return key_lower in _STRUCTURED_ALLOWLIST_KEYS or key_lower.endswith("_vnd")
+
+
+def mask_sensitive_payload(
+    data: Any,
+    *,
+    workspace_id: str | None = None,
+    normalize_placeholders: bool = False,
+) -> Any:
     """Recursively mask sensitive PII in dicts, lists, primitives, and LangChain messages using pii_mask."""
     if isinstance(data, str):
-        return mask_text_comprehensive(data)
+        return mask_text_comprehensive(
+            data,
+            workspace_id=workspace_id,
+            normalize_placeholders=normalize_placeholders,
+        )
 
     if isinstance(data, BaseMessage):
         if isinstance(data, SystemMessage):
@@ -123,11 +345,23 @@ def mask_sensitive_payload(data: Any) -> Any:
         if _is_already_masked(content_str):
             # Toàn bộ nội dung chỉ là placeholder + dấu câu: không còn gì để che, không gọi remote.
             # Có bất kỳ chữ / chữ số thô nào thì vẫn rơi xuống nhánh che đầy đủ bên dưới.
-            masked_content = content_str
+            masked_content = normalize_legacy_placeholders(content_str) if normalize_placeholders else content_str
         else:
-            masked_content = mask_text_comprehensive(content_str) if content_str else ""
+            masked_content = (
+                mask_text_comprehensive(
+                    content_str,
+                    workspace_id=workspace_id,
+                    normalize_placeholders=normalize_placeholders,
+                )
+                if content_str
+                else ""
+            )
 
-        masked_additional_kwargs = mask_sensitive_payload(data.additional_kwargs or {})
+        masked_additional_kwargs = mask_sensitive_payload(
+            data.additional_kwargs or {},
+            workspace_id=workspace_id,
+            normalize_placeholders=normalize_placeholders,
+        )
 
         if isinstance(data, HumanMessage):
             return HumanMessage(
@@ -139,7 +373,11 @@ def mask_sensitive_payload(data: Any) -> Any:
             clean_tool_calls = []
             for tc in getattr(data, "tool_calls", []) or []:
                 clean_tc = dict(tc)
-                clean_tc["args"] = mask_sensitive_payload(clean_tc.get("args", {}))
+                clean_tc["args"] = mask_sensitive_payload(
+                    clean_tc.get("args", {}),
+                    workspace_id=workspace_id,
+                    normalize_placeholders=normalize_placeholders,
+                )
                 clean_tool_calls.append(clean_tc)
             return AIMessage(
                 content=masked_content,
@@ -161,42 +399,25 @@ def mask_sensitive_payload(data: Any) -> Any:
         )
 
     if isinstance(data, dict):
+        effective_ws = workspace_id
+        if not effective_ws:
+            raw_ws = data.get("workspace_id")
+            if isinstance(raw_ws, str) and raw_ws.strip():
+                effective_ws = raw_ws.strip()
+
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
             # Verified business entity fields and machine metadata must NOT be scanned with remote PII model
-            if key_lower in (
-                "customer_name",
-                "customer",
-                "order_code",
-                "booking_code",
-                "ticket_id",
-                "id",
-                "tool_call_id",
-                "run_id",
-                "conversation_id",
-                "workspace_id",
-                "status",
-                "category",
-                "priority",
-                "status_label",
-                "action",
-                "actor",
-                "timestamp",
-                "created_at",
-                "updated_at",
-                "at",
-                "endpoint",
-                "type",
-                "label",
-                "route",
-                "start_time",
-                "end_time",
-                "total_latency_ms",
-                "latency_ms",
-                "token_usage",
-            ):
+            if _is_allowlisted_structured_key(key_lower):
                 cleaned[k] = v
+                continue
+            if key_lower in _DETERMINISTIC_SECRET_ONLY_KEYS and isinstance(v, str):
+                cleaned[k] = _mask_secrets_only(
+                    v,
+                    workspace_id=effective_ws,
+                    normalize_placeholders=normalize_placeholders,
+                )
                 continue
             if key_lower == "verified_info" and isinstance(v, dict):
                 cleaned_vi = {}
@@ -212,7 +433,11 @@ def mask_sensitive_payload(data: Any) -> Any:
                     ):
                         cleaned_vi[vi_k] = vi_v
                     else:
-                        cleaned_vi[vi_k] = mask_sensitive_payload(vi_v)
+                        cleaned_vi[vi_k] = mask_sensitive_payload(
+                            vi_v,
+                            workspace_id=effective_ws,
+                            normalize_placeholders=normalize_placeholders,
+                        )
                 cleaned[k] = cleaned_vi
                 continue
             if key_lower in ("cccd", "so_cccd", "citizen_id"):
@@ -242,32 +467,52 @@ def mask_sensitive_payload(data: Any) -> Any:
                         "secret",
                     )
                 )
-                or (
-                    key_lower == "key"
-                    and isinstance(v, str)
-                    and (v.startswith("sk-") or "secret" in v.lower())
-                )
+                or (key_lower == "key" and isinstance(v, str) and (v.startswith("sk-") or "secret" in v.lower()))
             ):
                 cleaned[k] = REDACTED_SECRET
             elif (
-                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai")
-                or key_lower.endswith("_phone")
+                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
             ) and key_lower != "phone_masked":
                 cleaned[k] = REDACTED_PHONE
             elif key_lower in ("email", "mail"):
                 cleaned[k] = REDACTED_EMAIL
             else:
-                cleaned[k] = mask_sensitive_payload(v)
+                cleaned[k] = mask_sensitive_payload(
+                    v,
+                    workspace_id=effective_ws,
+                    normalize_placeholders=normalize_placeholders,
+                )
         return cleaned
 
     if isinstance(data, list):
-        return [mask_sensitive_payload(item) for item in data]
+        return [
+            mask_sensitive_payload(
+                item,
+                workspace_id=workspace_id,
+                normalize_placeholders=normalize_placeholders,
+            )
+            for item in data
+        ]
 
     if isinstance(data, tuple):
-        return tuple(mask_sensitive_payload(item) for item in data)
+        return tuple(
+            mask_sensitive_payload(
+                item,
+                workspace_id=workspace_id,
+                normalize_placeholders=normalize_placeholders,
+            )
+            for item in data
+        )
 
     if isinstance(data, set):
-        return {mask_sensitive_payload(item) for item in data}
+        return {
+            mask_sensitive_payload(
+                item,
+                workspace_id=workspace_id,
+                normalize_placeholders=normalize_placeholders,
+            )
+            for item in data
+        }
 
     return data
 
@@ -289,11 +534,7 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     def _check_text(text: str) -> None:
         for name, pattern in STRICT_AUDIT_PATTERNS:
             for match in pattern.finditer(text):
-                val = (
-                    match.group(1)
-                    if (match.groups() and match.group(1))
-                    else match.group(0)
-                )
+                val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
                 if not val.startswith("[") and val not in (
                     REDACTED_OTP,
                     REDACTED_PASSWORD,
@@ -308,17 +549,14 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     elif isinstance(data, dict):
         for k, v in data.items():
             key_lower = str(k).lower()
-            if any(
-                s in key_lower
-                for s in ("access_token", "api_key", "secret", "private_key")
-            ):
+            if any(s in key_lower for s in ("access_token", "api_key", "secret", "private_key")):
                 if isinstance(v, str) and not v.startswith("["):
                     violations.append(f"Unmasked SECRET in key '{k}': '{v[:10]}...'")
             if isinstance(v, str):
                 _check_text(v)
             else:
                 violations.extend(scan_for_unmasked_sensitive_data(v))
-    elif isinstance(data, (list, tuple, set)):
+    elif isinstance(data, list | tuple | set):
         for item in data:
             violations.extend(scan_for_unmasked_sensitive_data(item))
 

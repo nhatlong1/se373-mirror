@@ -93,6 +93,7 @@ async def _stage_and_ingest(
     file_stream: BinaryIO,
     empty_error_detail: str = "Tệp tải lên rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c.",
     source_url: str | None = None,
+    show_quote: bool | None = None,
 ) -> OperationHandle:
     """Stage upload or edit content into a temporary directory and schedule ingestion."""
     upload_staging_dir = Path(tempfile.gettempdir()) / "bizcare_uploads" / workspace_id / uuid4().hex
@@ -146,6 +147,7 @@ async def _stage_and_ingest(
             ingestion_root=upload_staging_dir,
             cleanup_on_completion=True,
             source_url=source_url,
+            show_quote=show_quote,
         )
     except Exception:
         await asyncio.to_thread(shutil.rmtree, upload_staging_dir, ignore_errors=True)
@@ -185,6 +187,10 @@ async def ingest_document(
         str | None,
         Form(description="Optional public business URL (http/https) for clickable citations."),
     ] = None,
+    show_quote: Annotated[
+        bool | None,
+        Form(description="Optional toggle controlling whether verbatim citation excerpts are shown to customers."),
+    ] = None,
 ) -> OperationHandle:
     """Upload and schedule ingestion of a single document through KnowledgeService and AdmissionGate."""
     raw_doc_id = doc_id or file.filename or "uploaded_document"
@@ -206,6 +212,7 @@ async def ingest_document(
         action_label="file",
         file_stream=file.file,
         source_url=normalized_url if source_url is not None else None,
+        show_quote=show_quote,
     )
 
 
@@ -347,10 +354,13 @@ async def update_document_metadata(
 ) -> DocumentManifest:
     """Update business-configured metadata such as source_url for an existing document."""
     normalized_doc_id = normalize_doc_id(doc_id)
+    has_source_url = "source_url" in payload.model_fields_set
     manifest = await service.update_document_metadata(
         tenant.workspace_id,
         normalized_doc_id,
         source_url=payload.source_url,
+        update_source_url=has_source_url,
+        show_quote=payload.show_quote,
         actor=owner.username,
     )
     if manifest is None:

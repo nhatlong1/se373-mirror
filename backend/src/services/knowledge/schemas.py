@@ -16,7 +16,7 @@ MAX_SOURCE_URL_LENGTH = 2048
 def normalize_source_url(url: str | None) -> str | None:
     """Validate and normalize an optional business-configured document URL.
 
-    Allows only http:// and https:// URLs with a valid network location.
+    Allows only the http and https schemes, with a valid network location.
     Blank strings normalize to None.
     """
     if url is None:
@@ -28,7 +28,7 @@ def normalize_source_url(url: str | None) -> str | None:
         raise ValueError(f"URL tài liệu quá dài (tối đa {MAX_SOURCE_URL_LENGTH} ký tự).")
     parsed = urlsplit(cleaned)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        raise ValueError("URL tài liệu phải bắt đầu bằng http:// hoặc https:// và có tên miền hợp lệ.")
+        raise ValueError("URL tài liệu phải dùng giao thức http hoặc https và có tên miền hợp lệ.")
     return cleaned
 
 
@@ -118,6 +118,10 @@ class DocumentManifest(BaseSchema):
         default=None,
         description="Optional business-configured public URL for opening this document from citations.",
     )
+    show_quote: bool = Field(
+        default=True,
+        description="Whether verbatim excerpt (quote) from this document may be displayed in customer citations.",
+    )
 
 
 class IndexDocumentEntry(BaseSchema):
@@ -132,6 +136,10 @@ class IndexDocumentEntry(BaseSchema):
     source_url: str | None = Field(
         default=None,
         description="Optional business-configured public URL for this document.",
+    )
+    show_quote: bool = Field(
+        default=True,
+        description="Whether verbatim excerpt (quote) from this document may be displayed in customer citations.",
     )
 
 

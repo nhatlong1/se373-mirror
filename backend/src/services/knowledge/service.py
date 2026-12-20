@@ -277,6 +277,7 @@ class KnowledgeService:
         ingestion_root: Path | str | None = None,
         cleanup_on_completion: bool = False,
         source_url: str | None = None,
+        show_quote: bool | None = None,
     ) -> OperationHandle:
         """Schedule a single file ingestion through admission and worker pool.
 
@@ -328,6 +329,7 @@ class KnowledgeService:
                         root,
                         reporter,
                         source_url,
+                        show_quote,
                     )
             except asyncio.CancelledError:
                 logger.info("Ingest file operation %s cancelled", handle.op_id)
@@ -745,10 +747,12 @@ class KnowledgeService:
         workspace_id: str,
         doc_id: str,
         *,
-        source_url: str | None,
+        source_url: str | None = None,
+        update_source_url: bool = True,
+        show_quote: bool | None = None,
         actor: str = "system",
     ) -> DocumentManifest | None:
-        """Update mutable business metadata (such as source_url) directly in S3 without re-indexing."""
+        """Update mutable business metadata (source_url, show_quote) directly in S3 without re-indexing."""
         norm_doc_id = normalize_doc_id(doc_id)
         doc_key = self.document_store.get_doc_key(norm_doc_id)
         loop = asyncio.get_running_loop()
@@ -762,11 +766,15 @@ class KnowledgeService:
             return None
 
         def _update() -> DocumentManifest:
+            kwargs: dict[str, Any] = {"actor": actor}
+            if update_source_url:
+                kwargs["source_url"] = source_url
+            if show_quote is not None:
+                kwargs["show_quote"] = show_quote
             return self.document_store.update_document_metadata(
                 workspace_id,
                 norm_doc_id,
-                source_url=source_url,
-                actor=actor,
+                **kwargs,
             )
 
         return await loop.run_in_executor(self._executor, _update)

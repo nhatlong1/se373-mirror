@@ -38,6 +38,7 @@ export interface ChatCitation {
   section?: string;
   quote?: string;
   source_url?: string | null;
+  show_quote?: boolean;
 }
 
 export interface ChatResponsePayload {

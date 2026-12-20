@@ -23,11 +23,18 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 
-from api.deps import get_tenant_context, require_portal_owner
+from api.deps import get_auth_service_dep, get_tenant_context, require_portal_owner
 from core.exceptions import NotFoundError
-from schemas.auth import User
+from schemas.auth import (
+    StaffCreateRequest,
+    StaffDeleteResponse,
+    StaffListResponse,
+    StaffMember,
+    StaffUpdateRequest,
+    User,
+)
 from schemas.common import TenantContext
 from schemas.portal_config import (
     AssistantConfig,
@@ -45,6 +52,7 @@ from schemas.portal_config import (
     WidgetConfigView,
 )
 from services import eval_results, fanpage, portal_settings, trace_explorer
+from services.auth import AuthService
 from tools.ticket_service import default_ticket_service
 
 logger = logging.getLogger("bizcare.api.portal")
@@ -52,6 +60,7 @@ router = APIRouter()
 
 Owner = Annotated[User, Depends(require_portal_owner)]
 Tenant = Annotated[TenantContext, Depends(get_tenant_context)]
+AuthSvc = Annotated[AuthService, Depends(get_auth_service_dep)]
 DASHBOARD_MAX_DAYS = 90
 DASHBOARD_TICKET_LIMIT = 1000
 TRACE_LIST_MAX = 1000
@@ -251,3 +260,79 @@ def get_trace(run_id: str, owner: Owner, tenant: Tenant) -> dict[str, Any]:
     if detail is None:
         raise NotFoundError(detail=f"Không có run {run_id} trong workspace {tenant.workspace_id}")
     return detail
+
+
+# --------------------------------------------------------------------------------- Staff Management
+@router.get(
+    "/staff",
+    response_model=StaffListResponse,
+    summary="Liệt kê tài khoản nhân viên thuộc workspace hiện tại",
+)
+def list_portal_staff(
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffListResponse:
+    members = auth_service.list_workspace_staff(tenant.workspace_id)
+    return StaffListResponse(workspace_id=tenant.workspace_id, staff=members)
+
+
+@router.post(
+    "/staff",
+    response_model=StaffMember,
+    status_code=status.HTTP_201_CREATED,
+    summary="Owner tạo tài khoản nhân viên mới gán trực tiếp vào workspace của mình",
+)
+def create_portal_staff(
+    payload: StaffCreateRequest,
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffMember:
+    return auth_service.create_workspace_staff(
+        tenant.workspace_id,
+        username=payload.username,
+        email=payload.email,
+        password=payload.password,
+        full_name=payload.full_name,
+    )
+
+
+@router.patch(
+    "/staff/{user_id}",
+    response_model=StaffMember,
+    summary="Khóa/mở khóa, đổi tên hoặc đặt lại mật khẩu tạm cho nhân viên của workspace",
+)
+def update_portal_staff(
+    user_id: str,
+    payload: StaffUpdateRequest,
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffMember:
+    return auth_service.update_workspace_staff(
+        tenant.workspace_id,
+        user_id,
+        is_active=payload.is_active,
+        password=payload.password,
+        full_name=payload.full_name,
+    )
+
+
+@router.delete(
+    "/staff/{user_id}",
+    response_model=StaffDeleteResponse,
+    summary="Gỡ tài khoản nhân viên khỏi workspace của owner",
+)
+def remove_portal_staff(
+    user_id: str,
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffDeleteResponse:
+    auth_service.remove_workspace_staff(tenant.workspace_id, user_id)
+    return StaffDeleteResponse(
+        status="removed",
+        user_id=user_id,
+        workspace_id=tenant.workspace_id,
+    )

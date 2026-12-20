@@ -19,9 +19,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from core.config import get_settings
-from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
+from core.exceptions import BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError
 from schemas.auth import (
     SessionInfo,
+    StaffMember,
     User,
     UserRole,
     WorkspaceCreateRequest,
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS users (
     salt TEXT NOT NULL,
     role TEXT NOT NULL,
     full_name TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 
@@ -106,6 +108,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_ws_user ON user_workspaces(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_ws_workspace ON user_workspaces(workspace_id);
 """
 
 
@@ -187,6 +190,9 @@ class AuthService:
         with self._lock:
             with self._get_connection() as conn:
                 conn.executescript(AUTH_SCHEMA)
+                cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+                if "is_active" not in cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
                 if self._should_seed_fixtures():
                     self._seed_default_fixtures(conn)
                 conn.commit()
@@ -454,7 +460,7 @@ class AuthService:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
-                    SELECT user_id, username, email, password_hash, salt, role, full_name, created_at
+                    SELECT user_id, username, email, password_hash, salt, role, full_name, is_active, created_at
                     FROM users
                     WHERE username = ? OR email = ?
                     """,
@@ -468,6 +474,9 @@ class AuthService:
                 actual_hash = hash_password(password, row["salt"])
                 if not secrets.compare_digest(expected_hash, actual_hash):
                     raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
+
+                if not bool(row["is_active"]):
+                    raise ForbiddenError(detail="Tài khoản đã bị khóa. Vui lòng liên hệ chủ doanh nghiệp.")
 
                 token = secrets.token_hex(32)
                 now = datetime.now(UTC)
@@ -507,7 +516,7 @@ class AuthService:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
-                    SELECT s.expires_at, u.user_id, u.username, u.email, u.role, u.full_name, u.created_at
+                    SELECT s.expires_at, u.user_id, u.username, u.email, u.role, u.full_name, u.is_active, u.created_at
                     FROM sessions s
                     JOIN users u ON s.user_id = u.user_id
                     WHERE s.token = ?
@@ -516,6 +525,8 @@ class AuthService:
                 )
                 row = cursor.fetchone()
                 if not row:
+                    return None
+                if not bool(row["is_active"]):
                     return None
 
                 expires_at = datetime.fromisoformat(row["expires_at"])
@@ -729,6 +740,202 @@ class AuthService:
                     (user.user_id, workspace_id.strip()),
                 )
                 return cursor.fetchone() is not None
+
+    def list_workspace_staff(self, workspace_id: str) -> list[StaffMember]:
+        """List all staff accounts bound to a single workspace."""
+        ws_id = workspace_id.strip().lower()
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    SELECT u.user_id, u.username, u.email, u.full_name, u.role, u.is_active, u.created_at
+                    FROM users u
+                    JOIN user_workspaces uw ON u.user_id = uw.user_id
+                    WHERE uw.workspace_id = ? AND u.role = ?
+                    ORDER BY u.created_at DESC, u.username ASC
+                    """,
+                    (ws_id, UserRole.STAFF.value),
+                )
+                rows = cursor.fetchall()
+        return [
+            StaffMember(
+                user_id=r["user_id"],
+                username=r["username"],
+                email=r["email"],
+                full_name=r["full_name"],
+                role=UserRole(r["role"]),
+                is_active=bool(r["is_active"]),
+                workspace_id=ws_id,
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    def create_workspace_staff(
+        self,
+        workspace_id: str,
+        *,
+        username: str,
+        email: str,
+        password: str,
+        full_name: str = "",
+    ) -> StaffMember:
+        """Create a new staff account directly assigned to the owner's workspace."""
+        ws_id = workspace_id.strip().lower()
+        uname = username.strip().lower()
+        em = email.strip().lower()
+        display_name = full_name.strip() or username.strip()
+        user_id = f"usr_staff_{secrets.token_hex(6)}"
+        salt = secrets.token_hex(16)
+        pw_hash = hash_password(password, salt)
+        now_iso = datetime.now(UTC).isoformat()
+
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT 1 FROM workspaces WHERE workspace_id = ?", (ws_id,))
+                if cursor.fetchone() is None:
+                    raise NotFoundError(detail=f"Workspace '{ws_id}' không tồn tại.")
+
+                cursor.execute(
+                    "SELECT user_id FROM users WHERE username = ? OR email = ?",
+                    (uname, em),
+                )
+                if cursor.fetchone():
+                    raise BadRequestError(detail="Tên đăng nhập hoặc email đã được sử dụng trên hệ thống.")
+
+                cursor.execute(
+                    """
+                    INSERT INTO users (
+                        user_id, username, email, password_hash, salt, role, full_name, is_active, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (user_id, uname, em, pw_hash, salt, UserRole.STAFF.value, display_name, now_iso),
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO user_workspaces (user_id, workspace_id, role)
+                    VALUES (?, ?, ?)
+                    """,
+                    (user_id, ws_id, UserRole.STAFF.value),
+                )
+                conn.commit()
+
+        logger.info("Created staff '%s' (%s) in workspace '%s'", uname, user_id, ws_id)
+        return StaffMember(
+            user_id=user_id,
+            username=uname,
+            email=em,
+            full_name=display_name,
+            role=UserRole.STAFF,
+            is_active=True,
+            workspace_id=ws_id,
+            created_at=now_iso,
+        )
+
+    def update_workspace_staff(
+        self,
+        workspace_id: str,
+        user_id: str,
+        *,
+        is_active: bool | None = None,
+        password: str | None = None,
+        full_name: str | None = None,
+    ) -> StaffMember:
+        """Lock/unlock, rename, or reset temporary password of a staff member in this workspace."""
+        ws_id = workspace_id.strip().lower()
+        target_id = user_id.strip()
+
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    SELECT u.user_id, u.username, u.email, u.full_name, u.role, u.is_active, u.created_at
+                    FROM users u
+                    JOIN user_workspaces uw ON u.user_id = uw.user_id
+                    WHERE u.user_id = ? AND uw.workspace_id = ? AND u.role = ?
+                    """,
+                    (target_id, ws_id, UserRole.STAFF.value),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    raise NotFoundError(detail=f"Không tìm thấy nhân viên '{target_id}' trong workspace '{ws_id}'.")
+
+                next_active = bool(row["is_active"]) if is_active is None else bool(is_active)
+                next_name = row["full_name"] if full_name is None else (full_name.strip() or row["username"])
+                revoke_sessions = False
+
+                if password is not None:
+                    new_salt = secrets.token_hex(16)
+                    new_hash = hash_password(password, new_salt)
+                    cursor.execute(
+                        "UPDATE users SET password_hash = ?, salt = ? WHERE user_id = ?",
+                        (new_hash, new_salt, target_id),
+                    )
+                    revoke_sessions = True
+
+                if is_active is not None or full_name is not None:
+                    cursor.execute(
+                        "UPDATE users SET is_active = ?, full_name = ? WHERE user_id = ?",
+                        (1 if next_active else 0, next_name, target_id),
+                    )
+                    if not next_active:
+                        revoke_sessions = True
+
+                if revoke_sessions:
+                    cursor.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+
+                conn.commit()
+
+                return StaffMember(
+                    user_id=row["user_id"],
+                    username=row["username"],
+                    email=row["email"],
+                    full_name=next_name,
+                    role=UserRole(row["role"]),
+                    is_active=next_active,
+                    workspace_id=ws_id,
+                    created_at=row["created_at"],
+                )
+
+    def remove_workspace_staff(self, workspace_id: str, user_id: str) -> None:
+        """Remove a staff member from the owner's workspace and revoke their active sessions."""
+        ws_id = workspace_id.strip().lower()
+        target_id = user_id.strip()
+
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    SELECT u.user_id
+                    FROM users u
+                    JOIN user_workspaces uw ON u.user_id = uw.user_id
+                    WHERE u.user_id = ? AND uw.workspace_id = ? AND u.role = ?
+                    """,
+                    (target_id, ws_id, UserRole.STAFF.value),
+                )
+                if cursor.fetchone() is None:
+                    raise NotFoundError(detail=f"Không tìm thấy nhân viên '{target_id}' trong workspace '{ws_id}'.")
+
+                cursor.execute(
+                    "DELETE FROM user_workspaces WHERE user_id = ? AND workspace_id = ?",
+                    (target_id, ws_id),
+                )
+                cursor.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+                cursor.execute(
+                    "SELECT COUNT(*) FROM user_workspaces WHERE user_id = ?",
+                    (target_id,),
+                )
+                remaining = int(cursor.fetchone()[0])
+                if remaining == 0:
+                    cursor.execute("UPDATE users SET is_active = 0 WHERE user_id = ?", (target_id,))
+                conn.commit()
+
+        logger.info("Removed staff '%s' from workspace '%s'", target_id, ws_id)
 
     def delete_workspace(self, workspace_id: str) -> None:
         """Remove a workspace and its user bindings from SQLite."""

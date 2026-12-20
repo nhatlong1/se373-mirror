@@ -46,7 +46,7 @@ def save_run_trace(
         raise ValueError("workspace_id is required to save trace.")
 
     # Enforce PII masking on the trace data before writing to disk through centralized hook
-    sanitized_trace = mask_for_trace(trace_data)
+    sanitized_trace = mask_for_trace(trace_data, workspace_id=workspace_id)
 
     ws_dir = get_workspace_dir(workspace_id, base_dir=base_dir)
     trace_file = ws_dir / "trace.jsonl"
@@ -72,9 +72,7 @@ def get_workspace_traces(
         PermissionError: If requester_workspace_id != target_workspace_id.
     """
     if not requester_workspace_id or not target_workspace_id:
-        raise ValueError(
-            "Both requester_workspace_id and target_workspace_id are required."
-        )
+        raise ValueError("Both requester_workspace_id and target_workspace_id are required.")
 
     # Strict multi-tenant authorization check
     if requester_workspace_id != target_workspace_id:
