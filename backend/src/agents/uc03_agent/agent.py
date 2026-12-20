@@ -75,6 +75,40 @@ SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi t
 FAST_PATH_MIN_CONFIDENCE = 0.75
 
 
+# Guarded tool-pruning subsets for high-confidence single-intent turns (keeps prompt tokens lean).
+_INTENT_TOOL_ALLOWLIST: dict[str, frozenset[str]] = {
+    "product_catalog": frozenset({"list_products", "check_stock", "create_ticket"}),
+    "pricing": frozenset({"list_products", "check_stock", "create_ticket"}),
+    "faq": frozenset({"list_products", "check_stock", "create_ticket"}),
+    "order_status": frozenset({"get_order", "create_ticket"}),
+    "booking": frozenset({"list_available_slots", "create_booking", "get_booking", "create_ticket"}),
+    "reschedule_cancel": frozenset(
+        {"get_booking", "list_available_slots", "reschedule_booking", "cancel_booking", "create_ticket"}
+    ),
+}
+_TOOL_PRUNE_MIN_CONFIDENCE = 0.85
+
+
+def _prune_tools_for_intent(tools: list[Any], intent_result: dict[str, Any] | None) -> list[Any]:
+    """Bind only relevant tools on high-confidence single-intent turns; fall back to all tools otherwise."""
+    if not intent_result:
+        return tools
+    confidence = float(intent_result.get("confidence") or 0.0)
+    if confidence < _TOOL_PRUNE_MIN_CONFIDENCE:
+        return tools
+    raw_intents = [str(i) for i in (intent_result.get("intents") or []) if i and str(i) != "chitchat"]
+    primary = str(intent_result.get("primary_intent") or "")
+    if not raw_intents and primary and primary != "chitchat":
+        raw_intents = [primary]
+    if len(set(raw_intents)) != 1:
+        return tools
+    allow = _INTENT_TOOL_ALLOWLIST.get(raw_intents[0])
+    if not allow:
+        return tools
+    pruned = [t for t in tools if t.name in allow]
+    return pruned if pruned else tools
+
+
 class UC03Agent:
     """UC-03 agent loop: tools, step limits, traces, checkpoint state, and returning-customer profiles."""
 
@@ -479,8 +513,9 @@ class UC03Agent:
         )
         full_system_prompt = base_system_prompt + context_guidance
 
-        # Bind tools to the LLM
-        bound_llm = self.llm.bind_tools(tools)
+        # Bind tools to the LLM (prune irrelevant schemas on high-confidence single-intent turns)
+        active_tools = tools if write_reply is not None else _prune_tools_for_intent(tools, intent_result)
+        bound_llm = self.llm.bind_tools(active_tools)
 
         messages: list[BaseMessage] = [
             SystemMessage(content=full_system_prompt),

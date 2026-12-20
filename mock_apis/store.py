@@ -64,10 +64,12 @@ class RequestRecord(RequestSummary):
 class Product(BaseModel):
     sku: str
     name: str
+    category: str | None = Field(None, description="id nhóm trong meta.product.categories")
     unit: str | None = None
     price_vnd: int
     lead_time_hours: int = 0
     note: str | None = None
+    description: str | None = Field(None, description="Mô tả cho danh mục (list_products)")
     search_terms: str = Field("", description="Từ khoá thêm để tìm, vd loài hoa chính")
     stock: dict[str, int] = Field(description="location_id -> số lượng")
 
@@ -82,7 +84,9 @@ class ScheduleEntry(BaseModel):
     times: list[str] = Field(description="Giờ bắt đầu, vd ['09:00', '14:00']")
     duration_minutes: int = 60
     capacity: int = 1
-    capacity_group: str | None = Field(None, description="Các khung cùng nhóm dùng chung sức chứa, vd chung 2 tư vấn viên")
+    capacity_group: str | None = Field(
+        None, description="Các khung cùng nhóm dùng chung sức chứa, vd chung 2 tư vấn viên"
+    )
     location_id: str | None = None
     resource_id: str | None = None
     resource_name: str | None = None
@@ -171,6 +175,8 @@ class Store:
             db_path = DB_DIR / f"{workspace}.db"
         self._db = sqlite3.connect(str(db_path), check_same_thread=False)
         self._db.executescript(
+            "PRAGMA journal_mode=WAL;"
+            "PRAGMA synchronous=NORMAL;"
             "CREATE TABLE IF NOT EXISTS records (collection TEXT NOT NULL, key TEXT NOT NULL,"
             " body TEXT NOT NULL, PRIMARY KEY (collection, key));"
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
@@ -265,15 +271,26 @@ class Store:
 
     def booked(self, entry: ScheduleEntry, start: datetime, exclude: str | None = None) -> list:
         """Bookings occupying this slot (including slots in the same capacity_group)."""
-        same_group = {e.id for e in self.all("schedule") if e.id == entry.id or (entry.capacity_group and e.capacity_group == entry.capacity_group)}
-        return [b for b in self.all("bookings") if b.schedule_id in same_group and b.start_at == start and b.status == BookingStatus.CONFIRMED and b.code != exclude]
+        same_group = {
+            e.id
+            for e in self.all("schedule")
+            if e.id == entry.id or (entry.capacity_group and e.capacity_group == entry.capacity_group)
+        }
+        return [
+            b
+            for b in self.all("bookings")
+            if b.schedule_id in same_group
+            and b.start_at == start
+            and b.status == BookingStatus.CONFIRMED
+            and b.code != exclude
+        ]
 
     def rule(self, service_id: str) -> BookingRule:
         rules = self.policy.booking_rules
         return rules.get(service_id) or rules.get("default") or BookingRule()
 
     def next_code(self, prefix: str, collection: str) -> str:
-        """Next code with the same prefix, keeping the length of the numeric part: TV2005 -> TV2006, BKS003 -> BKS004."""
+        """Next code with the same prefix, keeping the numeric length: TV2005 -> TV2006, BKS003 -> BKS004."""
         numbers = [r.code[len(prefix) :] for r in self.all(collection) if r.code.startswith(prefix)]
         numbers = [n for n in numbers if n.isdigit()]
         width = max((len(n) for n in numbers), default=3)
@@ -281,7 +298,7 @@ class Store:
 
 
 def _match(records: list, code: str, phone: str | None):
-    """Find by code; if phone is given, the booker's phone must match too (a wrong code or wrong phone both give None)."""
+    """Find by code; if phone is given, the booker's phone must match too (wrong code/phone both give None)."""
     code = code.strip().upper()
     return next(
         (r for r in records if r.code == code and (phone is None or r.customer.phone == phone)),

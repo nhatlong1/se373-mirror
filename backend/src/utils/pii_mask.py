@@ -451,9 +451,14 @@ def _in_cooldown() -> bool:
 
 
 def _record_failure(exc: BaseException) -> None:
+    """Trip the circuit breaker on timeouts, connection errors, or 5xx responses."""
     global _cooldown_until
-    if _is_timeout_error(exc):
+    if _is_timeout_error(exc) or isinstance(exc, OSError | ConnectionError):
         _cooldown_until = time.monotonic() + _FAILURE_COOLDOWN_SECONDS
+    else:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if isinstance(status, int) and status >= 500:
+            _cooldown_until = time.monotonic() + _FAILURE_COOLDOWN_SECONDS
 
 
 def _placeholder(label: str) -> str:

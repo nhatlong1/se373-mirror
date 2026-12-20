@@ -58,7 +58,7 @@ class FakeUC03:
     """Like UC03Agent in everything the orchestrator relies on: writes to memory and returns a result dict."""
 
     def __init__(
-        self, reply="Dạ đơn MM10131 đang giao ạ.", ungrounded=None, awaiting=False
+        self, reply="Dạ đơn MM10131 đang giao ạ.", ungrounded=None, awaiting=False, tool_calls=1, outputs=None
     ):
         self.reply, self.ungrounded, self.awaiting, self.calls = (
             reply,
@@ -66,6 +66,7 @@ class FakeUC03:
             awaiting,
             [],
         )
+        self.tool_calls, self.outputs = tool_calls, outputs or []
 
     def __call__(self, workspace_id):
         return self
@@ -90,7 +91,8 @@ class FakeUC03:
         )
         return {
             "reply": self.reply,
-            "tool_calls_count": 1,
+            "tool_calls_count": self.tool_calls,
+            "tool_outputs": self.outputs,
             "ungrounded_facts": self.ungrounded,
         }
 
@@ -106,11 +108,11 @@ class FakeKB:
         }
 
 
-def build(*outs, uc03=None, faq=None, enable_reviewer=False):
+def build(*outs, uc03=None, faq=None, enable_reviewer=False, profile=PROFILE):
     clf = FakeClassifier(*outs)
     uc01 = UC01Workflow(
         classifier=clf,
-        profile_loader=lambda ws: PROFILE,
+        profile_loader=lambda ws: profile,
         ticket_creator=lambda *a: {"ok": True, "ticket_id": "TK1"},
     )
     uc03 = uc03 or FakeUC03()

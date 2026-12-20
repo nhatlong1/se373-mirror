@@ -143,6 +143,12 @@ class ToolService:
         elif endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
             free = sum(slot.available for slot in out.slots)
             message = f"{len(out.slots)} khung giờ, {free} khung còn đặt được."
+        elif endpoint == Endpoint.LIST_PRODUCTS:
+            message = (
+                f"Tìm thấy {out.total} sản phẩm, trả về {len(out.items)}."
+                if out.items
+                else "Không có sản phẩm nào khớp."
+            )
         else:
             message = f"Tìm thấy {len(out.items)} sản phẩm." if out.items else "Không tìm thấy."
         return tool_result("ok", message, data=data)

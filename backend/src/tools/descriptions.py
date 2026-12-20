@@ -19,7 +19,7 @@ ASK_DONT_GUESS = "thiếu thứ nào thì hỏi khách đúng thứ đó, không
 
 
 def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
-    o, b, s = meta.order, meta.booking, meta.stock
+    o, b, s, p = meta.order, meta.booking, meta.stock, meta.product
     if endpoint == Endpoint.GET_ORDER:
         hint = f", {o.code_hint}" if o.code_hint else ""
         text = (
@@ -58,11 +58,21 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
         )
     if endpoint == Endpoint.CHECK_STOCK:
         note = f" Lưu ý: {s.note}." if s.note else ""
+        catalog = " Khách chỉ hỏi giá hoặc tiệm có những mẫu nào (không hỏi còn hàng): dùng list_products." if p else ""
         return (
             f"Kiểm tra {s.label} còn hàng không ở từng chi nhánh, kèm giá và số giờ cần đặt trước. "
             "Dùng khi khách hỏi còn sản phẩm / loại hàng nào không. Không cần SĐT, không cần mã "
             "đơn. Khách không nói chi nhánh thì gọi luôn để xem mọi chi nhánh, không hỏi lại. "
-            f"Khách nói mã sản phẩm thì chỉ điền sku.{note}"
+            f"Khách nói mã sản phẩm thì chỉ điền sku.{catalog}{note}"
+        )
+    if endpoint == Endpoint.LIST_PRODUCTS:
+        note = f" Lưu ý: {p.note}." if p.note else ""
+        stock = " Khách hỏi còn hàng ở chi nhánh nào thì dùng check_stock." if s else ""
+        return (
+            f"Xem danh mục và giá {p.label}: tên, nhóm, giá, đơn vị, mô tả, còn bán không. Dùng khi khách hỏi "
+            "giá một sản phẩm, hỏi tiệm có những mẫu / loại nào, hoặc nhờ gợi ý theo nhóm hay khoảng giá. "
+            "Không cần SĐT, không cần mã đơn. Chỉ nêu sản phẩm và giá có trong kết quả; nếu total lớn hơn số "
+            f"sản phẩm trả về thì nói còn mẫu khác và hỏi khách muốn lọc theo gì.{stock}{note}"
         )
     if endpoint == Endpoint.CREATE_BOOKING:
         needs = ["SĐT", *(CUSTOMER_FIELD_LABELS[f].lower() for f in b.customer_fields)]

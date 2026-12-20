@@ -30,6 +30,7 @@ class TenantProfile:
     booking_example: str | None = None
     locations: tuple[tuple[str, str], ...] = ()  # (id, tên)
     has_stock: bool = False
+    has_product: bool = False
     request_types: tuple[str, ...] = ()
     timezone: str = DEFAULT_TIMEZONE  # /meta timezone: "today" and dates follow the business's calendar
     extra: dict = field(default_factory=dict, compare=False)
@@ -46,6 +47,7 @@ class TenantProfile:
             booking_example=meta.booking.code_example if meta.booking else None,
             locations=tuple((loc.id, loc.name) for loc in meta.locations),
             has_stock=meta.stock is not None,
+            has_product=meta.product is not None,
             request_types=tuple(str(t.value) for t in meta.request_types),
             timezone=meta.timezone,
         )

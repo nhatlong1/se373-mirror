@@ -620,12 +620,13 @@ class ReviewerAgent:
             )
         )
         day_months = {(d, m) for d, m, _ in facts.dates}
+        customer_amounts = {_amount(m.group(1), m.group(2)) for m in MONEY.finditer(ctx.customer_message or "")}
 
         for m_money in MONEY.finditer(draft):
             num_str, unit_str = m_money.group(1), m_money.group(2)
             amt = _amount(num_str, unit_str)
             raw_digits = int("".join(ch for ch in num_str if ch.isdigit()) or "0")
-            if amt not in facts.amounts and raw_digits not in facts.amounts:
+            if amt not in facts.amounts and raw_digits not in facts.amounts and amt not in customer_amounts:
                 findings.append(
                     ReviewFinding(
                         rule="grounded",

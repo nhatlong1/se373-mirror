@@ -3,7 +3,8 @@
     START -> load_context -> classify (UC-01) ─┬─> uc01_reply   (blocked message / classification failed)
                                                ├─> fast_reply   (single-intent chitchat / clarify-phone handoff)
                                                ├─> uc02         (FAQ, pricing: knowledge base with citations)
-                                               ├─> uc03         (lookups, bookings via tools + UC-04 tickets)
+                                               ├─> uc03         (lookups, bookings, product catalog via tools
+                                               │                 + UC-04 tickets)
                                                └─> multi_intent (2+ intent groups, processed sequentially)
           (customer is answering a confirmation question -> skip classify, go straight to uc03)
     -> uc08_review -> check_review ─┬─> deliver -> END
@@ -61,11 +62,11 @@ from .review_store import (
     review_store_for,
 )
 from .trace_steps import route_reason, step_summary
-from .uc02 import FaqAnswerer
+from .uc02 import FaqAnswer, FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
 
-FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value}
+FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
 FAST_PATH_INTENTS = frozenset(
     {
         Intent.OUT_OF_SCOPE.value,
@@ -76,6 +77,11 @@ FAST_PATH_INTENTS = frozenset(
 GROUP_UC02 = "uc02"
 GROUP_UC03 = "uc03"
 GROUP_CHITCHAT = "chitchat"
+# A price question next to another request: when the catalog tools find nothing, the knowledge base answers that part.
+CATALOG_HINT = (
+    "phần hỏi giá / sản phẩm chỉ trả lời theo kết quả tool danh mục hoặc tồn kho; "
+    "tool không có kết quả thì bỏ qua phần đó (nhánh kho tri thức sẽ trả lời)"
+)
 _VERIFIED_TO_ENTITY = {
     "phone": "phone",
     "order_code": "order_id",
@@ -233,6 +239,8 @@ def skills_used(nodes: list[dict[str, Any]], details: dict[str, Any]) -> list[di
             for group in details.get("groups_executed") or []:
                 if group in NODE_SKILLS:
                     out.append({"skill": NODE_SKILLS[group], "node": group})
+    if details.get("catalog_fallback") and not any(s["node"] == "uc02" for s in out):
+        out.append({"skill": NODE_SKILLS["uc02"], "node": "uc02"})  # the knowledge base answered inside the uc03 node
     touched_ticket = any(
         isinstance(o, dict) and isinstance(o.get("data"), dict) and "ticket" in o["data"]
         for o in details.get("tool_outputs") or []
@@ -371,21 +379,72 @@ def intent_hint(intent: dict[str, Any] | None) -> str | None:
     return "; ".join(parts)
 
 
-def _step_group(step: dict[str, Any]) -> str:
+def _intent_names(intent: dict[str, Any] | None) -> set[str]:
+    if not intent:
+        return set()
+    return ({str(i) for i in intent.get("intents") or []} | {str(intent.get("primary_intent") or "")}) - {""}
+
+
+def catalog_intents(intent: dict[str, Any] | None, profile: Any) -> frozenset[str]:
+    """Intents that the business's own catalog API (`list_products` / `check_stock`) answers instead of RAG.
+
+    - `product_catalog` ALWAYS routes to UC-03 when the business declares `product` or `stock` in /meta,
+      even without a specific `entities.product` (e.g. "có mẫu hoa nào dưới 500k không?", "tiệm bán những gì?").
+      When the business has neither `product` nor `stock`, `product_catalog` stays on UC-02 (KB).
+    - Legacy fallback: a pure `pricing` or pure `faq` intent that names `entities.product` also routes to UC-03
+      when the business declares `product` or `stock`.
+    """
+    if not intent:
+        return frozenset()
+    if not (getattr(profile, "has_product", False) or getattr(profile, "has_stock", False)):
+        return frozenset()
+    intents = _intent_names(intent)
+    out: set[str] = set()
+    if Intent.PRODUCT_CATALOG.value in intents:
+        out.add(Intent.PRODUCT_CATALOG.value)
+    if (intent.get("entities") or {}).get("product"):
+        kb = intents & {Intent.FAQ.value, Intent.PRICING.value}
+        if kb == {Intent.PRICING.value}:
+            out.update(kb)
+        elif kb == {Intent.FAQ.value} and intents <= {
+            Intent.FAQ.value,
+            Intent.CHITCHAT.value,
+            Intent.PRODUCT_CATALOG.value,
+        }:
+            out.update(kb)
+    return frozenset(out)
+
+
+def _only_catalog(intent: dict[str, Any] | None, catalog: frozenset[str]) -> bool:
+    """The catalog question is the whole message (greetings aside): a knowledge-base answer can replace UC-03's."""
+    rest = _intent_names(intent) - {Intent.CHITCHAT.value}
+    return bool(catalog) and rest <= catalog
+
+
+def _found_items(outputs: list[Any] | None) -> bool:
+    """Whether a catalog / stock tool of this turn returned at least one item."""
+    return any(
+        isinstance(o, dict) and isinstance(o.get("data"), dict) and o["data"].get("items") for o in outputs or []
+    )
+
+
+def _step_group(step: dict[str, Any], catalog: frozenset[str] = frozenset()) -> str:
     """Map one UC-01 plan step into one of the three orchestrator execution groups."""
     intent_name = str(step.get("intent") or "")
-    if intent_name in FAQ_INTENTS:
+    if intent_name in FAQ_INTENTS and intent_name not in catalog:
         return GROUP_UC02
     if intent_name == Intent.CHITCHAT.value:
         return GROUP_CHITCHAT
     return GROUP_UC03
 
 
-def _group_plan(plan: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+def _group_plan(
+    plan: list[dict[str, Any]], catalog: frozenset[str] = frozenset()
+) -> list[tuple[str, list[dict[str, Any]]]]:
     """Group plan steps by branch while preserving first-appearance (primary-first) order."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for step in plan:
-        grouped.setdefault(_step_group(step), []).append(step)
+        grouped.setdefault(_step_group(step, catalog), []).append(step)
     return list(grouped.items())
 
 
@@ -449,6 +508,7 @@ def _multi_uc03_hint(
     has_uc02: bool,
     has_ready: bool,
     blocked_step: tuple[dict[str, Any], list[str]] | None,
+    catalog: bool = False,
 ) -> str | None:
     """Build a scoped UC-03 hint for multi-intent turns."""
     base = intent_hint(scoped_intent)
@@ -457,6 +517,8 @@ def _multi_uc03_hint(
         extra.append(
             "chỉ xử lý các ý nghiệp vụ trên; KHÔNG trả lời phần hỏi FAQ/giá (nhánh kho tri thức sẽ trả lời riêng)"
         )
+    if catalog:
+        extra.append(CATALOG_HINT)
     if blocked_step is not None and has_ready:
         step, missing = blocked_step
         if not scoped_intent.get("missing_fields"):
@@ -865,18 +927,26 @@ class BizCareOrchestrator:
             f"anh/chị cho em xin số điện thoại để em tạo phiếu hỗ trợ nhé ạ."
         )
 
+    def _catalog(self, state: TurnState) -> frozenset[str]:
+        return catalog_intents(state.get("intent"), self._input(state).get("profile"))
+
     def _route(self, state: TurnState) -> str:
         fast_path = False
         if state.get("uc01_reply"):
             route = "uc01_reply"
         elif self._can_fast_path(state):
             route, fast_path = "fast_reply", True
-        elif len(_group_plan(state.get("plan") or [])) >= 2:
-            route = "multi_intent"
-        elif (state.get("intent") or {}).get("primary_intent") in FAQ_INTENTS:
-            route = "uc02"
         else:
-            route = "uc03"
+            catalog = self._catalog(state)
+            groups = _group_plan(state.get("plan") or [], catalog)
+            if len(groups) >= 2:
+                route = "multi_intent"
+            else:
+                primary = (state.get("intent") or {}).get("primary_intent")
+                if primary in FAQ_INTENTS and primary not in catalog:
+                    route = "uc02"
+                else:
+                    route = "uc03"
         self._note_route(state, "classify", route, route_reason(dict(state), route, fast_path=fast_path))
         return route
 
@@ -934,14 +1004,20 @@ class BizCareOrchestrator:
         }
 
     def _uc03(self, state: TurnState) -> dict[str, Any]:
+        intent = state.get("intent")
+        catalog = self._catalog(state)
+        only_catalog = _only_catalog(intent, catalog)
+        hint = intent_hint(intent)
+        if catalog and not only_catalog:
+            hint = "; ".join(p for p in (hint, CATALOG_HINT) if p)
         try:
             agent = self._uc03_factory(self.workspace_id)
             out = agent.run(
                 message=self._input(state)["message"],
                 session_id=state["session_id"],
                 run_id=state["run_id"],
-                intent_hint=intent_hint(state.get("intent")),
-                intent_result=state.get("intent"),
+                intent_hint=hint,
+                intent_result=intent,
             )
         except WorkspaceUnavailable as exc:
             # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
@@ -961,18 +1037,41 @@ class BizCareOrchestrator:
         awaiting = bool(
             (self.memory.load_state(state["session_id"]).next_step or "").startswith("awaiting_confirmation")
         )
+        reply = str(out.get("reply") or "")
+        details: dict[str, Any] = {
+            "tool_calls_count": out.get("tool_calls_count", 0),
+            "tool_outputs": out.get("tool_outputs") or [],
+            "verified_info": out.get("verified_info") or {},
+            "ungrounded_facts": out.get("ungrounded_facts") or [],
+            "awaiting_confirmation": awaiting,
+            "fast_path": out.get("fast_path") or {},
+            "compaction": out.get("compaction") or {},
+        }
+        if not catalog or awaiting or _found_items(out.get("tool_outputs")):
+            return {"handler": "uc03", "draft": reply, "details": details}
+
+        # The catalog tools found nothing for this price / product question (no tool fit, no match, API error):
+        # the knowledge base answers it, replacing UC-03's reply, or after it when other requests were answered too.
+        ans = self._catalog_answer(state)
+        if only_catalog:
+            self._replace_reply(state, reply, ans.reply)
+            return {"handler": "uc02", "draft": ans.reply, "details": self._kb_details(ans)}
+        draft = "\n\n".join(p.strip() for p in (reply, ans.reply) if p and p.strip())
+        if draft != reply:
+            self._replace_reply(state, reply, draft)
+        return {"handler": "uc03", "draft": draft, "details": {**details, **self._kb_details(ans)}}
+
+    def _catalog_answer(self, state: TurnState) -> FaqAnswer:
+        inp = self._input(state)
+        return self.faq.answer(inp["message"], self.workspace_id, inp["history"])
+
+    @staticmethod
+    def _kb_details(ans: FaqAnswer) -> dict[str, Any]:
         return {
-            "handler": "uc03",
-            "draft": str(out.get("reply") or ""),
-            "details": {
-                "tool_calls_count": out.get("tool_calls_count", 0),
-                "tool_outputs": out.get("tool_outputs") or [],
-                "verified_info": out.get("verified_info") or {},
-                "ungrounded_facts": out.get("ungrounded_facts") or [],
-                "awaiting_confirmation": awaiting,
-                "fast_path": out.get("fast_path") or {},
-                "compaction": out.get("compaction") or {},
-            },
+            "citations": ans.citations,
+            "uc02_available": ans.available,
+            "rag": ans.meta,
+            "catalog_fallback": True,
         }
 
     @staticmethod
@@ -984,7 +1083,8 @@ class BizCareOrchestrator:
         inp = self._input(state)
         intent = state.get("intent") or {}
         plan = state.get("plan") or []
-        groups = _group_plan(plan)
+        catalog = self._catalog(state)
+        groups = _group_plan(plan, catalog)
         has_uc02 = any(g == GROUP_UC02 for g, _ in groups)
         verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
 
@@ -1029,6 +1129,8 @@ class BizCareOrchestrator:
                     blocked_steps.append((s, missing))
                 else:
                     ready_steps.append(s)
+            moved = [s for s in supported_steps if str(s.get("intent") or "") in catalog]
+            only_moved = bool(moved) and len(moved) == len(supported_steps)
 
             if ready_steps:
                 first_blocked = blocked_steps[0] if blocked_steps else None
@@ -1040,6 +1142,7 @@ class BizCareOrchestrator:
                     has_uc02=has_uc02,
                     has_ready=True,
                     blocked_step=first_blocked,
+                    catalog=bool(moved) and not only_moved,
                 )
                 try:
                     agent = self._uc03_factory(self.workspace_id)
@@ -1083,6 +1186,16 @@ class BizCareOrchestrator:
                     )
                     uc03_ran = True
                     groups_executed.append(GROUP_UC03)
+                    if moved and not awaiting and not _found_items(out.get("tool_outputs")):
+                        # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
+                        ans = self._catalog_answer(state)
+                        if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
+                            parts.pop()
+                        if ans.reply:
+                            parts.append(ans.reply)
+                        details.update(self._kb_details(ans))
+                        uc02_ran = True
+                        groups_executed.append(GROUP_UC02)
             elif blocked_steps and deferred_clarify is None:
                 deferred_clarify = blocked_steps[0]
 

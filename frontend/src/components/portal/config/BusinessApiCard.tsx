@@ -15,6 +15,7 @@ const TOOL_LABELS: Record<string, string> = {
   reschedule_booking: "Dời lịch",
   cancel_booking: "Huỷ lịch",
   check_stock: "Kiểm tra tồn kho",
+  list_products: "Danh mục & giá sản phẩm",
 };
 
 const STATUS: Record<string, { state: "ok" | "fail" | "warn"; label: string }> = {
@@ -240,7 +241,7 @@ export function BusinessApiCard({
       title="Kết nối Business API (/meta)"
       description={
         <>
-          Nối API nghiệp vụ của doanh nghiệp để trợ lý tra đơn, đặt lịch và kiểm tra tồn kho. Địa chỉ lưu trong cấu hình workspace;
+          Nối API nghiệp vụ của doanh nghiệp để trợ lý tra đơn, đặt lịch, kiểm tra tồn kho và báo giá sản phẩm. Địa chỉ lưu trong cấu hình workspace;
           khoá API chỉ gửi một lần, được mã hoá phía server và không bao giờ hiển thị lại cho trình duyệt.
         </>
       }

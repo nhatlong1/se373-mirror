@@ -2,7 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from mock_apis.app import create_app
+from mock_apis.app import create_app, drop_capabilities
 from mock_apis.store import Store
 
 from business_api.contract import BookingStatus, OrderStatus
@@ -48,21 +48,15 @@ def test_load_scenario_overrides_records_and_clock():
     api, store = client(MM)
     order = store.order("MM10001", "0912345678").model_dump(mode="json")
     order["status"], order["status_label"] = "delivering", "Đang giao"
-    api.post(
-        "/_admin/load", json={"now": "2026-10-20T09:00:00+07:00", "orders": [order]}
-    )
-    got = api.post(
-        "/get_order", json={"order_code": "MM10001", "phone": "0912345678"}
-    ).json()
+    api.post("/_admin/load", json={"now": "2026-10-20T09:00:00+07:00", "orders": [order]})
+    got = api.post("/get_order", json={"order_code": "MM10001", "phone": "0912345678"}).json()
     assert got["order"]["status"] == OrderStatus.DELIVERING
     assert store.now.day == 20
 
 
 def test_simulated_fault_then_back_to_normal():
     api, _ = client(MM)
-    api.post(
-        "/_admin/faults", json={"endpoint": "get_order", "status": 503, "times": 1}
-    )
+    api.post("/_admin/faults", json={"endpoint": "get_order", "status": 503, "times": 1})
     body = {"order_code": "MM10131", "phone": "0393826437"}
     assert api.post("/get_order", json=body).status_code == 503
     assert api.post("/get_order", json=body).status_code == 200
@@ -84,13 +78,9 @@ def test_dry_run_true_writes_nothing_but_real_write_defaults_to_done():
 def test_consultants_are_shared_across_services():
     """Studio and online share 2 consultants (capacity_group): online at 09:00 leaves studio with 1."""
     api, _ = client(MM)
-    slots = api.post("/list_available_slots", json={"date": "2026-10-22"}).json()[
-        "slots"
-    ]
+    slots = api.post("/list_available_slots", json={"date": "2026-10-22"}).json()["slots"]
     by_id = {s["slot_id"]: s for s in slots}
-    assert (
-        by_id["studio@2026-10-22T09:00"]["remaining"] == 1
-    )  # TV2024 đặt online lúc 09:00
+    assert by_id["studio@2026-10-22T09:00"]["remaining"] == 1  # TV2024 đặt online lúc 09:00
     assert by_id["studio@2026-10-22T14:00"]["available"] is False
 
 
@@ -104,9 +94,7 @@ def test_consultants_are_shared_across_services():
 )
 def test_deposit_refund_tiers_always_need_approval(code, phone, refund):
     api, _ = client(MM)
-    preview = api.post(
-        "/cancel_booking", json={"booking_code": code, "phone": phone}
-    ).json()
+    preview = api.post("/cancel_booking", json={"booking_code": code, "phone": phone}).json()
     assert (preview["refund_vnd"], preview["requires_approval"]) == (refund, True)
 
 
@@ -128,12 +116,8 @@ def test_late_reschedule_needs_approval_then_staff_moves_it():
 def test_gym_rules_from_policy():
     api, store = client(GYM)
     late = {"booking_code": "BKS002", "phone": "0900000002"}  # PT tối nay, còn 10 giờ
-    assert (
-        api.post("/cancel_booking", json=late).json()["fee_vnd"] == 200000
-    )  # 50% buổi PT
-    moved = api.post(
-        "/reschedule_booking", json={**late, "new_slot_id": "PT002@2026-10-22T09:00"}
-    )
+    assert api.post("/cancel_booking", json=late).json()["fee_vnd"] == 200000  # 50% buổi PT
+    moved = api.post("/reschedule_booking", json={**late, "new_slot_id": "PT002@2026-10-22T09:00"})
     assert moved.status_code == 409  # PT phải đổi trước 12 giờ
     free = {"booking_code": "BKS003", "phone": "0900000003"}
     assert api.post("/cancel_booking", json=free).json()["outcome"] == "done"
@@ -163,8 +147,50 @@ def test_gym_has_stock_endpoint_with_three_statuses():
     statuses = {s["status"] for i in items for s in i["stock"]}
     assert statuses == {"low_stock"}  # FOAM01: 2 và 1, đều dưới ngưỡng 3
     assert (
-        api.post("/check_stock", json={"query": "đai lưng"}).json()["items"][0][
-            "stock"
-        ][1]["status"]
-        == "out_of_stock"
+        api.post("/check_stock", json={"query": "đai lưng"}).json()["items"][0]["stock"][1]["status"] == "out_of_stock"
     )
+
+
+# ---------------------------------------------------------------- danh mục sản phẩm (list_products)
+
+
+@pytest.mark.parametrize("workspace", [MM, GYM])
+def test_every_product_belongs_to_a_declared_group(workspace):
+    _, store = client(workspace)
+    groups = {c.id for c in store.meta.product.categories}
+    assert {p.category for p in store.all("products")} == groups
+
+
+def test_catalog_search_filters_by_words_group_and_price():
+    api, _ = client(MM)
+    roses = api.post("/list_products", json={"query": "hoa hồng", "max_price_vnd": 500000}).json()
+    assert roses["items"] and all(i["price_vnd"] <= 500000 for i in roses["items"])
+    assert roses["total"] == len(roses["items"])
+    assert {i["category"] for i in api.post("/list_products", json={"category": "chia-buon"}).json()["items"]} == {
+        "chia-buon"
+    }
+    everything = api.post("/list_products", json={}).json()
+    assert everything["total"] == 50 and len(everything["items"]) == 12  # tối đa 12, total cho biết còn nữa
+    assert everything["items"][0]["sku"] == "BH01"  # giữ thứ tự danh mục của tiệm
+    tulip = api.post("/list_products", json={"sku": "bh06"}).json()["items"]
+    assert [i["sku"] for i in tulip] == ["BH06"] and "tháng 10" in tulip[0]["description"]
+
+
+def test_catalog_falls_back_to_best_partial_match():
+    api, _ = client(GYM)
+    # "găng tay đỏ": không sản phẩm nào có đủ 3 từ -> trả các găng tay (khớp nhiều từ nhất) thay vì rỗng.
+    items = api.post("/list_products", json={"query": "găng tay đỏ"}).json()["items"]
+    assert {i["sku"] for i in items[:2]} == {"GT01", "GT02"}
+    nothing = api.post("/list_products", json={"query": "xyz"}).json()
+    assert nothing["items"] == [] and nothing["total"] == 0
+
+
+def test_without_flag_hides_groups_from_meta_and_drops_their_endpoints():
+    store = Store(MM, ":memory:")
+    store.meta = drop_capabilities(store.meta, ["product", "stock", "request"])
+    api = TestClient(create_app(MM, store))
+    meta = api.get("/meta").json()
+    assert "product" not in meta and "stock" not in meta and not meta.get("request_types")
+    assert meta["order"] and meta["booking"]  # nhóm khác giữ nguyên
+    assert api.post("/list_products", json={}).status_code == 404
+    assert api.post("/check_stock", json={"query": "hồng"}).status_code == 404

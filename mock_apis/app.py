@@ -1,5 +1,5 @@
 # ruff: noqa: E402  (import đặt sau sys.path bootstrap phía dưới)
-"""FastAPI app of one simulated business: the 9 standard endpoints + /_admin/* for tests and evals.
+"""FastAPI app of one simulated business: the 10 standard endpoints + /_admin/* for tests and evals.
 
 The standard endpoints use the request / response models from business_api.contract directly, so the mock always
 returns exactly the format the platform's tools expect.
@@ -20,10 +20,12 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
 
 from business_api.contract import (
     CONTRACT_VERSION,
+    MAX_PRODUCT_ITEMS,
     Booking,
     BookingStatus,
     BusinessMeta,
     CancelBookingIn,
+    Capability,
     CheckStockIn,
     CheckStockOut,
     CreateBookingIn,
@@ -39,7 +41,10 @@ from business_api.contract import (
     GetOrderOut,
     ListAvailableSlotsIn,
     ListAvailableSlotsOut,
+    ListProductsIn,
+    ListProductsOut,
     Order,
+    Product,
     RequestStatus,
     RequestSummary,
     RequestType,
@@ -54,7 +59,7 @@ from fastapi import Body, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from utils.text import fold  # noqa: E402  (đặt sau sys.path trên)
+from utils.text import fold, words  # noqa: E402  (đặt sau sys.path trên)
 
 from mock_apis import rules
 from mock_apis.rules import ContractError, mask, vnd, when
@@ -83,6 +88,18 @@ def _error(status: int, code: ErrorCode, message: str, details: dict | None = No
 
 def _mismatch():
     raise ContractError(ErrorCode.NOT_FOUND_OR_MISMATCH, MISMATCH_MESSAGE)
+
+
+def drop_capabilities(meta: BusinessMeta, groups: list[str]) -> BusinessMeta:
+    """/meta without some groups, to show a business that does not implement them (`--without product,stock`)."""
+    update: dict = {}
+    for group in groups:
+        cap = Capability(group)
+        if cap == Capability.REQUEST:
+            update["request_types"] = []
+        else:  # order / booking / stock / product: trường cùng tên trong BusinessMeta
+            update[cap.value] = None
+    return meta.model_copy(update=update)
 
 
 def create_app(
@@ -268,6 +285,45 @@ def create_app(
 
     if store.meta.stock:  # tiệm không khai báo nhóm "stock" trong /meta thì không có endpoint này
         app.post("/check_stock", response_model=CheckStockOut, response_model_exclude_none=True)(check_stock)
+
+    def list_products(body: ListProductsIn):
+        """Catalog search: every query word must match (name, description, group); if no product has them all,
+        rank by the number of matching words."""
+        groups = {c.id: c.label for c in store.meta.product.categories}
+        wanted = set(words(fold(body.query or "")))
+        sku = body.sku.strip().upper() if body.sku else None
+        scored = []
+        for p in store.all("products"):
+            if sku and p.sku != sku:
+                continue
+            if body.category and p.category != body.category:
+                continue
+            if body.min_price_vnd is not None and p.price_vnd < body.min_price_vnd:
+                continue
+            if body.max_price_vnd is not None and p.price_vnd > body.max_price_vnd:
+                continue
+            text = f"{p.name} {p.search_terms} {p.description or ''} {groups.get(p.category, '')}"
+            scored.append((len(wanted & set(words(fold(text)))), p))
+        if wanted:
+            exact = [item for item in scored if item[0] == len(wanted)]
+            scored = exact or [item for item in scored if item[0] > 0]
+        scored.sort(key=lambda item: -item[0])  # sort ổn định: cùng điểm thì giữ thứ tự trong danh mục
+        items = [
+            Product(
+                sku=p.sku,
+                name=p.name,
+                category=p.category,
+                price_vnd=p.price_vnd,
+                unit=p.unit,
+                description=p.description,
+                available=sum(p.stock.values()) > 0,
+            )
+            for _, p in scored[:MAX_PRODUCT_ITEMS]
+        ]
+        return ListProductsOut(items=items, total=len(scored), note=store.meta.product.note)
+
+    if store.meta.product:  # tương tự: không khai báo "product" thì không có danh mục sản phẩm
+        app.post("/list_products", response_model=ListProductsOut, response_model_exclude_none=True)(list_products)
 
     @app.post("/create_booking", response_model=WriteResult, response_model_exclude_none=True)
     def create_booking(body: CreateBookingIn):

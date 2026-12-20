@@ -524,7 +524,7 @@ def test_empty_optional_agent_env_vars_fall_back_to_defaults(monkeypatch, blank)
     assert cfg.profile_retention_days == 30
     assert cfg.staff_hours is None
     assert cfg.pii_tracer_url == "http://oracle-vps-arm-1:8980"
-    assert cfg.pii_tracer_timeout_seconds == 15.0
+    assert cfg.pii_tracer_timeout_seconds == 3.0
     assert cfg.langsmith_endpoint == "https://api.smith.langchain.com"
     assert cfg.langsmith_project == "helpdesk-agent-se373"
     assert cfg.uc02_model is None
