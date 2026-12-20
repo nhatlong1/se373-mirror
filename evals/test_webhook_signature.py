@@ -60,27 +60,33 @@ def test_verify_hub_signature_covers_every_rejection_branch() -> None:
 
 
 def test_valid_signature_reaches_a_mocked_orchestrator(monkeypatch: pytest.MonkeyPatch) -> None:
-    from api.v1.endpoints import webhook as webhook_ep
+    """A correctly signed message is accepted and handed to the workspace of its fanpage (P3-T12).
 
-    calls: list[tuple[str, str]] = []
+    The workspace comes from the entry's page id (fanpage connected on portal S9), not from a header;
+    the reply itself is sent in the background through `messenger.handle_event`, mocked here.
+    """
+    from services import fanpage, messenger
 
-    class FakeOrchestrator:
-        def handle(self, message: str, session_id: str) -> SimpleNamespace:
-            calls.append((message, session_id))
-            return SimpleNamespace(run_id="run-1", reply="Dạ em kiểm tra ạ.", review_status="auto")
+    page_id = "page-moc-mien"
+    handled: list[tuple[str, str, str]] = []
 
-    class FakeTicketService:
-        def record_inbound(self, workspace_id: str, session_id: str, channel: Any) -> None:
-            calls.append((workspace_id, session_id))
-
-    monkeypatch.setattr(webhook_ep, "get_orchestrator", lambda ws: FakeOrchestrator())
-    monkeypatch.setattr(webhook_ep, "configured_workspaces", lambda: ["moc-mien-florist"])
-    monkeypatch.setattr(webhook_ep, "default_ticket_service", lambda: FakeTicketService())
+    monkeypatch.setattr(fanpage, "workspace_for_page", lambda pid: "moc-mien-florist" if pid == page_id else None)
+    monkeypatch.setattr(fanpage, "get_store", lambda: SimpleNamespace(claim_message=lambda *_args: True))
+    monkeypatch.setattr(
+        messenger,
+        "handle_event",
+        lambda workspace_id, event, _orchestrator_for: handled.append((workspace_id, event.psid, event.text)),
+    )
 
     body = webhook.canonical_body(
         {
             "object": "page",
-            "entry": [{"messaging": [{"sender": {"id": "999"}, "message": {"text": "tra đơn MM10001"}}]}],
+            "entry": [
+                {
+                    "id": page_id,
+                    "messaging": [{"sender": {"id": "999"}, "message": {"text": "tra đơn MM10001"}}],
+                }
+            ],
         }
     )
     with webhook.messenger_secret(SECRET):
@@ -93,14 +99,12 @@ def test_valid_signature_reaches_a_mocked_orchestrator(monkeypatch: pytest.Monke
             headers={
                 "Content-Type": "application/json",
                 "X-Hub-Signature-256": webhook.sign(body, SECRET),
-                "X-Workspace-ID": "moc-mien-florist",
             },
         )
 
     assert response.status_code == 200
-    assert response.json()["processed"] == 1
-    assert response.json()["replies"][0]["sender_id"] == "999"
-    assert ("tra đơn MM10001", "messenger-999") in calls
+    assert response.json() == {"status": "ok", "accepted": 1, "duplicates": 0, "unrouted": 0}
+    assert handled == [("moc-mien-florist", "999", "tra đơn MM10001")]
 
 
 def test_messenger_secret_is_restored_after_each_case() -> None:

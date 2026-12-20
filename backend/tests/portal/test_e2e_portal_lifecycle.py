@@ -102,6 +102,8 @@ def e2e_portal_context(test_auth_service, monkeypatch, tmp_path):
         actor,
         ingestion_root=None,
         cleanup_on_completion=False,
+        source_url=None,
+        show_quote=True,
     ):
         import hashlib
         from pathlib import Path
@@ -142,6 +144,8 @@ def e2e_portal_context(test_auth_service, monkeypatch, tmp_path):
                 active_sha256=sha,
                 created_at="2026-11-01T00:00:00Z",
                 updated_at="2026-11-01T00:00:00Z",
+                source_url=source_url,
+                show_quote=True if show_quote is None else bool(show_quote),
             )
             meta = DocumentMetadata(
                 doc_id=doc_id,

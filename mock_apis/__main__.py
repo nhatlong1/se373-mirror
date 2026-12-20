@@ -15,6 +15,11 @@ parser.add_argument("workspace", choices=WORKSPACES)
 parser.add_argument("--host", default="127.0.0.1")
 parser.add_argument("--port", type=int, default=8010)
 parser.add_argument("--db", help="File SQLite (mặc định mock_apis/.state/<workspace>.db)")
+parser.add_argument(
+    "--workspace-id",
+    dest="workspace_id_override",
+    help="Ghi đè workspace_id trả về trong /meta (vd: moc-mien-v2 dùng chung dữ liệu moc-mien-florist)",
+)
 parser.add_argument("--reset", action="store_true", help="Nạp lại data.json trước khi chạy")
 parser.add_argument(
     "--without",
@@ -32,4 +37,9 @@ if args.reset:
     store.reset()
 if groups:
     store.meta = drop_capabilities(store.meta, groups)
-uvicorn.run(create_app(args.workspace, store), host=args.host, port=args.port, log_level="warning")
+uvicorn.run(
+    create_app(args.workspace, store, workspace_id_override=args.workspace_id_override),
+    host=args.host,
+    port=args.port,
+    log_level="warning",
+)

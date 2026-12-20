@@ -39,6 +39,7 @@ from schemas.kb import (
     KnowledgeQueryRequest,
     ReconcileResponse,
     RollbackRequest,
+    UpdateDocumentMetadataRequest,
 )
 from services.knowledge.document_store import (
     DEFAULT_AUDIT_EVENTS_LIMIT,
@@ -56,6 +57,7 @@ from services.knowledge.schemas import (
     KnowledgeQueryResult,
     OperationEvent,
     OperationHandle,
+    normalize_source_url,
 )
 
 logger = logging.getLogger("bizcare.api.kb")
@@ -90,6 +92,8 @@ async def _stage_and_ingest(
     action_label: str,
     file_stream: BinaryIO,
     empty_error_detail: str = "Tệp tải lên rỗng (0 bytes). Hệ thống từ chối tệp rỗng theo BizCare §2.2.c.",
+    source_url: str | None = None,
+    show_quote: bool | None = None,
 ) -> OperationHandle:
     """Stage upload or edit content into a temporary directory and schedule ingestion."""
     upload_staging_dir = Path(tempfile.gettempdir()) / "bizcare_uploads" / workspace_id / uuid4().hex
@@ -142,6 +146,8 @@ async def _stage_and_ingest(
             actor=actor,
             ingestion_root=upload_staging_dir,
             cleanup_on_completion=True,
+            source_url=source_url,
+            show_quote=show_quote,
         )
     except Exception:
         await asyncio.to_thread(shutil.rmtree, upload_staging_dir, ignore_errors=True)
@@ -177,6 +183,14 @@ async def ingest_document(
         Form(description="Deprecated ignored client actor; authenticated owner username is always used."),
     ] = None,
     doc_id: Annotated[str | None, Form(description="Optional custom document path identifier")] = None,
+    source_url: Annotated[
+        str | None,
+        Form(description="Optional public business URL (http/https) for clickable citations."),
+    ] = None,
+    show_quote: Annotated[
+        bool | None,
+        Form(description="Optional toggle controlling whether verbatim citation excerpts are shown to customers."),
+    ] = None,
 ) -> OperationHandle:
     """Upload and schedule ingestion of a single document through KnowledgeService and AdmissionGate."""
     raw_doc_id = doc_id or file.filename or "uploaded_document"
@@ -185,6 +199,11 @@ async def ingest_document(
     if ext not in SUPPORTED_EXTENSIONS:
         raise BadRequestError(detail=UNSUPPORTED_FORMAT_MESSAGE_TEMPLATE.format(ext=ext))
 
+    try:
+        normalized_url = normalize_source_url(source_url) if source_url is not None else None
+    except ValueError as exc:
+        raise BadRequestError(detail=str(exc)) from exc
+
     return await _stage_and_ingest(
         service=service,
         workspace_id=tenant.workspace_id,
@@ -192,6 +211,8 @@ async def ingest_document(
         actor=owner.username,
         action_label="file",
         file_stream=file.file,
+        source_url=normalized_url if source_url is not None else None,
+        show_quote=show_quote,
     )
 
 
@@ -317,6 +338,34 @@ async def list_document_audit(
     if manifest is None:
         raise NotFoundError(detail=f"Document '{doc_id}' not found")
     return await service.list_audit_events(tenant.workspace_id, doc_id, limit=limit)
+
+
+@router.patch(
+    "/documents/{doc_id:path}/metadata",
+    response_model=DocumentManifest,
+    summary="Update mutable document metadata (e.g. source_url) without re-indexing",
+)
+async def update_document_metadata(
+    doc_id: str,
+    payload: UpdateDocumentMetadataRequest,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+    owner: Annotated[User, Depends(require_portal_owner)],
+) -> DocumentManifest:
+    """Update business-configured metadata such as source_url for an existing document."""
+    normalized_doc_id = normalize_doc_id(doc_id)
+    has_source_url = "source_url" in payload.model_fields_set
+    manifest = await service.update_document_metadata(
+        tenant.workspace_id,
+        normalized_doc_id,
+        source_url=payload.source_url,
+        update_source_url=has_source_url,
+        show_quote=payload.show_quote,
+        actor=owner.username,
+    )
+    if manifest is None:
+        raise NotFoundError(detail=f"Document '{normalized_doc_id}' not found")
+    return manifest
 
 
 @router.get(

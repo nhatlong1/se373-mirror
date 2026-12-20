@@ -12,14 +12,23 @@ interface MessageListProps {
   messages: ChatMessage[];
   isLoading: boolean;
   typingStatus?: string | null;
+  assistantName?: string;
+  onConfirmAction?: (actionText: string) => void;
 }
 
 /**
  * Message list with automatic scroll-to-bottom behavior.
  * Typing indicator nằm trong vùng cuộn nên cũng được cuộn tới.
  */
-export function MessageList({ messages, isLoading, typingStatus }: MessageListProps) {
+export function MessageList({
+  messages,
+  isLoading,
+  typingStatus,
+  assistantName,
+  onConfirmAction,
+}: MessageListProps) {
   const listRef = useAutoScroll<HTMLDivElement>([messages, isLoading]);
+  const lastMessageIndex = messages.length - 1;
 
   return (
     <div
@@ -39,7 +48,16 @@ export function MessageList({ messages, isLoading, typingStatus }: MessageListPr
           </p>
         </div>
       ) : (
-        messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
+        messages.map((msg, idx) => (
+          <MessageBubble
+            key={msg.id}
+            message={msg}
+            assistantName={assistantName}
+            isLatest={idx === lastMessageIndex}
+            isSubmitting={isLoading}
+            onConfirmAction={onConfirmAction}
+          />
+        ))
       )}
       {isLoading && <TypingIndicator statusText={typingStatus} />}
     </div>

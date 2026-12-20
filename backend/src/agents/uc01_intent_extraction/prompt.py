@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from utils.clock import business_now
+
 from .schemas import Intent
 from .tenant import TenantProfile
 
@@ -56,7 +58,8 @@ Entities:
 - booking_id: code of {booking_label}{booking_example}
 - phone: as written (a masked 0901xxxxxx too)
 - email, product, size
-- date_time: YYYY-MM-DD or YYYY-MM-DDTHH:MM, relative dates from today = {today}; no concrete date -> ""
+- date_time: YYYY-MM-DD or YYYY-MM-DDTHH:MM, relative dates from now = {today}; a day/month with no year \
+that has already passed this year is next year; no concrete date -> ""
 - branch: {branch_hint}
 
 Examples (never copy their values, or the code formats above, into entities):
@@ -74,7 +77,7 @@ REPAIR_TEMPLATE = (
 
 
 def build_system_prompt(profile: TenantProfile, now: datetime | None = None) -> str:
-    now = now or datetime.now()
+    now = business_now(profile.timezone, now)
     intent_lines = "\n".join(f"- {i.value}: {desc}" for i, desc in INTENT_GUIDE.items())
     branch_hint = (
         "one of: " + "; ".join(f"{n} ({i})" for i, n in profile.locations)
@@ -98,7 +101,7 @@ def build_system_prompt(profile: TenantProfile, now: datetime | None = None) -> 
         booking_label=booking_label,
         booking_example=booking_example,
         branch_hint=branch_hint,
-        today=f"{now:%Y-%m-%d} ({now:%A})",
+        today=f"{now:%Y-%m-%d %H:%M} ({now:%A})",
     )
 
 

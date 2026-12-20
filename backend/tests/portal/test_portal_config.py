@@ -821,6 +821,9 @@ def _use_business_api(monkeypatch, handler) -> list[httpx.Request]:
         client = portal_settings.BusinessApiClient(url, timeout=timeout, max_retries=0, token=token)
         # Keep the client's own httpx.Client (so X-Api-Key is set) and only swap its transport.
         client._http._transport = httpx.MockTransport(recording)
+        # With HTTP(S)_PROXY set, httpx routes requests through a proxy transport in `_mounts`
+        # instead of `_transport`, bypassing the mock: drop those so the mock always answers.
+        client._http._mounts = {}
         return client
 
     monkeypatch.setattr(portal_settings, "_business_api_client", factory)
