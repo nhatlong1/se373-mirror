@@ -86,7 +86,7 @@ def mock_pipeline(mock_document_store: MagicMock) -> MagicMock:
     pipeline.vector_store = MagicMock()
     pipeline.embedder = MagicMock()
 
-    def fake_ingest(file_path, workspace_id, actor, ingestion_root, reporter=None):
+    def fake_ingest(file_path, workspace_id, actor, ingestion_root, reporter=None, source_url=None, show_quote=None):
         if reporter:
             reporter.report_terminal(
                 OperationStatus.SUCCEEDED,
@@ -546,7 +546,9 @@ async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path)
     mock_pipeline.vector_store = MagicMock()
     mock_pipeline.embedder = MagicMock()
 
-    def blocking_ingest(file_path, workspace_id, actor, ingestion_root, reporter=None):
+    def blocking_ingest(
+        file_path, workspace_id, actor, ingestion_root, reporter=None, source_url=None, show_quote=None
+    ):
         workers_entered.wait(timeout=2.0)
         release_ingestion.wait(timeout=5.0)
         if reporter:
