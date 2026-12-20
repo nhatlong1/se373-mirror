@@ -56,6 +56,23 @@ demo/
    - Iron Việt Fitness (hợp lệ): http://localhost:5500/iron-viet/
    - Trang Giả Mạo / Chặn nhúng: http://localhost:5500/unauthorized/
 
+
+## 1b. Bảng quản lý đơn hàng & lịch hẹn (demo)
+
+Mỗi website có một trang quản lý **chỉ đọc** cho nhân viên, hiển thị đơn hàng và lịch hẹn đang có trong API giả lập của doanh nghiệp (tự làm mới 5 giây, lịch/đơn mới tạo qua chat hiện nhãn **Mới** ở đầu bảng):
+
+- Mộc Miên: http://localhost:5500/moc-mien/quan-ly/
+- Iron Việt: http://localhost:5500/iron-viet/quan-ly/
+
+Cần chạy API giả lập trước (mỗi lệnh một terminal, ở thư mục `nhom-02`):
+
+```powershell
+backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010
+backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001
+```
+
+`demo/serve.mjs` chuyển tiếp 2 đường GET `/api/<site>/meta` → `/meta` và `/api/<site>/state` → `/_admin/state` của API giả lập (đổi địa chỉ bằng `MOC_MIEN_API`, `IRON_VIET_API`). Trang chỉ dành cho demo trên máy cá nhân vì `/_admin/state` trả toàn bộ dữ liệu giả lập.
+
 ---
 
 ## 2. Mã nhúng Widget chuẩn
