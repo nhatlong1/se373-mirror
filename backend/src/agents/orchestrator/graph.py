@@ -66,7 +66,7 @@ from .uc02 import FaqAnswer, FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
 
-FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value}
+FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
 FAST_PATH_INTENTS = frozenset(
     {
         Intent.OUT_OF_SCOPE.value,
@@ -386,25 +386,33 @@ def _intent_names(intent: dict[str, Any] | None) -> set[str]:
 
 
 def catalog_intents(intent: dict[str, Any] | None, profile: Any) -> frozenset[str]:
-    """FAQ / pricing intents the business's own catalog answers instead of the knowledge base.
+    """Intents that the business's own catalog API (`list_products` / `check_stock`) answers instead of RAG.
 
-    UC-01 has no product intent. A pricing or FAQ question that names a product (entity `product`) goes to UC-03
-    when the business declares `product` or `stock` in /meta, so the LLM can pick list_products / check_stock.
-    Pricing moves when it is the message's only knowledge-base intent (an order or booking question may sit next
-    to it). A FAQ moves only when it is the whole question (stock questions are classified FAQ; a FAQ next to other
-    intents is usually a policy question). Pricing + FAQ together keep the knowledge base, which answers both.
+    - `product_catalog` ALWAYS routes to UC-03 when the business declares `product` or `stock` in /meta,
+      even without a specific `entities.product` (e.g. "có mẫu hoa nào dưới 500k không?", "tiệm bán những gì?").
+      When the business has neither `product` nor `stock`, `product_catalog` stays on UC-02 (KB).
+    - Legacy fallback: a pure `pricing` or pure `faq` intent that names `entities.product` also routes to UC-03
+      when the business declares `product` or `stock`.
     """
-    if not intent or not (intent.get("entities") or {}).get("product"):
+    if not intent:
         return frozenset()
     if not (getattr(profile, "has_product", False) or getattr(profile, "has_stock", False)):
         return frozenset()
     intents = _intent_names(intent)
-    kb = intents & FAQ_INTENTS
-    if kb == {Intent.PRICING.value}:
-        return frozenset(kb)
-    if kb == {Intent.FAQ.value} and intents <= {Intent.FAQ.value, Intent.CHITCHAT.value}:
-        return frozenset(kb)
-    return frozenset()
+    out: set[str] = set()
+    if Intent.PRODUCT_CATALOG.value in intents:
+        out.add(Intent.PRODUCT_CATALOG.value)
+    if (intent.get("entities") or {}).get("product"):
+        kb = intents & {Intent.FAQ.value, Intent.PRICING.value}
+        if kb == {Intent.PRICING.value}:
+            out.update(kb)
+        elif kb == {Intent.FAQ.value} and intents <= {
+            Intent.FAQ.value,
+            Intent.CHITCHAT.value,
+            Intent.PRODUCT_CATALOG.value,
+        }:
+            out.update(kb)
+    return frozenset(out)
 
 
 def _only_catalog(intent: dict[str, Any] | None, catalog: frozenset[str]) -> bool:

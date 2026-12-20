@@ -4,7 +4,9 @@ UC-01 Data Contract based on the `IntentResult` table in de_tai_03 §UC-01.
 Two clearly separated classes:
 
 - `LLMIntentOutput`: The ONLY fields the model is allowed to determine (intent, entities, sentiment, and confidence).
-- `IntentResult`: The final result. `missing_fields` and `route` are computed by the code (`router.py`), not provided by the model. This ensures that messages containing prompt injections cannot force a route or bypass the clarification step.
+- `IntentResult`: The final result. `missing_fields` and `route` are computed by the code (`router.py`), not provided
+  by the model. This ensures that messages containing prompt injections cannot force a route or bypass the
+  clarification step.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from core.base_schema import BaseSchema
 class Intent(StrEnum):
     FAQ = "faq"
     PRICING = "pricing"
+    PRODUCT_CATALOG = "product_catalog"
     ORDER_STATUS = "order_status"
     BOOKING = "booking"
     RESCHEDULE_CANCEL = "reschedule_cancel"
@@ -102,11 +105,7 @@ class IntentResult(BaseSchema):
 
 def validate_llm_output(data) -> LLMIntentOutput:
     """Check the structure + consistency of the model output; errors are handled by the self-repair loop."""
-    out = (
-        data
-        if isinstance(data, LLMIntentOutput)
-        else LLMIntentOutput.model_validate(data)
-    )
+    out = data if isinstance(data, LLMIntentOutput) else LLMIntentOutput.model_validate(data)
     if out.primary_intent not in out.intents:
         raise ValueError("primary_intent must appear in intents")
     if len(set(out.intents)) != len(out.intents):
@@ -116,9 +115,7 @@ def validate_llm_output(data) -> LLMIntentOutput:
 
 def validate_result(data) -> IntentResult:
     """Check the final ticket: schema + cross-field consistency."""
-    result = (
-        data if isinstance(data, IntentResult) else IntentResult.model_validate(data)
-    )
+    result = data if isinstance(data, IntentResult) else IntentResult.model_validate(data)
     if result.primary_intent not in result.intents:
         raise ValueError("primary_intent must appear in intents")
     if len(set(result.intents)) != len(result.intents):
