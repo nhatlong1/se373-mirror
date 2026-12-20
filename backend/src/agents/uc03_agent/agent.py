@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from typing import Any
 
@@ -399,7 +400,9 @@ class UC03Agent:
 
         # 3. The customer may be answering a write paused for confirmation. Code decides this,
         # before the LLM runs, and the write itself runs here (inside the gate's graph).
+        write_started = time.perf_counter()
         write_reply = self.service.answer_pending(ctx)
+        write_latency_ms = (time.perf_counter() - write_started) * 1000
         write_messages: list[BaseMessage] = []
         tool_calls_count = 0
         tool_outputs: list[dict[str, Any]] = []
@@ -429,7 +432,7 @@ class UC03Agent:
                 tool_outputs.append(output)
                 if write_reply.args is not None:  # the write tool really ran
                     tool_calls_count += 1
-                    tracer.record_tool_call(action.tool_name, action.args, output)
+                    tracer.record_tool_call(action.tool_name, action.args, output, write_latency_ms)
                     self._remember_verified(state, write_reply.args, output)
 
         tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
