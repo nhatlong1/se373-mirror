@@ -511,6 +511,19 @@ class StaffHours(BaseSchema):
         return f"{self.opens:%H:%M}-{self.closes:%H:%M}"
 
 
+class ReviewTrigger(StrEnum):
+    """What sends a reply to staff review before the customer sees it (agents/orchestrator/policy.py).
+
+    The owner picks them per workspace on the portal (agent.yaml `review_triggers`); all on when unset.
+    """
+
+    COMPLAINT = "complaint"
+    REFUND_RETURN = "refund_return"
+    HUMAN_REQUEST = "human_request"
+    ANGRY = "angry"  # sentiment of the customer's message
+    UNGROUNDED_FACTS = "ungrounded_facts"  # the reply has figures that do not match the tool results
+
+
 class WorkspaceAgentFile(BaseSchema):
     """Schema of `<workspace>/agent.yaml`: only what a business owner may set. Unknown keys are rejected."""
 
@@ -519,6 +532,8 @@ class WorkspaceAgentFile(BaseSchema):
     compaction_message_threshold: int | None = Field(default=None, ge=2)
     profile_retention_days: int | None = Field(default=None, ge=1, le=90)
     staff_hours: str | None = None
+    # Which ReviewTrigger values send a reply to staff review; [] = none, unset = all.
+    review_triggers: list[ReviewTrigger] | None = None
     # Base address of the business's own Business API (contract v1), set on the portal (P3-T11 S7/business API).
     business_api_url: str | None = None
     # A secret is never stored in plain text: run `python backend/scripts/seal_secret.py <value>` and paste
@@ -570,6 +585,7 @@ class AgentConfig(BaseSchema):
     compaction_message_threshold: int = Field(default=40, ge=2)
     profile_retention_days: int = Field(default=30, ge=1, le=90)
     staff_hours: StaffHours | None = None
+    review_triggers: frozenset[ReviewTrigger] = frozenset(ReviewTrigger)
     business_api_url: str | None = None
     business_api_token: str | None = Field(default=None, repr=False)
     # Platform services

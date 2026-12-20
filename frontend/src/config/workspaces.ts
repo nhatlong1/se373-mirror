@@ -191,7 +191,11 @@ export interface PublicProfileOverride {
   zalo?: string;
 }
 
-/** Built-in profile overridden by the portal values (only the fields the owner actually set). */
+/**
+ * Built-in profile overridden by the portal values (only the fields the owner actually set).
+ * Hotline / Zalo come only from the portal once it answered: a contact the owner cleared stays cleared, the same
+ * values the agent's replies use (backend widget.json), never a stale built-in number.
+ */
 export function withPublicProfile(base: WorkspaceProfile, override?: PublicProfileOverride): WorkspaceProfile {
   if (!override) return base;
   const renamed = override.brand_name && override.brand_name !== base.displayName;
@@ -200,8 +204,9 @@ export function withPublicProfile(base: WorkspaceProfile, override?: PublicProfi
     displayName: override.brand_name || base.displayName,
     shortName: renamed ? override.brand_name : base.shortName,
     greeting: override.greeting || base.greeting,
-    hotline: override.hotline || base.hotline,
-    zalo: override.zalo || base.zalo,
+    hotline: override.hotline || undefined,
+    hotlineHours: override.hotline && override.hotline === base.hotline ? base.hotlineHours : undefined,
+    zalo: override.zalo || undefined,
   };
 }
 

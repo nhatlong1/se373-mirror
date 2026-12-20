@@ -201,24 +201,26 @@ def _ws_file_meta(ws: str) -> str:
 
 # ---------------------------------------------------------------------------------------------- S7
 def test_business_thresholds_apply_to_agent_config(client, mm, env):
-    from core.config import load_agent_config, load_policy
+    from core.config import load_agent_config
 
     cur = client.get("/api/v1/portal/business", headers=mm).json()
     assert cur["api_profile"]["name"] == "Mộc Miên Florist"
+    assert "approval_thresholds" not in cur  # #94: no money threshold on the portal any more
+    policy_before = _ws_file(env, MM, "policy.yaml").read_text(encoding="utf-8")
     body = {
         "brand_name": "Mộc Miên Florist",
         "hotline": "0292 3 868 186",
         "zalo": "0939 868 186",
         "kb_relevance_threshold": 0.72,
         "profile_retention_days": 45,
-        "approval_thresholds": [{"request_type": "refund", "auto_approve_max_vnd": 300000}],
     }
     res = client.put("/api/v1/portal/business", headers=mm, json=body)
     assert res.status_code == 200, res.text
     cfg = load_agent_config(MM)
     assert cfg.kb_relevance_threshold == 0.72 and cfg.profile_retention_days == 45
-    assert load_policy(MM)["request_rules"]["refund"]["auto_approve_max_vnd"] == 300000
-    assert load_policy(MM)["request_rules"]["discount"]["auto_approve_max_vnd"] == 100000  # untouched
+    assert _ws_file(env, MM, "policy.yaml").read_text(encoding="utf-8") == policy_before  # never written
+    old_client = {**body, "approval_thresholds": [{"request_type": "refund", "auto_approve_max_vnd": 1}]}
+    assert client.put("/api/v1/portal/business", headers=mm, json=old_client).status_code == 422
 
     bad = client.put("/api/v1/portal/business", headers=mm, json={**body, "hotline": "gọi em nha"})
     assert bad.status_code == 422
@@ -650,6 +652,42 @@ def test_eval_dashboard_reads_runner_output(client, mm, env):
     assert detail["suites"][0]["checks"][0]["value"] == 0.95
     assert "case data" not in json.dumps(detail)  # aggregates only
     assert client.get("/api/v1/portal/evals/..%2F..%2Fetc/x", headers=mm).status_code == 404
+
+
+def test_review_triggers_default_to_all_and_save_per_workspace(client, mm, iv, env):
+    from core.config import ReviewTrigger, load_agent_config
+
+    all_five = ["complaint", "refund_return", "human_request", "angry", "ungrounded_facts"]
+    cur = client.get("/api/v1/portal/business", headers=mm).json()
+    assert cur["review_triggers"] == all_five  # nothing in agent.yaml: all on
+
+    body = {k: v for k, v in cur.items() if k != "api_profile"}
+    res = client.put(
+        "/api/v1/portal/business", headers=mm, json={**body, "review_triggers": ["angry", "complaint", "angry"]}
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["review_triggers"] == ["complaint", "angry"]  # deduplicated, fixed order
+    assert "review_triggers: [complaint, angry]" in _ws_file(env, MM, "agent.yaml").read_text(encoding="utf-8")
+    assert load_agent_config(MM).review_triggers == {ReviewTrigger.COMPLAINT, ReviewTrigger.ANGRY}
+    assert client.get("/api/v1/portal/business", headers=iv).json()["review_triggers"] == all_five  # other ws
+
+    assert client.put("/api/v1/portal/business", headers=mm, json={**body, "review_triggers": []}).status_code == 200
+    assert load_agent_config(MM).review_triggers == frozenset()
+    # Left out (older client): the stored choice is kept.
+    assert client.put("/api/v1/portal/business", headers=mm, json=body | {"review_triggers": None}).status_code == 200
+    assert load_agent_config(MM).review_triggers == frozenset()
+    bad = client.put("/api/v1/portal/business", headers=mm, json={**body, "review_triggers": ["vip"]})
+    assert bad.status_code == 422
+
+
+def test_line_editor_replaces_a_block_list_and_writes_lists_on_one_line():
+    from services.portal_settings import set_yaml_keys
+
+    text = "# owner note\nreview_triggers:\n  - complaint\n  - angry\nstaff_hours: 08:00-21:00\n"
+    out = set_yaml_keys(text, {"review_triggers": ["human_request"]})
+    assert out == "# owner note\nreview_triggers: [human_request]\nstaff_hours: 08:00-21:00\n"
+    off = set_yaml_keys(text, {"review_triggers": None})
+    assert yaml.safe_load(off) == {"staff_hours": "08:00-21:00"}
 
 
 def test_sample_agent_yaml_round_trips_through_line_editor():

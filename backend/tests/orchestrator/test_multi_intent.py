@@ -536,4 +536,6 @@ def test_multi_intent_degrades_gracefully_when_uc03_workspace_unavailable():
     assert orch.traces[-1]["retrieval"]["documents"][0]["doc_id"] == "san-pham.md"
     assert orch.memory.load_state("mi-unavail").turn_count == 1
     humans, ais = _turn_messages(orch, "mi-unavail")
-    assert len(humans) == 1 and len(ais) == 1 and ais[0].content == res.reply
+    assert len(humans) == 1 and len(ais) == 1
+    # Memory masks every phone number, the published hotline / Zalo in the maintenance reply included.
+    assert ais[0].content.startswith(WORKSPACE_UNAVAILABLE_REPLY) and "tulip vàng" in ais[0].content

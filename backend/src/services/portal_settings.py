@@ -6,8 +6,10 @@ without a redeploy:
 - widget.json     public, shown to customers: brand_name, assistant_name, greeting, hotline, zalo,
                   public_key, allowed_domains (checked by /chat/widget-config on every widget load)
 - brand_voice.md  brand voice (UC-02 / UC-03 prompts, UC-08 reviewer)
-- agent.yaml      staff_hours, kb_relevance_threshold, profile_retention_days (core/config.py WorkspaceAgentFile)
-- policy.yaml     request_rules.<type>.auto_approve_max_vnd (approval thresholds, read by the reviewer)
+- agent.yaml      staff_hours, kb_relevance_threshold, profile_retention_days, review_triggers
+                  (core/config.py WorkspaceAgentFile)
+
+policy.yaml (request rules, money approval thresholds) is read by the agent but no longer edited on the portal.
 
 agent.yaml is edited line by line so the owner's comments stay; every write is validated with the same schema
 the backend uses at startup, then written atomically (temp file + replace).
@@ -29,23 +31,20 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from business_api.contract import ENDPOINTS, BusinessMeta, Capability, Endpoint, RequestType
+from business_api.contract import ENDPOINTS, BusinessMeta, Capability, Endpoint
 from core.config import (
     AGENT_FILE,
     BRAND_VOICE_FILE,
     DEFAULT_BRAND_VOICE,
     META_FILE_NAME,
-    POLICY_FILE,
     WIDGET_FILE,
     WorkspaceAgentFile,
     load_agent_config,
-    load_policy,
     seal_secret,
     workspace_file,
 )
 from core.exceptions import BadRequestError, NotFoundError
 from schemas.portal_config import (
-    ApprovalThreshold,
     AssistantConfig,
     AssistantConfigView,
     BusinessApiCapabilitiesView,
@@ -60,6 +59,7 @@ from schemas.portal_config import (
     WidgetConfigUpdate,
     WidgetConfigView,
     has_ai_notice,
+    ordered_triggers,
 )
 from tools.api_client import BusinessApiClient
 from tools.langchain_tools import UC03_TOOLS
@@ -113,7 +113,17 @@ def new_public_key(workspace_id: str) -> str:
 
 
 def yaml_scalar_line(key: str, value: Any) -> str:
+    if isinstance(value, list):  # one line ("key: [a, b]"), so the file stays editable line by line
+        return f"{key}: {yaml.safe_dump(value, allow_unicode=True, default_flow_style=True).strip()}"
     return yaml.safe_dump({key: value}, allow_unicode=True, default_flow_style=False).strip()
+
+
+def _value_end(lines: list[str], start: int) -> int:
+    """Index after the value of the key on line `start`: a block list or mapping continues on indented / "- " lines."""
+    end = start + 1
+    while end < len(lines) and (lines[end].startswith((" ", "\t", "-")) and lines[end].strip()):
+        end += 1
+    return end
 
 
 def set_yaml_keys(text: str, updates: dict[str, Any]) -> str:
@@ -132,11 +142,12 @@ def set_yaml_keys(text: str, updates: dict[str, Any]) -> str:
         )
         if value is None:
             if active is not None:
-                lines[active] = "# " + lines[active]
+                end = _value_end(lines, active)
+                lines[active:end] = ["# " + line for line in lines[active:end]]
             continue
         new_line = yaml_scalar_line(key, value)
         if active is not None:
-            lines[active] = new_line
+            lines[active : _value_end(lines, active)] = [new_line]
         elif commented is not None:
             lines[commented] = new_line
         else:
@@ -217,21 +228,6 @@ def _api_profile(workspace_id: str) -> dict[str, Any]:
     }
 
 
-def _approval_thresholds(policy: dict[str, Any]) -> list[ApprovalThreshold]:
-    rules = policy.get("request_rules") or {}
-    out: list[ApprovalThreshold] = []
-    for request_type in RequestType:
-        rule = rules.get(request_type.value)
-        if isinstance(rule, dict):
-            out.append(
-                ApprovalThreshold(
-                    request_type=request_type,
-                    auto_approve_max_vnd=rule.get("auto_approve_max_vnd"),
-                )
-            )
-    return out
-
-
 def get_business_config(workspace_id: str) -> BusinessConfigView:
     widget = read_widget_file(workspace_id)
     cfg = load_agent_config(workspace_id)
@@ -242,36 +238,24 @@ def get_business_config(workspace_id: str) -> BusinessConfigView:
         zalo=widget.get("zalo") or None,
         kb_relevance_threshold=cfg.kb_relevance_threshold,
         profile_retention_days=cfg.profile_retention_days,
-        approval_thresholds=_approval_thresholds(load_policy(workspace_id)),
+        review_triggers=ordered_triggers(cfg.review_triggers),
         api_profile=api_profile,
     )
 
 
 def save_business_config(workspace_id: str, cfg: BusinessConfig) -> BusinessConfigView:
-    update_agent_file(
-        workspace_id,
-        {
-            "kb_relevance_threshold": cfg.kb_relevance_threshold,
-            "profile_retention_days": cfg.profile_retention_days,
-        },
-    )
+    updates: dict[str, Any] = {
+        "kb_relevance_threshold": cfg.kb_relevance_threshold,
+        "profile_retention_days": cfg.profile_retention_days,
+    }
+    if cfg.review_triggers is not None:
+        updates["review_triggers"] = [t.value for t in cfg.review_triggers]
+    update_agent_file(workspace_id, updates)
     widget = read_widget_file(workspace_id)
     widget["brand_name"] = cfg.brand_name
     widget["hotline"] = cfg.hotline or ""
     widget["zalo"] = cfg.zalo or ""
     write_widget_file(workspace_id, widget)
-
-    if cfg.approval_thresholds:
-        policy = load_policy(workspace_id)
-        rules = policy.setdefault("request_rules", {})
-        for item in cfg.approval_thresholds:
-            rule = rules.setdefault(item.request_type.value, {})
-            rule["auto_approve_max_vnd"] = item.auto_approve_max_vnd
-            rule.setdefault("agent_may_promise", False)
-        _write_atomic(
-            _path(workspace_id, POLICY_FILE),
-            yaml.safe_dump(policy, allow_unicode=True, sort_keys=False),
-        )
     return get_business_config(workspace_id)
 
 

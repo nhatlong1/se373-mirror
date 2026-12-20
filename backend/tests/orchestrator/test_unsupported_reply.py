@@ -33,6 +33,7 @@ STOCK = {"label": "hoa tươi"}
 # moc-mien-florist's widget.json (mock_apis/data) publishes both contacts.
 CONTACTS = "hotline 0292 3 868 186 / Zalo 0939 868 186"
 TICKET_REPLY = "Dạ em đã tạo phiếu hỗ trợ TK-0001, nhân viên sẽ liên hệ anh/chị sớm ạ."
+MAINTENANCE = f"{WORKSPACE_UNAVAILABLE_REPLY} Anh/chị cũng có thể liên hệ {CONTACTS} ạ."
 
 
 def _meta(**groups: Any) -> BusinessMeta:
@@ -330,7 +331,7 @@ def test_unreadable_meta_gets_the_maintenance_reply_not_unsupported():
     res = orch.handle("Kiểm tra giúp em đơn MM10001", "meta-down-1")
 
     assert not uc03.calls
-    assert res.reply == WORKSPACE_UNAVAILABLE_REPLY
+    assert res.reply == MAINTENANCE
     assert "chưa hỗ trợ" not in res.reply
     assert orch.traces[-1]["unsupported"]["reason"] == "workspace_unavailable"
     # The maintenance reply asks for a phone number too: the next one opens a ticket.
@@ -348,7 +349,7 @@ def test_unreadable_meta_next_to_a_complaint_still_lets_uc03_open_the_ticket():
 
     assert len(uc03.calls) == 1
     assert "yêu cầu tra cứu đơn hàng: chat chưa xử lý được" in uc03.calls[0]["intent_hint"]
-    assert res.reply == f"{TICKET_REPLY}\n\n{WORKSPACE_UNAVAILABLE_REPLY}"
+    assert res.reply == f"{TICKET_REPLY}\n\n{MAINTENANCE}"
     assert "chưa hỗ trợ" not in res.reply
 
 

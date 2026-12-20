@@ -3,14 +3,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
-import { ApprovalThreshold, BusinessApiView, BusinessConfigView, RequestType } from "@/types/portalConfig";
+import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/portalConfig";
 import { BusinessApiCard } from "./BusinessApiCard";
 import { Field, LoadingRow, Notice, Panel, inputClass } from "./shared";
 
-const REQUEST_TYPES: { type: RequestType; label: string }[] = [
-  { type: "refund", label: "Hoàn tiền" },
-  { type: "exchange", label: "Đổi trả" },
-  { type: "discount", label: "Giảm giá / voucher" },
+/** Same order as ReviewTrigger in the backend; all on for a new workspace. */
+const REVIEW_TRIGGERS: { value: ReviewTrigger; label: string; hint: string }[] = [
+  { value: "complaint", label: "Khiếu nại", hint: "Khách phàn nàn về đơn hàng, dịch vụ" },
+  { value: "refund_return", label: "Hoàn tiền / đổi trả", hint: "Khách đòi hoàn tiền hoặc đổi trả hàng" },
+  { value: "human_request", label: "Yêu cầu gặp nhân viên", hint: "Khách muốn nói chuyện với người thật" },
+  { value: "angry", label: "Khách bức xúc", hint: "Tin nhắn của khách rất gay gắt" },
+  { value: "ungrounded_facts", label: "Dữ liệu chưa khớp hệ thống", hint: "Câu trả lời có số liệu không khớp kết quả tra cứu" },
 ];
 const PHONE_CHARS = "0123456789 +.-()";
 
@@ -19,12 +22,6 @@ function phoneError(value: string | null): string | undefined {
   if ([...value.trim()].some((ch) => !PHONE_CHARS.includes(ch))) return "Chỉ gồm chữ số, khoảng trắng và + . - ( )";
   if ([...value].filter((ch) => ch >= "0" && ch <= "9").length < 8) return "Cần ít nhất 8 chữ số";
   return undefined;
-}
-
-function withAllTypes(list: ApprovalThreshold[]): ApprovalThreshold[] {
-  return REQUEST_TYPES.map(
-    ({ type }) => list.find((t) => t.request_type === type) ?? { request_type: type, auto_approve_max_vnd: null }
-  );
 }
 
 export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
@@ -36,8 +33,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
   const reloadBusiness = useCallback(async () => {
-    const cfg = await portalConfigService.getBusiness(workspaceId);
-    setForm({ ...cfg, approval_thresholds: withAllTypes(cfg.approval_thresholds) });
+    setForm(await portalConfigService.getBusiness(workspaceId));
   }, [workspaceId]);
 
   useEffect(() => {
@@ -47,7 +43,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     setApiView(null);
     portalConfigService
       .getBusiness(workspaceId)
-      .then((cfg) => !cancelled && setForm({ ...cfg, approval_thresholds: withAllTypes(cfg.approval_thresholds) }))
+      .then((cfg) => !cancelled && setForm(cfg))
       .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
       .finally(() => !cancelled && setLoading(false));
     // The Business API block is independent: a failure here must not block the main form.
@@ -77,12 +73,12 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   if (!form) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
 
   const update = (patch: Partial<BusinessConfigView>) => setForm({ ...form, ...patch });
-  const setThreshold = (type: RequestType, value: number | null) =>
-    update({
-      approval_thresholds: form.approval_thresholds.map((t) =>
-        t.request_type === type ? { ...t, auto_approve_max_vnd: value } : t
-      ),
-    });
+  const toggleTrigger = (value: ReviewTrigger, on: boolean) => {
+    const chosen = new Set(form.review_triggers);
+    if (on) chosen.add(value);
+    else chosen.delete(value);
+    update({ review_triggers: REVIEW_TRIGGERS.map((t) => t.value).filter((v) => chosen.has(v)) });
+  };
 
   const save = async () => {
     setSaving(true);
@@ -94,10 +90,13 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
         zalo: form.zalo?.trim() || null,
         kb_relevance_threshold: form.kb_relevance_threshold,
         profile_retention_days: form.profile_retention_days,
-        approval_thresholds: form.approval_thresholds,
+        review_triggers: form.review_triggers,
       });
-      setForm({ ...saved, approval_thresholds: withAllTypes(saved.approval_thresholds) });
-      setNotice({ kind: "success", text: "Đã lưu. Agent dùng ngưỡng mới từ câu hỏi kế tiếp; widget hiện tên và hotline mới ở lần tải sau." });
+      setForm(saved);
+      setNotice({
+        kind: "success",
+        text: "Đã lưu. Agent dùng ngưỡng và điều kiện duyệt mới từ câu hỏi kế tiếp; widget hiện tên, hotline, Zalo mới ở lần tải sau.",
+      });
     } catch (e: unknown) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -110,7 +109,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
       <BusinessApiCard key={workspaceId} workspaceId={workspaceId} view={apiView} onViewChange={setApiView} onSynced={reloadBusiness} />
       <Panel
         title="Cấu hình doanh nghiệp & ngưỡng"
-        description="Thông tin hiển thị cho khách và các ngưỡng chủ doanh nghiệp tự đặt: độ liên quan của kho tri thức, hạn lưu hồ sơ khách, ngưỡng duyệt yêu cầu liên quan tới tiền."
+        description="Thông tin hiển thị cho khách (hotline, Zalo dùng trong mọi câu mời liên hệ nhân viên), độ liên quan của kho tri thức, hạn lưu hồ sơ khách và các trường hợp cần nhân viên duyệt câu trả lời."
         actions={
           <Button onClick={save} disabled={saving || Object.keys(errors).length > 0}>
             {saving ? "Đang lưu..." : "Lưu cấu hình"}
@@ -175,45 +174,31 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
             </Field>
           </div>
 
-          <div>
-            <div className="text-xs font-semibold text-ink mb-1">Ngưỡng duyệt yêu cầu liên quan tới tiền</div>
+          <fieldset>
+            <legend className="text-xs font-semibold text-ink mb-1">Duyệt phản hồi trước khi gửi khách</legend>
             <p className="text-[11px] text-ink-mute mb-2">
-              Yêu cầu có giá trị vượt ngưỡng luôn phải chờ nhân viên duyệt; để trống = mọi yêu cầu đều chờ duyệt. Trợ lý không bao giờ tự hứa tiền/ưu đãi; bước kiểm duyệt sẽ đối chiếu với chính sách này.
+              Câu trả lời rơi vào trường hợp đang bật sẽ chờ nhân viên duyệt rồi mới tới khách (trong lúc đó khách nhận câu báo cần nhân viên xem lại). Tắt hết = trợ lý trả lời ngay.
             </p>
-            <div className="overflow-hidden rounded-lg border border-edgeHair">
-              <table className="w-full text-sm">
-                <thead className="bg-surface-subtle text-xs text-ink-soft">
-                  <tr>
-                    <th className="text-left px-3 py-2 font-medium">Loại yêu cầu</th>
-                    <th className="text-left px-3 py-2 font-medium">Ngưỡng (VND)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {REQUEST_TYPES.map(({ type, label }) => {
-                    const value = form.approval_thresholds.find((t) => t.request_type === type)?.auto_approve_max_vnd ?? null;
-                    return (
-                      <tr key={type} className="border-t border-edgeHair">
-                        <td className="px-3 py-2 text-ink">
-                          {label} <span className="text-[10px] font-mono text-ink-mute">{type}</span>
-                        </td>
-                        <td className="px-3 py-2">
-                          <input
-                            type="number"
-                            min={0}
-                            step={10000}
-                            placeholder="Luôn cần nhân viên duyệt"
-                            className={`${inputClass} !w-56`}
-                            value={value ?? ""}
-                            onChange={(e) => setThreshold(type, e.target.value === "" ? null : Math.max(0, Number(e.target.value)))}
-                          />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="grid sm:grid-cols-2 gap-2">
+              {REVIEW_TRIGGERS.map(({ value, label, hint }) => (
+                <label
+                  key={value}
+                  className="flex items-start gap-2 rounded-lg border border-edgeHair px-3 py-2 cursor-pointer hover:border-edgeStrong"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 accent-[color:var(--accent)]"
+                    checked={form.review_triggers.includes(value)}
+                    onChange={(e) => toggleTrigger(value, e.target.checked)}
+                  />
+                  <span>
+                    <span className="block text-sm text-ink">{label}</span>
+                    <span className="block text-[11px] text-ink-mute">{hint}</span>
+                  </span>
+                </label>
+              ))}
             </div>
-          </div>
+          </fieldset>
         </div>
       </Panel>
     </div>

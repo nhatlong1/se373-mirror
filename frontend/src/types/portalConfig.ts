@@ -14,12 +14,8 @@ export interface AssistantConfigView extends AssistantConfig {
 }
 
 // S7
-export type RequestType = "refund" | "exchange" | "discount";
-
-export interface ApprovalThreshold {
-  request_type: RequestType;
-  auto_approve_max_vnd: number | null;
-}
+/** What sends a reply to staff review before the customer sees it (backend core/config.py ReviewTrigger). */
+export type ReviewTrigger = "complaint" | "refund_return" | "human_request" | "angry" | "ungrounded_facts";
 
 export interface ApiProfile {
   name?: string | null;
@@ -34,7 +30,7 @@ export interface BusinessConfig {
   zalo: string | null;
   kb_relevance_threshold: number;
   profile_retention_days: number;
-  approval_thresholds: ApprovalThreshold[];
+  review_triggers: ReviewTrigger[];
 }
 
 export interface BusinessConfigView extends BusinessConfig {
