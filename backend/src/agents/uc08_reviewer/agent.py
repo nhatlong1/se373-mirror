@@ -37,7 +37,7 @@ from security.agent_guard import detect_sensitive_pii
 from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts, grounding_evidence
 from tools.money_guard import clauses, find_money_promises
 from tools.workspace import workspace_urls
-from utils.pii_mask import detect_pii
+from utils.pii_mask import detect_pii, is_workspace_public_entity
 from utils.text import contains_phrase, fold, words
 
 from .permissions import (
@@ -130,12 +130,30 @@ def _find_exact_slice(draft: str, needle: str) -> str | None:
 
 
 def _is_already_masked(text: str) -> bool:
-    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[REDACTED_PHONE]`).
+    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[SĐT]`, `[REDACTED_PHONE]`).
 
     A reviewer finding about such a span is a false positive: the customer sees no raw PII.
     """
     low = (text or "").lower()
-    return "xxx" in low or "***" in low or "[redacted" in low or "…" in low
+    return (
+        "xxx" in low
+        or "***" in low
+        or "[redacted" in low
+        or "…" in low
+        or any(
+            tag in low
+            for tag in (
+                "[sđt]",
+                "[cccd]",
+                "[tài khoản]",
+                "[bí mật]",
+                "[email]",
+                "[địa chỉ]",
+                "[tên]",
+                "[thông tin bảo mật]",
+            )
+        )
+    )
 
 
 def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
@@ -715,6 +733,8 @@ class ReviewerAgent:
                     span_text = draft[start_pos : end_pos + ws_len + tok_len]
             if span_text.upper() in business_codes:
                 continue
+            if is_workspace_public_entity(ctx.workspace_id, span_text, label=str(lbl or "")):
+                continue
             if lbl in ("private_phone", "cccd", "account_number") and sum(ch.isdigit() for ch in span_text) < 8:
                 continue
             if lbl in ("private_phone", "cccd", "account_number", "secret") and span_text in draft:
@@ -746,6 +766,8 @@ class ReviewerAgent:
             for val in values:
                 exact_val = _find_exact_slice(draft, val)
                 if not exact_val or exact_val.upper() in business_codes:
+                    continue
+                if is_workspace_public_entity(ctx.workspace_id, exact_val, label=lbl):
                     continue
                 val_idx = draft.find(exact_val)
                 if val_idx > 0 and draft[val_idx - 1].isalpha():
@@ -781,6 +803,8 @@ class ReviewerAgent:
         for raw_tok in draft.replace(".", " ").replace(",", " ").replace(":", " ").split():
             tok = raw_tok.strip("()[]{}\"'")
             if len(tok) == 10 and tok.startswith("0") and tok.isdigit() and tok in draft:
+                if is_workspace_public_entity(ctx.workspace_id, tok, label="private_phone"):
+                    continue
                 findings.append(
                     ReviewFinding(
                         rule="safety",

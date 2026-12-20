@@ -17,7 +17,7 @@ from security.constants import (
     REDACTED_SECRET,
 )
 from security.pii_mask import (
-    _SPECIAL_PATTERNS,
+    _apply_special_patterns,
     mask_sensitive_payload,
     mask_text_comprehensive,
 )
@@ -28,7 +28,7 @@ _logger = logging.getLogger("bizcare.security.hook")
 
 
 def mask_profile_value(value: Any) -> Any:
-    """Mask sensitive credentials (CCCD, card, password, OTP, secrets) using PII-Tracer model while keeping profile names/services intact."""
+    """Mask sensitive credentials (CCCD, card, password, OTP, secrets) while keeping profile names/services intact."""
     if not isinstance(value, str):
         return value
 
@@ -37,20 +37,14 @@ def mask_profile_value(value: Any) -> Any:
 
     spans = detect_pii(value)
     credential_spans = [
-        s
-        for s in spans
-        if s.get("label") in {"cccd", "account_number", "secret", "private_phone", "private_email"}
+        s for s in spans if s.get("label") in {"cccd", "account_number", "secret", "private_phone", "private_email"}
     ]
 
     masked = value
     if credential_spans:
         for s in sorted(credential_spans, key=lambda x: -x["start"]):
             lbl = s.get("label", "")
-            rep = (
-                REDACTED_CCCD
-                if lbl == "cccd"
-                else (REDACTED_CARD if lbl == "account_number" else REDACTED_SECRET)
-            )
+            rep = REDACTED_CCCD if lbl == "cccd" else (REDACTED_CARD if lbl == "account_number" else REDACTED_SECRET)
             masked = masked[: s["start"]] + rep + masked[s["end"] :]
     else:
         # Check raw CCCD / card token using postprocess from pii_tracer_client
@@ -63,12 +57,11 @@ def mask_profile_value(value: Any) -> Any:
             digits = "".join(ch for ch in stripped if ch.isdigit())
             if len(digits) in range(13, 20) and not stripped.startswith("0"):
                 return REDACTED_CARD
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
 
-    # Developer tokens / secret keys that supplement the NLP entity model
-    for pattern, rep in _SPECIAL_PATTERNS:
-        masked = pattern.sub(rep, masked)
+    # Developer tokens / secret keys / passwords / OTPs that supplement the NLP entity model
+    masked = _apply_special_patterns(masked)
 
     return masked
 
@@ -87,7 +80,13 @@ class PiiSecurityHook:
             cls._instance = PiiSecurityHook()
         return cls._instance
 
-    def sanitize(self, payload: Any, target: PersistenceTarget) -> Any:
+    def sanitize(
+        self,
+        payload: Any,
+        target: PersistenceTarget,
+        *,
+        workspace_id: str | None = None,
+    ) -> Any:
         """Single centralized entrypoint for all writes into persistent media."""
         if payload is None:
             return None
@@ -106,15 +105,22 @@ class PiiSecurityHook:
                         mask_profile_value(s) for s in cleaned["preferred_services"] if isinstance(s, str)
                     ]
                 if "attributes" in cleaned and isinstance(cleaned["attributes"], dict):
-                    cleaned["attributes"] = {
-                        k: mask_profile_value(v) for k, v in cleaned["attributes"].items()
-                    }
+                    cleaned["attributes"] = {k: mask_profile_value(v) for k, v in cleaned["attributes"].items()}
                 return cleaned
 
+        normalize_placeholders = target == "trace"
         if isinstance(payload, str):
-            return mask_text_comprehensive(payload)
+            return mask_text_comprehensive(
+                payload,
+                workspace_id=workspace_id,
+                normalize_placeholders=normalize_placeholders,
+            )
 
-        return mask_sensitive_payload(payload)
+        return mask_sensitive_payload(
+            payload,
+            workspace_id=workspace_id,
+            normalize_placeholders=normalize_placeholders,
+        )
 
     @property
     def total_intercepts(self) -> int:
@@ -139,9 +145,9 @@ def mask_for_checkpoint(payload: Any) -> Any:
     return get_security_hook().sanitize(payload, "checkpoint")
 
 
-def mask_for_trace(payload: Any) -> Any:
+def mask_for_trace(payload: Any, *, workspace_id: str | None = None) -> Any:
     """Centralized sanitization for writing to run traces."""
-    return get_security_hook().sanitize(payload, "trace")
+    return get_security_hook().sanitize(payload, "trace", workspace_id=workspace_id)
 
 
 def mask_for_log(payload: Any) -> Any:
