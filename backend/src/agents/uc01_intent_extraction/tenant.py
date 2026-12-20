@@ -1,7 +1,9 @@
 """
 Business (tenant) profile for UC-01, built entirely from the `GET /meta` endpoint of the Business API standard.
 
-UC-01 contains no business-specific hardcoded logic. The business name, industry, labels such as "order" or "appointment", sample codes, branches, and business operation categories are all retrieved from `/meta` (`business_api/contract.py: BusinessMeta`).
+UC-01 contains no business-specific hardcoded logic. The business name, industry, labels such as "order" or
+"appointment", sample codes, branches, and business operation categories are all retrieved from `/meta`
+(`business_api/contract.py: BusinessMeta`).
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from dataclasses import dataclass, field
 
 from business_api.contract import BusinessMeta
 from tools.workspace import load_workspace
+from utils.clock import DEFAULT_TIMEZONE
 
 from .schemas import Intent
 
@@ -28,6 +31,7 @@ class TenantProfile:
     locations: tuple[tuple[str, str], ...] = ()  # (id, tên)
     has_stock: bool = False
     request_types: tuple[str, ...] = ()
+    timezone: str = DEFAULT_TIMEZONE  # /meta timezone: "today" and dates follow the business's calendar
     extra: dict = field(default_factory=dict, compare=False)
 
     @classmethod
@@ -43,6 +47,7 @@ class TenantProfile:
             locations=tuple((loc.id, loc.name) for loc in meta.locations),
             has_stock=meta.stock is not None,
             request_types=tuple(str(t.value) for t in meta.request_types),
+            timezone=meta.timezone,
         )
 
     # ---- khả năng của tiệm ----------------------------------------------------------------
@@ -66,7 +71,8 @@ class TenantProfile:
 
     # ---- định dạng mã: suy ra từ mã mẫu trong /meta ------------------------------------------
     def code_pattern(self, kind: str) -> re.Pattern[str] | None:
-        """A valid order/booking code = the same letter prefix (first 2 characters of the sample code) + 2-12 letters/digits.
+        """A valid order/booking code = the same letter prefix (first 2 characters of the sample code)
+        + 2-12 letters/digits.
 
         E.g. sample code MM10001 -> ^MM[A-Z0-9]{2,12}$; BKS001 -> ^BK[A-Z0-9]{2,12}$ (accepts BK/BKS/BKF).
         If nothing can be inferred, return None (no check; let the API decide).

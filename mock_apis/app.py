@@ -240,6 +240,11 @@ def create_app(
         response_model_exclude_none=True,
     )
     def list_available_slots(body: ListAvailableSlotsIn):
+        if body.date < store.now.date():
+            raise ContractError(
+                ErrorCode.INVALID_INPUT,
+                f"Ngày {body.date:%d/%m/%Y} đã qua, vui lòng chọn từ hôm nay ({store.now:%d/%m/%Y}) trở đi.",
+            )
         slots = rules.slots_for_day(store, body.date, body.service_id, body.location_id, body.resource_id)
         return ListAvailableSlotsOut(date=body.date, slots=slots)
 
