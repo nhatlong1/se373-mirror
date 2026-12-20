@@ -2,6 +2,7 @@
 
 import React from "react";
 import { UI_TEXT } from "@/config/constants";
+import { resolveChatTitle } from "@/config/workspaces";
 import { cn } from "@/utils";
 import { WidgetHeader } from "./WidgetHeader";
 import { AiNoticeBanner } from "./AiNoticeBanner";
@@ -43,6 +44,8 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
     removeQueuedMessage,
   } = chatState;
 
+  const assistantDisplayName = resolveChatTitle(workspace);
+
   return (
     <section
       aria-label={UI_TEXT.CHAT_WINDOW_LABEL}
@@ -60,13 +63,23 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
       <div aria-hidden="true" className="h-[3px] w-full shrink-0 bg-[var(--widget-accent)]" />
       <WidgetHeader
         title={workspace.displayName}
+        assistantName={workspace.assistantName}
+        subtitle={
+          assistantDisplayName !== workspace.displayName ? workspace.displayName : undefined
+        }
         isOnline={true}
         onMinimize={onMinimize}
         onTalkToHuman={requestHumanEscalation}
         onNewChat={startNewChat}
       />
       <AiNoticeBanner />
-      <MessageList messages={messages} isLoading={isLoading} typingStatus={typingStatus} />
+      <MessageList
+        messages={messages}
+        isLoading={isLoading}
+        typingStatus={typingStatus}
+        assistantName={assistantDisplayName}
+        onConfirmAction={sendMessage}
+      />
       <QuickReplies
         menuItems={workspace.quickMenu || []}
         onSelect={sendMessage}

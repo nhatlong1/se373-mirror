@@ -1,20 +1,143 @@
 "use client";
 
 import React, { useState } from "react";
-import { ChevronDown, ChevronUp, ExternalLink, FileText } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, ExternalLink, FileText, X } from "lucide-react";
 import { ChatCitation, ChatMessage } from "@/types";
 import { formatMessageTime } from "@/utils";
 
+const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
+
 /**
- * LLM hay trả lời bằng markdown nhẹ: hiển thị **đậm**, bỏ dấu `code`, không render HTML.
+ * LLM hay trả lời bằng markdown nhẹ: hiển thị **đậm**, bỏ dấu `code`, tuyệt đối không render HTML thô.
  */
 function renderInline(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
     part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
-      <strong key={i}>{part.slice(2, -2)}</strong>
+      <strong key={i} className="font-semibold text-[#1E211B]">
+        {part.slice(2, -2)}
+      </strong>
     ) : (
       part.replace(/`([^`]+)`/g, "$1")
     )
+  );
+}
+
+type FormattedBlock =
+  | { type: "paragraph"; lines: string[] }
+  | { type: "ul"; items: string[] }
+  | { type: "ol"; items: string[] };
+
+const BULLET_LINE_RE = /^\s*(?:[-*•])\s+(.+)$/;
+const ORDERED_LINE_RE = /^\s*\d+[.)]\s+(.+)$/;
+
+/**
+ * Tách nội dung trợ lý thành các khối paragraph, danh sách bullet (- / *) và danh sách đánh số (1.)
+ * hoàn toàn bằng React nodes — không dùng dangerouslySetInnerHTML nên mọi thẻ HTML thô đều bị escape an toàn.
+ */
+function parseFormattedBlocks(raw: string): FormattedBlock[] {
+  const normalized = raw.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return [];
+
+  const blocks: FormattedBlock[] = [];
+  const lines = normalized.split("\n");
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      // Dòng trống tách đoạn văn hoặc danh sách
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === "paragraph" && last.lines.length > 0) {
+        blocks.push({ type: "paragraph", lines: [] });
+      } else if (last && (last.type === "ul" || last.type === "ol")) {
+        blocks.push({ type: "paragraph", lines: [] });
+      }
+      continue;
+    }
+
+    const bulletMatch = BULLET_LINE_RE.exec(line);
+    if (bulletMatch) {
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === "ul") {
+        last.items.push(bulletMatch[1].trim());
+      } else {
+        if (last && last.type === "paragraph" && last.lines.length === 0) blocks.pop();
+        blocks.push({ type: "ul", items: [bulletMatch[1].trim()] });
+      }
+      continue;
+    }
+
+    const orderedMatch = ORDERED_LINE_RE.exec(line);
+    if (orderedMatch) {
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === "ol") {
+        last.items.push(orderedMatch[1].trim());
+      } else {
+        if (last && last.type === "paragraph" && last.lines.length === 0) blocks.pop();
+        blocks.push({ type: "ol", items: [orderedMatch[1].trim()] });
+      }
+      continue;
+    }
+
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === "paragraph") {
+      last.lines.push(trimmed);
+    } else {
+      blocks.push({ type: "paragraph", lines: [trimmed] });
+    }
+  }
+
+  return blocks.filter((b) => (b.type === "paragraph" ? b.lines.length > 0 : b.items.length > 0));
+}
+
+function renderFormattedText(text: string): React.ReactNode {
+  const blocks = parseFormattedBlocks(text);
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="space-y-2 whitespace-normal">
+      {blocks.map((block, blockIdx) => {
+        if (block.type === "ul") {
+          return (
+            <ul
+              key={blockIdx}
+              className="list-disc space-y-1 pl-4 text-[13.5px] leading-[1.55] marker:text-[#8A8377]"
+            >
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx} className="pl-0.5">
+                  {renderInline(item)}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        if (block.type === "ol") {
+          return (
+            <ol
+              key={blockIdx}
+              className="list-decimal space-y-1 pl-4 text-[13.5px] leading-[1.55] marker:font-medium marker:text-[#6F695F]"
+            >
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx} className="pl-0.5">
+                  {renderInline(item)}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+
+        return (
+          <p key={blockIdx} className="leading-[1.55]">
+            {block.lines.map((line, lineIdx) => (
+              <React.Fragment key={lineIdx}>
+                {lineIdx > 0 && <br />}
+                {renderInline(line)}
+              </React.Fragment>
+            ))}
+          </p>
+        );
+      })}
+    </div>
   );
 }
 
@@ -116,13 +239,28 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
 
 interface MessageBubbleProps {
   message: ChatMessage;
+  /** Tên trợ lý hiển thị làm nhãn người gửi cho tin nhắn của agent */
+  assistantName?: string;
+  /** True khi đây là tin nhắn mới nhất trong khung chat (chỉ tin cuối mới hiện nút xác nhận) */
+  isLatest?: boolean;
+  /** Vô hiệu hóa nút xác nhận khi widget đang gửi request */
+  isSubmitting?: boolean;
+  /** Callback gửi nội dung xác nhận / từ chối khi khách bấm nút */
+  onConfirmAction?: (actionText: string) => void;
 }
 
 /**
  * Customer messages use a deep ink bubble; agent messages read like a small
  * written note on white paper. System notices stay as a quiet accent line.
  */
-export function MessageBubble({ message }: MessageBubbleProps) {
+export function MessageBubble({
+  message,
+  assistantName,
+  isLatest = true,
+  isSubmitting = false,
+  onConfirmAction,
+}: MessageBubbleProps) {
+  const [actionDismissed, setActionDismissed] = useState(false);
   const isUser = message.sender === "user";
   const isSystem = message.sender === "system";
 
@@ -139,17 +277,70 @@ export function MessageBubble({ message }: MessageBubbleProps) {
   const time = formatMessageTime(message.timestamp);
   const citations = !isUser && message.citations && message.citations.length > 0 ? message.citations : [];
   const bodyText = citations.length > 0 ? stripPlainCitationsFooter(message.text) : message.text;
+  const showConfirmationActions =
+    !isUser &&
+    Boolean(message.awaiting_confirmation) &&
+    isLatest &&
+    Boolean(onConfirmAction) &&
+    !actionDismissed;
+  const confirmationActions =
+    message.confirmation_actions && message.confirmation_actions.length > 0
+      ? message.confirmation_actions
+      : DEFAULT_CONFIRMATION_ACTIONS;
+
+  const handleConfirmClick = (label: string) => {
+    if (actionDismissed || isSubmitting || !onConfirmAction) return;
+    setActionDismissed(true);
+    onConfirmAction(label);
+  };
 
   return (
     <div className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
+      {!isUser && assistantName?.trim() && (
+        <span className="mb-1 px-1 text-[10.5px] font-semibold tracking-[-0.01em] text-[#6F695F] select-none">
+          {assistantName.trim()}
+        </span>
+      )}
       <div
-        className={`max-w-[84%] whitespace-pre-line break-words px-3.5 py-2.5 text-[13.5px] leading-[1.55] ${
+        className={`max-w-[84%] break-words px-3.5 py-2.5 text-[13.5px] leading-[1.55] ${
           isUser
-            ? "rounded-[18px] rounded-br-[6px] bg-[#23261F] text-[#FBF9F4] shadow-[0_3px_10px_-4px_rgba(35,38,31,0.35)]"
+            ? "whitespace-pre-line rounded-[18px] rounded-br-[6px] bg-[#23261F] text-[#FBF9F4] shadow-[0_3px_10px_-4px_rgba(35,38,31,0.35)]"
             : "rounded-[18px] rounded-bl-[6px] border border-[#E7E1D5] bg-white text-[#2B2E28] shadow-[0_1px_2px_rgba(35,38,31,0.04)]"
         }`}
       >
-        <div>{isUser ? bodyText : renderInline(bodyText)}</div>
+        <div>{isUser ? bodyText : renderFormattedText(bodyText)}</div>
+
+        {showConfirmationActions && (
+          <div
+            role="group"
+            aria-label="Xác nhận hành động"
+            className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[#ECE7DC] pt-2.5"
+          >
+            {confirmationActions.map((label, idx) => {
+              const isReject = label.toLowerCase().includes("không");
+              return (
+                <button
+                  key={`${label}-${idx}`}
+                  type="button"
+                  disabled={isSubmitting || actionDismissed}
+                  onClick={() => handleConfirmClick(label)}
+                  className={
+                    isReject
+                      ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DED8CC] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#4D483F] transition-colors hover:border-[#B52E27] hover:bg-[#FDF4F3] hover:text-[#B52E27] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B52E27]/30 disabled:cursor-not-allowed disabled:opacity-50"
+                      : "inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--widget-accent)] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-xs transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)] focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+                  }
+                >
+                  {isReject ? (
+                    <X className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" strokeWidth={2.4} aria-hidden="true" />
+                  )}
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {citations.length > 0 && (
           <div className="mt-2.5 whitespace-normal border-t border-[#ECE7DC] pt-2">

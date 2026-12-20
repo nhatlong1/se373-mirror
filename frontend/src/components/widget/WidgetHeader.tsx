@@ -6,6 +6,10 @@ import { UI_TEXT } from "@/config/constants";
 
 interface WidgetHeaderProps {
   title: string;
+  /** Tên trợ lý AI cấu hình trên Portal — được ưu tiên hiển thị làm tiêu đề chính */
+  assistantName?: string;
+  /** Dòng phụ hiển thị tên doanh nghiệp khi tiêu đề chính là tên trợ lý */
+  subtitle?: string;
   isOnline: boolean;
   onMinimize: () => void;
   onTalkToHuman: () => void;
@@ -28,32 +32,41 @@ function initialsOf(name: string): string {
  */
 export function WidgetHeader({
   title,
+  assistantName,
+  subtitle,
   isOnline,
   onMinimize,
   onTalkToHuman,
   onNewChat,
 }: WidgetHeaderProps) {
+  const displayTitle = assistantName?.trim() || title;
+  const statusLabel = isOnline ? UI_TEXT.ONLINE_STATUS : UI_TEXT.OFFLINE_STATUS;
+  const brandSubtitle =
+    subtitle?.trim() && subtitle.trim() !== displayTitle ? subtitle.trim() : null;
+
   return (
     <div className="flex select-none items-center justify-between gap-2 border-b border-[#E7E1D5] bg-[#FBF9F4] px-3.5 py-3">
       <div className="flex min-w-0 items-center gap-2.5">
         <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] ring-1 ring-[#E7E1D5]">
           <span className="text-[12px] font-bold tracking-tight text-[var(--widget-accent)]">
-            {initialsOf(title)}
+            {initialsOf(displayTitle)}
           </span>
         </div>
 
         <div className="min-w-0">
           <h3 className="truncate text-[15px] font-semibold leading-tight tracking-[-0.01em] text-[#23261F]">
-            {title}
+            {displayTitle}
           </h3>
-          <p className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[#6F695F]">
+          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] font-medium text-[#6F695F]">
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                 isOnline ? "bg-emerald-500" : "bg-stone-400"
               }`}
               aria-hidden="true"
             />
-            {isOnline ? UI_TEXT.ONLINE_STATUS : UI_TEXT.OFFLINE_STATUS}
+            <span className="truncate">
+              {brandSubtitle ? `${statusLabel} · ${brandSubtitle}` : statusLabel}
+            </span>
           </p>
         </div>
       </div>

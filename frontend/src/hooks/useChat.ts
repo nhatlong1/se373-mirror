@@ -26,11 +26,19 @@ export interface QueuedMessage {
   text: string;
 }
 
+const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
+
+interface CreateMessageExtras {
+  awaiting_confirmation?: boolean;
+  confirmation_actions?: string[];
+}
+
 function createMessage(
   sender: MessageSender,
   text: string,
   timestamp?: string,
-  citations?: ChatCitation[]
+  citations?: ChatCitation[],
+  extras?: CreateMessageExtras
 ): ChatMessage {
   const isValidTime = timestamp !== undefined && !Number.isNaN(Date.parse(timestamp));
   const msg: ChatMessage = {
@@ -42,7 +50,24 @@ function createMessage(
   if (citations && citations.length > 0) {
     msg.citations = citations;
   }
+  if (extras?.awaiting_confirmation) {
+    msg.awaiting_confirmation = true;
+    msg.confirmation_actions =
+      extras.confirmation_actions && extras.confirmation_actions.length > 0
+        ? extras.confirmation_actions
+        : DEFAULT_CONFIRMATION_ACTIONS;
+  }
   return msg;
+}
+
+function clearPendingConfirmations(prev: ChatMessage[]): ChatMessage[] {
+  let changed = false;
+  const next = prev.map((m) => {
+    if (!m.awaiting_confirmation) return m;
+    changed = true;
+    return { ...m, awaiting_confirmation: false };
+  });
+  return changed ? next : prev;
 }
 
 /**
@@ -99,8 +124,11 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
   const sendMessageMutation = useSendMessage({
     onSuccess: (response) => {
       setMessages((prev) => [
-        ...prev,
-        createMessage("agent", response.reply, response.timestamp, response.citations),
+        ...clearPendingConfirmations(prev),
+        createMessage("agent", response.reply, response.timestamp, response.citations, {
+          awaiting_confirmation: response.awaiting_confirmation,
+          confirmation_actions: response.confirmation_actions,
+        }),
       ]);
       const reviewId = response.review_id;
       if (response.review_status === "pending" && reviewId) {
@@ -207,8 +235,11 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
         return;
       }
 
-      // Optimistically display the user's message immediately
-      setMessages((prev) => [...prev, createMessage("user", trimmed)]);
+      // Optimistically display the user's message immediately and dismiss any prior confirmation buttons
+      setMessages((prev) => [
+        ...clearPendingConfirmations(prev),
+        createMessage("user", trimmed),
+      ]);
       inFlightRef.current = true;
 
       const payload: ChatRequestPayload = {
@@ -270,7 +301,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
       }
       if (item.answer) {
         setMessages((prev) => [
-          ...prev,
+          ...clearPendingConfirmations(prev),
           createMessage("user", item.label),
           createMessage("agent", item.answer!),
         ]);
