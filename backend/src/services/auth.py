@@ -741,6 +741,18 @@ class AuthService:
                 )
                 return cursor.fetchone() is not None
 
+    def workspace_role(self, user: User, workspace_id: str) -> str | None:
+        """The user's role inside this workspace (owner / staff), or None when not bound to it."""
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT role FROM user_workspaces WHERE user_id = ? AND workspace_id = ?",
+                    (user.user_id, workspace_id.strip()),
+                )
+                row = cursor.fetchone()
+                return str(row["role"]) if row is not None else None
+
     def list_workspace_staff(self, workspace_id: str) -> list[StaffMember]:
         """List all staff accounts bound to a single workspace."""
         ws_id = workspace_id.strip().lower()

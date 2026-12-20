@@ -9,7 +9,7 @@ import {
   TraceRunDetail as Detail,
   TraceRunSummary,
 } from "@/types/portalConfig";
-import { TraceRunDetail } from "./TraceRunDetail";
+import { TraceRunDetail, TraceFlagBadges } from "./TraceRunDetail";
 import { LoadingRow, Notice, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
 import { cn } from "@/utils";
 
@@ -375,8 +375,9 @@ export function TraceExplorerPanel({
                                         ↳ {r.reply_preview || "(chưa có câu trả lời)"}
                                       </span>
                                     </span>
-                                    <span className="shrink-0">
+                                    <span className="flex shrink-0 flex-wrap justify-end gap-1">
                                       <RunStatusPill status={r.status} />
+                                      <TraceFlagBadges flags={r.flags} />
                                     </span>
                                     <span className="w-14 shrink-0 text-right tabular-nums text-[11px] text-ink-soft">
                                       {formatLatency(r.latency_ms)}

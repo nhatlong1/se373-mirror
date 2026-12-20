@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { TraceRunDetail as Detail } from "@/types/portalConfig";
 import { TraceRunDetail } from "./TraceRunDetail";
@@ -73,5 +73,92 @@ describe("TraceRunDetail", () => {
     expect(screen.getByText(/Căn cứ/)).toBeInTheDocument();
     expect(screen.getByText(/Bản đã sửa/)).toBeInTheDocument();
     expect(screen.queryByText(/UC-\d/)).not.toBeInTheDocument();
+  });
+});
+
+describe("TraceRunDetail — chi tiết từng bước (Portal > Tiến trình)", () => {
+  const stepDetail: Detail = {
+    ...detail,
+    summary: { ...detail.summary, flags: ["staff_review", "tool_failed"] },
+    nodes: [
+      {
+        node: "classify",
+        latency_ms: 30,
+        status: "success",
+        scope: "workflow",
+        summary: { input: { message: "Hoa bị dập" }, output: { primary_intent: "complaint", sentiment: "negative" } },
+      },
+      {
+        node: "check_review",
+        latency_ms: 2,
+        status: "success",
+        scope: "workflow",
+        summary: { output: { needs_staff_review: true, reason: "Khiếu nại cần nhân viên xử lý" } },
+      },
+    ],
+    routing: [
+      { after: "classify", route: "uc03", reason: "Ý định chính 'complaint' cần tra cứu hệ thống của tiệm" },
+      { after: "check_review", route: "open_review", reason: "Cần nhân viên duyệt: Khiếu nại cần nhân viên xử lý" },
+    ],
+    retrieval: {
+      query: "giờ mở cửa",
+      documents: [
+        {
+          doc_id: "gio.md",
+          title: "Giờ mở cửa",
+          section: "Chi nhánh",
+          dense_score: 0.81,
+          fused_rank: 0,
+          chunk_index: 2,
+          source_url: "https://example.com/gio",
+          show_quote: false,
+        },
+      ],
+      citations: [],
+    },
+    tool_calls: [
+      { tool_name: "get_order", arguments: {}, output: { status: "api_unavailable", attempts: 3 }, latency_ms: 40, status: "success" },
+    ],
+    reviewer: { ...detail.reviewer, final_reply: "Câu sau kiểm duyệt" },
+  };
+
+  it("shows the warnings banner and badges for flagged runs", () => {
+    render(<TraceRunDetail detail={stepDetail} />);
+    expect(screen.getByText("Cần chú ý:")).toBeInTheDocument();
+    expect(screen.getByText("Chuyển nhân viên duyệt")).toBeInTheDocument();
+    expect(screen.getByText("Công cụ trả lỗi")).toBeInTheDocument();
+  });
+
+  it("opens steps that need attention and explains the branch taken", () => {
+    render(<TraceRunDetail detail={stepDetail} />);
+    // check_review needs staff review -> open by default, with its reason and branch
+    expect(screen.getByText("Cần nhân viên duyệt")).toBeInTheDocument();
+    expect(screen.getByText(/→ Rẽ sang: Chuyển nhân viên duyệt/)).toBeInTheDocument();
+    // classify is fine -> collapsed until clicked
+    expect(screen.queryByText("Hoa bị dập")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Phân loại ý định/ }));
+    expect(screen.getByText("Hoa bị dập")).toBeInTheDocument();
+    expect(screen.getByText(/→ Rẽ sang: Tra cứu & tạo ticket/)).toBeInTheDocument();
+  });
+
+  it("shows RAG query, rank, cosine, quote setting and source link", () => {
+    render(<TraceRunDetail detail={stepDetail} />);
+    expect(screen.getByText("giờ mở cửa")).toBeInTheDocument();
+    expect(screen.getByText("#1")).toBeInTheDocument();
+    expect(screen.getByText("0.81")).toBeInTheDocument();
+    expect(screen.getByText("ẩn")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Giờ mở cửa" })).toHaveAttribute("href", "https://example.com/gio");
+  });
+
+  it("highlights a failing tool with its result status and retries", () => {
+    render(<TraceRunDetail detail={stepDetail} />);
+    expect(screen.getByText("api_unavailable")).toBeInTheDocument();
+    expect(screen.getByText("gọi lại 2 lần")).toBeInTheDocument();
+  });
+
+  it("compares the draft before and after the reviewer", () => {
+    render(<TraceRunDetail detail={stepDetail} />);
+    expect(screen.getByText("Trước kiểm duyệt")).toBeInTheDocument();
+    expect(screen.getByText("Câu sau kiểm duyệt")).toBeInTheDocument();
   });
 });

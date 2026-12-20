@@ -242,7 +242,11 @@ export interface TraceRunSummary {
   reply_preview: string;
   /** Messenger only (P3-T12): did the answer reach the customer */
   delivery?: MessengerSendStatus | null;
+  /** Highlights worth a look (services/trace_explorer.py flags) */
+  flags?: TraceFlag[];
 }
+
+export type TraceFlag = "staff_review" | "uc08_blocked" | "uc08_revised" | "no_info" | "tool_failed" | "retried";
 
 export interface TraceDelivery {
   timestamp?: string;
@@ -265,6 +269,15 @@ export interface TraceNode {
   status?: string;
   scope: "workflow" | "uc03" | "staff_review";
   error?: string;
+  /** Short input / output of the step (agents/orchestrator/trace_steps.py) */
+  summary?: { input?: Record<string, unknown>; output?: Record<string, unknown> };
+}
+
+/** Branch the turn graph took at a fork, and why */
+export interface TraceRouting {
+  after: string;
+  route: string;
+  reason: string;
 }
 
 export interface TraceToolCall {
@@ -292,19 +305,37 @@ export interface TraceRetrievalDoc {
   section?: string;
   score?: number | null;
   chunk_text?: string;
+  /** Dense (cosine) similarity of the chunk */
+  dense_score?: number | null;
+  /** Sparse score, when the retriever returns one */
+  sparse_score?: number | null;
+  /** Zero-based position in the hybrid (dense + sparse, RRF) result before gating */
+  fused_rank?: number | null;
+  chunk_index?: number | null;
+  source_url?: string | null;
+  show_quote?: boolean | null;
 }
 
 export interface TraceRunDetail {
   summary: TraceRunSummary;
   workspace_id: string;
   nodes: TraceNode[];
+  routing?: TraceRouting[];
   classification: Record<string, unknown> | null;
   retrieval: {
     no_info?: boolean;
     reason?: string | null;
-    query?: string;
+    query?: string | null;
+    attempts?: number | null;
     documents?: TraceRetrievalDoc[];
-    citations?: { doc_id?: string; title?: string; section?: string; quote?: string }[];
+    citations?: {
+      doc_id?: string;
+      title?: string;
+      section?: string;
+      quote?: string;
+      source_url?: string | null;
+      show_quote?: boolean | null;
+    }[];
   } | null;
   tool_calls: TraceToolCall[];
   deliveries?: TraceDelivery[];

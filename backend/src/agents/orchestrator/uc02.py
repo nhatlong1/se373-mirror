@@ -102,21 +102,30 @@ class FaqAnswerer:
         enriched_citations = dedupe_citations(citations, source_urls, show_quote_map) if citations else []
         reply = str(out.get("reply") or NO_INFO_REPLY)
         meta = {
+            "query": out.get("query"),
             "no_info": bool(out.get("no_info", not citations)),
             "reason": out.get("reason"),
             "attempts": out.get("attempts"),
             "flagged_injection": len(out.get("flagged") or []),
             "retrieved": [
                 {
-                    k: r.get(k)
-                    for k in (
-                        "doc_id",
-                        "section",
-                        "chunk_index",
-                        "score",
-                        "dense_score",
-                        "sparse_score",
-                    )
+                    **{
+                        k: r.get(k)
+                        for k in (
+                            "doc_id",
+                            "version",
+                            "title",
+                            "section",
+                            "chunk_index",
+                            "score",
+                            "dense_score",
+                            "sparse_score",
+                            "fused_rank",
+                        )
+                    },
+                    # Citation settings of the document (#87), known when the answer cited sources.
+                    "source_url": source_urls.get(r.get("doc_id")),
+                    "show_quote": show_quote_map.get(r.get("doc_id")),
                 }
                 for r in out.get("retrieved") or []
             ],
