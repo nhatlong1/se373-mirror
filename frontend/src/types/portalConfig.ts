@@ -1,11 +1,14 @@
 /** Types of the portal configuration & connection block (P3-T11, backend api/v1/endpoints/portal.py). */
 
+export type WidgetThemeMode = "light" | "dark";
+
 // S6
 export interface AssistantConfig {
   assistant_name: string;
   greeting: string;
   brand_voice: string;
   staff_hours: string | null;
+  widget_theme?: WidgetThemeMode;
 }
 
 /** GET response: stored values, plus whether the stored greeting already has the AI notice. */

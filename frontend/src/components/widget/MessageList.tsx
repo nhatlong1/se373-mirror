@@ -36,14 +36,14 @@ export function MessageList({
       role="log"
       aria-live="polite"
       aria-label={UI_TEXT.CHAT_LOG_LABEL}
-      className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain bg-[#FBF9F4] px-4 py-4"
+      className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain bg-[var(--w-bg)] px-4 py-4"
     >
       {messages.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--widget-accent)]">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--w-accent-ink)]">
             <MessageCircle className="h-5 w-5" strokeWidth={1.7} aria-hidden="true" />
           </div>
-          <p className="max-w-[220px] text-xs leading-relaxed text-[#6F695F]">
+          <p className="max-w-[220px] text-xs leading-relaxed text-[var(--w-ink-mute)]">
             {UI_TEXT.EMPTY_CHAT}
           </p>
         </div>

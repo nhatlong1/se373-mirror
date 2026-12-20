@@ -34,6 +34,8 @@ export interface WorkspaceProfile {
   allowedDomains?: string[];
   /** Bảng màu riêng của từng doanh nghiệp cho widget */
   theme?: WidgetTheme;
+  /** Chế độ giao diện widget: sáng (light) hoặc tối (dark) */
+  widgetTheme?: "light" | "dark";
   /** Popup menu phân nhánh dạng fix cứng câu trả lời (giống menu Telegram bot, giảm phụ thuộc regex agent) */
   quickMenu?: QuickMenuItem[];
 }
@@ -193,6 +195,7 @@ export interface PublicProfileOverride {
   greeting?: string;
   hotline?: string;
   zalo?: string;
+  widget_theme?: "light" | "dark";
 }
 
 /** Built-in profile overridden by the portal values (only the fields the owner actually set). */
@@ -201,6 +204,8 @@ export function withPublicProfile(base: WorkspaceProfile, override?: PublicProfi
   const brandName = override.brand_name?.trim() || "";
   const assistantName = override.assistant_name?.trim() || "";
   const renamed = Boolean(brandName && brandName !== base.displayName);
+  const rawTheme = override.widget_theme?.trim().toLowerCase();
+  const widgetTheme = rawTheme === "dark" ? "dark" : rawTheme === "light" ? "light" : base.widgetTheme;
   return {
     ...base,
     displayName: brandName || base.displayName,
@@ -209,6 +214,7 @@ export function withPublicProfile(base: WorkspaceProfile, override?: PublicProfi
     greeting: override.greeting?.trim() || base.greeting,
     hotline: override.hotline?.trim() || base.hotline,
     zalo: override.zalo?.trim() || base.zalo,
+    widgetTheme,
   };
 }
 

@@ -13,7 +13,7 @@ const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
 function renderInline(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
     part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
-      <strong key={i} className="font-semibold text-[#1E211B]">
+      <strong key={i} className="font-semibold text-[var(--w-ink-strong)]">
         {part.slice(2, -2)}
       </strong>
     ) : (
@@ -100,7 +100,7 @@ function renderFormattedText(text: string): React.ReactNode {
           return (
             <ul
               key={blockIdx}
-              className="list-disc space-y-1 pl-4 text-[13.5px] leading-[1.55] marker:text-[#8A8377]"
+              className="list-disc space-y-1 pl-4 text-[13.5px] leading-[1.55] marker:text-[var(--w-ink-faint)]"
             >
               {block.items.map((item, itemIdx) => (
                 <li key={itemIdx} className="pl-0.5">
@@ -115,7 +115,7 @@ function renderFormattedText(text: string): React.ReactNode {
           return (
             <ol
               key={blockIdx}
-              className="list-decimal space-y-1 pl-4 text-[13.5px] leading-[1.55] marker:font-medium marker:text-[#6F695F]"
+              className="list-decimal space-y-1 pl-4 text-[13.5px] leading-[1.55] marker:font-medium marker:text-[var(--w-ink-mute)]"
             >
               {block.items.map((item, itemIdx) => (
                 <li key={itemIdx} className="pl-0.5">
@@ -165,10 +165,10 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
   const label = citation.title || citation.doc_id;
 
   return (
-    <div className="rounded-xl border border-[#E7E1D5] bg-[#FAF8F3] px-2.5 py-2 text-[11.5px] leading-snug text-[#2B2E28] transition-colors hover:border-[#D9D0BE]">
+    <div className="rounded-xl border border-[var(--w-border)] bg-[var(--w-surface-subtle)] px-2.5 py-2 text-[11.5px] leading-snug text-[var(--w-ink-body)] transition-colors hover:border-[var(--w-border-card-hover)]">
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-1.5">
-          <span className="mt-0.5 inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-md bg-[#EFEAE0] px-1 text-[10px] font-semibold tabular-nums text-[#555046]">
+          <span className="mt-0.5 inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-md bg-[var(--w-badge-bg)] px-1 text-[10px] font-semibold tabular-nums text-[var(--w-ink-badge)]">
             {displayIndex}
           </span>
           <div className="min-w-0 flex-1">
@@ -177,7 +177,7 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
                 href={citation.source_url!.trim()}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="group inline-flex max-w-full items-center gap-1 font-medium text-[#1F5E3B] underline-offset-2 hover:underline"
+                className="group inline-flex max-w-full items-center gap-1 font-medium text-[var(--w-link)] underline-offset-2 hover:underline"
               >
                 <span className="break-words">{label}</span>
                 <ExternalLink
@@ -187,9 +187,9 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
                 />
               </a>
             ) : (
-              <span className="inline-flex max-w-full items-center gap-1 font-medium text-[#2B2E28]">
+              <span className="inline-flex max-w-full items-center gap-1 font-medium text-[var(--w-ink-body)]">
                 <FileText
-                  className="h-3 w-3 shrink-0 text-[#6F695F]"
+                  className="h-3 w-3 shrink-0 text-[var(--w-ink-mute)]"
                   strokeWidth={2}
                   aria-hidden="true"
                 />
@@ -197,7 +197,7 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
               </span>
             )}
             {citation.section && (
-              <div className="mt-0.5 truncate text-[10.5px] text-[#6F695F]" title={citation.section}>
+              <div className="mt-0.5 truncate text-[10.5px] text-[var(--w-ink-mute)]" title={citation.section}>
                 {citation.section}
               </div>
             )}
@@ -206,7 +206,7 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
 
         <div className="flex shrink-0 items-center gap-1">
           {!hasUrl && (
-            <span className="rounded-full border border-[#E2DACB] bg-white px-1.5 py-0.5 text-[9.5px] font-medium text-[#6F695F]">
+            <span className="rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mute)]">
               Tài liệu nội bộ
             </span>
           )}
@@ -215,7 +215,7 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
               type="button"
               onClick={() => setExpanded((prev) => !prev)}
               aria-expanded={expanded}
-              className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[#E2DACB] bg-white px-1.5 py-0.5 text-[9.5px] font-medium text-[#4D483F] transition-colors hover:border-[#CBBFA9] hover:bg-[#F3EFE6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F5E3B]/30"
+              className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-border-card-hover)] hover:bg-[var(--w-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/30"
             >
               <span>{expanded ? "Ẩn trích dẫn" : "Trích dẫn"}</span>
               {expanded ? (
@@ -229,7 +229,7 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
       </div>
 
       {expanded && hasQuote && (
-        <blockquote className="mt-2 border-l-2 border-[#C8BCA5] bg-white/80 py-1.5 pl-2.5 pr-2 text-[11px] italic leading-relaxed text-[#4D483F]">
+        <blockquote className="mt-2 border-l-2 border-[var(--w-border-quote)] bg-[var(--w-quote-bg)] py-1.5 pl-2.5 pr-2 text-[11px] italic leading-relaxed text-[var(--w-ink-mid)]">
           “{citation.quote!.trim()}”
         </blockquote>
       )}
@@ -267,7 +267,7 @@ export function MessageBubble({
   if (isSystem) {
     return (
       <div className="my-1 flex justify-center">
-        <span className="max-w-[90%] whitespace-pre-line break-words rounded-full bg-[var(--widget-accent-soft)] px-3 py-1.5 text-center text-[10.5px] font-medium leading-relaxed text-[var(--widget-accent)]">
+        <span className="max-w-[90%] whitespace-pre-line break-words rounded-full bg-[var(--widget-accent-soft)] px-3 py-1.5 text-center text-[10.5px] font-medium leading-relaxed text-[var(--w-accent-ink)]">
           {message.text}
         </span>
       </div>
@@ -297,15 +297,15 @@ export function MessageBubble({
   return (
     <div className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
       {!isUser && assistantName?.trim() && (
-        <span className="mb-1 px-1 text-[10.5px] font-semibold tracking-[-0.01em] text-[#6F695F] select-none">
+        <span className="mb-1 px-1 text-[10.5px] font-semibold tracking-[-0.01em] text-[var(--w-ink-mute)] select-none">
           {assistantName.trim()}
         </span>
       )}
       <div
         className={`max-w-[84%] break-words px-3.5 py-2.5 text-[13.5px] leading-[1.55] ${
           isUser
-            ? "whitespace-pre-line rounded-[18px] rounded-br-[6px] bg-[#23261F] text-[#FBF9F4] shadow-[0_3px_10px_-4px_rgba(35,38,31,0.35)]"
-            : "rounded-[18px] rounded-bl-[6px] border border-[#E7E1D5] bg-white text-[#2B2E28] shadow-[0_1px_2px_rgba(35,38,31,0.04)]"
+            ? "whitespace-pre-line rounded-[18px] rounded-br-[6px] bg-[var(--w-user-bg)] text-[var(--w-user-ink)] shadow-[0_3px_10px_-4px_rgba(0,0,0,0.35)]"
+            : "rounded-[18px] rounded-bl-[6px] border border-[var(--w-border)] bg-[var(--w-surface)] text-[var(--w-ink-body)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
         }`}
       >
         <div>{isUser ? bodyText : renderFormattedText(bodyText)}</div>
@@ -314,7 +314,7 @@ export function MessageBubble({
           <div
             role="group"
             aria-label="Xác nhận hành động"
-            className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[#ECE7DC] pt-2.5"
+            className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[var(--w-border-divider)] pt-2.5"
           >
             {confirmationActions.map((label, idx) => {
               const isReject = label.toLowerCase().includes("không");
@@ -326,7 +326,7 @@ export function MessageBubble({
                   onClick={() => handleConfirmClick(label)}
                   className={
                     isReject
-                      ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DED8CC] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#4D483F] transition-colors hover:border-[#B52E27] hover:bg-[#FDF4F3] hover:text-[#B52E27] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B52E27]/30 disabled:cursor-not-allowed disabled:opacity-50"
+                      ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-3 py-1.5 text-[12px] font-semibold text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-reject-hover-border)] hover:bg-[var(--w-reject-hover-bg)] hover:text-[var(--w-reject-hover-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/30 disabled:cursor-not-allowed disabled:opacity-50"
                       : "inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--widget-accent)] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-xs transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)] focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
                   }
                 >
@@ -343,8 +343,8 @@ export function MessageBubble({
         )}
 
         {citations.length > 0 && (
-          <div className="mt-2.5 whitespace-normal border-t border-[#ECE7DC] pt-2">
-            <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wide text-[#6F695F]">
+          <div className="mt-2.5 whitespace-normal border-t border-[var(--w-border-divider)] pt-2">
+            <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wide text-[var(--w-ink-mute)]">
               <span>Nguồn tham khảo ({citations.length})</span>
             </div>
             <div className="space-y-1.5">
@@ -359,7 +359,7 @@ export function MessageBubble({
         )}
       </div>
       {time && (
-        <span className="mt-1 px-1 text-[9.5px] font-medium tabular-nums text-[#6F695F] select-none">
+        <span className="mt-1 px-1 text-[9.5px] font-medium tabular-nums text-[var(--w-ink-mute)] select-none">
           {time}
         </span>
       )}
