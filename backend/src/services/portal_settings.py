@@ -170,11 +170,14 @@ def get_assistant_config(workspace_id: str) -> AssistantConfigView:
     brand = str(widget.get("brand_name") or _api_profile(workspace_id).get("name") or workspace_id)
     greeting = str(widget.get("greeting") or f"Dạ, {brand} xin chào anh/chị ạ! Em là trợ lý AI của {brand}.")
     hours = agent_file.get("staff_hours")
+    raw_theme = str(widget.get("widget_theme") or "").strip().lower()
+    widget_theme = "dark" if raw_theme == "dark" else "light"
     return AssistantConfigView(
         assistant_name=str(widget.get("assistant_name") or f"Trợ lý {brand}"),
         greeting=greeting,
         brand_voice=voice or DEFAULT_BRAND_VOICE,
         staff_hours=str(hours) if hours else None,
+        widget_theme=widget_theme,
         greeting_has_ai_notice=has_ai_notice(greeting),
     )
 
@@ -184,6 +187,7 @@ def save_assistant_config(workspace_id: str, cfg: AssistantConfig) -> AssistantC
     widget = read_widget_file(workspace_id)
     widget["assistant_name"] = cfg.assistant_name
     widget["greeting"] = cfg.greeting
+    widget["widget_theme"] = cfg.widget_theme
     write_widget_file(workspace_id, widget)
     _write_atomic(_path(workspace_id, BRAND_VOICE_FILE), cfg.brand_voice.strip() + "\n")
     return get_assistant_config(workspace_id)
@@ -485,7 +489,7 @@ def public_profile(workspace_id: str) -> dict[str, str]:
     """What the widget may show (no secret): name, assistant name, greeting with AI notice, contacts."""
     widget = read_widget_file(workspace_id)
     out: dict[str, str] = {}
-    for key in ("brand_name", "assistant_name", "greeting", "hotline", "zalo"):
+    for key in ("brand_name", "assistant_name", "greeting", "hotline", "zalo", "widget_theme"):
         value = str(widget.get(key) or "").strip()
         if value:
             out[key] = value
