@@ -1,16 +1,21 @@
-"""Attach GitHub source URLs to selected knowledge base documents for demoing clickable citations.
+"""Attach demo-website URLs to selected knowledge base documents for demoing clickable citations.
 
 Usage (from nhom-02/backend):
     uv run python ../tools/seed_citation_urls.py
 
+The URLs point to the info pages of the demo websites in ``demo/`` (served by ``node demo/serve.mjs``
+on http://localhost:5500 by default). Set ``DEMO_SITE_BASE`` to use another host, e.g.
+``DEMO_SITE_BASE=https://demo.bizcare.vn``.
+
 Notice: Only a subset of documents get URLs; the remaining documents intentionally have no URL
 so you can demo BOTH:
-  1. Clickable external GitHub links (with URL)
+  1. Clickable links that open the matching page on the business website (with URL)
   2. Verified "Tài liệu nội bộ" cards with expandable verbatim quotes (without URL)
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -20,26 +25,26 @@ if str(BACKEND_SRC) not in sys.path:
 
 from services.knowledge.document_store import DocumentStore  # noqa: E402
 
-GITHUB_DATA_BASE = "https://github.com/UIT-SE373/data/blob/main"
+DEMO_SITE_BASE = os.environ.get("DEMO_SITE_BASE", "http://localhost:5500").rstrip("/")
+MOC_MIEN = f"{DEMO_SITE_BASE}/moc-mien/chinh-sach"
+IRON_VIET = f"{DEMO_SITE_BASE}/iron-viet/chinh-sach"
 
-# Selected documents to attach public GitHub URLs to.
+# Selected documents to attach demo-website URLs to.
 # Other documents (e.g. 01-gioi-thieu-moc-mien.md, 03-faq-tong-hop.md, 08-cam-ket-do-tuoi.md,
 # faq_common.md) are intentionally left WITHOUT a URL to demonstrate the "Tài liệu nội bộ" UX.
 SEED_URLS: dict[str, dict[str, str]] = {
     "moc-mien-florist": {
-        "02-chi-nhanh-gio-mo-cua.md": f"{GITHUB_DATA_BASE}/moc-mien-florist/knowledge/02-chi-nhanh-gio-mo-cua.md",
-        "05-giao-hang-khung-gio-phi-ship.md": (
-            f"{GITHUB_DATA_BASE}/moc-mien-florist/knowledge/05-giao-hang-khung-gio-phi-ship.md"
-        ),
-        "07-chinh-sach-doi-tra.md": f"{GITHUB_DATA_BASE}/moc-mien-florist/knowledge/07-chinh-sach-doi-tra.md",
-        "09-chinh-sach-hoan-tien.md": f"{GITHUB_DATA_BASE}/moc-mien-florist/knowledge/09-chinh-sach-hoan-tien.md",
-        "25-bang-gia-san-pham.csv": f"{GITHUB_DATA_BASE}/moc-mien-florist/knowledge/25-bang-gia-san-pham.csv",
+        "02-chi-nhanh-gio-mo-cua.md": f"{MOC_MIEN}/chi-nhanh.html",
+        "05-giao-hang-khung-gio-phi-ship.md": f"{MOC_MIEN}/giao-hang.html",
+        "07-chinh-sach-doi-tra.md": f"{MOC_MIEN}/doi-tra.html",
+        "09-chinh-sach-hoan-tien.md": f"{MOC_MIEN}/hoan-tien.html",
+        "25-bang-gia-san-pham.csv": f"{MOC_MIEN}/bang-gia.html",
     },
     "iron-viet-fitness": {
-        "policy_refund.md": f"{GITHUB_DATA_BASE}/gym_center/knowledge_base/policy_refund.md",
-        "policy_cancellation.md": f"{GITHUB_DATA_BASE}/gym_center/knowledge_base/policy_cancellation.md",
-        "pricing_pt_packages.pdf": f"{GITHUB_DATA_BASE}/gym_center/knowledge_base/pricing_pt_packages.pdf",
-        "membership_plans.csv": f"{GITHUB_DATA_BASE}/gym_center/knowledge_base/membership_plans.csv",
+        "policy_refund.md": f"{IRON_VIET}/hoan-tien.html",
+        "policy_cancellation.md": f"{IRON_VIET}/huy-lich.html",
+        "pricing_pt_packages.pdf": f"{IRON_VIET}/goi-pt.html",
+        "membership_plans.csv": f"{IRON_VIET}/goi-tap.html",
     },
 }
 
