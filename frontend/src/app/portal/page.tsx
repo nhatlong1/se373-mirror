@@ -840,12 +840,6 @@ export default function PortalPage() {
                 </Button>
               )}
 
-              <Link
-                href="/"
-                className="hidden rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:inline-flex"
-              >
-                Về trang chủ
-              </Link>
             </div>
           </div>
         </header>

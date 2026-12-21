@@ -227,7 +227,11 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/75 p-4 backdrop-blur-md"
+      style={{
+        backgroundImage:
+          "radial-gradient(ellipse 65% 55% at 50% 32%, rgba(59, 130, 246, 0.14), transparent 70%)",
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Đăng nhập hoặc đăng ký BizCare"
