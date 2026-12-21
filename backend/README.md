@@ -87,6 +87,7 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 57 | LLM_MAX_RETRIES | integer [1-3] | 2 | false | Retry attempts of an agent chat model call. |
 | 58 | AUTH_DB_PATH | file path or :memory: | data/auth.db | false | SQLite database location relative to repository root storing user accounts, workspace bindings, and active bearer sessions. |
 | 59 | ENABLE_DEV_AUTH_FIXTURES | boolean string (true/1/yes/on or false/0/no/off) | true | false | Controls seeding preconfigured development user accounts and workspaces outside production and staging; automatically disabled when APP_ENV is not a development or test environment. |
+| 60 | DEMO_ANCHOR_DATE | ISO date (YYYY-MM-DD) | - | false | Fixed calendar date injected into the FAQ assistant context for time-sensitive demonstrations; the real system date is used when unset. |
 
 ---
 

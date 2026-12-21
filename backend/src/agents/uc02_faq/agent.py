@@ -35,7 +35,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import Field, ValidationError
 
 from core.base_schema import BaseSchema
-from core.config import load_agent_config, load_brand_voice
+from core.config import current_date, load_agent_config, load_brand_voice
 from core.llm import build_chat_model
 from services.knowledge.citation import (
     CitationVerifier,
@@ -701,7 +701,11 @@ class FaqAgent:
         messages = [
             (
                 "system",
-                SYSTEM_PROMPT.format(business_name=self.business_name, brand_voice=self.brand_voice),
+                SYSTEM_PROMPT.format(
+                    business_name=self.business_name,
+                    brand_voice=self.brand_voice,
+                    current_date=current_date().isoformat(),
+                ),
             ),
             (
                 "human",

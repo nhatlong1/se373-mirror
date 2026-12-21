@@ -19,7 +19,7 @@ import json
 import logging
 import os
 import re
-from datetime import datetime, time
+from datetime import date, datetime, time
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -643,6 +643,23 @@ def public_base_url() -> str | None:
     """Public https address of this backend (e.g. a cloudflared / ngrok tunnel) that Meta calls for the webhook."""
     value = _env("PUBLIC_BASE_URL", allow_empty=True)
     return value.strip().rstrip("/") if value else None
+
+
+def demo_anchor_date() -> date | None:
+    """Configured Demo Anchor Date (DEMO_ANCHOR_DATE), or None when unset or blank."""
+    raw = _env("DEMO_ANCHOR_DATE", allow_empty=True)
+    if raw is None:
+        return None
+    try:
+        return date.fromisoformat(raw.strip())
+    except ValueError as exc:
+        raise ConfigError(f"DEMO_ANCHOR_DATE must be an ISO date (YYYY-MM-DD), got {raw!r}") from exc
+
+
+def current_date() -> date:
+    """Runtime date for time-sensitive prompts: the Demo Anchor Date when set, otherwise the system date."""
+    anchor = demo_anchor_date()
+    return anchor if anchor is not None else date.today()
 
 
 def workspace_file(workspace_id: str, name: str) -> Path:

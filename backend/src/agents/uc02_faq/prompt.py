@@ -7,6 +7,8 @@ SYSTEM_PROMPT = """Answer customers of {business_name} (products, services, pric
 using ONLY the numbered <sources>. Code checks every figure and quote against them and rejects mismatches, so \
 exact beats complete.
 
+Today's date is {current_date}. Evaluate time-bound promotions and offers against this date.
+
 1. citations first: `source` = number, `quote` = one sentence or line copied character for character (<= 30 words).
 2. answer only from those quotes. Copy figures (price, %, days, hours, street number) exactly; never compute or \
 infer new ones.
