@@ -130,3 +130,20 @@ def test_faq_next_to_another_request_keeps_the_knowledge_base():
     res = orch.handle("Đơn MM10131 sđt 0393826437 sao rồi, bó tulip cần đặt trước mấy giờ?", "c11")
     assert uc03.reply in res.reply and KB_REPLY in res.reply
     assert "KHÔNG trả lời phần hỏi FAQ/giá" in uc03.calls[0]["intent_hint"]
+
+
+def test_product_catalog_intent_routes_to_uc03_even_without_product_entity():
+    # Câu hỏi duyệt danh mục / lọc ngân sách ("dưới 500k") không có entities.product cụ thể -> vẫn đi UC-03.
+    asked = intent(["product_catalog"], {})
+    uc03 = FakeUC03(reply="Dạ tiệm có Bó Nắng Sớm 350.000đ ạ.", outputs=[ITEMS])
+    orch, _, _ = build(asked, profile=CATALOG, uc03=uc03, faq=kb())
+    res = orch.handle("Có mẫu hoa nào dưới 500k không?", "c12")
+    assert res.handler == "uc03" and res.reply == uc03.reply and len(uc03.calls) == 1
+
+
+def test_product_catalog_intent_falls_back_to_uc02_when_tenant_has_no_catalog_api():
+    asked = intent(["product_catalog"], {})
+    uc03 = FakeUC03(reply="không nên chạy", outputs=[])
+    orch, _, _ = build(asked, profile=PROFILE, uc03=uc03, faq=kb())
+    res = orch.handle("Tiệm có bán những loại hoa nào?", "c13")
+    assert res.handler == "uc02" and KB_REPLY in res.reply and uc03.calls == []

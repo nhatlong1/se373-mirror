@@ -115,6 +115,32 @@ export const portalKbService = {
     return await response.json();
   },
 
+  async updateDocumentMetadata(
+    workspaceId: string,
+    docId: string,
+    payload: { source_url?: string | null; show_quote?: boolean } | string | null
+  ): Promise<DocumentManifest> {
+    const encodedPath = encodeDocPath(docId);
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/metadata`;
+    const body =
+      typeof payload === "object" && payload !== null
+        ? payload
+        : { source_url: payload };
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: getHeaders(workspaceId, { "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await parseKbError(response, "Không thể cập nhật thông tin trích dẫn tài liệu")
+      );
+    }
+
+    return await response.json();
+  },
+
   async listVersions(workspaceId: string, docId: string): Promise<DocumentMetadata[]> {
     const encodedPath = encodeDocPath(docId);
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/versions`;
@@ -169,13 +195,21 @@ export const portalKbService = {
   async uploadDocument(
     workspaceId: string,
     file: File,
-    docId?: string
+    docId?: string,
+    sourceUrl?: string,
+    showQuote?: boolean
   ): Promise<OperationHandle> {
     const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/ingest`;
     const formData = new FormData();
     formData.append("file", file);
     if (docId && docId.trim().length > 0) {
       formData.append("doc_id", docId.trim());
+    }
+    if (sourceUrl && sourceUrl.trim().length > 0) {
+      formData.append("source_url", sourceUrl.trim());
+    }
+    if (typeof showQuote === "boolean") {
+      formData.append("show_quote", String(showQuote));
     }
 
     const response = await fetch(url, {

@@ -35,9 +35,13 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
   // Trang cha báo đang mở toàn màn hình (màn hình hẹp) → bỏ lề và bo góc
   const [isFullscreen, setIsFullscreen] = useState(false);
   const theme = chatState.workspace.theme ?? DEFAULT_WIDGET_THEME;
+  const widgetTheme = chatState.workspace.widgetTheme ?? "light";
   const themeStyle = {
     "--widget-accent": theme.accent,
-    "--widget-accent-soft": theme.accentSoft,
+    "--widget-accent-soft":
+      widgetTheme === "dark"
+        ? `color-mix(in srgb, ${theme.accent} 22%, #1E211E)`
+        : theme.accentSoft,
   } as React.CSSProperties;
 
   useEffect(() => {
@@ -71,6 +75,7 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
   return (
     <div
       className="bizcare-widget relative h-full w-full"
+      data-widget-theme={widgetTheme}
       style={themeStyle}
     >
       <div

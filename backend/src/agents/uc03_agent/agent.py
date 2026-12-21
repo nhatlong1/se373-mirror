@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from typing import Any
 
@@ -40,9 +41,9 @@ from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
 from observability.tracer import HelpdeskTraceCallbackHandler
 from security.agent_guard import (
+    SENSITIVE_REPLY_GUARD_LABELS,
     detect_sensitive_pii,
     enforce_sensitive_reply_guard,
-    is_pii_type,
     process_health_consent_turn,
 )
 from tools.confirmation import (
@@ -73,6 +74,40 @@ SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi t
 # Deterministic read fast path: only high-confidence, single-intent, read-only lookups
 # where UC-01 already extracted both the lookup code and the phone number.
 FAST_PATH_MIN_CONFIDENCE = 0.75
+
+
+# Guarded tool-pruning subsets for high-confidence single-intent turns (keeps prompt tokens lean).
+_INTENT_TOOL_ALLOWLIST: dict[str, frozenset[str]] = {
+    "product_catalog": frozenset({"list_products", "check_stock", "create_ticket"}),
+    "pricing": frozenset({"list_products", "check_stock", "create_ticket"}),
+    "faq": frozenset({"list_products", "check_stock", "create_ticket"}),
+    "order_status": frozenset({"get_order", "create_ticket"}),
+    "booking": frozenset({"list_available_slots", "create_booking", "get_booking", "create_ticket"}),
+    "reschedule_cancel": frozenset(
+        {"get_booking", "list_available_slots", "reschedule_booking", "cancel_booking", "create_ticket"}
+    ),
+}
+_TOOL_PRUNE_MIN_CONFIDENCE = 0.85
+
+
+def _prune_tools_for_intent(tools: list[Any], intent_result: dict[str, Any] | None) -> list[Any]:
+    """Bind only relevant tools on high-confidence single-intent turns; fall back to all tools otherwise."""
+    if not intent_result:
+        return tools
+    confidence = float(intent_result.get("confidence") or 0.0)
+    if confidence < _TOOL_PRUNE_MIN_CONFIDENCE:
+        return tools
+    raw_intents = [str(i) for i in (intent_result.get("intents") or []) if i and str(i) != "chitchat"]
+    primary = str(intent_result.get("primary_intent") or "")
+    if not raw_intents and primary and primary != "chitchat":
+        raw_intents = [primary]
+    if len(set(raw_intents)) != 1:
+        return tools
+    allow = _INTENT_TOOL_ALLOWLIST.get(raw_intents[0])
+    if not allow:
+        return tools
+    pruned = [t for t in tools if t.name in allow]
+    return pruned if pruned else tools
 
 
 class UC03Agent:
@@ -403,7 +438,9 @@ class UC03Agent:
 
         # 3. The customer may be answering a write paused for confirmation. Code decides this,
         # before the LLM runs, and the write itself runs here (inside the gate's graph).
+        write_started = time.perf_counter()
         write_reply = self.service.answer_pending(ctx)
+        write_latency_ms = (time.perf_counter() - write_started) * 1000
         write_messages: list[BaseMessage] = []
         tool_calls_count = 0
         tool_outputs: list[dict[str, Any]] = []
@@ -433,7 +470,7 @@ class UC03Agent:
                 tool_outputs.append(output)
                 if write_reply.args is not None:  # the write tool really ran
                     tool_calls_count += 1
-                    tracer.record_tool_call(action.tool_name, action.args, output)
+                    tracer.record_tool_call(action.tool_name, action.args, output, write_latency_ms)
                     self._remember_verified(state, write_reply.args, output)
 
         tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
@@ -466,13 +503,9 @@ class UC03Agent:
                 # Refresh interaction date (extends 30-day retention window)
                 self._profile_store.update_interaction(self.workspace_id, active_phone)
 
-        # 5. Check for unmasked sensitive PII using PII-Tracer model and SensitiveDataType enum
-        detected_sensitive = detect_sensitive_pii(message)
-        has_pii = any(
-            is_pii_type(lbl)
-            for lbl, vals in detected_sensitive.items()
-            if vals and lbl not in ("cards", "bank_account")
-        )
+        # 5. Check for unmasked sensitive credentials (CCCD, card/bank account, OTP, password, secret)
+        detected_sensitive = detect_sensitive_pii(message, workspace_id=self.workspace_id)
+        has_pii = any(lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals) for lbl, vals in detected_sensitive.items())
 
         # 6. Per-turn context blocks (summary, verified info, profile, PII warning, pending write, UC-01 hint)
         pending_summary = write_reply.summary if write_reply is not None and write_reply.verdict == "unclear" else None
@@ -486,8 +519,9 @@ class UC03Agent:
         )
         full_system_prompt = base_system_prompt + context_guidance
 
-        # Bind tools to the LLM
-        bound_llm = self.llm.bind_tools(tools)
+        # Bind tools to the LLM (prune irrelevant schemas on high-confidence single-intent turns)
+        active_tools = tools if write_reply is not None else _prune_tools_for_intent(tools, intent_result)
+        bound_llm = self.llm.bind_tools(active_tools)
 
         messages: list[BaseMessage] = [
             SystemMessage(content=full_system_prompt),
@@ -610,8 +644,10 @@ class UC03Agent:
             final_reply = final_ai.content
             messages.append(AIMessage(content=str(final_reply)))
 
-        # Enforce security reply guard: anti-repetition of sensitive numbers + customer reminder
-        final_reply = enforce_sensitive_reply_guard(str(final_reply), detected_sensitive)
+        # Enforce security reply guard: anti-repetition of sensitive credentials + customer reminder
+        final_reply = enforce_sensitive_reply_guard(
+            str(final_reply), detected_sensitive, workspace_id=self.workspace_id
+        )
 
         # No promise of money or perks (BizCare §6): a reply that promises is replaced as a whole.
         # The turn's tool calls are read back from the messages (ticket trace events + guard input).

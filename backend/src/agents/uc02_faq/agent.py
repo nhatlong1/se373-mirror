@@ -242,6 +242,7 @@ class FaqAgent:
             "reply": reply,
             "citations": meta.pop("citations", []),
             "retrieved": retrieved,
+            "query": getattr(self, "_last_query", None),  # the text sent to the retriever (Portal trace)
             **meta,
         }
 
@@ -250,6 +251,7 @@ class FaqAgent:
         t0 = time.perf_counter()
         history = list(history or [])
         query_text = self.build_query(question, history)
+        self._last_query = query_text
         if query_text:
             query_result = self.retriever.query(
                 workspace_id=self.namespace,

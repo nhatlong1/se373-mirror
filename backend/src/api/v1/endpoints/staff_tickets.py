@@ -21,7 +21,6 @@ from pydantic import Field
 from api.deps import require_staff
 from core.base_schema import BaseSchema
 from core.exceptions import BadRequestError, NotFoundError
-from observability.storage import get_run_trace
 from schemas.auth import User
 from schemas.ticket import (
     PRIORITY_RANK,
@@ -91,15 +90,14 @@ class StaffTicketDetail(BaseSchema):
 
 
 class StaffTicketDetailResponse(BaseSchema):
-    """Ticket detail plus the selected ticket's own run trace.
+    """Ticket detail for the Staff Inbox.
 
-    Staff cannot browse workspace-wide traces (``/staff/traces`` was removed). ``agent_trace`` is
-    limited to the run that created/updated this ticket, so staff can resolve the ticket without
-    access to other conversations.
+    No agent trace here: traces / process logs are for the business owner only (Portal > Tiến trình,
+    ``/portal/traces``). Staff work with tickets and review approvals; ``run_id`` on the ticket lets the
+    owner open the matching trace in the portal.
     """
 
     ticket: StaffTicketDetail
-    agent_trace: dict[str, Any] | None = None
 
 
 class StaffTransitionRequest(BaseSchema):
@@ -119,16 +117,12 @@ class StaffReplyRequest(BaseSchema):
 
 
 def get_current_workspace_id(
-    x_workspace_id: str = Header(
-        ..., alias="X-Workspace-ID", description="Tenant workspace ID"
-    ),
+    x_workspace_id: str = Header(..., alias="X-Workspace-ID", description="Tenant workspace ID"),
 ) -> str:
     """Enforce workspace tenant isolation header (BizCare §6)."""
     ws = x_workspace_id.strip()
     if not ws:
-        raise BadRequestError(
-            detail="X-Workspace-ID header is required and cannot be empty"
-        )
+        raise BadRequestError(detail="X-Workspace-ID header is required and cannot be empty")
     return ws
 
 
@@ -172,9 +166,7 @@ def _to_detail(ticket: Ticket) -> StaffTicketDetail:
 def list_staff_tickets(
     status: TicketStatus | None = Query(None, description="Filter by ticket status"),
     priority: Priority | None = Query(None, description="Filter by ticket priority"),
-    search: str | None = Query(
-        None, description="Search term in summary, details, or customer phone"
-    ),
+    search: str | None = Query(None, description="Search term in summary, details, or customer phone"),
     limit: int = Query(50, ge=1, le=200, description="Items limit"),
     offset: int = Query(0, ge=0, description="Items offset"),
     workspace_id: str = Depends(get_current_workspace_id),
@@ -241,34 +233,19 @@ def get_staff_ticket_detail(
     _staff: User = Depends(require_staff),
     service: TicketService = Depends(get_service),
 ) -> StaffTicketDetailResponse:
-    """Get single ticket detail with verified customer info and agent trace (BizCare §5.3, item 2)."""
+    """Get single ticket detail with verified customer info (BizCare §5.3, item 2).
+
+    The agent trace is deliberately not returned: process logs are owner-only (Portal > Tiến trình).
+    """
     ticket: Ticket | None = service.store.get(workspace_id, ticket_id)
     if ticket is None or ticket.workspace_id != workspace_id:
         raise NotFoundError(
             detail=f"Ticket '{ticket_id}' not found in workspace '{workspace_id}'",
         )
-
-    # 1. Load agent trace if ticket was created or updated during an agent run
-    trace_data: dict[str, Any] | None = None
-    if ticket.run_id:
-        try:
-            trace_data = get_run_trace(
-                requester_workspace_id=workspace_id,
-                target_workspace_id=ticket.workspace_id,
-                run_id=ticket.run_id,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Could not load trace for run %s: %s", ticket.run_id, exc)
-
-    return StaffTicketDetailResponse(
-        ticket=_to_detail(ticket),
-        agent_trace=trace_data,
-    )
+    return StaffTicketDetailResponse(ticket=_to_detail(ticket))
 
 
-@router.post(
-    "/staff/tickets/{ticket_id}/transition", response_model=StaffTransitionResponse
-)
+@router.post("/staff/tickets/{ticket_id}/transition", response_model=StaffTransitionResponse)
 def transition_staff_ticket(
     ticket_id: str,
     payload: StaffTransitionRequest,
@@ -290,9 +267,7 @@ def transition_staff_ticket(
             detail=f"Ticket '{ticket_id}' not found in workspace '{workspace_id}'",
         ) from None
     except InvalidTransition as exc:
-        logger.warning(
-            "Illegal status transition rejected for ticket %s: %s", ticket_id, exc
-        )
+        logger.warning("Illegal status transition rejected for ticket %s: %s", ticket_id, exc)
         raise BadRequestError(
             detail=f"INVALID_TRANSITION: {exc}",
         ) from exc
@@ -304,9 +279,7 @@ def transition_staff_ticket(
     return StaffTransitionResponse(ticket=_to_detail(updated), message=message)
 
 
-@router.post(
-    "/staff/tickets/{ticket_id}/reply", response_model=StaffTransitionResponse
-)
+@router.post("/staff/tickets/{ticket_id}/reply", response_model=StaffTransitionResponse)
 def reply_staff_ticket(
     ticket_id: str,
     payload: StaffReplyRequest,

@@ -590,7 +590,7 @@ class AgentConfig(BaseSchema):
     business_api_token: str | None = Field(default=None, repr=False)
     # Platform services
     pii_tracer_url: str = Field(default="http://oracle-vps-arm-1:8980", min_length=1)
-    pii_tracer_timeout_seconds: float = Field(default=15.0, gt=0)
+    pii_tracer_timeout_seconds: float = Field(default=3.0, gt=0)
     langsmith_endpoint: str = Field(default="https://api.smith.langchain.com", min_length=1)
     langsmith_project: str = Field(default="helpdesk-agent-se373", min_length=1)
 
