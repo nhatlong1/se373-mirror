@@ -351,6 +351,12 @@ def workflow_trace(
             "reason": rag.get("reason"),
             "attempts": rag.get("attempts"),
             "flagged_injection": rag.get("flagged_injection"),
+            **_present(
+                queries=rag.get("queries"),
+                retrieval_rounds=rag.get("retrieval_rounds"),
+                reads=rag.get("reads"),
+                read_chunks_used=rag.get("read_chunks_used"),
+            ),
             "documents": [
                 {
                     "doc_id": d.get("doc_id"),

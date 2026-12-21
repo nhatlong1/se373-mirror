@@ -100,8 +100,8 @@ class _ScriptedRetriever:
         )
 
 
-def _faq_answer_prompt() -> str:
-    """Run FaqAgent.answer and return the system prompt sent to the drafting LLM."""
+def _faq_answer_prompts() -> tuple[str, str]:
+    """Run FaqAgent.answer and return (search_system_prompt, draft_system_prompt)."""
     llm = _ScriptedLLM(
         {
             "answerable": True,
@@ -121,20 +121,53 @@ def _faq_answer_prompt() -> str:
     )
     out = faq.answer("Khuyến mãi KM-01 còn hiệu lực không?", [])
     assert out["no_info"] is False
+    assert llm.search_calls, "retrieval LLM was not called"
     assert llm.draft_calls, "drafting LLM was not called"
-    return str(llm.draft_calls[0][0][1])
+    search_system = next(
+        str(msg.content) for msg in llm.search_calls[0] if msg.type == "system"
+    )
+    draft_system = next(
+        str(content) for role, content in llm.draft_calls[0] if role == "system"
+    )
+    return search_system, draft_system
 
 
 def test_faq_agent_context_uses_configured_demo_anchor_date(monkeypatch):
     monkeypatch.setenv("DEMO_ANCHOR_DATE", "2026-10-19")
-    prompt = _faq_answer_prompt()
-    assert "2026-10-19" in prompt
+    search_prompt, draft_prompt = _faq_answer_prompts()
+    assert "2026-10-19" in search_prompt
+    assert "2026-10-19" in draft_prompt
 
 
 def test_faq_agent_context_defaults_to_system_date_when_anchor_unset(monkeypatch):
     monkeypatch.delenv("DEMO_ANCHOR_DATE", raising=False)
-    prompt = _faq_answer_prompt()
-    assert date.today().isoformat() in prompt
+    expected = date.today().isoformat()
+    search_prompt, draft_prompt = _faq_answer_prompts()
+    assert expected in search_prompt
+    assert expected in draft_prompt
+
+
+def test_faq_agent_invalid_demo_anchor_date_raises_config_error(monkeypatch):
+    monkeypatch.setenv("DEMO_ANCHOR_DATE", "19/10/2026")
+    llm = _ScriptedLLM(
+        {
+            "answerable": True,
+            "answer": "Dạ có ạ.",
+            "citations": [{"source": 1, "quote": "KM-01"}],
+        }
+    )
+    faq = FaqAgent(
+        WS,
+        None,
+        llm,
+        retriever=_ScriptedRetriever(),
+        business_name="Iron Việt Fitness",
+        relevance_threshold=0.05,
+    )
+    with pytest.raises(ConfigError):
+        faq.answer("Khuyến mãi KM-01 còn hiệu lực không?", [])
+    assert llm.search_calls == []
+    assert llm.draft_calls == []
 
 
 def test_demo_anchor_date_blank_falls_back_to_none(monkeypatch):

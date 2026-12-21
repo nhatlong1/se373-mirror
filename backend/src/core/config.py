@@ -828,6 +828,7 @@ def configured_workspaces() -> list[str]:
 
 def validate_config_on_startup() -> list[AgentConfig]:
     """Fail fast: check .env and every workspace's agent.yaml / policy.yaml before serving any chat."""
+    demo_anchor_date()
     configs = [load_agent_config()]
     for workspace_id in configured_workspaces():
         configs.append(load_agent_config(workspace_id))

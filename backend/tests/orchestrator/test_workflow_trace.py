@@ -81,6 +81,72 @@ def test_uc02_trace_has_retrieved_documents_and_citations():
     assert {"skill": "policy-answer", "node": "uc02"} in t["skills"]
 
 
+def test_uc02_trace_forwards_agentic_retrieval_fields_and_legacy_omission():
+    class AgenticRagKB(RagKB):
+        def answer(self, question, history):
+            out = super().answer(question, history)
+            out.update(
+                {
+                    "query": "địa chỉ cửa hàng chính",
+                    "queries": ["chi nhánh", "địa chỉ cửa hàng chính"],
+                    "retrieval_rounds": 2,
+                    "reads": [
+                        {
+                            "doc_id": "01-gioi-thieu-moc-mien.md",
+                            "start_chunk": 0,
+                            "limit": 1,
+                            "returned": 1,
+                            "total_chunks": 3,
+                            "remaining_quota": 9,
+                        }
+                    ],
+                    "read_chunks_used": 1,
+                }
+            )
+            return out
+
+    orch, _, _ = build(intent(["faq"]), faq=FaqAnswerer(factory=AgenticRagKB))
+    orch.handle("Cửa hàng chính ở đâu?", "s2-agentic")
+    (t,) = orch.traces
+    r = t["retrieval"]
+    assert r["queries"] == ["chi nhánh", "địa chỉ cửa hàng chính"]
+    assert r["retrieval_rounds"] == 2
+    assert r["read_chunks_used"] == 1
+    assert r["reads"] == [
+        {
+            "doc_id": "01-gioi-thieu-moc-mien.md",
+            "start_chunk": 0,
+            "limit": 1,
+            "returned": 1,
+            "total_chunks": 3,
+            "remaining_quota": 9,
+        }
+    ]
+    uc02_node = next(n for n in t["nodes"] if n["node"] == "uc02")
+    assert uc02_node["summary"]["output"]["retrieval_rounds"] == 2
+    assert uc02_node["summary"]["output"]["read_chunks_used"] == 1
+
+    # Legacy traces without agentic retrieval keys omit them via _present().
+    from agents.orchestrator.graph import workflow_trace
+
+    legacy = workflow_trace(
+        WS,
+        "s2-legacy",
+        "run-legacy",
+        "Cửa hàng chính ở đâu?",
+        {
+            "handler": "uc02",
+            "intent": {"primary_intent": "faq"},
+            "details": {"rag": {"query": "cửa hàng", "no_info": False, "retrieved": []}},
+        },
+        paused=False,
+        reply="ok",
+        latency_ms=10,
+    )
+    for key in ("queries", "retrieval_rounds", "reads", "read_chunks_used"):
+        assert key not in legacy["retrieval"]
+
+
 def test_trace_lists_nodes_skills_tokens_and_memory():
     """de_tai_03 §4.4: each node, each skill call, token + cost, and (UC-06) the loaded history."""
     orch, _, _ = build(intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}))

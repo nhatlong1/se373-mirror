@@ -8,6 +8,11 @@ both in the app and in evals. Set the UC02_AGENT (or EVAL_UC02_AGENT) environmen
         "reply": str,
         "citations": [{"doc_id": str, "section": str, "quote": str}],
         "retrieved": [...],
+        "query": str | None,
+        "queries": list[str],
+        "retrieval_rounds": int,
+        "reads": list[dict],
+        "read_chunks_used": int,
     }
 
 With no agent plugged in it returns the "no information yet" reply (the correct UC-02 behaviour for questions

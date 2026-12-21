@@ -391,6 +391,7 @@ def test_retention_per_workspace(monkeypatch, ws_dir):
         ("CUSTOMER_PROFILE_RETENTION_DAYS", "365"),
         ("STAFF_HOURS", "21:00-08:00"),
         ("PII_TRACER_TIMEOUT", "0"),
+        ("DEMO_ANCHOR_DATE", "19/10/2026"),
     ],
 )
 def test_invalid_env_fails_at_startup(monkeypatch, name, value):

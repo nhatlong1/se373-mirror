@@ -61,6 +61,8 @@ def step_summary(node: str, state: dict[str, Any], update: dict[str, Any] | None
             "no_info": rag.get("no_info"),
             "reason": rag.get("reason"),
             "attempts": rag.get("attempts"),
+            "retrieval_rounds": rag.get("retrieval_rounds"),
+            "read_chunks_used": rag.get("read_chunks_used"),
             "chunks": len(rag.get("retrieved") or []),
             "citations": len(details.get("citations") or []),
             "draft": preview(update.get("draft")),

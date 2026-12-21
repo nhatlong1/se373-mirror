@@ -389,16 +389,6 @@ def test_hidden_injection_never_reaches_llm(kb):
     assert out["flagged"] and out["no_info"] is False
 
 
-def test_short_followup_uses_history():
-    assert (
-        FaqAgent.build_query("còn bó Tulip?", ["Bó Nắng Sớm giá bao nhiêu?"])
-        == "Bó Nắng Sớm giá bao nhiêu? còn bó Tulip?"
-    )
-    assert FaqAgent.build_query(
-        "Chi nhánh Cái Răng địa chỉ cụ thể là gì vậy?", ["x"]
-    ).startswith("Chi nhánh")
-
-
 # ---------------------------------------------------------------- sanitize
 def test_sanitize_keeps_vietnamese_pronoun_ai():
     clean, flagged = sanitize_context(
@@ -600,12 +590,14 @@ def _make_hit(
     doc_type: DocType = DocType.MARKDOWN,
     similarity: float = 0.85,
     fused_rank: int = 0,
+    coalesced_chunk_indices: list[int] | None = None,
 ):
     from services.knowledge.schemas import RetrievedChunk
 
     return RetrievedChunk(
         similarity=similarity,
         fused_rank=fused_rank,
+        coalesced_chunk_indices=list(coalesced_chunk_indices or []),
         chunk_metadata=ChunkMetadata(
             doc_id=doc_id,
             content_sha256=f"sha-{doc_id}",
@@ -1074,6 +1066,7 @@ class _FakeDocumentStore:
         entries: list[tuple[str, DocumentState, DocType, str, int | None]],
         *,
         fail_on_index: bool = False,
+        fail_on_doc_ids: set[str] | None = None,
     ) -> None:
         from services.knowledge.schemas import (
             DirectoryIndex,
@@ -1083,12 +1076,16 @@ class _FakeDocumentStore:
 
         self.workspace_id = workspace_id
         self.fail_on_index = fail_on_index
+        self.fail_on_doc_ids = set(fail_on_doc_ids or ())
         self.index_calls = 0
         self.metadata_calls = 0
+        self.requested_doc_keys: list[str] = []
+        self._doc_id_by_key: dict[str, str] = {}
         self._meta_by_key: dict[tuple[str, int], DocumentMetadata] = {}
         index_docs: list[IndexDocumentEntry] = []
         for doc_id, state, doc_type, title, chunk_count in entries:
             doc_key = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
+            self._doc_id_by_key[doc_key] = doc_id
             index_docs.append(
                 IndexDocumentEntry(
                     doc_id=doc_id,
@@ -1120,6 +1117,15 @@ class _FakeDocumentStore:
             documents=index_docs,
         )
 
+    def set_updated_at(self, updated_at: str) -> None:
+        self._index = self._index.model_copy(update={"updated_at": updated_at})
+
+    def set_title(self, doc_id: str, title: str, *, updated_at: str) -> None:
+        doc_key = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
+        meta = self._meta_by_key[(doc_key, 1)]
+        self._meta_by_key[(doc_key, 1)] = meta.model_copy(update={"title": title})
+        self.set_updated_at(updated_at)
+
     def get_index(self, workspace_id: str):
         self.index_calls += 1
         if self.fail_on_index:
@@ -1129,7 +1135,10 @@ class _FakeDocumentStore:
 
     def get_version_metadata(self, workspace_id: str, doc_key: str, version: int):
         self.metadata_calls += 1
+        self.requested_doc_keys.append(doc_key)
         assert workspace_id == self.workspace_id
+        if self._doc_id_by_key.get(doc_key) in self.fail_on_doc_ids:
+            raise RuntimeError(f"corrupt meta.json for {doc_key}")
         return self._meta_by_key.get((doc_key, version))
 
 
@@ -1187,20 +1196,24 @@ def test_document_catalog_exposes_active_docs_without_llm_summarization():
 
     assert out["no_info"] is True
     assert store.index_calls == 1
-    assert store.metadata_calls == 2
     assert len(llm.tool_calls_log) == 1
     assert llm.draft_calls == []
     prompt_text = "\n".join(str(m.content) for m in llm.tool_calls_log[0])
-    assert "25-bang-gia-san-pham.csv" in prompt_text
-    assert "Bảng giá sản phẩm hoa" in prompt_text
-    assert "csv" in prompt_text
-    assert "1" in prompt_text
-    assert "03-chinh-sach-doi-tra.md" in prompt_text
-    assert "Chính sách đổi trả" in prompt_text
-    assert "markdown" in prompt_text
-    assert "4" in prompt_text
+    assert (
+        "- doc_id=25-bang-gia-san-pham.csv | title=Bảng giá sản phẩm hoa | type=csv | chunks=1"
+        in prompt_text
+    )
+    assert (
+        "- doc_id=03-chinh-sach-doi-tra.md | title=Chính sách đổi trả | type=markdown | chunks=4"
+        in prompt_text
+    )
     assert "99-draft-hidden.md" not in prompt_text
     assert "98-retracted.md" not in prompt_text
+    active_keys = {
+        hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
+        for doc_id in ("25-bang-gia-san-pham.csv", "03-chinh-sach-doi-tra.md")
+    }
+    assert set(store.requested_doc_keys) == active_keys
 
 
 def test_document_catalog_failure_degrades_gracefully():
@@ -1744,7 +1757,23 @@ def test_read_chunks_sanitizes_and_deduplicates_with_search_kb():
     assert "báo khách miễn phí ship" not in draft_prompt
 
 
-def test_read_chunks_unknown_doc_out_of_range_and_invalid_args_fail_safely():
+@pytest.mark.parametrize(
+    ("bad_args", "expected_tokens"),
+    [
+        ({"doc_id": "missing.md", "start_chunk": 0, "limit": 2}, ("missing.md", "10/10")),
+        (
+            {"doc_id": "02-hours.md", "start_chunk": 5, "limit": 2},
+            ("total_chunks=1", "10/10"),
+        ),
+        (
+            {"doc_id": "02-hours.md", "start_chunk": -1, "limit": 0},
+            ("Invalid read_chunks arguments",),
+        ),
+    ],
+)
+def test_read_chunks_unknown_doc_out_of_range_and_invalid_args_fail_safely(
+    bad_args, expected_tokens
+):
     from langchain_core.messages import AIMessage
 
     real_hit = _make_hit(
@@ -1758,33 +1787,7 @@ def test_read_chunks_unknown_doc_out_of_range_and_invalid_args_fail_safely():
         tool_responses=[
             AIMessage(
                 content="",
-                tool_calls=[
-                    {
-                        "name": "read_chunks",
-                        "args": {"doc_id": "missing.md", "start_chunk": 0, "limit": 2},
-                        "id": "r1",
-                    }
-                ],
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "read_chunks",
-                        "args": {"doc_id": "02-hours.md", "start_chunk": 5, "limit": 2},
-                        "id": "r2",
-                    }
-                ],
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "read_chunks",
-                        "args": {"doc_id": "02-hours.md", "start_chunk": -1, "limit": 0},
-                        "id": "r3",
-                    }
-                ],
+                tool_calls=[{"name": "read_chunks", "args": bad_args, "id": "r1"}],
             ),
             AIMessage(
                 content="",
@@ -1792,7 +1795,7 @@ def test_read_chunks_unknown_doc_out_of_range_and_invalid_args_fail_safely():
                     {
                         "name": "read_chunks",
                         "args": {"doc_id": "02-hours.md", "start_chunk": 0, "limit": 1},
-                        "id": "r4",
+                        "id": "r2",
                     }
                 ],
             ),
@@ -1821,12 +1824,10 @@ def test_read_chunks_unknown_doc_out_of_range_and_invalid_args_fail_safely():
 
     assert out["no_info"] is False
     assert out["read_chunks_used"] == 1
-    assert "missing.md" in str(llm.tool_calls_log[1][-1].content)
-    assert "10/10" in str(llm.tool_calls_log[1][-1].content)
-    assert "total_chunks=1" in str(llm.tool_calls_log[2][-1].content)
-    assert "10/10" in str(llm.tool_calls_log[2][-1].content)
-    assert "Invalid read_chunks arguments" in str(llm.tool_calls_log[3][-1].content)
-    assert "9/10" in str(llm.tool_calls_log[4][-1].content)
+    first_obs = str(llm.tool_calls_log[1][-1].content)
+    for token in expected_tokens:
+        assert token in first_obs
+    assert "9/10" in str(llm.tool_calls_log[2][-1].content)
 
 
 def test_read_chunks_only_flagged_content_returns_only_flagged_reason():
@@ -1873,12 +1874,36 @@ def test_read_chunks_only_flagged_content_returns_only_flagged_reason():
     assert llm.draft_calls == []
 
 
-def test_create_factory_accepts_optional_document_store_and_catalog_provider():
+def test_create_factory_accepts_optional_document_store_and_catalog_provider(monkeypatch):
+    from langchain_core.messages import AIMessage
+
+    from agents.uc02_faq import agent as uc02_agent
     from agents.uc02_faq.agent import DocumentCatalogEntry, create
 
-    store = _FakeDocumentStore(WS_A, [])
-    a_with_store = create(WS_A, "eval-ns", None, document_store=store)
-    assert a_with_store._document_store is store
+    monkeypatch.setattr(uc02_agent, "_shared_kb_clients", lambda: (object(), object()))
+
+    store = _FakeDocumentStore(
+        WS_A,
+        [
+            (
+                "store-doc.csv",
+                DocumentState.ACTIVE,
+                DocType.CSV,
+                "Bảng giá từ store",
+                2,
+            )
+        ],
+    )
+    llm_store = ToolCallingScriptedLLM(
+        tool_responses=[AIMessage(content="", tool_calls=[])]
+    )
+    a_with_store = create(WS_A, WS_A, llm_store, document_store=store)
+    a_with_store.answer("Có gì?", [])
+    store_prompt = "\n".join(str(m.content) for m in llm_store.tool_calls_log[0])
+    assert (
+        "- doc_id=store-doc.csv | title=Bảng giá từ store | type=csv | chunks=2"
+        in store_prompt
+    )
 
     provider = lambda ws: [  # noqa: E731
         DocumentCatalogEntry(
@@ -1888,6 +1913,409 @@ def test_create_factory_accepts_optional_document_store_and_catalog_provider():
             chunk_count=1,
         )
     ]
-    a_with_provider = create(WS_A, "eval-ns", None, catalog_provider=provider)
-    assert a_with_provider._catalog_provider is provider
-    assert a_with_provider._load_document_catalog()[0].doc_id == "catalog.csv"
+    llm_provider = ToolCallingScriptedLLM(
+        tool_responses=[AIMessage(content="", tool_calls=[])]
+    )
+    a_with_provider = create(WS_A, "eval-ns", llm_provider, catalog_provider=provider)
+    a_with_provider.answer("Có gì?", [])
+    provider_prompt = "\n".join(str(m.content) for m in llm_provider.tool_calls_log[0])
+    assert (
+        "- doc_id=catalog.csv | title=Bảng giá | type=csv | chunks=1"
+        in provider_prompt
+    )
+
+
+def test_coalesced_multi_round_hits_keep_new_secondary_chunk_and_dedupe_reads():
+    from langchain_core.messages import AIMessage
+
+    round1_hit = _make_hit(
+        "01-policy.md",
+        0,
+        "Khách được đổi hàng trong 3 ngày.",
+        title="Chính sách đổi trả",
+        coalesced_chunk_indices=[0],
+    )
+    round2_coalesced = _make_hit(
+        "01-policy.md",
+        0,
+        "Khách được đổi hàng trong 3 ngày.\n---\nPhí đổi hàng nội ô là 20.000đ.",
+        title="Chính sách đổi trả",
+        coalesced_chunk_indices=[0, 1],
+    )
+    read_chunk_0 = _make_hit(
+        "01-policy.md",
+        0,
+        "Khách được đổi hàng trong 3 ngày.",
+        title="Chính sách đổi trả",
+    )
+    read_chunk_1 = _make_hit(
+        "01-policy.md",
+        1,
+        "Phí đổi hàng nội ô là 20.000đ.",
+        title="Chính sách đổi trả",
+    )
+    fake_retriever = _ScriptedRetriever(
+        {
+            "đổi hàng": [round1_hit],
+            "phí đổi hàng": [round2_coalesced],
+        },
+        chunks_by_doc={"01-policy.md": [read_chunk_0, read_chunk_1]},
+    )
+    llm = ToolCallingScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_kb", "args": {"query": "đổi hàng"}, "id": "s1"}
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_kb", "args": {"query": "phí đổi hàng"}, "id": "s2"}
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_chunks",
+                        "args": {"doc_id": "01-policy.md", "start_chunk": 0, "limit": 2},
+                        "id": "r1",
+                    }
+                ],
+            ),
+            AIMessage(content="", tool_calls=[]),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ phí đổi hàng nội ô là 20.000đ ạ.",
+                "citations": [
+                    {"source": 2, "quote": "Phí đổi hàng nội ô là 20.000đ."}
+                ],
+            }
+        ],
+    )
+    faq = FaqAgent(
+        WS_A,
+        None,
+        llm,
+        retriever=fake_retriever,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+
+    out = faq.answer("Phí đổi hàng nội ô bao nhiêu?", [])
+
+    assert out["no_info"] is False
+    assert out["reply"] == "Dạ phí đổi hàng nội ô là 20.000đ ạ."
+    assert len(out["retrieved"]) == 2
+    assert out["retrieved"][1]["coalesced_chunk_indices"] == [0, 1]
+    round3_obs = str(llm.tool_calls_log[3][-1].content)
+    assert "No new passages found" in round3_obs
+    assert "[1]" in round3_obs and "[2]" in round3_obs
+
+
+def test_document_catalog_caches_by_updated_at_and_invalidates_on_change():
+    from langchain_core.messages import AIMessage
+
+    store = _FakeDocumentStore(
+        WS_A,
+        [
+            (
+                "25-bang-gia.csv",
+                DocumentState.ACTIVE,
+                DocType.CSV,
+                "Bảng giá cũ",
+                1,
+            )
+        ],
+    )
+    fake_retriever = _ScriptedRetriever({})
+    llm1 = ToolCallingScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
+    llm2 = ToolCallingScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
+    llm3 = ToolCallingScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
+    faq = FaqAgent(
+        WS_A,
+        None,
+        llm1,
+        retriever=fake_retriever,
+        document_store=store,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+
+    faq.answer("Câu hỏi 1", [])
+    first_meta_calls = store.metadata_calls
+    assert first_meta_calls == 1
+    assert "Bảng giá cũ" in str(llm1.tool_calls_log[0][-1].content)
+
+    # Unchanged index.updated_at reuses cached catalog without re-reading version metadata.
+    faq2 = FaqAgent(
+        WS_A,
+        None,
+        llm2,
+        retriever=fake_retriever,
+        document_store=store,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+    faq2.answer("Câu hỏi 2", [])
+    assert store.index_calls == 2
+    assert store.metadata_calls == first_meta_calls
+    assert "Bảng giá cũ" in str(llm2.tool_calls_log[0][-1].content)
+
+    # Updating index.updated_at invalidates the cache and refreshes metadata.
+    store.set_title("25-bang-gia.csv", "Bảng giá mới", updated_at="2026-12-21T01:00:00Z")
+    faq3 = FaqAgent(
+        WS_A,
+        None,
+        llm3,
+        retriever=fake_retriever,
+        document_store=store,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+    faq3.answer("Câu hỏi 3", [])
+    assert store.metadata_calls == first_meta_calls + 1
+    assert "Bảng giá mới" in str(llm3.tool_calls_log[0][-1].content)
+
+
+def test_document_catalog_isolates_single_document_metadata_error():
+    from langchain_core.messages import AIMessage
+
+    store = _FakeDocumentStore(
+        WS_A,
+        [
+            (
+                "01-good.md",
+                DocumentState.ACTIVE,
+                DocType.MARKDOWN,
+                "Tài liệu tốt",
+                3,
+            ),
+            (
+                "02-broken.pdf",
+                DocumentState.ACTIVE,
+                DocType.PDF,
+                "Tài liệu lỗi",
+                5,
+            ),
+        ],
+        fail_on_doc_ids={"02-broken.pdf"},
+    )
+    llm = ToolCallingScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
+    faq = FaqAgent(
+        WS_A,
+        None,
+        llm,
+        retriever=_ScriptedRetriever({}),
+        document_store=store,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+
+    faq.answer("Shop có những tài liệu nào?", [])
+    prompt_text = str(llm.tool_calls_log[0][-1].content)
+    assert "- doc_id=01-good.md | title=Tài liệu tốt | type=markdown | chunks=3" in prompt_text
+    assert "- doc_id=02-broken.pdf | title=02-broken.pdf | type=unknown | chunks=unknown" in prompt_text
+
+
+def test_search_kb_error_on_round_two_preserves_round_one_evidence():
+    from langchain_core.messages import AIMessage
+
+    round1_hit = _make_hit(
+        "02-hours.md",
+        0,
+        "Mở cửa từ 7:00 đến 21:00 mỗi ngày.",
+        title="Giờ mở cửa",
+    )
+
+    class _FailSecondQueryRetriever(_ScriptedRetriever):
+        def query(self, *args, **kwargs):
+            if kwargs.get("query_text") == "lỗi tìm kiếm":
+                raise RuntimeError("Qdrant timeout")
+            return super().query(*args, **kwargs)
+
+    fake_retriever = _FailSecondQueryRetriever({"giờ mở cửa": [round1_hit]})
+    llm = ToolCallingScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_kb", "args": {"query": "giờ mở cửa"}, "id": "s1"}
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_kb", "args": {"query": "lỗi tìm kiếm"}, "id": "s2"}
+                ],
+            ),
+            AIMessage(content="", tool_calls=[]),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ shop mở cửa từ 7:00 đến 21:00 mỗi ngày ạ.",
+                "citations": [
+                    {"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày."}
+                ],
+            }
+        ],
+    )
+    faq = FaqAgent(
+        WS_A,
+        None,
+        llm,
+        retriever=fake_retriever,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+
+    out = faq.answer("Shop mở cửa mấy giờ?", [])
+
+    assert out["no_info"] is False
+    assert out["retrieval_rounds"] == 2
+    assert out["queries"] == ["giờ mở cửa", "lỗi tìm kiếm"]
+    assert "Could not search knowledge base" in str(llm.tool_calls_log[2][-1].content)
+    assert out["citations"][0]["doc_id"] == "02-hours.md"
+
+
+def test_read_chunks_exception_returns_safe_observation_and_preserves_evidence():
+    from langchain_core.messages import AIMessage
+
+    round1_hit = _make_hit(
+        "02-hours.md",
+        0,
+        "Mở cửa từ 7:00 đến 21:00 mỗi ngày.",
+        title="Giờ mở cửa",
+    )
+
+    class _FailReadRetriever(_ScriptedRetriever):
+        def read_chunks(self, *args, **kwargs):
+            raise RuntimeError("Qdrant scroll failed")
+
+    fake_retriever = _FailReadRetriever({"giờ mở cửa": [round1_hit]})
+    llm = ToolCallingScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_kb", "args": {"query": "giờ mở cửa"}, "id": "s1"}
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_chunks",
+                        "args": {"doc_id": "broken.pdf", "start_chunk": 0, "limit": 2},
+                        "id": "r1",
+                    }
+                ],
+            ),
+            AIMessage(content="", tool_calls=[]),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ shop mở cửa từ 7:00 đến 21:00 mỗi ngày ạ.",
+                "citations": [
+                    {"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày."}
+                ],
+            }
+        ],
+    )
+    faq = FaqAgent(
+        WS_A,
+        None,
+        llm,
+        retriever=fake_retriever,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+
+    out = faq.answer("Shop mở cửa mấy giờ?", [])
+
+    assert out["no_info"] is False
+    assert out["read_chunks_used"] == 0
+    assert "Could not read doc_id='broken.pdf'" in str(llm.tool_calls_log[2][-1].content)
+    assert "10/10" in str(llm.tool_calls_log[2][-1].content)
+
+
+def test_bind_tools_error_returns_llm_error():
+    class _BrokenBindLLM:
+        def bind_tools(self, tools):
+            raise RuntimeError("provider does not support tools")
+
+    faq = FaqAgent(
+        WS_A,
+        None,
+        _BrokenBindLLM(),
+        retriever=_ScriptedRetriever({}),
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+
+    out = faq.answer("Shop mở cửa mấy giờ?", [])
+
+    assert out["reply"] == NO_INFO_REPLY
+    assert out["no_info"] is True
+    assert out["reason"] == "llm_error"
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "bad_args", "expected_reason"),
+    [
+        ("search_kb", {"query": "   "}, "llm_unanswerable"),
+        (
+            "read_chunks",
+            {"doc_id": "missing.md", "start_chunk": 0, "limit": 2},
+            "below_threshold",
+        ),
+        (
+            "read_chunks",
+            {"doc_id": "missing.md", "start_chunk": -1, "limit": 0},
+            "llm_unanswerable",
+        ),
+    ],
+)
+def test_retrieval_loop_breaks_after_two_consecutive_unproductive_steps(
+    tool_name, bad_args, expected_reason
+):
+    from langchain_core.messages import AIMessage
+
+    fake_retriever = _ScriptedRetriever({})
+    llm = ToolCallingScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": tool_name,
+                        "args": bad_args,
+                        "id": f"bad_{i}",
+                    }
+                ],
+            )
+            for i in range(13)
+        ],
+    )
+    faq = FaqAgent(
+        WS_A,
+        None,
+        llm,
+        retriever=fake_retriever,
+        business_name="Mộc Miên Florist",
+        relevance_threshold=0.05,
+    )
+
+    out = faq.answer("Shop mở cửa mấy giờ?", [])
+
+    assert len(llm.tool_calls_log) == 2
+    assert out["no_info"] is True
+    assert out["reason"] == expected_reason
+    assert out["retrieval_rounds"] == 0
+    assert out["read_chunks_used"] == 0

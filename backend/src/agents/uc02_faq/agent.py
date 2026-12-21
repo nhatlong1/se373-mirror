@@ -4,7 +4,7 @@ Flow for one question (each step has a code-level gate; the LLM only writes the 
 
     load deterministic Document Catalog from document store (zero LLM calls)
     retrieval loop (`search_kb` up to 3 Retrieval Rounds + `read_chunks` up to 10-chunk Read Quota)
-      └─ sanitize & deduplicate Source Passages by (doc_id, chunk_index) across all tool calls
+      └─ sanitize & deduplicate Source Passages by constituent (doc_id, chunk_index) keys across all tool calls
       └─ no usable passages after retrieval ───────────────────► "no information yet"
     draft (LLM, structured output: answerable, answer, citations[source, quote])
       └─ answerable = false ──────────────────────────────────► "no information yet"
@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
+import weakref
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any, Protocol
@@ -32,7 +34,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from core.base_schema import BaseSchema
 from core.config import current_date, load_agent_config, load_brand_voice
@@ -69,7 +71,8 @@ NO_INFO_REPLY = (
 TOP_K = 10  # Number of chunks returned and passed to the LLM so all citations stay within top-10.
 MAX_RETRIEVAL_ROUNDS = 3  # Hard per-turn cap on `search_kb` executions.
 MAX_READ_QUOTA = 10  # Hard per-turn cap on Source Passages returned by `read_chunks`.
-SHORT_FOLLOWUP_WORDS = 5
+MAX_CONSECUTIVE_UNPRODUCTIVE_STEPS = 2  # Stop early after consecutive invalid/empty/failed steps.
+CATALOG_CACHE_TTL_SECONDS = 60.0  # Bound Document Catalog reuse when index.updated_at is unchanged.
 
 # Some OpenAI-compatible proxies ignore the structured-output response_format and return the JSON
 # wrapped in a markdown fence (```json ... ```). The OpenAI client then raises a validation error
@@ -148,6 +151,16 @@ class ChunkReadRecord(BaseSchema):
     remaining_quota: int = Field(ge=0)
 
 
+class _ToolOutcome(BaseSchema):
+    """Result of dispatching one retrieval tool call inside the bounded search loop."""
+
+    model_config = ConfigDict(frozen=True)
+
+    observation: str
+    budget_skipped: bool = False
+    unproductive: bool = False
+
+
 class _EvidencePool:
     """Per-turn accumulator of sanitized, deduplicated Source Passages and retrieval telemetry."""
 
@@ -199,7 +212,7 @@ class _EvidencePool:
     def add_chunks(
         self, hits: list[RetrievedChunk]
     ) -> tuple[list[tuple[int, str, str, str]], list[int]]:
-        """Sanitize, deduplicate by (doc_id, chunk_index), and merge chunks into the pool.
+        """Sanitize, deduplicate by constituent (doc_id, chunk_index) keys, and merge into the pool.
 
         Returns:
             Tuple of (newly added sanitized source tuples, existing source numbers matched).
@@ -208,22 +221,29 @@ class _EvidencePool:
         duplicate_nums: list[int] = []
         for hit in hits:
             meta = hit.chunk_metadata
-            key = (meta.doc_id, meta.chunk_index)
-            if key in self.seen_keys:
-                duplicate_nums.append(self.seen_keys[key])
-                continue
-            if key in self.dropped_keys:
+            keys = list(
+                dict.fromkeys(
+                    (meta.doc_id, idx)
+                    for idx in (hit.coalesced_chunk_indices or [meta.chunk_index])
+                )
+            )
+            if all(k in self.seen_keys or k in self.dropped_keys for k in keys):
+                for k in keys:
+                    if k in self.seen_keys:
+                        duplicate_nums.append(self.seen_keys[k])
                 continue
             self.saw_any_hit = True
             self.all_hits.append(hit)
             clean, bad = sanitize_context(meta.page_content)
             self.flagged.extend(bad)
             if not clean:
-                self.dropped_keys.add(key)
+                self.dropped_keys.update(keys)
                 continue
             num = len(self.sources) + 1
             source_tuple = (num, meta.title, meta.location, clean)
-            self.seen_keys[key] = num
+            for k in keys:
+                if k not in self.dropped_keys:
+                    self.seen_keys.setdefault(k, num)
             self.sources.append(source_tuple)
             self.by_num[num] = (hit, clean)
             added.append(source_tuple)
@@ -257,14 +277,43 @@ def _shared_kb_clients():
     return VectorStore(), KnowledgeEmbedder()
 
 
-def _default_document_store() -> DocumentStoreProtocol | None:
-    """Create a fail-fast S3 DocumentStore client; return None if S3 config is unavailable."""
-    try:
-        from services.knowledge.document_store import DocumentStore
+class _CatalogCacheEntry(BaseSchema):
+    """Cached Document Catalog entry scoped to one store instance and workspace."""
 
-        return DocumentStore(timeout=1.5, max_attempts=1)
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    store_ref: Any = None
+    index_updated_at: str
+    active_fingerprint: tuple[tuple[str, str, int, str], ...]
+    expires_at: float
+    entries: list[DocumentCatalogEntry]
+
+
+_CATALOG_CACHE: dict[tuple[int, str], _CatalogCacheEntry] = {}
+_CATALOG_CACHE_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _shared_document_store() -> DocumentStoreProtocol:
+    """One fail-fast S3 DocumentStore client shared by every chat turn."""
+    from services.knowledge.document_store import DocumentStore
+
+    return DocumentStore(timeout=1.5, max_attempts=1)
+
+
+def _default_document_store() -> DocumentStoreProtocol | None:
+    """Return the shared fail-fast S3 DocumentStore client, or None if S3 config is unavailable."""
+    try:
+        return _shared_document_store()
     except Exception as exc:  # noqa: BLE001 - S3 may be unconfigured in unit tests or offline evals
         logger.warning("UC-02 document store unavailable: %s", exc)
+        return None
+
+
+def _weak_store_ref(document_store: DocumentStoreProtocol) -> Any:
+    try:
+        return weakref.ref(document_store)
+    except TypeError:
         return None
 
 
@@ -274,15 +323,44 @@ def _catalog_from_document_store(
 ) -> list[DocumentCatalogEntry]:
     """Read active workspace documents and metadata synchronously with zero LLM calls."""
     directory_index = document_store.get_index(workspace_id)
-    entries: list[DocumentCatalogEntry] = []
-    for item in directory_index.documents:
-        if item.state != DocumentState.ACTIVE:
-            continue
-        meta = (
-            document_store.get_version_metadata(workspace_id, item.doc_key, item.active_version)
-            if item.active_version >= 1
-            else None
+    active_items = [item for item in directory_index.documents if item.state == DocumentState.ACTIVE]
+    active_fingerprint = tuple(
+        sorted(
+            (item.doc_id, item.doc_key, item.active_version, item.updated_at)
+            for item in active_items
         )
+    )
+    cache_key = (id(document_store), workspace_id)
+    now = time.monotonic()
+    with _CATALOG_CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and (cached.store_ref is None or cached.store_ref() is document_store)
+            and cached.index_updated_at == directory_index.updated_at
+            and cached.active_fingerprint == active_fingerprint
+            and now < cached.expires_at
+        ):
+            return list(cached.entries)
+
+    entries: list[DocumentCatalogEntry] = []
+    had_error = False
+    for item in active_items:
+        meta: DocumentMetadata | None = None
+        if item.active_version >= 1:
+            try:
+                meta = document_store.get_version_metadata(
+                    workspace_id, item.doc_key, item.active_version
+                )
+            except Exception as exc:  # noqa: BLE001 - isolate single-document metadata failure
+                had_error = True
+                logger.warning(
+                    "UC-02 failed to load document metadata ws=%s doc_id=%s v=%d: %s",
+                    workspace_id,
+                    item.doc_id,
+                    item.active_version,
+                    exc,
+                )
         if meta is None:
             entries.append(
                 DocumentCatalogEntry(
@@ -302,6 +380,15 @@ def _catalog_from_document_store(
             )
         )
     entries.sort(key=lambda e: e.doc_id)
+    if not had_error:
+        with _CATALOG_CACHE_LOCK:
+            _CATALOG_CACHE[cache_key] = _CatalogCacheEntry(
+                store_ref=_weak_store_ref(document_store),
+                index_updated_at=directory_index.updated_at,
+                active_fingerprint=active_fingerprint,
+                expires_at=now + CATALOG_CACHE_TTL_SECONDS,
+                entries=list(entries),
+            )
     return entries
 
 
@@ -393,7 +480,6 @@ class FaqAgent:
         self.max_read_quota = MAX_READ_QUOTA
         self.coalesce = coalesce
         self.max_chunks_per_doc = max_chunks_per_doc
-        self._last_query: str | None = None
 
     # ------------------------------------------------------------------ parts
     @property
@@ -430,15 +516,6 @@ class FaqAgent:
             self._structured = llm.with_structured_output(CitedAnswerDraft)
         return self._structured
 
-    @staticmethod
-    def build_query(question: str, history: list[str]) -> str:
-        """Short follow-up questions ("còn size 42 thì sao?") are joined with the previous question
-        so retrieval stays on topic."""
-        q = (question or "").strip()
-        if history and len(q.split()) <= SHORT_FOLLOWUP_WORDS:
-            return f"{history[-1]} {q}".strip()
-        return q
-
     def _load_document_catalog(self) -> list[DocumentCatalogEntry]:
         """Synchronously load active workspace documents without any LLM calls."""
         try:
@@ -456,12 +533,14 @@ class FaqAgent:
         question: str,
         history: list[str],
         document_catalog: list[DocumentCatalogEntry],
+        current_date_iso: str,
     ) -> list[BaseMessage]:
         """Build the initial messages for the bounded retrieval tool-calling loop."""
         return [
             SystemMessage(
                 content=SEARCH_SYSTEM_PROMPT.format(
                     business_name=self.business_name,
+                    current_date=current_date_iso,
                     max_retrieval_rounds=self.max_retrieval_rounds,
                     max_read_quota=self.max_read_quota,
                 )
@@ -531,53 +610,80 @@ class FaqAgent:
             )
         return "\n\n".join(parts)
 
-    def _run_search_kb(self, raw_args: Any, pool: _EvidencePool) -> tuple[str, bool]:
+    def _run_search_kb(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
         """Execute one bounded hybrid search round and merge sanitized passages into `pool`."""
         if pool.retrieval_rounds >= self.max_retrieval_rounds:
-            return (
-                f"Skipped: maximum of {self.max_retrieval_rounds} search_kb calls per turn reached.",
-                True,
+            return _ToolOutcome(
+                observation=(
+                    f"Skipped: maximum of {self.max_retrieval_rounds} search_kb calls per turn reached."
+                ),
+                budget_skipped=True,
+                unproductive=True,
             )
         try:
             parsed = SearchKbInput.model_validate(raw_args if raw_args is not None else {})
         except ValidationError as exc:
-            return f"Invalid search_kb arguments: {exc}", False
+            return _ToolOutcome(
+                observation=f"Invalid search_kb arguments: {exc}",
+                unproductive=True,
+            )
         pool.record_query(parsed.query)
         doc_id_kwargs: dict[str, list[str]] = (
             {"doc_ids": parsed.doc_ids} if parsed.doc_ids is not None else {}
         )
-        result = self.retriever.query(
-            workspace_id=self.namespace,
-            query_text=parsed.query,
-            top_k=self.top_k,
-            relevance_threshold=self.relevance_threshold,
-            coalesce=self.coalesce,
-            max_chunks_per_doc=self.max_chunks_per_doc,
-            **doc_id_kwargs,
-        )
+        try:
+            result = self.retriever.query(
+                workspace_id=self.namespace,
+                query_text=parsed.query,
+                top_k=self.top_k,
+                relevance_threshold=self.relevance_threshold,
+                coalesce=self.coalesce,
+                max_chunks_per_doc=self.max_chunks_per_doc,
+                **doc_id_kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001 - retriever error must preserve earlier evidence
+            logger.warning(
+                "UC-02 search_kb failed ws=%s query=%r: %s",
+                self.namespace,
+                parsed.query,
+                exc,
+            )
+            return _ToolOutcome(
+                observation=(
+                    f"Could not search knowledge base for query='{parsed.query}'. "
+                    "Try a different query or proceed with the evidence already gathered."
+                ),
+            )
         if result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or not result.chunks:
-            return (
-                "No relevant passages passed the relevance threshold for this query. "
-                "Try reformulating with different keywords or stop searching if the question "
-                "is outside the knowledge base.",
-                False,
+            return _ToolOutcome(
+                observation=(
+                    "No relevant passages passed the relevance threshold for this query. "
+                    "Try reformulating with different keywords or stop searching if the question "
+                    "is outside the knowledge base."
+                ),
             )
         added, duplicate_nums = pool.add_chunks(result.chunks)
-        return self._format_pool_update(added, duplicate_nums), False
+        return _ToolOutcome(observation=self._format_pool_update(added, duplicate_nums))
 
-    def _run_read_chunks(self, raw_args: Any, pool: _EvidencePool) -> tuple[str, bool]:
+    def _run_read_chunks(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
         """Execute one quota-bounded ordered chunk read and merge sanitized passages into `pool`."""
         remaining = max(0, self.max_read_quota - pool.read_chunks_used)
         if remaining <= 0:
-            return (
-                f"Skipped: per-turn read quota exhausted (0/{self.max_read_quota} source passages "
-                "remaining). Stop calling read_chunks and proceed with the evidence already gathered.",
-                True,
+            return _ToolOutcome(
+                observation=(
+                    f"Skipped: per-turn read quota exhausted (0/{self.max_read_quota} source passages "
+                    "remaining). Stop calling read_chunks and proceed with the evidence already gathered."
+                ),
+                budget_skipped=True,
+                unproductive=True,
             )
         try:
             parsed = ReadChunksInput.model_validate(raw_args if raw_args is not None else {})
         except ValidationError as exc:
-            return f"Invalid read_chunks arguments: {exc}", False
+            return _ToolOutcome(
+                observation=f"Invalid read_chunks arguments: {exc}",
+                unproductive=True,
+            )
         effective_limit = min(parsed.limit, remaining)
         try:
             result = self.retriever.read_chunks(
@@ -593,10 +699,12 @@ class FaqAgent:
                 parsed.doc_id,
                 exc,
             )
-            return (
-                f"Could not read doc_id='{parsed.doc_id}'. "
-                f"(Read quota remaining: {remaining}/{self.max_read_quota})",
-                False,
+            return _ToolOutcome(
+                observation=(
+                    f"Could not read doc_id='{parsed.doc_id}'. "
+                    f"(Read quota remaining: {remaining}/{self.max_read_quota})"
+                ),
+                unproductive=True,
             )
         returned = len(result.chunks)
         remaining_after = pool.record_read(
@@ -608,18 +716,22 @@ class FaqAgent:
             max_read_quota=self.max_read_quota,
         )
         if result.total_chunks == 0 and returned == 0:
-            return (
-                f"No chunks found for doc_id='{parsed.doc_id}'. Check the exact doc_id in the "
-                f"document catalog. (Read quota remaining: {remaining_after}/{self.max_read_quota}; "
-                "total_chunks=0)",
-                False,
+            return _ToolOutcome(
+                observation=(
+                    f"No chunks found for doc_id='{parsed.doc_id}'. Check the exact doc_id in the "
+                    f"document catalog. (Read quota remaining: {remaining_after}/{self.max_read_quota}; "
+                    "total_chunks=0)"
+                ),
+                unproductive=True,
             )
         if returned == 0:
-            return (
-                f"No chunks returned for doc_id='{parsed.doc_id}' at start_chunk={result.start_chunk}. "
-                f"(total_chunks={result.total_chunks}; read_quota_remaining="
-                f"{remaining_after}/{self.max_read_quota})",
-                False,
+            return _ToolOutcome(
+                observation=(
+                    f"No chunks returned for doc_id='{parsed.doc_id}' at start_chunk={result.start_chunk}. "
+                    f"(total_chunks={result.total_chunks}; read_quota_remaining="
+                    f"{remaining_after}/{self.max_read_quota})"
+                ),
+                unproductive=True,
             )
         added, duplicate_nums = pool.add_chunks(result.chunks)
         status_line = (
@@ -627,19 +739,21 @@ class FaqAgent:
             f"(start_chunk={result.start_chunk}, total_chunks={result.total_chunks}, "
             f"read_quota_remaining={remaining_after}/{self.max_read_quota})."
         )
-        return f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}", False
+        return _ToolOutcome(
+            observation=f"{status_line}\n\n{self._format_pool_update(added, duplicate_nums)}"
+        )
 
     def _dispatch_tool_call(
         self, name: str, raw_args: Any, pool: _EvidencePool
-    ) -> tuple[str, bool]:
+    ) -> _ToolOutcome:
         """Route one tool call emitted during evidence gathering to its handler."""
-        handlers: dict[str, Callable[[Any, _EvidencePool], tuple[str, bool]]] = {
+        handlers: dict[str, Callable[[Any, _EvidencePool], _ToolOutcome]] = {
             "search_kb": self._run_search_kb,
             "read_chunks": self._run_read_chunks,
         }
         handler = handlers.get(name)
         if handler is None:
-            return f"Unknown tool: {name}", False
+            return _ToolOutcome(observation=f"Unknown tool: {name}", unproductive=True)
         return handler(raw_args, pool)
 
     def _invoke_with_retry(self, invoke_fn: Callable[[], Any]) -> Any:
@@ -651,15 +765,25 @@ class FaqAgent:
             return invoke_fn()
 
     def _gather_evidence(
-        self, question: str, history: list[str]
+        self,
+        question: str,
+        history: list[str],
+        current_date_iso: str,
     ) -> tuple[_EvidencePool, Exception | None]:
         """Run the bounded retrieval loop (search_kb rounds + quota-bounded read_chunks calls)."""
         pool = _EvidencePool()
         document_catalog = self._load_document_catalog()
         tools = self._build_retrieval_tools()
-        bound = self._ensure_llm().bind_tools(tools)
-        messages = self._build_search_messages(question, history, document_catalog)
+        try:
+            bound = self._ensure_llm().bind_tools(tools)
+        except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
+            logger.warning("UC-02 retrieval LLM setup failed: %s", exc)
+            return pool, exc
+        messages = self._build_search_messages(
+            question, history, document_catalog, current_date_iso
+        )
         max_tool_steps = self.max_retrieval_rounds + self.max_read_quota
+        consecutive_unproductive = 0
         for step in range(max_tool_steps):
             try:
                 response = self._invoke_with_retry(lambda: bound.invoke(messages))
@@ -671,19 +795,33 @@ class FaqAgent:
                 break
             messages.append(response)
             all_budget_skipped = True
+            all_unproductive = True
             for idx, call in enumerate(tool_calls):
                 tool_name = str(call.get("name") or "")
                 call_id = str(call.get("id") or f"call_{step}_{idx}")
-                observation, budget_skipped = self._dispatch_tool_call(
-                    tool_name, call.get("args"), pool
-                )
-                if not budget_skipped:
+                outcome = self._dispatch_tool_call(tool_name, call.get("args"), pool)
+                if not outcome.budget_skipped:
                     all_budget_skipped = False
+                if not outcome.unproductive:
+                    all_unproductive = False
                 messages.append(
-                    ToolMessage(content=observation, tool_call_id=call_id, name=tool_name)
+                    ToolMessage(
+                        content=outcome.observation, tool_call_id=call_id, name=tool_name
+                    )
                 )
             if all_budget_skipped:
                 break
+            if all_unproductive:
+                consecutive_unproductive += 1
+                if consecutive_unproductive >= MAX_CONSECUTIVE_UNPRODUCTIVE_STEPS:
+                    logger.info(
+                        "UC-02 stopping retrieval loop after %d consecutive unproductive steps ws=%s",
+                        consecutive_unproductive,
+                        self.namespace,
+                    )
+                    break
+            else:
+                consecutive_unproductive = 0
             if (
                 pool.retrieval_rounds >= self.max_retrieval_rounds
                 and pool.read_chunks_used >= self.max_read_quota
@@ -697,6 +835,7 @@ class FaqAgent:
         history: list[str],
         sources: list[tuple[int, str, str, str]],
         problems: str,
+        current_date_iso: str,
     ) -> CitedAnswerDraft | None:
         messages = [
             (
@@ -704,7 +843,7 @@ class FaqAgent:
                 SYSTEM_PROMPT.format(
                     business_name=self.business_name,
                     brand_voice=self.brand_voice,
-                    current_date=current_date().isoformat(),
+                    current_date=current_date_iso,
                 ),
             ),
             (
@@ -732,10 +871,14 @@ class FaqAgent:
             out = CitedAnswerDraft.model_validate(out)
         return out
 
-    def _draft_with_retry(self, question, history, sources, problems) -> CitedAnswerDraft | None:
+    def _draft_with_retry(
+        self, question, history, sources, problems, current_date_iso: str
+    ) -> CitedAnswerDraft | None:
         """Transient errors (network, proxy, slow library loading) are retried exactly once;
         only a second failure returns 'no information yet'."""
-        return self._invoke_with_retry(lambda: self._draft(question, history, sources, problems))
+        return self._invoke_with_retry(
+            lambda: self._draft(question, history, sources, problems, current_date_iso)
+        )
 
     def _result(
         self,
@@ -765,6 +908,7 @@ class FaqAgent:
     def answer(self, question: str, history: list[str] | None = None) -> dict[str, Any]:
         t0 = time.perf_counter()
         history = list(history or [])
+        resolved_date = current_date().isoformat()
 
         def no_info(
             reason: str,
@@ -789,11 +933,9 @@ class FaqAgent:
             )
 
         if not (question or "").strip():
-            self._last_query = None
             return no_info("below_threshold", [])
 
-        pool, retrieval_error = self._gather_evidence(question, history)
-        self._last_query = pool.last_query
+        pool, retrieval_error = self._gather_evidence(question, history, resolved_date)
         retrieved = [_chunk_to_eval_dict(h) for h in pool.all_hits]
 
         if retrieval_error is not None:
@@ -808,7 +950,9 @@ class FaqAgent:
         problems = ""
         for attempt in range(1, self.max_attempts + 1):
             try:
-                draft = self._draft_with_retry(question, history, pool.sources, problems)
+                draft = self._draft_with_retry(
+                    question, history, pool.sources, problems, resolved_date
+                )
             except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
                 logger.warning("UC-02 LLM failed: %s", exc)
                 return no_info("llm_error", retrieved, pool=pool, flagged=pool.flagged, attempts=attempt)

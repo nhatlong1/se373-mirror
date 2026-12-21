@@ -46,6 +46,7 @@ THE PREVIOUS ATTEMPT WAS REJECTED BECAUSE: {problems}
 Fix it: use only figures found in the sources and copy citations verbatim. If you cannot, set answerable=false."""
 
 SEARCH_SYSTEM_PROMPT = """Gather authoritative evidence for {business_name} to answer the customer's question.
+Today's date is {current_date}. Evaluate time-bound promotions and offers against this date.
 You receive a deterministic `<document_catalog>` listing active workspace documents (`doc_id`, `title`, `type`, `chunks`).
 Use `search_kb` with concise Vietnamese keywords rather than copying long conversational sentences verbatim.
 
