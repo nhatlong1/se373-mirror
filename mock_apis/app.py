@@ -307,7 +307,10 @@ def create_app(
         if wanted:
             exact = [item for item in scored if item[0] == len(wanted)]
             scored = exact or [item for item in scored if item[0] > 0]
-        scored.sort(key=lambda item: -item[0])  # sort ổn định: cùng điểm thì giữ thứ tự trong danh mục
+        if body.min_price_vnd is not None or body.max_price_vnd is not None:
+            scored.sort(key=lambda item: (-item[0], -item[1].price_vnd))  # lọc theo giá: ưu tiên giá cao → thấp
+        else:
+            scored.sort(key=lambda item: -item[0])  # sort ổn định: cùng điểm thì giữ thứ tự trong danh mục
         items = [
             Product(
                 sku=p.sku,

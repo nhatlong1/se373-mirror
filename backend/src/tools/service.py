@@ -144,6 +144,11 @@ class ToolService:
             free = sum(slot.available for slot in out.slots)
             message = f"{len(out.slots)} khung giờ, {free} khung còn đặt được."
         elif endpoint == Endpoint.LIST_PRODUCTS:
+            if isinstance(data.get("items"), list):
+                data["items"] = sorted(
+                    data["items"],
+                    key=lambda item: -(item.get("price_vnd") or 0) if isinstance(item, dict) else 0,
+                )
             message = (
                 f"Tìm thấy {out.total} sản phẩm, trả về {len(out.items)}."
                 if out.items
