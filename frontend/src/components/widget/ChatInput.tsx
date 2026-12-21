@@ -87,27 +87,27 @@ export function ChatInput({
   const isSendDisabled = disabled || !text.trim();
 
   return (
-    <div className="bg-[#FBF9F4]">
+    <div className="bg-[var(--w-bg)]">
       {queuedMessages.length > 0 && (
         <div
-          className="mx-3 mb-0 flex max-h-24 flex-col gap-1.5 overflow-y-auto rounded-2xl border border-[#E7E1D5] bg-white/70 px-2.5 py-2"
+          className="mx-3 mb-0 flex max-h-24 flex-col gap-1.5 overflow-y-auto rounded-2xl border border-[var(--w-border)] bg-[var(--w-surface-pill)] px-2.5 py-2"
           aria-label="Câu hỏi đang chờ gửi"
         >
           {queuedMessages.map((item, index) => (
             <div
               key={item.id}
-              className="flex items-center gap-2 rounded-full border border-[#EFEAE0] bg-[#FBF9F4] py-1 pl-2.5 pr-1"
+              className="flex items-center gap-2 rounded-full border border-[var(--w-border-subtle)] bg-[var(--w-bg)] py-1 pl-2.5 pr-1"
             >
               <span
                 aria-hidden="true"
-                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[9px] font-bold text-[var(--widget-accent)]"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[9px] font-bold text-[var(--w-accent-ink)]"
               >
                 {index + 1}
               </span>
-              <span className="min-w-0 flex-1 truncate text-[12px] text-[#23261F]">
+              <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--w-ink)]">
                 {item.text}
               </span>
-              <span className="hidden shrink-0 text-[10px] font-medium text-[#8A8478] min-[360px]:inline">
+              <span className="hidden shrink-0 text-[10px] font-medium text-[var(--w-ink-faint)] min-[360px]:inline">
                 Đang chờ gửi
               </span>
               {onRemoveQueued && (
@@ -116,7 +116,7 @@ export function ChatInput({
                   onClick={() => onRemoveQueued(item.id)}
                   aria-label={`Bỏ câu hỏi đang chờ: ${item.text}`}
                   title="Bỏ khỏi hàng đợi"
-                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#8A8478] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--w-ink-faint)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
                 >
                   <X className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
                 </button>
@@ -128,7 +128,7 @@ export function ChatInput({
 
       <form
         onSubmit={handleSubmit}
-        className="flex items-end gap-2 border-t border-[#E7E1D5] bg-[#FBF9F4] p-3"
+        className="flex items-end gap-2 border-t border-[var(--w-border)] bg-[var(--w-bg)] p-3"
       >
         <textarea
           ref={inputRef}
@@ -143,10 +143,10 @@ export function ChatInput({
           style={{ height: `${MIN_TEXTAREA_HEIGHT_PX}px` }}
           className={cn(
             "min-w-0 max-h-[120px] flex-1 resize-none overflow-hidden whitespace-pre-wrap break-words",
-            "rounded-[22px] border border-[#E1DBCF] bg-white px-4 py-2.5 text-[15px] leading-[1.35] text-[#23261F] outline-none",
-            "placeholder:text-[#7A7469]",
+            "rounded-[22px] border border-[var(--w-border-input)] bg-[var(--w-surface)] px-4 py-2.5 text-[15px] leading-[1.35] text-[var(--w-ink)] outline-none",
+            "placeholder:text-[var(--w-ink-placeholder)]",
             "motion-safe:transition-[border-color,box-shadow,background-color] motion-safe:duration-200",
-            "hover:border-[#CFC8BA] focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]",
+            "hover:border-[var(--w-border-input-hover)] focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]",
             "disabled:cursor-not-allowed disabled:opacity-50"
           )}
         />
@@ -159,9 +159,9 @@ export function ChatInput({
             title={UI_TEXT.STOP}
             className={cn(
               "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full",
-              "border border-[#DDD6C8] bg-[#F3F0E8] text-[#5C5749]",
+              "border border-[var(--w-border-strong)] bg-[var(--w-surface-stop)] text-[var(--w-ink-soft)]",
               "motion-safe:transition-colors motion-safe:duration-200",
-              "hover:bg-[#EFECE4] hover:text-[#23261F] active:scale-95",
+              "hover:bg-[var(--w-surface-stop-hover)] hover:text-[var(--w-ink)] active:scale-95",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
             )}
           >

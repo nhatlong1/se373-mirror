@@ -10,6 +10,28 @@ Website mẫu của **doanh nghiệp hư cấu** (de_tai_03 §5.b; BizCare §2.1
 
 ---
 
+## 0. Cấu trúc website mẫu
+
+```
+demo/
+├── assets/fonts/          # Font tự host (Cormorant Garamond, Be Vietnam Pro, Barlow Condensed – giấy phép SIL OFL)
+├── moc-mien/              # Tiệm hoa: tông ấm, thủ công
+│   ├── index.html
+│   ├── assets/site.css, assets/img/
+│   └── chinh-sach/        # chi-nhanh, giao-hang, doi-tra, hoan-tien, thanh-toan, dat-lich-tu-van, bang-gia, huong-dan-cham-soc-hoa
+└── iron-viet/             # Phòng gym: tông tối, năng động
+    ├── index.html
+    ├── assets/site.css, assets/img/
+    └── chinh-sach/        # chi-nhanh, goi-tap, goi-pt, huong-dan-dat-lich, huy-lich, hoan-tien, dieu-khoan-hoi-vien, noi-quy
+```
+
+- Số liệu trên trang (chi nhánh, sản phẩm, giá, lịch lớp, HLV, quy định đặt/huỷ lịch, mức hoàn cọc) lấy từ `mock_apis/data/<workspace_id>/` (`meta.json`, `data.json`, `policy.json`). Mục nào chỉ có trong tài liệu kho tri thức được để khung "đang cập nhật" (có comment `TODO(#99)` trong HTML) và sẽ bổ sung khi #99 xong.
+- Ảnh minh hoạ lấy từ [Unsplash](https://unsplash.com) (Unsplash License, dùng miễn phí), đã nén lại và lưu trong repo để demo chạy được khi không có mạng.
+- Góc phải dưới mỗi trang được chừa trống cho chat widget.
+- `tools/seed_citation_urls.py` gắn `source_url` của một số tài liệu KB vào các trang `chinh-sach/` ở trên (mặc định `http://localhost:5500`, đổi bằng biến môi trường `DEMO_SITE_BASE`). Một số tài liệu cố ý không có URL để demo thẻ "Tài liệu nội bộ".
+
+---
+
 ## 1. Cách chạy
 
 1. **Khởi chạy Widget Frontend** (cổng 3000):
@@ -33,6 +55,23 @@ Website mẫu của **doanh nghiệp hư cấu** (de_tai_03 §5.b; BizCare §2.1
    - Mộc Miên Florist (hợp lệ): http://localhost:5500/moc-mien/
    - Iron Việt Fitness (hợp lệ): http://localhost:5500/iron-viet/
    - Trang Giả Mạo / Chặn nhúng: http://localhost:5500/unauthorized/
+
+
+## 1b. Bảng quản lý đơn hàng & lịch hẹn (demo)
+
+Mỗi website có một trang quản lý **chỉ đọc** cho nhân viên, hiển thị đơn hàng và lịch hẹn đang có trong API giả lập của doanh nghiệp (tự làm mới 5 giây, lịch/đơn mới tạo qua chat hiện nhãn **Mới** ở đầu bảng):
+
+- Mộc Miên: http://localhost:5500/moc-mien/quan-ly/
+- Iron Việt: http://localhost:5500/iron-viet/quan-ly/
+
+Cần chạy API giả lập trước (mỗi lệnh một terminal, ở thư mục `nhom-02`):
+
+```powershell
+backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010
+backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001
+```
+
+`demo/serve.mjs` chuyển tiếp 2 đường GET `/api/<site>/meta` → `/meta` và `/api/<site>/state` → `/_admin/state` của API giả lập (đổi địa chỉ bằng `MOC_MIEN_API`, `IRON_VIET_API`). Trang chỉ dành cho demo trên máy cá nhân vì `/_admin/state` trả toàn bộ dữ liệu giả lập.
 
 ---
 

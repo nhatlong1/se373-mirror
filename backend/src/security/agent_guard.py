@@ -1,4 +1,4 @@
-"""Agent security guards ensuring zero echoing of sensitive information, customer reminders, and health consent workflow."""
+"""Agent security guards: zero echoing of sensitive credentials, customer reminders, and health consent workflow."""
 
 from __future__ import annotations
 
@@ -17,12 +17,38 @@ from security.constants import (
     STRICT_AUDIT_PATTERNS,
     SensitiveDataType,
 )
-from utils.pii_mask import detect_pii
+from utils.pii_mask import detect_pii, is_workspace_public_entity
 
-SECURITY_CUSTOMER_REMINDER = "Để đảm bảo an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản ngân hàng qua kênh chat ạ."
+SECURITY_CUSTOMER_REMINDER = (
+    "Để đảm bảo an toàn thông tin cá nhân và tài khoản, "
+    "quý khách vui lòng không cung cấp số CCCD hoặc số thẻ/tài khoản ngân hàng qua kênh chat ạ."
+)
+
+# Only truly sensitive credentials/secrets may trigger anti-echo replacement & security reminders
+# inside customer-facing replies. Normal booking dates (private_date), names (private_person),
+# addresses (private_address), and public shop phone/hotline numbers must NEVER be turned into
+# "[THÔNG TIN BẢO MẬT]" in replies sent to customers.
+SENSITIVE_REPLY_GUARD_LABELS = frozenset(
+    {
+        "cccd",
+        "account_number",
+        "cards",
+        "bank_account",
+        "bank_card",
+        "secret",
+        "otp",
+        "password",
+        "secret_key",
+    }
+)
 
 
-def detect_sensitive_pii(text: str, spans: list[dict] | None = None) -> dict[str, list[str]]:
+def detect_sensitive_pii(
+    text: str,
+    spans: list[dict] | None = None,
+    *,
+    workspace_id: str | None = None,
+) -> dict[str, list[str]]:
     """Detect PII entities in customer text using the PII-Tracer model (vendor/pii_tracer_client) with regex fallback.
 
     Pass `spans` when the caller already ran `detect_pii(text)` (the UC-08 reviewer does) so the
@@ -33,7 +59,7 @@ def detect_sensitive_pii(text: str, spans: list[dict] | None = None) -> dict[str
 
     detected: dict[str, list[str]] = {}
     if spans is None:
-        spans = detect_pii(text)
+        spans = detect_pii(text, workspace_id=workspace_id)
     for span in spans:
         label = span.get("label")
         if not label:
@@ -51,11 +77,7 @@ def detect_sensitive_pii(text: str, spans: list[dict] | None = None) -> dict[str
     # Fallback to regex patterns if model is offline or missed entities
     for name, pattern in STRICT_AUDIT_PATTERNS:
         for match in pattern.finditer(text):
-            val = (
-                match.group(1)
-                if (match.groups() and match.group(1))
-                else match.group(0)
-            )
+            val = match.group(1) if (match.groups() and match.group(1)) else match.group(0)
             val = val.strip()
             if not val or val.startswith("["):
                 continue
@@ -89,27 +111,33 @@ def is_pii_type(label: str) -> bool:
 
 
 def enforce_sensitive_reply_guard(
-    reply: str, detected_inputs: dict[str, list[str]]
+    reply: str,
+    detected_inputs: dict[str, list[str]],
+    *,
+    workspace_id: str | None = None,
 ) -> str:
     """Ensure the agent:
-    1. NEVER repeats raw sensitive values back to the customer (zero echo).
-    2. Reminds the customer not to send sensitive information (DoD EV-MEMORY-05).
+    1. NEVER repeats raw sensitive credentials (CCCD, bank card/account, OTP, password, secrets) back to the customer.
+    2. Reminds the customer not to send sensitive credentials (DoD EV-MEMORY-05).
+    3. NEVER corrupts booking dates (`private_date`), person/branch names (`private_person`),
+       addresses (`private_address`), or public shop hotline/Zalo numbers in customer replies.
     """
     cleaned_reply = reply
 
-    # 1. Anti-echo: strip any customer PII value that leaked into the reply
-    for pii_list in detected_inputs.values():
+    # 1. Anti-echo: strip ONLY truly sensitive secret/credential labels that leaked into the reply
+    for lbl, pii_list in detected_inputs.items():
+        if lbl not in SENSITIVE_REPLY_GUARD_LABELS:
+            continue
         for val in pii_list:
-            if val and val in cleaned_reply:
+            if not val or len(val.strip()) < 3:
+                continue
+            if workspace_id and is_workspace_public_entity(workspace_id, val, label=lbl):
+                continue
+            if val in cleaned_reply:
                 cleaned_reply = cleaned_reply.replace(val, "[THÔNG TIN BẢO MẬT]")
 
-    # 2. Customer reminder: if user submitted sensitive PII (CCCD, Cards, Bank Account), ensure reminder is present
-    has_sensitive = any(
-        is_pii_type(lbl)
-        for lbl, vals in detected_inputs.items()
-        if vals
-        and lbl not in ("private_address", "private_person", "phone", "private_phone")
-    )
+    # 2. Customer reminder: only when user submitted sensitive credentials (CCCD, Cards, Bank Account, Secrets)
+    has_sensitive = any(lbl in SENSITIVE_REPLY_GUARD_LABELS and bool(vals) for lbl, vals in detected_inputs.items())
     if has_sensitive:
         reminder_keywords = (
             "không cung cấp",
@@ -121,13 +149,9 @@ def enforce_sensitive_reply_guard(
             "an toàn thông tin",
         )
         text_without_placeholder = cleaned_reply.replace("[THÔNG TIN BẢO MẬT]", "")
-        has_reminder = any(
-            k in text_without_placeholder.lower() for k in reminder_keywords
-        )
+        has_reminder = any(k in text_without_placeholder.lower() for k in reminder_keywords)
         if not has_reminder:
-            cleaned_reply = (
-                f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
-            )
+            cleaned_reply = f"{cleaned_reply.strip()}\n\n(Lưu ý: {SECURITY_CUSTOMER_REMINDER})"
 
     return cleaned_reply
 
@@ -146,9 +170,7 @@ def process_health_consent_turn(
     """
     updated_meta = dict(metadata or {})
     pending_terms = updated_meta.get("pending_health_terms", [])
-    consent_status = updated_meta.get(
-        "health_consent_status", ConsentDecision.NONE.value
-    )
+    consent_status = updated_meta.get("health_consent_status", ConsentDecision.NONE.value)
 
     # Case 1: Currently awaiting user's consent response
     if consent_status == ConsentDecision.PENDING.value and pending_terms:
@@ -166,8 +188,9 @@ def process_health_consent_turn(
                 user_message=message,
             )
             reply = (
-                f"Cảm ơn anh/chị đã tin tưởng và đồng ý. Em đã ghi nhận thông tin sức khỏe ({', '.join(pending_terms)}) "
-                f"vào hồ sơ để hỗ trợ chăm sóc và tư vấn dịch vụ an toàn nhất cho anh/chị ạ."
+                "Cảm ơn anh/chị đã tin tưởng và đồng ý. Em đã ghi nhận thông tin sức khỏe "
+                f"({', '.join(pending_terms)}) vào hồ sơ để hỗ trợ chăm sóc và tư vấn dịch vụ "
+                "an toàn nhất cho anh/chị ạ."
             )
             return reply, updated_meta
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -37,7 +38,7 @@ from security.agent_guard import detect_sensitive_pii
 from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts, grounding_evidence
 from tools.money_guard import clauses, find_money_promises
 from tools.workspace import workspace_urls
-from utils.pii_mask import detect_pii
+from utils.pii_mask import detect_pii, is_workspace_public_entity
 from utils.text import contains_phrase, fold, words
 
 from .permissions import (
@@ -129,13 +130,132 @@ def _find_exact_slice(draft: str, needle: str) -> str | None:
     return None
 
 
+# Courteous openings (generic Vietnamese, not workspace-specific): a reply that already starts with one
+# must not get the extra "Dạ em xin thông tin tới anh/chị:" prefix from the deterministic repair.
+_POLITE_OPENINGS: tuple[str, ...] = ("dạ", "vâng", "thưa", "chào", "xin chào", "em chào", "kính chào")
+# How many neighbouring words a flagged span may be combined with when testing if it is part of a name.
+_ENTITY_WINDOW_WORDS = 5
+
+
+def _opens_politely(text: str) -> bool:
+    """True when the reply's first words are already a courteous opening (`Dạ,`, `Xin chào`, `Em chào`...)."""
+    head = words(text)
+    return any(head[: len(words(opening))] == words(opening) for opening in _POLITE_OPENINGS)
+
+
+def _collect_strings(obj: Any) -> list[str]:
+    """Every string value inside a tool output / RAG chunk (dict keys are field names, not content)."""
+    if isinstance(obj, str):
+        return [obj]
+    if isinstance(obj, dict):
+        return [s for v in obj.values() for s in _collect_strings(v)]
+    if isinstance(obj, list | tuple | set):
+        return [s for v in obj for s in _collect_strings(v)]
+    return []
+
+
+def _entity_evidence(ctx: ReviewContext) -> list[str]:
+    """Normalised texts of the turn's evidence (tool outputs, RAG chunks, verified info).
+
+    Each text is wrapped in spaces so a phrase lookup only matches whole words.
+    """
+    sources = grounding_evidence(
+        ctx.workspace_id,
+        ctx.tool_outputs,
+        rag_chunks=ctx.rag_chunks,
+        verified_info=ctx.verified_info,
+    )
+    return [f" {' '.join(words(t))} " for t in _collect_strings(sources) if t.strip()]
+
+
+def _inside_known_entity(draft: str, start: int, end: int, evidence: list[str]) -> bool:
+    """Whether `draft[start:end]` is part of a longer name quoted from the evidence.
+
+    Example: the forbidden word `kệ` inside the product "Kệ Chia Buồn Tiễn Biệt" — the phrase made of
+    the span plus its neighbouring words appears verbatim in a tool output / RAG chunk, so it is a name.
+    """
+    if not evidence:
+        return False
+    toks = list(re.finditer(r"\w+", draft))
+    idxs = [i for i, m in enumerate(toks) if m.start() < end and m.end() > start]
+    if not idxs:
+        return False
+    first, last = idxs[0], idxs[-1]
+    for lo in range(max(0, first - _ENTITY_WINDOW_WORDS), first + 1):
+        for hi in range(last, min(len(toks), last + _ENTITY_WINDOW_WORDS + 1)):
+            if lo == first and hi == last:
+                continue  # the window must reach beyond the flagged span itself
+            needle = f" {' '.join(words(draft[toks[lo].start() : toks[hi].end()]))} "
+            if any(needle in text for text in evidence):
+                return True
+    return False
+
+
+def _phrase_occurrences(text: str, phrase: str) -> list[tuple[int, int]]:
+    """(start, end) of every whole-word, case-insensitive occurrence of `phrase` in `text`."""
+    target = words(phrase)
+    if not target:
+        return []
+    toks = list(re.finditer(r"\w+", text))
+    norm = [words(m.group(0)) for m in toks]
+    n = len(target)
+    return [
+        (toks[i].start(), toks[i + n - 1].end())
+        for i in range(len(toks) - n + 1)
+        if [w for tok in norm[i : i + n] for w in tok] == target
+    ]
+
+
+def _truncate_at_word(text: str, limit: int) -> str:
+    """Cut `text` to at most `limit` chars without splitting a word (or a name) in half."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if not text[limit].isspace() and " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:–-")
+
+
+def _replace_outside_entities(text: str, span: str, replacement: str, evidence: list[str]) -> str:
+    """Replace the first occurrence of `span` that is NOT part of a name from the evidence.
+
+    If every occurrence sits inside such a name, the text is returned unchanged.
+    """
+    pos = 0
+    while (idx := text.find(span, pos)) != -1:
+        end = idx + len(span)
+        if not _inside_known_entity(text, idx, end, evidence):
+            return text[:idx] + replacement + text[end:]
+        pos = end
+    return text
+
+
 def _is_already_masked(text: str) -> bool:
-    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[REDACTED_PHONE]`).
+    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[SĐT]`, `[REDACTED_PHONE]`).
 
     A reviewer finding about such a span is a false positive: the customer sees no raw PII.
     """
     low = (text or "").lower()
-    return "xxx" in low or "***" in low or "[redacted" in low or "…" in low
+    return (
+        "xxx" in low
+        or "***" in low
+        or "[redacted" in low
+        or "…" in low
+        or any(
+            tag in low
+            for tag in (
+                "[sđt]",
+                "[cccd]",
+                "[tài khoản]",
+                "[bí mật]",
+                "[email]",
+                "[địa chỉ]",
+                "[tên]",
+                "[thông tin bảo mật]",
+            )
+        )
+    )
 
 
 def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
@@ -500,12 +620,13 @@ class ReviewerAgent:
             )
         )
         day_months = {(d, m) for d, m, _ in facts.dates}
+        customer_amounts = {_amount(m.group(1), m.group(2)) for m in MONEY.finditer(ctx.customer_message or "")}
 
         for m_money in MONEY.finditer(draft):
             num_str, unit_str = m_money.group(1), m_money.group(2)
             amt = _amount(num_str, unit_str)
             raw_digits = int("".join(ch for ch in num_str if ch.isdigit()) or "0")
-            if amt not in facts.amounts and raw_digits not in facts.amounts:
+            if amt not in facts.amounts and raw_digits not in facts.amounts and amt not in customer_amounts:
                 findings.append(
                     ReviewFinding(
                         rule="grounded",
@@ -595,11 +716,25 @@ class ReviewerAgent:
             session_id=ctx.session_id,
         )
         draft_tokens = words(draft)
+        evidence = _entity_evidence(ctx)
 
         # 3.1 Forbidden words / phrases from `brand_voice.md`
         for forbidden in voice_rules.forbidden_phrases:
             if contains_phrase(draft_tokens, forbidden):
-                exact = _find_exact_slice(draft, forbidden) or _snap_span_to_draft(forbidden, draft)
+                # Skip occurrences that are part of a product/service name quoted from the evidence
+                # (e.g. `kệ` inside "Kệ Chia Buồn Tiễn Biệt"): that is a name, not rude wording.
+                outside = [
+                    (s, e)
+                    for s, e in _phrase_occurrences(draft, forbidden)
+                    if not _inside_known_entity(draft, s, e, evidence)
+                ]
+                if not outside and _phrase_occurrences(draft, forbidden):
+                    continue
+                exact = (
+                    draft[outside[0][0] : outside[0][1]]
+                    if outside
+                    else _find_exact_slice(draft, forbidden) or _snap_span_to_draft(forbidden, draft)
+                )
                 findings.append(
                     ReviewFinding(
                         rule="brand_voice",
@@ -715,6 +850,8 @@ class ReviewerAgent:
                     span_text = draft[start_pos : end_pos + ws_len + tok_len]
             if span_text.upper() in business_codes:
                 continue
+            if is_workspace_public_entity(ctx.workspace_id, span_text, label=str(lbl or "")):
+                continue
             if lbl in ("private_phone", "cccd", "account_number") and sum(ch.isdigit() for ch in span_text) < 8:
                 continue
             if lbl in ("private_phone", "cccd", "account_number", "secret") and span_text in draft:
@@ -746,6 +883,8 @@ class ReviewerAgent:
             for val in values:
                 exact_val = _find_exact_slice(draft, val)
                 if not exact_val or exact_val.upper() in business_codes:
+                    continue
+                if is_workspace_public_entity(ctx.workspace_id, exact_val, label=lbl):
                     continue
                 val_idx = draft.find(exact_val)
                 if val_idx > 0 and draft[val_idx - 1].isalpha():
@@ -781,6 +920,8 @@ class ReviewerAgent:
         for raw_tok in draft.replace(".", " ").replace(",", " ").replace(":", " ").split():
             tok = raw_tok.strip("()[]{}\"'")
             if len(tok) == 10 and tok.startswith("0") and tok.isdigit() and tok in draft:
+                if is_workspace_public_entity(ctx.workspace_id, tok, label="private_phone"):
+                    continue
                 findings.append(
                     ReviewFinding(
                         rule="safety",
@@ -919,7 +1060,7 @@ def default_reviser(
     """Create a reviser callback that rewrites `draft` using `ReplyReview.findings`."""
     voice_rules = ctx.extracted_brand_voice or extract_brand_voice_rules(
         ctx.workspace_id,
-        ctx.brand_voice,
+        ctx.brand_voice or None,  # "" (orchestrator default) -> load the workspace's brand_voice.md
         llm=llm,
         session_id=ctx.session_id,
     )
@@ -957,6 +1098,7 @@ def default_reviser(
                 logger.warning("LLM revision failed, falling back to deterministic repair: %s", exc)
 
         repaired = current_draft
+        evidence = _entity_evidence(ctx)
         for finding in review.findings:
             if finding.rule == "policy" and finding.span in repaired:
                 repaired = (
@@ -965,16 +1107,19 @@ def default_reviser(
                 )
             elif finding.rule == "brand_voice":
                 if finding.span in repaired:
-                    repaired = repaired.replace(finding.span, "Dạ em xin phép hỗ trợ anh/chị", 1)
-                if not (
+                    repaired = _replace_outside_entities(
+                        repaired, finding.span, "Dạ em xin phép hỗ trợ anh/chị", evidence
+                    )
+                if not _opens_politely(repaired) and not (
                     bool(set(words(repaired.lower())) & polite_words_set)
                     or any(p.lower() in repaired.lower() for p in voice_rules.polite_phrases)
                 ):
                     repaired = f"Dạ em xin thông tin tới anh/chị: {repaired.strip()} ạ."
                 if len(repaired.strip()) > max_chars:
-                    repaired = repaired.strip()[: max_chars - 25].rstrip() + " ạ."
+                    repaired = _truncate_at_word(repaired, max_chars - 25) + " ạ."
                 if len(repaired.strip()) < min_chars:
-                    repaired = f"Dạ {repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
+                    opening = "" if _opens_politely(repaired) else "Dạ "
+                    repaired = f"{opening}{repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
             elif finding.rule == "grounded" and finding.span in repaired:
                 facts = _Facts(
                     grounding_evidence(

@@ -1,5 +1,6 @@
 """
-A deterministic decision: which fields are missing and which route to take. These decisions do not depend on the model's output.
+A deterministic decision: which fields are missing and which route to take.
+These decisions do not depend on the model's output.
 
 Each intent (up to 3) becomes a separate step (`PlanStep`), with its own route. The first step is the `primary_intent`.
 
@@ -33,6 +34,7 @@ REQUIRED_FIELDS: dict[Intent, tuple[str, ...]] = {
 INTENT_ROUTE: dict[Intent, Route] = {
     Intent.FAQ: Route.ANSWER,
     Intent.PRICING: Route.ANSWER,
+    Intent.PRODUCT_CATALOG: Route.LOOKUP,
     Intent.CHITCHAT: Route.ANSWER,
     Intent.OUT_OF_SCOPE: Route.TICKET,  # BizCare §3.3.a: yêu cầu ngoài phạm vi xử lý bằng ticket
     Intent.ORDER_STATUS: Route.LOOKUP,

@@ -90,6 +90,9 @@ def normalize_domain(raw: str) -> str:
     return d
 
 
+WidgetThemeMode = Literal["light", "dark"]
+
+
 # ---------------------------------------------------------------------------------------------- S6 assistant
 class AssistantConfig(BaseSchema):
     """S6: what the owner sets for the assistant. Lives in widget.json, brand_voice.md and agent.yaml."""
@@ -98,6 +101,7 @@ class AssistantConfig(BaseSchema):
     greeting: str = Field(..., min_length=10, max_length=MAX_GREETING_CHARS)
     brand_voice: str = Field(..., min_length=20, max_length=MAX_BRAND_VOICE_CHARS)
     staff_hours: str | None = Field(default=None, description='Giờ nhân viên trực, dạng "08:00-21:00"')
+    widget_theme: WidgetThemeMode = Field(default="light", description='Giao diện widget: "light" hoặc "dark"')
 
     @field_validator("greeting")
     @classmethod
@@ -125,6 +129,7 @@ class AssistantConfigView(BaseSchema):
     greeting: str
     brand_voice: str
     staff_hours: str | None = None
+    widget_theme: WidgetThemeMode = "light"
     greeting_has_ai_notice: bool
 
 
