@@ -101,6 +101,7 @@ def test_uc02_trace_forwards_agentic_retrieval_fields_and_legacy_omission():
                         }
                     ],
                     "read_chunks_used": 1,
+                    "list_documents_calls": 1,
                 }
             )
             return out
@@ -112,6 +113,7 @@ def test_uc02_trace_forwards_agentic_retrieval_fields_and_legacy_omission():
     assert r["queries"] == ["chi nhánh", "địa chỉ cửa hàng chính"]
     assert r["retrieval_rounds"] == 2
     assert r["read_chunks_used"] == 1
+    assert r["list_documents_calls"] == 1
     assert r["reads"] == [
         {
             "doc_id": "01-gioi-thieu-moc-mien.md",
@@ -143,7 +145,13 @@ def test_uc02_trace_forwards_agentic_retrieval_fields_and_legacy_omission():
         reply="ok",
         latency_ms=10,
     )
-    for key in ("queries", "retrieval_rounds", "reads", "read_chunks_used"):
+    for key in (
+        "queries",
+        "retrieval_rounds",
+        "reads",
+        "read_chunks_used",
+        "list_documents_calls",
+    ):
         assert key not in legacy["retrieval"]
 
 

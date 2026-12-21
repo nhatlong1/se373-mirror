@@ -356,6 +356,7 @@ def workflow_trace(
                 retrieval_rounds=rag.get("retrieval_rounds"),
                 reads=rag.get("reads"),
                 read_chunks_used=rag.get("read_chunks_used"),
+                list_documents_calls=rag.get("list_documents_calls"),
             ),
             "documents": [
                 {

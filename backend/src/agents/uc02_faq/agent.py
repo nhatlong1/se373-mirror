@@ -2,15 +2,14 @@
 
 Flow for one question (each step has a code-level gate; the LLM only writes the answer):
 
-    load deterministic Document Catalog from document store (zero LLM calls)
-    retrieval loop (`search_kb` up to 3 Retrieval Rounds + `read_chunks` up to 10-chunk Read Quota)
+    retrieval loop (`search_kb` up to 3 Retrieval Rounds + `list_documents` up to 1 call + `read_chunks` up to 10-chunk Read Quota)
       └─ sanitize & deduplicate Source Passages by constituent (doc_id, chunk_index) keys across all tool calls
       └─ no usable passages after retrieval ───────────────────► "no information yet"
     draft (LLM, structured output: answerable, answer, citations[source, quote])
       └─ answerable = false ──────────────────────────────────► "no information yet"
     validate (code): citations are verbatim from the source, figures match the source
       └─ invalid → one or more repair rounds (errors fed back) → still invalid ─► "no information yet"
-    return {reply, citations[doc_id, section, quote], retrieved, query, queries, retrieval_rounds, reads, read_chunks_used}
+    return {reply, citations[doc_id, section, quote], retrieved, query, queries, retrieval_rounds, reads, read_chunks_used, list_documents_calls}
 
 Contract shared by the app (orchestrator/uc02.py, UC02_AGENT variable) and evals (EVAL_UC02_AGENT):
     create(workspace_id, kb_namespace, llm) -> FaqAgent;  FaqAgent.answer(question, history) -> dict
@@ -70,6 +69,7 @@ NO_INFO_REPLY = (
 
 TOP_K = 10  # Number of chunks returned and passed to the LLM so all citations stay within top-10.
 MAX_RETRIEVAL_ROUNDS = 3  # Hard per-turn cap on `search_kb` executions.
+MAX_LIST_DOCUMENTS_CALLS = 1  # Hard per-turn cap on `list_documents` executions.
 MAX_READ_QUOTA = 10  # Hard per-turn cap on Source Passages returned by `read_chunks`.
 MAX_CONSECUTIVE_UNPRODUCTIVE_STEPS = 2  # Stop early after consecutive invalid/empty/failed steps.
 CATALOG_CACHE_TTL_SECONDS = 60.0  # Bound Document Catalog reuse when index.updated_at is unchanged.
@@ -112,10 +112,14 @@ class SearchKbInput(BaseSchema):
     doc_ids: list[str] | None = Field(
         default=None,
         description=(
-            "Optional list of one or more exact doc_id values from the document catalog "
+            "Optional list of one or more exact doc_id values from list_documents "
             "to restrict hybrid search to specific documents."
         ),
     )
+
+
+class ListDocumentsInput(BaseSchema):
+    """Input schema for the UC-02 deterministic active-document catalog tool."""
 
 
 class ReadChunksInput(BaseSchema):
@@ -123,7 +127,7 @@ class ReadChunksInput(BaseSchema):
 
     doc_id: str = Field(
         min_length=1,
-        description="Exact doc_id from the document catalog or an earlier search_kb result.",
+        description="Exact doc_id from list_documents or an earlier search_kb result.",
     )
     start_chunk: int = Field(
         default=0,
@@ -167,6 +171,7 @@ class _EvidencePool:
     def __init__(self) -> None:
         self.queries: list[str] = []
         self.retrieval_rounds: int = 0
+        self.list_documents_calls: int = 0
         self.reads: list[ChunkReadRecord] = []
         self.read_chunks_used: int = 0
         self.saw_any_hit: bool = False
@@ -184,6 +189,9 @@ class _EvidencePool:
     def record_query(self, query: str) -> None:
         self.queries.append(query)
         self.retrieval_rounds += 1
+
+    def record_list_documents(self) -> None:
+        self.list_documents_calls += 1
 
     def record_read(
         self,
@@ -477,6 +485,7 @@ class FaqAgent:
         # 1 initial draft plus up to max_repair_rounds repair attempts based on validator errors
         self.max_attempts = 1 + cfg.max_repair_rounds if max_attempts is None else max_attempts
         self.max_retrieval_rounds = MAX_RETRIEVAL_ROUNDS
+        self.max_list_documents_calls = MAX_LIST_DOCUMENTS_CALLS
         self.max_read_quota = MAX_READ_QUOTA
         self.coalesce = coalesce
         self.max_chunks_per_doc = max_chunks_per_doc
@@ -532,7 +541,6 @@ class FaqAgent:
         self,
         question: str,
         history: list[str],
-        document_catalog: list[DocumentCatalogEntry],
         current_date_iso: str,
     ) -> list[BaseMessage]:
         """Build the initial messages for the bounded retrieval tool-calling loop."""
@@ -542,12 +550,12 @@ class FaqAgent:
                     business_name=self.business_name,
                     current_date=current_date_iso,
                     max_retrieval_rounds=self.max_retrieval_rounds,
+                    max_list_documents_calls=self.max_list_documents_calls,
                     max_read_quota=self.max_read_quota,
                 )
             ),
             HumanMessage(
                 content=SEARCH_USER_TEMPLATE.format(
-                    document_catalog=_format_document_catalog(document_catalog),
                     history="\n".join(f"- {h}" for h in history[-4:]) or "(none)",
                     question=question,
                 )
@@ -563,10 +571,24 @@ class FaqAgent:
                 description=(
                     "Search the workspace knowledge base using hybrid semantic and keyword search. "
                     "Pass concise Vietnamese keywords for the product, service, or policy you need. "
-                    "Optionally pass `doc_ids` (one or more exact doc_id values from the document "
-                    "catalog) to scope the search to specific documents."
+                    "Optionally pass `doc_ids` (one or more exact doc_id values from list_documents) "
+                    "to scope the search to specific documents. "
+                    f"Per-turn cap: maximum {self.max_retrieval_rounds} retrieval rounds "
+                    "(search_kb calls) per turn; every response reports remaining search rounds."
                 ),
                 args_schema=SearchKbInput,
+            ),
+            StructuredTool.from_function(
+                func=lambda: "",
+                name="list_documents",
+                description=(
+                    "List active documents in the workspace knowledge base with doc_id, title, "
+                    "doc_type, and chunk_count. Call this on demand for open-ended catalog, count, "
+                    "or price-filter questions, or after an initial search_kb misses. "
+                    f"Per-turn cap: maximum {self.max_list_documents_calls} call per turn; repeated "
+                    "calls are skipped."
+                ),
+                args_schema=ListDocumentsInput,
             ),
             StructuredTool.from_function(
                 func=lambda doc_id, start_chunk=0, limit=MAX_READ_QUOTA: doc_id,
@@ -574,8 +596,8 @@ class FaqAgent:
                 description=(
                     "Read ordered source passages from a single document by exact doc_id, bypassing "
                     "dense similarity thresholding. Use this for compact price tables, CSV catalogs "
-                    "(counting or price-filter questions), or targeted sections from a document in "
-                    "the document catalog or search_kb results. "
+                    "(counting or price-filter questions), or targeted adjacent sections from a "
+                    "document in list_documents or search_kb results. "
                     f"Per-turn read quota: maximum {self.max_read_quota} source passages total "
                     "across all read_chunks calls in a turn; requests exceeding remaining quota are "
                     "clamped, and every successful response reports remaining quota and the "
@@ -610,12 +632,39 @@ class FaqAgent:
             )
         return "\n\n".join(parts)
 
-    def _run_search_kb(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
-        """Execute one bounded hybrid search round and merge sanitized passages into `pool`."""
-        if pool.retrieval_rounds >= self.max_retrieval_rounds:
+    def _run_list_documents(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
+        """Return the deterministic active-document catalog at most once per turn."""
+        if pool.list_documents_calls >= self.max_list_documents_calls:
             return _ToolOutcome(
                 observation=(
-                    f"Skipped: maximum of {self.max_retrieval_rounds} search_kb calls per turn reached."
+                    "Skipped: Document catalog already listed in this turn. "
+                    "Reuse the catalog returned earlier or continue with search_kb or read_chunks."
+                ),
+                budget_skipped=True,
+                unproductive=True,
+            )
+        try:
+            ListDocumentsInput.model_validate(raw_args if raw_args is not None else {})
+        except ValidationError as exc:
+            return _ToolOutcome(
+                observation=f"Invalid list_documents arguments: {exc}",
+                unproductive=True,
+            )
+        pool.record_list_documents()
+        catalog = self._load_document_catalog()
+        formatted = _format_document_catalog(catalog)
+        return _ToolOutcome(
+            observation=f"Document catalog ({len(catalog)} active document(s)):\n{formatted}"
+        )
+
+    def _run_search_kb(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
+        """Execute one bounded hybrid search round and merge sanitized passages into `pool`."""
+        remaining_before = max(0, self.max_retrieval_rounds - pool.retrieval_rounds)
+        if remaining_before <= 0:
+            return _ToolOutcome(
+                observation=(
+                    f"Skipped: maximum of {self.max_retrieval_rounds} search_kb calls per turn reached. "
+                    f"(search_rounds_remaining=0/{self.max_retrieval_rounds})"
                 ),
                 budget_skipped=True,
                 unproductive=True,
@@ -624,10 +673,15 @@ class FaqAgent:
             parsed = SearchKbInput.model_validate(raw_args if raw_args is not None else {})
         except ValidationError as exc:
             return _ToolOutcome(
-                observation=f"Invalid search_kb arguments: {exc}",
+                observation=(
+                    f"Invalid search_kb arguments: {exc} "
+                    f"(search_rounds_remaining={remaining_before}/{self.max_retrieval_rounds})"
+                ),
                 unproductive=True,
             )
         pool.record_query(parsed.query)
+        remaining_after = max(0, self.max_retrieval_rounds - pool.retrieval_rounds)
+        quota_note = f"search_rounds_remaining={remaining_after}/{self.max_retrieval_rounds}"
         doc_id_kwargs: dict[str, list[str]] = (
             {"doc_ids": parsed.doc_ids} if parsed.doc_ids is not None else {}
         )
@@ -651,7 +705,8 @@ class FaqAgent:
             return _ToolOutcome(
                 observation=(
                     f"Could not search knowledge base for query='{parsed.query}'. "
-                    "Try a different query or proceed with the evidence already gathered."
+                    "Try a different query or proceed with the evidence already gathered. "
+                    f"({quota_note})"
                 ),
             )
         if result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or not result.chunks:
@@ -659,11 +714,16 @@ class FaqAgent:
                 observation=(
                     "No relevant passages passed the relevance threshold for this query. "
                     "Try reformulating with different keywords or stop searching if the question "
-                    "is outside the knowledge base."
+                    f"is outside the knowledge base. ({quota_note})"
                 ),
             )
         added, duplicate_nums = pool.add_chunks(result.chunks)
-        return _ToolOutcome(observation=self._format_pool_update(added, duplicate_nums))
+        return _ToolOutcome(
+            observation=(
+                f"Search completed ({quota_note}).\n\n"
+                f"{self._format_pool_update(added, duplicate_nums)}"
+            )
+        )
 
     def _run_read_chunks(self, raw_args: Any, pool: _EvidencePool) -> _ToolOutcome:
         """Execute one quota-bounded ordered chunk read and merge sanitized passages into `pool`."""
@@ -749,6 +809,7 @@ class FaqAgent:
         """Route one tool call emitted during evidence gathering to its handler."""
         handlers: dict[str, Callable[[Any, _EvidencePool], _ToolOutcome]] = {
             "search_kb": self._run_search_kb,
+            "list_documents": self._run_list_documents,
             "read_chunks": self._run_read_chunks,
         }
         handler = handlers.get(name)
@@ -770,19 +831,18 @@ class FaqAgent:
         history: list[str],
         current_date_iso: str,
     ) -> tuple[_EvidencePool, Exception | None]:
-        """Run the bounded retrieval loop (search_kb rounds + quota-bounded read_chunks calls)."""
+        """Run the bounded retrieval loop (search_kb rounds, list_documents, and read_chunks)."""
         pool = _EvidencePool()
-        document_catalog = self._load_document_catalog()
         tools = self._build_retrieval_tools()
         try:
             bound = self._ensure_llm().bind_tools(tools)
         except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
             logger.warning("UC-02 retrieval LLM setup failed: %s", exc)
             return pool, exc
-        messages = self._build_search_messages(
-            question, history, document_catalog, current_date_iso
+        messages = self._build_search_messages(question, history, current_date_iso)
+        max_tool_steps = (
+            self.max_retrieval_rounds + self.max_list_documents_calls + self.max_read_quota
         )
-        max_tool_steps = self.max_retrieval_rounds + self.max_read_quota
         consecutive_unproductive = 0
         for step in range(max_tool_steps):
             try:
@@ -890,6 +950,7 @@ class FaqAgent:
         retrieval_rounds: int = 0,
         reads: list[dict[str, Any]] | None = None,
         read_chunks_used: int = 0,
+        list_documents_calls: int = 0,
         **meta: Any,
     ) -> dict[str, Any]:
         return {
@@ -901,6 +962,7 @@ class FaqAgent:
             "retrieval_rounds": retrieval_rounds,
             "reads": list(reads or []),  # all bounded read_chunks calls executed during this turn
             "read_chunks_used": read_chunks_used,
+            "list_documents_calls": list_documents_calls,
             **meta,
         }
 
@@ -926,6 +988,7 @@ class FaqAgent:
                 retrieval_rounds=pool.retrieval_rounds if pool is not None else 0,
                 reads=[r.model_dump() for r in pool.reads] if pool is not None else [],
                 read_chunks_used=pool.read_chunks_used if pool is not None else 0,
+                list_documents_calls=pool.list_documents_calls if pool is not None else 0,
                 no_info=True,
                 reason=reason,
                 latency_ms=round((time.perf_counter() - t0) * 1000),
@@ -970,6 +1033,7 @@ class FaqAgent:
                     retrieval_rounds=pool.retrieval_rounds,
                     reads=[r.model_dump() for r in pool.reads],
                     read_chunks_used=pool.read_chunks_used,
+                    list_documents_calls=pool.list_documents_calls,
                     citations=verification.citations,
                     no_info=False,
                     flagged=pool.flagged,
