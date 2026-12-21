@@ -103,6 +103,10 @@ class FaqAnswerer:
         reply = str(out.get("reply") or NO_INFO_REPLY)
         meta = {
             "query": out.get("query"),
+            "queries": list(out.get("queries") or []),
+            "retrieval_rounds": int(out.get("retrieval_rounds") or 0),
+            "reads": list(out.get("reads") or []),
+            "read_chunks_used": int(out.get("read_chunks_used") or 0),
             "no_info": bool(out.get("no_info", not citations)),
             "reason": out.get("reason"),
             "attempts": out.get("attempts"),
