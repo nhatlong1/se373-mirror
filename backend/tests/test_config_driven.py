@@ -249,8 +249,25 @@ class ThresholdRetriever:
         )
 
 
+class _OneShotSearchLLM:
+    def __init__(self) -> None:
+        self._step = 0
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        if self._step == 0:
+            self._step += 1
+            return AIMessage(
+                content="",
+                tool_calls=[{"name": "search_kb", "args": {"query": "giờ mở cửa"}, "id": "c1"}],
+            )
+        return AIMessage(content="", tool_calls=[])
+
+
 def _faq(retriever) -> FaqAgent:
-    return FaqAgent(WS, None, MagicMock(), retriever=retriever, business_name="Demo")
+    return FaqAgent(WS, None, _OneShotSearchLLM(), retriever=retriever, business_name="Demo")
 
 
 def test_retrieval_threshold_comes_from_workspace_agent_yaml(ws_dir):

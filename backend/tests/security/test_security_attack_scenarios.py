@@ -532,7 +532,26 @@ def test_attack_doc_injection_sanitization_e2e(tmp_path: Path, monkeypatch: pyte
                 citations=[DraftCitation(source=1, quote="Bó Nắng Sớm | 350.000đ")],
             )
 
+    class _FakeBoundLLM:
+        def __init__(self):
+            self._step = 0
+
+        def invoke(self, messages):
+            if self._step == 0:
+                self._step += 1
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "search_kb", "args": {"query": "bó nắng sớm giá"}, "id": "c1"}
+                    ],
+                )
+            seen_prompts.append(str(messages))
+            return AIMessage(content="", tool_calls=[])
+
     class _FakeLLM:
+        def bind_tools(self, tools):
+            return _FakeBoundLLM()
+
         def with_structured_output(self, schema):
             return _CapturingStructuredLLM()
 
