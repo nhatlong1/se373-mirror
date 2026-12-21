@@ -147,7 +147,10 @@ function renderFormattedText(text: string): React.ReactNode {
  * để tránh lặp lại hai lần.
  */
 function stripPlainCitationsFooter(text: string): string {
-  return text.replace(/\n\nNguồn:\n(?:\[\d+\][^\n]*(?:\n|$))+$/u, "").trimEnd();
+  return text
+    .replace(/\n{1,2}Nguồn:\n(?:\[\d+\][^\n]*(?:\n|$))+/gu, "\n\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function isSafeExternalUrl(url: string | null | undefined): url is string {

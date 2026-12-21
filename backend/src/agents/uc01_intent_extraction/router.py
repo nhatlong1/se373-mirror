@@ -74,7 +74,10 @@ def build_plan(
     steps: list[PlanStep] = []
     for intent in ordered:
         if not profile.supports(intent):
-            steps.append(PlanStep(intent, Route.ANSWER, reason="unsupported_by_tenant"))
+            # The business does not offer it (absent from /meta) vs. /meta is unreadable right now: the
+            # orchestrator answers the first with a ticket offer, the second with "system under maintenance".
+            reason = "workspace_unavailable" if profile.meta_unavailable else "unsupported_by_tenant"
+            steps.append(PlanStep(intent, Route.ANSWER, reason=reason))
             continue
         missing = [f for f in REQUIRED_FIELDS.get(intent, ()) if f not in have]
         steps.append(PlanStep(intent, INTENT_ROUTE[intent], missing))

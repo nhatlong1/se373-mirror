@@ -13,6 +13,7 @@ LangGraph UC-01 Workflow: guard → classify (self-repair up to MAX_REPAIR_ROUND
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import re
 import uuid
@@ -231,7 +232,9 @@ class UC01Workflow:
                 }
             logger.warning("UC-01 uses the minimal profile of %s: %s", state["workspace"], exc)
             trace_event(trace, "prepare_fallback", error=str(exc))
-            profile = TenantProfile.from_meta(minimal_meta(state["workspace"]))
+            profile = dataclasses.replace(
+                TenantProfile.from_meta(minimal_meta(state["workspace"])), meta_unavailable=True
+            )
         except Exception as exc:  # noqa: BLE001 - tiệm chưa cấu hình / /meta lỗi
             trace_event(trace, "prepare_error", error=str(exc))
             return {"trace": trace, "last_error": f"workspace unavailable: {exc}"}
@@ -487,6 +490,13 @@ class UC01Workflow:
                     branch="answer",
                     status="unsupported_by_tenant",
                 )
+                continue
+            if step.reason == "workspace_unavailable":
+                statuses.append(
+                    "Hệ thống tra cứu của tiệm đang tạm bảo trì, bạn để lại số điện thoại để nhân viên hỗ trợ nhé."
+                )
+                tool_results.append({"intent": step.intent.value, "status": "workspace_unavailable"})
+                trace_event(trace, "step", intent=step.intent.value, branch="answer", status="workspace_unavailable")
                 continue
 
             if step.route == Route.LOOKUP:

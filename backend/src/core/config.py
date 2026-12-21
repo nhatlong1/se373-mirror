@@ -744,18 +744,40 @@ def load_brand_voice(workspace_id: str) -> str:
     return voice
 
 
-def assistant_name(workspace_id: str) -> str:
-    """Assistant display name from the workspace's widget.json, or "" when unset/unreadable."""
+def _widget_data(workspace_id: str) -> dict[str, Any]:
+    """The workspace's widget.json as a dict, or {} when absent/unreadable."""
     path = workspace_file(workspace_id, WIDGET_FILE)
     if not path.is_file():
-        return ""
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    return str(data.get("assistant_name") or "").strip()
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def assistant_name(workspace_id: str) -> str:
+    """Assistant display name from the workspace's widget.json, or "" when unset/unreadable."""
+    return str(_widget_data(workspace_id).get("assistant_name") or "").strip()
+
+
+def workspace_contacts(workspace_id: str) -> dict[str, str]:
+    """The hotline / Zalo the owner published on the portal (widget.json), only the ones that are set."""
+    try:
+        data = _widget_data(workspace_id)
+    except ConfigError:
+        return {}
+    contacts = {key: str(data.get(key) or "").strip() for key in ("hotline", "zalo")}
+    return {key: value for key, value in contacts.items() if value}
+
+
+def contact_phrase(workspace_id: str) -> str:
+    """Customer-facing contacts, e.g. "hotline 0292 3 868 186 / Zalo 0939 868 186", or "" when none is set."""
+    contacts = workspace_contacts(workspace_id)
+    parts = [f"hotline {contacts['hotline']}"] if "hotline" in contacts else []
+    if "zalo" in contacts:
+        parts.append(f"Zalo {contacts['zalo']}")
+    return " / ".join(parts)
 
 
 def configured_workspaces() -> list[str]:

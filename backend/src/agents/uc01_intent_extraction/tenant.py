@@ -32,6 +32,9 @@ class TenantProfile:
     has_stock: bool = False
     has_product: bool = False
     request_types: tuple[str, ...] = ()
+    # /meta could not be read this turn (API down): the profile is a minimal stand-in, so a missing group means
+    # "temporarily unavailable", not "the business does not offer it".
+    meta_unavailable: bool = False
     timezone: str = DEFAULT_TIMEZONE  # /meta timezone: "today" and dates follow the business's calendar
     extra: dict = field(default_factory=dict, compare=False)
 
