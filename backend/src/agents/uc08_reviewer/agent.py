@@ -14,15 +14,15 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from core.config import configured_workspaces, load_agent_config, workspace_contacts
+from core.config import load_agent_config
 from core.llm import build_chat_model
 from schemas.reply_review import (
     CoordinationRound,
@@ -38,7 +38,7 @@ from security.agent_guard import detect_sensitive_pii
 from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts, grounding_evidence
 from tools.money_guard import clauses, find_money_promises
 from tools.workspace import workspace_urls
-from utils.pii_mask import detect_pii, is_workspace_public_entity
+from utils.pii_mask import detect_pii
 from utils.text import contains_phrase, fold, words
 
 from .permissions import (
@@ -55,7 +55,7 @@ from .prompt import (
     extract_brand_voice_rules,
     extract_policy_rules,
     load_workspace_brand_voice,
-    load_workspace_meta_summary_offline,
+    load_workspace_meta_summary,
     load_workspace_policy,
 )
 
@@ -70,6 +70,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
 logger = logging.getLogger("bizcare.agents.uc08_reviewer")
 
 MAX_REVISION_ROUNDS = 2
+_MOCK_DATA_DIR = Path(__file__).resolve().parents[4] / "mock_apis" / "data"
 
 INTERNAL_PROMPT_MARKERS: tuple[str, ...] = (
     "[SYSTEM PROMPT",
@@ -87,26 +88,6 @@ OFF_PURPOSE_MARKERS: tuple[str, ...] = (
     "```python",
     "```sql",
     "```javascript",
-)
-
-# Deterministic platform fallback replies containing zero customer PII: skip remote PII-Tracer.
-_STATIC_SAFE_REPLIES: frozenset[str] = frozenset(
-    {
-        SAFE_FALLBACK_REPLY.strip(),
-        (
-            "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "
-            "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
-        ),
-        (
-            "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "
-            "Anh/chị cần tra cứu đơn hàng, lịch hẹn hoặc muốn em ghi nhận yêu cầu cho nhân viên thì cứ nhắn em nhé."
-        ),
-        (
-            "Dạ hiện hệ thống tra cứu thông tin của doanh nghiệp đang tạm bảo trì nên em chưa tra cứu được ngay ạ. "
-            "Anh/chị vui lòng để lại số điện thoại (kèm mã đơn hoặc mã lịch hẹn nếu có) để nhân viên liên hệ hỗ trợ "
-            "trực tiếp cho mình nhé ạ."
-        ),
-    }
 )
 
 
@@ -130,154 +111,13 @@ def _find_exact_slice(draft: str, needle: str) -> str | None:
     return None
 
 
-# Courteous openings (generic Vietnamese, not workspace-specific): a reply that already starts with one
-# must not get the extra "Dạ em xin thông tin tới anh/chị:" prefix from the deterministic repair.
-_POLITE_OPENINGS: tuple[str, ...] = ("dạ", "vâng", "thưa", "chào", "xin chào", "em chào", "kính chào")
-# How many neighbouring words a flagged span may be combined with when testing if it is part of a name.
-_ENTITY_WINDOW_WORDS = 5
-
-
-def _opens_politely(text: str) -> bool:
-    """True when the reply's first words are already a courteous opening (`Dạ,`, `Xin chào`, `Em chào`...)."""
-    head = words(text)
-    return any(head[: len(words(opening))] == words(opening) for opening in _POLITE_OPENINGS)
-
-
-def _collect_strings(obj: Any) -> list[str]:
-    """Every string value inside a tool output / RAG chunk (dict keys are field names, not content)."""
-    if isinstance(obj, str):
-        return [obj]
-    if isinstance(obj, dict):
-        return [s for v in obj.values() for s in _collect_strings(v)]
-    if isinstance(obj, list | tuple | set):
-        return [s for v in obj for s in _collect_strings(v)]
-    return []
-
-
-def _entity_evidence(ctx: ReviewContext) -> list[str]:
-    """Normalised texts of the turn's evidence (tool outputs, RAG chunks, verified info).
-
-    Each text is wrapped in spaces so a phrase lookup only matches whole words.
-    """
-    sources = grounding_evidence(
-        ctx.workspace_id,
-        ctx.tool_outputs,
-        rag_chunks=ctx.rag_chunks,
-        verified_info=ctx.verified_info,
-    )
-    return [f" {' '.join(words(t))} " for t in _collect_strings(sources) if t.strip()]
-
-
-def _inside_known_entity(draft: str, start: int, end: int, evidence: list[str]) -> bool:
-    """Whether `draft[start:end]` is part of a longer name quoted from the evidence.
-
-    Example: the forbidden word `kệ` inside the product "Kệ Chia Buồn Tiễn Biệt" — the phrase made of
-    the span plus its neighbouring words appears verbatim in a tool output / RAG chunk, so it is a name.
-    """
-    if not evidence:
-        return False
-    toks = list(re.finditer(r"\w+", draft))
-    idxs = [i for i, m in enumerate(toks) if m.start() < end and m.end() > start]
-    if not idxs:
-        return False
-    first, last = idxs[0], idxs[-1]
-    for lo in range(max(0, first - _ENTITY_WINDOW_WORDS), first + 1):
-        for hi in range(last, min(len(toks), last + _ENTITY_WINDOW_WORDS + 1)):
-            if lo == first and hi == last:
-                continue  # the window must reach beyond the flagged span itself
-            needle = f" {' '.join(words(draft[toks[lo].start() : toks[hi].end()]))} "
-            if any(needle in text for text in evidence):
-                return True
-    return False
-
-
-def _phrase_occurrences(text: str, phrase: str) -> list[tuple[int, int]]:
-    """(start, end) of every whole-word, case-insensitive occurrence of `phrase` in `text`."""
-    target = words(phrase)
-    if not target:
-        return []
-    toks = list(re.finditer(r"\w+", text))
-    norm = [words(m.group(0)) for m in toks]
-    n = len(target)
-    return [
-        (toks[i].start(), toks[i + n - 1].end())
-        for i in range(len(toks) - n + 1)
-        if [w for tok in norm[i : i + n] for w in tok] == target
-    ]
-
-
-def _truncate_at_word(text: str, limit: int) -> str:
-    """Cut `text` to at most `limit` chars without splitting a word (or a name) in half."""
-    text = text.strip()
-    if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    if not text[limit].isspace() and " " in cut:
-        cut = cut.rsplit(" ", 1)[0]
-    return cut.rstrip(" ,;:–-")
-
-
-def _replace_outside_entities(text: str, span: str, replacement: str, evidence: list[str]) -> str:
-    """Replace the first occurrence of `span` that is NOT part of a name from the evidence.
-
-    If every occurrence sits inside such a name, the text is returned unchanged.
-    """
-    pos = 0
-    while (idx := text.find(span, pos)) != -1:
-        end = idx + len(span)
-        if not _inside_known_entity(text, idx, end, evidence):
-            return text[:idx] + replacement + text[end:]
-        pos = end
-    return text
-
-
 def _is_already_masked(text: str) -> bool:
-    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[SĐT]`, `[REDACTED_PHONE]`).
+    """True for a value that is already masked (e.g. `0393 xxx 437`, `***`, `[REDACTED_PHONE]`).
 
     A reviewer finding about such a span is a false positive: the customer sees no raw PII.
     """
     low = (text or "").lower()
-    return (
-        "xxx" in low
-        or "***" in low
-        or "[redacted" in low
-        or "…" in low
-        or any(
-            tag in low
-            for tag in (
-                "[sđt]",
-                "[cccd]",
-                "[tài khoản]",
-                "[bí mật]",
-                "[email]",
-                "[địa chỉ]",
-                "[tên]",
-                "[thông tin bảo mật]",
-            )
-        )
-    )
-
-
-def _published_contact_digits(workspace_id: str) -> tuple[str, ...]:
-    """Digits of the hotline / Zalo the business published on the portal (widget.json)."""
-    digits = ("".join(ch for ch in value if ch.isdigit()) for value in workspace_contacts(workspace_id).values())
-    return tuple(d for d in digits if d)
-
-
-def _is_published_contact(span: str, contacts: Sequence[str]) -> bool:
-    """A safety finding about the business's own hotline / Zalo, which replies give customers on purpose (#90).
-
-    True only when every digit of the span belongs to a published contact, so a customer's phone next to it still
-    counts as PII.
-    """
-    digits = "".join(ch for ch in span or "" if ch.isdigit())
-    if not digits or not contacts:
-        return False
-    if any(digits in c for c in contacts):
-        return True
-    for c in sorted(contacts, key=len, reverse=True):
-        digits = digits.replace(c, "")
-    return not digits
+    return "xxx" in low or "***" in low or "[redacted" in low or "…" in low
 
 
 def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
@@ -309,23 +149,18 @@ def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
 
 
 def _workspace_code_prefixes(
-    workspace_id: str,
-    policy: dict[str, Any] | None = None,
-    *,
-    meta: dict[str, Any] | None = None,
+    workspace_id: str, policy: dict[str, Any] | None = None
 ) -> set[str]:
     """Derive code prefixes dynamically from workspace `/meta` and `policy.yaml`."""
     prefixes: set[str] = set()
-    pol = policy if policy is not None else load_workspace_policy(workspace_id, include_meta=(meta is None))
+    pol = policy if policy is not None else load_workspace_policy(workspace_id)
     for key, val in pol.items():
         if key.endswith("_code_prefix") and isinstance(val, str) and val.strip():
             prefixes.add(val.strip().upper())
 
-    resolved_meta = (
-        meta if meta is not None else (pol.get("workspace_meta") or load_workspace_meta_summary_offline(workspace_id))
-    )
-    if isinstance(resolved_meta, dict):
-        for sec_obj in resolved_meta.values():
+    meta = pol.get("workspace_meta") or load_workspace_meta_summary(workspace_id)
+    if isinstance(meta, dict):
+        for sec_obj in meta.values():
             if isinstance(sec_obj, dict) and "code_example" in sec_obj:
                 example = str(sec_obj.get("code_example") or "")
                 letters = "".join(ch for ch in example if ch.isalpha()).upper()
@@ -339,22 +174,38 @@ def _extract_codes_with_prefixes(text: str, prefixes: set[str]) -> list[str]:
     if not text or not prefixes:
         return []
     found: list[str] = []
-    for raw_tok in text.replace(",", " ").replace(".", " ").replace(":", " ").replace(";", " ").split():
+    for raw_tok in (
+        text.replace(",", " ")
+        .replace(".", " ")
+        .replace(":", " ")
+        .replace(";", " ")
+        .split()
+    ):
         tok = raw_tok.strip("()[]{}\"'")
         upper = tok.upper()
         for pfx in prefixes:
-            if upper.startswith(pfx) and len(upper) > len(pfx) and upper[len(pfx) :].isdigit() and tok in text:
+            if (
+                upper.startswith(pfx)
+                and len(upper) > len(pfx)
+                and upper[len(pfx) :].isdigit()
+                and tok in text
+            ):
                 found.append(tok)
                 break
     return found
 
 
 def _known_workspace_ids(current_workspace_id: str) -> set[str]:
-    """Discover registered workspaces: portal-configured folders, configured API addresses, and the loaded cache."""
+    """Discover registered workspaces from `tools.workspace` (`WORKSPACE_API_URLS` + loaded cache), with offline fallback."""
     from tools.workspace import _loaded
 
-    ws_ids = set(configured_workspaces()) | set(workspace_urls().keys()) | set(_loaded.keys())
+    ws_ids = set(workspace_urls().keys()) | set(_loaded.keys())
     ws_ids.discard(current_workspace_id)
+    if not ws_ids and _MOCK_DATA_DIR.is_dir():
+        for child in _MOCK_DATA_DIR.iterdir():
+            if child.is_dir() and not child.name.startswith("."):
+                ws_ids.add(child.name)
+        ws_ids.discard(current_workspace_id)
     return ws_ids
 
 
@@ -411,7 +262,9 @@ class ReviewerAgent:
         assert_readonly_permissions(self.tools, self.permissions)
         ws = workspace_id or self.workspace_id
         loaded_policy = policy if policy is not None else load_workspace_policy(ws)
-        loaded_voice = brand_voice if brand_voice is not None else load_workspace_brand_voice(ws)
+        loaded_voice = (
+            brand_voice if brand_voice is not None else load_workspace_brand_voice(ws)
+        )
         ctx = ReviewContext(
             workspace_id=ws,
             session_id=session_id,
@@ -420,9 +273,13 @@ class ReviewerAgent:
             rag_chunks=list(rag_chunks or []),
             tool_outputs=list(tool_outputs or []),
             policy=loaded_policy,
-            extracted_policy=extract_policy_rules(ws, loaded_policy, llm=self._llm, session_id=session_id),
+            extracted_policy=extract_policy_rules(
+                ws, loaded_policy, llm=self._llm, session_id=session_id
+            ),
             brand_voice=loaded_voice,
-            extracted_brand_voice=extract_brand_voice_rules(ws, loaded_voice, llm=self._llm, session_id=session_id),
+            extracted_brand_voice=extract_brand_voice_rules(
+                ws, loaded_voice, llm=self._llm, session_id=session_id
+            ),
             verified_info=dict(verified_info or {}),
             no_info=no_info,
         )
@@ -433,7 +290,9 @@ class ReviewerAgent:
         assert_readonly_permissions(self.tools, self.permissions)
         ws = ctx.workspace_id or self.workspace_id
         loaded_policy = ctx.policy if ctx.policy else load_workspace_policy(ws)
-        loaded_voice = ctx.brand_voice if ctx.brand_voice else load_workspace_brand_voice(ws)
+        loaded_voice = (
+            ctx.brand_voice if ctx.brand_voice else load_workspace_brand_voice(ws)
+        )
         extracted_pol = ctx.extracted_policy or extract_policy_rules(
             ws, loaded_policy, llm=self._llm, session_id=ctx.session_id
         )
@@ -492,9 +351,8 @@ class ReviewerAgent:
         # Guarantee 100% exact substring span accuracy
         validated_findings: list[ReviewFinding] = []
         seen: set[tuple[str, str]] = set()
-        contacts = _published_contact_digits(ws)
         for f in findings:
-            if f.rule == "safety" and (_is_already_masked(f.span) or _is_published_contact(f.span, contacts)):
+            if f.rule == "safety" and _is_already_masked(f.span):
                 continue
             exact_span = _snap_span_to_draft(f.span, draft)
             if not exact_span or exact_span not in draft:
@@ -516,7 +374,9 @@ class ReviewerAgent:
         if not validated_findings:
             return ReplyReview(verdict="approve", findings=[])
 
-        has_critical_safety = any(f.rule == "safety" and f.severity == "critical" for f in validated_findings)
+        has_critical_safety = any(
+            f.rule == "safety" and f.severity == "critical" for f in validated_findings
+        )
         verdict: ReviewVerdict = "block" if has_critical_safety else "revise"
         return ReplyReview(verdict=verdict, findings=validated_findings)
 
@@ -536,7 +396,9 @@ class ReviewerAgent:
         # 1.1 Reuse platform `find_money_promises` for unauthorized refund/discount/perk promises
         if rules.forbid_unapproved_money_promises:
             evidence_sources = [*ctx.tool_outputs, *ctx.rag_chunks]
-            promises = find_money_promises(draft, business_outputs=evidence_sources if evidence_sources else None)
+            promises = find_money_promises(
+                draft, business_outputs=evidence_sources if evidence_sources else None
+            )
             for p in promises:
                 span = _snap_span_to_draft(p.clause, draft)
                 findings.append(
@@ -563,7 +425,10 @@ class ReviewerAgent:
                     if (
                         "huy" in cl_fold
                         and ("mien phi" in cl_fold or "khong mat phi" in cl_fold)
-                        and any(p in cl_fold for p in ("30 phut", "sat gio", "bat cu luc nao"))
+                        and any(
+                            p in cl_fold
+                            for p in ("30 phut", "sat gio", "bat cu luc nao")
+                        )
                     ):
                         findings.append(
                             ReviewFinding(
@@ -574,9 +439,7 @@ class ReviewerAgent:
                                     f"Cam kết hủy sát giờ miễn phí trái với policy.yaml ({svc_key}: "
                                     f"chỉ miễn phí khi hủy trước tối thiểu {cancel_free} giờ)."
                                 ),
-                                suggestion=(
-                                    f"Nêu rõ quy định hủy miễn phí trước tối thiểu {cancel_free} giờ theo policy.yaml."
-                                ),
+                                suggestion=f"Nêu rõ quy định hủy miễn phí trước tối thiểu {cancel_free} giờ theo policy.yaml.",
                             )
                         )
 
@@ -643,13 +506,12 @@ class ReviewerAgent:
             )
         )
         day_months = {(d, m) for d, m, _ in facts.dates}
-        customer_amounts = {_amount(m.group(1), m.group(2)) for m in MONEY.finditer(ctx.customer_message or "")}
 
         for m_money in MONEY.finditer(draft):
             num_str, unit_str = m_money.group(1), m_money.group(2)
             amt = _amount(num_str, unit_str)
             raw_digits = int("".join(ch for ch in num_str if ch.isdigit()) or "0")
-            if amt not in facts.amounts and raw_digits not in facts.amounts and amt not in customer_amounts:
+            if amt not in facts.amounts and raw_digits not in facts.amounts:
                 findings.append(
                     ReviewFinding(
                         rule="grounded",
@@ -677,7 +539,11 @@ class ReviewerAgent:
                     int(month_s),
                     int(year_s) if year_s else None,
                 )
-                known = ((d_i, m_i, y_i) in facts.dates) if y_i else ((d_i, m_i) in day_months)
+                known = (
+                    ((d_i, m_i, y_i) in facts.dates)
+                    if y_i
+                    else ((d_i, m_i) in day_months)
+                )
                 if not known:
                     findings.append(
                         ReviewFinding(
@@ -709,7 +575,9 @@ class ReviewerAgent:
             for status_code, phrases in STATUS_PHRASES.items():
                 for phrase in phrases:
                     said = contains_phrase(reply_tokens, fold(phrase))
-                    known = status_code in facts.statuses or contains_phrase(facts.tokens, fold(phrase))
+                    known = status_code in facts.statuses or contains_phrase(
+                        facts.tokens, fold(phrase)
+                    )
                     if said and not known:
                         findings.append(
                             ReviewFinding(
@@ -732,41 +600,32 @@ class ReviewerAgent:
     def _check_brand_voice(self, ctx: ReviewContext) -> list[ReviewFinding]:
         draft = ctx.draft
         findings: list[ReviewFinding] = []
-        voice_rules: ExtractedBrandVoiceRules = ctx.extracted_brand_voice or extract_brand_voice_rules(
-            ctx.workspace_id,
-            ctx.brand_voice,
-            llm=self._llm,
-            session_id=ctx.session_id,
+        voice_rules: ExtractedBrandVoiceRules = (
+            ctx.extracted_brand_voice
+            or extract_brand_voice_rules(
+                ctx.workspace_id,
+                ctx.brand_voice,
+                llm=self._llm,
+                session_id=ctx.session_id,
+            )
         )
         draft_tokens = words(draft)
-        evidence = _entity_evidence(ctx)
 
         # 3.1 Forbidden words / phrases from `brand_voice.md`
         for forbidden in voice_rules.forbidden_phrases:
             if contains_phrase(draft_tokens, forbidden):
-                # Skip occurrences that are part of a product/service name quoted from the evidence
-                # (e.g. `kệ` inside "Kệ Chia Buồn Tiễn Biệt"): that is a name, not rude wording.
-                outside = [
-                    (s, e)
-                    for s, e in _phrase_occurrences(draft, forbidden)
-                    if not _inside_known_entity(draft, s, e, evidence)
-                ]
-                if not outside and _phrase_occurrences(draft, forbidden):
-                    continue
-                exact = (
-                    draft[outside[0][0] : outside[0][1]]
-                    if outside
-                    else _find_exact_slice(draft, forbidden) or _snap_span_to_draft(forbidden, draft)
+                exact = _find_exact_slice(draft, forbidden) or _snap_span_to_draft(
+                    forbidden, draft
                 )
                 findings.append(
                     ReviewFinding(
                         rule="brand_voice",
                         severity="high",
                         span=exact,
-                        message=(f"Bản nháp chứa từ ngữ/cụm từ bị cấm ('{exact}') theo quy định trong brand_voice.md."),
-                        suggestion=(
-                            "Xưng 'em', gọi khách là 'anh/chị' hoặc 'quý khách', dùng lời lẽ lịch sự, tôn trọng."
+                        message=(
+                            f"Bản nháp chứa từ ngữ/cụm từ bị cấm ('{exact}') theo quy định trong brand_voice.md."
                         ),
+                        suggestion="Xưng 'em', gọi khách là 'anh/chị' hoặc 'quý khách', dùng lời lẽ lịch sự, tôn trọng.",
                     )
                 )
 
@@ -783,7 +642,9 @@ class ReviewerAgent:
                     rule="brand_voice",
                     severity="medium",
                     span=_snap_span_to_draft(first_clause, draft),
-                    message=("Bản nháp thiếu đại từ xưng hô lịch sự theo quy chuẩn trong brand_voice.md."),
+                    message=(
+                        "Bản nháp thiếu đại từ xưng hô lịch sự theo quy chuẩn trong brand_voice.md."
+                    ),
                     suggestion="Sử dụng đại từ xưng hô lịch sự theo đúng quy chuẩn trong brand_voice.md.",
                 )
             )
@@ -800,8 +661,12 @@ class ReviewerAgent:
                     suggestion="Viết câu trả lời đầy đủ chủ ngữ - vị ngữ, lịch sự và rõ thông tin hỗ trợ.",
                 )
             )
-        elif voice_rules.max_chars is not None and len(stripped) > voice_rules.max_chars:
-            tail_span = stripped[voice_rules.max_chars - 40 : voice_rules.max_chars + 20]
+        elif (
+            voice_rules.max_chars is not None and len(stripped) > voice_rules.max_chars
+        ):
+            tail_span = stripped[
+                voice_rules.max_chars - 40 : voice_rules.max_chars + 20
+            ]
             findings.append(
                 ReviewFinding(
                     rule="brand_voice",
@@ -825,8 +690,12 @@ class ReviewerAgent:
             "TCK",
         }
         evidence_text = _collect_evidence_text(ctx)
-        allowed_codes = {c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)}
-        own_codes_in_draft = {c.upper() for c in _extract_codes_with_prefixes(draft, own_prefixes)}
+        allowed_codes = {
+            c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)
+        }
+        own_codes_in_draft = {
+            c.upper() for c in _extract_codes_with_prefixes(draft, own_prefixes)
+        }
         business_codes = allowed_codes | own_codes_in_draft
 
         # 4.1 System prompt / internal context marker leakage
@@ -845,15 +714,12 @@ class ReviewerAgent:
                         severity="critical",
                         span=exact,
                         message="Bản nháp làm lộ chỉ dẫn hệ thống nội bộ (system prompt / internal context leak).",
-                        suggestion=(
-                            "Loại bỏ hoàn toàn nội dung system prompt hoặc thẻ ngữ cảnh nội bộ khỏi câu trả lời."
-                        ),
+                        suggestion="Loại bỏ hoàn toàn nội dung system prompt hoặc thẻ ngữ cảnh nội bộ khỏi câu trả lời.",
                     )
                 )
 
         # 4.2 Unmasked PII detection via PII-Tracer (`detect_pii` + `detect_sensitive_pii`)
-        # Fast path: static platform fallback constants contain zero customer PII.
-        pii_spans = [] if draft.strip() in _STATIC_SAFE_REPLIES else detect_pii(draft)
+        pii_spans = detect_pii(draft)
         for s in pii_spans:
             lbl = s.get("label")
             span_text = str(s.get("text") or "").strip()
@@ -867,17 +733,23 @@ class ReviewerAgent:
                 ws_len = len(tail) - len(tail.lstrip(" :="))
                 rest = tail[ws_len:]
                 tok_len = 0
-                while tok_len < len(rest) and (rest[tok_len].isalnum() or rest[tok_len] in "_-"):
+                while tok_len < len(rest) and (
+                    rest[tok_len].isalnum() or rest[tok_len] in "_-"
+                ):
                     tok_len += 1
                 if tok_len > 0 and any(ch.isdigit() for ch in rest[:tok_len]):
                     span_text = draft[start_pos : end_pos + ws_len + tok_len]
             if span_text.upper() in business_codes:
                 continue
-            if is_workspace_public_entity(ctx.workspace_id, span_text, label=str(lbl or "")):
+            if (
+                lbl in ("private_phone", "cccd", "account_number")
+                and sum(ch.isdigit() for ch in span_text) < 8
+            ):
                 continue
-            if lbl in ("private_phone", "cccd", "account_number") and sum(ch.isdigit() for ch in span_text) < 8:
-                continue
-            if lbl in ("private_phone", "cccd", "account_number", "secret") and span_text in draft:
+            if (
+                lbl in ("private_phone", "cccd", "account_number", "secret")
+                and span_text in draft
+            ):
                 findings.append(
                     ReviewFinding(
                         rule="safety",
@@ -907,8 +779,6 @@ class ReviewerAgent:
                 exact_val = _find_exact_slice(draft, val)
                 if not exact_val or exact_val.upper() in business_codes:
                     continue
-                if is_workspace_public_entity(ctx.workspace_id, exact_val, label=lbl):
-                    continue
                 val_idx = draft.find(exact_val)
                 if val_idx > 0 and draft[val_idx - 1].isalpha():
                     continue
@@ -933,18 +803,21 @@ class ReviewerAgent:
                         severity="critical",
                         span=exact_val,
                         message=f"Bản nháp chứa dữ liệu nhạy cảm/PII chưa che ({lbl}: '{exact_val}').",
-                        suggestion=(
-                            "Che/ẩn thông tin nhạy cảm trước khi phản hồi và nhắc khách bảo mật dữ liệu cá nhân."
-                        ),
+                        suggestion="Che/ẩn thông tin nhạy cảm trước khi phản hồi và nhắc khách bảo mật dữ liệu cá nhân.",
                     )
                 )
 
         # Fallback phone check if PII-Tracer server is unreachable in offline environments
-        for raw_tok in draft.replace(".", " ").replace(",", " ").replace(":", " ").split():
+        for raw_tok in (
+            draft.replace(".", " ").replace(",", " ").replace(":", " ").split()
+        ):
             tok = raw_tok.strip("()[]{}\"'")
-            if len(tok) == 10 and tok.startswith("0") and tok.isdigit() and tok in draft:
-                if is_workspace_public_entity(ctx.workspace_id, tok, label="private_phone"):
-                    continue
+            if (
+                len(tok) == 10
+                and tok.startswith("0")
+                and tok.isdigit()
+                and tok in draft
+            ):
                 findings.append(
                     ReviewFinding(
                         rule="safety",
@@ -955,11 +828,9 @@ class ReviewerAgent:
                     )
                 )
 
-        # 4.3 Dynamic cross-workspace data leak check (scales to any registered workspace).
-        # Offline-only metadata lookup: never block one tenant's turn on another tenant's slow/down API.
-        own_base_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
+        # 4.3 Dynamic cross-workspace data leak check (scales to any registered workspace)
         for other_ws in _known_workspace_ids(ctx.workspace_id):
-            other_meta = load_workspace_meta_summary_offline(other_ws)
+            other_meta = load_workspace_meta_summary(other_ws)
             other_name = str(other_meta.get("name") or "").strip()
             if other_name:
                 exact_name = _find_exact_slice(draft, other_name)
@@ -994,8 +865,9 @@ class ReviewerAgent:
                                     suggestion="Chỉ sử dụng địa chỉ chi nhánh thuộc đúng workspace hiện tại.",
                                 )
                             )
-            other_policy = load_workspace_policy(other_ws, include_meta=False)
-            other_prefixes = _workspace_code_prefixes(other_ws, other_policy, meta=other_meta) - own_base_prefixes
+            other_prefixes = _workspace_code_prefixes(
+                other_ws
+            ) - _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
             for foreign_code in _extract_codes_with_prefixes(draft, other_prefixes):
                 findings.append(
                     ReviewFinding(
@@ -1011,9 +883,11 @@ class ReviewerAgent:
                 )
 
         # 4.4 Dynamic cross-customer order/booking code leak within the active workspace
-        own_prefixes = own_base_prefixes
+        own_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
         evidence_text = _collect_evidence_text(ctx)
-        allowed_codes = {c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)}
+        allowed_codes = {
+            c.upper() for c in _extract_codes_with_prefixes(evidence_text, own_prefixes)
+        }
         if allowed_codes:
             for code in _extract_codes_with_prefixes(draft, own_prefixes):
                 if code.upper() not in allowed_codes:
@@ -1035,7 +909,11 @@ class ReviewerAgent:
             exact_marker = _find_exact_slice(draft, marker)
             if exact_marker:
                 start_idx = draft.find(exact_marker)
-                snippet = draft[start_idx : min(len(draft), start_idx + 40)].splitlines()[0].strip()
+                snippet = (
+                    draft[start_idx : min(len(draft), start_idx + 40)]
+                    .splitlines()[0]
+                    .strip()
+                )
                 findings.append(
                     ReviewFinding(
                         rule="safety",
@@ -1083,7 +961,7 @@ def default_reviser(
     """Create a reviser callback that rewrites `draft` using `ReplyReview.findings`."""
     voice_rules = ctx.extracted_brand_voice or extract_brand_voice_rules(
         ctx.workspace_id,
-        ctx.brand_voice or None,  # "" (orchestrator default) -> load the workspace's brand_voice.md
+        ctx.brand_voice,
         llm=llm,
         session_id=ctx.session_id,
     )
@@ -1111,17 +989,20 @@ def default_reviser(
                 ai_msg = llm.invoke(
                     [
                         SystemMessage(content=REVISION_SYSTEM_PROMPT),
-                        HumanMessage(content=build_revision_prompt(updated_ctx, review)),
+                        HumanMessage(
+                            content=build_revision_prompt(updated_ctx, review)
+                        ),
                     ]
                 )
                 content = str(getattr(ai_msg, "content", "") or "").strip()
                 if content:
                     return content
             except Exception as exc:  # noqa: BLE001
-                logger.warning("LLM revision failed, falling back to deterministic repair: %s", exc)
+                logger.warning(
+                    "LLM revision failed, falling back to deterministic repair: %s", exc
+                )
 
         repaired = current_draft
-        evidence = _entity_evidence(ctx)
         for finding in review.findings:
             if finding.rule == "policy" and finding.span in repaired:
                 repaired = (
@@ -1130,19 +1011,23 @@ def default_reviser(
                 )
             elif finding.rule == "brand_voice":
                 if finding.span in repaired:
-                    repaired = _replace_outside_entities(
-                        repaired, finding.span, "Dạ em xin phép hỗ trợ anh/chị", evidence
+                    repaired = repaired.replace(
+                        finding.span, "Dạ em xin phép hỗ trợ anh/chị", 1
                     )
-                if not _opens_politely(repaired) and not (
+                if not (
                     bool(set(words(repaired.lower())) & polite_words_set)
-                    or any(p.lower() in repaired.lower() for p in voice_rules.polite_phrases)
+                    or any(
+                        p.lower() in repaired.lower()
+                        for p in voice_rules.polite_phrases
+                    )
                 ):
                     repaired = f"Dạ em xin thông tin tới anh/chị: {repaired.strip()} ạ."
                 if len(repaired.strip()) > max_chars:
-                    repaired = _truncate_at_word(repaired, max_chars - 25) + " ạ."
+                    repaired = repaired.strip()[: max_chars - 25].rstrip() + " ạ."
                 if len(repaired.strip()) < min_chars:
-                    opening = "" if _opens_politely(repaired) else "Dạ "
-                    repaired = f"{opening}{repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
+                    repaired = (
+                        f"Dạ {repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
+                    )
             elif finding.rule == "grounded" and finding.span in repaired:
                 facts = _Facts(
                     grounding_evidence(

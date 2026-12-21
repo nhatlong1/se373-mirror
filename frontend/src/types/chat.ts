@@ -31,16 +31,6 @@ export interface TicketNotificationPayload {
   created_at: string;
 }
 
-export interface ChatCitation {
-  index: number;
-  doc_id: string;
-  title: string;
-  section?: string;
-  quote?: string;
-  source_url?: string | null;
-  show_quote?: boolean;
-}
-
 export interface ChatResponsePayload {
   reply: string;
   timestamp: string;
@@ -50,12 +40,6 @@ export interface ChatResponsePayload {
   /** "pending" khi câu trả lời đang chờ nhân viên duyệt */
   review_status?: string | null;
   review_id?: string | null;
-  /** Trích dẫn tài liệu có cấu trúc (kèm URL doanh nghiệp nếu đã cấu hình) */
-  citations?: ChatCitation[];
-  /** True khi trợ lý đang chờ khách xác nhận thao tác ghi (đặt/đổi/hủy lịch...) */
-  awaiting_confirmation?: boolean;
-  /** Danh sách nhãn nút xác nhận do backend trả về (mặc định ["Đồng ý", "Không đồng ý"]) */
-  confirmation_actions?: string[];
 }
 
 /** Câu trả lời nhân viên vừa duyệt xong (GET /api/chat/updates) */
@@ -64,7 +48,6 @@ export interface ChatUpdate {
   reply: string;
   status: string;
   timestamp: string;
-  citations?: ChatCitation[];
 }
 
 export type MessageSender = "user" | "agent" | "system";
@@ -75,12 +58,6 @@ export interface ChatMessage {
   text: string;
   /** Thời điểm dạng ISO 8601; component tự đổi sang kiểu "14:05" khi hiển thị */
   timestamp: string;
-  /** Danh sách nguồn tài liệu được trích dẫn cho câu trả lời */
-  citations?: ChatCitation[];
-  /** True khi tin nhắn này đang chờ khách bấm nút Đồng ý / Không đồng ý */
-  awaiting_confirmation?: boolean;
-  /** Nhãn các nút xác nhận hiển thị ngay dưới tin nhắn */
-  confirmation_actions?: string[];
 }
 
 export interface ChatSessionState {
@@ -115,5 +92,4 @@ export interface WidgetConfigResponse {
   public_key: string;
   allowed: boolean;
   allowed_domains: string[];
-  profile?: Record<string, string>;
 }

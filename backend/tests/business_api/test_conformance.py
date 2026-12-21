@@ -16,14 +16,12 @@ import pytest
 from business_api.contract import (
     CONTRACT_VERSION,
     ENDPOINTS,
-    MAX_PRODUCT_ITEMS,
     BusinessMeta,
     Capability,
     Endpoint,
     ErrorCode,
     ErrorResponse,
     ListAvailableSlotsOut,
-    ListProductsOut,
     WriteOutcome,
     WriteResult,
 )
@@ -56,7 +54,6 @@ def declared(meta: BusinessMeta) -> set[Capability]:
         Capability.ORDER: meta.order,
         Capability.BOOKING: meta.booking,
         Capability.STOCK: meta.stock,
-        Capability.PRODUCT: meta.product,
     }
     found = {cap for cap, value in caps.items() if value}
     return found | ({Capability.REQUEST} if meta.request_types else set())
@@ -71,14 +68,10 @@ def test_meta_follows_contract(meta):
     assert declared(meta), "/meta phải khai báo ít nhất một nhóm nghiệp vụ"
 
 
-# Endpoints whose fields are all optional ({} is a valid request): a negative amount must still be rejected.
-BAD_BODY = {Endpoint.LIST_PRODUCTS: {"max_price_vnd": -1}}
-
-
 def test_declared_endpoints_exist_and_reject_bad_input(api, meta):
     for endpoint, spec in ENDPOINTS.items():
         if spec.capability in declared(meta):
-            resp = post(api, endpoint, BAD_BODY.get(endpoint, {}))
+            resp = post(api, endpoint, {})
             assert (
                 resp.status_code == 422
             ), f"/{endpoint} chưa có hoặc không kiểm tra dữ liệu"
@@ -200,24 +193,3 @@ def test_stock_follows_contract(api, meta):
     resp = post(api, Endpoint.CHECK_STOCK, {"query": "a"})
     assert resp.status_code == 200
     ENDPOINTS[Endpoint.CHECK_STOCK].response.model_validate(resp.json())
-
-
-def test_product_catalog_follows_contract(api, meta):
-    if not meta.product:
-        pytest.skip("Tiệm không khai báo danh mục sản phẩm")
-    groups = {c.id for c in meta.product.categories}
-    everything = ListProductsOut.model_validate(post(api, Endpoint.LIST_PRODUCTS, {}).json())
-    assert everything.items, "body rỗng = xem danh mục, phải có sản phẩm"
-    assert len(everything.items) <= MAX_PRODUCT_ITEMS
-    assert everything.total >= len(everything.items)
-    for item in everything.items:
-        assert item.category is None or not groups or item.category in groups, item.sku
-    cheapest = min(item.price_vnd for item in everything.items)
-    capped = ListProductsOut.model_validate(post(api, Endpoint.LIST_PRODUCTS, {"max_price_vnd": cheapest}).json())
-    assert capped.items and all(item.price_vnd <= cheapest for item in capped.items)
-    if groups:
-        group = everything.items[0].category or next(iter(groups))
-        only = ListProductsOut.model_validate(post(api, Endpoint.LIST_PRODUCTS, {"category": group}).json())
-        assert all(item.category == group for item in only.items)
-    one = ListProductsOut.model_validate(post(api, Endpoint.LIST_PRODUCTS, {"sku": everything.items[0].sku}).json())
-    assert [item.sku for item in one.items] == [everything.items[0].sku]

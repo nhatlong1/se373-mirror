@@ -9,7 +9,6 @@ Translating internal data into this standard is the business's job.
     POST /get_booking           look up a booking by code + phone
     POST /list_available_slots  time slots on a given day
     POST /check_stock           stock levels
-    POST /list_products         product catalog with prices
     POST /create_booking        create a booking
     POST /reschedule_booking    reschedule a booking
     POST /cancel_booking        cancel a booking
@@ -17,8 +16,7 @@ Translating internal data into this standard is the business's job.
 
 `/meta` is what lets the platform "understand" each business without custom code: labels and sample codes go
 into the tool descriptions, `extra_fields` become extra parameters of create_booking, and if a business does not
-declare `stock` (or `product`) the platform does not enable check_stock (or list_products).
-Documentation for businesses: docs/business-api/README.md.
+declare `stock` the platform does not enable check_stock. Documentation for businesses: docs/business-api/README.md.
 
 Writes have two layers: every write schema has an OPTIONAL `dry_run` (default `false`) used only to VALIDATE /
 preview (nothing is written). BizCare uses it internally when preparing the confirmation question; the agent's
@@ -35,7 +33,6 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 CONTRACT_VERSION = "1.0"
-MAX_PRODUCT_ITEMS = 12  # list_products trả tối đa chừng này sản phẩm mỗi lần
 Day = date  # trường tên "date" không được trùng tên với kiểu của nó
 
 
@@ -50,7 +47,6 @@ class Endpoint(StrEnum):
     GET_BOOKING = "get_booking"
     LIST_AVAILABLE_SLOTS = "list_available_slots"
     CHECK_STOCK = "check_stock"
-    LIST_PRODUCTS = "list_products"
     CREATE_BOOKING = "create_booking"
     RESCHEDULE_BOOKING = "reschedule_booking"
     CANCEL_BOOKING = "cancel_booking"
@@ -63,7 +59,6 @@ class Capability(StrEnum):
     ORDER = "order"
     BOOKING = "booking"
     STOCK = "stock"
-    PRODUCT = "product"
     REQUEST = "request"
 
 
@@ -127,7 +122,9 @@ class RequestStatus(StrEnum):
 class WriteOutcome(StrEnum):
     PREVIEW = "preview"  # dry_run=true: đã kiểm tra, CHƯA ghi gì
     DONE = "done"  # đã ghi
-    PENDING_APPROVAL = "pending_approval"  # đã ghi nhận, chờ nhân viên duyệt (vd huỷ mất cọc)
+    PENDING_APPROVAL = (
+        "pending_approval"  # đã ghi nhận, chờ nhân viên duyệt (vd huỷ mất cọc)
+    )
 
 
 class CustomerField(StrEnum):
@@ -149,8 +146,12 @@ class ErrorCode(StrEnum):
     INVALID_INPUT = "INVALID_INPUT"
     UNAUTHORIZED = "UNAUTHORIZED"
     NOT_FOUND_OR_MISMATCH = "NOT_FOUND_OR_MISMATCH"  # sai mã HOẶC sai SĐT: cùng một lỗi
-    SLOT_UNAVAILABLE = "SLOT_UNAVAILABLE"  # khung đã kín: details.alternatives là khung gợi ý
-    NOT_ALLOWED = "NOT_ALLOWED"  # chính sách không cho phép (quá hạn đổi, quá số lần...)
+    SLOT_UNAVAILABLE = (
+        "SLOT_UNAVAILABLE"  # khung đã kín: details.alternatives là khung gợi ý
+    )
+    NOT_ALLOWED = (
+        "NOT_ALLOWED"  # chính sách không cho phép (quá hạn đổi, quá số lần...)
+    )
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -192,9 +193,15 @@ class Location(BaseModel):
 
 
 class OrderCapability(BaseModel):
-    label: str = Field(description="Tiệm gọi 'đơn' là gì với khách", examples=["đơn hoa"])
-    code_example: str = Field(description="Một mã đơn mẫu đúng định dạng", examples=["MM10001"])
-    code_hint: str | None = Field(None, description="Khách tìm mã ở đâu", examples=["trong tin nhắn xác nhận đơn"])
+    label: str = Field(
+        description="Tiệm gọi 'đơn' là gì với khách", examples=["đơn hoa"]
+    )
+    code_example: str = Field(
+        description="Một mã đơn mẫu đúng định dạng", examples=["MM10001"]
+    )
+    code_hint: str | None = Field(
+        None, description="Khách tìm mã ở đâu", examples=["trong tin nhắn xác nhận đơn"]
+    )
 
 
 class BookingService(BaseModel):
@@ -206,16 +213,24 @@ class BookingService(BaseModel):
 class ExtraField(BaseModel):
     """Business-specific booking fields; the platform adds them to the create_booking tool parameters."""
 
-    name: str = Field(description="Khoá trong create_booking.extra", examples=["event_date"])
+    name: str = Field(
+        description="Khoá trong create_booking.extra", examples=["event_date"]
+    )
     label: str = Field(examples=["Ngày diễn ra sự kiện"])
     type: FieldType
     required: bool = False
-    choices: list[str] | None = Field(None, description="Giá trị hợp lệ khi type=choice")
-    description: str | None = Field(None, description="Giải thích cho agent cách hỏi / điền")
+    choices: list[str] | None = Field(
+        None, description="Giá trị hợp lệ khi type=choice"
+    )
+    description: str | None = Field(
+        None, description="Giải thích cho agent cách hỏi / điền"
+    )
 
 
 class BookingCapability(BaseModel):
-    label: str = Field(description="Tiệm gọi 'lịch hẹn' là gì", examples=["lịch tư vấn hoa cưới"])
+    label: str = Field(
+        description="Tiệm gọi 'lịch hẹn' là gì", examples=["lịch tư vấn hoa cưới"]
+    )
     code_example: str = Field(examples=["TV2001"])
     services: list[BookingService] = Field(min_length=1)
     customer_fields: list[CustomerField] = Field(
@@ -227,21 +242,8 @@ class BookingCapability(BaseModel):
 
 class StockCapability(BaseModel):
     label: str = Field(description="Tiệm bán gì", examples=["hoa và quà tặng"])
-    note: str | None = Field(None, description="Ý nghĩa của quantity, thời gian đặt trước...")
-
-
-class ProductCategory(BaseModel):
-    id: str = Field(description="Mã nhóm sản phẩm, dùng để lọc list_products", examples=["bo-hoa"])
-    label: str = Field(examples=["Bó hoa"])
-
-
-class ProductCapability(BaseModel):
-    label: str = Field(description="Tiệm bán gì, theo cách nói với khách", examples=["hoa tươi, giỏ quà và kệ hoa"])
     note: str | None = Field(
-        None, description="Lưu ý chung về giá: đã gồm VAT chưa, phí giao tính riêng, giá theo mùa..."
-    )
-    categories: list[ProductCategory] = Field(
-        default_factory=list, description="Các nhóm sản phẩm; agent chỉ lọc theo các id này"
+        None, description="Ý nghĩa của quantity, thời gian đặt trước..."
     )
 
 
@@ -257,10 +259,15 @@ class BusinessMeta(BaseModel):
         ge=1,
         description="policy.yaml: sai mã / SĐT bao nhiêu lần trong một hội thoại thì khoá",
     )
-    order: OrderCapability | None = Field(None, description="null = tiệm không có tra đơn")
-    booking: BookingCapability | None = Field(None, description="null = tiệm không nhận đặt lịch")
-    stock: StockCapability | None = Field(None, description="null = không có tra tồn kho")
-    product: ProductCapability | None = Field(None, description="null = không có tra danh mục & giá sản phẩm")
+    order: OrderCapability | None = Field(
+        None, description="null = tiệm không có tra đơn"
+    )
+    booking: BookingCapability | None = Field(
+        None, description="null = tiệm không nhận đặt lịch"
+    )
+    stock: StockCapability | None = Field(
+        None, description="null = không có tra tồn kho"
+    )
     request_types: list[RequestType] = Field(
         default_factory=list, description="Loại yêu cầu tiệm nhận qua create_request"
     )
@@ -352,7 +359,9 @@ class Booking(BaseModel):
     start_at: datetime
     end_at: datetime | None = None
     location_id: str | None = None
-    resource_name: str | None = Field(None, description="HLV / tư vấn viên / kỹ thuật viên")
+    resource_name: str | None = Field(
+        None, description="HLV / tư vấn viên / kỹ thuật viên"
+    )
     fee_vnd: Money = 0
     deposit_vnd: Money = 0
     details: dict[str, str] = Field(
@@ -379,7 +388,9 @@ class Slot(BaseModel):
     capacity: int | None = None
     remaining: int | None = None
     available: bool
-    reason: str | None = Field(None, description="Lý do không đặt được, khi available=false")
+    reason: str | None = Field(
+        None, description="Lý do không đặt được, khi available=false"
+    )
     label: str = Field(description="Mô tả ngắn để đọc cho khách")
 
 
@@ -397,20 +408,6 @@ class StockItem(BaseModel):
     lead_time_hours: int = Field(0, ge=0, description="Cần đặt trước bao nhiêu giờ")
     note: str | None = None
     stock: list[StockLevel]
-
-
-class Product(BaseModel):
-    """One catalog entry: what it is and what it costs (stock per branch is check_stock's job)."""
-
-    sku: str = Field(examples=["BH01"])
-    name: str = Field(examples=["Bó Nắng Sớm"])
-    category: str | None = Field(None, description="id nhóm trong meta.product.categories")
-    price_vnd: Money
-    unit: str | None = Field(None, examples=["bó"])
-    description: str | None = Field(None, description="Thành phần, kích cỡ, dịp dùng, lưu ý theo mùa...")
-    available: bool | None = Field(
-        None, description="Còn bán / còn hàng ở ít nhất một chi nhánh; null = tiệm không báo"
-    )
 
 
 # ==============================================================================================
@@ -443,7 +440,9 @@ class ListAvailableSlotsIn(BaseModel):
 
 class ListAvailableSlotsOut(BaseModel):
     date: Day
-    slots: list[Slot] = Field(description="Gồm cả khung đã kín (available=false, kèm reason)")
+    slots: list[Slot] = Field(
+        description="Gồm cả khung đã kín (available=false, kèm reason)"
+    )
 
 
 class CheckStockIn(BaseModel):
@@ -460,25 +459,6 @@ class CheckStockOut(BaseModel):
     note: str | None = None
 
 
-class ListProductsIn(BaseModel):
-    """Every field is optional: an empty body lists the catalog (the first items, see ListProductsOut.total)."""
-
-    query: str | None = Field(
-        None,
-        description="Từ khoá tên / thành phần sản phẩm; tiệm so khớp không phân biệt dấu và hoa thường",
-    )
-    category: str | None = Field(None, description="id nhóm trong meta.product.categories")
-    sku: str | None = None
-    min_price_vnd: Money | None = None
-    max_price_vnd: Money | None = None
-
-
-class ListProductsOut(BaseModel):
-    items: list[Product] = Field(description=f"Tối đa {MAX_PRODUCT_ITEMS} sản phẩm khớp nhất")
-    total: int = Field(ge=0, description="Tổng số sản phẩm khớp, có thể nhiều hơn số trong items")
-    note: str | None = None
-
-
 class CustomerIn(BaseModel):
     phone: Phone
     full_name: str | None = None
@@ -489,7 +469,9 @@ class CustomerIn(BaseModel):
 class CreateBookingIn(BaseModel):
     slot_id: str = Field(description="Lấy từ list_available_slots")
     customer: CustomerIn
-    extra: dict[str, str | int] = Field(default_factory=dict, description="Các trường trong meta.booking.extra_fields")
+    extra: dict[str, str | int] = Field(
+        default_factory=dict, description="Các trường trong meta.booking.extra_fields"
+    )
     note: str | None = None
     dry_run: bool = Field(
         False,
@@ -518,8 +500,12 @@ class CreateRequestIn(BaseModel):
     ref_code: str = Field(description="Mã đơn hoặc mã lịch liên quan")
     phone: Phone
     reason: str
-    amount_vnd: Money | None = Field(None, description="Số tiền khách yêu cầu (hoàn tiền)")
-    evidence_urls: list[str] = Field(default_factory=list, description="Ảnh / video bằng chứng")
+    amount_vnd: Money | None = Field(
+        None, description="Số tiền khách yêu cầu (hoàn tiền)"
+    )
+    evidence_urls: list[str] = Field(
+        default_factory=list, description="Ảnh / video bằng chứng"
+    )
     dry_run: bool = False
 
 
@@ -562,7 +548,9 @@ class EndpointSpec:
     response: type[BaseModel]
     capability: Capability
     summary: str
-    write: bool = False  # endpoint ghi: mặc định ghi thật; dry_run=true chỉ để xem trước
+    write: bool = (
+        False  # endpoint ghi: mặc định ghi thật; dry_run=true chỉ để xem trước
+    )
     identity: bool = False  # cần mã + SĐT khớp; sai thì 404 NOT_FOUND_OR_MISMATCH
 
 
@@ -593,13 +581,9 @@ ENDPOINTS: dict[Endpoint, EndpointSpec] = {
         Capability.STOCK,
         "Tồn kho theo từ khoá / mã sản phẩm",
     ),
-    Endpoint.LIST_PRODUCTS: EndpointSpec(
-        ListProductsIn,
-        ListProductsOut,
-        Capability.PRODUCT,
-        "Danh mục và giá sản phẩm theo từ khoá / nhóm / khoảng giá",
+    Endpoint.CREATE_BOOKING: EndpointSpec(
+        CreateBookingIn, WriteResult, Capability.BOOKING, "Đặt lịch", write=True
     ),
-    Endpoint.CREATE_BOOKING: EndpointSpec(CreateBookingIn, WriteResult, Capability.BOOKING, "Đặt lịch", write=True),
     Endpoint.RESCHEDULE_BOOKING: EndpointSpec(
         RescheduleBookingIn,
         WriteResult,

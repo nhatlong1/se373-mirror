@@ -3,288 +3,111 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Iron Việt Fitness – Phòng gym, lớp nhóm và PT tại TP.HCM</title>
-  <meta name="description" content="Iron Việt Fitness – phòng gym hiện đại tại Quận 7 và Quận 4, lớp tập nhóm mỗi ngày và PT 1 kèm 1." />
-  <link rel="stylesheet" href="assets/site.css" />
+  <title>Iron Việt Fitness – website mẫu</title>
+  <style>
+    :root {
+      --brand: #e63946;
+      --brand-soft: #fde8ea;
+      --bg: #f8f9fa;
+      --surface: #ffffff;
+      --ink: #1d1e20;
+      --muted: #5a5d62;
+      --line: #e2e4e8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.6;
+    }
+    .container { width: min(1080px, 100% - 32px); margin-inline: auto; }
+    .notice { padding: 8px 16px; background: var(--ink); color: #fff; font-size: 13px; text-align: center; }
+    .site-header { background: var(--surface); border-bottom: 1px solid var(--line); }
+    .nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; }
+    .logo { color: var(--brand); font-size: 20px; font-weight: 800; text-decoration: none; letter-spacing: -0.02em; }
+    .logo span { color: var(--ink); font-weight: 600; }
+    .nav nav { display: flex; gap: 20px; }
+    .nav nav a { color: var(--muted); text-decoration: none; }
+    .nav nav a:hover { color: var(--brand); }
+    .hero { padding: 72px 0; background: linear-gradient(135deg, var(--brand-soft), var(--bg)); }
+    .eyebrow { margin: 0; color: var(--brand); font-size: 13px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+    h1 { margin: 8px 0 16px; font-size: clamp(32px, 6vw, 52px); line-height: 1.15; }
+    .lead { max-width: 560px; margin: 0 0 24px; color: var(--muted); font-size: 18px; }
+    .button { display: inline-block; padding: 12px 22px; border-radius: 999px; background: var(--brand); color: #fff; font-weight: 600; text-decoration: none; }
+    .section { padding: 56px 0; }
+    h2 { margin: 0 0 12px; font-size: 26px; }
+    .intro { max-width: 640px; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 24px; }
+    .card { min-height: 160px; padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+    .bar { height: 10px; margin: 12px 0; border-radius: 6px; background: var(--line); }
+    .bar.short { width: 60%; }
+    .contact { background: var(--surface); border-block: 1px solid var(--line); }
+    .contact dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 16px 0 0; }
+    .contact dt { font-weight: 600; }
+    .contact dd { margin: 0; }
+    footer { padding: 32px 0 120px; color: var(--muted); font-size: 14px; text-align: center; }
+  </style>
 </head>
 <body>
-  <!-- Biểu tượng SVG nội tuyến (không phụ thuộc ảnh bên ngoài) -->
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <defs>
-      <symbol id="logo" viewBox="0 0 48 48">
-        <rect x="2" y="2" width="44" height="44" rx="12" fill="#d4ff3a" />
-        <g fill="#10130a"><rect x="9" y="17" width="5" height="14" rx="1.5" /><rect x="14" y="14" width="5" height="20" rx="1.5" /><rect x="29" y="14" width="5" height="20" rx="1.5" /><rect x="34" y="17" width="5" height="14" rx="1.5" /><rect x="19" y="22" width="10" height="4" /></g>
-      </symbol>
-      <symbol id="i-yoga" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.5" r="2" /><path d="M12 7v6m0 0-5 4h10l-5-4ZM5 10l7 1 7-1" /></g></symbol>
-      <symbol id="i-flame" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M12 21c-4 0-6.5-2.7-6.5-6.2 0-4.8 4.5-6.3 4.5-11.3 3.4 2 6.5 5.6 6.5 9.6a3 3 0 0 0 1.5-2.6c.6 1.3 1 2.8 1 4.3C19 18.3 16 21 12 21Z" /></symbol>
-      <symbol id="i-glove" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M7 20h9v-3.5c2-1 3-3 3-5.5V8a3 3 0 0 0-3-3h-5a4 4 0 0 0-4 4v1.5H5.5A1.5 1.5 0 0 0 4 12v1c0 2 1.3 3.4 3 4Zm0-9.5h6" /></symbol>
-      <symbol id="i-music" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="17.5" cy="16" r="2.5" /></g></symbol>
-      <symbol id="i-bike" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="16" r="3.5" /><circle cx="18" cy="16" r="3.5" /><path d="M6 16l4-7h5l3 7M10 9l2 7h-6M14 5h2" /></g></symbol>
-      <symbol id="i-core" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="4" /><circle cx="12" cy="12" r="1" fill="currentColor" /></g></symbol>
-      <symbol id="i-wave" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M3 9c3-3 6 3 9 0s6 3 9 0M3 15c3-3 6 3 9 0s6 3 9 0" /></symbol>
-      <symbol id="i-star" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z" /></symbol>
-      <symbol id="i-belt" viewBox="0 0 48 48"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M5 18c6 4 32 4 38 0v12c-6 4-32 4-38 0Z" /><rect x="19" y="18" width="10" height="13" rx="2" /></g></symbol>
-      <symbol id="i-roller" viewBox="0 0 48 48"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="6" y="16" width="36" height="16" rx="8" /><path d="M14 16v16M22 16v16M30 16v16" /></g></symbol>
-      <symbol id="i-rope" viewBox="0 0 48 48"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="6" y="6" width="6" height="14" rx="3" /><rect x="36" y="6" width="6" height="14" rx="3" /><path d="M9 20c0 26 30 26 30 0" /></g></symbol>
-      <symbol id="i-bottle" viewBox="0 0 48 48"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M16 14h16l-2 28H18Z" /><path d="M18 8h12v6H18ZM17 24h14" /></g></symbol>
-      <symbol id="i-tub" viewBox="0 0 48 48"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><rect x="11" y="8" width="26" height="6" rx="2" /><path d="M12 14h24v26a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3Z" /><path d="M18 26h12M18 32h8" /></g></symbol>
-      <symbol id="i-tee" viewBox="0 0 48 48"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" d="M17 8c2 3 12 3 14 0l10 6-4 8-5-2v20H16V20l-5 2-4-8Z" /></symbol>
-      <symbol id="i-towel" viewBox="0 0 48 48"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M10 10h28v24H10Z" /><path d="M10 34v4h28v-4M10 16h28" /></g></symbol>
-      <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></g></symbol>
-    </defs>
-  </svg>
-
-  <div class="notice">Website mẫu của doanh nghiệp hư cấu – dùng để demo nhúng chat widget BizCare (SE373 – Nhóm 2)</div>
+  <div class="notice">Website mẫu của doanh nghiệp hư cấu – dùng để demo nhúng chat widget (SE373 – Nhóm 2)</div>
 
   <header class="site-header">
     <div class="container nav">
-      <a class="brand" href="./" aria-label="Iron Việt Fitness – trang chủ">
-        <svg aria-hidden="true"><use href="#logo" /></svg>
-        <span class="brand-name">Iron <span>Việt</span></span>
-      </a>
-      <nav class="nav-links" aria-label="Điều hướng chính">
-        <a href="#lop-tap">Lớp tập</a>
-        <a href="#lich-lop">Lịch lớp</a>
-        <a href="#hlv">Huấn luyện viên</a>
-        <a href="#chi-nhanh">Chi nhánh</a>
-        <a href="#thong-tin">Chính sách</a>
+      <a class="logo" href="#">Iron Việt <span>Fitness</span></a>
+      <nav aria-label="Điều hướng chính">
+        <a href="#noi-dung">Nội dung</a>
+        <a href="#lien-he">Liên hệ</a>
       </nav>
-      <a class="nav-cta" href="tel:1900868688">Hotline 1900 8686 88</a>
-      <details class="menu">
-        <summary>Menu</summary>
-        <div class="menu-panel">
-          <a href="#lop-tap">Lớp tập</a>
-          <a href="#lich-lop">Lịch lớp</a>
-          <a href="#hlv">Huấn luyện viên</a>
-          <a href="#chi-nhanh">Chi nhánh</a>
-          <a href="#thong-tin">Chính sách</a>
-          <a href="tel:1900868688">Hotline 1900 8686 88</a>
-        </div>
-      </details>
     </div>
   </header>
 
   <main>
     <section class="hero">
-      <div class="container hero-grid">
-        <div>
-          <p class="eyebrow">Gym · Lớp nhóm · PT 1 kèm 1</p>
-          <h1>Bứt phá<br /><span class="outline">mỗi ngày</span><br /><span class="hl">cùng Iron Việt</span></h1>
-          <p class="lead">Phòng tập hiện đại tại Quận 7 và Quận 4 với lớp nhóm từ sáng sớm đến tối muộn và huấn luyện viên kèm riêng.</p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="#lich-lop">Xem lịch lớp tuần này</a>
-            <a class="btn btn-ghost" href="#hlv">Chọn huấn luyện viên</a>
-          </div>
-          <div class="stats">
-            <div class="stat"><b>32</b><span>buổi lớp nhóm / tuần</span></div>
-            <div class="stat"><b>10</b><span>HLV PT 1 kèm 1</span></div>
-            <div class="stat"><b>2</b><span>chi nhánh TP.HCM</span></div>
-          </div>
-        </div>
-        <div class="hero-art">
-          <div class="hero-photo"><img src="assets/img/hero.jpg" alt="Hội viên tập luyện trong phòng gym" width="1200" height="1800" fetchpriority="high" /></div>
-          <div class="hero-tag"><b>Lớp đầu tiên 06:00</b>Yoga · Spin · Boxing mỗi sáng</div>
+      <div class="container">
+        <p class="eyebrow">Phòng tập thể hình</p>
+        <h1>Iron Việt Fitness</h1>
+        <p class="lead">
+          Có thắc mắc về gói tập hoặc dịch vụ PT? Bấm nút chat ở góc phải dưới để trò chuyện cùng IronBot.
+          Khi cần, IronBot sẽ hướng dẫn anh/chị cách gặp nhân viên tư vấn.
+        </p>
+        <a class="button" href="#lien-he">Xem thông tin liên hệ</a>
+      </div>
+    </section>
+
+    <section id="noi-dung" class="section">
+      <div class="container">
+        <h2>Nội dung mẫu</h2>
+        <p class="intro">
+          Các khối dưới đây chỉ giữ chỗ cho bố cục trang. Nhóm chưa đưa sản phẩm, giá hay chính sách
+          lên đây để tránh thông tin chưa được xác nhận.
+        </p>
+        <div class="grid">
+          <div class="card"><strong>Khối nội dung 1</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 2</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 3</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 4</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 5</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
+          <div class="card"><strong>Khối nội dung 6</strong><div class="bar"></div><div class="bar"></div><div class="bar short"></div></div>
         </div>
       </div>
     </section>
 
-    <div class="ticker" aria-hidden="true">
-      <div class="ticker-row">
-        <span>Yoga</span><span>HIIT</span><span>Boxing</span><span>Zumba</span><span>Spin</span><span>Pilates</span><span>Phục hồi</span><span>Kids</span><span>PT 1 kèm 1</span>
-        <span>Yoga</span><span>HIIT</span><span>Boxing</span><span>Zumba</span><span>Spin</span><span>Pilates</span><span>Phục hồi</span><span>Kids</span><span>PT 1 kèm 1</span>
-      </div>
-    </div>
-
-    <section class="section" id="lop-tap">
+    <section id="lien-he" class="section contact">
       <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">Lớp tập nhóm</p>
-            <h2>Chọn nhịp <span class="hl">của bạn</span></h2>
-            <p>Mỗi hội viên giữ 1 chỗ mỗi buổi. Đặt chỗ trước tối thiểu 1 giờ và tối đa 7 ngày, ngay trong khung chat với IronBot.</p>
-          </div>
-        </div>
-        <div class="programs">
-          <article class="program" style="--accent:#b48cff;--glow:#b48cff33"><img class="program-bg" src="assets/img/prog-yoga.jpg" alt="Lớp Yoga" loading="lazy" /><svg><use href="#i-yoga" /></svg><h3>Yoga</h3><p>Linh hoạt, thở đúng, giảm căng thẳng</p><p><b style="color:#b48cff">7 buổi/tuần</b></p></article>
-          <article class="program" style="--accent:#ff6a2b;--glow:#ff6a2b33"><img class="program-bg" src="assets/img/prog-hiit.jpg" alt="Lớp HIIT" loading="lazy" /><svg><use href="#i-flame" /></svg><h3>HIIT</h3><p>Đốt mỡ cường độ cao trong 45 phút</p><p><b style="color:#ff6a2b">5 buổi/tuần</b></p></article>
-          <article class="program" style="--accent:#ff4d5e;--glow:#ff4d5e33"><img class="program-bg" src="assets/img/prog-boxing.jpg" alt="Lớp Boxing" loading="lazy" /><svg><use href="#i-glove" /></svg><h3>Boxing</h3><p>Kỹ thuật đấm, phản xạ và sức bền</p><p><b style="color:#ff4d5e">4 buổi/tuần</b></p></article>
-          <article class="program" style="--accent:#ff5fb0;--glow:#ff5fb033"><img class="program-bg" src="assets/img/prog-zumba.jpg" alt="Lớp Zumba" loading="lazy" /><svg><use href="#i-music" /></svg><h3>Zumba</h3><p>Nhảy theo nhạc Latin, vui và cháy</p><p><b style="color:#ff5fb0">4 buổi/tuần</b></p></article>
-          <article class="program" style="--accent:#47b6ff;--glow:#47b6ff33"><img class="program-bg" src="assets/img/prog-spin.jpg" alt="Lớp Spin" loading="lazy" /><svg><use href="#i-bike" /></svg><h3>Spin</h3><p>Đạp xe trong nhà theo nhịp nhạc</p><p><b style="color:#47b6ff">4 buổi/tuần</b></p></article>
-          <article class="program" style="--accent:#3ee6c1;--glow:#3ee6c133"><img class="program-bg" src="assets/img/prog-pilates.jpg" alt="Lớp Pilates" loading="lazy" /><svg><use href="#i-core" /></svg><h3>Pilates</h3><p>Siết cơ lõi, cải thiện tư thế</p><p><b style="color:#3ee6c1">3 buổi/tuần</b></p></article>
-          <article class="program" style="--accent:#d4ff3a;--glow:#d4ff3a33"><img class="program-bg" src="assets/img/prog-stretch.jpg" alt="Lớp Phục hồi" loading="lazy" /><svg><use href="#i-wave" /></svg><h3>Phục hồi</h3><p>Giãn cơ, foam rolling, phục hồi</p><p><b style="color:#d4ff3a">3 buổi/tuần</b></p></article>
-          <article class="program" style="--accent:#ffd23f;--glow:#ffd23f33"><img class="program-bg" src="assets/img/prog-kids.jpg" alt="Lớp Kids" loading="lazy" /><svg><use href="#i-star" /></svg><h3>Kids</h3><p>Lớp vận động cho trẻ em</p><p><b style="color:#ffd23f">2 buổi/tuần</b></p></article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-alt" id="lich-lop">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">Lịch lớp</p>
-            <h2>Lịch tuần <span class="hl">cố định</span></h2>
-            <p>Lịch lặp lại hằng tuần tại hai chi nhánh. Hỏi IronBot ở góc phải màn hình để xem chỗ còn trống của một buổi cụ thể.</p>
-          </div>
-          <a class="link-arrow" href="chinh-sach/huong-dan-dat-lich.html">Hướng dẫn đặt lịch →</a>
-        </div>
-        <div class="timetable">
-          <div class="day"><div class="day-name">Thứ 2</div><div class="slot" style="--k:#b48cff"><time>06:00</time><b>Yoga Cơ Bản</b><span>Quận 7 · 60′ · HLV Anh</span></div><div class="slot" style="--k:#47b6ff"><time>06:00</time><b>Spin Cycling</b><span>Quận 7 · 45′ · HLV Huy</span></div><div class="slot" style="--k:#b48cff"><time>07:15</time><b>Yoga Nâng Cao</b><span>Quận 7 · 60′ · HLV Anh</span></div><div class="slot" style="--k:#3ee6c1"><time>17:00</time><b>Pilates Core</b><span>Quận 7 · 50′ · HLV Long</span></div><div class="slot" style="--k:#ff6a2b"><time>18:00</time><b>HIIT Đốt Mỡ</b><span>Quận 7 · 45′ · HLV Huy</span></div><div class="slot" style="--k:#ff4d5e"><time>19:00</time><b>Boxing Cơ Bản</b><span>Quận 7 · 60′ · HLV Bảo</span></div><div class="slot" style="--k:#ff5fb0"><time>19:30</time><b>Zumba Latin</b><span>Quận 7 · 60′ · HLV Santos</span></div><div class="slot" style="--k:#d4ff3a"><time>20:30</time><b>Stretching &amp; Recovery</b><span>Quận 7 · 45′ · HLV Anh</span></div></div>
-          <div class="day"><div class="day-name">Thứ 3</div><div class="slot" style="--k:#b48cff"><time>06:00</time><b>Yoga Cơ Bản</b><span>Quận 4 · 60′ · HLV Hà</span></div><div class="slot" style="--k:#47b6ff"><time>06:00</time><b>Spin Cycling</b><span>Quận 4 · 45′ · HLV Tuấn</span></div><div class="slot" style="--k:#ff6a2b"><time>18:00</time><b>HIIT Toàn Thân</b><span>Quận 4 · 45′ · HLV Tuấn</span></div><div class="slot" style="--k:#ff4d5e"><time>19:00</time><b>Boxing Cơ Bản</b><span>Quận 4 · 60′ · HLV Hải</span></div></div>
-          <div class="day"><div class="day-name">Thứ 4</div><div class="slot" style="--k:#b48cff"><time>06:00</time><b>Yoga Flow</b><span>Quận 4 · 60′ · HLV Long</span></div><div class="slot" style="--k:#47b6ff"><time>06:00</time><b>Spin Endurance</b><span>Quận 7 · 45′ · HLV Huy</span></div><div class="slot" style="--k:#b48cff"><time>09:00</time><b>Yoga Prenatal</b><span>Quận 4 · 60′ · HLV Ngân</span></div><div class="slot" style="--k:#3ee6c1"><time>17:00</time><b>Pilates Cơ Bản</b><span>Quận 7 · 50′ · HLV Long</span></div><div class="slot" style="--k:#ff6a2b"><time>18:00</time><b>HIIT Cardio</b><span>Quận 7 · 45′ · HLV Huy</span></div><div class="slot" style="--k:#ff4d5e"><time>19:00</time><b>Boxing Nâng Cao</b><span>Quận 7 · 60′ · HLV Bảo</span></div><div class="slot" style="--k:#ff5fb0"><time>19:30</time><b>Zumba Fitness</b><span>Quận 7 · 60′ · HLV Santos</span></div><div class="slot" style="--k:#d4ff3a"><time>20:30</time><b>Stretching &amp; Recovery</b><span>Quận 4 · 45′ · HLV Hà</span></div></div>
-          <div class="day"><div class="day-name">Thứ 5</div><div class="slot" style="--k:#b48cff"><time>07:15</time><b>Yoga Nâng Cao</b><span>Quận 4 · 60′ · HLV Hà</span></div><div class="slot" style="--k:#3ee6c1"><time>17:00</time><b>Pilates Core</b><span>Quận 4 · 50′ · HLV Hà</span></div><div class="slot" style="--k:#ff4d5e"><time>19:00</time><b>Boxing Fitness</b><span>Quận 4 · 60′ · HLV Hải</span></div></div>
-          <div class="day"><div class="day-name">Thứ 6</div><div class="slot" style="--k:#b48cff"><time>18:00</time><b>Yoga Thiền</b><span>Quận 7 · 60′ · HLV Anh</span></div><div class="slot" style="--k:#ff6a2b"><time>18:00</time><b>HIIT Đốt Mỡ</b><span>Quận 7 · 45′ · HLV Huy</span></div><div class="slot" style="--k:#ff5fb0"><time>19:30</time><b>Zumba Latin</b><span>Quận 7 · 60′ · HLV Santos</span></div></div>
-          <div class="day"><div class="day-name weekend">Thứ 7</div><div class="slot" style="--k:#47b6ff"><time>08:00</time><b>Spin Cơ Bản</b><span>Quận 4 · 45′ · HLV Tuấn</span></div><div class="slot" style="--k:#ff6a2b"><time>09:00</time><b>HIIT Cardio</b><span>Quận 4 · 45′ · HLV Tuấn</span></div><div class="slot" style="--k:#ff5fb0"><time>10:00</time><b>Zumba Cơ Bản</b><span>Quận 4 · 60′ · HLV Hà</span></div><div class="slot" style="--k:#ffd23f"><time>14:00</time><b>Kids Yoga (8-14 tuổi)</b><span>Quận 7 · 45′ · HLV Anh</span></div></div>
-          <div class="day"><div class="day-name weekend">Chủ nhật</div><div class="slot" style="--k:#d4ff3a"><time>09:00</time><b>Foam Rolling &amp; Mobility</b><span>Quận 7 · 45′ · HLV Long</span></div><div class="slot" style="--k:#ffd23f"><time>10:00</time><b>Kids Fitness</b><span>Quận 4 · 45′ · HLV Tuấn</span></div></div>
-        </div>
-        <div class="legend"><span class="chip q7">Quận 7</span><span class="chip q4">Quận 4</span><span>Thời lượng tính bằng phút (′)</span></div>
-      </div>
-    </section>
-
-    <section class="section" id="hlv">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">PT 1 kèm 1</p>
-            <h2>Huấn luyện viên <span class="hl">kèm riêng</span></h2>
-            <p>Đặt buổi PT trước tối thiểu 12 giờ; phí theo từng huấn luyện viên.</p>
-          </div>
-        </div>
-        <div class="coaches">
-          <article class="coach"><div class="avatar" style="--a1:#d4ff3a;--a2:#47b6ff">QH</div><b>Lê Quang Huy</b><span>PT 1 kèm 1 · T2, T4, T6, T7</span><span class="chip q7">Quận 7</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#ff6a2b;--a2:#ffd23f">MA</div><b>Nguyễn Thị Mai Anh</b><span>PT 1 kèm 1 · T2, T3, T5, T6</span><span class="chip q7">Quận 7</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#b48cff;--a2:#47b6ff">ĐL</div><b>Trần Đức Long</b><span>PT 1 kèm 1 · T2, T4, T6, CN</span><span class="chip q7">Quận 7</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#3ee6c1;--a2:#d4ff3a">MT</div><b>Võ Minh Tuấn</b><span>PT 1 kèm 1 · T3, T5, T7, CN</span><span class="chip q4">Quận 4</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#ff5fb0;--a2:#ff6a2b">TH</div><b>Phạm Thu Hà</b><span>PT 1 kèm 1 · T3, T5, T6, T7</span><span class="chip q4">Quận 4</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#d4ff3a;--a2:#47b6ff">QB</div><b>Trần Quốc Bảo</b><span>PT 1 kèm 1 · T2, T4, T6</span><span class="chip q7">Quận 7</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#ff6a2b;--a2:#ffd23f">VH</div><b>Đặng Văn Hải</b><span>PT 1 kèm 1 · T3, T5, T7</span><span class="chip q4">Quận 4</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#b48cff;--a2:#47b6ff">MS</div><b>Maria Santos</b><span>PT 1 kèm 1 · T2, T4, T6</span><span class="chip q7">Quận 7</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#3ee6c1;--a2:#d4ff3a">TT</div><b>Ngô Thanh Tùng</b><span>PT 1 kèm 1 · T2, T3, T4, T5</span><span class="chip q7">Quận 7</span></article>
-          <article class="coach"><div class="avatar" style="--a1:#ff5fb0;--a2:#ff6a2b">KN</div><b>Lý Thị Kim Ngân</b><span>PT 1 kèm 1 · T3, T4, T5, T7</span><span class="chip q4">Quận 4</span></article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-alt" id="dat-lich">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">Đặt lịch &amp; gói tập</p>
-            <h2>Bắt đầu <span class="hl">trong 1 phút</span></h2>
-          </div>
-        </div>
-        <div class="booking">
-          <div class="rule">
-            <h3>Lớp tập nhóm</h3>
-            <ul>
-              <li>Đặt trước tối thiểu 1 giờ, tối đa 7 ngày.</li>
-              <li>Mỗi hội viên giữ 1 chỗ mỗi buổi.</li>
-              <li>Cần mã hội viên khi đặt chỗ.</li>
-            </ul>
-          </div>
-          <div class="rule">
-            <h3>Buổi PT 1 kèm 1</h3>
-            <ul>
-              <li>Đặt trước tối thiểu 12 giờ.</li>
-              <li>Có phí theo từng huấn luyện viên.</li>
-              <li>Cần mã hội viên khi đặt lịch.</li>
-            </ul>
-          </div>
-          <div class="rule cta">
-            <h3>Gói tập &amp; học phí</h3>
-            <p>Gói hội viên, gói PT và ưu đãi đang áp dụng được cập nhật trên trang bảng giá. Hỏi IronBot ở góc phải màn hình để được tư vấn gói phù hợp.</p>
-            <p style="margin-top:18px"><a class="btn btn-primary" href="chinh-sach/goi-tap.html">Xem bảng giá gói tập →</a></p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="cua-hang">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">Quầy phụ kiện</p>
-            <h2>Đồ tập <span class="hl">tại quầy</span></h2>
-            <p>Bán tại quầy phụ kiện của phòng tập. Hỏi IronBot để kiểm tra còn hàng ở chi nhánh nào.</p>
-          </div>
-        </div>
-        <div class="shop">
-          <article class="item"><div class="item-art"><img src="assets/img/shop-gt01.jpg" alt="Găng Tay Tập Gym Iron Việt" loading="lazy" /></div><div class="item-body"><small>MÃ GT01</small><b>Găng Tay Tập Gym Iron Việt</b><span class="price">249.000đ</span></div></article>
-          <article class="item"><div class="item-art"><img src="assets/img/shop-belt01.jpg" alt="Đai Lưng Lifting Da" loading="lazy" /></div><div class="item-body"><small>MÃ BELT01</small><b>Đai Lưng Lifting Da</b><span class="price">449.000đ</span></div></article>
-          <article class="item"><div class="item-art"><img src="assets/img/shop-foam01.jpg" alt="Trục Massage Foam Roller 45cm" loading="lazy" /></div><div class="item-body"><small>MÃ FOAM01</small><b>Trục Massage Foam Roller 45cm</b><span class="price">219.000đ</span></div></article>
-          <article class="item"><div class="item-art"><img src="assets/img/shop-jump01.jpg" alt="Dây Nhảy Có Thể Điều Chỉnh" loading="lazy" /></div><div class="item-body"><small>MÃ JUMP01</small><b>Dây Nhảy Có Thể Điều Chỉnh</b><span class="price">99.000đ</span></div></article>
-          <article class="item"><div class="item-art"><img src="assets/img/shop-sdr01.jpg" alt="Bình Shaker 700ml Iron Việt" loading="lazy" /></div><div class="item-body"><small>MÃ SDR01</small><b>Bình Shaker 700ml Iron Việt</b><span class="price">120.000đ</span></div></article>
-          <article class="item"><div class="item-art"><img src="assets/img/shop-whey01.jpg" alt="Whey Protein Chocolate 5 Lb" loading="lazy" /></div><div class="item-body"><small>MÃ WHEY01</small><b>Whey Protein Chocolate 5 Lb</b><span class="price">1.590.000đ</span></div></article>
-          <article class="item"><div class="item-art"><img src="assets/img/shop-tee01.jpg" alt="Áo Thun Gym Iron Việt" loading="lazy" /></div><div class="item-body"><small>MÃ TEE01</small><b>Áo Thun Gym Iron Việt</b><span class="price">199.000đ</span></div></article>
-          <article class="item"><div class="item-art"><img src="assets/img/shop-towel01.jpg" alt="Khăn Tập Microfiber" loading="lazy" /></div><div class="item-body"><small>MÃ TOWEL01</small><b>Khăn Tập Microfiber</b><span class="price">75.000đ</span></div></article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-alt" id="chi-nhanh">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">Chi nhánh</p>
-            <h2>Hai phòng tập <span class="hl">tại TP.HCM</span></h2>
-          </div>
-          <a class="link-arrow" href="chinh-sach/chi-nhanh.html">Giờ mở cửa &amp; tiện ích →</a>
-        </div>
-        <div class="branches">
-          <article class="branch"><img class="branch-bg" src="assets/img/branch-q7.jpg" alt="" loading="lazy" /><span class="chip q7">Quận 7</span><h3 style="margin-top:14px">Iron Việt Quận 7</h3><p>123 Nguyễn Thị Thập, Quận 7, TP.HCM</p><span class="big">Q7</span></article>
-          <article class="branch"><img class="branch-bg" src="assets/img/branch-q4.jpg" alt="" loading="lazy" /><span class="chip q4">Quận 4</span><h3 style="margin-top:14px">Iron Việt Quận 4</h3><p>456 Khánh Hội, Quận 4, TP.HCM</p><span class="big">Q4</span></article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="thong-tin">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">Thông tin &amp; chính sách</p>
-            <h2>Tập <span class="hl">rõ ràng</span></h2>
-            <p>Các chính sách chính thức của Iron Việt. IronBot trích dẫn đúng những trang này khi trả lời bạn.</p>
-          </div>
-        </div>
-        <div class="info-grid">
-          <a class="info-card" href="chinh-sach/chi-nhanh.html"><b>Chi nhánh &amp; giờ mở cửa</b><span>Địa chỉ, giờ hoạt động, tiện ích</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/goi-tap.html"><b>Gói tập &amp; bảng giá</b><span>Gói hội viên và học phí</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/goi-pt.html"><b>Gói PT 1 kèm 1</b><span>Gói buổi tập với huấn luyện viên</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/huong-dan-dat-lich.html"><b>Hướng dẫn đặt lịch</b><span>Đặt lớp nhóm và buổi PT</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/huy-lich.html"><b>Huỷ &amp; đổi lịch</b><span>Thời hạn huỷ và phí huỷ muộn</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/hoan-tien.html"><b>Hoàn tiền</b><span>Điều kiện và thời gian hoàn tiền</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/dieu-khoan-hoi-vien.html"><b>Điều khoản hội viên</b><span>Quyền lợi, bảo lưu, chuyển nhượng</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/noi-quy.html"><b>Nội quy phòng tập</b><span>An toàn và sức khoẻ khi tập</span><i>Xem chi tiết →</i></a>
-        </div>
+        <h2>Liên hệ</h2>
+        <dl>
+          <dt>Hotline</dt>
+          <dd>1900 8686 88 (06:00–22:00)</dd>
+        </dl>
       </div>
     </section>
   </main>
 
-  <footer class="site-footer">
+  <footer>
     <div class="container">
-      <div class="footer-grid">
-        <div>
-          <a class="brand" href="./"><svg aria-hidden="true" style="width:38px;height:38px"><use href="#logo" /></svg><span class="brand-name">Iron <span>Việt</span></span></a>
-          <p style="max-width:380px;margin-top:16px">Phòng gym, lớp tập nhóm và PT 1 kèm 1 tại Quận 7 và Quận 4, TP.HCM.</p>
-        </div>
-        <div>
-          <h4>Liên hệ</h4>
-          <ul>
-            <li>Hotline: <a href="tel:1900868688">1900 8686 88</a></li>
-            <li>Quận 7: 123 Nguyễn Thị Thập</li>
-            <li>Quận 4: 456 Khánh Hội</li>
-          </ul>
-        </div>
-        <div>
-          <h4>Chính sách</h4>
-          <ul>
-            <li><a href="chinh-sach/huy-lich.html">Huỷ &amp; đổi lịch</a></li>
-            <li><a href="chinh-sach/hoan-tien.html">Hoàn tiền</a></li>
-            <li><a href="chinh-sach/dieu-khoan-hoi-vien.html">Điều khoản hội viên</a></li>
-            <li><a href="chinh-sach/noi-quy.html">Nội quy phòng tập</a></li>
-          </ul>
-        </div>
-      </div>
-      <p class="footer-note">Iron Việt Fitness là doanh nghiệp hư cấu; mọi dữ liệu trên trang là dữ liệu tổng hợp phục vụ đồ án SE373 – Nhóm 2. · <a href="quan-ly/" style="color:inherit">Trang quản lý đơn &amp; lịch (demo)</a></p>
+      Iron Việt Fitness là doanh nghiệp hư cấu; mọi dữ liệu trên trang là dữ liệu tổng hợp phục vụ đồ án.
     </div>
   </footer>
 

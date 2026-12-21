@@ -5,7 +5,7 @@ DoD verification:
 - [x] 100% of illegal state transitions blocked at API level with 400 and error_code INVALID_TRANSITION.
 - [x] Workspace isolation: staff of workspace A cannot open or transition tickets in workspace B (returns 404).
 - [x] Queue filtering by status and priority, text search, pagination.
-- [x] Detail view displays verified customer info (masked phone); no agent trace (owner-only, Portal).
+- [x] Detail view displays verified customer info (masked phone) and agent trace.
 """
 
 from __future__ import annotations
@@ -128,7 +128,9 @@ def seed_tickets(in_memory_service: TicketService) -> dict[str, Ticket]:
 # ==============================================================================
 # 1. Tenant Isolation Tests (BizCare §6)
 # ==============================================================================
-def test_workspace_isolation_blocks_cross_workspace_ticket_access(client: TestClient, seed_tickets):
+def test_workspace_isolation_blocks_cross_workspace_ticket_access(
+    client: TestClient, seed_tickets
+):
     """Staff in workspace moc-mien-florist CANNOT read ticket belonging to iron-viet-fitness."""
     response = client.get(
         "/api/v1/staff/tickets/TK-IV-001",
@@ -138,7 +140,9 @@ def test_workspace_isolation_blocks_cross_workspace_ticket_access(client: TestCl
     assert "not found in workspace" in response.json()["error"]["detail"]
 
 
-def test_workspace_isolation_blocks_cross_workspace_transition(client: TestClient, seed_tickets):
+def test_workspace_isolation_blocks_cross_workspace_transition(
+    client: TestClient, seed_tickets
+):
     """Staff in workspace moc-mien-florist CANNOT transition ticket of iron-viet-fitness."""
     response = client.post(
         "/api/v1/staff/tickets/TK-IV-001/transition",
@@ -206,7 +210,9 @@ def test_filter_staff_tickets_by_status_and_priority(client: TestClient, seed_ti
 # ==============================================================================
 # 3. Ticket Detail & Trace Linkage Tests (BizCare §5.3 gạch 2; de_tai_03 §5.c)
 # ==============================================================================
-def test_get_ticket_detail_contains_verified_customer_info_masked(client: TestClient, seed_tickets):
+def test_get_ticket_detail_contains_verified_customer_info_masked(
+    client: TestClient, seed_tickets
+):
     """Ticket detail provides masked customer phone and verified details."""
     response = client.get(
         "/api/v1/staff/tickets/TK-MM-001",
@@ -250,7 +256,9 @@ def test_illegal_transition_open_to_closed_blocked(client: TestClient, seed_tick
     assert "INVALID_TRANSITION" in response.json()["error"]["detail"]
 
 
-def test_illegal_transition_in_progress_to_closed_blocked(client: TestClient, seed_tickets):
+def test_illegal_transition_in_progress_to_closed_blocked(
+    client: TestClient, seed_tickets
+):
     """Transition in_progress -> closed must first go through resolved."""
     response = client.post(
         "/api/v1/staff/tickets/TK-MM-002/transition",
@@ -264,7 +272,9 @@ def test_illegal_transition_in_progress_to_closed_blocked(client: TestClient, se
 # ==============================================================================
 # 5. Full Valid State Lifecycle & Notification (DoD luồng P2-T9)
 # ==============================================================================
-def test_full_valid_state_lifecycle_with_history_and_notification(client: TestClient, seed_tickets):
+def test_full_valid_state_lifecycle_with_history_and_notification(
+    client: TestClient, seed_tickets
+):
     """Walk through valid ticket lifecycle: open -> in_progress -> resolved -> closed."""
     headers = {"X-Workspace-ID": "moc-mien-florist"}
 

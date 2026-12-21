@@ -10089,8 +10089,6 @@
    "price_vnd": 350000,
    "lead_time_hours": 3,
    "search_terms": "Hướng dương, cúc mẫu đơn trắng, lá bạc",
-   "category": "bo-hoa",
-   "description": "Hướng dương, cúc mẫu đơn trắng, lá bạc.",
    "stock": {
     "CN01": 14,
     "CN02": 8
@@ -10103,8 +10101,6 @@
    "price_vnd": 420000,
    "lead_time_hours": 3,
    "search_terms": "10 hồng đỏ Đà Lạt, baby trắng",
-   "category": "bo-hoa",
-   "description": "10 hồng đỏ Đà Lạt, baby trắng.",
    "stock": {
     "CN01": 20,
     "CN02": 10
@@ -10117,8 +10113,6 @@
    "price_vnd": 1250000,
    "lead_time_hours": 6,
    "search_terms": "20 hồng đỏ Ecuador, lá bạc, cỏ đuôi thỏ",
-   "category": "bo-hoa",
-   "description": "20 hồng đỏ Ecuador, lá bạc, cỏ đuôi thỏ.",
    "stock": {
     "CN01": 4,
     "CN02": 2
@@ -10131,8 +10125,6 @@
    "price_vnd": 550000,
    "lead_time_hours": 3,
    "search_terms": "15 hồng kem dâu, cẩm chướng hồng, baby",
-   "category": "bo-hoa",
-   "description": "15 hồng kem dâu, cẩm chướng hồng, baby.",
    "stock": {
     "CN01": 12,
     "CN02": 6
@@ -10145,8 +10137,6 @@
    "price_vnd": 380000,
    "lead_time_hours": 3,
    "search_terms": "Cát tường tím, thạch thảo, lá phi lao",
-   "category": "bo-hoa",
-   "description": "Cát tường tím, thạch thảo, lá phi lao.",
    "stock": {
     "CN01": 10,
     "CN02": 5
@@ -10160,8 +10150,6 @@
    "lead_time_hours": 6,
    "note": "Có từ tháng 10 đến tháng 4; màu theo lô nhập trong tuần.",
    "search_terms": "10 tulip nhập Hà Lan, lá bạc",
-   "category": "bo-hoa",
-   "description": "10 tulip nhập Hà Lan, lá bạc. Có từ tháng 10 đến tháng 4; màu theo lô nhập trong tuần.",
    "stock": {
     "CN01": 5,
     "CN02": 0
@@ -10174,8 +10162,6 @@
    "price_vnd": 320000,
    "lead_time_hours": 3,
    "search_terms": "Baby trắng Đà Lạt, giấy kraft",
-   "category": "bo-hoa",
-   "description": "Baby trắng Đà Lạt, giấy kraft.",
    "stock": {
     "CN01": 9,
     "CN02": 4
@@ -10188,8 +10174,6 @@
    "price_vnd": 290000,
    "lead_time_hours": 3,
    "search_terms": "3 hướng dương, đồng tiền cam, cúc tana",
-   "category": "bo-hoa",
-   "description": "3 hướng dương, đồng tiền cam, cúc tana.",
    "stock": {
     "CN01": 15,
     "CN02": 8
@@ -10202,8 +10186,6 @@
    "price_vnd": 2990000,
    "lead_time_hours": 24,
    "search_terms": "99 hồng đỏ Đà Lạt, baby, ruy băng satin",
-   "category": "bo-hoa",
-   "description": "99 hồng đỏ Đà Lạt, baby, ruy băng satin.",
    "stock": {
     "CN01": 2,
     "CN02": 1
@@ -10217,8 +10199,6 @@
    "lead_time_hours": 72,
    "note": "Mùa chính tháng 4 – tháng 6; ngoài mùa đặt trước tối thiểu 3 ngày và tùy nguồn nhập.",
    "search_terms": "7 mẫu đơn nhập, hồng kem, lá bạc",
-   "category": "bo-hoa",
-   "description": "7 mẫu đơn nhập, hồng kem, lá bạc. Mùa chính tháng 4 – tháng 6; ngoài mùa đặt trước tối thiểu 3 ngày và tùy nguồn nhập.",
    "stock": {
     "CN01": 0,
     "CN02": 0
@@ -10231,8 +10211,6 @@
    "price_vnd": 480000,
    "lead_time_hours": 3,
    "search_terms": "3 cẩm tú cầu xanh Đà Lạt, lá bạc",
-   "category": "bo-hoa",
-   "description": "3 cẩm tú cầu xanh Đà Lạt, lá bạc.",
    "stock": {
     "CN01": 8,
     "CN02": 3
@@ -10245,8 +10223,6 @@
    "price_vnd": 300000,
    "lead_time_hours": 3,
    "search_terms": "Hoa mix theo mùa trong bình thủy tinh nhỏ",
-   "category": "binh-hoa",
-   "description": "Hoa mix theo mùa trong bình thủy tinh nhỏ.",
    "stock": {
     "CN01": 10,
     "CN02": 6
@@ -10259,8 +10235,6 @@
    "price_vnd": 1200000,
    "lead_time_hours": 24,
    "search_terms": "Lily, hồng, lá trầu bà, cành thân gỗ",
-   "category": "binh-hoa",
-   "description": "Lily, hồng, lá trầu bà, cành thân gỗ.",
    "stock": {
     "CN01": 3,
     "CN02": 1
@@ -10273,8 +10247,6 @@
    "price_vnd": 220000,
    "lead_time_hours": 3,
    "search_terms": "Cúc vàng, lay ơn, huệ trắng (tùy mùa)",
-   "category": "binh-hoa",
-   "description": "Cúc vàng, lay ơn, huệ trắng (tùy mùa).",
    "stock": {
     "CN01": 16,
     "CN02": 10
@@ -10287,8 +10259,6 @@
    "price_vnd": 1200000,
    "lead_time_hours": 3,
    "search_terms": "Cúc trắng, lan trắng, lay ơn trắng",
-   "category": "chia-buon",
-   "description": "Cúc trắng, lan trắng, lay ơn trắng.",
    "stock": {
     "CN01": 5,
     "CN02": 3
@@ -10301,8 +10271,6 @@
    "price_vnd": 1800000,
    "lead_time_hours": 3,
    "search_terms": "Cúc trắng, hồng trắng, lan tím",
-   "category": "chia-buon",
-   "description": "Cúc trắng, hồng trắng, lan tím.",
    "stock": {
     "CN01": 3,
     "CN02": 2
@@ -10315,8 +10283,6 @@
    "price_vnd": 2500000,
    "lead_time_hours": 4,
    "search_terms": "Lan hồ điệp trắng, cúc mẫu đơn, lily trắng",
-   "category": "chia-buon",
-   "description": "Lan hồ điệp trắng, cúc mẫu đơn, lily trắng.",
    "stock": {
     "CN01": 2,
     "CN02": 1
@@ -10329,8 +10295,6 @@
    "price_vnd": 520000,
    "lead_time_hours": 3,
    "search_terms": "Hồng pastel, cẩm chướng, baby trong hộp tròn",
-   "category": "gio-hop-hoa",
-   "description": "Hồng pastel, cẩm chướng, baby trong hộp tròn.",
    "stock": {
     "CN01": 10,
     "CN02": 5
@@ -10343,8 +10307,6 @@
    "price_vnd": 650000,
    "lead_time_hours": 4,
    "search_terms": "Đồng tiền, cúc mẫu đơn, hồng, lá chanh",
-   "category": "gio-hop-hoa",
-   "description": "Đồng tiền, cúc mẫu đơn, hồng, lá chanh.",
    "stock": {
     "CN01": 8,
     "CN02": 4
@@ -10357,8 +10319,6 @@
    "price_vnd": 690000,
    "lead_time_hours": 3,
    "search_terms": "9 hồng đỏ + 8 viên socola",
-   "category": "gio-hop-hoa",
-   "description": "9 hồng đỏ + 8 viên socola.",
    "stock": {
     "CN01": 8,
     "CN02": 4
@@ -10371,8 +10331,6 @@
    "price_vnd": 990000,
    "lead_time_hours": 6,
    "search_terms": "Trái cây vườn Phong Điền theo mùa + hoa cúc, hồng",
-   "category": "gio-hop-hoa",
-   "description": "Trái cây vườn Phong Điền theo mùa + hoa cúc, hồng.",
    "stock": {
     "CN01": 5,
     "CN02": 3
@@ -10385,8 +10343,6 @@
    "price_vnd": 650000,
    "lead_time_hours": 48,
    "search_terms": "Hồng trắng, baby, lá bạc",
-   "category": "hoa-cuoi",
-   "description": "Hồng trắng, baby, lá bạc.",
    "stock": {
     "CN01": 3,
     "CN02": 0
@@ -10399,8 +10355,6 @@
    "price_vnd": 750000,
    "lead_time_hours": 48,
    "search_terms": "Cẩm tú cầu, hồng kem, lá bạc",
-   "category": "hoa-cuoi",
-   "description": "Cẩm tú cầu, hồng kem, lá bạc.",
    "stock": {
     "CN01": 2,
     "CN02": 0
@@ -10413,8 +10367,6 @@
    "price_vnd": 60000,
    "lead_time_hours": 48,
    "search_terms": "Hồng mini, baby",
-   "category": "hoa-cuoi",
-   "description": "Hồng mini, baby.",
    "stock": {
     "CN01": 30,
     "CN02": 0
@@ -10427,8 +10379,6 @@
    "price_vnd": 90000,
    "lead_time_hours": 48,
    "search_terms": "Hồng mini, baby, ruy băng",
-   "category": "hoa-cuoi",
-   "description": "Hồng mini, baby, ruy băng.",
    "stock": {
     "CN01": 20,
     "CN02": 0
@@ -10441,8 +10391,6 @@
    "price_vnd": 18000,
    "lead_time_hours": 3,
    "search_terms": "Hồng đỏ",
-   "category": "hoa-le",
-   "description": "Hồng đỏ.",
    "stock": {
     "CN01": 300,
     "CN02": 150
@@ -10455,8 +10403,6 @@
    "price_vnd": 55000,
    "lead_time_hours": 3,
    "search_terms": "Hồng Ecuador nhập",
-   "category": "hoa-le",
-   "description": "Hồng Ecuador nhập.",
    "stock": {
     "CN01": 60,
     "CN02": 20
@@ -10469,8 +10415,6 @@
    "price_vnd": 30000,
    "lead_time_hours": 3,
    "search_terms": "Hướng dương",
-   "category": "hoa-le",
-   "description": "Hướng dương.",
    "stock": {
     "CN01": 80,
     "CN02": 40
@@ -10484,8 +10428,6 @@
    "lead_time_hours": 3,
    "note": "Có từ tháng 10 đến tháng 4.",
    "search_terms": "Tulip nhập",
-   "category": "hoa-le",
-   "description": "Tulip nhập. Có từ tháng 10 đến tháng 4.",
    "stock": {
     "CN01": 40,
     "CN02": 0
@@ -10498,8 +10440,6 @@
    "price_vnd": 70000,
    "lead_time_hours": 3,
    "search_terms": "Cẩm tú cầu",
-   "category": "hoa-le",
-   "description": "Cẩm tú cầu.",
    "stock": {
     "CN01": 45,
     "CN02": 20
@@ -10512,8 +10452,6 @@
    "price_vnd": 15000,
    "lead_time_hours": 3,
    "search_terms": "Cát tường",
-   "category": "hoa-le",
-   "description": "Cát tường.",
    "stock": {
     "CN01": 150,
     "CN02": 80
@@ -10526,8 +10464,6 @@
    "price_vnd": 120000,
    "lead_time_hours": 3,
    "search_terms": "Baby trắng",
-   "category": "hoa-le",
-   "description": "Baby trắng.",
    "stock": {
     "CN01": 30,
     "CN02": 15
@@ -10540,8 +10476,6 @@
    "price_vnd": 20000,
    "lead_time_hours": 3,
    "search_terms": "Cúc mẫu đơn",
-   "category": "hoa-le",
-   "description": "Cúc mẫu đơn.",
    "stock": {
     "CN01": 120,
     "CN02": 60
@@ -10554,8 +10488,6 @@
    "price_vnd": 12000,
    "lead_time_hours": 3,
    "search_terms": "Lay ơn",
-   "category": "hoa-le",
-   "description": "Lay ơn.",
    "stock": {
     "CN01": 200,
     "CN02": 100
@@ -10568,8 +10500,6 @@
    "price_vnd": 10000,
    "lead_time_hours": 3,
    "search_terms": "Đồng tiền",
-   "category": "hoa-le",
-   "description": "Đồng tiền.",
    "stock": {
     "CN01": 150,
     "CN02": 80
@@ -10582,8 +10512,6 @@
    "price_vnd": 45000,
    "lead_time_hours": 3,
    "search_terms": "Lily",
-   "category": "hoa-le",
-   "description": "Lily.",
    "stock": {
     "CN01": 70,
     "CN02": 30
@@ -10596,8 +10524,6 @@
    "price_vnd": 250000,
    "lead_time_hours": 3,
    "search_terms": "Hồng sáp thơm",
-   "category": "hoa-sap-kho",
-   "description": "Hồng sáp thơm.",
    "stock": {
     "CN01": 25,
     "CN02": 12
@@ -10610,8 +10536,6 @@
    "price_vnd": 420000,
    "lead_time_hours": 3,
    "search_terms": "Hồng bất tử, cỏ lau, hoa khô mix",
-   "category": "hoa-sap-kho",
-   "description": "Hồng bất tử, cỏ lau, hoa khô mix.",
    "stock": {
     "CN01": 8,
     "CN02": 4
@@ -10624,8 +10548,6 @@
    "price_vnd": 800000,
    "lead_time_hours": 6,
    "search_terms": "Đồng tiền, hồng, lay ơn, lá cọ",
-   "category": "khai-truong",
-   "description": "Đồng tiền, hồng, lay ơn, lá cọ.",
    "stock": {
     "CN01": 6,
     "CN02": 3
@@ -10638,8 +10560,6 @@
    "price_vnd": 1500000,
    "lead_time_hours": 6,
    "search_terms": "Hồng, lan vũ nữ, đồng tiền, lay ơn",
-   "category": "khai-truong",
-   "description": "Hồng, lan vũ nữ, đồng tiền, lay ơn.",
    "stock": {
     "CN01": 4,
     "CN02": 2
@@ -10652,8 +10572,6 @@
    "price_vnd": 2600000,
    "lead_time_hours": 12,
    "search_terms": "Hồng Ecuador, lan hồ điệp cắt cành, cát tường, lay ơn",
-   "category": "khai-truong",
-   "description": "Hồng Ecuador, lan hồ điệp cắt cành, cát tường, lay ơn.",
    "stock": {
     "CN01": 2,
     "CN02": 1
@@ -10666,8 +10584,6 @@
    "price_vnd": 1350000,
    "lead_time_hours": 4,
    "search_terms": "3 cành lan hồ điệp trắng, chậu sứ",
-   "category": "lan-chau",
-   "description": "3 cành lan hồ điệp trắng, chậu sứ.",
    "stock": {
     "CN01": 6,
     "CN02": 3
@@ -10680,8 +10596,6 @@
    "price_vnd": 2250000,
    "lead_time_hours": 6,
    "search_terms": "5 cành lan hồ điệp vàng, chậu gốm men",
-   "category": "lan-chau",
-   "description": "5 cành lan hồ điệp vàng, chậu gốm men.",
    "stock": {
     "CN01": 3,
     "CN02": 1
@@ -10694,8 +10608,6 @@
    "price_vnd": 390000,
    "lead_time_hours": 3,
    "search_terms": "1 cành lan hồ điệp mini, chậu sứ nhỏ",
-   "category": "lan-chau",
-   "description": "1 cành lan hồ điệp mini, chậu sứ nhỏ.",
    "stock": {
     "CN01": 12,
     "CN02": 6
@@ -10707,7 +10619,6 @@
    "unit": "cái",
    "price_vnd": 15000,
    "lead_time_hours": 3,
-   "category": "qua-kem",
    "stock": {
     "CN01": 500,
     "CN02": 300
@@ -10719,7 +10630,6 @@
    "unit": "con",
    "price_vnd": 150000,
    "lead_time_hours": 3,
-   "category": "qua-kem",
    "stock": {
     "CN01": 20,
     "CN02": 10
@@ -10731,7 +10641,6 @@
    "unit": "hộp",
    "price_vnd": 160000,
    "lead_time_hours": 3,
-   "category": "qua-kem",
    "stock": {
     "CN01": 30,
     "CN02": 15
@@ -10743,7 +10652,6 @@
    "unit": "cái",
    "price_vnd": 120000,
    "lead_time_hours": 3,
-   "category": "qua-kem",
    "stock": {
     "CN01": 25,
     "CN02": 12
@@ -10755,7 +10663,6 @@
    "unit": "hũ",
    "price_vnd": 180000,
    "lead_time_hours": 3,
-   "category": "qua-kem",
    "stock": {
     "CN01": 15,
     "CN02": 8
@@ -10767,7 +10674,6 @@
    "unit": "bộ",
    "price_vnd": 90000,
    "lead_time_hours": 3,
-   "category": "qua-kem",
    "stock": {
     "CN01": 20,
     "CN02": 10

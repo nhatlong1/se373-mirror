@@ -6,10 +6,8 @@ without a redeploy:
 - widget.json     public, shown to customers: brand_name, assistant_name, greeting, hotline, zalo,
                   public_key, allowed_domains (checked by /chat/widget-config on every widget load)
 - brand_voice.md  brand voice (UC-02 / UC-03 prompts, UC-08 reviewer)
-- agent.yaml      staff_hours, kb_relevance_threshold, profile_retention_days, review_triggers
-                  (core/config.py WorkspaceAgentFile)
-
-policy.yaml (request rules, money approval thresholds) is read by the agent but no longer edited on the portal.
+- agent.yaml      staff_hours, kb_relevance_threshold, profile_retention_days (core/config.py WorkspaceAgentFile)
+- policy.yaml     request_rules.<type>.auto_approve_max_vnd (approval thresholds, read by the reviewer)
 
 agent.yaml is edited line by line so the owner's comments stay; every write is validated with the same schema
 the backend uses at startup, then written atomically (temp file + replace).
@@ -20,53 +18,39 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import secrets
 import threading
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import ValidationError
 
-from business_api.contract import ENDPOINTS, BusinessMeta, Capability, Endpoint
+from business_api.contract import RequestType
 from core.config import (
     AGENT_FILE,
     BRAND_VOICE_FILE,
     DEFAULT_BRAND_VOICE,
     META_FILE_NAME,
+    POLICY_FILE,
     WIDGET_FILE,
     WorkspaceAgentFile,
     load_agent_config,
-    seal_secret,
+    load_policy,
     workspace_file,
 )
 from core.exceptions import BadRequestError, NotFoundError
 from schemas.portal_config import (
+    ApprovalThreshold,
     AssistantConfig,
     AssistantConfigView,
-    BusinessApiCapabilitiesView,
-    BusinessApiCheckResult,
-    BusinessApiExtraFieldView,
-    BusinessApiUpdate,
-    BusinessApiView,
     BusinessConfig,
     BusinessConfigView,
-    ConnectionCheck,
-    GenericToolStatus,
     WidgetConfigUpdate,
     WidgetConfigView,
     has_ai_notice,
-    ordered_triggers,
 )
-from tools.api_client import BusinessApiClient
-from tools.langchain_tools import UC03_TOOLS
-from tools.schemas import build_arg_models
-from tools.workspace import invalidate_workspace, resolve_workspace_url
-
-logger = logging.getLogger("bizcare.services.portal_settings")
 
 _write_lock = threading.Lock()
 PUBLIC_KEY_PREFIX = "pk_live_"
@@ -113,17 +97,7 @@ def new_public_key(workspace_id: str) -> str:
 
 
 def yaml_scalar_line(key: str, value: Any) -> str:
-    if isinstance(value, list):  # one line ("key: [a, b]"), so the file stays editable line by line
-        return f"{key}: {yaml.safe_dump(value, allow_unicode=True, default_flow_style=True).strip()}"
     return yaml.safe_dump({key: value}, allow_unicode=True, default_flow_style=False).strip()
-
-
-def _value_end(lines: list[str], start: int) -> int:
-    """Index after the value of the key on line `start`: a block list or mapping continues on indented / "- " lines."""
-    end = start + 1
-    while end < len(lines) and (lines[end].startswith((" ", "\t", "-")) and lines[end].strip()):
-        end += 1
-    return end
 
 
 def set_yaml_keys(text: str, updates: dict[str, Any]) -> str:
@@ -142,12 +116,11 @@ def set_yaml_keys(text: str, updates: dict[str, Any]) -> str:
         )
         if value is None:
             if active is not None:
-                end = _value_end(lines, active)
-                lines[active:end] = ["# " + line for line in lines[active:end]]
+                lines[active] = "# " + lines[active]
             continue
         new_line = yaml_scalar_line(key, value)
         if active is not None:
-            lines[active : _value_end(lines, active)] = [new_line]
+            lines[active] = new_line
         elif commented is not None:
             lines[commented] = new_line
         else:
@@ -183,14 +156,11 @@ def get_assistant_config(workspace_id: str) -> AssistantConfigView:
     brand = str(widget.get("brand_name") or _api_profile(workspace_id).get("name") or workspace_id)
     greeting = str(widget.get("greeting") or f"Dạ, {brand} xin chào anh/chị ạ! Em là trợ lý AI của {brand}.")
     hours = agent_file.get("staff_hours")
-    raw_theme = str(widget.get("widget_theme") or "").strip().lower()
-    widget_theme = "dark" if raw_theme == "dark" else "light"
     return AssistantConfigView(
         assistant_name=str(widget.get("assistant_name") or f"Trợ lý {brand}"),
         greeting=greeting,
         brand_voice=voice or DEFAULT_BRAND_VOICE,
         staff_hours=str(hours) if hours else None,
-        widget_theme=widget_theme,
         greeting_has_ai_notice=has_ai_notice(greeting),
     )
 
@@ -200,7 +170,6 @@ def save_assistant_config(workspace_id: str, cfg: AssistantConfig) -> AssistantC
     widget = read_widget_file(workspace_id)
     widget["assistant_name"] = cfg.assistant_name
     widget["greeting"] = cfg.greeting
-    widget["widget_theme"] = cfg.widget_theme
     write_widget_file(workspace_id, widget)
     _write_atomic(_path(workspace_id, BRAND_VOICE_FILE), cfg.brand_voice.strip() + "\n")
     return get_assistant_config(workspace_id)
@@ -232,6 +201,21 @@ def _api_profile(workspace_id: str) -> dict[str, Any]:
     }
 
 
+def _approval_thresholds(policy: dict[str, Any]) -> list[ApprovalThreshold]:
+    rules = policy.get("request_rules") or {}
+    out: list[ApprovalThreshold] = []
+    for request_type in RequestType:
+        rule = rules.get(request_type.value)
+        if isinstance(rule, dict):
+            out.append(
+                ApprovalThreshold(
+                    request_type=request_type,
+                    auto_approve_max_vnd=rule.get("auto_approve_max_vnd"),
+                )
+            )
+    return out
+
+
 def get_business_config(workspace_id: str) -> BusinessConfigView:
     widget = read_widget_file(workspace_id)
     cfg = load_agent_config(workspace_id)
@@ -242,261 +226,37 @@ def get_business_config(workspace_id: str) -> BusinessConfigView:
         zalo=widget.get("zalo") or None,
         kb_relevance_threshold=cfg.kb_relevance_threshold,
         profile_retention_days=cfg.profile_retention_days,
-        review_triggers=ordered_triggers(cfg.review_triggers),
+        approval_thresholds=_approval_thresholds(load_policy(workspace_id)),
         api_profile=api_profile,
     )
 
 
 def save_business_config(workspace_id: str, cfg: BusinessConfig) -> BusinessConfigView:
-    updates: dict[str, Any] = {
-        "kb_relevance_threshold": cfg.kb_relevance_threshold,
-        "profile_retention_days": cfg.profile_retention_days,
-    }
-    if cfg.review_triggers is not None:
-        updates["review_triggers"] = [t.value for t in cfg.review_triggers]
-    update_agent_file(workspace_id, updates)
+    update_agent_file(
+        workspace_id,
+        {
+            "kb_relevance_threshold": cfg.kb_relevance_threshold,
+            "profile_retention_days": cfg.profile_retention_days,
+        },
+    )
     widget = read_widget_file(workspace_id)
     widget["brand_name"] = cfg.brand_name
     widget["hotline"] = cfg.hotline or ""
     widget["zalo"] = cfg.zalo or ""
     write_widget_file(workspace_id, widget)
-    return get_business_config(workspace_id)
 
-
-# ---------------------------------------------------------------------------------------------- S7 business API
-def _capabilities_view(meta: BusinessMeta) -> BusinessApiCapabilitiesView:
-    """What /meta enables: the same build_arg_models() that decides which UC-03 tools the agent gets."""
-    extra_fields: list[BusinessApiExtraFieldView] = []
-    if meta.booking is not None:
-        extra_fields = [
-            BusinessApiExtraFieldView(
-                name=f.name,
-                label=f.label,
-                type=str(getattr(f.type, "value", f.type)),
-                required=f.required,
-                choices=f.choices,
-                description=f.description,
-            )
-            for f in meta.booking.extra_fields
-        ]
-    return BusinessApiCapabilitiesView(
-        has_order=meta.order is not None,
-        has_booking=meta.booking is not None,
-        has_stock=meta.stock is not None,
-        has_product=meta.product is not None,
-        request_types=[str(t.value) for t in meta.request_types],
-        enabled_tools=[str(ep.value) for ep in build_arg_models(meta).keys()],
-        booking_extra_fields=extra_fields,
-    )
-
-
-# Portal names of the generic tools. A tool missing here still shows, under its contract summary.
-TOOL_LABELS: dict[Endpoint, str] = {
-    Endpoint.GET_ORDER: "Tra cứu đơn",
-    Endpoint.GET_BOOKING: "Tra cứu lịch hẹn",
-    Endpoint.LIST_AVAILABLE_SLOTS: "Xem khung giờ trống",
-    Endpoint.LIST_PRODUCTS: "Danh mục & giá sản phẩm",
-    Endpoint.CHECK_STOCK: "Kiểm tra tồn kho",
-    Endpoint.CREATE_BOOKING: "Đặt lịch",
-    Endpoint.RESCHEDULE_BOOKING: "Dời lịch",
-    Endpoint.CANCEL_BOOKING: "Huỷ lịch",
-}
-CAPABILITY_LABELS: dict[Capability, str] = {
-    Capability.ORDER: "đơn hàng",
-    Capability.BOOKING: "lịch hẹn",
-    Capability.STOCK: "tồn kho",
-    Capability.PRODUCT: "danh mục sản phẩm",
-    Capability.REQUEST: "yêu cầu hoàn tiền / đổi trả",
-}
-TOOL_OFF_REASONS = {
-    "not_connected": "Chưa kết nối Business API",
-    "not_synced": "Đã lưu địa chỉ nhưng chưa đồng bộ /meta",
-    "not_declared": "/meta chưa khai báo nhóm {capability} ({label})",
-}
-
-
-def _generic_tools(meta: BusinessMeta | None, *, connected: bool) -> list[GenericToolStatus]:
-    """Every standard UC-03 tool of Contract v1.0 and whether this workspace has it on.
-
-    The list (UC03_TOOLS), its details (ENDPOINTS) and the on / off state (build_arg_models) come from the same
-    sources the agent uses, so a tool added to the contract shows up here without touching the portal.
-    """
-    enabled = set(build_arg_models(meta)) if meta is not None else set()
-    if meta is not None:
-        off_reason = "not_declared"
-    else:
-        off_reason = "not_synced" if connected else "not_connected"
-    tools: list[GenericToolStatus] = []
-    for endpoint in UC03_TOOLS:
-        spec = ENDPOINTS[endpoint]
-        on = endpoint in enabled
-        reason_text = TOOL_OFF_REASONS[off_reason].format(
-            capability=spec.capability.value, label=CAPABILITY_LABELS.get(spec.capability, spec.capability.value)
-        )
-        tools.append(
-            GenericToolStatus(
-                name=endpoint.value,
-                label=TOOL_LABELS.get(endpoint, spec.summary),
-                endpoint=f"POST /{endpoint.value}",
-                capability=spec.capability.value,
-                description=spec.summary,
-                write=spec.write,
-                enabled=on,
-                reason=None if on else off_reason,
-                reason_text=None if on else reason_text,
-            )
-        )
-    return tools
-
-
-def _business_api_client(url: str, *, timeout: float, token: str | None) -> BusinessApiClient:
-    """One-shot client for the portal "check & sync" action (no retries: the owner is waiting)."""
-    return BusinessApiClient(url, timeout=timeout, max_retries=0, token=token)
-
-
-def _saved_meta(workspace_id: str) -> BusinessMeta | None:
-    """meta.json of the workspace as a validated /meta, or None when absent/invalid."""
-    try:
-        path = _path(workspace_id, META_FILE_NAME)
-    except NotFoundError:
-        return None
-    if not path.is_file():
-        return None
-    try:
-        return BusinessMeta.model_validate_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def get_business_api_config(workspace_id: str) -> BusinessApiView:
-    agent_file = read_agent_file(workspace_id)
-    url = agent_file.get("business_api_url") or resolve_workspace_url(workspace_id)
-    token_saved = bool(agent_file.get("business_api_token"))
-    meta = _saved_meta(workspace_id)
-    return BusinessApiView(
-        connected=bool(url),
-        business_api_url=str(url) if url else None,
-        token_saved=token_saved,
-        meta_synced=meta is not None,
-        api_profile=_api_profile(workspace_id) if meta is not None else {},
-        capabilities=_capabilities_view(meta) if meta is not None else None,
-        generic_tools=_generic_tools(meta, connected=bool(url)),
-    )
-
-
-def save_business_api_config(workspace_id: str, payload: BusinessApiUpdate) -> BusinessApiView:
-    """Write the address / key into agent.yaml, seal the key, and drop the cached Workspace so the next turn uses it."""
-    updates: dict[str, Any] = {"business_api_url": payload.business_api_url}
-    if payload.business_api_url is None:
-        # Disconnected: the key is useless without an address, and the saved /meta no longer describes it.
-        updates["business_api_token"] = None
-        _path(workspace_id, META_FILE_NAME).unlink(missing_ok=True)
-    elif payload.clear_token:
-        updates["business_api_token"] = None
-    elif payload.business_api_token:
-        updates["business_api_token"] = seal_secret(payload.business_api_token)
-    update_agent_file(workspace_id, updates)
-    invalidate_workspace(workspace_id)
-    return get_business_api_config(workspace_id)
-
-
-def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
-    """Call the business's GET /meta; on full success save it as meta.json so the agent works from it offline."""
-    checked_at = datetime.now(UTC).isoformat()
-    url = resolve_workspace_url(workspace_id)
-    meta = _saved_meta(workspace_id)
-    if not url:
-        return BusinessApiCheckResult(
-            ok=False,
-            checked_at=checked_at,
-            checks=[
-                ConnectionCheck(
-                    key="url_configured",
-                    label="Đã cấu hình địa chỉ Business API",
-                    ok=False,
-                    detail="Chưa có địa chỉ Business API",
-                ),
-                ConnectionCheck(
-                    key="reachable",
-                    label="Gọi được /meta",
-                    ok=False,
-                    detail="Chưa có địa chỉ nên chưa gọi được",
-                ),
-                ConnectionCheck(
-                    key="contract_valid",
-                    label="/meta đúng chuẩn hợp đồng v1",
-                    ok=False,
-                    detail="Chưa kiểm tra được",
-                ),
-            ],
-            capabilities=_capabilities_view(meta) if meta is not None else None,
-            api_profile=_api_profile(workspace_id) if meta is not None else {},
-            generic_tools=_generic_tools(meta, connected=False),
-        )
-
-    # Never log or return the key: only the base address (without any query string) is reported.
-    base = url.split("?", 1)[0]
-    cfg = load_agent_config(workspace_id)
-    client = _business_api_client(url, timeout=cfg.tool_timeout_seconds, token=cfg.business_api_token)
-    try:
-        resp = client.get(f"/{Endpoint.META}")
-    finally:
-        client.close()
-
-    url_check = ConnectionCheck(
-        key="url_configured",
-        label="Đã cấu hình địa chỉ Business API",
-        ok=True,
-        detail=base,
-    )
-    reachable = resp.ok and isinstance(resp.data, dict)
-    reachable_check = ConnectionCheck(
-        key="reachable",
-        label="Gọi được /meta",
-        ok=reachable,
-        detail=base if reachable else (resp.message or "Không gọi được /meta"),
-    )
-
-    checked_meta: BusinessMeta | None = None
-    contract_detail = ""
-    if not reachable:
-        contract_detail = "Chưa gọi được /meta nên chưa kiểm tra"
-    else:
-        try:
-            candidate = BusinessMeta.model_validate(resp.data)
-        except ValidationError as exc:
-            contract_detail = f"/meta sai chuẩn: {str(exc).splitlines()[0]}"
-        else:
-            if candidate.workspace_id != workspace_id:
-                # Another tenant's API: never overwrite this workspace's meta.json with it.
-                contract_detail = f"/meta trả về workspace '{candidate.workspace_id}' không khớp '{workspace_id}'"
-            else:
-                checked_meta = candidate
-    contract_ok = checked_meta is not None
-    contract_check = ConnectionCheck(
-        key="contract_valid",
-        label="/meta đúng chuẩn hợp đồng v1",
-        ok=contract_ok,
-        detail="" if contract_ok else contract_detail,
-    )
-    checks = [url_check, reachable_check, contract_check]
-
-    if contract_ok and checked_meta is not None:
+    if cfg.approval_thresholds:
+        policy = load_policy(workspace_id)
+        rules = policy.setdefault("request_rules", {})
+        for item in cfg.approval_thresholds:
+            rule = rules.setdefault(item.request_type.value, {})
+            rule["auto_approve_max_vnd"] = item.auto_approve_max_vnd
+            rule.setdefault("agent_may_promise", False)
         _write_atomic(
-            _path(workspace_id, META_FILE_NAME),
-            json.dumps(checked_meta.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+            _path(workspace_id, POLICY_FILE),
+            yaml.safe_dump(policy, allow_unicode=True, sort_keys=False),
         )
-        invalidate_workspace(workspace_id)
-        meta = checked_meta
-
-    return BusinessApiCheckResult(
-        ok=all(c.ok for c in checks),
-        checked_at=checked_at,
-        checks=checks,
-        capabilities=_capabilities_view(meta) if meta is not None else None,
-        api_profile=_api_profile(workspace_id) if meta is not None else {},
-        generic_tools=_generic_tools(meta, connected=True),
-    )
+    return get_business_config(workspace_id)
 
 
 # ---------------------------------------------------------------------------------------------- S8 widget
@@ -537,7 +297,7 @@ def public_profile(workspace_id: str) -> dict[str, str]:
     """What the widget may show (no secret): name, assistant name, greeting with AI notice, contacts."""
     widget = read_widget_file(workspace_id)
     out: dict[str, str] = {}
-    for key in ("brand_name", "assistant_name", "greeting", "hotline", "zalo", "widget_theme"):
+    for key in ("brand_name", "assistant_name", "greeting", "hotline", "zalo"):
         value = str(widget.get(key) or "").strip()
         if value:
             out[key] = value

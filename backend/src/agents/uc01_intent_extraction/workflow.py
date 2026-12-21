@@ -1,20 +1,14 @@
 """
 LangGraph UC-01 Workflow: guard → classify (self-repair up to MAX_REPAIR_ROUNDS times, default 2) → resolve → execute.
 
-- `resolve` (code, no LLM): validates and sanitizes entities, prevents hallucinations, and calculates `missing_fields`
-  and `route`.
-- `execute`: processes each intent sequentially (primary intent first). Steps with sufficient information are executed;
-  steps with missing information are paused. Only ONE clarification question is asked per turn, targeting the first
-  step with missing information.
-- When the maximum number of self-repair attempts is exceeded: log the error in the trace and create a support ticket
-  (BizCare §3.3.a).
+- `resolve` (code, no LLM): validates and sanitizes entities, prevents hallucinations, and calculates `missing_fields` and `route`.
+- `execute`: processes each intent sequentially (primary intent first). Steps with sufficient information are executed; steps with missing information are paused. Only ONE clarification question is asked per turn, targeting the first step with missing information.
+- When the maximum number of self-repair attempts is exceeded: log the error in the trace and create a support ticket (BizCare §3.3.a).
 - Trace records: intent, confidence, number of self-repair attempts, and the next decision.
 """
 
 from __future__ import annotations
 
-import dataclasses
-import logging
 import re
 import uuid
 from collections.abc import Callable
@@ -22,10 +16,9 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from core.config import configured_workspaces, load_agent_config
+from core.config import load_agent_config
 from schemas.ticket import Category, Priority, TicketDraft
 from tools.ticket_rules import SUMMARY_MAX_CHARS
-from tools.workspace import WorkspaceUnavailable, minimal_meta
 from utils.text import mask_phones, normalize_phone
 
 from .classifier import ClassificationFailure, IntentClassifier
@@ -39,8 +32,6 @@ from .validators import clean_entities
 
 # (workspace, phone, draft, conversation_id, message, entities) -> {"ok", "ticket_id", "status"}
 TicketCreator = Callable[[str, str, TicketDraft, str, str, dict[str, str]], dict]
-
-logger = logging.getLogger("bizcare.agents.uc01")
 
 INTENT_VI = {
     Intent.ORDER_STATUS: "tra cứu đơn",
@@ -135,7 +126,11 @@ class UC01Workflow:
         self.profile_loader = profile_loader
         self.ticket_creator = ticket_creator
         # BizCare §3.3.a: self-repair rounds come from the agent config (MAX_REPAIR_ROUNDS, default 2)
-        self.max_repairs = load_agent_config().max_repair_rounds if max_repairs is None else max_repairs
+        self.max_repairs = (
+            load_agent_config().max_repair_rounds
+            if max_repairs is None
+            else max_repairs
+        )
 
         self.graph = self._build(execute=True)
         # Cùng các node nhưng dừng sau `resolve`: workflow tổng (agents/orchestrator) chỉ cần
@@ -180,7 +175,9 @@ class UC01Workflow:
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Run the whole of UC-01 (classification + execution). `workspace` is required; there is no default."""
-        return self.graph.invoke(self._initial_state(message, workspace, history, conversation_id))
+        return self.graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
 
     def classify(
         self,
@@ -194,7 +191,9 @@ class UC01Workflow:
 
         The `blocked_input` / `failure` branches still return a ready-made `response` to send to the customer.
         """
-        return self.classify_graph.invoke(self._initial_state(message, workspace, history, conversation_id))
+        return self.classify_graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id)
+        )
 
     def _initial_state(
         self,
@@ -221,20 +220,6 @@ class UC01Workflow:
         trace = list(state["trace"])
         try:
             profile = self.profile_loader(state["workspace"])
-        except WorkspaceUnavailable as exc:
-            # The workspace exists but its /meta cannot be read this turn (API down, or not connected yet):
-            # keep routing with a minimal profile so FAQ/RAG (UC-02) and tickets (UC-04) still answer.
-            if state["workspace"] not in configured_workspaces():
-                trace_event(trace, "prepare_error", error=str(exc))
-                return {
-                    "trace": trace,
-                    "last_error": f"workspace unavailable: {exc}",
-                }
-            logger.warning("UC-01 uses the minimal profile of %s: %s", state["workspace"], exc)
-            trace_event(trace, "prepare_fallback", error=str(exc))
-            profile = dataclasses.replace(
-                TenantProfile.from_meta(minimal_meta(state["workspace"])), meta_unavailable=True
-            )
         except Exception as exc:  # noqa: BLE001 - tiệm chưa cấu hình / /meta lỗi
             trace_event(trace, "prepare_error", error=str(exc))
             return {"trace": trace, "last_error": f"workspace unavailable: {exc}"}
@@ -331,7 +316,9 @@ class UC01Workflow:
                 state["profile"],
                 history=state.get("history"),
                 previous=state.get("previous_output"),
-                errors=[state["last_error"]] if attempts and state.get("last_error") else None,
+                errors=[state["last_error"]]
+                if attempts and state.get("last_error")
+                else None,
             )
         except ClassificationFailure as exc:
             trace_event(
@@ -386,8 +373,7 @@ class UC01Workflow:
         out = LLMIntentOutput.model_validate(state["llm"])
         profile = state["profile"]
         trace = list(state["trace"])
-        now = getattr(self.classifier, "now", None)  # same clock as the prompt's "today"
-        report = clean_entities(out.entities, state["safe_message"], profile, now)
+        report = clean_entities(out.entities, state["safe_message"], profile)
         history_text = " ".join(state.get("history") or [])
         if report.ungrounded and history_text:
             # Trường có thể nằm ở lượt trước: kiểm lại trên lịch sử trước khi coi là bịa.
@@ -395,13 +381,14 @@ class UC01Workflow:
                 Entities(**{f: getattr(out.entities, f) for f in report.ungrounded}),
                 history_text,
                 profile,
-                now,
             )
             merged = report.entities.model_dump()
             for name, value in recheck.entities.filled().items():
                 merged[name] = value
             report.entities = Entities(**merged)
-            report.ungrounded = [f for f in report.ungrounded if f not in recheck.entities.filled()]
+            report.ungrounded = [
+                f for f in report.ungrounded if f not in recheck.entities.filled()
+            ]
 
         plan = build_plan(out.intents, out.primary_intent, report.entities, profile)
         route, missing = decide(plan)
@@ -478,11 +465,17 @@ class UC01Workflow:
                     status="waiting_clarification",
                     missing_fields=step.missing_fields,
                 )
-                tool_results.append({"intent": step.intent.value, "status": "pending_clarification"})
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "pending_clarification"}
+                )
                 continue
             if step.reason == "unsupported_by_tenant":
-                statuses.append(f"Tiệm hiện chưa hỗ trợ {INTENT_VI.get(step.intent, step.intent.value)} qua kênh này.")
-                tool_results.append({"intent": step.intent.value, "status": "unsupported"})
+                statuses.append(
+                    f"Tiệm hiện chưa hỗ trợ {INTENT_VI.get(step.intent, step.intent.value)} qua kênh này."
+                )
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "unsupported"}
+                )
                 trace_event(
                     trace,
                     "step",
@@ -491,17 +484,12 @@ class UC01Workflow:
                     status="unsupported_by_tenant",
                 )
                 continue
-            if step.reason == "workspace_unavailable":
-                statuses.append(
-                    "Hệ thống tra cứu của tiệm đang tạm bảo trì, bạn để lại số điện thoại để nhân viên hỗ trợ nhé."
-                )
-                tool_results.append({"intent": step.intent.value, "status": "workspace_unavailable"})
-                trace_event(trace, "step", intent=step.intent.value, branch="answer", status="workspace_unavailable")
-                continue
 
             if step.route == Route.LOOKUP:
                 res = self.lookup.get_order(state["workspace"], ent.order_id, ent.phone)
-                tool_results.append({"intent": step.intent.value, "status": "looked_up", **res})
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "looked_up", **res}
+                )
                 trace_event(
                     trace,
                     "step",
@@ -519,9 +507,15 @@ class UC01Workflow:
                 # Mọi ý định đi nhánh ticket trong cùng tin nhắn gom vào MỘT ticket.
                 merged = bool(ticket)
                 if not merged:
-                    ticket_steps = [s for s in plan if s.route == Route.TICKET and not s.blocked and not s.reason]
+                    ticket_steps = [
+                        s
+                        for s in plan
+                        if s.route == Route.TICKET and not s.blocked and not s.reason
+                    ]
                     ticket = self._open_ticket(state, result, ticket_steps)
-                tool_results.append({"intent": step.intent.value, "status": "ticket", **ticket})
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "ticket", **ticket}
+                )
                 trace_event(
                     trace,
                     "step",
@@ -547,7 +541,9 @@ class UC01Workflow:
                 statuses.append("Mình sẽ chuyển bạn cho nhân viên hỗ trợ.")
             elif step.route == Route.ACTION:
                 # UC-01 chỉ phân loại: thao tác ghi (đặt/đổi/hủy/hoàn) do UC-03 thực hiện qua cổng xác nhận.
-                tool_results.append({"intent": step.intent.value, "status": "action_queued"})
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "action_queued"}
+                )
                 trace_event(
                     trace,
                     "step",
@@ -556,7 +552,9 @@ class UC01Workflow:
                     status="queued_for_confirmation_gate",
                 )
             else:  # ANSWER
-                tool_results.append({"intent": step.intent.value, "status": "answer_queued"})
+                tool_results.append(
+                    {"intent": step.intent.value, "status": "answer_queued"}
+                )
                 trace_event(
                     trace,
                     "step",
@@ -605,9 +603,7 @@ class UC01Workflow:
                 category=Category.OTHER,
                 priority=Priority.NORMAL,
                 priority_reason="Hệ thống không phân loại được tin nhắn sau các lần tự sửa",
-                summary=(
-                    "Hệ thống tự phân loại tin nhắn của khách thất bại sau các lần tự sửa; cần nhân viên đọc và xử lý."
-                ),
+                summary="Hệ thống tự phân loại tin nhắn của khách thất bại sau các lần tự sửa; cần nhân viên đọc và xử lý.",
                 details=f"Tin nhắn: {mask_phones(state['message'])[:500]} | Lỗi: {mask_phones(error)[:300]}",
             )
             try:
@@ -630,14 +626,9 @@ class UC01Workflow:
         )
         trace_event(trace, "route", route="ticket", next="handoff_staff")
         if ticket.get("ticket_id"):
-            response = (
-                f"Mình chưa xử lý tự động được yêu cầu này, đã chuyển nhân viên hỗ trợ (mã {ticket['ticket_id']})."
-            )
+            response = f"Mình chưa xử lý tự động được yêu cầu này, đã chuyển nhân viên hỗ trợ (mã {ticket['ticket_id']})."
         else:
-            response = (
-                "Mình chưa xử lý tự động được yêu cầu này. "
-                "Bạn cho mình xin số điện thoại để nhân viên liên hệ hỗ trợ nhé?"
-            )
+            response = "Mình chưa xử lý tự động được yêu cầu này. Bạn cho mình xin số điện thoại để nhân viên liên hệ hỗ trợ nhé?"
         return {
             "result": None,
             "route": Route.TICKET.value,
@@ -648,14 +639,18 @@ class UC01Workflow:
         }
 
     # ------------------------------------------------------------------ helpers
-    def _question(self, profile: TenantProfile, step: PlanStep, invalid: list[str]) -> str:
+    def _question(
+        self, profile: TenantProfile, step: PlanStep, invalid: list[str]
+    ) -> str:
         what = INTENT_VI.get(step.intent, "yêu cầu của bạn")
         fields = " và ".join(profile.field_label(f) for f in step.missing_fields)
         bad = [f for f in step.missing_fields if f in invalid]
         note = " (thông tin trước đó chưa đúng định dạng)" if bad else ""
         return f"Để {what}, bạn vui lòng cho mình {fields}{note} nhé?"
 
-    def _open_ticket(self, state: UC01State, result: IntentResult, steps: list[PlanStep]) -> dict:
+    def _open_ticket(
+        self, state: UC01State, result: IntentResult, steps: list[PlanStep]
+    ) -> dict:
         ent = result.entities
         excerpt = mask_phones(state["safe_message"]).strip().replace("\n", " ")[:180]
         code = ent.order_id or ent.booking_id
@@ -668,11 +663,15 @@ class UC01Workflow:
         category = self._ticket_category(intents, has_order=bool(ent.order_id))
         draft = TicketDraft(
             category=category,
-            priority=Priority.HIGH if result.sentiment == Sentiment.ANGRY else Priority.NORMAL,
+            priority=Priority.HIGH
+            if result.sentiment == Sentiment.ANGRY
+            else Priority.NORMAL,
             priority_reason="Khách đang rất bức xúc, cần phản hồi sớm"
             if angry
             else "Yêu cầu thông thường, khách không nêu hạn gấp",
-            summary=summary if len(summary) >= 30 else summary + " (cần nhân viên liên hệ lại)",
+            summary=summary
+            if len(summary) >= 30
+            else summary + " (cần nhân viên liên hệ lại)",
             details=mask_phones(state["message"])[:500],
             related_order_or_booking=code or None,
         )

@@ -13,12 +13,20 @@ def client_with(handler):
         calls.append(request)
         return handler(request, len(calls))
 
-    http = httpx.Client(base_url="http://mock", transport=httpx.MockTransport(recording))
-    return BusinessApiClient("http://mock", http_client=http, sleep=lambda _: None), calls
+    http = httpx.Client(
+        base_url="http://mock", transport=httpx.MockTransport(recording)
+    )
+    return BusinessApiClient(
+        "http://mock", http_client=http, sleep=lambda _: None
+    ), calls
 
 
 def test_read_retries_server_error_then_succeeds():
-    api, calls = client_with(lambda req, n: httpx.Response(500) if n < 3 else httpx.Response(200, json={"ok": 1}))
+    api, calls = client_with(
+        lambda req, n: (
+            httpx.Response(500) if n < 3 else httpx.Response(200, json={"ok": 1})
+        )
+    )
     resp = api.get("/x")
     assert resp.ok and resp.attempts == 3 and len(calls) == 3
 
@@ -69,7 +77,9 @@ def test_write_is_retried_when_connection_never_opened():
 
 
 def test_business_error_format_is_normalized():
-    body = {"error": {"code": "SLOT_FULL", "message": "Lớp đã kín", "details": {"a": 1}}}
+    body = {
+        "error": {"code": "SLOT_FULL", "message": "Lớp đã kín", "details": {"a": 1}}
+    }
     api, calls = client_with(lambda req, n: httpx.Response(409, json=body))
     resp = api.post("/consultations", {"dry_run": True}, idempotent=True)
     assert (resp.error_code, resp.message, resp.details) == (
@@ -81,12 +91,16 @@ def test_business_error_format_is_normalized():
 
 
 def test_fastapi_default_error_formats_are_normalized():
-    api, _ = client_with(lambda req, n: httpx.Response(404, json={"detail": "Không tìm thấy"}))
+    api, _ = client_with(
+        lambda req, n: httpx.Response(404, json={"detail": "Không tìm thấy"})
+    )
     assert (api.get("/x").error_code, api.get("/x").message) == (
         "HTTP_404",
         "Không tìm thấy",
     )
-    api, _ = client_with(lambda req, n: httpx.Response(422, json={"detail": [{"loc": ["phone"]}]}))
+    api, _ = client_with(
+        lambda req, n: httpx.Response(422, json={"detail": [{"loc": ["phone"]}]})
+    )
     assert api.get("/x").error_code == "VALIDATION_ERROR"
 
 
@@ -94,31 +108,3 @@ def test_none_params_are_dropped():
     api, calls = client_with(lambda req, n: httpx.Response(200, json={}))
     api.get("/x", {"date": "2026-10-26", "branch": None})
     assert str(calls[0].url) == "http://mock/x?date=2026-10-26"
-
-
-def test_api_key_header_is_sent_when_token_given():
-    """Contract v1 §1: the business's key travels in X-Api-Key, never in the URL or an Authorization header."""
-    api = BusinessApiClient("http://mock", token="tok-secret-1")  # pragma: allowlist secret
-    sent: list[httpx.Request] = []
-    api._http._transport = httpx.MockTransport(lambda request: sent.append(request) or httpx.Response(200, json={}))
-    try:
-        assert api._http.headers["X-Api-Key"] == "tok-secret-1"
-        assert "authorization" not in api._http.headers
-        assert api.get("/meta").ok
-        assert sent[0].headers["X-Api-Key"] == "tok-secret-1"
-        assert "authorization" not in sent[0].headers
-        assert "tok-secret-1" not in str(sent[0].url)
-    finally:
-        api.close()
-
-
-def test_no_api_key_header_without_token():
-    api = BusinessApiClient("http://mock")
-    sent: list[httpx.Request] = []
-    api._http._transport = httpx.MockTransport(lambda request: sent.append(request) or httpx.Response(200, json={}))
-    try:
-        assert api.get("/meta").ok
-        assert "X-Api-Key" not in sent[0].headers
-        assert "authorization" not in sent[0].headers
-    finally:
-        api.close()

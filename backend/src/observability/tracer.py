@@ -150,14 +150,16 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         """Record a step of the write confirmation (BizCare §3.5.a: customer's consent in trace)."""
         self.confirmations.append(mask_sensitive_data({"event": event, **info}))
 
-    def record_tool_call(self, tool_name: str, arguments: dict[str, Any], output: Any, latency_ms: float = 0.0) -> None:
+    def record_tool_call(
+        self, tool_name: str, arguments: dict[str, Any], output: Any
+    ) -> None:
         """Record a tool the confirmation gate ran itself, so no callback fires for it."""
         self.tool_calls.append(
             {
                 "tool_name": tool_name,
                 "arguments": mask_sensitive_data(arguments),
                 "output": mask_sensitive_data(output),
-                "latency_ms": round(latency_ms, 2),
+                "latency_ms": 0.0,
                 "status": "success",
             }
         )
@@ -247,8 +249,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                         "route": outputs.get("route", "lookup"),
                         "entities": mask_sensitive_data(outputs.get("entities", {})),
                     }
-                elif "intent_result" in outputs and isinstance(outputs["intent_result"], dict):
-                    self.intent_classification = mask_sensitive_data(outputs["intent_result"])
+                elif "intent_result" in outputs and isinstance(
+                    outputs["intent_result"], dict
+                ):
+                    self.intent_classification = mask_sensitive_data(
+                        outputs["intent_result"]
+                    )
 
         # Finalize trace when root graph concludes
         if parent_run_id is None or run_id_str == self.root_run_id:
@@ -440,7 +446,11 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             for gen_list in response.generations:
                 for gen in gen_list:
                     gen_meta = getattr(gen, "message", None)
-                    if gen_meta and hasattr(gen_meta, "usage_metadata") and gen_meta.usage_metadata:
+                    if (
+                        gen_meta
+                        and hasattr(gen_meta, "usage_metadata")
+                        and gen_meta.usage_metadata
+                    ):
                         u = gen_meta.usage_metadata
                         prompt_tokens += u.get("input_tokens", 0)
                         completion_tokens += u.get("output_tokens", 0)
@@ -459,11 +469,17 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
     def record_ticket_event(self, event: str, info: dict[str, Any]) -> None:
         """One step of the ticket branch: created / deduplicated / looked_up / status_changed / blocked."""
-        self.ticket_events.append(mask_sensitive_data({"branch": "ticket", "event": event, **info}))
+        self.ticket_events.append(
+            mask_sensitive_data({"branch": "ticket", "event": event, **info})
+        )
 
-    def record_money_guard(self, findings: list[dict[str, Any]], replaced: bool) -> None:
+    def record_money_guard(
+        self, findings: list[dict[str, Any]], replaced: bool
+    ) -> None:
         """The reply promised money or a perk (BizCare §6) and was replaced before sending."""
-        self.money_guard = mask_sensitive_data({"findings": findings, "reply_replaced": replaced})
+        self.money_guard = mask_sensitive_data(
+            {"findings": findings, "reply_replaced": replaced}
+        )
 
     def _finalize_and_save(
         self,
@@ -487,7 +503,10 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         # Ensure realistic token measurement even if nodes run without direct LLM API invocation
         if self.token_usage["total_tokens"] == 0:
             input_len = len(str(self.user_input or ""))
-            tool_len = sum(len(str(t.get("arguments", ""))) + len(str(t.get("output", ""))) for t in self.tool_calls)
+            tool_len = sum(
+                len(str(t.get("arguments", ""))) + len(str(t.get("output", "")))
+                for t in self.tool_calls
+            )
             rag_len = len(str(self.rag_retrieval or ""))
             coord_len = sum(
                 len(str(c.get("draft_message", "")))
@@ -495,7 +514,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 + len(str(c.get("revised_message", "")))
                 for c in self.coordination_trace
             )
-            prompt_est = max(120, (input_len + tool_len + rag_len + coord_len + 400) // 4)
+            prompt_est = max(
+                120, (input_len + tool_len + rag_len + coord_len + 400) // 4
+            )
             comp_est = max(45, len(str(intent_data)) // 3)
             self.token_usage["prompt_tokens"] = prompt_est
             self.token_usage["completion_tokens"] = comp_est
@@ -528,10 +549,14 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         if self.coordination_trace:
             reviewer_overhead = sum(
-                c.get("latency_ms", 0.0) for c in self.coordination_trace if c.get("sender") == "ReviewerAgent"
+                c.get("latency_ms", 0.0)
+                for c in self.coordination_trace
+                if c.get("sender") == "ReviewerAgent"
             )
             trace_record["multi_agent_coordination"] = {
-                "rounds_count": len({c.get("round") for c in self.coordination_trace if c.get("round")}),
+                "rounds_count": len(
+                    {c.get("round") for c in self.coordination_trace if c.get("round")}
+                ),
                 "reviewer_overhead_ms": round(reviewer_overhead, 2),
                 "events": self.coordination_trace,
             }

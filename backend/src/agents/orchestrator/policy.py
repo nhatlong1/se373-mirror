@@ -1,17 +1,15 @@
 """Rules deciding which turns need staff review before being sent to the customer (human review step).
 
 The rules are fixed in code, not decided by the LLM, so they are testable and a customer cannot "talk their
-way" around the review. The owner only chooses which of them apply to their workspace (ReviewTrigger, portal).
+way" around the review.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Collection
 from typing import Any
 
 from agents.uc01_intent_extraction.schemas import Intent, Route, Sentiment
-from core.config import ReviewTrigger
 
 # Ý định nhạy cảm: khiếu nại, hoàn tiền/đổi trả, đòi gặp người thật.
 REVIEW_INTENTS: dict[str, str] = {
@@ -36,12 +34,8 @@ def review_reason(
     *,
     ungrounded_facts: list[str] | None = None,
     awaiting_confirmation: bool = False,
-    triggers: Collection[str] | None = None,
 ) -> str | None:
     """Reason the turn needs staff review, or None if it goes straight to the customer.
-
-    `triggers`: the workspace's ReviewTrigger values (agent.yaml `review_triggers`, picked on the portal); None =
-    all of them. A rule below applies only when its trigger is on.
 
     - The answer has figures that do not match the tool results (UC-03 grounding check) -> always review.
     - The agent is asking the customer to confirm a write, or asking for missing details -> no review
@@ -50,14 +44,14 @@ def review_reason(
     """
     if not review_enabled():
         return None
-    on = {str(t) for t in (ReviewTrigger if triggers is None else triggers)}
-    if ungrounded_facts and ReviewTrigger.UNGROUNDED_FACTS.value in on:
-        return "Câu trả lời có thông tin chưa khớp dữ liệu hệ thống: " + ", ".join(ungrounded_facts[:3])
+    if ungrounded_facts:
+        return "Câu trả lời có thông tin chưa khớp dữ liệu hệ thống: " + ", ".join(
+            ungrounded_facts[:3]
+        )
     if awaiting_confirmation or not intent:
         return None
     if intent.get("route") == Route.CLARIFY.value:
         return None
-    if intent.get("sentiment") == Sentiment.ANGRY.value and ReviewTrigger.ANGRY.value in on:
+    if intent.get("sentiment") == Sentiment.ANGRY.value:
         return "Khách đang rất bức xúc"
-    primary = str(intent.get("primary_intent"))
-    return REVIEW_INTENTS.get(primary) if primary in on else None
+    return REVIEW_INTENTS.get(str(intent.get("primary_intent")))

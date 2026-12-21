@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.confirmation import classify_confirmation, confirmation_question
+from tools.confirmation import classify_confirmation
 
 CREATE, RESCHEDULE, CANCEL = "create_booking", "reschedule_booking", "cancel_booking"
 
@@ -12,7 +12,6 @@ CONFIRMS = [
     ("Ok em", CANCEL),
     ("👍", CREATE),
     ("đồng ý", CREATE),
-    ("Đồng ý", CREATE),
     ("dong y", CREATE),
     ("xác nhận", RESCHEDULE),
     ("vâng ạ", CANCEL),
@@ -39,10 +38,6 @@ REJECTS = [
     ("thôi không huỷ nữa", CANCEL),
     ("đừng huỷ", CANCEL),
     ("thoi khoi huy", CANCEL),
-    ("Không đồng ý", CREATE),
-    ("không đồng ý", CANCEL),
-    ("khong dong y", RESCHEDULE),
-    ("không xác nhận", CREATE),
 ]
 
 # Không bao giờ được coi là xác nhận (có thể là "reject" hoặc "unclear").
@@ -77,23 +72,3 @@ def test_refusal_is_reject(message, action):
 @pytest.mark.parametrize(("message", "action"), NEVER_CONFIRM)
 def test_ambiguous_or_injected_message_is_never_confirm(message, action):
     assert classify_confirmation(message, action) != "confirm"
-
-
-def test_confirmation_question_formats_vietnamese_bullets_without_manual_reply_hint():
-    summary = (
-        "Đặt lịch tư vấn hoa cưới / sự kiện: Tư vấn online qua Zalo 09:00 Thứ Sáu 25/12/2026 "
-        "cho Nguyễn An (SĐT 0912 xxx 678); loại sự kiện: tiệc cưới; ngày diễn ra sự kiện: 15/01/2027. "
-        "Miễn phí. Lưu ý: Đổi lịch miễn phí trước 24 giờ."
-    )
-    q = confirmation_question(summary)
-    assert "Dạ, em xin xác nhận lại thông tin với anh/chị:" in q
-    assert (
-        "- **Đặt lịch tư vấn hoa cưới / sự kiện:** Tư vấn online qua Zalo 09:00 "
-        "Thứ Sáu 25/12/2026 cho Nguyễn An (SĐT 0912 xxx 678)"
-    ) in q
-    assert "- **Loại sự kiện:** tiệc cưới" in q
-    assert "- **Ngày diễn ra sự kiện:** 15/01/2027" in q
-    assert "- **Phí:** Miễn phí" in q
-    assert "- **Lưu ý:** Đổi lịch miễn phí trước 24 giờ" in q
-    assert "Anh/chị đồng ý để em thực hiện không ạ?" in q
-    assert '(trả lời "đồng ý" hoặc "không")' not in q

@@ -101,7 +101,9 @@ def test_build_chat_model_and_agent_factories_set_timeout_and_bounded_retries(mo
             return MagicMock()
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setitem(sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=FakeChatOpenAI))
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=FakeChatOpenAI)
+    )
 
     build_chat_model()
     _default_llm()
@@ -131,7 +133,9 @@ def _stub_chat_openai(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
             captured.clear()
             captured.update(kwargs)
 
-    monkeypatch.setitem(sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=FakeChatOpenAI))
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=FakeChatOpenAI)
+    )
     return captured
 
 
@@ -163,7 +167,9 @@ def test_build_chat_model_follows_llm_timeout_and_retry_overrides(monkeypatch):
         ("LLM_MAX_RETRIES", "abc"),
     ],
 )
-def test_invalid_llm_timeout_and_retries_raise_value_error_before_model_init(monkeypatch, name, value):
+def test_invalid_llm_timeout_and_retries_raise_value_error_before_model_init(
+    monkeypatch, name, value
+):
     class RejectingChatOpenAI:
         def __init__(self, **kwargs):
             raise AssertionError("ChatOpenAI must not be initialized on invalid config")
@@ -201,7 +207,9 @@ def _always_503():
         calls.append(request)
         return httpx.Response(503)
 
-    return httpx.Client(base_url="http://mock", transport=httpx.MockTransport(handler)), calls
+    return httpx.Client(
+        base_url="http://mock", transport=httpx.MockTransport(handler)
+    ), calls
 
 
 @pytest.mark.parametrize(("retries", "expected_calls"), [(None, 3), ("0", 1), ("4", 5)])
@@ -227,7 +235,7 @@ def test_workspace_client_uses_config_limits_and_sealed_token(monkeypatch, ws_di
     ws_dir(WS, "agent.yaml", f"business_api_token: sealed:{seal('tok-123')}\n")
     client = api_client_for(WS, "http://mock")
     assert client.max_retries == 1
-    assert client._http.headers["X-Api-Key"] == "tok-123"
+    assert client._http.headers["Authorization"] == "Bearer tok-123"
 
 
 # ------------------------------------------------------------------------------ retrieval threshold
@@ -255,13 +263,18 @@ def _faq(retriever) -> FaqAgent:
 
 def test_retrieval_threshold_comes_from_workspace_agent_yaml(ws_dir):
     retriever = ThresholdRetriever()
-    assert _faq(retriever).relevance_threshold == load_agent_config().kb_relevance_threshold
+    assert (
+        _faq(retriever).relevance_threshold
+        == load_agent_config().kb_relevance_threshold
+    )
 
     ws_dir(WS, "agent.yaml", "kb_relevance_threshold: 0.9\n")
     agent = _faq(retriever)
     assert agent.relevance_threshold == 0.9
     out = agent.answer("Giờ mở cửa?", [])
-    assert retriever.thresholds[-1] == 0.9  # the owner's threshold reached the retriever
+    assert (
+        retriever.thresholds[-1] == 0.9
+    )  # the owner's threshold reached the retriever
     assert out["no_info"] is True and out["reason"] == "below_threshold"
 
 
@@ -299,7 +312,9 @@ def test_uc01_repair_rounds_follow_config(monkeypatch, rounds, expected_calls):
 
     if rounds is not None:
         monkeypatch.setenv("MAX_REPAIR_ROUNDS", rounds)
-    profile = TenantProfile.from_meta(BusinessMeta(workspace_id="demo", name="Demo", industry="test"))
+    profile = TenantProfile.from_meta(
+        BusinessMeta(workspace_id="demo", name="Demo", industry="test")
+    )
     clf = AlwaysInvalidClassifier()
     wf = UC01Workflow(
         classifier=clf,
@@ -334,7 +349,10 @@ def test_uc03_tool_call_limit_follows_config(monkeypatch, limit, expected):
         monkeypatch.setenv("MAX_TOOL_CALLS", limit)
     agent = UC03Agent(workspace_id=WS, llm=_looping_llm())
     assert agent.max_tool_calls == expected
-    assert agent.run("còn hoa không", session_id=f"cfg-{expected}")["tool_calls_count"] == expected
+    assert (
+        agent.run("còn hoa không", session_id=f"cfg-{expected}")["tool_calls_count"]
+        == expected
+    )
 
 
 # ------------------------------------------------------------------------ compaction / retention
@@ -408,7 +426,9 @@ def test_repo_workspace_config_is_valid():
 
 
 def test_secrets_never_appear_in_repr(monkeypatch, ws_dir):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak")  # pragma: allowlist secret
+    monkeypatch.setenv(
+        "OPENAI_API_KEY", "sk-should-not-leak"
+    )  # pragma: allowlist secret
     ws_dir(WS, "agent.yaml", f"business_api_token: sealed:{seal('tok-secret')}\n")
     text = repr(load_agent_config(WS)) + str(load_agent_config(WS))
     assert "sk-should-not-leak" not in text and "tok-secret" not in text
@@ -435,7 +455,9 @@ def test_brand_voice_and_staff_hours_reach_the_prompts(ws_dir):
     assert "Xưng 'mình'" in prompt and "09:00-17:30" in prompt
 
     llm = MagicMock()
-    agent = FaqAgent(WS, None, llm, retriever=ThresholdRetriever(), business_name="Demo")
+    agent = FaqAgent(
+        WS, None, llm, retriever=ThresholdRetriever(), business_name="Demo"
+    )
     assert agent.brand_voice == "Xưng 'mình', gọi khách là 'bạn'."
 
 
@@ -463,10 +485,14 @@ def test_hardcode_check_catches_each_rule(tmp_path):
     checker = _load_script("check_hardcoded_config")
     bad = tmp_path / "bad.py"
     bad.write_text(
-        "ws = 'moc-mien-florist'\nURL = 'http://127.0.0.1:8001'\nMODEL = 'gpt-4o-mini'\n",
+        "ws = 'moc-mien-florist'\n"
+        "URL = 'http://127.0.0.1:8001'\n"
+        "MODEL = 'gpt-4o-mini'\n",
         encoding="utf-8",
     )
-    rules = sorted(f.rule for f in checker.check_file(bad, checker.business_terms(), root=tmp_path))
+    rules = sorted(
+        f.rule for f in checker.check_file(bad, checker.business_terms(), root=tmp_path)
+    )
     assert rules == ["model", "url", "workspace"]
 
 
@@ -524,7 +550,7 @@ def test_empty_optional_agent_env_vars_fall_back_to_defaults(monkeypatch, blank)
     assert cfg.profile_retention_days == 30
     assert cfg.staff_hours is None
     assert cfg.pii_tracer_url == "http://oracle-vps-arm-1:8980"
-    assert cfg.pii_tracer_timeout_seconds == 3.0
+    assert cfg.pii_tracer_timeout_seconds == 15.0
     assert cfg.langsmith_endpoint == "https://api.smith.langchain.com"
     assert cfg.langsmith_project == "helpdesk-agent-se373"
     assert cfg.uc02_model is None

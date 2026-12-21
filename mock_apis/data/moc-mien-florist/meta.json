@@ -93,52 +93,6 @@
     "label": "hoa tươi, hoa cắm sẵn và quà tặng",
     "note": "Sản phẩm cắm sẵn: quantity là số suất còn nhận trong ngày; hoa lẻ và phụ kiện: số lượng thực tế"
   },
-  "product": {
-    "label": "hoa tươi, hoa cưới, lan chậu, kệ hoa và quà kèm",
-    "note": "Giá theo từng sản phẩm, chưa gồm phí giao hàng",
-    "categories": [
-      {
-        "id": "bo-hoa",
-        "label": "Bó hoa"
-      },
-      {
-        "id": "gio-hop-hoa",
-        "label": "Giỏ / hộp hoa quà tặng"
-      },
-      {
-        "id": "binh-hoa",
-        "label": "Bình hoa"
-      },
-      {
-        "id": "lan-chau",
-        "label": "Lan hồ điệp chậu"
-      },
-      {
-        "id": "hoa-cuoi",
-        "label": "Hoa cưới (cầm tay, cài áo)"
-      },
-      {
-        "id": "khai-truong",
-        "label": "Kệ hoa khai trương"
-      },
-      {
-        "id": "chia-buon",
-        "label": "Hoa chia buồn"
-      },
-      {
-        "id": "hoa-sap-kho",
-        "label": "Hoa sáp / hoa khô"
-      },
-      {
-        "id": "hoa-le",
-        "label": "Hoa lẻ theo cành"
-      },
-      {
-        "id": "qua-kem",
-        "label": "Quà kèm và phụ kiện"
-      }
-    ]
-  },
   "request_types": [
     "refund",
     "exchange",

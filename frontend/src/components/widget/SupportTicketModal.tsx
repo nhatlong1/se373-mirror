@@ -22,9 +22,9 @@ const CATEGORIES = [
 ];
 
 const FIELD_CLASS =
-  "w-full rounded-xl border border-[var(--w-border-input)] bg-[var(--w-surface)] px-3 py-2 text-[13px] text-[var(--w-ink)] placeholder:text-[var(--w-ink-placeholder)] outline-none motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]";
+  "w-full rounded-xl border border-[#E1DBCF] bg-white px-3 py-2 text-[13px] text-[#23261F] placeholder:text-[#7A7469] outline-none motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]";
 
-const LABEL_CLASS = "mb-1 block text-[11px] font-semibold text-[var(--w-ink-soft)]";
+const LABEL_CLASS = "mb-1 block text-[11px] font-semibold text-[#5D5A52]";
 
 export function SupportTicketModal({
   isOpen,
@@ -93,16 +93,16 @@ export function SupportTicketModal({
   };
 
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-[var(--w-modal-backdrop)] p-4 backdrop-blur-sm">
-      <div className="flex max-h-[92%] w-full max-w-sm flex-col overflow-y-auto rounded-[22px] border border-[var(--w-border)] bg-[var(--w-bg)] p-4 text-[var(--w-ink)] shadow-[var(--w-modal-shadow)]">
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--w-border)] pb-3">
+    <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#23261F]/45 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[92%] w-full max-w-sm flex-col overflow-y-auto rounded-[22px] border border-[#E7E1D5] bg-[#FBF9F4] p-4 text-[#23261F] shadow-[0_28px_70px_-24px_rgba(35,38,31,0.55)]">
+        <div className="flex items-start justify-between gap-3 border-b border-[#E7E1D5] pb-3">
           <div className="flex items-start gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--w-accent-ink)]">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--widget-accent)]">
               <User className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
             </span>
             <div>
               <h4 className="text-[14px] font-semibold tracking-[-0.01em]">Gặp nhân viên</h4>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--w-ink-mute)]">
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[#6F695F]">
                 Điền thông tin để CSKH liên hệ lại. Trong lúc chờ, anh/chị vẫn chat được với trợ lý AI.
               </p>
             </div>
@@ -111,7 +111,7 @@ export function SupportTicketModal({
             onClick={onClose}
             type="button"
             aria-label="Đóng biểu mẫu"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--w-ink-mute)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6F695F] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--widget-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
           >
             <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
           </button>
@@ -120,7 +120,7 @@ export function SupportTicketModal({
         {error && (
           <div
             role="alert"
-            className="mt-3 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--w-error-ink)]"
+            className="mt-3 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-[11px] leading-relaxed text-rose-700"
           >
             {error}
           </div>
@@ -188,12 +188,12 @@ export function SupportTicketModal({
             />
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-[var(--w-border)] pt-3">
+          <div className="flex justify-end gap-2 border-t border-[#E7E1D5] pt-3">
             <button
               type="button"
               onClick={onClose}
               disabled={loading}
-              className="rounded-full border border-[var(--w-border-input)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--w-ink-soft)] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--w-accent-ink)] disabled:opacity-50"
+              className="rounded-full border border-[#E1DBCF] px-3.5 py-1.5 text-[11px] font-semibold text-[#5D5A52] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--widget-accent)] disabled:opacity-50"
             >
               Hủy
             </button>

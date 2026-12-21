@@ -11,7 +11,6 @@ from services.knowledge.retriever import (
     DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
 )
-from services.knowledge.schemas import normalize_source_url
 
 
 class KnowledgeQueryRequest(BaseSchema):
@@ -125,24 +124,6 @@ class EditDocumentRequest(BaseSchema):
         if not v or not v.strip():
             raise ValueError("Nội dung tài liệu không được để trống.")
         return v
-
-
-class UpdateDocumentMetadataRequest(BaseSchema):
-    """Payload for updating mutable document metadata (source_url, show_quote) without re-indexing."""
-
-    source_url: str | None = Field(
-        default=None,
-        description="Optional public business URL (http/https) for clickable citations. Empty string clears it.",
-    )
-    show_quote: bool | None = Field(
-        default=None,
-        description="Optional toggle controlling whether verbatim citation excerpts (quote) are shown to customers.",
-    )
-
-    @field_validator("source_url")
-    @classmethod
-    def validate_source_url(cls, v: str | None) -> str | None:
-        return normalize_source_url(v)
 
 
 class CancelOperationResponse(BaseSchema):

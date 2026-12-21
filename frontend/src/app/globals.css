@@ -134,103 +134,10 @@ body {
   font-feature-settings: "rlig" 1, "calt" 1;
 }
 
-/* The embedded widget supports light (default warm paper) and dark modes via
- * `data-widget-theme`. Keep native controls (selects, scrollbars, autofill)
- * in the matching colour scheme without affecting the transparent iframe root. */
+/* The embedded widget is intentionally light-on-paper. Keep native controls
+ * (selects, scrollbars, autofill) in the same colour scheme. */
 .bizcare-widget {
   color-scheme: light;
-  --w-bg: #FBF9F4;
-  --w-surface: #FFFFFF;
-  --w-surface-elevated: #FFFDF9;
-  --w-surface-subtle: #FAF8F3;
-  --w-surface-hover: #F3EFE6;
-  --w-surface-pill: rgba(255, 255, 255, 0.72);
-  --w-surface-stop: #F3F0E8;
-  --w-surface-stop-hover: #EFECE4;
-  --w-badge-bg: #EFEAE0;
-  --w-quote-bg: rgba(255, 255, 255, 0.8);
-  --w-border: #E7E1D5;
-  --w-border-subtle: #EFEAE0;
-  --w-border-divider: #ECE7DC;
-  --w-border-menu-item: #F1ECE3;
-  --w-border-strong: #DED8CC;
-  --w-border-input: #E1DBCF;
-  --w-border-input-hover: #CFC8BA;
-  --w-border-quote: #C8BCA5;
-  --w-border-card-hover: #D9D0BE;
-  --w-ink: #23261F;
-  --w-ink-strong: #1E211B;
-  --w-ink-body: #2B2E28;
-  --w-ink-heading: #3B3E37;
-  --w-ink-item: #353831;
-  --w-ink-soft: #5D5A52;
-  --w-ink-mid: #4D483F;
-  --w-ink-badge: #555046;
-  --w-ink-mute: #6F695F;
-  --w-ink-placeholder: #7A7469;
-  --w-ink-faint: #8A8377;
-  --w-ink-chevron: #B0A99D;
-  --w-user-bg: #23261F;
-  --w-user-ink: #FBF9F4;
-  --w-accent-ink: var(--widget-accent);
-  --w-link: #1F5E3B;
-  --w-window-shadow: 0 6px 14px -4px rgba(35, 38, 31, 0.12),
-    0 1px 0 rgba(255, 255, 255, 0.9) inset;
-  --w-menu-shadow: 0 20px 55px -22px rgba(35, 38, 31, 0.5);
-  --w-modal-backdrop: rgba(35, 38, 31, 0.45);
-  --w-modal-shadow: 0 28px 70px -24px rgba(35, 38, 31, 0.55);
-  --w-reject-hover-bg: #FDF4F3;
-  --w-reject-hover-ink: #B52E27;
-  --w-reject-hover-border: #B52E27;
-  --w-error-ink: #BE123C;
-}
-
-.bizcare-widget[data-widget-theme="dark"] {
-  color-scheme: dark;
-  --w-bg: #141614;
-  --w-surface: #1E211E;
-  --w-surface-elevated: #222622;
-  --w-surface-subtle: #191C19;
-  --w-surface-hover: #292E29;
-  --w-surface-pill: rgba(30, 33, 30, 0.88);
-  --w-surface-stop: #262A26;
-  --w-surface-stop-hover: #313631;
-  --w-badge-bg: #282D28;
-  --w-quote-bg: rgba(255, 255, 255, 0.04);
-  --w-border: #2C312C;
-  --w-border-subtle: #262B26;
-  --w-border-divider: #2A2F2A;
-  --w-border-menu-item: #272B27;
-  --w-border-strong: #3A403A;
-  --w-border-input: #343A34;
-  --w-border-input-hover: #474F47;
-  --w-border-quote: #4C544C;
-  --w-border-card-hover: #3F463F;
-  --w-ink: #F2F0EA;
-  --w-ink-strong: #FFFFFF;
-  --w-ink-body: #E6E3DC;
-  --w-ink-heading: #EAE7DF;
-  --w-ink-item: #E6E3DC;
-  --w-ink-soft: #B8B3A8;
-  --w-ink-mid: #CCC7BC;
-  --w-ink-badge: #D5D0C5;
-  --w-ink-mute: #948F84;
-  --w-ink-placeholder: #837E74;
-  --w-ink-faint: #78736A;
-  --w-ink-chevron: #6D685E;
-  --w-user-bg: var(--widget-accent);
-  --w-user-ink: #FFFFFF;
-  --w-accent-ink: color-mix(in srgb, var(--widget-accent) 62%, #FFFFFF);
-  --w-link: #5CD692;
-  --w-window-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.65),
-    0 1px 0 rgba(255, 255, 255, 0.06) inset;
-  --w-menu-shadow: 0 20px 55px -18px rgba(0, 0, 0, 0.78);
-  --w-modal-backdrop: rgba(0, 0, 0, 0.65);
-  --w-modal-shadow: 0 28px 70px -20px rgba(0, 0, 0, 0.82);
-  --w-reject-hover-bg: rgba(239, 68, 68, 0.14);
-  --w-reject-hover-ink: #F87171;
-  --w-reject-hover-border: #EF4444;
-  --w-error-ink: #FCA5A5;
 }
 
 .bizcare-widget ::-webkit-scrollbar {
@@ -240,10 +147,6 @@ body {
 .bizcare-widget ::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.16);
-}
-
-.bizcare-widget[data-widget-theme="dark"] ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.18);
 }
 
 .bizcare-widget ::-webkit-scrollbar-track {

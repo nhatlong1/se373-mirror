@@ -1,16 +1,11 @@
 """BizCare main workflow (Phase 2): one LangGraph that chains the use cases into a single chat flow.
 
-    START -> load_context -> classify (UC-01) ─┬─> uc01_reply   (blocked message / classification failed)
-                                               ├─> fast_reply   (single-intent chitchat / clarify-phone handoff /
-                                               │                 requests the business does not offer + ticket offer)
-                                               ├─> uc02         (FAQ, pricing: knowledge base with citations)
-                                               ├─> uc03         (lookups, bookings, product catalog via tools
-                                               │                 + UC-04 tickets)
-                                               └─> multi_intent (2+ intent groups, processed sequentially)
-          (customer is answering a confirmation question -> skip classify, go straight to uc03;
-           a phone number right after a ticket offer -> classify, then uc03 opens the ticket)
-    -> uc08_review -> check_review ─┬─> deliver -> END
-                                    └─> open_review -> await_review (interrupt: wait for staff) -> deliver -> END
+    START -> load_context -> classify (UC-01) ─┬─> uc01_reply  (blocked message / classification failed)
+                                               ├─> uc02        (FAQ, pricing: knowledge base with citations)
+                                               └─> uc03        (lookups, bookings via tools + UC-04 tickets)
+          (customer is answering a confirmation question -> skip classify, go straight to uc03)
+    -> check_review ─┬─> deliver -> END
+                     └─> open_review -> await_review (interrupt: wait for staff) -> deliver -> END
 
 - UC-06: conversation history, verified details and context compaction live in ConversationMemoryManager;
   UC-03 reads/writes it itself, the other branches write through `_remember_turn`.
@@ -28,7 +23,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
@@ -43,7 +38,6 @@ from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc03_agent.agent import UC03Agent
 from agents.uc08_reviewer import ReviewContext, ReviewerAgent, run_review_loop
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
-from core.config import ConfigError, contact_phrase, load_agent_config
 from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
@@ -51,10 +45,8 @@ from memory.thread import build_thread_id
 from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
-from tools.confirmation import CONFIRMATION_ACTION_LABELS
 from tools.grounding import find_ungrounded_facts, grounding_evidence
-from tools.workspace import WorkspaceUnavailable
-from utils.text import fold, mask_phones
+from utils.text import mask_phones
 
 from .policy import review_reason
 from .review_store import (
@@ -64,12 +56,11 @@ from .review_store import (
     new_review_id,
     review_store_for,
 )
-from .trace_steps import route_reason, step_summary
-from .uc02 import FaqAnswer, FaqAnswerer
+from .uc02 import FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
 
-FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
+FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value}
 FAST_PATH_INTENTS = frozenset(
     {
         Intent.OUT_OF_SCOPE.value,
@@ -77,64 +68,6 @@ FAST_PATH_INTENTS = frozenset(
         Intent.HUMAN_REQUEST.value,
     }
 )
-GROUP_UC02 = "uc02"
-GROUP_UC03 = "uc03"
-GROUP_CHITCHAT = "chitchat"
-# A price question next to another request: when the catalog tools find nothing, the knowledge base answers that part.
-CATALOG_HINT = (
-    "phần hỏi giá / sản phẩm chỉ trả lời theo kết quả tool danh mục hoặc tồn kho; "
-    "tool không có kết quả thì bỏ qua phần đó (nhánh kho tri thức sẽ trả lời)"
-)
-_VERIFIED_TO_ENTITY = {
-    "phone": "phone",
-    "order_code": "order_id",
-    "booking_code": "booking_id",
-}
-_INTENT_VI: dict[str, str] = {
-    Intent.ORDER_STATUS.value: "tra cứu đơn",
-    Intent.BOOKING.value: "đặt lịch",
-    Intent.RESCHEDULE_CANCEL.value: "đổi/hủy lịch",
-    Intent.REFUND_RETURN.value: "hoàn tiền/đổi trả",
-    Intent.COMPLAINT.value: "ghi nhận phản ánh",
-    Intent.OUT_OF_SCOPE.value: "ghi nhận yêu cầu",
-    Intent.DISCOUNT_REQUEST.value: "ưu đãi",
-    Intent.HUMAN_REQUEST.value: "chuyển nhân viên hỗ trợ",
-}
-_FALLBACK_FIELD_LABELS: dict[str, str] = {
-    "order_id": "mã đơn",
-    "booking_id": "mã lịch hẹn",
-    "phone": "số điện thoại đã dùng khi đặt (10 số)",
-    "date_time": "ngày giờ bạn muốn",
-    "branch": "chi nhánh",
-    "email": "địa chỉ email",
-    "product": "sản phẩm/dịch vụ",
-    "size": "kích cỡ",
-}
-# #90: requests this chat cannot run, as marked by the UC-01 router. The business does not offer it (absent from
-# /meta) -> say so and offer a ticket; /meta unreadable this turn -> "system under maintenance".
-UNSUPPORTED = "unsupported_by_tenant"
-META_DOWN = "workspace_unavailable"
-SKIPPED_REASONS = frozenset({UNSUPPORTED, META_DOWN})
-# Customer-facing names of the generic tool groups a business may leave out of /meta.
-_UNSUPPORTED_VI: dict[str, str] = {
-    Intent.ORDER_STATUS.value: "tra cứu đơn hàng",
-    Intent.BOOKING.value: "đặt lịch hẹn",
-    Intent.RESCHEDULE_CANCEL.value: "đổi / huỷ lịch hẹn",
-}
-# conv.next_step after such a reply asked for a phone number. It lasts one turn: the customer's next message with a
-# phone goes to UC-03, which opens a ticket (UC-04) instead of refusing again.
-TICKET_OFFER = "awaiting_ticket_phone:"
-TICKET_OFFER_HINT = (
-    "lượt trước em đã báo khách yêu cầu {what} chưa xử lý tự động được qua chat và xin SĐT để tạo phiếu hỗ trợ. "
-    "Khách vừa gửi SĐT: gọi create_ticket (tóm tắt khách cần gì) rồi báo mã ticket; không từ chối lại"
-)
-# When UC-03 runs anyway for the message's other requests, the fixed reply for these goes right after its answer.
-SKIPPED_HINT = (
-    "yêu cầu {what}: chat chưa xử lý được, hệ thống tự trả lời phần này ngay sau câu của em; em KHÔNG nhắc tới và "
-    "không hứa xử lý phần này"
-)
-# Words of the fixed replies (folded): when UC-03 said it anyway, the fixed paragraph is not repeated.
-_SKIPPED_MARKERS = {UNSUPPORTED: "chua ho tro", META_DOWN: "bao tri"}
 HISTORY_TURNS = 6
 
 HOLDING_REPLY = (
@@ -145,22 +78,17 @@ REJECTED_REPLY = (
     "Dạ nhân viên của tiệm sẽ liên hệ trực tiếp với anh/chị để hỗ trợ yêu cầu này ạ. "
     "Em cảm ơn anh/chị đã kiên nhẫn chờ."
 )
-# UC-03 hạ cấp khi không đọc được /meta của doanh nghiệp: khách vẫn được trả lời và để lại SĐT cho nhân viên.
-WORKSPACE_UNAVAILABLE_REPLY = (
-    "Dạ hiện hệ thống tra cứu thông tin của doanh nghiệp đang tạm bảo trì nên em chưa tra cứu được ngay ạ. "
-    "Anh/chị vui lòng để lại số điện thoại (kèm mã đơn hoặc mã lịch hẹn nếu có) để nhân viên liên hệ hỗ trợ "
-    "trực tiếp cho mình nhé ạ."
-)
 
 
 class TurnState(TypedDict, total=False):
     workspace_id: str
     session_id: str
     run_id: str
-    message_masked: str  # chỉ bản đã che PII được lưu vào checkpoint; bản gốc nằm trong _inputs
+    message_masked: (
+        str  # chỉ bản đã che PII được lưu vào checkpoint; bản gốc nằm trong _inputs
+    )
     awaiting_confirmation: bool
     intent: dict[str, Any] | None
-    plan: list[dict[str, Any]]
     uc01_reply: str | None
     handler: str  # uc01 | uc02 | uc03
     draft: str
@@ -172,7 +100,6 @@ class TurnState(TypedDict, total=False):
     review_verdict: str | None
     agent_halted: bool
     send_permitted: bool
-    ticket_offer: str | None  # intents of last turn's ticket offer (TICKET_OFFER), e.g. "order_status"
 
 
 @dataclass
@@ -185,9 +112,6 @@ class TurnResult:
     review_id: str | None = None
     tool_calls_count: int = 0
     is_resumed: bool = False
-    citations: list[dict[str, Any]] = field(default_factory=list)
-    awaiting_confirmation: bool = False
-    confirmation_actions: list[str] = field(default_factory=list)
 
 
 Uc03Factory = Callable[[str], UC03Agent]
@@ -211,7 +135,9 @@ def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> Non
     try:
         default_trace_writer(workspace_id, record)
     except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng/làm sập lượt chat
-        logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
+        logger.warning(
+            "Cannot write workflow trace %s: %s", record.get("run_id"), exc
+        )
 
 
 def submit_trace_write(workspace_id: str, record: dict[str, Any]) -> bool:
@@ -250,7 +176,6 @@ NODE_STATUS_LABELS: dict[str, str] = {
     "fast_reply": "Đang chuẩn bị phản hồi",
     "uc02": "Đang tra cứu tài liệu và chính sách",
     "uc03": "Đang kiểm tra thông tin trên hệ thống",
-    "multi_intent": "Đang xử lý lần lượt các yêu cầu của bạn",
     "uc08_review": "Đang kiểm tra lại câu trả lời",
     "check_review": "Đang hoàn tất kiểm tra",
     "open_review": "Đang chuyển yêu cầu tới nhân viên duyệt",
@@ -258,20 +183,18 @@ NODE_STATUS_LABELS: dict[str, str] = {
 }
 
 
-def skills_used(nodes: list[dict[str, Any]], details: dict[str, Any]) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
-    for n in nodes:
-        node_name = n.get("node")
-        if node_name in NODE_SKILLS:
-            out.append({"skill": NODE_SKILLS[node_name], "node": node_name})
-        elif node_name == "multi_intent":
-            for group in details.get("groups_executed") or []:
-                if group in NODE_SKILLS:
-                    out.append({"skill": NODE_SKILLS[group], "node": group})
-    if details.get("catalog_fallback") and not any(s["node"] == "uc02" for s in out):
-        out.append({"skill": NODE_SKILLS["uc02"], "node": "uc02"})  # the knowledge base answered inside the uc03 node
+def skills_used(
+    nodes: list[dict[str, Any]], details: dict[str, Any]
+) -> list[dict[str, str]]:
+    out = [
+        {"skill": NODE_SKILLS[n["node"]], "node": n["node"]}
+        for n in nodes
+        if n.get("node") in NODE_SKILLS
+    ]
     touched_ticket = any(
-        isinstance(o, dict) and isinstance(o.get("data"), dict) and "ticket" in o["data"]
+        isinstance(o, dict)
+        and isinstance(o.get("data"), dict)
+        and "ticket" in o["data"]
         for o in details.get("tool_outputs") or []
     )
     if touched_ticket:
@@ -292,12 +215,13 @@ def workflow_trace(
     nodes: list[dict[str, Any]] | None = None,
     token_usage: dict[str, Any] | None = None,
     history_turns: int | None = None,
-    routing: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
     details = state.get("details") or {}
     intent = dict(state.get("intent") or {})
-    intent["entities"] = {k: v for k, v in (intent.get("entities") or {}).items() if v}  # bỏ trường rỗng
+    intent["entities"] = {
+        k: v for k, v in (intent.get("entities") or {}).items() if v
+    }  # bỏ trường rỗng
     record: dict[str, Any] = {
         "run_id": run_id,
         "node": "workflow",
@@ -307,7 +231,11 @@ def workflow_trace(
         "total_latency_ms": latency_ms,
         "input_message": message,
         "handler": state.get("handler", ""),
-        "intent": {k: intent.get(k) for k in INTENT_TRACE_KEYS if intent.get(k) not in (None, [], {})},
+        "intent": {
+            k: intent.get(k)
+            for k in INTENT_TRACE_KEYS
+            if intent.get(k) not in (None, [], {})
+        },
         "tool_calls": [],
         "tool_calls_count": int(details.get("tool_calls_count", 0)),
         "review": {
@@ -317,8 +245,6 @@ def workflow_trace(
         },
         "final_response": reply,
     }
-    if routing:
-        record["routing"] = routing  # which branch the graph took at each fork, and why
     if nodes is not None:
         record["nodes"] = nodes
         record["skills"] = skills_used(nodes, details)
@@ -329,24 +255,26 @@ def workflow_trace(
         record["memory"] = {"history_turns": history_turns}
     if details.get("fast_path"):
         record["fast_path"] = details["fast_path"]
-    if details.get("unsupported"):
-        record["unsupported"] = details["unsupported"]
     if details.get("uc08_review"):
         record["uc08_review"] = details["uc08_review"]
         record["review_verdict"] = details["uc08_review"].get("final_verdict")
         record["send_permitted"] = bool(
-            details["uc08_review"].get("final_verdict") == "approve" or state.get("agent_halted")
+            details["uc08_review"].get("final_verdict") == "approve"
+            or state.get("agent_halted")
         )
     elif state.get("send_permitted") is not None:
         record["send_permitted"] = bool(state["send_permitted"])
     compaction = details.get("compaction") or {}
     if compaction.get("compacted") or compaction.get("rejected"):
-        record["compaction"] = compaction  # UC-06: context compaction happened (or was rejected) this turn
+        record["compaction"] = (
+            compaction  # UC-06: context compaction happened (or was rejected) this turn
+        )
     rag = details.get("rag")
     if rag:
-        titles = {c.get("doc_id"): c.get("title") for c in details.get("citations") or []}
+        titles = {
+            c.get("doc_id"): c.get("title") for c in details.get("citations") or []
+        }
         record["retrieval"] = {
-            "query": rag.get("query"),
             "no_info": rag.get("no_info"),
             "reason": rag.get("reason"),
             "attempts": rag.get("attempts"),
@@ -355,17 +283,11 @@ def workflow_trace(
                 {
                     "doc_id": d.get("doc_id"),
                     "version": d.get("version"),
-                    "title": titles.get(d.get("doc_id")) or d.get("title") or d.get("section"),
+                    "title": titles.get(d.get("doc_id")) or d.get("section"),
                     "section": d.get("section"),
-                    "score": round(float(d["dense_score"]), 3) if d.get("dense_score") is not None else d.get("score"),
-                    **_present(
-                        dense_score=_round(d.get("dense_score")),
-                        sparse_score=_round(d.get("sparse_score")),
-                        fused_rank=d.get("fused_rank"),
-                        chunk_index=d.get("chunk_index"),
-                        source_url=d.get("source_url"),
-                        show_quote=d.get("show_quote"),
-                    ),
+                    "score": round(float(d["dense_score"]), 3)
+                    if d.get("dense_score") is not None
+                    else d.get("score"),
                 }
                 for d in rag.get("retrieved") or []
             ],
@@ -373,23 +295,15 @@ def workflow_trace(
                 {
                     "doc_id": c.get("doc_id"),
                     "title": c.get("title"),
-                    "section": display_section(c.get("title") or "", c.get("section") or ""),
+                    "section": display_section(
+                        c.get("title") or "", c.get("section") or ""
+                    ),
                     "quote": c.get("quote"),
-                    **_present(source_url=c.get("source_url"), show_quote=c.get("show_quote")),
                 }
                 for c in details.get("citations") or []
             ],
         }
     return record
-
-
-def _present(**fields: Any) -> dict[str, Any]:
-    """Optional trace fields: only those that have a value, so old-format readers see no new null keys."""
-    return {k: v for k, v in fields.items() if v is not None}
-
-
-def _round(value: Any) -> float | None:
-    return round(float(value), 3) if isinstance(value, int | float) else None
 
 
 def intent_hint(intent: dict[str, Any] | None) -> str | None:
@@ -404,218 +318,12 @@ def intent_hint(intent: dict[str, Any] | None) -> str | None:
         f"route={intent.get('route')}",
     ]
     if intent.get("missing_fields"):
-        parts.append(f"missing_fields={intent['missing_fields']} (hỏi khách đúng các trường này)")
+        parts.append(
+            f"missing_fields={intent['missing_fields']} (hỏi khách đúng các trường này)"
+        )
     if entities:
         parts.append(f"entities={entities}")
     return "; ".join(parts)
-
-
-def _intent_names(intent: dict[str, Any] | None) -> set[str]:
-    if not intent:
-        return set()
-    return ({str(i) for i in intent.get("intents") or []} | {str(intent.get("primary_intent") or "")}) - {""}
-
-
-def catalog_intents(intent: dict[str, Any] | None, profile: Any) -> frozenset[str]:
-    """Intents that the business's own catalog API (`list_products` / `check_stock`) answers instead of RAG.
-
-    - `product_catalog` ALWAYS routes to UC-03 when the business declares `product` or `stock` in /meta,
-      even without a specific `entities.product` (e.g. "có mẫu hoa nào dưới 500k không?", "tiệm bán những gì?").
-      When the business has neither `product` nor `stock`, `product_catalog` stays on UC-02 (KB).
-    - Legacy fallback: a pure `pricing` or pure `faq` intent that names `entities.product` also routes to UC-03
-      when the business declares `product` or `stock`.
-    """
-    if not intent:
-        return frozenset()
-    if not (getattr(profile, "has_product", False) or getattr(profile, "has_stock", False)):
-        return frozenset()
-    intents = _intent_names(intent)
-    out: set[str] = set()
-    if Intent.PRODUCT_CATALOG.value in intents:
-        out.add(Intent.PRODUCT_CATALOG.value)
-    if (intent.get("entities") or {}).get("product"):
-        kb = intents & {Intent.FAQ.value, Intent.PRICING.value}
-        if kb == {Intent.PRICING.value}:
-            out.update(kb)
-        elif kb == {Intent.FAQ.value} and intents <= {
-            Intent.FAQ.value,
-            Intent.CHITCHAT.value,
-            Intent.PRODUCT_CATALOG.value,
-        }:
-            out.update(kb)
-    return frozenset(out)
-
-
-def _only_catalog(intent: dict[str, Any] | None, catalog: frozenset[str]) -> bool:
-    """The catalog question is the whole message (greetings aside): a knowledge-base answer can replace UC-03's."""
-    rest = _intent_names(intent) - {Intent.CHITCHAT.value}
-    return bool(catalog) and rest <= catalog
-
-
-def _found_items(outputs: list[Any] | None) -> bool:
-    """Whether a catalog / stock tool of this turn returned at least one item."""
-    return any(
-        isinstance(o, dict) and isinstance(o.get("data"), dict) and o["data"].get("items") for o in outputs or []
-    )
-
-
-def _skipped_steps(plan: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """Plan steps this chat cannot run (UNSUPPORTED / META_DOWN)."""
-    return [s for s in plan or [] if s.get("reason") in SKIPPED_REASONS]
-
-
-def _only_skipped(plan: list[dict[str, Any]] | None) -> bool:
-    """Every request of the message (greetings aside) is one this chat cannot run."""
-    steps = [s for s in plan or [] if s.get("intent") != Intent.CHITCHAT.value]
-    return bool(steps) and all(s.get("reason") in SKIPPED_REASONS for s in steps)
-
-
-def _offer_value(steps: list[dict[str, Any]]) -> str:
-    """The skipped intents, deduplicated, as stored after TICKET_OFFER."""
-    return ",".join(dict.fromkeys(str(s.get("intent") or "") for s in steps))
-
-
-def _request_names(intents: list[str]) -> str:
-    """["order_status", "booking"] -> "tra cứu đơn hàng và đặt lịch hẹn"."""
-    names = dict.fromkeys(_UNSUPPORTED_VI.get(i) or _INTENT_VI.get(i, i) for i in intents if i)
-    return " và ".join(names)
-
-
-def _step_group(step: dict[str, Any], catalog: frozenset[str] = frozenset()) -> str:
-    """Map one UC-01 plan step into one of the three orchestrator execution groups."""
-    intent_name = str(step.get("intent") or "")
-    if intent_name in FAQ_INTENTS and intent_name not in catalog:
-        return GROUP_UC02
-    if intent_name == Intent.CHITCHAT.value:
-        return GROUP_CHITCHAT
-    return GROUP_UC03
-
-
-def _group_plan(
-    plan: list[dict[str, Any]], catalog: frozenset[str] = frozenset()
-) -> list[tuple[str, list[dict[str, Any]]]]:
-    """Group plan steps by branch while preserving first-appearance (primary-first) order."""
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for step in plan:
-        grouped.setdefault(_step_group(step, catalog), []).append(step)
-    return list(grouped.items())
-
-
-def _verified_entities(verified_info: dict[str, Any] | None) -> set[str]:
-    if not verified_info:
-        return set()
-    return {entity for key, entity in _VERIFIED_TO_ENTITY.items() if verified_info.get(key)}
-
-
-def _effective_missing(step: dict[str, Any], verified: set[str]) -> list[str]:
-    return [f for f in (step.get("missing_fields") or []) if f not in verified]
-
-
-def _clarify_question(
-    step: dict[str, Any],
-    missing: list[str],
-    *,
-    profile: Any = None,
-    invalid_fields: list[str] | None = None,
-) -> str:
-    """Build exactly one clarification question for the first missing step."""
-    intent_name = str(step.get("intent") or "")
-    what = _INTENT_VI.get(intent_name, "yêu cầu của anh/chị")
-    labels = [
-        profile.field_label(f)
-        if profile is not None and hasattr(profile, "field_label")
-        else _FALLBACK_FIELD_LABELS.get(f, f)
-        for f in missing
-    ]
-    fields_text = " và ".join(labels)
-    bad = [f for f in missing if f in (invalid_fields or ())]
-    note = " (thông tin trước đó chưa đúng định dạng)" if bad else ""
-    return f"Để {what}, anh/chị vui lòng cho em {fields_text}{note} nhé?"
-
-
-def _scoped_uc03_intent(
-    base_intent: dict[str, Any],
-    uc03_steps: list[dict[str, Any]],
-    *,
-    first_blocked: tuple[dict[str, Any], list[str]] | None,
-) -> dict[str, Any]:
-    """Scope the UC-01 intent ticket to only the UC-03 steps handled in this group call."""
-    uc03_intents = [str(s.get("intent") or "") for s in uc03_steps if s.get("intent")]
-    if not uc03_intents:
-        return dict(base_intent)
-    first_step = uc03_steps[0]
-    first_missing = list(first_blocked[1]) if first_blocked is not None and first_blocked[0] is first_step else []
-    route = "clarify" if first_missing else str(first_step.get("route") or base_intent.get("route") or "")
-    return {
-        **base_intent,
-        "intents": uc03_intents,
-        "primary_intent": uc03_intents[0],
-        "missing_fields": first_missing,
-        "route": route,
-    }
-
-
-def _multi_uc03_hint(
-    scoped_intent: dict[str, Any],
-    *,
-    has_uc02: bool,
-    has_ready: bool,
-    blocked_step: tuple[dict[str, Any], list[str]] | None,
-    catalog: bool = False,
-) -> str | None:
-    """Build a scoped UC-03 hint for multi-intent turns."""
-    base = intent_hint(scoped_intent)
-    extra: list[str] = []
-    if has_uc02:
-        extra.append(
-            "chỉ xử lý các ý nghiệp vụ trên; KHÔNG trả lời phần hỏi FAQ/giá (nhánh kho tri thức sẽ trả lời riêng)"
-        )
-    if catalog:
-        extra.append(CATALOG_HINT)
-    if blocked_step is not None and has_ready:
-        step, missing = blocked_step
-        if not scoped_intent.get("missing_fields"):
-            extra.append(f"bước '{step.get('intent')}' còn thiếu {missing} (chỉ hỏi đúng 1 câu xin các trường này)")
-        else:
-            extra.append("vẫn xử lý bước đủ thông tin và chỉ hỏi đúng 1 câu cho bước thiếu đầu tiên")
-    if not extra:
-        return base
-    return "; ".join([p for p in (base, *extra) if p])
-
-
-def _rag_evidence(details: dict[str, Any]) -> list[Any]:
-    """Collect retrieved metadata, full chunk evidence, and verified citations for grounding/review."""
-    rag_meta = details.get("rag") or {}
-    return (
-        list(rag_meta.get("retrieved") or [])
-        + list(rag_meta.get("evidence") or [])
-        + list(details.get("citations") or [])
-    )
-
-
-def _join_multi_parts(parts: list[str]) -> str:
-    """Join multi-intent reply parts and hoist any trailing 'Nguồn:' citation block to the very end."""
-    bodies: list[str] = []
-    footers: list[str] = []
-    for raw in parts:
-        text = (raw or "").strip()
-        if not text:
-            continue
-        marker = "\n\nNguồn:\n"
-        idx = text.rfind(marker)
-        if idx == -1:
-            marker = "\nNguồn:\n"
-            idx = text.rfind(marker)
-        if idx != -1:
-            body = text[:idx].strip()
-            footer = text[idx + len(marker) - len("Nguồn:\n") :].strip()
-            if body:
-                bodies.append(body)
-            if footer and footer not in footers:
-                footers.append(footer)
-        else:
-            bodies.append(text)
-    return "\n\n".join(bodies + footers)
 
 
 class BizCareOrchestrator:
@@ -686,34 +394,22 @@ class BizCareOrchestrator:
                     cb(name, label)
                 except Exception:  # noqa: BLE001 - progress emission must never fail a turn
                     logger.debug("Progress callback failed on node %s", name, exc_info=True)
-            update: dict[str, Any] | None = None
-            error: str | None = None
             try:
-                update = fn(state)
-                return update
+                return fn(state)
             except GraphBubbleUp:  # interrupt(): the turn waits for staff review
                 status = "paused"
                 raise
-            except Exception as exc:
+            except Exception:
                 status = "error"
-                error = f"{type(exc).__name__}: {exc}"[:300]
                 raise
             finally:
-                entry: dict[str, Any] = {
-                    "node": name,
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                    "status": status,
-                }
-                try:
-                    summary = step_summary(name, dict(state), update)
-                except Exception:  # noqa: BLE001 - a trace summary must never fail a turn
-                    logger.debug("Step summary failed on node %s", name, exc_info=True)
-                    summary = {}
-                if summary:
-                    entry["summary"] = summary
-                if error:
-                    entry["error"] = error
-                self._node_log.setdefault(state["run_id"], []).append(entry)
+                self._node_log.setdefault(state["run_id"], []).append(
+                    {
+                        "node": name,
+                        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                        "status": status,
+                    }
+                )
 
         return run
 
@@ -726,7 +422,6 @@ class BizCareOrchestrator:
             "fast_reply": self._fast_reply,
             "uc02": self._uc02,
             "uc03": self._uc03,
-            "multi_intent": self._multi_intent,
         }
         if self.enable_reviewer:
             nodes["uc08_review"] = self._uc08_review
@@ -744,7 +439,7 @@ class BizCareOrchestrator:
         g.add_edge(START, "load_context")
         g.add_conditional_edges(
             "load_context",
-            self._after_context,
+            lambda s: "uc03" if s.get("awaiting_confirmation") else "classify",
             {"uc03": "uc03", "classify": "classify"},
         )
         g.add_conditional_edges(
@@ -755,22 +450,21 @@ class BizCareOrchestrator:
                 "fast_reply": "fast_reply",
                 "uc02": "uc02",
                 "uc03": "uc03",
-                "multi_intent": "multi_intent",
             },
         )
         # Deterministic template replies skip both uc03 and uc08_review (already workspace-grounded).
         g.add_edge("fast_reply", "check_review")
         if self.enable_reviewer:
-            for node in ("uc01_reply", "uc02", "uc03", "multi_intent"):
+            for node in ("uc01_reply", "uc02", "uc03"):
                 g.add_edge(node, "uc08_review")
             g.add_edge("uc08_review", "check_review")
         else:
-            for node in ("uc01_reply", "uc02", "uc03", "multi_intent"):
+            for node in ("uc01_reply", "uc02", "uc03"):
                 g.add_edge(node, "check_review")
 
         g.add_conditional_edges(
             "check_review",
-            self._after_check_review,
+            lambda s: "open_review" if s.get("review_reason") else "deliver",
             {"open_review": "open_review", "deliver": "deliver"},
         )
         g.add_edge("open_review", "await_review")
@@ -779,7 +473,9 @@ class BizCareOrchestrator:
         return g.compile(checkpointer=self._checkpointer)
 
     def _config(self, session_id: str, run_id: str) -> dict[str, Any]:
-        thread = f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
+        thread = (
+            f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
+        )
         return {"configurable": {"thread_id": thread}}
 
     # ------------------------------------------------------------------ public API
@@ -811,9 +507,7 @@ class BizCareOrchestrator:
             )
         finally:
             self._progress_callbacks.pop(run_id, None)
-            run_inputs = self._inputs.pop(run_id, {})
-            history_turns = len(run_inputs.get("history") or [])
-            routing = list(run_inputs.get("routing") or [])
+            history_turns = len(self._inputs.pop(run_id, {}).get("history") or [])
             nodes = self._node_log.pop(run_id, [])
         paused = self._is_paused(config)
         details = state.get("details") or {}
@@ -831,14 +525,8 @@ class BizCareOrchestrator:
                 nodes=nodes,
                 token_usage=tokens.as_dict(),
                 history_turns=history_turns,
-                routing=routing,
             )
         )
-        citations = [] if (paused or state.get("agent_halted")) else list(details.get("citations") or [])
-        awaiting_confirmation = (
-            False if (paused or state.get("agent_halted")) else bool(details.get("awaiting_confirmation"))
-        )
-        confirmation_actions = list(CONFIRMATION_ACTION_LABELS) if awaiting_confirmation else []
         return TurnResult(
             reply=reply,
             run_id=run_id,
@@ -848,12 +536,11 @@ class BizCareOrchestrator:
             review_id=state.get("review_id"),
             tool_calls_count=int(details.get("tool_calls_count", 0)),
             is_resumed=is_resumed,
-            citations=citations,
-            awaiting_confirmation=awaiting_confirmation,
-            confirmation_actions=confirmation_actions,
         )
 
-    def decide(self, review_id: str, decision: str, reply: str | None = None, note: str = "") -> Review:
+    def decide(
+        self, review_id: str, decision: str, reply: str | None = None, note: str = ""
+    ) -> Review:
         """Staff settle a pending turn: approve | edit | reject. The graph resumes from the await_review node."""
         review = self.reviews.get(review_id)
         if review is None or review.workspace_id != self.workspace_id:
@@ -866,7 +553,9 @@ class BizCareOrchestrator:
             raise ValueError("Sửa câu trả lời thì phải gửi kèm nội dung mới (reply)")
         config = self._config(review.session_id, review.run_id)
         if not self._is_paused(config):
-            raise ValueError(f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt")
+            raise ValueError(
+                f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt"
+            )
         try:
             self.graph.invoke(
                 Command(
@@ -881,7 +570,7 @@ class BizCareOrchestrator:
             )
         finally:
             nodes = self._node_log.pop(review.run_id, [])
-            routing = list(self._inputs.pop(review.run_id, {}).get("routing") or [])
+            self._inputs.pop(review.run_id, None)
         self._write_trace(
             {
                 "run_id": review.run_id,
@@ -896,7 +585,6 @@ class BizCareOrchestrator:
                     "reason": review.reason,
                 },
                 "nodes": nodes,
-                **({"routing": routing} if routing else {}),
                 "tool_calls": [],
                 "final_response": (reply or "").strip() if decision == "edit" else None,
             }
@@ -911,7 +599,9 @@ class BizCareOrchestrator:
         try:
             self._trace_writer(self.workspace_id, record)
         except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
-            logger.warning("Cannot write workflow trace %s: %s", record.get("run_id"), exc)
+            logger.warning(
+                "Cannot write workflow trace %s: %s", record.get("run_id"), exc
+            )
 
     def take_updates(self, session_id: str) -> list[Review]:
         """Staff-approved replies that the customer's widget has not received yet."""
@@ -925,14 +615,17 @@ class BizCareOrchestrator:
     def _load_context(self, state: TurnState) -> dict[str, Any]:
         session = state["session_id"]
         conv = self.memory.load_state(session)
-        humans = [str(m.content) for m in self.memory.load_messages(session) if isinstance(m, HumanMessage)]
+        humans = [
+            str(m.content)
+            for m in self.memory.load_messages(session)
+            if isinstance(m, HumanMessage)
+        ]
         self._input(state)["history"] = humans[-HISTORY_TURNS:]
-        next_step = conv.next_step or ""
         return {
-            "awaiting_confirmation": next_step.startswith("awaiting_confirmation"),
-            "ticket_offer": next_step.removeprefix(TICKET_OFFER) if next_step.startswith(TICKET_OFFER) else None,
+            "awaiting_confirmation": bool(
+                conv.next_step and conv.next_step.startswith("awaiting_confirmation")
+            ),
             "intent": None,
-            "plan": [],
             "uc01_reply": None,
             "decision": None,
             "review_id": None,
@@ -950,14 +643,7 @@ class BizCareOrchestrator:
         result = out.get("result")
         if result is not None:
             result = {**result, "route": out.get("route", result.get("route"))}
-        # Keep non-serializable TenantProfile + invalid_fields out of checkpoint TurnState.
-        inp["profile"] = out.get("profile")
-        inp["invalid_fields"] = list(out.get("invalid_fields") or [])
-        return {
-            "intent": result,
-            "plan": list(out.get("plan") or []),
-            "uc01_reply": out.get("response"),
-        }
+        return {"intent": result, "uc01_reply": out.get("response")}
 
     def _can_fast_path(self, state: TurnState) -> bool:
         intent = state.get("intent") or {}
@@ -980,16 +666,14 @@ class BizCareOrchestrator:
             return False
         return True
 
-    def _public_profile(self) -> dict[str, Any]:
-        try:
-            return public_profile(self.workspace_id)
-        except Exception:  # noqa: BLE001 - fallback cleanly in isolated unit tests
-            return {}
-
     def _build_fast_reply(self, primary_intent: str) -> str:
-        profile = self._public_profile()
+        try:
+            profile = public_profile(self.workspace_id)
+        except Exception:  # noqa: BLE001 - fallback cleanly in isolated unit tests
+            profile = {}
         brand = profile.get("brand_name") or self.workspace_id
         assistant = profile.get("assistant_name") or f"trợ lý AI của {brand}"
+        hotline = profile.get("hotline") or ""
 
         if primary_intent == Intent.CHITCHAT.value:
             return (
@@ -997,113 +681,27 @@ class BizCareOrchestrator:
                 f"Anh/chị cần em hỗ trợ tra cứu thông tin, chính sách hay đặt lịch của {brand} cứ nhắn em nhé ạ."
             )
         if primary_intent == Intent.HUMAN_REQUEST.value:
+            hotline_note = f" hoặc gọi hotline {hotline}" if hotline else ""
             return (
-                f"Dạ vâng ạ, để nhân viên của {brand} liên hệ hỗ trợ trực tiếp, anh/chị có thể "
-                f"{self._reach_staff('để lại số điện thoại ngay tại đây để em tạo phiếu hỗ trợ')} ạ."
+                f"Dạ vâng ạ, để nhân viên của {brand} liên hệ hỗ trợ trực tiếp, "
+                f"anh/chị có thể để lại số điện thoại ngay tại đây để em tạo phiếu hỗ trợ, "
+                f'hoặc bấm nút "Gặp nhân viên" ở đầu khung chat{hotline_note} ạ.'
             )
         return (
             f"Dạ em là {assistant} ạ. Yêu cầu này nằm ngoài phạm vi thông tin và dịch vụ của {brand} "
-            f"nên em chưa thể hỗ trợ trực tiếp được ạ. Nếu anh/chị muốn nhân viên liên hệ trao đổi thêm, anh/chị có "
-            f"thể {self._reach_staff('để lại số điện thoại để em tạo phiếu hỗ trợ')} ạ."
+            f"nên em chưa thể hỗ trợ trực tiếp được ạ. Nếu anh/chị muốn nhân viên liên hệ trao đổi thêm, "
+            f"anh/chị cho em xin số điện thoại để em tạo phiếu hỗ trợ nhé ạ."
         )
-
-    def _reach_staff(self, first: str) -> str:
-        """`first`, the "Gặp nhân viên" button "hoặc" the hotline / Zalo the owner published (portal, widget.json)."""
-        options = [first, 'bấm nút "Gặp nhân viên" ở đầu khung chat']
-        contacts = contact_phrase(self.workspace_id)
-        if contacts:
-            options.append(f"liên hệ {contacts}")
-        return f"{', '.join(options[:-1])} hoặc {options[-1]}"
-
-    def _maintenance_reply(self) -> str:
-        """WORKSPACE_UNAVAILABLE_REPLY, plus the published hotline / Zalo: the way to reach staff while it is down."""
-        contacts = contact_phrase(self.workspace_id)
-        if not contacts:
-            return WORKSPACE_UNAVAILABLE_REPLY
-        return f"{WORKSPACE_UNAVAILABLE_REPLY} Anh/chị cũng có thể liên hệ {contacts} ạ."
-
-    def _unsupported_reply(self, intents: list[str]) -> str:
-        """The business does not offer these requests: say so by name and give the ways to reach staff (#90)."""
-        brand = self._public_profile().get("brand_name") or self.workspace_id
-        ways = self._reach_staff("để lại số điện thoại để em tạo phiếu hỗ trợ cho nhân viên liên hệ")
-        return (
-            f"Dạ hiện tại {brand} chưa hỗ trợ {_request_names(intents)} tự động qua kênh chat này ạ. "
-            f"Nếu anh/chị cần, anh/chị có thể {ways} ạ."
-        )
-
-    def _skipped_reply(self, steps: list[dict[str, Any]]) -> str:
-        """One reply for the requests this chat cannot run (both kinds never occur in the same turn)."""
-        unsupported = [str(s.get("intent") or "") for s in steps if s.get("reason") == UNSUPPORTED]
-        parts = [self._unsupported_reply(unsupported)] if unsupported else []
-        if any(s.get("reason") == META_DOWN for s in steps):
-            parts.append(self._maintenance_reply())
-        return "\n\n".join(parts)
-
-    def _after_uc03(self, uc03_reply: str, steps: list[dict[str, Any]]) -> str:
-        """Fixed reply for the skipped requests that UC-03's own answer did not already cover."""
-        folded = fold(uc03_reply)
-        rest = [s for s in steps if _SKIPPED_MARKERS.get(str(s.get("reason"))) not in folded]
-        return self._skipped_reply(rest) if rest else ""
-
-    def _ticket_follow_up(self, state: TurnState) -> bool:
-        """The customer answers last turn's ticket offer with a phone number (and asks no knowledge question)."""
-        if not state.get("ticket_offer"):
-            return False
-        intent = state.get("intent") or {}
-        if _intent_names(intent) & FAQ_INTENTS:
-            return False
-        message = self._input(state)["message"]
-        return bool((intent.get("entities") or {}).get("phone")) or mask_phones(message) != message
-
-    def _catalog(self, state: TurnState) -> frozenset[str]:
-        return catalog_intents(state.get("intent"), self._input(state).get("profile"))
 
     def _route(self, state: TurnState) -> str:
-        fast_path = False
         if state.get("uc01_reply"):
-            route = "uc01_reply"
-        elif self._ticket_follow_up(state):
-            route = "uc03"
-        elif self._can_fast_path(state):
-            route, fast_path = "fast_reply", True
-        elif _only_skipped(state.get("plan")):
-            route = "fast_reply"
-        else:
-            catalog = self._catalog(state)
-            groups = _group_plan(state.get("plan") or [], catalog)
-            if len(groups) >= 2:
-                route = "multi_intent"
-            else:
-                primary = (state.get("intent") or {}).get("primary_intent")
-                if primary in FAQ_INTENTS and primary not in catalog:
-                    route = "uc02"
-                else:
-                    route = "uc03"
-        self._note_route(state, "classify", route, route_reason(dict(state), route, fast_path=fast_path))
-        return route
-
-    def _after_context(self, state: TurnState) -> str:
-        if state.get("awaiting_confirmation"):
-            self._note_route(
-                state,
-                "load_context",
-                "uc03",
-                "Khách đang trả lời câu hỏi xác nhận: bỏ qua phân loại, xử lý tiếp thao tác đang chờ",
-            )
-            return "uc03"
-        return "classify"
-
-    def _after_check_review(self, state: TurnState) -> str:
-        reason = state.get("review_reason")
-        if reason:
-            self._note_route(state, "check_review", "open_review", f"Cần nhân viên duyệt: {reason}")
-            return "open_review"
-        self._note_route(state, "check_review", "deliver", "Không cần nhân viên duyệt: gửi thẳng cho khách")
-        return "deliver"
-
-    def _note_route(self, state: TurnState, after: str, route: str, reason: str) -> None:
-        """Keep the branch decision for the trace (Portal > Tiến trình)."""
-        self._input(state).setdefault("routing", []).append({"after": after, "route": route, "reason": reason})
+            return "uc01_reply"
+        if self._can_fast_path(state):
+            return "fast_reply"
+        intent = state.get("intent") or {}
+        if intent.get("primary_intent") in FAQ_INTENTS:
+            return "uc02"
+        return "uc03"
 
     def _uc01_reply(self, state: TurnState) -> dict[str, Any]:
         reply = state["uc01_reply"] or ""
@@ -1111,24 +709,15 @@ class BizCareOrchestrator:
         return {"handler": "uc01", "draft": reply, "details": {}}
 
     def _fast_reply(self, state: TurnState) -> dict[str, Any]:
-        plan = state.get("plan") or []
-        details: dict[str, Any] = {}
-        offer: str | None = None
-        if _only_skipped(plan):
-            # Nothing UC-03 could run: a fixed reply, and the customer's next message with a phone opens a ticket.
-            steps = _skipped_steps(plan)
-            reply = self._skipped_reply(steps)
-            kind = UNSUPPORTED if any(s.get("reason") == UNSUPPORTED for s in steps) else META_DOWN
-            offer = _offer_value(steps)
-            details["unsupported"] = {"reason": kind, "requests": offer.split(","), "ticket_offer": True}
-            if kind == META_DOWN:
-                details["workspace_unavailable"] = True
-        else:
-            kind = str((state.get("intent") or {}).get("primary_intent") or "")
-            reply = self._build_fast_reply(kind)
-        self._remember_turn(state, reply, ticket_offer=offer)
-        details["fast_path"] = {"kind": kind, "skipped": ["uc03", "uc08_review"]}
-        return {"handler": "uc01", "draft": reply, "details": details, "send_permitted": True}
+        primary = str((state.get("intent") or {}).get("primary_intent") or "")
+        reply = self._build_fast_reply(primary)
+        self._remember_turn(state, reply)
+        return {
+            "handler": "uc01",
+            "draft": reply,
+            "details": {"fast_path": {"kind": primary, "skipped": ["uc03", "uc08_review"]}},
+            "send_permitted": True,
+        }
 
     def _uc02(self, state: TurnState) -> dict[str, Any]:
         inp = self._input(state)
@@ -1145,264 +734,32 @@ class BizCareOrchestrator:
         }
 
     def _uc03(self, state: TurnState) -> dict[str, Any]:
-        intent = state.get("intent")
-        follow_up = self._ticket_follow_up(state)
-        catalog = frozenset() if follow_up else self._catalog(state)
-        only_catalog = _only_catalog(intent, catalog)
-        skipped = [] if follow_up else _skipped_steps(state.get("plan"))
-        hint = intent_hint(intent)
-        intent_result = intent
-        if follow_up:
-            # Last turn offered a ticket for an unsupported request and the customer sent a phone: UC-03's LLM
-            # opens it with create_ticket (the classification of a bare phone number would only mislead it).
-            what = _request_names((state.get("ticket_offer") or "").split(","))
-            hint, intent_result = TICKET_OFFER_HINT.format(what=what), None
-        elif skipped:
-            what = _request_names([str(s.get("intent") or "") for s in skipped])
-            hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
-        if catalog and not only_catalog:
-            hint = "; ".join(p for p in (hint, CATALOG_HINT) if p)
-        try:
-            agent = self._uc03_factory(self.workspace_id)
-            out = agent.run(
-                message=self._input(state)["message"],
-                session_id=state["session_id"],
-                run_id=state["run_id"],
-                intent_hint=hint,
-                intent_result=intent_result,
-            )
-        except WorkspaceUnavailable as exc:
-            # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
-            # and keep the turn in memory instead of failing the request with a 500.
-            logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
-            reply = self._maintenance_reply()
-            self._remember_turn(state, reply)
-            return {
-                "handler": "uc03",
-                "draft": reply,
-                "details": {
-                    "tool_calls_count": 0,
-                    "tool_outputs": [],
-                    "workspace_unavailable": True,
-                },
-            }
-        awaiting = bool(
-            (self.memory.load_state(state["session_id"]).next_step or "").startswith("awaiting_confirmation")
+        agent = self._uc03_factory(self.workspace_id)
+        out = agent.run(
+            message=self._input(state)["message"],
+            session_id=state["session_id"],
+            run_id=state["run_id"],
+            intent_hint=intent_hint(state.get("intent")),
+            intent_result=state.get("intent"),
         )
-        reply = str(out.get("reply") or "")
-        details: dict[str, Any] = {
-            "tool_calls_count": out.get("tool_calls_count", 0),
-            "tool_outputs": out.get("tool_outputs") or [],
-            "verified_info": out.get("verified_info") or {},
-            "ungrounded_facts": out.get("ungrounded_facts") or [],
-            "awaiting_confirmation": awaiting,
-            "fast_path": out.get("fast_path") or {},
-            "compaction": out.get("compaction") or {},
-        }
-        if follow_up:
-            offered = (state.get("ticket_offer") or "").split(",")
-            details["unsupported"] = {"ticket_follow_up": True, "requests": offered}
-        elif skipped:
-            # UC-03 answered the other requests; the fixed reply for the skipped ones goes after it.
-            draft = "\n\n".join(p.strip() for p in (reply, self._after_uc03(reply, skipped)) if p and p.strip())
-            if draft != reply:
-                self._replace_reply(state, reply, draft)
-                reply = draft
-            offer = _offer_value(skipped)
-            if not awaiting:
-                self._offer_ticket(state, offer)
-            details["unsupported"] = {"requests": offer.split(","), "ticket_offer": not awaiting}
-        if not catalog or awaiting or _found_items(out.get("tool_outputs")):
-            return {"handler": "uc03", "draft": reply, "details": details}
-
-        # The catalog tools found nothing for this price / product question (no tool fit, no match, API error):
-        # the knowledge base answers it, replacing UC-03's reply, or after it when other requests were answered too.
-        ans = self._catalog_answer(state)
-        if only_catalog:
-            self._replace_reply(state, reply, ans.reply)
-            return {"handler": "uc02", "draft": ans.reply, "details": self._kb_details(ans)}
-        draft = "\n\n".join(p.strip() for p in (reply, ans.reply) if p and p.strip())
-        if draft != reply:
-            self._replace_reply(state, reply, draft)
-        return {"handler": "uc03", "draft": draft, "details": {**details, **self._kb_details(ans)}}
-
-    def _catalog_answer(self, state: TurnState) -> FaqAnswer:
-        inp = self._input(state)
-        return self.faq.answer(inp["message"], self.workspace_id, inp["history"])
-
-    @staticmethod
-    def _kb_details(ans: FaqAnswer) -> dict[str, Any]:
-        return {
-            "citations": ans.citations,
-            "uc02_available": ans.available,
-            "rag": ans.meta,
-            "catalog_fallback": True,
-        }
-
-    @staticmethod
-    def _short_chitchat(is_first: bool) -> str:
-        return "Dạ em chào anh/chị ạ!" if is_first else "Dạ rất vui được hỗ trợ anh/chị ạ!"
-
-    def _multi_intent(self, state: TurnState) -> dict[str, Any]:
-        """Run multi-group plans sequentially in plan order, calling each group at most once."""
-        inp = self._input(state)
-        intent = state.get("intent") or {}
-        plan = state.get("plan") or []
-        catalog = self._catalog(state)
-        groups = _group_plan(plan, catalog)
-        has_uc02 = any(g == GROUP_UC02 for g, _ in groups)
-        verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
-
-        parts: list[str] = []
-        details: dict[str, Any] = {}
-        groups_executed: list[str] = []
-        uc02_ran = False
-        uc03_ran = False
-        uc03_degraded = False
-        uc03_raw_reply = ""
-        deferred_clarify: tuple[dict[str, Any], list[str]] | None = None
-        skipped_all: list[dict[str, Any]] = []
-
-        for idx, (group, steps) in enumerate(groups):
-            if group == GROUP_CHITCHAT:
-                parts.append(self._short_chitchat(is_first=(idx == 0)))
-                groups_executed.append(GROUP_CHITCHAT)
-                continue
-
-            if group == GROUP_UC02:
-                ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"])
-                if ans.reply:
-                    parts.append(ans.reply)
-                details["citations"] = ans.citations
-                details["uc02_available"] = ans.available
-                details["rag"] = ans.meta
-                uc02_ran = True
-                groups_executed.append(GROUP_UC02)
-                continue
-
-            skipped_steps = _skipped_steps(steps)
-            supported_steps = [s for s in steps if s.get("reason") not in SKIPPED_REASONS]
-            skipped_all.extend(skipped_steps)
-
-            ready_steps: list[dict[str, Any]] = []
-            blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
-            for s in supported_steps:
-                missing = _effective_missing(s, verified)
-                if missing:
-                    blocked_steps.append((s, missing))
-                else:
-                    ready_steps.append(s)
-            moved = [s for s in supported_steps if str(s.get("intent") or "") in catalog]
-            only_moved = bool(moved) and len(moved) == len(supported_steps)
-
-            if ready_steps:
-                first_blocked = blocked_steps[0] if blocked_steps else None
-                blocked_obj = first_blocked[0] if first_blocked is not None else None
-                active_steps = [s for s in supported_steps if any(s is r for r in ready_steps) or s is blocked_obj]
-                scoped = _scoped_uc03_intent(intent, active_steps, first_blocked=first_blocked)
-                hint = _multi_uc03_hint(
-                    scoped,
-                    has_uc02=has_uc02,
-                    has_ready=True,
-                    blocked_step=first_blocked,
-                    catalog=bool(moved) and not only_moved,
-                )
-                if skipped_steps:
-                    what = _request_names([str(s.get("intent") or "") for s in skipped_steps])
-                    hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
-                try:
-                    agent = self._uc03_factory(self.workspace_id)
-                    out = agent.run(
-                        message=inp["message"],
-                        session_id=state["session_id"],
-                        run_id=state["run_id"],
-                        intent_hint=hint,
-                        intent_result=scoped,
-                    )
-                except WorkspaceUnavailable as exc:
-                    logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
-                    unsupported = [s for s in skipped_steps if s.get("reason") == UNSUPPORTED]
-                    if unsupported:
-                        parts.append(self._skipped_reply(unsupported))
-                    parts.append(self._maintenance_reply())
-                    details.update(
-                        {
-                            "tool_calls_count": 0,
-                            "tool_outputs": [],
-                            "workspace_unavailable": True,
-                        }
-                    )
-                    uc03_degraded = True
-                else:
-                    uc03_raw_reply = str(out.get("reply") or "")
-                    if uc03_raw_reply:
-                        parts.append(uc03_raw_reply)
-                    awaiting = bool(
-                        (self.memory.load_state(state["session_id"]).next_step or "").startswith(
-                            "awaiting_confirmation"
-                        )
-                    )
-                    details.update(
-                        {
-                            "tool_calls_count": out.get("tool_calls_count", 0),
-                            "tool_outputs": out.get("tool_outputs") or [],
-                            "verified_info": out.get("verified_info") or {},
-                            "ungrounded_facts": out.get("ungrounded_facts") or [],
-                            "awaiting_confirmation": awaiting,
-                            "fast_path": out.get("fast_path") or {},
-                            "compaction": out.get("compaction") or {},
-                        }
-                    )
-                    uc03_ran = True
-                    groups_executed.append(GROUP_UC03)
-                    if moved and not awaiting and not _found_items(out.get("tool_outputs")):
-                        # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
-                        ans = self._catalog_answer(state)
-                        if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
-                            parts.pop()
-                        if ans.reply:
-                            parts.append(ans.reply)
-                        details.update(self._kb_details(ans))
-                        uc02_ran = True
-                        groups_executed.append(GROUP_UC02)
-                    if skipped_steps:  # after UC-03's answer, unless it already said so
-                        parts.append(self._after_uc03(uc03_raw_reply, skipped_steps))
-            else:
-                if skipped_steps:  # UC-03 does not run for this group: the fixed reply covers them
-                    parts.append(self._skipped_reply(skipped_steps))
-                if blocked_steps and deferred_clarify is None:
-                    deferred_clarify = blocked_steps[0]
-
-        if deferred_clarify is not None:
-            step, missing = deferred_clarify
-            parts.append(
-                _clarify_question(
-                    step,
-                    missing,
-                    profile=inp.get("profile"),
-                    invalid_fields=inp.get("invalid_fields"),
-                )
+        awaiting = bool(
+            (self.memory.load_state(state["session_id"]).next_step or "").startswith(
+                "awaiting_confirmation"
             )
-
-        draft = _join_multi_parts(parts)
-        details["groups_executed"] = groups_executed
-        offer = _offer_value(skipped_all) if skipped_all else None
-        awaiting = bool(details.get("awaiting_confirmation"))
-        if offer:
-            details["unsupported"] = {"requests": offer.split(","), "ticket_offer": not awaiting}
-            if any(s.get("reason") == META_DOWN for s in skipped_all):
-                details["workspace_unavailable"] = True
-
-        if uc03_ran:
-            if draft != uc03_raw_reply:
-                self._replace_reply(state, uc03_raw_reply, draft)
-            if offer and not awaiting:
-                self._offer_ticket(state, offer)
-        else:
-            self._remember_turn(state, draft, ticket_offer=offer)
-
-        handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
-        return {"handler": handler, "draft": draft, "details": details}
+        )
+        return {
+            "handler": "uc03",
+            "draft": str(out.get("reply") or ""),
+            "details": {
+                "tool_calls_count": out.get("tool_calls_count", 0),
+                "tool_outputs": out.get("tool_outputs") or [],
+                "verified_info": out.get("verified_info") or {},
+                "ungrounded_facts": out.get("ungrounded_facts") or [],
+                "awaiting_confirmation": awaiting,
+                "fast_path": out.get("fast_path") or {},
+                "compaction": out.get("compaction") or {},
+            },
+        }
 
     def _uc08_review(self, state: TurnState) -> dict[str, Any]:
         """UC-08 Multi-Agent Reviewer node: inspects draft in read-only mode (up to 2 revision rounds)."""
@@ -1415,7 +772,11 @@ class BizCareOrchestrator:
         # `rag.retrieved` is deliberately text-free for the trace, so the reviewer would have no
         # evidence to ground figures in. `evidence` carries the full chunks, and the verified
         # citation quotes are source passages too, so both are safe grounding evidence.
-        rag_chunks = _rag_evidence(details)
+        rag_chunks = (
+            list(rag_meta.get("retrieved") or [])
+            + list(rag_meta.get("evidence") or [])
+            + list(details.get("citations") or [])
+        )
         ctx = ReviewContext(
             workspace_id=self.workspace_id,
             session_id=state["session_id"],
@@ -1459,7 +820,7 @@ class BizCareOrchestrator:
             # Re-ground the FINAL draft (after any UC-08 revision), not UC-03's pre-review facts.
             # A stale list otherwise forces a needless human review whose reason no longer matches
             # the reply the customer receives (BizCare §3.6/§3.8). Same evidence seam as the reviewer.
-            rag = _rag_evidence(details)
+            rag = (details.get("rag") or {}).get("retrieved") or details.get("citations") or []
             ungrounded = find_ungrounded_facts(
                 state.get("draft") or "",
                 grounding_evidence(
@@ -1473,17 +834,8 @@ class BizCareOrchestrator:
             state.get("intent"),
             ungrounded_facts=ungrounded,
             awaiting_confirmation=bool(details.get("awaiting_confirmation")),
-            triggers=self._review_triggers(),
         )
         return {"review_reason": reason}
-
-    def _review_triggers(self) -> frozenset[str] | None:
-        """The owner's review triggers (agent.yaml, portal), read every turn so a change applies to the next reply."""
-        try:
-            return frozenset(str(t) for t in load_agent_config(self.workspace_id).review_triggers)
-        except ConfigError as exc:
-            logger.warning("Review triggers of %s unreadable, using all of them: %s", self.workspace_id, exc)
-            return None
 
     def _open_review(self, state: TurnState) -> dict[str, Any]:
         intent = state.get("intent") or {}
@@ -1497,7 +849,6 @@ class BizCareOrchestrator:
                 draft_reply=state["draft"],
                 reason=state["review_reason"] or "",
                 intent=str(intent.get("primary_intent") or ""),
-                citations=list((state.get("details") or {}).get("citations") or []),
             )
         )
         # Khách chưa thấy bản nháp: trong bộ nhớ hội thoại thay nó bằng câu "đang chờ nhân viên".
@@ -1548,14 +899,13 @@ class BizCareOrchestrator:
         return {"reply": final}
 
     def _input(self, state: TurnState) -> dict[str, Any]:
-        return self._inputs.setdefault(state["run_id"], {"message": state.get("message_masked", ""), "history": []})
+        return self._inputs.setdefault(
+            state["run_id"], {"message": state.get("message_masked", ""), "history": []}
+        )
 
     # ------------------------------------------------------------------ memory helpers (UC-06)
-    def _remember_turn(self, state: TurnState, reply: str, *, ticket_offer: str | None = None) -> None:
-        """Branches that skip UC-03 must still go into conversation memory so the next turn has context.
-
-        `ticket_offer` (skipped intents) is kept as next_step for one turn; any other reply drops an older offer.
-        """
+    def _remember_turn(self, state: TurnState, reply: str) -> None:
+        """Branches that skip UC-03 must still go into conversation memory so the next turn has context."""
         session = state["session_id"]
         conv = self.memory.load_state(session)
         messages = self.memory.load_messages(session)
@@ -1563,10 +913,6 @@ class BizCareOrchestrator:
         if intent.get("primary_intent"):
             conv.primary_intent = str(intent["primary_intent"])
         conv.turn_count += 1
-        if ticket_offer:
-            conv.next_step = TICKET_OFFER + ticket_offer
-        elif (conv.next_step or "").startswith(TICKET_OFFER):
-            conv.next_step = None
         self.memory.save_state(
             conversation_id=session,
             state=conv,
@@ -1580,27 +926,17 @@ class BizCareOrchestrator:
             run_id=state["run_id"],
         )
 
-    def _offer_ticket(self, state: TurnState, offer: str) -> None:
-        """Keep a ticket offer after UC-03 ran this turn (UC-03 rewrites next_step at the end of every run)."""
-        session = state["session_id"]
-        conv = self.memory.load_state(session)
-        if (conv.next_step or "").startswith("awaiting_confirmation"):
-            return
-        conv.next_step = TICKET_OFFER + offer
-        self.memory.save_state(
-            conversation_id=session,
-            state=conv,
-            messages=self.memory.load_messages(session),
-            run_id=state["run_id"],
-        )
-
     def _replace_reply(self, state: TurnState, old: str, new: str) -> None:
         session = state["session_id"]
         messages: list[BaseMessage] = self.memory.load_messages(session)
         candidates = {old, str(sanitize_message(AIMessage(content=old)).content)}
         for i in range(len(messages) - 1, -1, -1):
             m = messages[i]
-            if isinstance(m, AIMessage) and not m.tool_calls and str(m.content) in candidates:
+            if (
+                isinstance(m, AIMessage)
+                and not m.tool_calls
+                and str(m.content) in candidates
+            ):
                 messages[i] = AIMessage(content=new)
                 break
         else:

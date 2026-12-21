@@ -48,12 +48,25 @@ class RagKB:
 
 
 def test_every_turn_writes_one_workflow_trace_with_uc01_result():
-    orch, _, _ = build(intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}))
+    orch, _, _ = build(
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"})
+    )
     res = orch.handle("Đơn MM10131 sđt 0393826437 tới đâu rồi", "s1")
     (t,) = orch.traces
-    assert t["node"] == "workflow" and t["run_id"] == res.run_id and t["workspace_id"] == WS
-    assert t["conversation_id"] == "s1" and t["handler"] == "uc03" and t["tool_calls_count"] == 1
-    assert t["intent"]["primary_intent"] == "order_status" and t["intent"]["route"] == "lookup"
+    assert (
+        t["node"] == "workflow"
+        and t["run_id"] == res.run_id
+        and t["workspace_id"] == WS
+    )
+    assert (
+        t["conversation_id"] == "s1"
+        and t["handler"] == "uc03"
+        and t["tool_calls_count"] == 1
+    )
+    assert (
+        t["intent"]["primary_intent"] == "order_status"
+        and t["intent"]["route"] == "lookup"
+    )
     assert t["intent"]["entities"]["order_id"] == "MM10131"
     assert t["final_response"] == res.reply and t["review"]["status"] is None
     assert isinstance(t["total_latency_ms"], int)
@@ -65,32 +78,38 @@ def test_uc02_trace_has_retrieved_documents_and_citations():
     (t,) = orch.traces
     assert t["handler"] == "uc02"
     r = t["retrieval"]
-    assert r["no_info"] is False and r["documents"][0] == {
-        "doc_id": "01-gioi-thieu-moc-mien.md",
-        "version": None,  # this fake chunk has no version; real chunks carry ChunkMetadata.version
-        "title": "Giới thiệu Mộc Miên Florist",
-        "section": "Giới thiệu Mộc Miên Florist > Chi nhánh",
-        "score": 0.801,
-        # #trace-detail: dense cosine and chunk position are shown in Portal > Tiến trình
-        "dense_score": 0.801,
-        "sparse_score": 10.5,
-        "chunk_index": 2,
-    }
-    assert r["citations"][0]["section"] == "Chi nhánh"  # bỏ tên tài liệu bị lặp ở đầu mục
+    assert (
+        r["no_info"] is False
+        and r["documents"][0]
+        == {
+            "doc_id": "01-gioi-thieu-moc-mien.md",
+            "version": None,  # this fake chunk has no version; real chunks carry ChunkMetadata.version
+            "title": "Giới thiệu Mộc Miên Florist",
+            "section": "Giới thiệu Mộc Miên Florist > Chi nhánh",
+            "score": 0.801,
+        }
+    )
+    assert (
+        r["citations"][0]["section"] == "Chi nhánh"
+    )  # bỏ tên tài liệu bị lặp ở đầu mục
     # P3-T11: the trace lists the skill each node followed (policy-answer for UC-02)
     assert {"skill": "policy-answer", "node": "uc02"} in t["skills"]
 
 
 def test_trace_lists_nodes_skills_tokens_and_memory():
     """de_tai_03 §4.4: each node, each skill call, token + cost, and (UC-06) the loaded history."""
-    orch, _, _ = build(intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}))
+    orch, _, _ = build(
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"})
+    )
     orch.handle("Đơn MM10131 sđt 0393826437 tới đâu rồi", "s5")
     orch.handle("Còn đơn kia thì sao?", "s5")
     first, second = orch.traces
     names = [n["node"] for n in first["nodes"]]
     assert names[:2] == ["load_context", "classify"] and "uc03" in names
     assert names[-1] == "deliver"
-    assert all(n["status"] == "success" and n["latency_ms"] >= 0 for n in first["nodes"])
+    assert all(
+        n["status"] == "success" and n["latency_ms"] >= 0 for n in first["nodes"]
+    )
     assert {"skill": "intent-extraction", "node": "classify"} in first["skills"]
     assert {"skill": "order-lookup", "node": "uc03"} in first["skills"]
     assert set(first["token_usage"]) >= {
@@ -104,7 +123,11 @@ def test_trace_lists_nodes_skills_tokens_and_memory():
 
 def _fake_llm(n_calls: int) -> GenericFakeChatModel:
     usage = {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
-    return GenericFakeChatModel(messages=iter([AIMessage(content="ok", usage_metadata=usage) for _ in range(n_calls)]))
+    return GenericFakeChatModel(
+        messages=iter(
+            [AIMessage(content="ok", usage_metadata=usage) for _ in range(n_calls)]
+        )
+    )
 
 
 class LLMClassifier(FakeClassifier):
@@ -146,7 +169,9 @@ def test_workflow_token_usage_counts_nested_llm_calls_once():
     orch.handle("Đơn MM10131 tới đâu rồi", "s7")
     (t,) = orch.traces
     # classify's call is counted here; the UC-03 call went only to UC-03's own tracer (no double count)
-    assert t["token_usage"]["llm_calls"] == 1 and t["token_usage"]["total_tokens"] == 120
+    assert (
+        t["token_usage"]["llm_calls"] == 1 and t["token_usage"]["total_tokens"] == 120
+    )
     assert t["token_usage"]["estimated_cost_usd"] > 0
     assert uc03.own_calls == 1
 
@@ -168,7 +193,10 @@ def test_pending_review_and_staff_decision_are_traced():
     orch, _, _ = build(complaint(), uc03=FakeUC03(reply="Dạ em đã ghi nhận ạ."))
     res = orch.handle("Hoa bị dập hết, sđt 0393826437", "s3")
     t = orch.traces[-1]
-    assert t["review"]["status"] == ReviewStatus.PENDING.value and t["review"]["review_id"] == res.review_id
+    assert (
+        t["review"]["status"] == ReviewStatus.PENDING.value
+        and t["review"]["review_id"] == res.review_id
+    )
     orch.decide(res.review_id, "edit", reply="Dạ shop xin lỗi, nhân viên sẽ gọi lại ạ.")
     d = orch.traces[-1]
     assert d["node"] == "review_decision" and d["run_id"] == res.run_id
@@ -191,7 +219,9 @@ def test_trace_writer_failure_does_not_break_the_turn():
 
 def test_default_writer_is_used_when_none_given(monkeypatch):
     seen = []
-    monkeypatch.setattr("agents.orchestrator.graph.default_trace_writer", lambda ws, r: seen.append(r))
+    monkeypatch.setattr(
+        "agents.orchestrator.graph.default_trace_writer", lambda ws, r: seen.append(r)
+    )
     orch = BizCareOrchestrator(WS, faq=FaqAnswerer(factory=None))
     orch._trace_writer(WS, {"run_id": "r"})
     assert seen == [{"run_id": "r"}]
