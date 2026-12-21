@@ -231,8 +231,10 @@ function StaffInboxContent({
       if (res.tickets.length === 0) {
         setDetailResponse(null);
       }
+      return res.tickets;
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Không thể tải danh sách ticket");
+      return [];
     } finally {
       setIsLoadingList(false);
     }
@@ -265,13 +267,17 @@ function StaffInboxContent({
   useEffect(() => {
     if (selectedTicketId) {
       loadDetail(selectedTicketId);
+    } else {
+      setDetailResponse(null);
     }
   }, [selectedTicketId, loadDetail]);
 
   const refreshTicket = async () => {
     if (!selectedTicketId) return;
-    await loadTickets();
-    await loadDetail(selectedTicketId);
+    const refreshed = await loadTickets();
+    if (refreshed?.some((t) => t.ticket_id === selectedTicketId)) {
+      await loadDetail(selectedTicketId);
+    }
   };
 
   // Handle transition

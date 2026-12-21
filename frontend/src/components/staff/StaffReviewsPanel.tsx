@@ -1,7 +1,7 @@
 "use client";
-import { RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { Button } from "@/components/ui/Button";
@@ -39,6 +39,8 @@ const FILTERS: { id: ReviewFilter; label: string }[] = [
   { id: "all", label: "Tất cả" },
 ];
 
+const PAGE_SIZE = 10;
+
 /**
  * Staff review queue: reads, edits or rejects an agent's draft reply before it
  * reaches the customer. Lives inside the unified Staff Console (`/staff/inbox`),
@@ -51,6 +53,7 @@ export function StaffReviewsPanel({
   emptyAction,
 }: StaffReviewsPanelProps) {
   const [tab, setTab] = useState<ReviewFilter>("pending");
+  const [page, setPage] = useState(1);
   const [items, setItems] = useState<StaffReview[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -90,6 +93,7 @@ export function StaffReviewsPanel({
   // Reset everything when the workspace or filter changes, then load + poll.
   useEffect(() => {
     reqSeqRef.current += 1;
+    setPage(1);
     setItems([]);
     setDrafts({});
     setError(null);
@@ -98,6 +102,14 @@ export function StaffReviewsPanel({
     const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
   }, [load]);
+
+  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const visibleItems = useMemo(
+    () => items.slice(pageStart, pageStart + PAGE_SIZE),
+    [items, pageStart]
+  );
 
   const decide = async (review: StaffReview, decision: ReviewDecision) => {
     const text = drafts[review.review_id] ?? review.draft_reply;
@@ -237,7 +249,7 @@ export function StaffReviewsPanel({
           />
         ) : (
           <section className="space-y-4">
-            {items.map((r) => {
+            {visibleItems.map((r) => {
               const pending = r.status === "pending";
               return (
                 <article key={r.review_id} className={CARD}>
@@ -330,6 +342,44 @@ export function StaffReviewsPanel({
                 </article>
               );
             })}
+
+            {totalPages > 1 && (
+              <nav
+                aria-label="Phân trang danh sách duyệt phản hồi"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-edgeHair bg-surface px-4 py-2.5 text-xs text-ink-soft"
+              >
+                <span className="tabular-nums">
+                  Hiển thị {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, items.length)} / {items.length} mục
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={currentPage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      Trước
+                    </span>
+                  </Button>
+                  <span className="px-2 font-medium tabular-nums text-ink">
+                    Trang {currentPage} / {totalPages}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      Sau
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </span>
+                  </Button>
+                </div>
+              </nav>
+            )}
           </section>
         )}
       </div>

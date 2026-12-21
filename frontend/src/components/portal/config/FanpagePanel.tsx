@@ -324,27 +324,6 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
           </div>
         )}
       </Step>
-
-      <Step n={4} title="Tin nhắn thật trên fanpage">
-        <div className="flex flex-wrap items-center gap-3 mb-3 text-sm text-ink">
-          <span>
-            Tin khách gần nhất:{" "}
-            <b>{view.last_message_at ? formatDateTime(view.last_message_at) : "chưa nhận tin nào"}</b>
-          </span>
-          <Button variant="outline" size="sm" onClick={refresh} disabled={busy !== null}>
-            {busy === "refresh" ? "Đang tải..." : "Làm mới"}
-          </Button>
-        </div>
-        <div className="text-xs text-ink-mute mb-3">
-          Nhắn vào fanpage bằng tài khoản có vai trò trong Meta App (chế độ development). Trợ lý chỉ được nhắn trong 24 giờ kể từ
-          tin cuối của khách; ngoài cửa sổ đó tin bị chặn, không gọi Meta, và ghi lý do ngoài 24 giờ.
-        </div>
-        {view.recent_sends.length > 0 ? (
-          <SendList sends={view.recent_sends} />
-        ) : (
-          <div className="text-xs text-ink-mute">Chưa gửi tin nào qua Messenger.</div>
-        )}
-      </Step>
     </Panel>
   );
 }

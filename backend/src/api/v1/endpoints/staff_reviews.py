@@ -63,14 +63,22 @@ class ReviewDecisionRequest(BaseSchema):
 
 @router.get("/staff/reviews", response_model=ReviewListResponse)
 def list_reviews(
-    status: ReviewStatus | None = Query(  # noqa: B008
-        ReviewStatus.PENDING, description="Lọc theo trạng thái; bỏ trống = tất cả"
+    status: str | None = Query(  # noqa: B008
+        ReviewStatus.PENDING.value, description="Lọc theo trạng thái; bỏ trống hoặc 'all' = tất cả"
     ),
     limit: int = Query(50, ge=1, le=200),
     workspace_id: str = Depends(get_current_workspace_id),
     _staff: User = Depends(require_staff),
 ) -> ReviewListResponse:
-    reviews = chat.get_orchestrator(workspace_id).reviews.list(workspace_id, status.value if status else None, limit)
+    raw = (status or "").strip().lower()
+    if not raw or raw == "all":
+        status_value: str | None = None
+    else:
+        try:
+            status_value = ReviewStatus(raw).value
+        except ValueError as exc:
+            raise BadRequestError(detail=f"Trạng thái lọc không hợp lệ: {status}") from exc
+    reviews = chat.get_orchestrator(workspace_id).reviews.list(workspace_id, status_value, limit)
     return ReviewListResponse(items=[ReviewOut.of(r) for r in reviews])
 
 

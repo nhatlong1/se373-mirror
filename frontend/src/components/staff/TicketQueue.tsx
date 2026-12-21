@@ -1,7 +1,7 @@
 "use client";
 import { ChevronDown, Search } from "lucide-react";
 
-import React from "react";
+import React, { useMemo } from "react";
 import {
   PRIORITY_LABELS_VI,
   STATUS_LABELS_VI,
@@ -93,7 +93,11 @@ export function TicketQueue({
   counts = {},
   searchInputRef,
 }: TicketQueueProps) {
-  const totalCount = tickets.length;
+  const sortedTickets = useMemo(
+    () => [...tickets].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
+    [tickets]
+  );
+  const totalCount = sortedTickets.length;
   const totalInCounts = Object.values(counts).reduce((sum, n) => sum + (n ?? 0), 0);
 
   const filtersActive = statusFilter !== null || priorityFilter !== null || searchTerm.trim() !== "";
@@ -257,7 +261,7 @@ export function TicketQueue({
           />
         ) : (
           <ul role="listbox" aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
-            {tickets.map((t) => {
+            {sortedTickets.map((t) => {
               const isSelected = selectedTicketId === t.ticket_id;
               const showPriorityDot = t.priority === "urgent" || t.priority === "high";
 
