@@ -80,10 +80,11 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
   // Thiếu hoặc rỗng workspace_id → dùng workspace mặc định trong biến môi trường
   const resolvedWorkspaceId = workspaceId || ENV.DEFAULT_WORKSPACE_ID;
   // Built-in profile + what the owner set on the portal (greeting, name, hotline). Keyed by the JSON so a
-  // new object with the same content does not restart the session effect below.
-  const overrideKey = JSON.stringify(profileOverride ?? {});
+  // new object with the same content does not restart the session effect below. No portal answer (root demo
+  // page, mock mode) keeps the built-in profile as it is.
+  const overrideKey = profileOverride ? JSON.stringify(profileOverride) : "";
   const workspace = useMemo(
-    () => withPublicProfile(getWorkspaceProfile(resolvedWorkspaceId), JSON.parse(overrideKey)),
+    () => withPublicProfile(getWorkspaceProfile(resolvedWorkspaceId), overrideKey ? JSON.parse(overrideKey) : undefined),
     [resolvedWorkspaceId, overrideKey]
   );
 

@@ -5,16 +5,17 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
-from business_api.contract import RequestType
 from core.base_schema import BaseSchema
 from core.config import (
     MAX_ALLOWED_DOMAINS,
     MAX_BRAND_VOICE_CHARS,
     MAX_GREETING_CHARS,
+    ReviewTrigger,
     StaffHours,
     validate_business_api_url,
 )
@@ -134,15 +135,14 @@ class AssistantConfigView(BaseSchema):
 
 
 # ---------------------------------------------------------------------------------------------- S7 business
-class ApprovalThreshold(BaseSchema):
-    """policy.yaml request_rules.<type>.auto_approve_max_vnd: requests above it need staff approval (None = always)."""
-
-    request_type: RequestType
-    auto_approve_max_vnd: int | None = Field(default=None, ge=0)
+def ordered_triggers(triggers: Iterable[ReviewTrigger]) -> list[ReviewTrigger]:
+    """Deduplicated, in the fixed order of ReviewTrigger (the order of the portal checkboxes)."""
+    chosen = set(triggers)
+    return [t for t in ReviewTrigger if t in chosen]
 
 
 class BusinessConfig(BaseSchema):
-    """S7: business info shown to customers + the thresholds the owner controls."""
+    """S7: business info shown to customers + the thresholds and review triggers the owner controls."""
 
     brand_name: str = Field(..., min_length=1, max_length=100)
     hotline: str | None = Field(default=None, max_length=30)
@@ -150,7 +150,13 @@ class BusinessConfig(BaseSchema):
     kb_relevance_threshold: float = Field(..., ge=0.0, le=1.0)
     # Same bounds as profile_retention_days in agent.yaml (core.config.WorkspaceAgentFile; de_tai_03 UC-06: ≤ 90 days)
     profile_retention_days: int = Field(..., ge=1, le=90)
-    approval_thresholds: list[ApprovalThreshold] = Field(default_factory=list)
+    # What sends a reply to staff review first (agent.yaml review_triggers); None = keep the stored choice.
+    review_triggers: list[ReviewTrigger] | None = None
+
+    @field_validator("review_triggers")
+    @classmethod
+    def _triggers(cls, value: list[ReviewTrigger] | None) -> list[ReviewTrigger] | None:
+        return None if value is None else ordered_triggers(value)
 
     @field_validator("hotline")
     @classmethod
@@ -172,7 +178,7 @@ class BusinessConfigView(BaseSchema):
     zalo: str | None = None
     kb_relevance_threshold: float
     profile_retention_days: int
-    approval_thresholds: list[ApprovalThreshold] = Field(default_factory=list)
+    review_triggers: list[ReviewTrigger] = Field(default_factory=lambda: list(ReviewTrigger))
     api_profile: dict[str, Any] = Field(default_factory=dict)
 
 

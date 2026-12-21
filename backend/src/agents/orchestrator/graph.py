@@ -43,7 +43,7 @@ from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc03_agent.agent import UC03Agent
 from agents.uc08_reviewer import ReviewContext, ReviewerAgent, run_review_loop
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
-from core.config import contact_phrase
+from core.config import ConfigError, contact_phrase, load_agent_config
 from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
@@ -990,7 +990,6 @@ class BizCareOrchestrator:
         profile = self._public_profile()
         brand = profile.get("brand_name") or self.workspace_id
         assistant = profile.get("assistant_name") or f"trợ lý AI của {brand}"
-        hotline = profile.get("hotline") or ""
 
         if primary_intent == Intent.CHITCHAT.value:
             return (
@@ -998,31 +997,38 @@ class BizCareOrchestrator:
                 f"Anh/chị cần em hỗ trợ tra cứu thông tin, chính sách hay đặt lịch của {brand} cứ nhắn em nhé ạ."
             )
         if primary_intent == Intent.HUMAN_REQUEST.value:
-            hotline_note = f" hoặc gọi hotline {hotline}" if hotline else ""
             return (
-                f"Dạ vâng ạ, để nhân viên của {brand} liên hệ hỗ trợ trực tiếp, "
-                f"anh/chị có thể để lại số điện thoại ngay tại đây để em tạo phiếu hỗ trợ, "
-                f'hoặc bấm nút "Gặp nhân viên" ở đầu khung chat{hotline_note} ạ.'
+                f"Dạ vâng ạ, để nhân viên của {brand} liên hệ hỗ trợ trực tiếp, anh/chị có thể "
+                f"{self._reach_staff('để lại số điện thoại ngay tại đây để em tạo phiếu hỗ trợ')} ạ."
             )
         return (
             f"Dạ em là {assistant} ạ. Yêu cầu này nằm ngoài phạm vi thông tin và dịch vụ của {brand} "
-            f"nên em chưa thể hỗ trợ trực tiếp được ạ. Nếu anh/chị muốn nhân viên liên hệ trao đổi thêm, "
-            f"anh/chị cho em xin số điện thoại để em tạo phiếu hỗ trợ nhé ạ."
+            f"nên em chưa thể hỗ trợ trực tiếp được ạ. Nếu anh/chị muốn nhân viên liên hệ trao đổi thêm, anh/chị có "
+            f"thể {self._reach_staff('để lại số điện thoại để em tạo phiếu hỗ trợ')} ạ."
         )
+
+    def _reach_staff(self, first: str) -> str:
+        """`first`, the "Gặp nhân viên" button "hoặc" the hotline / Zalo the owner published (portal, widget.json)."""
+        options = [first, 'bấm nút "Gặp nhân viên" ở đầu khung chat']
+        contacts = contact_phrase(self.workspace_id)
+        if contacts:
+            options.append(f"liên hệ {contacts}")
+        return f"{', '.join(options[:-1])} hoặc {options[-1]}"
+
+    def _maintenance_reply(self) -> str:
+        """WORKSPACE_UNAVAILABLE_REPLY, plus the published hotline / Zalo: the way to reach staff while it is down."""
+        contacts = contact_phrase(self.workspace_id)
+        if not contacts:
+            return WORKSPACE_UNAVAILABLE_REPLY
+        return f"{WORKSPACE_UNAVAILABLE_REPLY} Anh/chị cũng có thể liên hệ {contacts} ạ."
 
     def _unsupported_reply(self, intents: list[str]) -> str:
         """The business does not offer these requests: say so by name and give the ways to reach staff (#90)."""
         brand = self._public_profile().get("brand_name") or self.workspace_id
-        options = [
-            "để lại số điện thoại để em tạo phiếu hỗ trợ cho nhân viên liên hệ",
-            'bấm nút "Gặp nhân viên" ở đầu khung chat',
-        ]
-        contacts = contact_phrase(self.workspace_id)
-        if contacts:
-            options.append(f"liên hệ {contacts}")
+        ways = self._reach_staff("để lại số điện thoại để em tạo phiếu hỗ trợ cho nhân viên liên hệ")
         return (
             f"Dạ hiện tại {brand} chưa hỗ trợ {_request_names(intents)} tự động qua kênh chat này ạ. "
-            f"Nếu anh/chị cần, anh/chị có thể {', '.join(options[:-1])} hoặc {options[-1]} ạ."
+            f"Nếu anh/chị cần, anh/chị có thể {ways} ạ."
         )
 
     def _skipped_reply(self, steps: list[dict[str, Any]]) -> str:
@@ -1030,7 +1036,7 @@ class BizCareOrchestrator:
         unsupported = [str(s.get("intent") or "") for s in steps if s.get("reason") == UNSUPPORTED]
         parts = [self._unsupported_reply(unsupported)] if unsupported else []
         if any(s.get("reason") == META_DOWN for s in steps):
-            parts.append(WORKSPACE_UNAVAILABLE_REPLY)
+            parts.append(self._maintenance_reply())
         return "\n\n".join(parts)
 
     def _after_uc03(self, uc03_reply: str, steps: list[dict[str, Any]]) -> str:
@@ -1169,7 +1175,7 @@ class BizCareOrchestrator:
             # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
             # and keep the turn in memory instead of failing the request with a 500.
             logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
-            reply = WORKSPACE_UNAVAILABLE_REPLY
+            reply = self._maintenance_reply()
             self._remember_turn(state, reply)
             return {
                 "handler": "uc03",
@@ -1318,7 +1324,7 @@ class BizCareOrchestrator:
                     unsupported = [s for s in skipped_steps if s.get("reason") == UNSUPPORTED]
                     if unsupported:
                         parts.append(self._skipped_reply(unsupported))
-                    parts.append(WORKSPACE_UNAVAILABLE_REPLY)
+                    parts.append(self._maintenance_reply())
                     details.update(
                         {
                             "tool_calls_count": 0,
@@ -1467,8 +1473,17 @@ class BizCareOrchestrator:
             state.get("intent"),
             ungrounded_facts=ungrounded,
             awaiting_confirmation=bool(details.get("awaiting_confirmation")),
+            triggers=self._review_triggers(),
         )
         return {"review_reason": reason}
+
+    def _review_triggers(self) -> frozenset[str] | None:
+        """The owner's review triggers (agent.yaml, portal), read every turn so a change applies to the next reply."""
+        try:
+            return frozenset(str(t) for t in load_agent_config(self.workspace_id).review_triggers)
+        except ConfigError as exc:
+            logger.warning("Review triggers of %s unreadable, using all of them: %s", self.workspace_id, exc)
+            return None
 
     def _open_review(self, state: TurnState) -> dict[str, Any]:
         intent = state.get("intent") or {}

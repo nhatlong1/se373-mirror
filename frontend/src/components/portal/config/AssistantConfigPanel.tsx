@@ -104,7 +104,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   return (
     <Panel
       title="Cấu hình trợ lý"
-      description="Tên, lời chào và giọng thương hiệu của trợ lý AI. Thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
+      description="Tên, lời chào, giọng thương hiệu của trợ lý AI và giờ trực của nhân viên CSKH. Thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
       actions={
         <Button onClick={save} disabled={saving || invalid}>
           {saving ? "Đang lưu..." : "Lưu cấu hình"}
@@ -194,6 +194,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
               <label className="flex items-center gap-2 text-xs">
                 <input
                   type="checkbox"
+                  className="accent-[color:var(--accent)]"
                   checked={hours.enabled}
                   onChange={(e) => setHours({ ...hours, enabled: e.target.checked })}
                 />

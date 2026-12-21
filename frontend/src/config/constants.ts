@@ -136,8 +136,11 @@ function formatHotline(ws: WorkspaceProfile): string {
 
 /** Tin nhắn đầu tiên của mỗi hội thoại: nói rõ là trợ lý AI và cách gặp nhân viên (yêu cầu của đề tài) */
 export function buildWelcomeMessage(ws: WorkspaceProfile): string {
-  const hotlinePart = ws.hotline ? ` hoặc gọi hotline ${formatHotline(ws)}` : "";
-  return `${ws.greeting} Khi cần gặp nhân viên, anh/chị bấm nút "${UI_TEXT.TALK_TO_HUMAN}" ở đầu khung chat${hotlinePart} ạ.`;
+  const contacts: string[] = [];
+  if (ws.hotline) contacts.push(`gọi hotline ${formatHotline(ws)}`);
+  if (ws.zalo) contacts.push(`nhắn Zalo ${ws.zalo}`);
+  const contactPart = contacts.length ? ` hoặc ${contacts.join(" / ")}` : "";
+  return `${ws.greeting} Khi cần gặp nhân viên, anh/chị bấm nút "${UI_TEXT.TALK_TO_HUMAN}" ở đầu khung chat${contactPart} ạ.`;
 }
 
 /** Câu hướng dẫn khi khách bấm "Gặp nhân viên" (chỉ dùng kênh liên hệ của đúng workspace) */

@@ -1,5 +1,5 @@
 "use client";
-import { BarChart3, BookOpen, ChevronDown, Code2, ListChecks, MessagesSquare, Search, Sparkles, Store, Users } from "lucide-react";
+import { BarChart3, BookOpen, ChevronDown, Code2, MessagesSquare, Search, Sparkles, Store, Users } from "lucide-react";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
@@ -22,7 +22,6 @@ import { DocumentDetailDrawer } from "@/components/portal/DocumentDetailDrawer";
 import { AssistantConfigPanel } from "@/components/portal/config/AssistantConfigPanel";
 import { BusinessConfigPanel } from "@/components/portal/config/BusinessConfigPanel";
 import { DashboardPanel } from "@/components/portal/config/DashboardPanel";
-import { EvalDashboard } from "@/components/portal/config/EvalDashboard";
 import { FanpagePanel } from "@/components/portal/config/FanpagePanel";
 import { StaffManagementPanel } from "@/components/portal/config/StaffManagementPanel";
 import { TraceExplorerPanel } from "@/components/portal/config/TraceExplorerPanel";
@@ -104,7 +103,7 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
 }
 
 /** Portal sections: knowledge base + configuration & connection block. */
-type PortalTab = "kb" | "assistant" | "business" | "staff" | "widget" | "fanpage" | "dashboard" | "evals" | "traces";
+type PortalTab = "kb" | "assistant" | "business" | "staff" | "widget" | "fanpage" | "dashboard" | "traces";
 
 const PORTAL_TABS: ReadonlyArray<{
   id: PortalTab;
@@ -166,14 +165,6 @@ const PORTAL_TABS: ReadonlyArray<{
     block: "Thống kê vận hành",
     icon: (
       <BarChart3 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
-    ),
-  },
-  {
-    id: "evals",
-    label: "Đánh giá",
-    block: "Kết quả đánh giá",
-    icon: (
-      <ListChecks className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -904,7 +895,6 @@ export default function PortalPage() {
               {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
-              {activeTab === "evals" && <EvalDashboard key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "traces" && <TraceExplorerPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
 
               {activeTab === "kb" && (

@@ -13,7 +13,7 @@ const business = (name: string): BusinessConfigView => ({
   zalo: null,
   kb_relevance_threshold: 0.3,
   profile_retention_days: 30,
-  approval_thresholds: [],
+  review_triggers: ["complaint", "refund_return", "human_request", "angry", "ungrounded_facts"],
   api_profile: { name, industry: "Hoa tươi", timezone: "Asia/Ho_Chi_Minh", locations: [] },
 });
 
@@ -190,5 +190,72 @@ describe("BusinessConfigPanel — Business API", () => {
     resolveApi(apiView({ business_api_url: "https://delayed.example.com" }));
 
     await waitFor(() => expect(urlInput).toHaveValue("https://delayed.example.com"));
+  });
+});
+
+describe("BusinessConfigPanel — review triggers", () => {
+  const LABELS = ["Khiếu nại", "Hoàn tiền / đổi trả", "Yêu cầu gặp nhân viên", "Khách bức xúc", "Dữ liệu chưa khớp hệ thống"];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(portalConfigService, "getBusinessApi").mockResolvedValue(apiView());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows the five triggers as checkboxes and no money threshold table", async () => {
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue({
+      ...business("Mộc Miên"),
+      review_triggers: ["complaint", "angry"],
+    });
+
+    render(<BusinessConfigPanel workspaceId={WS} />);
+
+    expect(await screen.findByText("Duyệt phản hồi trước khi gửi khách")).toBeInTheDocument();
+    const checked = LABELS.map((label) => (screen.getByLabelText(new RegExp(label)) as HTMLInputElement).checked);
+    expect(checked).toEqual([true, false, false, true, false]);
+    expect(screen.queryByText(/Ngưỡng duyệt yêu cầu liên quan tới tiền/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Ngưỡng (VND)")).not.toBeInTheDocument();
+  });
+
+  it("saves the chosen triggers in a fixed order, without approval thresholds", async () => {
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue({
+      ...business("Mộc Miên"),
+      review_triggers: ["angry"],
+    });
+    const save = vi
+      .spyOn(portalConfigService, "saveBusiness")
+      .mockImplementation(async (_ws, body) => ({ ...business("Mộc Miên"), review_triggers: body.review_triggers }));
+
+    render(<BusinessConfigPanel workspaceId={WS} />);
+
+    fireEvent.click(await screen.findByLabelText(/Dữ liệu chưa khớp hệ thống/));
+    fireEvent.click(screen.getByLabelText(/Khiếu nại/));
+    fireEvent.click(screen.getByLabelText(/Khách bức xúc/));
+    fireEvent.click(screen.getByRole("button", { name: "Lưu cấu hình" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const body = save.mock.calls[0][1];
+    expect(body.review_triggers).toEqual(["complaint", "ungrounded_facts"]);
+    expect(body).not.toHaveProperty("approval_thresholds");
+    expect(await screen.findByText(/điều kiện duyệt mới từ câu hỏi kế tiếp/)).toBeInTheDocument();
+  });
+
+  it("can turn every trigger off", async () => {
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue(business("Mộc Miên"));
+    const save = vi
+      .spyOn(portalConfigService, "saveBusiness")
+      .mockImplementation(async (_ws, body) => ({ ...business("Mộc Miên"), review_triggers: body.review_triggers }));
+
+    render(<BusinessConfigPanel workspaceId={WS} />);
+
+    await screen.findByText("Duyệt phản hồi trước khi gửi khách");
+    for (const label of LABELS) fireEvent.click(screen.getByLabelText(new RegExp(label)));
+    fireEvent.click(screen.getByRole("button", { name: "Lưu cấu hình" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][1].review_triggers).toEqual([]);
   });
 });
