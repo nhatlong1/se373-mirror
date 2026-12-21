@@ -249,14 +249,24 @@ def _phrase_occurrences(text: str, phrase: str) -> list[tuple[int, int]]:
 
 
 def _truncate_at_word(text: str, limit: int) -> str:
-    """Cut `text` to at most `limit` chars without splitting a word (or a name) in half."""
+    """Cut `text` to at most `limit` chars, preferring a complete sentence boundary over a mid-sentence cut."""
     text = text.strip()
     if len(text) <= limit:
         return text
     cut = text[:limit]
     if not text[limit].isspace() and " " in cut:
         cut = cut.rsplit(" ", 1)[0]
-    return cut.rstrip(" ,;:–-")
+    # Prefer ending on the last complete sentence/line boundary if it keeps most of the reply.
+    min_keep = int(limit * 0.55)
+    best_end = -1
+    for sep in (". ", "! ", "? ", ".\n", "!\n", "?\n", "\n"):
+        pos = cut.rfind(sep)
+        if pos >= min_keep:
+            end = pos + (1 if sep[0] in ".!?" else 0)
+            best_end = max(best_end, end)
+    if best_end != -1:
+        return cut[:best_end].strip()
+    return cut.rstrip(" ,;:–-(")
 
 
 def _replace_outside_entities(text: str, span: str, replacement: str, evidence: list[str]) -> str:
@@ -1190,7 +1200,8 @@ def default_reviser(
                 ):
                     repaired = f"Dạ em xin thông tin tới anh/chị: {repaired.strip()} ạ."
                 if len(repaired.strip()) > max_chars:
-                    repaired = _truncate_at_word(repaired, max_chars - 25) + " ạ."
+                    trimmed = _truncate_at_word(repaired, max_chars - 5)
+                    repaired = trimmed if trimmed.endswith((".", "!", "?", "ạ", "ạ.")) else f"{trimmed} ạ."
                 if len(repaired.strip()) < min_chars:
                     opening = "" if _opens_politely(repaired) else "Dạ "
                     repaired = f"{opening}{repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
