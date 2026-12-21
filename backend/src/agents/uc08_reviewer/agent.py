@@ -35,7 +35,16 @@ from schemas.reply_review import (
     ReviewVerdict,
 )
 from security.agent_guard import detect_sensitive_pii
-from tools.grounding import DATE, MONEY, STATUS_PHRASES, TIME, _amount, _Facts, grounding_evidence
+from tools.grounding import (
+    DATE,
+    MONEY,
+    STATUS_PHRASES,
+    TIME,
+    _amount,
+    _Facts,
+    extract_budget_amounts,
+    grounding_evidence,
+)
 from tools.money_guard import clauses, find_money_promises
 from tools.workspace import workspace_urls
 from utils.pii_mask import detect_pii, is_workspace_public_entity
@@ -155,7 +164,7 @@ def _collect_strings(obj: Any) -> list[str]:
 
 
 def _entity_evidence(ctx: ReviewContext) -> list[str]:
-    """Normalised texts of the turn's evidence (tool outputs, RAG chunks, verified info).
+    """Normalised texts of the turn's evidence (tool outputs, RAG chunks, verified info, recent history).
 
     Each text is wrapped in spaces so a phrase lookup only matches whole words.
     """
@@ -165,15 +174,43 @@ def _entity_evidence(ctx: ReviewContext) -> list[str]:
         rag_chunks=ctx.rag_chunks,
         verified_info=ctx.verified_info,
     )
-    return [f" {' '.join(words(t))} " for t in _collect_strings(sources) if t.strip()]
+    history_texts = [
+        (str(m.get("content") or "") if isinstance(m, dict) else str(m or "")) for m in (ctx.conversation_history or [])
+    ]
+    return [f" {' '.join(words(t))} " for t in (*_collect_strings(sources), *history_texts) if t.strip()]
+
+
+def _is_product_or_unit_context(draft: str, start: int, end: int) -> bool:
+    """Whether a single-word span sits in a product-name or quantity-unit position.
+
+    Protects Vietnamese product/unit nouns (e.g. `1 kệ CB01`, `1.200.000đ/kệ`, `Kệ Chia Buồn`) from
+    being mistaken for rude slang (`kệ` = "whatever") even on follow-up turns with no tool outputs.
+    """
+    span = draft[start:end]
+    if " " in span.strip():
+        return False
+    before = draft[:start]
+    after = draft[end:]
+    # Preceded directly by a slash ("1.200.000đ/kệ") or a quantity number ("1 kệ", "5 kệ")
+    if before.endswith("/") or re.search(r"\d+\s+$", before):
+        return True
+    # Followed by an alphanumeric SKU/code ("kệ CB01") or a capitalized multi-word product name ("Kệ Chia Buồn")
+    if re.match(r"^\s+[A-Z]{2,}\d+\b", after):
+        return True
+    if span[:1].isupper() and re.match(
+        r"^\s+[A-ZĐÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴ]", after
+    ):
+        return True
+    return False
 
 
 def _inside_known_entity(draft: str, start: int, end: int, evidence: list[str]) -> bool:
-    """Whether `draft[start:end]` is part of a longer name quoted from the evidence.
+    """Whether `draft[start:end]` is part of a longer name quoted from the evidence or a product/unit noun.
 
-    Example: the forbidden word `kệ` inside the product "Kệ Chia Buồn Tiễn Biệt" — the phrase made of
-    the span plus its neighbouring words appears verbatim in a tool output / RAG chunk, so it is a name.
+    Example: the forbidden word `kệ` inside the product "Kệ Chia Buồn Tiễn Biệt" or unit "1 kệ CB01".
     """
+    if _is_product_or_unit_context(draft, start, end):
+        return True
     if not evidence:
         return False
     toks = list(re.finditer(r"\w+", draft))
@@ -643,7 +680,15 @@ class ReviewerAgent:
             )
         )
         day_months = {(d, m) for d, m, _ in facts.dates}
-        customer_amounts = {_amount(m.group(1), m.group(2)) for m in MONEY.finditer(ctx.customer_message or "")}
+        customer_texts = [ctx.customer_message or ""] + [
+            (
+                str(m.get("content") or "")
+                if isinstance(m, dict) and str(m.get("role") or "").lower() in ("user", "customer", "human")
+                else (m if isinstance(m, str) else "")
+            )
+            for m in (ctx.conversation_history or [])
+        ]
+        customer_amounts = extract_budget_amounts("\n".join(t for t in customer_texts if t))
 
         for m_money in MONEY.finditer(draft):
             num_str, unit_str = m_money.group(1), m_money.group(2)
@@ -1129,7 +1174,8 @@ def default_reviser(
                     "để nhân viên chăm sóc khách hàng kiểm tra theo chính sách của tiệm rồi liên hệ hỗ trợ anh/chị ạ."
                 )
             elif finding.rule == "brand_voice":
-                if finding.span in repaired:
+                is_forbidden = "bị cấm" in (finding.message or "")
+                if is_forbidden and finding.span in repaired:
                     repaired = _replace_outside_entities(
                         repaired, finding.span, "Dạ em xin phép hỗ trợ anh/chị", evidence
                     )
@@ -1154,21 +1200,38 @@ def default_reviser(
                 )
                 if MONEY.fullmatch(finding.span.strip()) and facts.amounts:
                     true_amt = sorted(n for n in facts.amounts if n >= 1000)
-                    if true_amt:
+                    if len(true_amt) == 1:
                         formatted = f"{true_amt[0]:,}đ".replace(",", ".")
                         repaired = repaired.replace(finding.span, formatted, 1)
                         continue
-                # Non-destructive repair: drop only the clause carrying the unsupported fact and
-                # keep the rest of the reply intact — notably a verified ticket/order code, which
-                # the customer must still receive (BizCare §3.6.a duplicate-ticket rule).
-                kept = [cl for cl in clauses(repaired) if finding.span not in cl]
-                repaired = ". ".join(kept).strip()
-                if not repaired:
+                # Non-destructive repair: drop only the sentence/line carrying the unsupported fact
+                # while keeping the "Nguồn:\n..." citation footer and URLs/filenames intact.
+                footer = ""
+                body = repaired
+                for marker in ("\n\nNguồn:\n", "\nNguồn:\n"):
+                    m_idx = body.rfind(marker)
+                    if m_idx != -1:
+                        footer = body[m_idx:]
+                        body = body[:m_idx]
+                        break
+                kept_lines: list[str] = []
+                for line in body.splitlines():
+                    if finding.span not in line:
+                        kept_lines.append(line)
+                        continue
+                    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", line) if s.strip()]
+                    kept_sents = [s for s in sents if finding.span not in s]
+                    if kept_sents:
+                        kept_lines.append(" ".join(kept_sents))
+                repaired_body = "\n".join(kept_lines).strip()
+                if not repaired_body:
                     repaired = (
                         "Dạ hiện tại em chưa có thông tin chi tiết về nội dung này trong tài liệu hệ thống. "
                         "Anh/chị cho em xin số điện thoại để em tạo ticket "
                         "chuyển nhân viên tư vấn chính xác cho anh/chị ạ."
                     )
+                else:
+                    repaired = (repaired_body + footer).strip()
         return repaired
 
     return _revise

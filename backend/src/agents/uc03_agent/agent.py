@@ -666,6 +666,7 @@ class UC03Agent:
                 ungrounded = find_ungrounded_facts(
                     str(final_reply),
                     grounding_evidence(self.workspace_id, tool_outputs),
+                    customer_text=message,
                 )
             except Exception as e:  # noqa: BLE001
                 logger.warning("Grounding check failed: %s", e)

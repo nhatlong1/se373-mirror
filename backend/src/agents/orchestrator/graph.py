@@ -1212,7 +1212,15 @@ class BizCareOrchestrator:
             if not awaiting:
                 self._offer_ticket(state, offer)
             details["unsupported"] = {"requests": offer.split(","), "ticket_offer": not awaiting}
-        if not catalog or awaiting or _found_items(out.get("tool_outputs")):
+        answered_from_memory = (
+            not out.get("tool_outputs")
+            and bool(self._input(state).get("history"))
+            and bool(reply.strip())
+            and not any(
+                phrase in reply.lower() for phrase in ("chưa có thông tin", "không có thông tin", "không tìm thấy")
+            )
+        )
+        if not catalog or awaiting or _found_items(out.get("tool_outputs")) or answered_from_memory:
             return {"handler": "uc03", "draft": reply, "details": details}
 
         # The catalog tools found nothing for this price / product question (no tool fit, no match, API error):
@@ -1424,6 +1432,7 @@ class BizCareOrchestrator:
             rag_chunks=list(rag_chunks),
             tool_outputs=list(details.get("tool_outputs") or []),
             verified_info=dict(details.get("verified_info") or {}),
+            conversation_history=list(self._input(state).get("history") or []),
             no_info=bool(rag_meta.get("no_info", False)),
         )
         trace = run_review_loop(self.reviewer, ctx, max_rounds=2)
@@ -1460,6 +1469,14 @@ class BizCareOrchestrator:
             # A stale list otherwise forces a needless human review whose reason no longer matches
             # the reply the customer receives (BizCare §3.6/§3.8). Same evidence seam as the reviewer.
             rag = _rag_evidence(details)
+            customer_texts = [self._input(state)["message"]] + [
+                (
+                    str(m.get("content") or "")
+                    if isinstance(m, dict) and str(m.get("role") or "").lower() in ("user", "customer", "human")
+                    else (m if isinstance(m, str) else "")
+                )
+                for m in (self._input(state).get("history") or [])
+            ]
             ungrounded = find_ungrounded_facts(
                 state.get("draft") or "",
                 grounding_evidence(
@@ -1468,6 +1485,7 @@ class BizCareOrchestrator:
                     rag_chunks=rag,
                     verified_info=details.get("verified_info"),
                 ),
+                customer_text="\n".join(t for t in customer_texts if t),
             )
         reason = review_reason(
             state.get("intent"),
