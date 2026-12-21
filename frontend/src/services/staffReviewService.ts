@@ -31,7 +31,7 @@ async function request<T>(workspaceId: string, path: string, init: RequestInit =
 
 export const staffReviewService = {
   async list(workspaceId: string, status: ReviewStatus | "" = "pending"): Promise<StaffReview[]> {
-    const query = new URLSearchParams({ status });
+    const query = new URLSearchParams({ status: status || "all" });
     const data = await request<{ items: StaffReview[] }>(workspaceId, `/staff/reviews?${query.toString()}`);
     return data.items;
   },

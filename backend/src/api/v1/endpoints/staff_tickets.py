@@ -23,7 +23,6 @@ from core.base_schema import BaseSchema
 from core.exceptions import BadRequestError, NotFoundError
 from schemas.auth import User
 from schemas.ticket import (
-    PRIORITY_RANK,
     STATUS_LABELS,
     Channel,
     HistoryEntry,
@@ -183,9 +182,9 @@ def list_staff_tickets(
         limit=1000,
         offset=0,
     )
-    # Urgency first, then most recently updated. The tab counts ignore the status filter but keep
+    # Most recently created first. The tab counts ignore the status filter but keep
     # the priority/search filters, so staff can see how many tickets sit behind each tab.
-    all_matching.sort(key=lambda t: (PRIORITY_RANK[t.priority], t.updated_at), reverse=True)
+    all_matching.sort(key=lambda t: t.created_at, reverse=True)
     count_source = service.store.list_for_workspace(
         workspace_id=workspace_id,
         priority=priority,
