@@ -63,7 +63,7 @@ export function GenericTools({ tools }: { tools: GenericToolStatus[] }) {
           {on}/{tools.length} đang bật
         </span>
       </div>
-      <ul className="space-y-1.5" aria-label="Danh sách generic tools">
+      <ul className="grid gap-2 sm:grid-cols-2" aria-label="Danh sách generic tools">
         {tools.map((t) => (
           <li key={t.name} className="rounded-lg border border-edgeHair bg-surface px-2.5 py-2" data-tool={t.name}>
             <div className="flex items-start justify-between gap-2">
@@ -112,21 +112,14 @@ function Capabilities({ view }: { view: BusinessApiView }) {
         </ul>
       )}
 
-      <div className="border-t border-edgeHair pt-3">
-        {view.generic_tools && view.generic_tools.length > 0 ? (
-          <GenericTools tools={view.generic_tools} />
-        ) : (
-          <p className="text-ink-mute">Chưa bật tool nghiệp vụ — mới có FAQ &amp; Ticket</p>
-        )}
-        {caps && caps.request_types.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <span className="text-ink-mute">Loại yêu cầu:</span>
-            {caps.request_types.map((rt) => (
-              <StatusPill key={rt} state={STATUS[rt]?.state ?? "na"} label={STATUS[rt]?.label ?? rt} />
-            ))}
-          </div>
-        )}
-      </div>
+      {caps && caps.request_types.length > 0 && (
+        <div className="border-t border-edgeHair pt-3 flex flex-wrap items-center gap-1.5">
+          <span className="text-ink-mute">Loại yêu cầu:</span>
+          {caps.request_types.map((rt) => (
+            <StatusPill key={rt} state={STATUS[rt]?.state ?? "na"} label={STATUS[rt]?.label ?? rt} />
+          ))}
+        </div>
+      )}
 
       {caps && caps.booking_extra_fields.length > 0 && (
         <div className="border-t border-edgeHair pt-3">
@@ -356,7 +349,7 @@ export function BusinessApiCard({
       </div>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_320px]">
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-4">
           {checks ? (
             <div
               className={`rounded-lg border p-4 ${
@@ -373,6 +366,15 @@ export function BusinessApiCard({
             <p className="text-xs text-ink-mute">
               Bấm “Kiểm tra &amp; Đồng bộ /meta” sau khi lưu để kiểm tra địa chỉ, chữ ký khoá API và tính hợp lệ của hợp đồng `/meta`.
             </p>
+          )}
+          {view && (
+            <div className="rounded-xl border border-edgeHair bg-surface-subtle p-4 text-xs">
+              {view.generic_tools && view.generic_tools.length > 0 ? (
+                <GenericTools tools={view.generic_tools} />
+              ) : (
+                <p className="text-ink-mute">Chưa bật tool nghiệp vụ — mới có FAQ &amp; Ticket</p>
+              )}
+            </div>
           )}
         </div>
         {view && (
