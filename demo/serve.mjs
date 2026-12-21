@@ -2,6 +2,9 @@
 // Chạy từ thư mục gốc repo:   node demo/serve.mjs          → http://localhost:5500
 // Đổi cổng (PowerShell):       $env:PORT=5600; node demo/serve.mjs
 // Chỉ để demo trên máy cá nhân: chỉ nghe 127.0.0.1 và chỉ trả file nằm trong thư mục demo/.
+// Trang quản lý (/<site>/quan-ly/) đọc dữ liệu qua 2 đường GET chỉ-đọc dưới đây, được chuyển tiếp tới API giả lập:
+//   /api/<site>/meta  -> <API>/meta        /api/<site>/state -> <API>/_admin/state
+// Đổi địa chỉ API (PowerShell): $env:MOC_MIEN_API="http://127.0.0.1:8010"; $env:IRON_VIET_API="http://127.0.0.1:8001"
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
@@ -9,6 +12,27 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const PORT = Number(process.env.PORT) || 5500;
+const MOCK_APIS = {
+  "moc-mien": process.env.MOC_MIEN_API || "http://127.0.0.1:8010",
+  "iron-viet": process.env.IRON_VIET_API || "http://127.0.0.1:8001",
+};
+const API_ROUTES = { meta: "/meta", state: "/_admin/state" };
+
+async function proxyApi(req, res, site, route) {
+  const send = (status, body) => {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(body);
+  };
+  const base = MOCK_APIS[site];
+  if (!base) return send(404, JSON.stringify({ error: "Không có website này" }));
+  if (req.method !== "GET") return send(405, JSON.stringify({ error: "Chỉ hỗ trợ GET" }));
+  try {
+    const upstream = await fetch(base + API_ROUTES[route], { signal: AbortSignal.timeout(4000) });
+    send(upstream.status, await upstream.text());
+  } catch {
+    send(502, JSON.stringify({ error: `Không kết nối được API giả lập tại ${base}` }));
+  }
+}
 const CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -17,12 +41,16 @@ const CONTENT_TYPES = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
   ".ico": "image/x-icon",
 };
 
 const server = createServer(async (req, res) => {
   try {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
+    const api = /^\/api\/([a-z-]+)\/(meta|state)$/.exec(pathname);
+    if (api) return await proxyApi(req, res, api[1], api[2]);
     let filePath = resolve(ROOT, "." + decodeURIComponent(pathname));
     // Chặn đường dẫn kiểu /../ thoát ra ngoài thư mục demo/
     if (filePath !== ROOT && !filePath.startsWith(ROOT + sep)) throw new Error("forbidden");

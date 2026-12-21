@@ -1,5 +1,6 @@
 "use client";
-import { BarChart3, BookOpen, ChevronDown, Code2, Leaf, ListChecks, MessagesSquare, Search, Sparkles, Store } from "lucide-react";
+import { BarChart3, BookOpen, ChevronDown, Code2, ListChecks, MessagesSquare, Search, Sparkles, Store, Users } from "lucide-react";
+import { BizCareIcon } from "@/components/ui/BizCareIcon";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
@@ -23,6 +24,7 @@ import { BusinessConfigPanel } from "@/components/portal/config/BusinessConfigPa
 import { DashboardPanel } from "@/components/portal/config/DashboardPanel";
 import { EvalDashboard } from "@/components/portal/config/EvalDashboard";
 import { FanpagePanel } from "@/components/portal/config/FanpagePanel";
+import { StaffManagementPanel } from "@/components/portal/config/StaffManagementPanel";
 import { TraceExplorerPanel } from "@/components/portal/config/TraceExplorerPanel";
 import { WidgetEmbedPanel } from "@/components/portal/config/WidgetEmbedPanel";
 import {
@@ -102,7 +104,7 @@ function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
 }
 
 /** Portal sections: knowledge base + configuration & connection block. */
-type PortalTab = "kb" | "assistant" | "business" | "widget" | "fanpage" | "dashboard" | "evals" | "traces";
+type PortalTab = "kb" | "assistant" | "business" | "staff" | "widget" | "fanpage" | "dashboard" | "evals" | "traces";
 
 const PORTAL_TABS: ReadonlyArray<{
   id: PortalTab;
@@ -132,6 +134,14 @@ const PORTAL_TABS: ReadonlyArray<{
     block: "Cấu hình doanh nghiệp",
     icon: (
       <Store className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+    ),
+  },
+  {
+    id: "staff",
+    label: "Nhân viên",
+    block: "Quản lý nhân viên (Staff)",
+    icon: (
+      <Users className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
     ),
   },
   {
@@ -777,7 +787,7 @@ export default function PortalPage() {
                 href="/"
                 className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
               >
-                <Leaf className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+                <BizCareIcon className="h-6 w-6 shrink-0" />
                 <span className="truncate">BizCare</span>
               </Link>
               <span className="hidden h-4 w-px bg-edgeHair sm:block" aria-hidden="true" />
@@ -890,6 +900,7 @@ export default function PortalPage() {
             <>
               {activeTab === "assistant" && <AssistantConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
+              {activeTab === "staff" && <StaffManagementPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "widget" && <WidgetEmbedPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "fanpage" && <FanpagePanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "dashboard" && <DashboardPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
@@ -972,6 +983,7 @@ export default function PortalPage() {
         }}
         onReindexClick={handleReindex}
         onRollbackClick={handleRollback}
+        onMetadataUpdated={fetchDocuments}
       />
     </AuroraBackground>
   );

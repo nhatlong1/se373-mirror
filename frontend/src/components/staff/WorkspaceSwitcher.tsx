@@ -1,5 +1,6 @@
 "use client";
-import { ChevronDown, Leaf } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { BizCareIcon } from "@/components/ui/BizCareIcon";
 
 import React from "react";
 import { User, WorkspaceInfo } from "@/types/auth";
@@ -31,7 +32,7 @@ export function WorkspaceSwitcher({
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-edgeHair bg-surface px-5 sm:px-6">
       <div className="flex min-w-0 items-center gap-4">
         <div className="flex min-w-0 shrink-0 items-center gap-2.5">
-          <Leaf className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+          <BizCareIcon className="h-6 w-6 shrink-0" />
           <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
           <span className="h-4 w-px bg-edgeHair" aria-hidden="true" />
           <span className="text-[13px] font-medium text-ink-soft">Hộp thư hỗ trợ</span>

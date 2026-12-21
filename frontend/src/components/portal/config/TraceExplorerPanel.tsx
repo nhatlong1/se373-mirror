@@ -1,7 +1,7 @@
 "use client";
-import { ChevronRight, MessageSquare } from "lucide-react";
+import { ChevronLeft, ChevronRight, MessageSquare } from "lucide-react";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
 import {
@@ -9,7 +9,7 @@ import {
   TraceRunDetail as Detail,
   TraceRunSummary,
 } from "@/types/portalConfig";
-import { TraceRunDetail } from "./TraceRunDetail";
+import { TraceRunDetail, TraceFlagBadges } from "./TraceRunDetail";
 import { LoadingRow, Notice, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
 import { cn } from "@/utils";
 
@@ -118,7 +118,9 @@ function RunStatusPill({ status }: { status: TraceRunSummary["status"] }) {
   return <StatusPill state="warn" label="chờ duyệt" />;
 }
 
-/** Runs of this workspace only, grouped into an expandable table by conversation. */
+const PAGE_SIZE_OPTIONS = [8, 15, 30] as const;
+
+/** Runs of this workspace only, grouped into an expandable, paginated table by conversation. */
 export function TraceExplorerPanel({
   workspaceId,
   client = portalConfigService,
@@ -133,11 +135,14 @@ export function TraceExplorerPanel({
   const [query, setQuery] = useState("");
   const [day, setDay] = useState("");
   const [conversation, setConversation] = useState(initialConversation ?? "");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const detailRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -164,8 +169,13 @@ export function TraceExplorerPanel({
     setDetail(null);
     setConversation("");
     setDay("");
+    setPage(1);
     setExpandedIds(new Set());
   }, [workspaceId]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [query, day, conversation, pageSize]);
 
   useEffect(() => {
     if (!selected) return;
@@ -221,7 +231,20 @@ export function TraceExplorerPanel({
   };
 
   const visibleRuns = conversations.reduce((s, c) => s + c.runs.length, 0);
+  const totalPages = Math.max(1, Math.ceil(conversations.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const startIdx = (currentPage - 1) * pageSize;
+  const paginatedConversations = conversations.slice(startIdx, startIdx + pageSize);
+  const rangeStart = conversations.length === 0 ? 0 : startIdx + 1;
+  const rangeEnd = Math.min(startIdx + pageSize, conversations.length);
   const selectedInList = selected && (runs ?? []).some((r) => r.run_id === selected);
+
+  const handleSelectRun = (runId: string) => {
+    setSelected(runId);
+    requestAnimationFrame(() => {
+      detailRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  };
 
   return (
     <Panel
@@ -297,7 +320,7 @@ export function TraceExplorerPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-edgeHair">
-                {conversations.map((conv) => {
+                {paginatedConversations.map((conv) => {
                   const expanded = expandedIds.has(conv.conversationId);
                   const selectedHere = selectedInList && conv.runs.some((r) => r.run_id === selected);
                   return (
@@ -358,7 +381,7 @@ export function TraceExplorerPanel({
                                 <li key={r.run_id}>
                                   <button
                                     type="button"
-                                    onClick={() => setSelected(r.run_id)}
+                                    onClick={() => handleSelectRun(r.run_id)}
                                     className={cn(
                                       "flex w-full items-center gap-3 px-4 py-2 pl-10 text-left motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40",
                                       selected === r.run_id ? "bg-accent-soft" : "hover:bg-surface-subtle"
@@ -375,8 +398,9 @@ export function TraceExplorerPanel({
                                         ↳ {r.reply_preview || "(chưa có câu trả lời)"}
                                       </span>
                                     </span>
-                                    <span className="shrink-0">
+                                    <span className="flex shrink-0 flex-wrap justify-end gap-1">
                                       <RunStatusPill status={r.status} />
+                                      <TraceFlagBadges flags={r.flags} />
                                     </span>
                                     <span className="w-14 shrink-0 text-right tabular-nums text-[11px] text-ink-soft">
                                       {formatLatency(r.latency_ms)}
@@ -400,11 +424,59 @@ export function TraceExplorerPanel({
               </tbody>
             </table>
           </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft">
+            <div className="tabular-nums text-[11px] text-ink-mute">
+              Hiển thị {formatNumber(rangeStart)}–{formatNumber(rangeEnd)} / {formatNumber(conversations.length)} hội thoại
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-mute">
+                <span>Mỗi trang</span>
+                <select
+                  aria-label="Số hội thoại mỗi trang"
+                  className={`${inputClass} h-7 py-0 pl-2 pr-6 text-xs`}
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  aria-label="Trang trước"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                  Trước
+                </Button>
+                <span className="px-2 tabular-nums text-[11px] font-medium text-ink">
+                  Trang {currentPage} / {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  aria-label="Trang sau"
+                >
+                  Sau
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </div>
         </>
       )}
 
       {selected && (
-        <div className="mt-4 min-w-0 rounded-xl border border-edgeHair bg-surface p-4">
+        <div ref={detailRef} className="mt-4 min-w-0 rounded-xl border border-edgeHair bg-surface p-4">
           <div className="mb-3 flex items-center justify-between gap-2">
             <h3 className="text-[13px] font-semibold tracking-tight text-ink">Chi tiết lượt trả lời</h3>
             <button

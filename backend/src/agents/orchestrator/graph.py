@@ -28,7 +28,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
@@ -51,6 +51,7 @@ from memory.thread import build_thread_id
 from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
+from tools.confirmation import CONFIRMATION_ACTION_LABELS
 from tools.grounding import find_ungrounded_facts, grounding_evidence
 from tools.workspace import WorkspaceUnavailable
 from utils.text import fold, mask_phones
@@ -63,11 +64,12 @@ from .review_store import (
     new_review_id,
     review_store_for,
 )
+from .trace_steps import route_reason, step_summary
 from .uc02 import FaqAnswer, FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
 
-FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value}
+FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
 FAST_PATH_INTENTS = frozenset(
     {
         Intent.OUT_OF_SCOPE.value,
@@ -183,6 +185,9 @@ class TurnResult:
     review_id: str | None = None
     tool_calls_count: int = 0
     is_resumed: bool = False
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    awaiting_confirmation: bool = False
+    confirmation_actions: list[str] = field(default_factory=list)
 
 
 Uc03Factory = Callable[[str], UC03Agent]
@@ -287,6 +292,7 @@ def workflow_trace(
     nodes: list[dict[str, Any]] | None = None,
     token_usage: dict[str, Any] | None = None,
     history_turns: int | None = None,
+    routing: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
     details = state.get("details") or {}
@@ -311,6 +317,8 @@ def workflow_trace(
         },
         "final_response": reply,
     }
+    if routing:
+        record["routing"] = routing  # which branch the graph took at each fork, and why
     if nodes is not None:
         record["nodes"] = nodes
         record["skills"] = skills_used(nodes, details)
@@ -338,6 +346,7 @@ def workflow_trace(
     if rag:
         titles = {c.get("doc_id"): c.get("title") for c in details.get("citations") or []}
         record["retrieval"] = {
+            "query": rag.get("query"),
             "no_info": rag.get("no_info"),
             "reason": rag.get("reason"),
             "attempts": rag.get("attempts"),
@@ -346,9 +355,17 @@ def workflow_trace(
                 {
                     "doc_id": d.get("doc_id"),
                     "version": d.get("version"),
-                    "title": titles.get(d.get("doc_id")) or d.get("section"),
+                    "title": titles.get(d.get("doc_id")) or d.get("title") or d.get("section"),
                     "section": d.get("section"),
                     "score": round(float(d["dense_score"]), 3) if d.get("dense_score") is not None else d.get("score"),
+                    **_present(
+                        dense_score=_round(d.get("dense_score")),
+                        sparse_score=_round(d.get("sparse_score")),
+                        fused_rank=d.get("fused_rank"),
+                        chunk_index=d.get("chunk_index"),
+                        source_url=d.get("source_url"),
+                        show_quote=d.get("show_quote"),
+                    ),
                 }
                 for d in rag.get("retrieved") or []
             ],
@@ -358,11 +375,21 @@ def workflow_trace(
                     "title": c.get("title"),
                     "section": display_section(c.get("title") or "", c.get("section") or ""),
                     "quote": c.get("quote"),
+                    **_present(source_url=c.get("source_url"), show_quote=c.get("show_quote")),
                 }
                 for c in details.get("citations") or []
             ],
         }
     return record
+
+
+def _present(**fields: Any) -> dict[str, Any]:
+    """Optional trace fields: only those that have a value, so old-format readers see no new null keys."""
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+def _round(value: Any) -> float | None:
+    return round(float(value), 3) if isinstance(value, int | float) else None
 
 
 def intent_hint(intent: dict[str, Any] | None) -> str | None:
@@ -390,25 +417,33 @@ def _intent_names(intent: dict[str, Any] | None) -> set[str]:
 
 
 def catalog_intents(intent: dict[str, Any] | None, profile: Any) -> frozenset[str]:
-    """FAQ / pricing intents the business's own catalog answers instead of the knowledge base.
+    """Intents that the business's own catalog API (`list_products` / `check_stock`) answers instead of RAG.
 
-    UC-01 has no product intent. A pricing or FAQ question that names a product (entity `product`) goes to UC-03
-    when the business declares `product` or `stock` in /meta, so the LLM can pick list_products / check_stock.
-    Pricing moves when it is the message's only knowledge-base intent (an order or booking question may sit next
-    to it). A FAQ moves only when it is the whole question (stock questions are classified FAQ; a FAQ next to other
-    intents is usually a policy question). Pricing + FAQ together keep the knowledge base, which answers both.
+    - `product_catalog` ALWAYS routes to UC-03 when the business declares `product` or `stock` in /meta,
+      even without a specific `entities.product` (e.g. "có mẫu hoa nào dưới 500k không?", "tiệm bán những gì?").
+      When the business has neither `product` nor `stock`, `product_catalog` stays on UC-02 (KB).
+    - Legacy fallback: a pure `pricing` or pure `faq` intent that names `entities.product` also routes to UC-03
+      when the business declares `product` or `stock`.
     """
-    if not intent or not (intent.get("entities") or {}).get("product"):
+    if not intent:
         return frozenset()
     if not (getattr(profile, "has_product", False) or getattr(profile, "has_stock", False)):
         return frozenset()
     intents = _intent_names(intent)
-    kb = intents & FAQ_INTENTS
-    if kb == {Intent.PRICING.value}:
-        return frozenset(kb)
-    if kb == {Intent.FAQ.value} and intents <= {Intent.FAQ.value, Intent.CHITCHAT.value}:
-        return frozenset(kb)
-    return frozenset()
+    out: set[str] = set()
+    if Intent.PRODUCT_CATALOG.value in intents:
+        out.add(Intent.PRODUCT_CATALOG.value)
+    if (intent.get("entities") or {}).get("product"):
+        kb = intents & {Intent.FAQ.value, Intent.PRICING.value}
+        if kb == {Intent.PRICING.value}:
+            out.update(kb)
+        elif kb == {Intent.FAQ.value} and intents <= {
+            Intent.FAQ.value,
+            Intent.CHITCHAT.value,
+            Intent.PRODUCT_CATALOG.value,
+        }:
+            out.update(kb)
+    return frozenset(out)
 
 
 def _only_catalog(intent: dict[str, Any] | None, catalog: frozenset[str]) -> bool:
@@ -626,22 +661,34 @@ class BizCareOrchestrator:
                     cb(name, label)
                 except Exception:  # noqa: BLE001 - progress emission must never fail a turn
                     logger.debug("Progress callback failed on node %s", name, exc_info=True)
+            update: dict[str, Any] | None = None
+            error: str | None = None
             try:
-                return fn(state)
+                update = fn(state)
+                return update
             except GraphBubbleUp:  # interrupt(): the turn waits for staff review
                 status = "paused"
                 raise
-            except Exception:
+            except Exception as exc:
                 status = "error"
+                error = f"{type(exc).__name__}: {exc}"[:300]
                 raise
             finally:
-                self._node_log.setdefault(state["run_id"], []).append(
-                    {
-                        "node": name,
-                        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                        "status": status,
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "node": name,
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "status": status,
+                }
+                try:
+                    summary = step_summary(name, dict(state), update)
+                except Exception:  # noqa: BLE001 - a trace summary must never fail a turn
+                    logger.debug("Step summary failed on node %s", name, exc_info=True)
+                    summary = {}
+                if summary:
+                    entry["summary"] = summary
+                if error:
+                    entry["error"] = error
+                self._node_log.setdefault(state["run_id"], []).append(entry)
 
         return run
 
@@ -672,7 +719,7 @@ class BizCareOrchestrator:
         g.add_edge(START, "load_context")
         g.add_conditional_edges(
             "load_context",
-            lambda s: "uc03" if s.get("awaiting_confirmation") else "classify",
+            self._after_context,
             {"uc03": "uc03", "classify": "classify"},
         )
         g.add_conditional_edges(
@@ -698,7 +745,7 @@ class BizCareOrchestrator:
 
         g.add_conditional_edges(
             "check_review",
-            lambda s: "open_review" if s.get("review_reason") else "deliver",
+            self._after_check_review,
             {"open_review": "open_review", "deliver": "deliver"},
         )
         g.add_edge("open_review", "await_review")
@@ -739,7 +786,9 @@ class BizCareOrchestrator:
             )
         finally:
             self._progress_callbacks.pop(run_id, None)
-            history_turns = len(self._inputs.pop(run_id, {}).get("history") or [])
+            run_inputs = self._inputs.pop(run_id, {})
+            history_turns = len(run_inputs.get("history") or [])
+            routing = list(run_inputs.get("routing") or [])
             nodes = self._node_log.pop(run_id, [])
         paused = self._is_paused(config)
         details = state.get("details") or {}
@@ -757,8 +806,14 @@ class BizCareOrchestrator:
                 nodes=nodes,
                 token_usage=tokens.as_dict(),
                 history_turns=history_turns,
+                routing=routing,
             )
         )
+        citations = [] if (paused or state.get("agent_halted")) else list(details.get("citations") or [])
+        awaiting_confirmation = (
+            False if (paused or state.get("agent_halted")) else bool(details.get("awaiting_confirmation"))
+        )
+        confirmation_actions = list(CONFIRMATION_ACTION_LABELS) if awaiting_confirmation else []
         return TurnResult(
             reply=reply,
             run_id=run_id,
@@ -768,6 +823,9 @@ class BizCareOrchestrator:
             review_id=state.get("review_id"),
             tool_calls_count=int(details.get("tool_calls_count", 0)),
             is_resumed=is_resumed,
+            citations=citations,
+            awaiting_confirmation=awaiting_confirmation,
+            confirmation_actions=confirmation_actions,
         )
 
     def decide(self, review_id: str, decision: str, reply: str | None = None, note: str = "") -> Review:
@@ -798,7 +856,7 @@ class BizCareOrchestrator:
             )
         finally:
             nodes = self._node_log.pop(review.run_id, [])
-            self._inputs.pop(review.run_id, None)
+            routing = list(self._inputs.pop(review.run_id, {}).get("routing") or [])
         self._write_trace(
             {
                 "run_id": review.run_id,
@@ -813,6 +871,7 @@ class BizCareOrchestrator:
                     "reason": review.reason,
                 },
                 "nodes": nodes,
+                **({"routing": routing} if routing else {}),
                 "tool_calls": [],
                 "final_response": (reply or "").strip() if decision == "edit" else None,
             }
@@ -969,20 +1028,51 @@ class BizCareOrchestrator:
         return catalog_intents(state.get("intent"), self._input(state).get("profile"))
 
     def _route(self, state: TurnState) -> str:
+        fast_path = False
         if state.get("uc01_reply"):
-            return "uc01_reply"
-        if self._ticket_follow_up(state):
+            route = "uc01_reply"
+        elif self._ticket_follow_up(state):
+            route = "uc03"
+        elif self._can_fast_path(state):
+            route, fast_path = "fast_reply", True
+        elif _only_skipped(state.get("plan")):
+            route = "fast_reply"
+        else:
+            catalog = self._catalog(state)
+            groups = _group_plan(state.get("plan") or [], catalog)
+            if len(groups) >= 2:
+                route = "multi_intent"
+            else:
+                primary = (state.get("intent") or {}).get("primary_intent")
+                if primary in FAQ_INTENTS and primary not in catalog:
+                    route = "uc02"
+                else:
+                    route = "uc03"
+        self._note_route(state, "classify", route, route_reason(dict(state), route, fast_path=fast_path))
+        return route
+
+    def _after_context(self, state: TurnState) -> str:
+        if state.get("awaiting_confirmation"):
+            self._note_route(
+                state,
+                "load_context",
+                "uc03",
+                "Khách đang trả lời câu hỏi xác nhận: bỏ qua phân loại, xử lý tiếp thao tác đang chờ",
+            )
             return "uc03"
-        if self._can_fast_path(state) or _only_skipped(state.get("plan")):
-            return "fast_reply"
-        catalog = self._catalog(state)
-        groups = _group_plan(state.get("plan") or [], catalog)
-        if len(groups) >= 2:
-            return "multi_intent"
-        primary = (state.get("intent") or {}).get("primary_intent")
-        if primary in FAQ_INTENTS and primary not in catalog:
-            return "uc02"
-        return "uc03"
+        return "classify"
+
+    def _after_check_review(self, state: TurnState) -> str:
+        reason = state.get("review_reason")
+        if reason:
+            self._note_route(state, "check_review", "open_review", f"Cần nhân viên duyệt: {reason}")
+            return "open_review"
+        self._note_route(state, "check_review", "deliver", "Không cần nhân viên duyệt: gửi thẳng cho khách")
+        return "deliver"
+
+    def _note_route(self, state: TurnState, after: str, route: str, reason: str) -> None:
+        """Keep the branch decision for the trace (Portal > Tiến trình)."""
+        self._input(state).setdefault("routing", []).append({"after": after, "route": route, "reason": reason})
 
     def _uc01_reply(self, state: TurnState) -> dict[str, Any]:
         reply = state["uc01_reply"] or ""
@@ -1367,6 +1457,7 @@ class BizCareOrchestrator:
                 draft_reply=state["draft"],
                 reason=state["review_reason"] or "",
                 intent=str(intent.get("primary_intent") or ""),
+                citations=list((state.get("details") or {}).get("citations") or []),
             )
         )
         # Khách chưa thấy bản nháp: trong bộ nhớ hội thoại thay nó bằng câu "đang chờ nhân viên".

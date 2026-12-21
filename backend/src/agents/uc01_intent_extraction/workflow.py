@@ -386,7 +386,8 @@ class UC01Workflow:
         out = LLMIntentOutput.model_validate(state["llm"])
         profile = state["profile"]
         trace = list(state["trace"])
-        report = clean_entities(out.entities, state["safe_message"], profile)
+        now = getattr(self.classifier, "now", None)  # same clock as the prompt's "today"
+        report = clean_entities(out.entities, state["safe_message"], profile, now)
         history_text = " ".join(state.get("history") or [])
         if report.ungrounded and history_text:
             # Trường có thể nằm ở lượt trước: kiểm lại trên lịch sử trước khi coi là bịa.
@@ -394,6 +395,7 @@ class UC01Workflow:
                 Entities(**{f: getattr(out.entities, f) for f in report.ungrounded}),
                 history_text,
                 profile,
+                now,
             )
             merged = report.entities.model_dump()
             for name, value in recheck.entities.filled().items():
