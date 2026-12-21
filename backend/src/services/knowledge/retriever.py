@@ -6,8 +6,9 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
+from core.base_schema import BaseSchema
 from core.config import load_agent_config
 from security import mask_for_log
 from services.knowledge.document_store import validate_workspace_id
@@ -25,6 +26,25 @@ logger = logging.getLogger(__name__)
 DEFAULT_PREFETCH_LIMIT: int = 50
 DEFAULT_MAX_CHUNKS_PER_DOC: int = 2
 DEFAULT_READ_CHUNKS_LIMIT: int = 10
+READ_PIN_PAYLOAD_FIELDS: list[str] = [
+    "doc_id",
+    "content_sha256",
+    "index_generation",
+    "version",
+    "indexed_at",
+    "chunk_index",
+]
+
+
+class _ChunkPinMetadata(BaseSchema):
+    """Lightweight metadata payload used to pin version identity before bounded reads."""
+
+    doc_id: str
+    content_sha256: str
+    version: int = Field(ge=1)
+    indexed_at: str
+    chunk_index: int = Field(ge=0)
+    index_generation: str | None = None
 
 
 def _chunk_version_identity(chunk: RetrievedChunk) -> tuple[str, str | None]:
@@ -528,6 +548,7 @@ class KnowledgeRetriever:
             )
 
         t0 = time.perf_counter()
+        end_chunk = safe_start + limit
         logger.debug(
             "Reading chunks for workspace '%s' (doc_id='%s', start_chunk=%d, limit=%d)",
             valid_ws,
@@ -536,9 +557,12 @@ class KnowledgeRetriever:
             limit,
         )
         try:
-            records = self.vector_store.scroll_document_chunks(
+            # Phase 1: lightweight metadata-only scan to pin active version identity
+            # and compute exact total_chunks without fetching full text payloads.
+            meta_records = self.vector_store.scroll_document_chunks(
                 workspace_id=valid_ws,
                 doc_id=cleaned_doc_id,
+                with_payload=READ_PIN_PAYLOAD_FIELDS,
             )
         except Exception:
             logger.error(
@@ -549,8 +573,99 @@ class KnowledgeRetriever:
             )
             raise
 
-        valid_chunks: list[RetrievedChunk] = []
-        for record in records:
+        pin_entries: list[_ChunkPinMetadata] = []
+        for record in meta_records:
+            raw_payload = record.payload
+            if not raw_payload:
+                logger.warning(
+                    "Skipping record '%s' during read_chunks: missing payload",
+                    record.id,
+                )
+                continue
+            subset = {
+                key: raw_payload[key]
+                for key in READ_PIN_PAYLOAD_FIELDS
+                if key in raw_payload
+            }
+            try:
+                pin_meta = _ChunkPinMetadata.model_validate(subset)
+            except ValidationError as exc:
+                logger.warning(
+                    "Skipping record '%s' during read_chunks: metadata deserialization failed: %s",
+                    record.id,
+                    exc,
+                )
+                continue
+            if pin_meta.doc_id != cleaned_doc_id:
+                continue
+            pin_entries.append(pin_meta)
+
+        if not pin_entries:
+            return ChunkReadResult(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                start_chunk=safe_start,
+                limit=limit,
+                total_chunks=0,
+                chunks=[],
+            )
+
+        # Sort newest indexed_at first (primary) so rollback cutovers (v2 -> v1 where
+        # v1 carries a newer indexed_at) select the active rolled-back version; break
+        # ties by version descending (secondary) and chunk_index ascending (tertiary).
+        pin_entries.sort(key=lambda m: m.chunk_index)
+        pin_entries.sort(key=lambda m: m.version, reverse=True)
+        pin_entries.sort(key=lambda m: m.indexed_at, reverse=True)
+        pinned_sha = pin_entries[0].content_sha256
+        pinned_gen = pin_entries[0].index_generation
+        pinned_identity = (pinned_sha, pinned_gen)
+        pinned_meta = [
+            m
+            for m in pin_entries
+            if (m.content_sha256, m.index_generation) == pinned_identity
+        ]
+        total_chunks = len(pinned_meta)
+
+        if not any(safe_start <= m.chunk_index < end_chunk for m in pinned_meta):
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.debug(
+                "Completed read_chunks for workspace '%s' (doc_id='%s', total_chunks=%d, returned=0, elapsed_ms=%.1f)",
+                valid_ws,
+                cleaned_doc_id,
+                total_chunks,
+                elapsed_ms,
+            )
+            return ChunkReadResult(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                start_chunk=safe_start,
+                limit=limit,
+                total_chunks=total_chunks,
+                chunks=[],
+            )
+
+        try:
+            # Phase 2: fetch full payloads only for the requested bounded slice.
+            slice_records = self.vector_store.scroll_document_chunks(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                start_chunk=safe_start,
+                end_chunk=end_chunk,
+                content_sha256=pinned_sha,
+                index_generation=pinned_gen,
+                with_payload=True,
+            )
+        except Exception:
+            logger.error(
+                "read_chunks failed for workspace '%s' (doc_id='%s')",
+                valid_ws,
+                cleaned_doc_id,
+                exc_info=True,
+            )
+            raise
+
+        sliced_chunks: list[RetrievedChunk] = []
+        for record in slice_records:
             try:
                 chunk = RetrievedChunk.from_record(
                     record=record,
@@ -566,34 +681,16 @@ class KnowledgeRetriever:
                 continue
             if chunk.chunk_metadata.doc_id != cleaned_doc_id:
                 continue
-            valid_chunks.append(chunk)
+            if _chunk_version_identity(chunk) != pinned_identity:
+                continue
+            if not (safe_start <= chunk.chunk_metadata.chunk_index < end_chunk):
+                continue
+            sliced_chunks.append(chunk)
 
-        if not valid_chunks:
-            return ChunkReadResult(
-                workspace_id=valid_ws,
-                doc_id=cleaned_doc_id,
-                start_chunk=safe_start,
-                limit=limit,
-                total_chunks=0,
-                chunks=[],
-            )
-
-        # Order newest version and indexed_at first so pin_single_version_per_doc locks
-        # onto the latest active version identity during overlapping cutover windows.
-        ordered_for_pin = sorted(
-            valid_chunks,
-            key=lambda c: c.chunk_metadata.chunk_index,
-        )
-        ordered_for_pin.sort(key=lambda c: c.chunk_metadata.indexed_at, reverse=True)
-        ordered_for_pin.sort(key=lambda c: c.chunk_metadata.version, reverse=True)
-        pinned = pin_single_version_per_doc(ordered_for_pin)
-        pinned_sorted = sorted(pinned, key=lambda c: c.chunk_metadata.chunk_index)
-
-        total_chunks = len(pinned_sorted)
-        sliced = pinned_sorted[safe_start : safe_start + limit]
+        sliced_chunks.sort(key=lambda c: c.chunk_metadata.chunk_index)
         page_chunks = [
             chunk.model_copy(update={"fused_rank": idx})
-            for idx, chunk in enumerate(sliced)
+            for idx, chunk in enumerate(sliced_chunks)
         ]
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0

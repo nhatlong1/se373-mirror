@@ -1263,6 +1263,69 @@ def test_scroll_document_chunks_missing_collection_returns_empty_and_500_raises(
         store.scroll_document_chunks("err-ws", "doc.csv")
 
 
+def test_scroll_document_chunks_bounded_range_version_filter_and_payload_projection(
+    in_memory_qdrant: QdrantClient, vector_store: VectorStore
+):
+    """scroll_document_chunks pushes chunk_index range, version/generation filters, and payload projection."""
+    ws = "tenant-scroll-bounded"
+    v1_chunks = [
+        _make_chunk(f"v1-{i}", "manual.pdf", "sha-v1", clean_text=f"v1 body {i}", chunk_index=i, chunk_count=6)
+        for i in range(6)
+    ]
+    for c in v1_chunks:
+        c.metadata.index_generation = "gen-1"
+    v2_chunks = [
+        _make_chunk(f"v2-{i}", "manual.pdf", "sha-v2", clean_text=f"v2 body {i}", chunk_index=i, chunk_count=4)
+        for i in range(4)
+    ]
+    for c in v2_chunks:
+        c.metadata.index_generation = "gen-2"
+    staged_v2 = _make_chunk("v2-staged-1", "manual.pdf", "sha-v2", clean_text="staged", chunk_index=1, chunk_count=4)
+    staged_v2.metadata.index_generation = "gen-2"
+
+    vector_store.upsert_chunks(ws, v1_chunks + v2_chunks)
+    vector_store.upsert_chunks(ws, [staged_v2], staging=True)
+
+    # Projected metadata-only scan omits page_content
+    pin_fields = ["doc_id", "content_sha256", "index_generation", "version", "indexed_at", "chunk_index"]
+    meta_records = vector_store.scroll_document_chunks(
+        ws, "manual.pdf", page_size=3, with_payload=pin_fields
+    )
+    assert len(meta_records) == 10
+    assert all(r.payload is not None and "page_content" not in r.payload for r in meta_records)
+    assert all(set(r.payload.keys()) <= set(pin_fields) for r in meta_records if r.payload)
+
+    # Bounded slice with version/generation filter fetches only requested range
+    slice_records = vector_store.scroll_document_chunks(
+        ws,
+        "manual.pdf",
+        start_chunk=1,
+        end_chunk=3,
+        content_sha256="sha-v2",
+        index_generation="gen-2",
+        with_payload=True,
+    )
+    assert {r.payload["chunk_index"] for r in slice_records if r.payload} == {1, 2}
+    assert {r.payload["content_sha256"] for r in slice_records if r.payload} == {"sha-v2"}
+    assert all("page_content" in r.payload for r in slice_records if r.payload)
+    assert all(r.payload["page_content"] != "staged" for r in slice_records if r.payload)
+
+    # Empty ranges and blank scope filters return [] without hitting Qdrant
+    mock_client = MagicMock()
+    mock_store = VectorStore(client=mock_client)
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", start_chunk=5, end_chunk=5) == []
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", end_chunk=0) == []
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", content_sha256="   ") == []
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", index_generation="   ") == []
+    mock_client.scroll.assert_not_called()
+
+    with pytest.raises(ValueError, match="start_chunk"):
+        mock_store.scroll_document_chunks(ws, "manual.pdf", start_chunk=-1)
+    with pytest.raises(ValueError, match="end_chunk"):
+        mock_store.scroll_document_chunks(ws, "manual.pdf", end_chunk=True)
+
+
+
 
 
 

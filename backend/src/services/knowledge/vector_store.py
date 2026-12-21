@@ -927,22 +927,42 @@ class VectorStore:
         workspace_id: str,
         doc_id: str,
         page_size: int = DEFAULT_SCROLL_PAGE_SIZE,
+        *,
+        start_chunk: int | None = None,
+        end_chunk: int | None = None,
+        content_sha256: str | None = None,
+        index_generation: str | None = None,
+        with_payload: bool | list[str] = True,
     ) -> list[models.Record]:
-        """Fetch all active vector records belonging to one document in the workspace collection.
+        """Fetch active vector records belonging to one document in the workspace collection.
 
         Args:
             workspace_id: Tenant workspace identifier.
             doc_id: Document identifier to fetch.
             page_size: Number of points requested per Qdrant scroll page (>= 1).
+            start_chunk: Optional inclusive lower bound on chunk_index (>= 0).
+            end_chunk: Optional exclusive upper bound on chunk_index.
+            content_sha256: Optional content hash filter to restrict to one version.
+            index_generation: Optional index generation filter to restrict to one run.
+            with_payload: True for full payloads, False for none, or a list of payload field names.
 
         Returns:
             List of active models.Record objects (excludes staged points), or [] if absent.
 
         Raises:
-            ValueError: If workspace_id is invalid or page_size < 1.
+            ValueError: If workspace_id is invalid, page_size < 1, or chunk bounds are invalid.
             UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
         """
-        return self._scroll_document_chunks(workspace_id, doc_id, page_size=page_size)
+        return self._scroll_document_chunks(
+            workspace_id,
+            doc_id,
+            page_size=page_size,
+            start_chunk=start_chunk,
+            end_chunk=end_chunk,
+            content_sha256=content_sha256,
+            index_generation=index_generation,
+            with_payload=with_payload,
+        )
 
     @_retry_transport
     def _scroll_document_chunks(
@@ -950,18 +970,68 @@ class VectorStore:
         workspace_id: str,
         doc_id: str,
         page_size: int = DEFAULT_SCROLL_PAGE_SIZE,
+        *,
+        start_chunk: int | None = None,
+        end_chunk: int | None = None,
+        content_sha256: str | None = None,
+        index_generation: str | None = None,
+        with_payload: bool | list[str] = True,
     ) -> list[models.Record]:
         """Run paginated document scroll through the transport retry seam."""
         if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
             raise ValueError(f"page_size must be an integer >= 1, got {page_size!r}")
+        if start_chunk is not None and (
+            isinstance(start_chunk, bool) or not isinstance(start_chunk, int) or start_chunk < 0
+        ):
+            raise ValueError(
+                f"start_chunk must be a non-negative integer, got {start_chunk!r}"
+            )
+        if end_chunk is not None and (
+            isinstance(end_chunk, bool) or not isinstance(end_chunk, int)
+        ):
+            raise ValueError(f"end_chunk must be an integer, got {end_chunk!r}")
 
         valid_id = validate_workspace_id(workspace_id)
         cleaned_doc_id = doc_id.strip()
         if not cleaned_doc_id:
             return []
+        if end_chunk is not None and (
+            end_chunk <= 0 or (start_chunk is not None and end_chunk <= start_chunk)
+        ):
+            return []
+        if content_sha256 is not None and not content_sha256.strip():
+            return []
+        if index_generation is not None and not index_generation.strip():
+            return []
 
         collection_name = self.get_workspace_collection_name(valid_id)
-        scroll_filter = self._active_points_filter([cleaned_doc_id])
+        base_filter = self._active_points_filter([cleaned_doc_id])
+        must_conditions: list[models.Condition] = list(base_filter.must or [])
+        if content_sha256 is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="content_sha256",
+                    match=models.MatchValue(value=content_sha256.strip()),
+                )
+            )
+        if index_generation is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="index_generation",
+                    match=models.MatchValue(value=index_generation.strip()),
+                )
+            )
+        if start_chunk is not None or end_chunk is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="chunk_index",
+                    range=models.Range(gte=start_chunk, lt=end_chunk),
+                )
+            )
+        scroll_filter = models.Filter(
+            must=must_conditions,
+            must_not=base_filter.must_not,
+        )
         records: list[models.Record] = []
         offset: models.PointId | None = None
 
@@ -972,7 +1042,7 @@ class VectorStore:
                     scroll_filter=scroll_filter,
                     limit=page_size,
                     offset=offset,
-                    with_payload=True,
+                    with_payload=with_payload,
                     with_vectors=False,
                 )
                 records.extend(batch)
