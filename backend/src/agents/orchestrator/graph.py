@@ -593,6 +593,31 @@ def _rag_evidence(details: dict[str, Any]) -> list[Any]:
     )
 
 
+def _join_multi_parts(parts: list[str]) -> str:
+    """Join multi-intent reply parts and hoist any trailing 'Nguồn:' citation block to the very end."""
+    bodies: list[str] = []
+    footers: list[str] = []
+    for raw in parts:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        marker = "\n\nNguồn:\n"
+        idx = text.rfind(marker)
+        if idx == -1:
+            marker = "\nNguồn:\n"
+            idx = text.rfind(marker)
+        if idx != -1:
+            body = text[:idx].strip()
+            footer = text[idx + len(marker) - len("Nguồn:\n") :].strip()
+            if body:
+                bodies.append(body)
+            if footer and footer not in footers:
+                footers.append(footer)
+        else:
+            bodies.append(text)
+    return "\n\n".join(bodies + footers)
+
+
 class BizCareOrchestrator:
     """Single entry point for every customer message (used by the chat API)."""
 
@@ -1353,7 +1378,7 @@ class BizCareOrchestrator:
                 )
             )
 
-        draft = "\n\n".join(p.strip() for p in parts if p and p.strip())
+        draft = _join_multi_parts(parts)
         details["groups_executed"] = groups_executed
         offer = _offer_value(skipped_all) if skipped_all else None
         awaiting = bool(details.get("awaiting_confirmation"))

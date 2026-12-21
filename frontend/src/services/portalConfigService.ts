@@ -88,6 +88,7 @@ export const portalConfigService = {
         greeting: body.greeting,
         brand_voice: body.brand_voice,
         staff_hours: body.staff_hours,
+        widget_theme: body.widget_theme ?? "light",
       },
     }),
 
