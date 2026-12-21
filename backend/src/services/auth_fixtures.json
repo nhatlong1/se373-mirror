@@ -28,15 +28,6 @@
       "workspace_id": "moc-mien-florist"
     },
     {
-      "user_id": "usr_staff_ironviet",
-      "username": "staff_ironviet",
-      "email": "staff@ironviet.vn",
-      "salt": "salt_staff_ironviet_01",
-      "full_name": "Nhân viên CSKH Iron Việt",
-      "role": "staff",
-      "workspace_id": "iron-viet-fitness"
-    },
-    {
       "user_id": "usr_customer_mocmien",
       "username": "customer_mocmien",
       "email": "customer@gmail.com",
@@ -66,11 +57,6 @@
     {
       "user_id": "usr_staff_mocmien",
       "workspace_id": "moc-mien-florist",
-      "role": "staff"
-    },
-    {
-      "user_id": "usr_staff_ironviet",
-      "workspace_id": "iron-viet-fitness",
       "role": "staff"
     }
   ]

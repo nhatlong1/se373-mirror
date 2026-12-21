@@ -58,13 +58,7 @@ Request: `{"query": "sản phẩm A", "sku": null, "location_id": null}` →
 `{"items": [{"sku": "SKU01", "name": "Sản phẩm A", "price_vnd": 350000,
 "stock": [{"location_id": "LOC1", "status": "in_stock", "quantity": 12}]}]}`.
 
-## 5. `POST /list_products`
-Request: `{"query": "sản phẩm A", "category": "group-a", "max_price_vnd": 500000}` (every field optional) →
-`{"items": [{"sku": "SKU01", "name": "Sản phẩm A", "category": "group-a", "price_vnd": 350000, "unit": "cái",
-"description": "...", "available": true}], "total": 1}`. Only enabled when `/meta` declares `product`; it answers
-"what do you sell and at what price", while stock per branch stays with `check_stock`.
-
-## 6. Errors and Identity Verification
+## 5. Errors and Identity Verification
 - Code and phone do not match → `not_verified`. The tool returns a fixed message (it never repeats the API
   text), so the agent cannot confirm or deny that the code exists. After `max_failed_verifications` (from
   `/meta`) failures in one conversation, lookups are locked.

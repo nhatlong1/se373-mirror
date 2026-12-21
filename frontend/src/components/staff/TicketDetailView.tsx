@@ -12,6 +12,7 @@ import {
   formatCategoryLabel,
   HistoryEntry,
 } from "@/types/staffTicket";
+import { AgentTraceViewer } from "./AgentTraceViewer";
 import { StateActionControls } from "./StateActionControls";
 import { StaffReplyComposer } from "./StaffReplyComposer";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -217,13 +218,13 @@ export function TicketDetailView({
       <div className="flex min-h-0 flex-1 items-center justify-center bg-canvas p-6">
         <EmptyState
           title="Chọn một ticket ở danh sách bên trái để xem chi tiết và xử lý."
-          hint="Ticket đang chọn sẽ hiển thị thông tin khách hàng và lịch sử vòng đời."
+          hint="Ticket đang chọn sẽ hiển thị thông tin khách hàng, các bước xử lý và lịch sử vòng đời."
         />
       </div>
     );
   }
 
-  const { ticket } = detailResponse;
+  const { ticket, agent_trace } = detailResponse;
   const statusBadge = STATUS_BADGE[ticket.status] ?? STATUS_BADGE.open;
   const channel = channelLabel(ticket.channel);
   const categoryLabel = formatCategoryLabel(ticket.category);
@@ -338,6 +339,13 @@ export function TicketDetailView({
               )}
             </div>
 
+            {/* Block D — quiet AI disclosure */}
+            <div className="mt-7 border-t border-edgeHair pb-4 pt-5">
+              <AgentTraceViewer
+                trace={agent_trace}
+                runId={ticket.run_id}
+              />
+            </div>
           </div>
         </div>
 

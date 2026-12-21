@@ -1,5 +1,5 @@
 # ruff: noqa: E402  (import đặt sau sys.path bootstrap phía dưới)
-"""FastAPI app of one simulated business: the 10 standard endpoints + /_admin/* for tests and evals.
+"""FastAPI app of one simulated business: the 9 standard endpoints + /_admin/* for tests and evals.
 
 The standard endpoints use the request / response models from business_api.contract directly, so the mock always
 returns exactly the format the platform's tools expect.
@@ -20,12 +20,10 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
 
 from business_api.contract import (
     CONTRACT_VERSION,
-    MAX_PRODUCT_ITEMS,
     Booking,
     BookingStatus,
     BusinessMeta,
     CancelBookingIn,
-    Capability,
     CheckStockIn,
     CheckStockOut,
     CreateBookingIn,
@@ -41,10 +39,7 @@ from business_api.contract import (
     GetOrderOut,
     ListAvailableSlotsIn,
     ListAvailableSlotsOut,
-    ListProductsIn,
-    ListProductsOut,
     Order,
-    Product,
     RequestStatus,
     RequestSummary,
     RequestType,
@@ -59,7 +54,7 @@ from fastapi import Body, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from utils.text import fold, words  # noqa: E402  (đặt sau sys.path trên)
+from utils.text import fold  # noqa: E402  (đặt sau sys.path trên)
 
 from mock_apis import rules
 from mock_apis.rules import ContractError, mask, vnd, when
@@ -90,29 +85,9 @@ def _mismatch():
     raise ContractError(ErrorCode.NOT_FOUND_OR_MISMATCH, MISMATCH_MESSAGE)
 
 
-def drop_capabilities(meta: BusinessMeta, groups: list[str]) -> BusinessMeta:
-    """/meta without some groups, to show a business that does not implement them (`--without product,stock`)."""
-    update: dict = {}
-    for group in groups:
-        cap = Capability(group)
-        if cap == Capability.REQUEST:
-            update["request_types"] = []
-        else:  # order / booking / stock / product: trường cùng tên trong BusinessMeta
-            update[cap.value] = None
-    return meta.model_copy(update=update)
-
-
-def create_app(
-    workspace: str,
-    store: Store | None = None,
-    *,
-    workspace_id_override: str | None = None,
-) -> FastAPI:
+def create_app(workspace: str, store: Store | None = None) -> FastAPI:
     store = store or Store(workspace)
-    served_meta = (
-        store.meta.model_copy(update={"workspace_id": workspace_id_override}) if workspace_id_override else store.meta
-    )
-    app = FastAPI(title=f"Mock API: {served_meta.name}", version=CONTRACT_VERSION)
+    app = FastAPI(title=f"Mock API: {store.meta.name}", version=CONTRACT_VERSION)
     app.state.store = store
     label = store.meta.booking.label if store.meta.booking else "lịch hẹn"
 
@@ -159,7 +134,7 @@ def create_app(
         )
 
     def new_request(kind: RequestType, ref_code: str, phone: str, *, needs_approval: bool, **extra) -> RequestRecord:
-        """Create a request; return any existing pending request of the same type instead of duplicating."""
+        """Create a request; if a request of the same type is already pending approval, return the existing one instead of creating a duplicate."""
         for r in store.all("requests"):
             same = r.ref_code == ref_code and r.type == kind
             if same and r.status == RequestStatus.PENDING_APPROVAL:
@@ -238,7 +213,7 @@ def create_app(
     # ------------------------------------------------------------ endpoint chuẩn
     @app.get("/meta", response_model=BusinessMeta, response_model_exclude_none=True)
     def meta():
-        return served_meta
+        return store.meta
 
     @app.post("/get_order", response_model=GetOrderOut, response_model_exclude_none=True)
     def get_order(body: GetOrderIn):
@@ -257,11 +232,6 @@ def create_app(
         response_model_exclude_none=True,
     )
     def list_available_slots(body: ListAvailableSlotsIn):
-        if body.date < store.now.date():
-            raise ContractError(
-                ErrorCode.INVALID_INPUT,
-                f"Ngày {body.date:%d/%m/%Y} đã qua, vui lòng chọn từ hôm nay ({store.now:%d/%m/%Y}) trở đi.",
-            )
         slots = rules.slots_for_day(store, body.date, body.service_id, body.location_id, body.resource_id)
         return ListAvailableSlotsOut(date=body.date, slots=slots)
 
@@ -275,58 +245,12 @@ def create_app(
                 continue
             if words and not set(words) <= set(fold(f"{p.name} {p.search_terms}").split()):
                 continue
-            levels = [
-                StockLevel(location_id=loc, status=_stock_status(store, qty), quantity=qty)
-                for loc, qty in p.stock.items()
-                if body.location_id in (None, loc)
-            ]
+            levels = [StockLevel(location_id=loc, status=_stock_status(store, qty), quantity=qty) for loc, qty in p.stock.items() if body.location_id in (None, loc)]
             found.append(StockItem(**p.model_dump(exclude={"stock", "search_terms"}), stock=levels))
         return CheckStockOut(items=found[:MAX_STOCK_ITEMS], note=store.meta.stock.note)
 
     if store.meta.stock:  # tiệm không khai báo nhóm "stock" trong /meta thì không có endpoint này
         app.post("/check_stock", response_model=CheckStockOut, response_model_exclude_none=True)(check_stock)
-
-    def list_products(body: ListProductsIn):
-        """Catalog search: every query word must match (name, description, group); if no product has them all,
-        rank by the number of matching words."""
-        groups = {c.id: c.label for c in store.meta.product.categories}
-        wanted = set(words(fold(body.query or "")))
-        sku = body.sku.strip().upper() if body.sku else None
-        scored = []
-        for p in store.all("products"):
-            if sku and p.sku != sku:
-                continue
-            if body.category and p.category != body.category:
-                continue
-            if body.min_price_vnd is not None and p.price_vnd < body.min_price_vnd:
-                continue
-            if body.max_price_vnd is not None and p.price_vnd > body.max_price_vnd:
-                continue
-            text = f"{p.name} {p.search_terms} {p.description or ''} {groups.get(p.category, '')}"
-            scored.append((len(wanted & set(words(fold(text)))), p))
-        if wanted:
-            exact = [item for item in scored if item[0] == len(wanted)]
-            scored = exact or [item for item in scored if item[0] > 0]
-        if body.min_price_vnd is not None or body.max_price_vnd is not None:
-            scored.sort(key=lambda item: (-item[0], -item[1].price_vnd))  # lọc theo giá: ưu tiên giá cao → thấp
-        else:
-            scored.sort(key=lambda item: -item[0])  # sort ổn định: cùng điểm thì giữ thứ tự trong danh mục
-        items = [
-            Product(
-                sku=p.sku,
-                name=p.name,
-                category=p.category,
-                price_vnd=p.price_vnd,
-                unit=p.unit,
-                description=p.description,
-                available=sum(p.stock.values()) > 0,
-            )
-            for _, p in scored[:MAX_PRODUCT_ITEMS]
-        ]
-        return ListProductsOut(items=items, total=len(scored), note=store.meta.product.note)
-
-    if store.meta.product:  # tương tự: không khai báo "product" thì không có danh mục sản phẩm
-        app.post("/list_products", response_model=ListProductsOut, response_model_exclude_none=True)(list_products)
 
     @app.post("/create_booking", response_model=WriteResult, response_model_exclude_none=True)
     def create_booking(body: CreateBookingIn):
@@ -407,10 +331,7 @@ def create_app(
                 response.status_code = 202
                 return WriteResult(
                     outcome=WriteOutcome.PENDING_APPROVAL,
-                    summary=(
-                        f"Đã gửi yêu cầu đổi lịch {booking.code} ({request.code}), "
-                        "lịch giữ nguyên cho tới khi nhân viên duyệt."
-                    ),
+                    summary=f"Đã gửi yêu cầu đổi lịch {booking.code} ({request.code}), lịch giữ nguyên cho tới khi nhân viên duyệt.",
                     request=summary_of(request),
                     requires_approval=True,
                     approval_reason=approval,
@@ -453,10 +374,7 @@ def create_app(
                 response.status_code = 202
                 return WriteResult(
                     outcome=WriteOutcome.PENDING_APPROVAL,
-                    summary=(
-                        f"Đã gửi yêu cầu huỷ {booking.code} ({request.code}), "
-                        "lịch giữ nguyên cho tới khi nhân viên duyệt."
-                    ),
+                    summary=f"Đã gửi yêu cầu huỷ {booking.code} ({request.code}), lịch giữ nguyên cho tới khi nhân viên duyệt.",
                     request=summary_of(request),
                     requires_approval=True,
                     approval_reason=approval,
@@ -480,9 +398,7 @@ def create_app(
                 _mismatch()
             needs = rules.request_needs_approval(store, body.type, body.amount_vnd)
             amount = f" {vnd(body.amount_vnd)}" if body.amount_vnd else ""
-            summary = f"Ghi nhận yêu cầu {REQUEST_TYPE_VI[body.type]}{amount} cho {ref.code}" + (
-                ", cần nhân viên duyệt." if needs else ", được duyệt tự động theo chính sách."
-            )
+            summary = f"Ghi nhận yêu cầu {REQUEST_TYPE_VI[body.type]}{amount} cho {ref.code}" + (", cần nhân viên duyệt." if needs else ", được duyệt tự động theo chính sách.")
             if body.dry_run:
                 return WriteResult(outcome=WriteOutcome.PREVIEW, summary=summary, requires_approval=needs)
             request = new_request(

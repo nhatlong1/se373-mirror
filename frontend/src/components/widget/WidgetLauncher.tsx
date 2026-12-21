@@ -39,7 +39,7 @@ export function WidgetLauncher({ onClick, isHidden = false }: WidgetLauncherProp
         <MessageCircle className="h-6 w-6 text-white" strokeWidth={1.8} aria-hidden="true" />
 
         <span
-          className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--w-bg)] bg-emerald-400 shadow-sm"
+          className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#FBF9F4] bg-emerald-400 shadow-sm"
           aria-hidden="true"
         />
       </button>

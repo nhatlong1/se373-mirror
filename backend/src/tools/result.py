@@ -77,14 +77,15 @@ class ToolResult(BaseModel):
     confirmation: dict | None = None
     error_code: str | None = None
     next_step: str | None = None
-    attempts: int | None = None  # Business API calls made, set only when it had to retry (trace)
 
     def dump(self) -> dict[str, Any]:
         return self.model_dump(mode="json", exclude_none=True)
 
 
 def tool_result(status: ToolStatus, message: str, **extra: Any) -> ToolResult:
-    return ToolResult(status=status, message=message, next_step=NEXT_STEP.get(status), **extra)
+    return ToolResult(
+        status=status, message=message, next_step=NEXT_STEP.get(status), **extra
+    )
 
 
 def validation_message(exc: ValidationError) -> str:
@@ -94,4 +95,6 @@ def validation_message(exc: ValidationError) -> str:
         field = ".".join(str(part) for part in err["loc"])
         reason = err["msg"].removeprefix("Value error, ")
         reasons.append(f"{field}: {reason}" if field else reason)
-    return json.dumps(tool_result("invalid_args", "; ".join(reasons)).dump(), ensure_ascii=False)
+    return json.dumps(
+        tool_result("invalid_args", "; ".join(reasons)).dump(), ensure_ascii=False
+    )

@@ -1,11 +1,10 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { UI_TEXT } from "@/config/constants";
 import { portalConfigService } from "@/services/portalConfigService";
-import { AssistantConfig, WidgetThemeMode } from "@/types/portalConfig";
+import { AssistantConfig } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, inputClass } from "./shared";
 
 const MAX_GREETING = 300;
@@ -85,7 +84,6 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
     try {
       const saved = await portalConfigService.saveAssistant(workspaceId, {
         ...form,
-        widget_theme: form.widget_theme ?? "light",
         staff_hours: hours.enabled ? `${hours.opens}-${hours.closes}` : null,
       });
       setForm(saved);
@@ -104,7 +102,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   return (
     <Panel
       title="Cấu hình trợ lý"
-      description="Tên, lời chào, giọng thương hiệu của trợ lý AI và giờ trực của nhân viên CSKH. Thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
+      description="Tên, lời chào và giọng thương hiệu của trợ lý AI. Thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
       actions={
         <Button onClick={save} disabled={saving || invalid}>
           {saving ? "Đang lưu..." : "Lưu cấu hình"}
@@ -155,37 +153,6 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
             />
           </Field>
           <Field
-            label="Giao diện khung chat (Widget)"
-            hint="Áp dụng cho khung chat nhúng trên website doanh nghiệp (tải lại trang để thấy giao diện mới)."
-          >
-            <div className="inline-flex rounded-lg border border-edgeHair bg-surface-subtle p-1">
-              {(
-                [
-                  { id: "light" as WidgetThemeMode, label: "Sáng (Light)", Icon: Sun },
-                  { id: "dark" as WidgetThemeMode, label: "Tối (Dark)", Icon: Moon },
-                ] as const
-              ).map(({ id, label, Icon }) => {
-                const active = (form.widget_theme ?? "light") === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => update({ widget_theme: id })}
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                      active
-                        ? "bg-surface text-ink shadow-xs border border-edgeHair"
-                        : "text-ink-soft hover:text-ink"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </Field>
-          <Field
             label="Giờ làm việc của nhân viên CSKH"
             error={errors.staff_hours}
             hint="Ngoài giờ này agent nói nhân viên sẽ liên hệ lại khi vào ca, không hứa gọi ngay."
@@ -194,7 +161,6 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
               <label className="flex items-center gap-2 text-xs">
                 <input
                   type="checkbox"
-                  className="accent-[color:var(--accent)]"
                   checked={hours.enabled}
                   onChange={(e) => setHours({ ...hours, enabled: e.target.checked })}
                 />
@@ -222,30 +188,16 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
         </div>
 
         <aside className="space-y-2">
-          <div className="text-xs font-medium text-ink-soft">
-            Xem trước tin nhắn đầu trên widget ({(form.widget_theme ?? "light") === "dark" ? "Tối" : "Sáng"})
+          <div className="text-xs font-medium text-ink-soft">Xem trước tin nhắn đầu trên widget</div>
+          <div className="rounded-xl border border-edgeHair bg-surface-subtle p-4 space-y-3">
+            <div className="text-[11px] px-2 py-1 rounded-md border border-edgeHair bg-surface text-ink-soft">
+              Bạn đang trò chuyện với trợ lý AI
+            </div>
+            <div className="text-[11px] font-medium text-ink-mute">{form.assistant_name || "Trợ lý"}</div>
+            <div className="max-w-[90%] rounded-xl rounded-tl-sm border border-edgeHair bg-surface px-3 py-2 text-sm leading-relaxed text-ink">
+              {form.greeting} Khi cần gặp nhân viên, anh/chị bấm nút &quot;{UI_TEXT.TALK_TO_HUMAN}&quot; ở đầu khung chat ạ.
+            </div>
           </div>
-          {(form.widget_theme ?? "light") === "dark" ? (
-            <div className="rounded-xl border border-[#2C312C] bg-[#141614] p-4 space-y-3 text-[#F2F0EA]">
-              <div className="text-[11px] px-2.5 py-1 rounded-md border border-[#2C312C] bg-[#1E221E] text-[#C8C3B8]">
-                Bạn đang trò chuyện với trợ lý AI
-              </div>
-              <div className="text-[11px] font-medium text-[#9A958A]">{form.assistant_name || "Trợ lý"}</div>
-              <div className="max-w-[90%] rounded-xl rounded-tl-sm border border-[#2C312C] bg-[#1E211E] px-3 py-2 text-sm leading-relaxed text-[#ECEAE3]">
-                {form.greeting} Khi cần gặp nhân viên, anh/chị bấm nút &quot;{UI_TEXT.TALK_TO_HUMAN}&quot; ở đầu khung chat ạ.
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-[#E7E1D5] bg-[#FBF9F4] p-4 space-y-3 text-[#23261F]">
-              <div className="text-[11px] px-2.5 py-1 rounded-md border border-[#E7E1D5] bg-white text-[#5D5A52]">
-                Bạn đang trò chuyện với trợ lý AI
-              </div>
-              <div className="text-[11px] font-medium text-[#6F695F]">{form.assistant_name || "Trợ lý"}</div>
-              <div className="max-w-[90%] rounded-xl rounded-tl-sm border border-[#E7E1D5] bg-white px-3 py-2 text-sm leading-relaxed text-[#2B2E28]">
-                {form.greeting} Khi cần gặp nhân viên, anh/chị bấm nút &quot;{UI_TEXT.TALK_TO_HUMAN}&quot; ở đầu khung chat ạ.
-              </div>
-            </div>
-          )}
         </aside>
       </div>
     </Panel>

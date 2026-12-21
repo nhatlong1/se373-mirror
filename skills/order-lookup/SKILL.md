@@ -31,7 +31,7 @@ questions (`policy-answer`), or for complaints and refund requests (`ticket-tria
 | Order or booking code | For `get_order` / `get_booking` | Customer message; format from `/meta` |
 | Customer phone | For `get_order` / `get_booking` | Customer message; never guessed |
 | Date, service, branch | For `list_available_slots` | Customer message + `/meta` services / branches |
-| Product name or SKU | For `check_stock` / `list_products` | Customer message |
+| Product name or SKU | For `check_stock` | Customer message |
 
 **Output:** the tool result (`status` = `ok` / `not_verified` / `verification_locked` / `api_unavailable` /
 `invalid_args`, plus verified `data`) and a Vietnamese reply in the workspace's brand voice. Response shape:
@@ -66,17 +66,12 @@ python skills/order-lookup/scripts/validate_lookup.py --code <CODE> --phone <PHO
 - `get_order(order_code, phone)` for an order code; `get_booking(booking_code, phone)` for a booking code.
 - `list_available_slots(date, service_id, location_id)` for open slots.
 - `check_stock(query | sku)` for stock.
-- `list_products(query, category, min_price_vnd, max_price_vnd)` for the catalog and prices (when `/meta` declares
-  `product`).
 
 ### Step 4: Verify Identity and Answer
 1. `not_verified` → say the code and phone do not match, with the fixed platform text; reveal nothing about the
    record. `verification_locked` → lookups are locked for this conversation; offer staff help.
 2. `api_unavailable` → apologise and offer a ticket; never invent a status.
-3. The business did not declare the group in `/meta` (no order / booking / stock tool) → say the request is not
-   supported via chat yet, naming it, offer a ticket (ask for the phone), the "Gặp nhân viên" button and the
-   hotline / Zalo the owner published; when the phone arrives, open the ticket with `create_ticket`.
-4. `ok` → answer only from `data`, translate statuses into the business's own wording (`status_label`), mask
+3. `ok` → answer only from `data`, translate statuses into the business's own wording (`status_label`), mask
    phone numbers, follow the brand voice.
 
 ---

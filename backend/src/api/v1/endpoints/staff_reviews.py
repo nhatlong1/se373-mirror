@@ -10,7 +10,7 @@
 # ruff: noqa: B008
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field
@@ -42,7 +42,6 @@ class ReviewOut(BaseSchema):
     created_at: str
     decided_at: str
     delivered: bool
-    citations: list[dict[str, Any]] = Field(default_factory=list)
 
     @classmethod
     def of(cls, review: Review) -> ReviewOut:

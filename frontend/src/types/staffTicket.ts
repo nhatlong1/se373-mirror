@@ -51,9 +51,28 @@ export interface StaffTicketDetail extends StaffTicketSummary {
   history: HistoryEntry[];
 }
 
-/** Staff Inbox ticket detail. No agent trace: process logs are owner-only (Portal > Tiến trình). */
+export interface AgentTraceData {
+  run_id: string;
+  workspace_id: string;
+  conversation_id?: string;
+  started_at?: string;
+  finished_at?: string;
+  latency_ms?: number;
+  tokens_prompt?: number;
+  tokens_completion?: number;
+  tools_called?: Array<{
+    name: string;
+    arguments?: any;
+    result_status?: string;
+  }>;
+  ungrounded_facts_count?: number;
+  verified_info?: Record<string, any>;
+  [key: string]: any;
+}
+
 export interface StaffTicketDetailResponse {
   ticket: StaffTicketDetail;
+  agent_trace?: AgentTraceData | null;
 }
 
 export const STATUS_LABELS_VI: Record<TicketStatus, string> = {

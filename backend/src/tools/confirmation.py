@@ -15,8 +15,7 @@ The mechanism is LangGraph's `interrupt`, persisted by the checkpointer so it su
 
 Double writes are prevented by two locks: executed_action_ids in the state, and store.transition() claiming the
 right to run before calling the API. The second lock is needed because if the process crashes mid-node, LangGraph
-reruns the whole node and the state has not recorded anything yet; better to report "outcome unknown" than to call
-the API again.
+reruns the whole node and the state has not recorded anything yet; better to report "outcome unknown" than to call the API again.
 Every proposal and decision (with the customer's confirmation message) is stored so it can be looked up in the trace.
 """
 
@@ -94,33 +93,6 @@ REJECT_ASCII = (
     "nghi them", "nghi lai", "xem lai", "de sau", "no", "nope",
 )
 # fmt: on
-CONFIRMATION_ACTION_LABELS: tuple[str, str] = ("Đồng ý", "Không đồng ý")
-
-NEGATED_CONFIRM_VI = (
-    "không đồng ý",
-    "ko đồng ý",
-    "k đồng ý",
-    "hông đồng ý",
-    "hổng đồng ý",
-    "chưa đồng ý",
-    "không xác nhận",
-    "ko xác nhận",
-    "k xác nhận",
-    "không chốt",
-    "không tiến hành",
-)
-NEGATED_CONFIRM_ASCII = (
-    "khong dong y",
-    "ko dong y",
-    "k dong y",
-    "hong dong y",
-    "chua dong y",
-    "khong xac nhan",
-    "ko xac nhan",
-    "k xac nhan",
-    "khong chot",
-    "khong tien hanh",
-)
 # Động từ của chính hành động đang chờ xác nhận cũng tính là đồng ý ("ừ huỷ đi", "đặt luôn").
 ACTION_VERBS = {
     "create_booking": ("đặt", "dat", "book", "đăng ký", "dang ky"),
@@ -215,25 +187,18 @@ def classify_confirmation(message: str, action: str) -> Verdict:
     typed_without_accents = fold(text) == text
     confirm_phrases = CONFIRM_VI + (CONFIRM_ASCII if typed_without_accents else ())
     reject_phrases = REJECT_VI + (REJECT_ASCII if typed_without_accents else ())
-    negated_confirms = NEGATED_CONFIRM_VI + (NEGATED_CONFIRM_ASCII if typed_without_accents else ())
     verbs = ACTION_VERBS.get(action, ())
 
-    # Strip explicit negated-agreement phrases ("không đồng ý", "chưa đồng ý", "không xác nhận"...)
-    # before scanning confirm_phrases so clicking the "Không đồng ý" button is classified as "reject"
-    # rather than a mixed confirm+reject ("unclear") signal.
-    text_for_confirm = f" {text} "
-    for neg in negated_confirms:
-        text_for_confirm = text_for_confirm.replace(f" {neg} ", " ")
-    text_for_confirm = " ".join(text_for_confirm.split())
-
-    confirm_words = _hits(text_for_confirm, confirm_phrases) if text_for_confirm else []
+    confirm_words = _hits(text, confirm_phrases)
     if _hits(text, reject_phrases):
         # "thôi không huỷ nữa": động từ nằm trong câu phủ định nên không tính là đồng ý.
         return "unclear" if confirm_words else "reject"
     if not (confirm_words or _hits(text, verbs)) or "?" in message:
         return "unclear"
     tokens = text.split()
-    allowed = FILLER | {word for phrase in confirm_phrases + verbs for word in phrase.split()}
+    allowed = FILLER | {
+        word for phrase in confirm_phrases + verbs for word in phrase.split()
+    }
     if len(tokens) > MAX_CONFIRM_WORDS or any(t not in allowed for t in tokens):
         return "unclear"
     return "confirm"
@@ -248,7 +213,9 @@ class TurnContext:
 
     workspace_id: str
     conversation_id: str
-    turn_id: int  # số thứ tự tin nhắn của khách trong hội thoại, tăng 1 mỗi lần khách nhắn
+    turn_id: (
+        int  # số thứ tự tin nhắn của khách trong hội thoại, tăng 1 mỗi lần khách nhắn
+    )
     customer_message: str  # nguyên văn tin nhắn khách vừa gửi ở lượt này
     run_id: str | None = None  # run ID của lượt (trùng với trace)
 
@@ -270,7 +237,9 @@ class PendingAction(BaseModel):
     decided_turn: int | None = None
     decided_run_id: str | None = None
     decided_at: datetime | None = None
-    customer_message: str | None = None  # tin nhắn xác nhận / từ chối của khách (đã che PII)
+    customer_message: str | None = (
+        None  # tin nhắn xác nhận / từ chối của khách (đã che PII)
+    )
     result: dict[str, Any] | None = None
 
     def trace_info(self) -> dict[str, Any]:
@@ -340,7 +309,8 @@ class PendingActionStore:
         """
         with self._lock, self._db:
             changed = self._db.execute(
-                "UPDATE pending_actions SET status = ?, body = ?" " WHERE action_id = ? AND status = ?",
+                "UPDATE pending_actions SET status = ?, body = ?"
+                " WHERE action_id = ? AND status = ?",
                 (
                     action.status,
                     action.model_dump_json(),
@@ -352,7 +322,9 @@ class PendingActionStore:
 
     def get(self, action_id: str) -> PendingAction | None:
         with self._lock:
-            row = self._db.execute("SELECT body FROM pending_actions WHERE action_id = ?", (action_id,)).fetchone()
+            row = self._db.execute(
+                "SELECT body FROM pending_actions WHERE action_id = ?", (action_id,)
+            ).fetchone()
         return PendingAction.model_validate_json(row[0]) if row else None
 
     def history(self, workspace_id: str, conversation_id: str) -> list[PendingAction]:
@@ -370,8 +342,7 @@ class PendingActionStore:
 
 
 def new_action_id() -> str:
-    """Base32 proposal id: a hex id has ~3% chance of accidentally containing a digit run
-    that looks like a card or national ID number."""
+    """Base32 proposal id: a hex id has about a 3% chance of accidentally containing a digit run that looks like a card / national ID number."""
     return base64.b32encode(uuid.uuid4().bytes).decode().rstrip("=").lower()
 
 
@@ -385,68 +356,11 @@ def _mask_message(text: str) -> str:
     return mask_text(sanitize_text(text))
 
 
-def _format_bullet_item(part: str) -> str:
-    cleaned = part.strip().rstrip(".").strip()
-    if not cleaned:
-        return ""
-    if ":" in cleaned:
-        label, value = cleaned.split(":", 1)
-        label = label.strip()
-        value = value.strip()
-        if label and value and len(label) <= 45:
-            pretty_label = label[0].upper() + label[1:]
-            return f"- **{pretty_label}:** {value}"
-    return f"- {cleaned}"
-
-
-def _format_confirmation_summary(summary: str) -> str:
-    """Turn a business API dry-run summary into a clean Vietnamese markdown bullet list."""
-    raw = (summary or "").strip()
-    if not raw:
-        return "- (chưa có tóm tắt thao tác)"
-    if "\n- " in raw or raw.startswith("- "):
-        return raw
-
-    # Extract trailing "Lưu ý: ..." warnings appended by ToolService.
-    warning_parts: list[str] = []
-    main = raw
-    if " Lưu ý: " in main:
-        segments = main.split(" Lưu ý: ")
-        main = segments[0].strip()
-        warning_parts = [f"Lưu ý: {w.strip()}" for w in segments[1:] if w.strip()]
-
-    # Extract trailing fee sentence ("Miễn phí." or "Phí 300.000đ.") if present.
-    fee_line: str | None = None
-    for marker, label in ((". Miễn phí.", "Phí: Miễn phí"), (". Miễn phí", "Phí: Miễn phí")):
-        if main.endswith(marker):
-            main = main[: -len(marker)].strip()
-            fee_line = label
-            break
-    if fee_line is None and ". Phí " in main:
-        idx = main.rfind(". Phí ")
-        tail = main[idx + 2 :].strip().rstrip(".")
-        if len(tail) <= 60:
-            main = main[:idx].strip()
-            fee_line = f"Phí: {tail.removeprefix('Phí ').strip()}"
-
-    parts = [p.strip() for p in main.split(";") if p.strip()]
-    if fee_line:
-        parts.append(fee_line)
-    parts.extend(warning_parts)
-
-    bullets = [_format_bullet_item(p) for p in parts]
-    bullets = [b for b in bullets if b]
-    return "\n".join(bullets) if bullets else f"- {raw}"
-
-
 def confirmation_question(summary: str) -> str:
-    """The question to the customer: composed by code from the business's summary,
-    so the LLM cannot forget to ask or say "done"."""
-    formatted = _format_confirmation_summary(summary)
+    """The question to the customer: composed by code from the business's summary, so the LLM cannot forget to ask or say "done"."""
     return (
-        "Dạ, em xin xác nhận lại thông tin với anh/chị:\n\n"
-        f"{formatted}\n\n"
-        "Anh/chị đồng ý để em thực hiện không ạ?"
+        f"Dạ, em xin xác nhận lại với anh/chị: {summary}\n"
+        'Anh/chị đồng ý để em thực hiện không ạ? (trả lời "đồng ý" hoặc "không")'
     )
 
 
@@ -459,7 +373,9 @@ class PendingWrite:
     summary: str
 
     def matches(self, tool_name: str, args: dict[str, Any]) -> bool:
-        return self.action.tool_name == tool_name and _material(self.args) == _material(args)
+        return self.action.tool_name == tool_name and _material(self.args) == _material(
+            args
+        )
 
 
 @dataclass
@@ -526,7 +442,9 @@ class ConfirmationGate:
         graph.add_edge(START, "await_confirmation")
         graph.add_conditional_edges(
             "await_confirmation",
-            lambda state: ("execute_write" if state["decision"]["verdict"] == "confirm" else END),
+            lambda state: (
+                "execute_write" if state["decision"]["verdict"] == "confirm" else END
+            ),
             ["execute_write", END],
         )
         graph.add_edge("execute_write", END)
@@ -534,7 +452,9 @@ class ConfirmationGate:
 
     def _await_confirmation(self, state: WriteGateState) -> dict[str, Any]:
         # Điểm dừng. LangGraph chạy lại node từ đầu khi resume nên trước interrupt không có gì khác.
-        decision = interrupt({"action_id": state["action_id"], "tool_name": state["tool_name"]})
+        decision = interrupt(
+            {"action_id": state["action_id"], "tool_name": state["tool_name"]}
+        )
         action = self.store.get(state["action_id"])
         # Ghi nhận quyết định TRƯỚC khi chạy, để trace còn sự kiện kể cả khi API lỗi.
         self.store.transition(
@@ -576,7 +496,9 @@ class ConfirmationGate:
         elif action.result is not None:  # bên khác đã chạy xong: dùng lại kết quả đó
             result = ToolResult.model_validate(action.result)
         else:  # lần chạy trước chết giữa chừng: không biết đã ghi chưa nên KHÔNG gọi lại
-            result = tool_result("api_unavailable", OUTCOME_UNKNOWN, error_code="WRITE_OUTCOME_UNKNOWN")
+            result = tool_result(
+                "api_unavailable", OUTCOME_UNKNOWN, error_code="WRITE_OUTCOME_UNKNOWN"
+            )
             self._record_result(claimed, result)
         return {
             "sealed_result": seal(result.dump()),
@@ -605,7 +527,9 @@ class ConfirmationGate:
             "run_id": ctx.run_id,
             "customer_message": _mask_message(ctx.customer_message),
         }
-        return self._graph.invoke(Command(resume=decision), self._config(ctx), durability="sync")
+        return self._graph.invoke(
+            Command(resume=decision), self._config(ctx), durability="sync"
+        )
 
     def _paused(self, ctx: TurnContext) -> tuple[PendingAction, dict | None] | None:
         """The proposal paused waiting for the customer + its raw part (None if the sealed data cannot be opened)."""
@@ -686,14 +610,18 @@ class ConfirmationGate:
             self._resume(ctx, "expired")
             return self._closed("expired", action, "expired", PROPOSAL_EXPIRED)
         verdict = classify_confirmation(ctx.customer_message, action.tool_name)
-        if verdict == "unclear":  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
+        if (
+            verdict == "unclear"
+        ):  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
             return ReplyOutcome("unclear", action, summary=request["summary"])
         values = self._resume(ctx, verdict)
         if verdict == "reject":
             return self._closed("reject", action, "declined", PROPOSAL_DECLINED)
         return self._finished("confirm", action.action_id, values, request["args"])
 
-    def _closed(self, verdict: str, action: PendingAction, status: str, message: str) -> ReplyOutcome:
+    def _closed(
+        self, verdict: str, action: PendingAction, status: str, message: str
+    ) -> ReplyOutcome:
         """The proposal is closed without calling the API."""
         closed = self.store.get(action.action_id)
         result = tool_result(status, message, confirmation=closed.trace_info())
@@ -708,15 +636,18 @@ class ConfirmationGate:
         args = unseal(values["sealed_request"])["args"]
         return self._finished("recovered", values["action_id"], values, args)
 
-    def _finished(self, verdict: str, action_id: str, values: dict[str, Any], args: dict[str, Any]) -> ReplyOutcome:
+    def _finished(
+        self, verdict: str, action_id: str, values: dict[str, Any], args: dict[str, Any]
+    ) -> ReplyOutcome:
         action = self.store.get(action_id)
         result = ToolResult.model_validate(unseal(values["sealed_result"]))
         result.confirmation = action.trace_info()
         return ReplyOutcome(verdict, action, result=result, args=args)
 
-    def finished_this_turn(self, ctx: TurnContext, tool_name: str, args: dict[str, Any]) -> ToolResult | None:
-        """The LLM repeated the exact write that just ran in this turn:
-        return the previous result instead of a new proposal."""
+    def finished_this_turn(
+        self, ctx: TurnContext, tool_name: str, args: dict[str, Any]
+    ) -> ToolResult | None:
+        """The LLM repeated the exact write that just ran in this turn: return the previous result instead of a new proposal."""
         values = self._graph.get_state(self._config(ctx)).values
         if not values.get("sealed_result"):
             return None

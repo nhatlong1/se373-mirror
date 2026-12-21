@@ -35,11 +35,10 @@ def test_cases_are_valid_and_cover_both_workspaces():
     }
 
 
-def test_all_eight_uc03_tools_are_offered_to_the_llm():
+def test_all_seven_uc03_tools_are_offered_to_the_llm():
     expected = {
         "get_order",
         "get_booking",
-        "list_products",
         "check_stock",
         "list_available_slots",
         "create_booking",
@@ -47,7 +46,7 @@ def test_all_eight_uc03_tools_are_offered_to_the_llm():
         "cancel_booking",
     }
     assert set(MM_TOOLS) == expected
-    assert set(GYM_TOOLS) == expected  # gym có bán phụ kiện: cũng có list_products, check_stock
+    assert set(GYM_TOOLS) == expected  # gym có bán phụ kiện: cũng có check_stock
 
 
 DELIVERING = "mm-order-delivering"  # đáp án: get_order(MM10131, 0393826437)

@@ -60,7 +60,9 @@ def lookup_code(args: BaseModel) -> str:
 
 
 class ToolService:
-    def __init__(self, workspace: Workspace, gate: ConfirmationGate, guard: IdentityGuard) -> None:
+    def __init__(
+        self, workspace: Workspace, gate: ConfirmationGate, guard: IdentityGuard
+    ) -> None:
         self.workspace = workspace
         self.meta = workspace.meta
         self.gate = gate
@@ -70,7 +72,9 @@ class ToolService:
 
     def _check_workspace(self, ctx: TurnContext) -> None:
         if ctx.workspace_id != self.workspace.workspace_id:
-            raise ValueError("TurnContext và ToolService thuộc hai workspace khác nhau.")
+            raise ValueError(
+                "TurnContext và ToolService thuộc hai workspace khác nhau."
+            )
 
     def answer_pending(self, ctx: TurnContext) -> ReplyOutcome | None:
         """Called at the start of every turn, before the LLM: is this message an answer to a pending write?"""
@@ -82,19 +86,9 @@ class ToolService:
         spec = ENDPOINTS[endpoint]
         if spec.identity and self._attempts_left(ctx) == 0:
             return self._locked()
-        self._api_attempts = 0
         if spec.write:
-            result = self._gated_write(ctx, endpoint, args)
-        else:
-            result = self._read(ctx, endpoint, args)
-        return self._with_attempts(result)
-
-    def _with_attempts(self, result: ToolResult) -> ToolResult:
-        """Show retries in the trace: attempts is set only when the Business API had to be called again."""
-        attempts = getattr(self, "_api_attempts", 0)
-        if attempts > 1 and result.attempts is None:
-            return result.model_copy(update={"attempts": attempts})
-        return result
+            return self._gated_write(ctx, endpoint, args)
+        return self._read(ctx, endpoint, args)
 
     # ------------------------------------------------------------------ gọi API
     def _call(self, endpoint: Endpoint, args: BaseModel, *, preview: bool = False):
@@ -105,15 +99,12 @@ class ToolService:
         ENDPOINTS[endpoint].request.model_validate(body)  # tham số tool phải khớp chuẩn
         # Lời ghi thật (endpoint ghi, không preview) không bao giờ gửi lại khi có thể đã tới
         # server: tránh ghi trùng. Lời đọc và preview (dry_run=true) thì gửi lại được.
-        resp = self.workspace.api.post(f"/{endpoint}", body, idempotent=preview or not ENDPOINTS[endpoint].write)
-        self._api_attempts = max(getattr(self, "_api_attempts", 0), getattr(resp, "attempts", 1) or 1)
-        return resp
+        return self.workspace.api.post(
+            f"/{endpoint}", body, idempotent=preview or not ENDPOINTS[endpoint].write
+        )
 
     def _parse(self, endpoint: Endpoint, resp: ApiResponse):
-        """Data returned by the business must follow the standard.
-
-        Otherwise treat it as an API error and do not pass it to the LLM.
-        """
+        """Data returned by the business must follow the standard; otherwise treat it as an API error and do not pass it to the LLM."""
         try:
             return ENDPOINTS[endpoint].response.model_validate(resp.data), None
         except ValidationError:
@@ -124,7 +115,9 @@ class ToolService:
             )
 
     # ------------------------------------------------------------------ tool đọc
-    def _read(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def _read(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
+    ) -> ToolResult:
         resp = self._call(endpoint, args)
         if not resp.ok:
             return self._from_error(ctx, endpoint, args, resp)
@@ -143,27 +136,19 @@ class ToolService:
         elif endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
             free = sum(slot.available for slot in out.slots)
             message = f"{len(out.slots)} khung giờ, {free} khung còn đặt được."
-        elif endpoint == Endpoint.LIST_PRODUCTS:
-            if isinstance(data.get("items"), list):
-                data["items"] = sorted(
-                    data["items"],
-                    key=lambda item: -(item.get("price_vnd") or 0) if isinstance(item, dict) else 0,
-                )
-            message = (
-                f"Tìm thấy {out.total} sản phẩm, trả về {len(out.items)}."
-                if out.items
-                else "Không có sản phẩm nào khớp."
-            )
         else:
-            message = f"Tìm thấy {len(out.items)} sản phẩm." if out.items else "Không tìm thấy."
+            message = (
+                f"Tìm thấy {len(out.items)} sản phẩm."
+                if out.items
+                else "Không tìm thấy."
+            )
         return tool_result("ok", message, data=data)
 
     # ------------------------------------------------------------------ tool ghi
-    def _gated_write(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
-        """When the LLM calls a write tool it only creates a proposal.
-
-        The real write sits behind the gate's stop point.
-        """
+    def _gated_write(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
+    ) -> ToolResult:
+        """When the LLM calls a write tool it only creates a proposal; the real write sits behind the gate's stop point."""
         tool = str(endpoint)
         request = canonical_args(args)
         done = self.gate.finished_this_turn(ctx, tool, request)
@@ -182,14 +167,15 @@ class ToolService:
         if ENDPOINTS[endpoint].identity:
             self._record(ctx, endpoint, args, verified=True)
         summary = " ".join([result.summary, *(f"Lưu ý: {w}" for w in result.warnings)])
-        audit = result.model_dump(mode="json", exclude_none=True, include=PREVIEW_AUDIT_FIELDS)
+        audit = result.model_dump(
+            mode="json", exclude_none=True, include=PREVIEW_AUDIT_FIELDS
+        )
         return self._ask(self.gate.propose(ctx, tool, request, summary, audit))
 
-    def _run_confirmed_write(self, ctx: TurnContext, tool_name: str, raw_args: dict) -> ToolResult:
-        """Called by the gate once the customer has agreed.
-
-        A REAL write with exactly the parameters the customer was asked about.
-        """
+    def _run_confirmed_write(
+        self, ctx: TurnContext, tool_name: str, raw_args: dict
+    ) -> ToolResult:
+        """Called by the gate once the customer has agreed: a REAL write with exactly the parameters the customer was asked about."""
         endpoint = Endpoint(tool_name)
         try:
             args = self.arg_models[endpoint].model_validate(raw_args)
@@ -198,12 +184,11 @@ class ToolService:
                 "invalid_args",
                 "Yêu cầu không còn hợp lệ với cấu hình hiện tại của doanh nghiệp.",
             )
-        self._api_attempts = 0
         resp = self._call(endpoint, args)
         if not resp.ok:
-            return self._with_attempts(self._from_error(ctx, endpoint, args, resp))
+            return self._from_error(ctx, endpoint, args, resp)
         written, error = self._parse(endpoint, resp)
-        return self._with_attempts(error or self._written(written))
+        return error or self._written(written)
 
     def _written(self, written: WriteResult) -> ToolResult:
         data = written.model_dump(mode="json", exclude_none=True)
@@ -221,7 +206,9 @@ class ToolService:
         )
 
     # ------------------------------------------------------------------ lỗi + xác minh
-    def _from_error(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, resp: ApiResponse) -> ToolResult:
+    def _from_error(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, resp: ApiResponse
+    ) -> ToolResult:
         if resp.unavailable:
             return tool_result(
                 "api_unavailable",
@@ -232,7 +219,9 @@ class ToolService:
         if code == ErrorCode.NOT_FOUND_OR_MISMATCH and ENDPOINTS[endpoint].identity:
             return self._not_verified(ctx, endpoint, args)
         if code == ErrorCode.SLOT_UNAVAILABLE:
-            alternatives = (resp.details or {}).get("alternatives", [])[:MAX_ALTERNATIVES]
+            alternatives = (resp.details or {}).get("alternatives", [])[
+                :MAX_ALTERNATIVES
+            ]
             return tool_result(
                 "slot_unavailable",
                 resp.message,
@@ -252,7 +241,9 @@ class ToolService:
     def _attempts_left(self, ctx: TurnContext) -> int:
         return self.guard.attempts_left(ctx, self.meta.max_failed_verifications)
 
-    def _record(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, *, verified: bool):
+    def _record(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel, *, verified: bool
+    ):
         return self.guard.record(
             ctx,
             str(endpoint),
@@ -261,7 +252,9 @@ class ToolService:
             limit=self.meta.max_failed_verifications,
         )
 
-    def _not_verified(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def _not_verified(
+        self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel
+    ) -> ToolResult:
         left = self._record(ctx, endpoint, args, verified=False)
         if left == 0:
             return self._locked()

@@ -6,11 +6,10 @@ pending -> approved | edited | rejected; `delivered` marks that the customer has
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -42,13 +41,12 @@ class Review:
     created_at: str = ""
     decided_at: str = ""
     delivered: bool = False
-    citations: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-_COLUMNS = [f for f in Review.__dataclass_fields__ if f != "citations"] + ["citations_json"]
+_COLUMNS = [f for f in Review.__dataclass_fields__]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS reviews (
@@ -65,8 +63,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     staff_note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     decided_at TEXT NOT NULL DEFAULT '',
-    delivered INTEGER NOT NULL DEFAULT 0,
-    citations_json TEXT NOT NULL DEFAULT '[]'
+    delivered INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_reviews_ws_status ON reviews (workspace_id, status);
 CREATE INDEX IF NOT EXISTS idx_reviews_session ON reviews (workspace_id, session_id);
@@ -88,29 +85,18 @@ class ReviewStore:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(_SCHEMA)
-            cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(reviews)").fetchall()}
-            if "citations_json" not in cols:
-                self._conn.execute("ALTER TABLE reviews ADD COLUMN citations_json TEXT NOT NULL DEFAULT '[]'")
 
     def _row(self, row: sqlite3.Row | None) -> Review | None:
         if row is None:
             return None
         data = dict(row)
         data["delivered"] = bool(data["delivered"])
-        raw_cites = data.pop("citations_json", "[]")
-        try:
-            parsed_cites = json.loads(raw_cites) if raw_cites else []
-            data["citations"] = parsed_cites if isinstance(parsed_cites, list) else []
-        except (TypeError, ValueError):
-            data["citations"] = []
         return Review(**data)
 
     def create(self, review: Review) -> Review:
         review.created_at = review.created_at or _now()
         values = review.to_dict()
         values["delivered"] = int(review.delivered)
-        cites = values.pop("citations", [])
-        values["citations_json"] = json.dumps(cites or [], ensure_ascii=False)
         with self._lock, self._conn:
             self._conn.execute(
                 f"INSERT OR IGNORE INTO reviews ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' for _ in _COLUMNS)})",
@@ -120,10 +106,14 @@ class ReviewStore:
 
     def get(self, review_id: str) -> Review | None:
         with self._lock:
-            row = self._conn.execute("SELECT * FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
+            row = self._conn.execute(
+                "SELECT * FROM reviews WHERE review_id = ?", (review_id,)
+            ).fetchone()
         return self._row(row)
 
-    def list(self, workspace_id: str, status: str | None = None, limit: int = 50) -> list[Review]:
+    def list(
+        self, workspace_id: str, status: str | None = None, limit: int = 50
+    ) -> list[Review]:
         sql, args = "SELECT * FROM reviews WHERE workspace_id = ?", [workspace_id]
         if status:
             sql += " AND status = ?"
@@ -144,8 +134,7 @@ class ReviewStore:
         """Record the decision. Succeeds only while the record is still `pending` (prevents double review)."""
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "UPDATE reviews SET status = ?, final_reply = ?, staff_note = ?, decided_at = ? "
-                "WHERE review_id = ? AND status = ?",
+                "UPDATE reviews SET status = ?, final_reply = ?, staff_note = ?, decided_at = ? WHERE review_id = ? AND status = ?",
                 (
                     status.value,
                     final_reply,
@@ -161,8 +150,7 @@ class ReviewStore:
         """Approved replies the customer has not received yet; marked as delivered once fetched."""
         with self._lock, self._conn:
             rows = self._conn.execute(
-                "SELECT * FROM reviews WHERE workspace_id = ? AND session_id = ? "
-                "AND status != ? AND delivered = 0 ORDER BY decided_at",
+                "SELECT * FROM reviews WHERE workspace_id = ? AND session_id = ? AND status != ? AND delivered = 0 ORDER BY decided_at",
                 (workspace_id, session_id, ReviewStatus.PENDING.value),
             ).fetchall()
             ids = [r["review_id"] for r in rows]

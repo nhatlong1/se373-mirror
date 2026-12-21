@@ -4,19 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import yaml
 
-from core.config import (
-    BRAND_VOICE_FILE,
-    DEFAULT_BRAND_VOICE,
-    META_FILE_NAME,
-    ConfigError,
-    load_policy,
-    workspace_config_dir,
-    workspace_file,
-)
 from schemas.reply_review import (
     ExtractedBrandVoiceRules,
     ExtractedPolicyRules,
@@ -24,6 +17,9 @@ from schemas.reply_review import (
     ReviewContext,
 )
 from utils.text import fold
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_MOCK_DATA_DIR = _REPO_ROOT / "mock_apis" / "data"
 
 SAFE_FALLBACK_REPLY = (
     "Dạ hiện tại em chưa thể xác nhận chính xác thông tin để phản hồi ngay cho yêu cầu này ạ. "
@@ -104,82 +100,47 @@ def parse_brand_voice_spec(markdown_text: str) -> BrandVoiceSpec:
     )
 
 
+@lru_cache(maxsize=64)
 def load_workspace_meta_summary(workspace_id: str) -> dict[str, Any]:
-    """Load workspace metadata dynamically via `load_workspace` (`/meta` API or `meta.json`), scaling to any workspace.
-
-    Read on every call (no lru_cache): a /meta re-synced on the portal applies to the next review, no restart.
-    """
+    """Load workspace metadata dynamically via `load_workspace` (`/meta` API or `meta.json`), scaling to any workspace."""
     try:
         from tools.workspace import load_workspace
 
-        return load_workspace(workspace_id).meta.model_dump(mode="json")
-    except Exception:  # noqa: BLE001 - a broken/absent workspace must not break the reviewer
-        try:
-            path = workspace_file(workspace_id, META_FILE_NAME)
-            if path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    return data
-        except (ConfigError, OSError, ValueError):
-            pass
-    return {"workspace_id": workspace_id}
-
-
-def load_workspace_meta_summary_offline(workspace_id: str) -> dict[str, Any]:
-    """Read another workspace's metadata without making any network HTTP call.
-
-    Uses the in-memory `tools.workspace._loaded` cache first, then local `meta.json`, then
-    `minimal_meta` (same offline-friendly pattern as `tools.workspace.known_workspace_names`).
-    Prevents one unreachable tenant's Business API from stalling every other tenant's reviews.
-    """
-    try:
-        from tools.workspace import _loaded, _local_meta_or_minimal
-
-        if workspace_id in _loaded:
-            return _loaded[workspace_id].meta.model_dump(mode="json")
-        meta = _local_meta_or_minimal(workspace_id)
-        if meta is not None:
-            return meta.model_dump(mode="json")
+        meta = load_workspace(workspace_id).meta
+        return meta.model_dump(mode="json")
     except Exception:  # noqa: BLE001
-        pass
-    try:
-        path = workspace_file(workspace_id, META_FILE_NAME)
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except (ConfigError, OSError, ValueError):
-        pass
+        meta_path = _MOCK_DATA_DIR / workspace_id / "meta.json"
+        if meta_path.exists():
+            try:
+                return json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001, S110
+                pass
     return {"workspace_id": workspace_id}
 
 
-def load_workspace_policy(workspace_id: str, *, include_meta: bool = True) -> dict[str, Any]:
-    """Load `policy.yaml` (with `/meta` attached when `include_meta=True`) in read-only mode for any `workspace_id`.
+@lru_cache(maxsize=64)
+def load_workspace_policy(workspace_id: str) -> dict[str, Any]:
+    """Load `policy.yaml` (with fallback to `policy.json` and `/meta`) in read-only mode for any `workspace_id`."""
+    ws_dir = _MOCK_DATA_DIR / workspace_id
+    yaml_path = ws_dir / "policy.yaml"
+    json_path = ws_dir / "policy.json"
 
-    Unknown / not-yet-provisioned ids (e.g. a test id) give `{}` instead of raising.
-    """
     data: dict[str, Any] = {}
-    if include_meta:
-        meta_summary = load_workspace_meta_summary(workspace_id)
-        if meta_summary:
-            data["workspace_meta"] = meta_summary
-    json_path = None
-    try:
-        json_path = workspace_file(workspace_id, "policy.json")
-    except ConfigError:
-        json_path = None
-    if json_path is not None and json_path.is_file():
+    meta_summary = load_workspace_meta_summary(workspace_id)
+    if meta_summary:
+        data["workspace_meta"] = meta_summary
+    if json_path.exists():
         try:
-            loaded = json.loads(json_path.read_text(encoding="utf-8"))
+            data.update(json.loads(json_path.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001, S110
+            pass
+    if yaml_path.exists():
+        try:
+            loaded = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 data.update(loaded)
-        except (OSError, ValueError):
+        except Exception:  # noqa: BLE001, S110
             pass
-    try:
-        policy = load_policy(workspace_id)
-    except ConfigError:
-        policy = {}
-    data.update(policy)
     return data
 
 
@@ -227,8 +188,16 @@ def _extract_policy_from_dict(policy: dict[str, Any]) -> ExtractedPolicyRules:
     deposit_refund = policy.get("deposit_refund")
     if isinstance(deposit_refund, dict):
         tiers = [t for t in (deposit_refund.get("tiers") or []) if isinstance(t, dict)]
-        nonzero_days = [int(t["min_days"]) for t in tiers if "min_days" in t and int(t.get("refund_percent", 0)) > 0]
-        full_days = [int(t["min_days"]) for t in tiers if "min_days" in t and int(t.get("refund_percent", 0)) >= 100]
+        nonzero_days = [
+            int(t["min_days"])
+            for t in tiers
+            if "min_days" in t and int(t.get("refund_percent", 0)) > 0
+        ]
+        full_days = [
+            int(t["min_days"])
+            for t in tiers
+            if "min_days" in t and int(t.get("refund_percent", 0)) >= 100
+        ]
         if nonzero_days:
             min_days_any = min(nonzero_days)
         if full_days:
@@ -262,9 +231,7 @@ def extract_policy_rules(
     llm: Any = None,
     session_id: str = "",
 ) -> ExtractedPolicyRules:
-    """Extract `ExtractedPolicyRules` from `policy.yaml` (via one LLM call when `llm` is available)
-    and cache across the session.
-    """
+    """Extract `ExtractedPolicyRules` from `policy.yaml` (via one LLM call when `llm` is available) and cache across the session."""
     pol = policy if policy is not None else load_workspace_policy(workspace_id)
     if not pol:
         return ExtractedPolicyRules()
@@ -289,11 +256,15 @@ def extract_policy_rules(
             structured_llm = llm.with_structured_output(ExtractedPolicyRules)
             # `/meta` (added by load_workspace_policy) holds no extractable rule: only the policy itself is sent.
             policy_only = {k: v for k, v in pol.items() if k != "workspace_meta"}
-            policy_yaml_text = yaml.safe_dump(policy_only, allow_unicode=True, sort_keys=False, width=1000)
+            policy_yaml_text = yaml.safe_dump(
+                policy_only, allow_unicode=True, sort_keys=False, width=1000
+            )
             extracted = structured_llm.invoke(
                 [
                     SystemMessage(content=POLICY_EXTRACTION_SYSTEM_PROMPT),
-                    HumanMessage(content=f"<policy_yaml>\n{policy_yaml_text}</policy_yaml>"),
+                    HumanMessage(
+                        content=f"<policy_yaml>\n{policy_yaml_text}</policy_yaml>"
+                    ),
                 ]
             )
             if isinstance(extracted, dict):
@@ -326,7 +297,8 @@ def extract_policy_rules(
                         else extracted.complaint_window_hours
                     ),
                     forbid_unapproved_money_promises=(
-                        base_rules.forbid_unapproved_money_promises or extracted.forbid_unapproved_money_promises
+                        base_rules.forbid_unapproved_money_promises
+                        or extracted.forbid_unapproved_money_promises
                     ),
                 )
                 _SESSION_POLICY_CACHE[ws_cache_key] = merged
@@ -340,28 +312,19 @@ def extract_policy_rules(
     return base_rules
 
 
+@lru_cache(maxsize=64)
 def load_workspace_brand_voice(workspace_id: str) -> str:
-    """Load `brand_voice.md` in read-only mode for any `workspace_id`.
-
-    Read on every call (no lru_cache): a portal change of the voice guide applies to the next review.
-    A workspace folder without brand_voice.md yet gets the platform default voice; anything else gets "".
-    """
-    try:
-        path = workspace_file(workspace_id, BRAND_VOICE_FILE)
-    except ConfigError:
-        return ""
-    if path.is_file():
-        try:
-            text = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            return ""
-        if text:
-            return text
-    try:
-        if workspace_config_dir().joinpath(workspace_id).is_dir():
-            return DEFAULT_BRAND_VOICE
-    except OSError:
-        pass
+    """Load `brand_voice.md` in read-only mode for any `workspace_id`."""
+    candidates = [
+        _MOCK_DATA_DIR / workspace_id / "brand_voice.md",
+        Path("mock_apis/data") / workspace_id / "brand_voice.md",
+    ]
+    for p in candidates:
+        if p.exists():
+            try:
+                return p.read_text(encoding="utf-8")
+            except Exception:  # noqa: BLE001, S110
+                pass
     return ""
 
 
@@ -398,10 +361,12 @@ def extract_brand_voice_rules(
     llm: Any = None,
     session_id: str = "",
 ) -> ExtractedBrandVoiceRules:
-    """Extract `ExtractedBrandVoiceRules` from `brand_voice.md` (via one LLM call when `llm` is available)
-    and cache across the session.
-    """
-    md_text = brand_voice if brand_voice is not None else load_workspace_brand_voice(workspace_id)
+    """Extract `ExtractedBrandVoiceRules` from `brand_voice.md` (via one LLM call when `llm` is available) and cache across the session."""
+    md_text = (
+        brand_voice
+        if brand_voice is not None
+        else load_workspace_brand_voice(workspace_id)
+    )
     spec = parse_brand_voice_spec(md_text)
     base_rules = ExtractedBrandVoiceRules(
         polite_words=sorted(spec.polite_words),
@@ -432,7 +397,9 @@ def extract_brand_voice_rules(
             extracted = structured_llm.invoke(
                 [
                     SystemMessage(content=BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT),
-                    HumanMessage(content=f"<brand_voice_md>\n{md_text.strip()}\n</brand_voice_md>"),
+                    HumanMessage(
+                        content=f"<brand_voice_md>\n{md_text.strip()}\n</brand_voice_md>"
+                    ),
                 ]
             )
             if isinstance(extracted, dict):
@@ -445,11 +412,17 @@ def extract_brand_voice_rules(
 
             if isinstance(extracted, ExtractedBrandVoiceRules):
                 polite_w = sorted(
-                    {w.strip().lower() for w in [*base_rules.polite_words, *extracted.polite_words] if w.strip()}
+                    {
+                        w.strip().lower()
+                        for w in [*base_rules.polite_words, *extracted.polite_words]
+                        if w.strip()
+                    }
                 )
                 polite_p = list(
                     dict.fromkeys(
-                        p.strip().lower() for p in [*base_rules.polite_phrases, *extracted.polite_phrases] if p.strip()
+                        p.strip().lower()
+                        for p in [*base_rules.polite_phrases, *extracted.polite_phrases]
+                        if p.strip()
                     )
                 )
                 forb = list(
@@ -466,8 +439,12 @@ def extract_brand_voice_rules(
                     polite_words=polite_w,
                     polite_phrases=polite_p,
                     forbidden_phrases=forb,
-                    min_chars=extracted.min_chars if extracted.min_chars is not None else base_rules.min_chars,
-                    max_chars=extracted.max_chars if extracted.max_chars is not None else base_rules.max_chars,
+                    min_chars=extracted.min_chars
+                    if extracted.min_chars is not None
+                    else base_rules.min_chars,
+                    max_chars=extracted.max_chars
+                    if extracted.max_chars is not None
+                    else base_rules.max_chars,
                 )
                 _SESSION_BRAND_VOICE_CACHE[ws_cache_key] = merged
                 _SESSION_BRAND_VOICE_CACHE[cache_key] = merged
@@ -546,7 +523,8 @@ def _policy_for_llm(policy: dict[str, Any]) -> str:
                     if isinstance(loc, dict)
                 ],
                 "services": [
-                    f"{svc.get('label')}" + (f" ({svc['note']})" if svc.get("note") else "")
+                    f"{svc.get('label')}"
+                    + (f" ({svc['note']})" if svc.get("note") else "")
                     for svc in services
                     if isinstance(svc, dict)
                 ],
@@ -577,7 +555,11 @@ def build_revision_prompt(ctx: ReviewContext, review: ReplyReview) -> str:
         for idx, f in enumerate(review.findings, 1)
     )
     voice = ctx.extracted_brand_voice
-    voice_text = _compact_json(voice.model_dump(exclude_none=True)) if voice is not None else ctx.brand_voice.strip()
+    voice_text = (
+        _compact_json(voice.model_dump(exclude_none=True))
+        if voice is not None
+        else ctx.brand_voice.strip()
+    )
     return (
         f"<customer_message>\n{ctx.customer_message}\n</customer_message>\n"
         f"<brand_voice>{voice_text}</brand_voice>\n"

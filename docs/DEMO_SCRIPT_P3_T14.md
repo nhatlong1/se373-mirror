@@ -112,8 +112,6 @@ Latency tham khảo (cùng câu hỏi, keep-alive, 3 lần/median):
 
 - Tab **Đánh giá** → danh sách eval runs + chi tiết một run.
 
-> Tab này đã gỡ khỏi giao diện portal ở #94; ảnh dưới là bản lúc demo P3-T14.
-
 ![Eval tab](evidence/p3-t14/08-eval-tab.png)
 
 ## 8. Staff Inbox — trace theo ticket

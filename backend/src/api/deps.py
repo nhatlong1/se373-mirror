@@ -187,14 +187,12 @@ def require_portal_owner(
     user: Annotated[User, Depends(get_current_user)],
     auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
 ) -> User:
-    """Ensure caller is an authenticated business owner OF THIS workspace.
+    """Ensure caller is an authenticated business owner with access to the workspace.
 
-    Enforces portal access rules (the portal holds config, knowledge base and traces):
+    Enforces portal access rules:
     - Blocks unauthenticated access (401 Unauthorized).
     - Blocks staff and customer accounts from accessing the portal (403 Forbidden).
     - Rejects cross-workspace access (403 Forbidden).
-    - Rejects an owner account that is bound to this workspace only as staff (403 Forbidden): the role
-      is checked per workspace (user_workspaces.role), not only the account's global role.
     """
     if user.role != UserRole.OWNER:
         raise ForbiddenError(
@@ -204,19 +202,11 @@ def require_portal_owner(
             )
         )
 
-    workspace_role = auth_service.workspace_role(user, tenant.workspace_id)
-    if workspace_role is None:
+    if not auth_service.check_workspace_access(user, tenant.workspace_id):
         raise ForbiddenError(
             detail=(
                 f"Truy cập chéo workspace bị từ chối: Tài khoản '{user.username}' "
                 f"không có quyền truy cập trên workspace '{tenant.workspace_id}'."
-            )
-        )
-    if workspace_role != UserRole.OWNER.value:
-        raise ForbiddenError(
-            detail=(
-                f"Quyền truy cập bị từ chối: Tài khoản '{user.username}' chỉ là '{workspace_role}' "
-                f"của workspace '{tenant.workspace_id}'. Portal chỉ dành cho chủ doanh nghiệp."
             )
         )
 

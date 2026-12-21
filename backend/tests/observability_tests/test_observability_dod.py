@@ -52,7 +52,9 @@ def list_available_slots(date: str, service_type: str = "pt_session") -> list[st
 
 
 @tool
-def create_booking(customer_name: str, phone: str, slot: str, service_type: str) -> dict[str, Any]:
+def create_booking(
+    customer_name: str, phone: str, slot: str, service_type: str
+) -> dict[str, Any]:
     """Create a new service booking."""
     return {
         "booking_id": "BK-NEW-99",
@@ -161,7 +163,9 @@ def lookup_node(state: AgentState, config=None) -> dict[str, Any]:
 
 
 def send_node(state: AgentState) -> dict[str, Any]:
-    return {"final_reply": "Dạ, Mộc Miên / Gym Center đã xử lý thông tin cho quý khách ạ."}
+    return {
+        "final_reply": "Dạ, Mộc Miên / Gym Center đã xử lý thông tin cho quý khách ạ."
+    }
 
 
 def build_mock_graph():
@@ -288,7 +292,10 @@ def test_dod_token_and_latency_reporting(test_env):
     token_usage = trace["token_usage"]
     assert token_usage["prompt_tokens"] > 0
     assert token_usage["completion_tokens"] > 0
-    assert token_usage["total_tokens"] == token_usage["prompt_tokens"] + token_usage["completion_tokens"]
+    assert (
+        token_usage["total_tokens"]
+        == token_usage["prompt_tokens"] + token_usage["completion_tokens"]
+    )
     assert token_usage["estimated_cost_usd"] > 0.0
 
 
@@ -341,7 +348,7 @@ def test_dod_pii_and_secret_masking(test_env):
     assert "[REDACTED_CARD]" in content or "[TÀI KHOẢN]" in content
     assert "[REDACTED_OTP]" in content or "[BÍ MẬT]" in content
     assert "[REDACTED_PASSWORD]" in content or "[BÍ MẬT]" in content
-    assert "[REDACTED_SECRET]" in content or "[BÍ MẬT]" in content
+    assert "[REDACTED_SECRET]" in content
 
 
 # ==============================================================================
@@ -379,11 +386,15 @@ def test_dod_multi_tenant_workspace_isolation(test_env):
     assert os.path.exists(gym_file)
 
     # Owner can read own traces
-    florist_traces = get_workspace_traces("moc-mien-florist", "moc-mien-florist", base_dir=test_env)
+    florist_traces = get_workspace_traces(
+        "moc-mien-florist", "moc-mien-florist", base_dir=test_env
+    )
     assert len(florist_traces) == 1
     assert florist_traces[0]["workspace_id"] == "moc-mien-florist"
 
-    gym_traces = get_workspace_traces("iron-viet-fitness", "iron-viet-fitness", base_dir=test_env)
+    gym_traces = get_workspace_traces(
+        "iron-viet-fitness", "iron-viet-fitness", base_dir=test_env
+    )
     assert len(gym_traces) == 1
     assert gym_traces[0]["workspace_id"] == "iron-viet-fitness"
 

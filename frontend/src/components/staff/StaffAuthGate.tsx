@@ -1,17 +1,11 @@
 "use client";
-import { AlertTriangle } from "lucide-react";
-import { BizCareIcon } from "@/components/ui/BizCareIcon";
+import { AlertTriangle, Leaf } from "lucide-react";
 
 import React, { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
 import { Spinner } from "@/components/ui/Spinner";
 import { STAFF_UI_TEXT } from "@/config/constants";
-import {
-  DEMO_ACCOUNTS,
-  getDemoAccountPassword,
-  isDemoAccountsEnabled,
-} from "@/config/demoAccounts";
 import { authService } from "@/services/authService";
 import { User, WorkspaceInfo } from "@/types/auth";
 
@@ -53,7 +47,7 @@ export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
     <AuroraBackground className="grid min-h-screen place-items-center px-4 py-10" contentClassName="w-full">
       <div className="mx-auto w-full max-w-sm">
         <div className="mb-6 flex items-center gap-2.5">
-          <BizCareIcon className="h-6 w-6 shrink-0" />
+          <Leaf className="h-5 w-5 text-accent" aria-hidden="true" />
           <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
         </div>
 
@@ -118,41 +112,6 @@ export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
               STAFF_UI_TEXT.LOGIN_BUTTON
             )}
           </Button>
-
-          {isDemoAccountsEnabled() && (
-            <div className="space-y-2 border-t border-edgeHair pt-3">
-              <div className="text-[11px] font-semibold text-ink-soft">
-                Chọn nhanh tài khoản mẫu (Demo)
-              </div>
-              <div className="space-y-1.5">
-                {DEMO_ACCOUNTS.filter((acc) => acc.role === "staff" || acc.role === "owner").map(
-                  (acc) => (
-                    <button
-                      key={acc.username}
-                      type="button"
-                      disabled={isLoading}
-                      onClick={() => {
-                        setUsername(acc.username);
-                        setPassword(getDemoAccountPassword());
-                        setError(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-edgeHair bg-surface-subtle px-2.5 py-2 text-left text-xs motion-safe:transition-colors hover:border-accent/50 hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold text-ink">{acc.label}</div>
-                        <div className="truncate text-[10.5px] text-ink-mute">
-                          <code className="font-mono text-ink-soft">{acc.username}</code> · {acc.workspaceLabel}
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded-full border border-edgeHair bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-soft">
-                        {acc.role === "owner" ? "Owner" : "Staff"}
-                      </span>
-                    </button>
-                  )
-                )}
-              </div>
-            </div>
-          )}
         </form>
       </div>
     </AuroraBackground>

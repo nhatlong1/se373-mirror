@@ -57,9 +57,10 @@ class BusinessApiClient:
             cfg = load_agent_config()
             timeout = cfg.tool_timeout_seconds if timeout is None else timeout
             max_retries = cfg.tool_max_retries if max_retries is None else max_retries
-        # Contract v1 §1 (docs/business-api/README.md): the business's key travels in X-Api-Key, never in the URL.
-        headers = {"X-Api-Key": token} if token else None
-        self._http = http_client or httpx.Client(base_url=base_url, timeout=timeout, headers=headers)
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        self._http = http_client or httpx.Client(
+            base_url=base_url, timeout=timeout, headers=headers
+        )
         self.timeout = timeout
         self.max_retries = max_retries
         self.backoff_seconds = backoff_seconds
@@ -147,7 +148,9 @@ def _parse(resp: httpx.Response, attempts: int) -> ApiResponse:
     except ValueError:
         body = None
     if resp.is_success:
-        return ApiResponse(ok=True, status_code=resp.status_code, data=body, attempts=attempts)
+        return ApiResponse(
+            ok=True, status_code=resp.status_code, data=body, attempts=attempts
+        )
     code, message, details = _error_fields(resp.status_code, body)
     return ApiResponse(
         ok=False,

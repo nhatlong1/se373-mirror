@@ -4,6 +4,7 @@
 
 import {
   ALLOWED_STAFF_TRANSITIONS,
+  AgentTraceData,
   StaffTicketDetail,
   StaffTicketDetailResponse,
   StaffTicketSummary,
@@ -276,6 +277,95 @@ const INITIAL_MOCK_TICKETS: StaffTicketDetail[] = [
   },
 ];
 
+const MOCK_TRACES: Record<string, AgentTraceData> = {
+  "run-mm-001": {
+    run_id: "run-mm-001",
+    workspace_id: "moc-mien-florist",
+    conversation_id: "conv-mm-001",
+    started_at: new Date(Date.now() - 36 * 60 * 1000).toISOString(),
+    finished_at: new Date(Date.now() - 35 * 60 * 1000).toISOString(),
+    latency_ms: 1240,
+    tokens_prompt: 420,
+    tokens_completion: 145,
+    ungrounded_facts_count: 0,
+    tools_called: [
+      {
+        name: "get_order",
+        arguments: { phone: "0912345678", order_id: "MM10001" },
+        result_status: "ok",
+      },
+      {
+        name: "create_ticket",
+        arguments: {
+          category: "health_safety",
+          priority: "urgent",
+          summary: "Khách dị ứng phấn hoa sau khi nhận hoa MM10001",
+        },
+        result_status: "done",
+      },
+    ],
+    verified_info: {
+      order_code: "MM10001",
+      customer_phone: "0912 xxx 678",
+      customer_name: "Nguyễn Văn An",
+    },
+  },
+  "run-mm-002": {
+    run_id: "run-mm-002",
+    workspace_id: "moc-mien-florist",
+    conversation_id: "conv-mm-002",
+    started_at: new Date(Date.now() - 121 * 60 * 1000).toISOString(),
+    finished_at: new Date(Date.now() - 120 * 60 * 1000).toISOString(),
+    latency_ms: 980,
+    tokens_prompt: 350,
+    tokens_completion: 110,
+    ungrounded_facts_count: 0,
+    tools_called: [
+      {
+        name: "get_order",
+        arguments: { phone: "0987654321", order_id: "MM10002" },
+        result_status: "ok",
+      },
+      {
+        name: "create_ticket",
+        arguments: {
+          category: "order_problem",
+          priority: "high",
+          summary: "Đơn MM10002 giao trễ 45 phút",
+        },
+        result_status: "done",
+      },
+    ],
+  },
+  "run-iv-001": {
+    run_id: "run-iv-001",
+    workspace_id: "iron-viet-fitness",
+    conversation_id: "conv-iv-001",
+    started_at: new Date(Date.now() - 46 * 60 * 1000).toISOString(),
+    finished_at: new Date(Date.now() - 45 * 60 * 1000).toISOString(),
+    latency_ms: 1150,
+    tokens_prompt: 380,
+    tokens_completion: 120,
+    ungrounded_facts_count: 0,
+    tools_called: [
+      {
+        name: "get_booking",
+        arguments: { phone: "0901234567", booking_id: "BKS20001" },
+        result_status: "ok",
+      },
+      {
+        name: "create_ticket",
+        arguments: {
+          category: "booking_change",
+          priority: "high",
+          summary: "HLV không có mặt ở buổi tập 7h sáng",
+        },
+        result_status: "done",
+      },
+    ],
+  },
+};
+
 // In-memory mutable state for the session
 let mockTickets: StaffTicketDetail[] = [...INITIAL_MOCK_TICKETS];
 
@@ -341,7 +431,11 @@ export function getMockTicketDetail(
   if (!ticket) {
     throw new Error(`Ticket '${ticketId}' not found in workspace '${workspaceId}'`);
   }
-  return { ticket };
+  const trace = ticket.run_id ? MOCK_TRACES[ticket.run_id] : null;
+  return {
+    ticket,
+    agent_trace: trace,
+  };
 }
 
 export function transitionMockTicket(

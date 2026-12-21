@@ -7,7 +7,7 @@ export const CHAT_CONSTANTS = {
   /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
   WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
-  API_TIMEOUT_MS: 1200000,
+  API_TIMEOUT_MS: 120000,
   /** Số ký tự tối đa của một tin khách gửi */
   MAX_MESSAGE_LENGTH: 1000,
   /** Maximum number of messages kept in localStorage */
@@ -35,7 +35,7 @@ export const STAFF_UI_TEXT = {
   LOGIN_TITLE: "Đăng nhập Staff Inbox",
   LOGIN_SUBTITLE: "Dành cho nhân viên CSKH hoặc chủ doanh nghiệp.",
   USERNAME_LABEL: "Tên đăng nhập",
-  PASSWORD_LABEL: "Mật khẩu", // pragma: allowlist secret
+  PASSWORD_LABEL: "Mật khẩu",
   LOGIN_BUTTON: "Đăng nhập",
   LOGGING_IN: "Đang đăng nhập...",
   LOGIN_FAILED: "Đăng nhập thất bại",
@@ -136,11 +136,8 @@ function formatHotline(ws: WorkspaceProfile): string {
 
 /** Tin nhắn đầu tiên của mỗi hội thoại: nói rõ là trợ lý AI và cách gặp nhân viên (yêu cầu của đề tài) */
 export function buildWelcomeMessage(ws: WorkspaceProfile): string {
-  const contacts: string[] = [];
-  if (ws.hotline) contacts.push(`gọi hotline ${formatHotline(ws)}`);
-  if (ws.zalo) contacts.push(`nhắn Zalo ${ws.zalo}`);
-  const contactPart = contacts.length ? ` hoặc ${contacts.join(" / ")}` : "";
-  return `${ws.greeting} Khi cần gặp nhân viên, anh/chị bấm nút "${UI_TEXT.TALK_TO_HUMAN}" ở đầu khung chat${contactPart} ạ.`;
+  const hotlinePart = ws.hotline ? ` hoặc gọi hotline ${formatHotline(ws)}` : "";
+  return `${ws.greeting} Khi cần gặp nhân viên, anh/chị bấm nút "${UI_TEXT.TALK_TO_HUMAN}" ở đầu khung chat${hotlinePart} ạ.`;
 }
 
 /** Câu hướng dẫn khi khách bấm "Gặp nhân viên" (chỉ dùng kênh liên hệ của đúng workspace) */

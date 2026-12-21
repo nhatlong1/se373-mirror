@@ -5,19 +5,17 @@ STRICT CONSTRAINT: No regular expressions are used in this module.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import Field, field_validator
 
+from business_api.contract import RequestType
 from core.base_schema import BaseSchema
 from core.config import (
     MAX_ALLOWED_DOMAINS,
     MAX_BRAND_VOICE_CHARS,
     MAX_GREETING_CHARS,
-    ReviewTrigger,
     StaffHours,
-    validate_business_api_url,
 )
 
 # de_tai_03 §1.5: the greeting must tell the customer they are talking to an AI assistant.
@@ -91,9 +89,6 @@ def normalize_domain(raw: str) -> str:
     return d
 
 
-WidgetThemeMode = Literal["light", "dark"]
-
-
 # ---------------------------------------------------------------------------------------------- S6 assistant
 class AssistantConfig(BaseSchema):
     """S6: what the owner sets for the assistant. Lives in widget.json, brand_voice.md and agent.yaml."""
@@ -102,7 +97,6 @@ class AssistantConfig(BaseSchema):
     greeting: str = Field(..., min_length=10, max_length=MAX_GREETING_CHARS)
     brand_voice: str = Field(..., min_length=20, max_length=MAX_BRAND_VOICE_CHARS)
     staff_hours: str | None = Field(default=None, description='Giờ nhân viên trực, dạng "08:00-21:00"')
-    widget_theme: WidgetThemeMode = Field(default="light", description='Giao diện widget: "light" hoặc "dark"')
 
     @field_validator("greeting")
     @classmethod
@@ -130,19 +124,19 @@ class AssistantConfigView(BaseSchema):
     greeting: str
     brand_voice: str
     staff_hours: str | None = None
-    widget_theme: WidgetThemeMode = "light"
     greeting_has_ai_notice: bool
 
 
 # ---------------------------------------------------------------------------------------------- S7 business
-def ordered_triggers(triggers: Iterable[ReviewTrigger]) -> list[ReviewTrigger]:
-    """Deduplicated, in the fixed order of ReviewTrigger (the order of the portal checkboxes)."""
-    chosen = set(triggers)
-    return [t for t in ReviewTrigger if t in chosen]
+class ApprovalThreshold(BaseSchema):
+    """policy.yaml request_rules.<type>.auto_approve_max_vnd: requests above it need staff approval (None = always)."""
+
+    request_type: RequestType
+    auto_approve_max_vnd: int | None = Field(default=None, ge=0)
 
 
 class BusinessConfig(BaseSchema):
-    """S7: business info shown to customers + the thresholds and review triggers the owner controls."""
+    """S7: business info shown to customers + the thresholds the owner controls."""
 
     brand_name: str = Field(..., min_length=1, max_length=100)
     hotline: str | None = Field(default=None, max_length=30)
@@ -150,13 +144,7 @@ class BusinessConfig(BaseSchema):
     kb_relevance_threshold: float = Field(..., ge=0.0, le=1.0)
     # Same bounds as profile_retention_days in agent.yaml (core.config.WorkspaceAgentFile; de_tai_03 UC-06: ≤ 90 days)
     profile_retention_days: int = Field(..., ge=1, le=90)
-    # What sends a reply to staff review first (agent.yaml review_triggers); None = keep the stored choice.
-    review_triggers: list[ReviewTrigger] | None = None
-
-    @field_validator("review_triggers")
-    @classmethod
-    def _triggers(cls, value: list[ReviewTrigger] | None) -> list[ReviewTrigger] | None:
-        return None if value is None else ordered_triggers(value)
+    approval_thresholds: list[ApprovalThreshold] = Field(default_factory=list)
 
     @field_validator("hotline")
     @classmethod
@@ -178,7 +166,7 @@ class BusinessConfigView(BaseSchema):
     zalo: str | None = None
     kb_relevance_threshold: float
     profile_retention_days: int
-    review_triggers: list[ReviewTrigger] = Field(default_factory=lambda: list(ReviewTrigger))
+    approval_thresholds: list[ApprovalThreshold] = Field(default_factory=list)
     api_profile: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -278,90 +266,3 @@ class FanpageCheckResult(BaseSchema):
     ok: bool
     checked_at: str
     checks: list[ConnectionCheck]
-
-
-# ---------------------------------------------------------------------------------------------- S7 business API
-class BusinessApiUpdate(BaseSchema):
-    """S7 business API form. The key is write-only: it is sealed server-side and never sent back.
-
-    business_api_token empty means "keep the saved key" (setting a new address); clear_token=True removes it.
-    business_api_url=None disconnects the business's API (the platform falls back to FAQ + tickets).
-    """
-
-    business_api_url: str | None = Field(default=None, max_length=500)
-    business_api_token: str | None = Field(default=None, max_length=1024, repr=False)
-    clear_token: bool = False
-
-    @field_validator("business_api_url")
-    @classmethod
-    def _url(cls, value: str | None) -> str | None:
-        return validate_business_api_url(value)
-
-    @field_validator("business_api_token")
-    @classmethod
-    def _token(cls, value: str | None) -> str | None:
-        if value is None or not value.strip():
-            return None
-        cleaned = value.strip()
-        if any(ch.isspace() for ch in cleaned):
-            raise ValueError("API key không được chứa khoảng trắng")
-        return cleaned
-
-
-class BusinessApiExtraFieldView(BaseSchema):
-    """One business-specific field the create_booking tool adds from /meta `booking.extra_fields`."""
-
-    name: str
-    label: str
-    type: str
-    required: bool = False
-    choices: list[str] | None = None
-    description: str | None = None
-
-
-class BusinessApiCapabilitiesView(BaseSchema):
-    """What the business's /meta enables: which tools UC-03 turns on and how bookings are extended."""
-
-    has_order: bool
-    has_booking: bool
-    has_stock: bool
-    has_product: bool = False
-    request_types: list[str]
-    enabled_tools: list[str]
-    booking_extra_fields: list[BusinessApiExtraFieldView] = Field(default_factory=list)
-
-
-class GenericToolStatus(BaseSchema):
-    """One standard UC-03 tool of Business API Contract v1.0 and whether this workspace has it turned on."""
-
-    name: str  # tool name = endpoint name, e.g. get_order
-    label: str  # short Vietnamese name for the portal
-    endpoint: str  # e.g. "POST /get_order"
-    capability: str  # the /meta group that turns the tool on
-    description: str
-    write: bool = False  # write tools only run after the customer confirms
-    enabled: bool
-    # Why the tool is off: no Business API address, /meta not synced yet, or /meta does not declare its group.
-    reason: Literal["not_connected", "not_synced", "not_declared"] | None = None
-    reason_text: str | None = None
-
-
-class BusinessApiView(BaseSchema):
-    """What the portal may show about the business API link. Has no token field at all, only whether one is saved."""
-
-    connected: bool
-    business_api_url: str | None = None
-    token_saved: bool = False
-    meta_synced: bool = False
-    api_profile: dict[str, Any] = Field(default_factory=dict)
-    capabilities: BusinessApiCapabilitiesView | None = None
-    generic_tools: list[GenericToolStatus] = Field(default_factory=list)
-
-
-class BusinessApiCheckResult(BaseSchema):
-    ok: bool
-    checked_at: str
-    checks: list[ConnectionCheck]
-    capabilities: BusinessApiCapabilitiesView | None = None
-    api_profile: dict[str, Any] = Field(default_factory=dict)
-    generic_tools: list[GenericToolStatus] = Field(default_factory=list)

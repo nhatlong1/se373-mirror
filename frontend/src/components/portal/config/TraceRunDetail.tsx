@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { TraceFlag, TraceNode, TraceRouting, TraceRunDetail as Detail, TraceToolCall } from "@/types/portalConfig";
+import { TraceRunDetail as Detail, TraceToolCall } from "@/types/portalConfig";
 import { StatusPill, formatDateTime, formatNumber, formatUsd } from "./shared";
 import {
   REVIEW_RULE_LABELS,
@@ -17,8 +17,6 @@ const NODE_LABELS: Record<string, string> = {
   load_context: "Nạp ngữ cảnh hội thoại",
   classify: "Phân loại ý định",
   uc01_reply: "Trả lời trực tiếp",
-  fast_reply: "Trả lời nhanh bằng mẫu",
-  multi_intent: "Xử lý lần lượt nhiều yêu cầu",
   uc02: "Trả lời câu hỏi thường gặp có trích dẫn",
   uc03: "Tra cứu & tạo ticket",
   uc08_review: "Kiểm tra bản nháp",
@@ -27,200 +25,6 @@ const NODE_LABELS: Record<string, string> = {
   await_review: "Chờ nhân viên duyệt",
   deliver: "Gửi câu trả lời",
 };
-
-// Where the turn went at each fork (backend: BizCareOrchestrator._route / _after_check_review)
-const ROUTE_LABELS: Record<string, string> = {
-  classify: "Phân loại ý định",
-  uc01_reply: "Trả lời trực tiếp",
-  fast_reply: "Trả lời nhanh bằng mẫu",
-  multi_intent: "Xử lý lần lượt nhiều yêu cầu",
-  uc02: "Hỏi đáp có trích dẫn",
-  uc03: "Tra cứu & tạo ticket",
-  open_review: "Chuyển nhân viên duyệt",
-  deliver: "Gửi cho khách",
-};
-
-// Keys of each step's input / output summary (backend: agents/orchestrator/trace_steps.py)
-const FIELD_LABELS: Record<string, string> = {
-  message: "Tin nhắn",
-  draft: "Bản nháp",
-  reply: "Câu trả lời",
-  primary_intent: "Ý định chính",
-  intents: "Các ý định",
-  route: "Hướng xử lý",
-  missing_fields: "Còn thiếu",
-  sentiment: "Cảm xúc",
-  confidence: "Độ tin cậy",
-  plan_steps: "Số bước kế hoạch",
-  direct_reply: "Tự trả lời",
-  fast_path: "Trả lời nhanh",
-  query: "Câu truy vấn",
-  no_info: "Không có thông tin",
-  reason: "Lý do",
-  attempts: "Số lần thử",
-  chunks: "Số đoạn truy xuất",
-  citations: "Số trích dẫn",
-  tool_calls: "Số lần gọi công cụ",
-  tool_statuses: "Kết quả công cụ",
-  awaiting_confirmation: "Đang chờ khách xác nhận",
-  ungrounded_facts: "Thông tin chưa khớp dữ liệu",
-  workspace_unavailable: "Hệ thống của tiệm tạm lỗi",
-  groups_executed: "Nhóm đã xử lý",
-  verdict: "Kết luận",
-  rounds_used: "Số vòng sửa",
-  findings: "Số lỗi phát hiện",
-  revised: "Đã sửa bản nháp",
-  used_fallback: "Dùng câu trả lời an toàn",
-  needs_staff_review: "Cần nhân viên duyệt",
-  agent_halted: "Đã dừng agent",
-  review_id: "Mã yêu cầu duyệt",
-  decision: "Quyết định",
-  note: "Ghi chú",
-  staff_decision: "Quyết định của nhân viên",
-};
-
-// Tool result statuses that mean the tool did its job (backend: tools/result.py)
-const OK_TOOL_STATUSES = new Set(["ok", "done", "confirmation_required", "pending_approval"]);
-
-export const TRACE_FLAG_LABELS: Record<TraceFlag, { label: string; tone: "warn" | "fail" }> = {
-  staff_review: { label: "Chuyển nhân viên duyệt", tone: "warn" },
-  uc08_blocked: { label: "Bị kiểm duyệt chặn", tone: "fail" },
-  uc08_revised: { label: "Kiểm duyệt đã sửa câu trả lời", tone: "warn" },
-  no_info: { label: "Không có thông tin trong kho", tone: "warn" },
-  tool_failed: { label: "Công cụ trả lỗi", tone: "fail" },
-  retried: { label: "Có gọi lại", tone: "warn" },
-};
-
-export function TraceFlagBadges({ flags }: { flags?: TraceFlag[] }) {
-  if (!flags || flags.length === 0) return null;
-  return (
-    <span className="inline-flex flex-wrap gap-1">
-      {flags.map((f) => {
-        const meta = TRACE_FLAG_LABELS[f];
-        return meta ? <StatusPill key={f} state={meta.tone} label={meta.label} /> : null;
-      })}
-    </span>
-  );
-}
-
-function formatValue(value: unknown): string {
-  if (value === true) return "có";
-  if (value === false) return "không";
-  if (Array.isArray(value)) return value.map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(", ");
-  if (value !== null && typeof value === "object") return JSON.stringify(value);
-  return String(value);
-}
-
-function KeyValues({ title, data }: { title: string; data?: Record<string, unknown> }) {
-  const entries = Object.entries(data ?? {});
-  if (entries.length === 0) return null;
-  return (
-    <div>
-      <div className="text-[10px] font-semibold text-ink-mute mb-1">{title}</div>
-      <dl className="grid grid-cols-[minmax(7rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
-        {entries.map(([k, v]) => (
-          <React.Fragment key={k}>
-            <dt className="text-ink-mute" title={k}>{FIELD_LABELS[k] ?? k}</dt>
-            <dd className="text-ink break-words whitespace-pre-wrap">{formatValue(v)}</dd>
-          </React.Fragment>
-        ))}
-      </dl>
-    </div>
-  );
-}
-
-/** ok | warn (worth a look: staff review, reviewer changed / blocked, no info, tool problem) | fail */
-function stepTone(n: TraceNode): "ok" | "warn" | "fail" {
-  if (n.status === "error") return "fail";
-  if (n.status === "paused") return "warn";
-  const out = n.summary?.output ?? {};
-  const toolStatuses = Array.isArray(out.tool_statuses) ? (out.tool_statuses as string[]) : [];
-  if (out.workspace_unavailable || toolStatuses.some((st) => !OK_TOOL_STATUSES.has(st))) return "fail";
-  if (typeof out.verdict === "string" && out.verdict !== "approve") return "fail";
-  if (
-    out.needs_staff_review ||
-    out.revised ||
-    out.no_info ||
-    out.used_fallback ||
-    (Array.isArray(out.ungrounded_facts) && out.ungrounded_facts.length > 0)
-  ) {
-    return "warn";
-  }
-  return "ok";
-}
-
-const TONE_LABEL = { warn: "Cần xem", fail: "Lỗi" } as const;
-
-function StepItem({
-  index,
-  node,
-  routing,
-  maxLatency,
-}: {
-  index: number;
-  node: TraceNode;
-  routing: TraceRouting[];
-  maxLatency: number;
-}) {
-  const tone = stepTone(node);
-  const hasBody = Boolean(node.summary?.input || node.summary?.output || node.error || routing.length > 0);
-  const [open, setOpen] = useState(tone !== "ok");
-  return (
-    <li
-      className={
-        tone === "fail"
-          ? "rounded-lg border border-status-urgent/40 bg-status-urgent/5"
-          : tone === "warn"
-            ? "rounded-lg border border-status-high/40 bg-status-high/5"
-            : "rounded-lg border border-edgeHair"
-      }
-    >
-      <button
-        type="button"
-        onClick={() => hasBody && setOpen(!open)}
-        aria-expanded={hasBody ? open : undefined}
-        className="grid w-full grid-cols-[1rem_1.5rem_minmax(0,1fr)_7rem_4.5rem] items-center gap-2 px-2 py-1.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-      >
-        <span className="text-ink-mute">{hasBody ? (open ? "▾" : "▸") : ""}</span>
-        <span className="text-ink-mute tabular-nums">{index}.</span>
-        <span className="truncate text-ink">
-          {node.scope === "uc03" && <span className="text-ink-mute">Tra cứu › </span>}
-          {node.scope === "staff_review" && <span className="text-ink-mute">Sau duyệt › </span>}
-          {NODE_LABELS[node.node] ?? "Bước xử lý"}
-          {tone !== "ok" && (
-            <span className="ml-1">
-              <StatusPill state={tone} label={node.status === "paused" ? "chờ duyệt" : TONE_LABEL[tone]} />
-            </span>
-          )}
-        </span>
-        <span className="h-2 rounded-full bg-surface-subtle overflow-hidden">
-          <span
-            className="block h-full bg-accent/80 rounded-full"
-            style={{ width: `${((node.latency_ms ?? 0) / maxLatency) * 100}%` }}
-          />
-        </span>
-        <span className="text-right tabular-nums text-ink-mute">
-          {node.latency_ms !== undefined ? `${node.latency_ms} ms` : ""}
-        </span>
-      </button>
-      {open && hasBody && (
-        <div className="space-y-2 border-t border-edgeHair px-3 py-2 pl-9">
-          <div className="grid gap-3 md:grid-cols-2">
-            <KeyValues title="Đầu vào" data={node.summary?.input} />
-            <KeyValues title="Kết quả" data={node.summary?.output} />
-          </div>
-          {node.error && <div className="font-mono text-[11px] text-status-urgent">{node.error}</div>}
-          {routing.map((r, i) => (
-            <div key={i} className="text-xs text-ink-soft">
-              <span className="font-semibold text-ink">→ Rẽ sang: {ROUTE_LABELS[r.route] ?? r.route}</span>
-              <span className="text-ink-mute"> · {r.reason}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </li>
-  );
-}
 
 // P3-T12: result of the send_message tool call on Messenger
 const DELIVERY_LABEL: Record<string, string> = {
@@ -263,21 +67,14 @@ function Section({ title, badge, children }: { title: string; badge?: string; ch
 }
 
 function ToolCallCard({ call }: { call: TraceToolCall }) {
-  const output = (call.output && typeof call.output === "object" ? call.output : {}) as {
-    status?: string;
-    attempts?: number;
-  };
-  const resultStatus = output.status;
-  const failed = call.status === "error" || (resultStatus !== undefined && !OK_TOOL_STATUSES.has(resultStatus));
-  const retries = typeof output.attempts === "number" && output.attempts > 1 ? output.attempts - 1 : 0;
-  const [open, setOpen] = useState(failed);
+  const [open, setOpen] = useState(false);
+  const failed = call.status === "error";
   return (
     <div className="rounded-lg border border-edgeHair">
       <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" aria-expanded={open}>
         <span className="text-ink-mute">{open ? "▾" : "▸"}</span>
         <span className="font-semibold text-ink" title={call.tool_name}>{toolLabel(call.tool_name)}</span>
-        <StatusPill state={failed ? "fail" : "ok"} label={resultStatus ?? (failed ? "lỗi" : (call.status ?? "ok"))} />
-        {retries > 0 && <StatusPill state="warn" label={`gọi lại ${retries} lần`} />}
+        <StatusPill state={failed ? "fail" : "ok"} label={failed ? "lỗi" : (call.status ?? "ok")} />
         <span className="ml-auto text-ink-mute tabular-nums">{call.latency_ms !== undefined ? `${call.latency_ms} ms` : ""}</span>
       </button>
       {open && (
@@ -310,13 +107,6 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
   const maxNode = Math.max(1, ...detail.nodes.map((n) => n.latency_ms ?? 0));
   const rounds = (detail.reviewer?.rounds ?? []) as Round[];
   const retrieval = detail.retrieval;
-  const routing = detail.routing ?? [];
-  const flags = s.flags ?? [];
-  const firstDraft = rounds[0]?.draft;
-  const finalReply = detail.reviewer?.final_reply;
-  const reviewerChanged = Boolean(firstDraft && finalReply && firstDraft !== finalReply);
-  const docs = retrieval?.documents ?? [];
-  const hasSparse = docs.some((d) => d.sparse_score !== undefined && d.sparse_score !== null);
 
   return (
     <div className="space-y-4 text-sm">
@@ -343,16 +133,6 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
           <span>Lượng xử lý: {formatNumber(detail.tokens.total_tokens)}</span>
           <span>Chi phí ước tính: {formatUsd(detail.tokens.estimated_cost_usd)}</span>
         </div>
-        {flags.length > 0 && (
-          <div
-            role="note"
-            className="flex flex-wrap items-center gap-2 rounded-lg border border-status-high/40 bg-status-high/5 px-3 py-2 text-xs text-ink-soft"
-          >
-            <b className="text-ink">Cần chú ý:</b>
-            <TraceFlagBadges flags={flags} />
-            {detail.review.staff_reason && <span>Lý do chuyển duyệt: {detail.review.staff_reason}</span>}
-          </div>
-        )}
       </header>
 
       <Section title="Tin nhắn & câu trả lời" badge="đã ẩn thông tin cá nhân">
@@ -366,22 +146,25 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
         {detail.nodes.length === 0 ? (
           <div className="text-xs text-ink-mute">Dữ liệu cũ chưa ghi danh sách bước xử lý.</div>
         ) : (
-          <>
-            <p className="mb-2 text-[11px] text-ink-mute">
-              Bấm vào từng bước để xem đầu vào, kết quả và lý do rẽ nhánh. Bước cần chú ý được mở sẵn.
-            </p>
-            <ol className="space-y-1">
-              {detail.nodes.map((n, i) => (
-                <StepItem
-                  key={i}
-                  index={i + 1}
-                  node={n}
-                  maxLatency={maxNode}
-                  routing={n.scope === "uc03" ? [] : routing.filter((r) => r.after === n.node)}
-                />
-              ))}
-            </ol>
-          </>
+          <ol className="space-y-1">
+            {detail.nodes.map((n, i) => (
+              <li key={i} className="grid grid-cols-[1.5rem_minmax(0,1fr)_8rem_4.5rem] items-center gap-2 text-xs">
+                <span className="text-ink-mute tabular-nums">{i + 1}.</span>
+                <span className="truncate text-ink">
+                  {n.scope === "uc03" && <span className="text-ink-mute">Tra cứu › </span>}
+                  {n.scope === "staff_review" && <span className="text-ink-mute">Sau duyệt › </span>}
+                  {NODE_LABELS[n.node] ?? "Bước xử lý"}
+                  {n.status && n.status !== "success" && (
+                    <span className="ml-1"><StatusPill state={n.status === "error" ? "fail" : "warn"} label={n.status} /></span>
+                  )}
+                </span>
+                <span className="h-2 rounded-full bg-surface-subtle overflow-hidden">
+                  <span className="block h-full bg-accent/80 rounded-full" style={{ width: `${((n.latency_ms ?? 0) / maxNode) * 100}%` }} />
+                </span>
+                <span className="text-right tabular-nums text-ink-mute">{n.latency_ms !== undefined ? `${n.latency_ms} ms` : ""}</span>
+              </li>
+            ))}
+          </ol>
         )}
       </Section>
 
@@ -390,81 +173,33 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
       </Section>
 
       {retrieval && (
-        <Section title="Đoạn truy xuất" badge={`${docs.length}`}>
-          {retrieval.query && (
-            <div className="mb-2 text-xs text-ink-soft">
-              <b className="text-ink">Câu truy vấn:</b> {retrieval.query}
-              {retrieval.attempts && retrieval.attempts > 1 ? (
-                <span className="ml-2">
-                  <StatusPill state="warn" label={`trả lời ${retrieval.attempts} lần`} />
-                </span>
-              ) : null}
-            </div>
-          )}
+        <Section title="Đoạn truy xuất">
           {retrieval.no_info && <div className="text-xs mb-2"><StatusPill state="warn" label="Không có thông tin trong kho" /> {retrieval.reason}</div>}
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="text-ink-mute text-left">
-                <tr>
-                  <th className="py-1 font-semibold">Tài liệu</th>
-                  <th className="py-1 font-semibold">Phiên bản</th>
-                  <th className="py-1 font-semibold">Mục</th>
-                  <th className="py-1 font-semibold text-right" title="Thứ hạng sau khi gộp tìm kiếm ngữ nghĩa và từ khóa">Hạng</th>
-                  <th className="py-1 font-semibold text-right" title="Độ tương đồng ngữ nghĩa (cosine)">Cosine</th>
-                  {hasSparse && <th className="py-1 font-semibold text-right">Từ khóa</th>}
-                  <th className="py-1 font-semibold">Trích nguyên văn</th>
+          <table className="w-full text-xs">
+            <thead className="text-ink-mute text-left">
+              <tr>
+                <th className="py-1 font-semibold">Tài liệu</th>
+                <th className="py-1 font-semibold">Phiên bản</th>
+                <th className="py-1 font-semibold">Mục</th>
+                <th className="py-1 font-semibold text-right">Điểm</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(retrieval.documents ?? []).map((d, i) => (
+                <tr key={i} className="border-t border-edgeHair">
+                  <td className="py-1 break-all text-ink" title={d.doc_id}>{d.title || d.section || "Tài liệu"}</td>
+                  <td className="py-1 text-ink-soft">{d.version ? `v${d.version}` : "—"}</td>
+                  <td className="py-1 text-ink-soft">{d.section || "—"}</td>
+                  <td className="py-1 text-right tabular-nums text-ink">{d.score ?? "—"}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {docs.map((d, i) => (
-                  <tr key={i} className="border-t border-edgeHair">
-                    <td className="py-1 break-all text-ink" title={d.doc_id}>
-                      {d.source_url ? (
-                        <a href={d.source_url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
-                          {d.title || d.section || "Tài liệu"}
-                        </a>
-                      ) : (
-                        d.title || d.section || "Tài liệu"
-                      )}
-                    </td>
-                    <td className="py-1 text-ink-soft">{d.version ? `v${d.version}` : "—"}</td>
-                    <td className="py-1 text-ink-soft">
-                      {d.section || "—"}
-                      {d.chunk_index !== undefined && d.chunk_index !== null && (
-                        <span className="text-ink-mute"> · đoạn {d.chunk_index}</span>
-                      )}
-                    </td>
-                    <td className="py-1 text-right tabular-nums text-ink-soft">
-                      {d.fused_rank !== undefined && d.fused_rank !== null ? `#${d.fused_rank + 1}` : "—"}
-                    </td>
-                    <td className="py-1 text-right tabular-nums text-ink">{d.dense_score ?? d.score ?? "—"}</td>
-                    {hasSparse && <td className="py-1 text-right tabular-nums text-ink-soft">{d.sparse_score ?? "—"}</td>}
-                    <td className="py-1 text-ink-soft">
-                      {d.show_quote === false ? "ẩn" : d.show_quote === true ? "hiện" : "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </table>
           {(retrieval.citations ?? []).length > 0 && (
             <ul className="mt-2 space-y-1 text-xs text-ink-soft">
               {(retrieval.citations ?? []).map((c, i) => (
                 <li key={i}>
-                  <b className="text-ink">[{i + 1}]</b>{" "}
-                  {c.source_url ? (
-                    <a href={c.source_url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
-                      {c.title}
-                    </a>
-                  ) : (
-                    c.title
-                  )}{" "}
-                  · {c.section}{" "}
-                  {c.show_quote === false ? (
-                    <i className="text-ink-mute">(đoạn trích bị ẩn theo cài đặt tài liệu)</i>
-                  ) : (
-                    c.quote && <q className="text-ink-mute">{c.quote}</q>
-                  )}
+                  <b className="text-ink">[{i + 1}]</b> {c.title} · {c.section} {c.quote && <q className="text-ink-mute">{c.quote}</q>}
                 </li>
               ))}
             </ul>
@@ -503,18 +238,6 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
             <span>Nhân viên duyệt: {detail.review.staff_status ? <b className="text-ink">{REVIEW_STATUS_LABELS[detail.review.staff_status] ?? "Đã xử lý"}</b> : "không cần"}</span>
             {detail.review.staff_reason && <span>Lý do: {detail.review.staff_reason}</span>}
           </div>
-          {reviewerChanged && (
-            <div className="grid gap-2 md:grid-cols-2">
-              <div className="rounded-lg border border-edgeHair bg-surface-subtle px-3 py-2">
-                <div className="text-[10px] font-semibold text-ink-mute mb-1">Trước kiểm duyệt</div>
-                <div className="text-ink-soft whitespace-pre-wrap">{firstDraft}</div>
-              </div>
-              <div className="rounded-lg border border-status-high/40 bg-status-high/5 px-3 py-2">
-                <div className="text-[10px] font-semibold text-ink-mute mb-1">Sau kiểm duyệt (gửi khách)</div>
-                <div className="text-ink whitespace-pre-wrap">{finalReply}</div>
-              </div>
-            </div>
-          )}
           {rounds.map((r, i) => (
             <div key={i} className="rounded-lg border border-edgeHair p-2 space-y-1">
               <div className="font-semibold text-ink">

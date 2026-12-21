@@ -20,12 +20,18 @@ from business_api.contract import OrderStatus, PaymentStatus, RequestStatus
 from utils.text import contains_phrase, fold, words
 
 # Ba mẫu duy nhất: số tiền có đơn vị, ngày dd/mm(/yyyy), giờ hh:mm / hhhmm / "lúc 9h".
-MONEY = re.compile(r"(\d[\d.,]*)\s*(triệu|tr|nghìn|ngàn|k|đồng|đ|vnd)(?!\w)", re.IGNORECASE)
+MONEY = re.compile(
+    r"(\d[\d.,]*)\s*(triệu|tr|nghìn|ngàn|k|đồng|đ|vnd)(?!\w)", re.IGNORECASE
+)
 DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])")
-TIME = re.compile(r"(?<![\d:])(\d{1,2})[:h](\d{2})(?!\d)|lúc (\d{1,2}) ?(?:h|giờ)(?!\w)")
+TIME = re.compile(
+    r"(?<![\d:])(\d{1,2})[:h](\d{2})(?!\d)|lúc (\d{1,2}) ?(?:h|giờ)(?!\w)"
+)
 SCALE = {"triệu": 1_000_000, "tr": 1_000_000, "nghìn": 1000, "ngàn": 1000, "k": 1000}
 STATUS_KEYS = {"status", "payment_status"}
-IGNORED_KEYS = {"next_step"}  # hướng dẫn cho LLM (vd "không nói là đã huỷ"), không phải dữ liệu
+IGNORED_KEYS = {
+    "next_step"
+}  # hướng dẫn cho LLM (vd "không nói là đã huỷ"), không phải dữ liệu
 
 # Cách khách hay nói về từng trạng thái chuẩn.
 STATUS_PHRASES: dict[str, tuple[str, ...]] = {
@@ -115,54 +121,40 @@ class _Facts:
         self.amounts |= {_amount(n, u) for n, u in MONEY.findall(text)}
         self.dates |= _dates(text)
         self.times |= _times(text)
-        self.tokens += words(fold(text)) + ["|"]  # "|" ngăn hai chuỗi liền nhau ghép thành cụm
+        self.tokens += words(fold(text)) + [
+            "|"
+        ]  # "|" ngăn hai chuỗi liền nhau ghép thành cụm
 
 
-BUDGET_MONEY = re.compile(
-    r"(?:dưới|trên|khoảng|tầm|tối\s*đa|tối\s*thiểu|ngân\s*sách|từ|đến|<=|>=|<|>)\s*" + MONEY.pattern,
-    re.IGNORECASE,
-)
-
-
-def extract_budget_amounts(text: str | None) -> set[int]:
-    """Return VND amounts stated as a budget/filter range (e.g. 'dưới 500k', 'khoảng 500.000đ').
-
-    Does NOT include claimed order/product prices like 'giá 150.000đ phải không?'.
-    """
-    if not text:
-        return set()
-    return {_amount(m.group(1), m.group(2)) for m in BUDGET_MONEY.finditer(text)}
-
-
-def find_ungrounded_facts(
-    reply: str,
-    tool_outputs: Iterable[Any],
-    *,
-    customer_text: str | None = None,
-) -> list[str]:
-    """Information in `reply` that is not in `tool_outputs` (dicts / JSON strings). Empty = fine.
-
-    Budget/filter amounts explicitly stated by the customer (e.g. `"dưới 500k"`) are allowed
-    when `customer_text` is passed.
-    """
+def find_ungrounded_facts(reply: str, tool_outputs: Iterable[Any]) -> list[str]:
+    """Information in `reply` that is not in `tool_outputs` (dicts / JSON strings). Empty = fine."""
     facts = _Facts(tool_outputs)
-    allowed_amounts = facts.amounts | extract_budget_amounts(customer_text)
     day_months = {(d, m) for d, m, _ in facts.dates}
     problems = [
         f"số tiền {number}{unit}"
         for number, unit in MONEY.findall(reply)
-        if _amount(number, unit) not in allowed_amounts
+        if _amount(number, unit) not in facts.amounts
     ]
     for day, month, year in sorted(_dates(reply), key=str):
-        known = (day, month, year) in facts.dates if year else (day, month) in day_months
+        known = (
+            (day, month, year) in facts.dates if year else (day, month) in day_months
+        )
         if not known:
-            problems.append(f"ngày {day:02d}/{month:02d}" + (f"/{year}" if year else ""))
-    problems += [f"giờ {h:02d}:{m:02d}" for h, m in sorted(_times(reply)) if (h, m) not in facts.times]
+            problems.append(
+                f"ngày {day:02d}/{month:02d}" + (f"/{year}" if year else "")
+            )
+    problems += [
+        f"giờ {h:02d}:{m:02d}"
+        for h, m in sorted(_times(reply))
+        if (h, m) not in facts.times
+    ]
     reply_tokens = words(fold(reply))  # so không dấu: 'đã hủy' = 'đã huỷ' = 'da huy'
     for status, phrases in STATUS_PHRASES.items():
         for phrase in phrases:
             said = contains_phrase(reply_tokens, fold(phrase))
-            known = status in facts.statuses or contains_phrase(facts.tokens, fold(phrase))
+            known = status in facts.statuses or contains_phrase(
+                facts.tokens, fold(phrase)
+            )
             if said and not known:
                 problems.append(f"trạng thái '{phrase}'")
     return problems

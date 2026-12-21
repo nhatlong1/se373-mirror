@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from business_api.contract import ENDPOINTS, BusinessMeta, Endpoint, ProductCapability
+from business_api.contract import BusinessMeta, Endpoint
 from tools import (
     ConfirmationGate,
     IdentityGuard,
@@ -77,9 +77,8 @@ def test_tools_follow_capabilities_in_meta():
     assert set(tools_for(meta("moc-mien-florist"))) == all_tools
     assert set(tools_for(meta("iron-viet-fitness"))) == all_tools
     assert set(tools_for(SPA)) == all_tools - {
-        Endpoint.GET_ORDER,
-        Endpoint.LIST_PRODUCTS,
-    }  # spa không có tra đơn, không khai báo danh mục sản phẩm
+        Endpoint.GET_ORDER
+    }  # spa không có tra đơn
 
 
 def test_new_business_needs_only_meta():
@@ -138,35 +137,6 @@ def test_descriptions_use_each_business_wording_and_point_to_the_right_tool():
     florist = tools_for(meta("moc-mien-florist"))
     assert "đơn hoa" in florist["get_order"].description
     assert "TV2001" in florist["get_order"].description
-
-
-def test_product_catalog_tool_follows_meta():
-    florist = tools_for(meta("moc-mien-florist"))
-    props = schema(florist, "list_products")["properties"]
-    assert props["category"]["anyOf"][0]["enum"][:2] == ["bo-hoa", "gio-hop-hoa"]  # nhóm lấy từ /meta
-    assert "hoa tươi" in florist["list_products"].description
-    assert "phí giao hàng" in florist["list_products"].description  # product.note
-    # Hỏi giá / mẫu -> list_products; hỏi còn hàng ở chi nhánh -> check_stock: hai mô tả chỉ sang nhau.
-    assert "list_products" in florist["check_stock"].description
-    assert "check_stock" in florist["list_products"].description
-
-    catalog_only = SPA.model_copy(update={"stock": None, "product": ProductCapability(label="gói liệu trình")})
-    tools = tools_for(catalog_only)
-    assert "list_products" in tools and "check_stock" not in tools
-    assert "gói liệu trình" in tools["list_products"].description
-    assert "check_stock" not in tools["list_products"].description  # không chỉ sang tool tiệm không có
-    assert schema(tools, "list_products")["properties"]["category"]["anyOf"][0]["type"] == "string"
-
-
-def test_list_products_args_are_a_valid_contract_body():
-    args_model = tools_for(meta("iron-viet-fitness"))["list_products"].args_schema
-    args = args_model.model_validate({"query": "whey", "category": "dinh-duong", "max_price_vnd": 2000000})
-    body = args.model_dump(mode="json", exclude_none=True)
-    assert ENDPOINTS[Endpoint.LIST_PRODUCTS].request.model_validate(body).max_price_vnd == 2000000
-    with pytest.raises(ValueError):
-        args_model.model_validate({"category": "khong-co"})  # chỉ nhận nhóm có trong /meta
-    with pytest.raises(ValueError):
-        args_model.model_validate({"max_price_vnd": -1})
 
 
 def test_write_tools_explain_the_confirmation_gate():
