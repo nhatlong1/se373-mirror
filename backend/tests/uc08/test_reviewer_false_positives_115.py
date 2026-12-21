@@ -12,7 +12,7 @@ def test_ke_product_unit_and_name_not_flagged_without_tool_outputs() -> None:
     reviewer = ReviewerAgent(workspace_id="moc-mien-florist")
     draft = (
         "Dạ, để đặt 1 kệ CB01 – Kệ Chia Buồn Tiễn Biệt (1.200.000đ/kệ, cần đặt trước 3 giờ), "
-        "anh/chị cho em xin họ tên và số điện thoại ạ."
+        "anh/chị cho em biết mình cần kệ/vòng hoa chia buồn nào ạ."
     )
     ctx = ReviewContext(
         workspace_id="moc-mien-florist",

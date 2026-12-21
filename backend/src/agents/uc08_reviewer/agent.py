@@ -191,11 +191,16 @@ def _is_product_or_unit_context(draft: str, start: int, end: int) -> bool:
         return False
     before = draft[:start]
     after = draft[end:]
-    # Preceded directly by a slash ("1.200.000đ/kệ") or a quantity number ("1 kệ", "5 kệ")
-    if before.endswith("/") or re.search(r"\d+\s+$", before):
+    # Preceded or followed directly by a slash ("1.200.000đ/kệ", "kệ/vòng hoa") or a quantity ("1 kệ", "5 kệ")
+    if before.endswith("/") or after.startswith("/") or re.search(r"\d+\s+$", before):
+        return True
+    # Preceded by a Vietnamese shopping/selection verb or noun classifier ("cần kệ", "đặt kệ", "mẫu kệ", "các kệ")
+    if re.search(r"(?:cần|đặt|chọn|mua|xem|lấy|mẫu|loại|các|những|một|tặng|gửi)\s+$", before, re.IGNORECASE):
         return True
     # Followed by an alphanumeric SKU/code ("kệ CB01") or a capitalized multi-word product name ("Kệ Chia Buồn")
     if re.match(r"^\s+[A-Z]{2,}\d+\b", after):
+        return True
+    if re.match(r"^\s+(?:hoa|chia\s+buồn|khai\s+trương|chúc\s+mừng|tang)\b", after, re.IGNORECASE):
         return True
     if span[:1].isupper() and re.match(
         r"^\s+[A-ZĐÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴ]", after
