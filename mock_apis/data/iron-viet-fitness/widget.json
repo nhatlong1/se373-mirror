@@ -11,5 +11,6 @@
   "brand_name": "Iron Việt Fitness",
   "assistant_name": "IronBot",
   "greeting": "Dạ, Iron Việt xin chào anh/chị ạ! Em là IronBot, trợ lý AI của phòng tập.",
-  "hotline": "1900 8686 88"
+  "hotline": "1900 8686 88",
+  "widget_theme": "dark"
 }

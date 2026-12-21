@@ -5,6 +5,7 @@ No schema is written for a specific business. What differs between businesses co
     - services, locations     -> enums for service_id, location_id (the LLM can only pick real values)
     - customer_fields         -> create_booking also asks for full name / member code / email
     - extra_fields            -> business-specific fields in create_booking.extra (enum, date, number...)
+    - product.categories      -> enum for list_products.category
 The parameters the LLM fills equal the body of the endpoint of the same name; real writes carry no dry_run (the
 platform itself uses dry_run=true internally when previewing for the customer).
 """
@@ -23,6 +24,7 @@ from business_api.contract import (
     ExtraField,
     FieldType,
     Location,
+    ProductCategory,
 )
 from schemas.ticket import (
     CATEGORY_HINTS,
@@ -84,6 +86,23 @@ class _NeedQueryOrSku(BaseModel):
                 "Cần query (tên sản phẩm) hoặc sku. Hỏi khách muốn tìm gì."
             )
         return self
+
+
+def _category_field(categories: list[ProductCategory]) -> tuple:
+    if not categories:
+        return (str | None, Field(None, description="Nhóm sản phẩm"))
+    names = "; ".join(f"{c.id}: {c.label}" for c in categories)
+    return (
+        choice([c.id for c in categories]) | None,
+        Field(None, description=f"Nhóm sản phẩm ({names}); chỉ điền khi khách hỏi đúng một nhóm"),
+    )
+
+
+def _price_field(edge: str) -> tuple:
+    return (
+        int | None,
+        Field(None, ge=0, description=f"Giá {edge} (VND, số nguyên) khi khách nêu khoảng giá, vd 'dưới 500k': 500000"),
+    )
 
 
 def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
@@ -202,6 +221,28 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
                 Field(None, description="Mã sản phẩm nếu khách nói; có mã thì để trống query"),
             ),
             location_id=_location_field(meta.locations),
+        )
+
+    if meta.product:
+        models[Endpoint.LIST_PRODUCTS] = create_model(
+            "ListProductsArgs",
+            query=(
+                str | None,
+                Field(
+                    None,
+                    description=(
+                        "Từ khoá tên / loại / thành phần sản phẩm khách hỏi, vd 'hồng đỏ', 'whey'; không kèm chữ "
+                        "'giá', 'mẫu'; bỏ trống khi khách chỉ hỏi chung"
+                    ),
+                ),
+            ),
+            category=_category_field(meta.product.categories),
+            sku=(
+                str | None,
+                Field(None, description="Mã sản phẩm nếu khách nói; có mã thì để trống query"),
+            ),
+            min_price_vnd=_price_field("thấp nhất"),
+            max_price_vnd=_price_field("cao nhất"),
         )
     return models
 

@@ -2,6 +2,8 @@
 
 S6  GET/PUT  /portal/assistant            assistant name, greeting (must say AI), brand voice, staff hours
 S7  GET/PUT  /portal/business             business info + relevance / retention / approval thresholds
+    GET/PUT  /portal/business-api         base address + API key (write-only, sealed) of the Business API
+    POST     /portal/business-api/check   call /meta, validate it, and sync it as meta.json
 S8  GET/PUT  /portal/widget               public key + domain allowlist; POST /portal/widget/rotate-key
 S9  GET/PUT/DELETE /portal/fanpage        fanpage id + page token (write-only, sealed server-side)
     POST /portal/fanpage/check | /subscribe | /webhook-self-test
@@ -21,15 +23,25 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 
-from api.deps import get_tenant_context, require_portal_owner
+from api.deps import get_auth_service_dep, get_tenant_context, require_portal_owner
 from core.exceptions import NotFoundError
-from schemas.auth import User
+from schemas.auth import (
+    StaffCreateRequest,
+    StaffDeleteResponse,
+    StaffListResponse,
+    StaffMember,
+    StaffUpdateRequest,
+    User,
+)
 from schemas.common import TenantContext
 from schemas.portal_config import (
     AssistantConfig,
     AssistantConfigView,
+    BusinessApiCheckResult,
+    BusinessApiUpdate,
+    BusinessApiView,
     BusinessConfig,
     BusinessConfigView,
     ConnectionCheck,
@@ -40,6 +52,7 @@ from schemas.portal_config import (
     WidgetConfigView,
 )
 from services import eval_results, fanpage, portal_settings, trace_explorer
+from services.auth import AuthService
 from tools.ticket_service import default_ticket_service
 
 logger = logging.getLogger("bizcare.api.portal")
@@ -47,6 +60,7 @@ router = APIRouter()
 
 Owner = Annotated[User, Depends(require_portal_owner)]
 Tenant = Annotated[TenantContext, Depends(get_tenant_context)]
+AuthSvc = Annotated[AuthService, Depends(get_auth_service_dep)]
 DASHBOARD_MAX_DAYS = 90
 DASHBOARD_TICKET_LIMIT = 1000
 TRACE_LIST_MAX = 1000
@@ -80,6 +94,49 @@ def put_business(payload: BusinessConfig, owner: Owner, tenant: Tenant) -> Busin
     saved = portal_settings.save_business_config(tenant.workspace_id, payload)
     logger.info("Business config of %s updated by %s", tenant.workspace_id, owner.username)
     return saved
+
+
+@router.get(
+    "/business-api",
+    response_model=BusinessApiView,
+    summary="S7: trạng thái kết nối Business API của doanh nghiệp",
+)
+def get_business_api(owner: Owner, tenant: Tenant) -> BusinessApiView:
+    return portal_settings.get_business_api_config(tenant.workspace_id)
+
+
+@router.put(
+    "/business-api",
+    response_model=BusinessApiView,
+    summary="S7: lưu địa chỉ + khoá Business API (khoá được mã hoá phía server)",
+)
+def put_business_api(payload: BusinessApiUpdate, owner: Owner, tenant: Tenant) -> BusinessApiView:
+    saved = portal_settings.save_business_api_config(tenant.workspace_id, payload)
+    # Only the workspace, the owner and the connection state: never the key, never the address.
+    logger.info(
+        "Business API of %s saved by %s (connected=%s, token_saved=%s)",
+        tenant.workspace_id,
+        owner.username,
+        saved.connected,
+        saved.token_saved,
+    )
+    return saved
+
+
+@router.post(
+    "/business-api/check",
+    response_model=BusinessApiCheckResult,
+    summary="S7: kiểm tra /meta của doanh nghiệp và đồng bộ",
+)
+def check_business_api(owner: Owner, tenant: Tenant) -> BusinessApiCheckResult:
+    result = portal_settings.check_and_sync_business_api(tenant.workspace_id)
+    logger.info(
+        "Business API check of %s by %s: ok=%s",
+        tenant.workspace_id,
+        owner.username,
+        result.ok,
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------------------------- S8
@@ -203,3 +260,79 @@ def get_trace(run_id: str, owner: Owner, tenant: Tenant) -> dict[str, Any]:
     if detail is None:
         raise NotFoundError(detail=f"Không có run {run_id} trong workspace {tenant.workspace_id}")
     return detail
+
+
+# --------------------------------------------------------------------------------- Staff Management
+@router.get(
+    "/staff",
+    response_model=StaffListResponse,
+    summary="Liệt kê tài khoản nhân viên thuộc workspace hiện tại",
+)
+def list_portal_staff(
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffListResponse:
+    members = auth_service.list_workspace_staff(tenant.workspace_id)
+    return StaffListResponse(workspace_id=tenant.workspace_id, staff=members)
+
+
+@router.post(
+    "/staff",
+    response_model=StaffMember,
+    status_code=status.HTTP_201_CREATED,
+    summary="Owner tạo tài khoản nhân viên mới gán trực tiếp vào workspace của mình",
+)
+def create_portal_staff(
+    payload: StaffCreateRequest,
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffMember:
+    return auth_service.create_workspace_staff(
+        tenant.workspace_id,
+        username=payload.username,
+        email=payload.email,
+        password=payload.password,
+        full_name=payload.full_name,
+    )
+
+
+@router.patch(
+    "/staff/{user_id}",
+    response_model=StaffMember,
+    summary="Khóa/mở khóa, đổi tên hoặc đặt lại mật khẩu tạm cho nhân viên của workspace",
+)
+def update_portal_staff(
+    user_id: str,
+    payload: StaffUpdateRequest,
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffMember:
+    return auth_service.update_workspace_staff(
+        tenant.workspace_id,
+        user_id,
+        is_active=payload.is_active,
+        password=payload.password,
+        full_name=payload.full_name,
+    )
+
+
+@router.delete(
+    "/staff/{user_id}",
+    response_model=StaffDeleteResponse,
+    summary="Gỡ tài khoản nhân viên khỏi workspace của owner",
+)
+def remove_portal_staff(
+    user_id: str,
+    owner: Owner,
+    tenant: Tenant,
+    auth_service: AuthSvc,
+) -> StaffDeleteResponse:
+    auth_service.remove_workspace_staff(tenant.workspace_id, user_id)
+    return StaffDeleteResponse(
+        status="removed",
+        user_id=user_id,
+        workspace_id=tenant.workspace_id,
+    )

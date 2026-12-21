@@ -105,9 +105,7 @@ def repair_quote(quote: str, answer: str, source_text: str) -> str | None:
     return best
 
 
-def unsupported_numbers(
-    answer: str, supporting_texts: list[str], question: str = ""
-) -> list[str]:
+def unsupported_numbers(answer: str, supporting_texts: list[str], question: str = "") -> list[str]:
     """Return figures in `answer` that do not appear in `supporting_texts` or `question`.
 
     Args:
@@ -151,34 +149,72 @@ def format_sources(sources: list[tuple[int, str, str, str]]) -> str:
     """
     blocks = []
     for i, title, section, text in sources:
-        head = f"[{i}] {title}" + (
-            f" — {section}" if section and section != title else ""
-        )
+        head = f"[{i}] {title}" + (f" — {section}" if section and section != title else "")
         blocks.append(f"{head}\n{text}")
     return "\n\n".join(blocks)
+
+
+def dedupe_citations(
+    citations: list[dict[str, Any]],
+    source_urls: dict[str, str] | None = None,
+    show_quote_map: dict[str, bool] | None = None,
+) -> list[dict[str, Any]]:
+    """Return deduplicated, 1-indexed citation dicts enriched with optional source_url and show_quote.
+
+    When a document has ``show_quote == False``, its verbatim ``quote`` is stripped to ``""``
+    so internal text never leaks in downstream API payloads.
+    """
+    urls = source_urls or {}
+    quote_flags = show_quote_map or {}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for c in citations:
+        doc_id = str(c.get("doc_id") or "")
+        title = str(c.get("title") or doc_id)
+        section = display_section(title, str(c.get("section") or ""))
+        where = " · ".join(x for x in (title, section) if x)
+        if not where or where in seen:
+            continue
+        seen.add(where)
+        url = c.get("source_url") or (urls.get(doc_id) if doc_id else None)
+        if doc_id and doc_id in quote_flags:
+            show_quote = bool(quote_flags[doc_id])
+        elif c.get("show_quote") is not None:
+            show_quote = bool(c["show_quote"])
+        else:
+            show_quote = True
+        out.append(
+            {
+                "index": len(out) + 1,
+                "doc_id": doc_id,
+                "title": title,
+                "section": section,
+                "quote": str(c.get("quote") or "") if show_quote else "",
+                "source_url": str(url) if url else None,
+                "show_quote": show_quote,
+            }
+        )
+    return out
 
 
 def format_citations(citations: list[dict[str, Any]]) -> str:
     """Format deduplicated source citations appended to the customer reply.
 
     Args:
-        citations: Citation dictionaries carrying title, doc_id, and section.
+        citations: Citation dictionaries carrying title, doc_id, section, and optional source_url.
 
     Returns:
         Rendered "Nguồn:" footer, or an empty string when no citation survives.
     """
+    items = dedupe_citations(citations)
+    if not items:
+        return ""
     lines: list[str] = []
-    for c in citations:
-        name = c.get("title") or c.get("doc_id")
-        section = display_section(name or "", c.get("section") or "")
-        where = " · ".join(x for x in (name, section) if x)
-        if where and where not in lines:
-            lines.append(where)
-    return (
-        ("\n\nNguồn:\n" + "\n".join(f"[{i}] {w}" for i, w in enumerate(lines, 1)))
-        if lines
-        else ""
-    )
+    for item in items:
+        where = " · ".join(x for x in (item["title"], item["section"]) if x)
+        suffix = f" ({item['source_url']})" if item.get("source_url") else ""
+        lines.append(f"[{item['index']}] {where}{suffix}")
+    return "\n\nNguồn:\n" + "\n".join(lines)
 
 
 def check_citations(
@@ -252,9 +288,7 @@ def verify_draft(
     cites, cited_texts, errors = check_citations(draft, answer, by_num)
     bad_numbers = unsupported_numbers(answer, cited_texts, question)
     if bad_numbers:
-        errors.append(
-            f"con số không có trong nguồn được trích: {', '.join(bad_numbers)}"
-        )
+        errors.append(f"con số không có trong nguồn được trích: {', '.join(bad_numbers)}")
     return CitationVerificationResult(
         is_valid=bool(cites and not bad_numbers),
         answer=answer,

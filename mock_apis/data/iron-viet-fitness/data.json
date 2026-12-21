@@ -8468,6 +8468,8 @@
    "price_vnd": 249000,
    "lead_time_hours": 0,
    "search_terms": "găng tay gym gloves lifting",
+   "category": "phu-kien-tap",
+   "description": "Găng tay hở ngón có đệm lòng bàn tay, chống trơn khi tập tạ",
    "stock": {
     "quan-7": 25,
     "quan-4": 18
@@ -8480,6 +8482,8 @@
    "price_vnd": 349000,
    "lead_time_hours": 0,
    "search_terms": "găng tay lifting ưỡn wrist wrap",
+   "category": "phu-kien-tap",
+   "description": "Găng tay lifting có đai quấn cổ tay dài, hỗ trợ các bài đẩy, kéo nặng",
    "stock": {
     "quan-7": 12,
     "quan-4": 9
@@ -8492,6 +8496,8 @@
    "price_vnd": 159000,
    "lead_time_hours": 0,
    "search_terms": "dây kháng lực resistance band",
+   "category": "phu-kien-tap",
+   "description": "Dây kháng lực dùng khởi động, tập mông đùi và phục hồi",
    "stock": {
     "quan-7": 30,
     "quan-4": 22
@@ -8504,6 +8510,8 @@
    "price_vnd": 89000,
    "lead_time_hours": 0,
    "search_terms": "băng cổ tay wrist support nẹp",
+   "category": "phu-kien-tap",
+   "description": "Băng quấn hỗ trợ cổ tay khi đẩy ngực, đẩy vai",
    "stock": {
     "quan-7": 20,
     "quan-4": 15
@@ -8516,6 +8524,8 @@
    "price_vnd": 129000,
    "lead_time_hours": 0,
    "search_terms": "băng đầu gối knee sleeve",
+   "category": "phu-kien-tap",
+   "description": "Băng ôm gối, giữ ổn định khớp gối khi squat",
    "stock": {
     "quan-7": 14,
     "quan-4": 11
@@ -8528,6 +8538,8 @@
    "price_vnd": 449000,
    "lead_time_hours": 3,
    "search_terms": "đai lưng belt da thật",
+   "category": "phu-kien-tap",
+   "description": "Đai lưng da thật, giữ thẳng lưng khi squat và deadlift nặng",
    "stock": {
     "quan-7": 8,
     "quan-4": 0
@@ -8540,6 +8552,8 @@
    "price_vnd": 120000,
    "lead_time_hours": 0,
    "search_terms": "bình shaker lắc whey",
+   "category": "binh-khan",
+   "description": "Bình lắc 700ml có lưới đánh tan whey",
    "stock": {
     "quan-7": 40,
     "quan-4": 31
@@ -8552,6 +8566,8 @@
    "price_vnd": 95000,
    "lead_time_hours": 0,
    "search_terms": "chai nước bottle bình",
+   "category": "binh-khan",
+   "description": "Chai đựng nước 1 lít mang theo khi tập",
    "stock": {
     "quan-7": 27,
     "quan-4": 20
@@ -8564,6 +8580,8 @@
    "price_vnd": 75000,
    "lead_time_hours": 0,
    "search_terms": "khăn tập towel microfiber lau",
+   "category": "binh-khan",
+   "description": "Khăn sợi microfiber thấm mồ hôi, nhanh khô",
    "stock": {
     "quan-7": 35,
     "quan-4": 28
@@ -8576,6 +8594,8 @@
    "price_vnd": 99000,
    "lead_time_hours": 0,
    "search_terms": "dây nhảy jump rope skipping",
+   "category": "phu-kien-tap",
+   "description": "Dây nhảy chỉnh được độ dài",
    "stock": {
     "quan-7": 22,
     "quan-4": 17
@@ -8588,6 +8608,8 @@
    "price_vnd": 169000,
    "lead_time_hours": 0,
    "search_terms": "lót tay grip pads silicone",
+   "category": "phu-kien-tap",
+   "description": "Miếng lót tay silicone, đỡ chai tay khi kéo xà, kéo tạ",
    "stock": {
     "quan-7": 16,
     "quan-4": 12
@@ -8600,6 +8622,8 @@
    "price_vnd": 219000,
    "lead_time_hours": 3,
    "search_terms": "foam roller trục massage recovery",
+   "category": "phu-kien-tap",
+   "description": "Trục lăn xốp 45cm để giãn cơ, phục hồi sau buổi tập",
    "stock": {
     "quan-7": 2,
     "quan-4": 1
@@ -8612,6 +8636,8 @@
    "price_vnd": 149000,
    "lead_time_hours": 0,
    "search_terms": "bóng massage ball lăn cơ",
+   "category": "phu-kien-tap",
+   "description": "Bóng lăn massage điểm cho bắp chân, vai, lòng bàn chân",
    "stock": {
     "quan-7": 18,
     "quan-4": 3
@@ -8624,6 +8650,8 @@
    "price_vnd": 1590000,
    "lead_time_hours": 24,
    "search_terms": "whey protein tăng cơ chocolate",
+   "category": "dinh-duong",
+   "description": "Whey protein vị socola, hộp 5 lb, bổ sung đạm sau tập",
    "stock": {
     "quan-7": 15,
     "quan-4": 0
@@ -8636,6 +8664,8 @@
    "price_vnd": 1590000,
    "lead_time_hours": 24,
    "search_terms": "whey protein tăng cơ vanilla",
+   "category": "dinh-duong",
+   "description": "Whey protein vị vani, hộp 5 lb, bổ sung đạm sau tập",
    "stock": {
     "quan-7": 12,
     "quan-4": 9
@@ -8648,6 +8678,8 @@
    "price_vnd": 690000,
    "lead_time_hours": 24,
    "search_terms": "BCAA phục hồi amino",
+   "category": "dinh-duong",
+   "description": "BCAA tỉ lệ 2:1:1, hộp 30 gói, hỗ trợ phục hồi cơ",
    "stock": {
     "quan-7": 19,
     "quan-4": 13
@@ -8659,7 +8691,10 @@
    "unit": "gói",
    "price_vnd": 35000,
    "lead_time_hours": 0,
-   "search_terms": "gel năng lượng energy gel",   "stock": {
+   "search_terms": "gel năng lượng energy gel",
+   "category": "dinh-duong",
+   "description": "Gói gel năng lượng dùng trước hoặc giữa buổi tập dài",
+   "stock": {
     "quan-7": 60,
     "quan-4": 45
    }
@@ -8671,6 +8706,8 @@
    "price_vnd": 25000,
    "lead_time_hours": 0,
    "search_terms": "nước tăng lực Iron Boost energy",
+   "category": "dinh-duong",
+   "description": "Nước tăng lực Iron Boost, lon",
    "stock": {
     "quan-7": 80,
     "quan-4": 60
@@ -8683,6 +8720,8 @@
    "price_vnd": 139000,
    "lead_time_hours": 0,
    "search_terms": "mũ lưỡi trai cap nón",
+   "category": "trang-phuc",
+   "description": "Mũ lưỡi trai in logo Iron Việt",
    "stock": {
     "quan-7": 21,
     "quan-4": 16
@@ -8695,6 +8734,8 @@
    "price_vnd": 199000,
    "lead_time_hours": 3,
    "search_terms": "áo thun t-shirt quà lưu niệm",
+   "category": "trang-phuc",
+   "description": "Áo thun tập in logo Iron Việt",
    "stock": {
     "quan-7": 24,
     "quan-4": 19

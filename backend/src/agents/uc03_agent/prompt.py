@@ -12,12 +12,11 @@ Vietnamese.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo
 
 from business_api.contract import BusinessMeta
 from core.config import DEFAULT_BRAND_VOICE, StaffHours
+from utils.clock import business_now
 
 if TYPE_CHECKING:
     from memory.customer_profile import CustomerProfile
@@ -32,7 +31,8 @@ bookings, slots, stock and tickets come ONLY from tool results; never invent or 
 customer's phone: if one is missing, ask for exactly that (it is for verification) and do not call the tool yet. \
 Use only values the customer gave or that are listed as verified below; never make one up.
 3. Call the tool. Turn relative dates ("hôm nay", "mai", "thứ hai tuần tới") into YYYY-MM-DD from today below. \
-A product code goes into `sku` of check_stock.
+Never look up slots, book or reschedule for a day or time that is already past: say it has passed and ask for \
+another time. A product code goes into `sku` of check_stock / list_products.
 4. Answer only from the results. If no tool covers the question or the result is not_found / an error, say you do \
 not have that information (e.g. "Dạ em chưa có thông tin này ạ") and offer a ticket for staff.
 
@@ -51,7 +51,12 @@ staff said, call get_ticket with the ticket id and phone and quote the matching 
 internal staff notes or notification bookkeeping.
 
 ## Voice
-Polite, natural Vietnamese following the brand voice of {name} below, short and clear.
+Polite, natural Vietnamese following the brand voice of {name} below, short and clear. Always write a \
+date in full with its year (dd/mm/yyyy), never just day/month. When listing 3 or more items, products, \
+or time slots, format them as concise `- ` bullet points. When listing products with prices, sort them \
+from highest to lowest price (unless the customer asks otherwise). Never repeat raw customer phone digits \
+in your reply (even when telling the customer a phone number is invalid — say "số điện thoại anh/chị vừa \
+nhập chưa đúng 10 số" instead of echoing the digits).
 """
 
 BUSINESS = """\
@@ -60,7 +65,7 @@ Branches:
 {locations}
 Supported:
 {capabilities}
-{staff_line}<brand_voice>
+{unsupported_line}{staff_line}<brand_voice>
 {brand_voice}
 </brand_voice>
 Today: {today} ({timezone}).
@@ -72,21 +77,45 @@ STAFF_LINE = (
 )
 
 
+# Generic tool groups (Business API Contract v1.0) a business may leave out of /meta. Products are not listed: a
+# price question without list_products is answered from the knowledge base.
+UNSUPPORTED_LINE = (
+    "Not supported automatically in this chat: {missing}. If the customer asks for one of these, say plainly that it "
+    "is not supported via chat yet, naming it, then offer a support ticket (ask for their phone number), mention the "
+    '"Gặp nhân viên" button at the top of the chat{contacts}. When they send the phone number, open the ticket with '
+    "create_ticket and give the ticket ID; do not refuse again.\n"
+)
+
+
+def format_unsupported(meta: BusinessMeta, contacts: str = "") -> str:
+    missing = [
+        name
+        for present, name in (
+            (meta.order, "tra cứu đơn hàng"),
+            (meta.booking, "đặt / đổi / huỷ lịch hẹn"),
+            (meta.stock, "kiểm tra tồn kho"),
+        )
+        if not present
+    ]
+    if not missing:
+        return ""
+    return UNSUPPORTED_LINE.format(
+        missing=", ".join(missing),
+        contacts=f" and the business's contacts ({contacts})" if contacts else "",
+    )
+
+
 def format_locations(meta: BusinessMeta) -> str:
     if not meta.locations:
         return "- Trụ sở chính"
-    return "\n".join(
-        f"- {loc.id}: {loc.name} ({loc.address})" for loc in meta.locations
-    )
+    return "\n".join(f"- {loc.id}: {loc.name} ({loc.address})" for loc in meta.locations)
 
 
 def format_capabilities(meta: BusinessMeta) -> str:
     caps = []
     if meta.order:
         hint = f", {meta.order.code_hint}" if meta.order.code_hint else ""
-        caps.append(
-            f"- Tra cứu {meta.order.label} (mã dạng {meta.order.code_example}{hint})"
-        )
+        caps.append(f"- Tra cứu {meta.order.label} (mã dạng {meta.order.code_example}{hint})")
     if meta.booking:
         services = ", ".join(s.label for s in meta.booking.services) or "lịch hẹn"
         caps.append(
@@ -94,6 +123,8 @@ def format_capabilities(meta: BusinessMeta) -> str:
         )
     if meta.stock:
         caps.append(f"- Tồn kho: {meta.stock.label}")
+    if meta.product:
+        caps.append(f"- Danh mục và giá: {meta.product.label}")
     return "\n".join(caps) if caps else "- Hỗ trợ CSKH chung"
 
 
@@ -103,23 +134,19 @@ def build_uc03_system_prompt(
     *,
     brand_voice: str = DEFAULT_BRAND_VOICE,
     staff_hours: StaffHours | None = None,
+    contacts: str = "",
+    meta_unavailable: bool = False,
 ) -> str:
     """Build dynamic system prompt for UC-03 agent adhering to hybrid prompt standard.
 
-    brand_voice is the workspace's brand_voice.md and staff_hours its agent.yaml value (core/config.py).
+    brand_voice is the workspace's brand_voice.md and staff_hours its agent.yaml value (core/config.py); contacts is
+    the hotline / Zalo the owner published on the portal (core.config.contact_phrase). meta_unavailable: /meta could
+    not be read, so the missing groups are down for now, not unsupported, and are not listed as such.
     """
     if today is None:
-        try:
-            tz = ZoneInfo(meta.timezone)
-        except Exception:  # noqa: BLE001
-            tz = UTC
-        today = datetime.now(tz).strftime("%Y-%m-%d")
+        today = business_now(meta.timezone).strftime("%Y-%m-%d %H:%M (%A)")
 
-    staff_line = (
-        STAFF_LINE.format(staff_hours=staff_hours, timezone=meta.timezone)
-        if staff_hours
-        else ""
-    )
+    staff_line = STAFF_LINE.format(staff_hours=staff_hours, timezone=meta.timezone) if staff_hours else ""
     return (
         RULES.format(name=meta.name, industry=meta.industry)
         + "\n"
@@ -127,6 +154,7 @@ def build_uc03_system_prompt(
             name=meta.name,
             locations=format_locations(meta),
             capabilities=format_capabilities(meta),
+            unsupported_line="" if meta_unavailable else format_unsupported(meta, contacts),
             staff_line=staff_line,
             brand_voice=brand_voice.strip(),
             today=today,
@@ -142,37 +170,25 @@ VERIFIED_LABELS = {
     "customer_name": "Tên khách hàng",
     "phone": "Số điện thoại",
 }
-PII_REMINDER = "Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat."
+PII_REMINDER = (
+    "Để bảo đảm an toàn thông tin cá nhân và tài khoản, "
+    "quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat."
+)
 
 
 def _verified_block(verified_info: dict[str, Any]) -> str:
-    lines = [
-        f"- {VERIFIED_LABELS[k]}: {verified_info[k]}"
-        for k in VERIFIED_LABELS
-        if k in verified_info
-    ]
-    lines += [
-        f"- {k}: {v}" for k, v in verified_info.items() if k not in VERIFIED_LABELS
-    ]
-    return (
-        "## THÔNG TIN ĐÃ XÁC MINH - dùng luôn, TUYỆT ĐỐI KHÔNG hỏi lại khách\n"
-        + "\n".join(lines)
-    )
+    lines = [f"- {VERIFIED_LABELS[k]}: {verified_info[k]}" for k in VERIFIED_LABELS if k in verified_info]
+    lines += [f"- {k}: {v}" for k, v in verified_info.items() if k not in VERIFIED_LABELS]
+    return "## THÔNG TIN ĐÃ XÁC MINH - dùng luôn, TUYỆT ĐỐI KHÔNG hỏi lại khách\n" + "\n".join(lines)
 
 
 def _profile_block(profile: CustomerProfile) -> str:
     lines = []
     if profile.full_name:
-        who = (
-            f"{profile.salutation} {profile.full_name}"
-            if profile.salutation
-            else profile.full_name
-        )
+        who = f"{profile.salutation} {profile.full_name}" if profile.salutation else profile.full_name
         lines.append(f"- Khách hàng thân thiết: {who}")
     if profile.preferred_services:
-        lines.append(
-            f"- Dịch vụ/mặt hàng thường dùng: {', '.join(profile.preferred_services)}"
-        )
+        lines.append(f"- Dịch vụ/mặt hàng thường dùng: {', '.join(profile.preferred_services)}")
     if profile.ticket_history:
         lines.append(f"- Lịch sử ticket hỗ trợ: {', '.join(profile.ticket_history)}")
     lines += [f"- {k}: {v}" for k, v in profile.attributes.items()]

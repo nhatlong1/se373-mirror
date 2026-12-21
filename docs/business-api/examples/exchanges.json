@@ -138,5 +138,22 @@
         }
       }
     }
+  },
+  {
+    "title": "Danh mục: bó hoa giá tối đa 400.000đ (lọc theo nhóm + khoảng giá)",
+    "workspace": "moc-mien-florist",
+    "endpoint": "list_products",
+    "request": {"category": "bo-hoa", "max_price_vnd": 400000},
+    "http_status": 200,
+    "response": {
+      "items": [
+        {"sku": "BH01", "name": "Bó Nắng Sớm", "category": "bo-hoa", "price_vnd": 350000, "unit": "bó", "description": "Hướng dương, cúc mẫu đơn trắng, lá bạc.", "available": true},
+        {"sku": "BH05", "name": "Bó Cát Tường", "category": "bo-hoa", "price_vnd": 380000, "unit": "bó", "description": "Cát tường tím, thạch thảo, lá phi lao.", "available": true},
+        {"sku": "BH07", "name": "Bó Baby Trắng", "category": "bo-hoa", "price_vnd": 320000, "unit": "bó", "description": "Baby trắng Đà Lạt, giấy kraft.", "available": true},
+        {"sku": "BH08", "name": "Bó Tốt Nghiệp Rạng Rỡ", "category": "bo-hoa", "price_vnd": 290000, "unit": "bó", "description": "3 hướng dương, đồng tiền cam, cúc tana.", "available": true}
+      ],
+      "total": 4,
+      "note": "Giá theo từng sản phẩm, chưa gồm phí giao hàng"
+    }
   }
 ]

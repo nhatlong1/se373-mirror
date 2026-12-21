@@ -68,3 +68,8 @@ data/
 *.sqlite
 *.sqlite3
 *.db
+
+# Local run & evaluation logs and SQLite WAL sidecars
+*.log
+*.db-shm
+*.db-wal
