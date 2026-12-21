@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { StaffAuthGate } from "@/components/staff/StaffAuthGate";
 import { StaffReviewsPanel } from "@/components/staff/StaffReviewsPanel";
 import { TicketDetailView } from "@/components/staff/TicketDetailView";
@@ -31,6 +32,7 @@ function isInboxTab(value: string | null): value is InboxTab {
 }
 
 export default function StaffInboxPage() {
+  const router = useRouter();
   const [auth, setAuth] = useState<{ user: User; workspaces: WorkspaceInfo[] } | null>(null);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
 
@@ -61,7 +63,13 @@ export default function StaffInboxPage() {
   if (!auth) {
     return (
       <StaffAuthGate
-        onAuthenticated={(user, workspaces) => setAuth({ user, workspaces })}
+        onAuthenticated={(user, workspaces) => {
+          if (user.role === "owner") {
+            router.replace("/portal");
+            return;
+          }
+          setAuth({ user, workspaces });
+        }}
       />
     );
   }
@@ -73,6 +81,7 @@ export default function StaffInboxPage() {
       onLogout={async () => {
         await authService.logout();
         setAuth(null);
+        router.replace("/portal");
       }}
     />
   );

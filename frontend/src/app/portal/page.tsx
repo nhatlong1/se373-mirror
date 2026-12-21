@@ -4,6 +4,7 @@ import { BizCareIcon } from "@/components/ui/BizCareIcon";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { User, WorkspaceInfo } from "@/types/auth";
 import {
   DocumentError,
@@ -192,6 +193,7 @@ function isPortalTab(value: string | null): value is PortalTab {
 }
 
 export default function PortalPage() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<PortalTab>("kb");
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
@@ -247,6 +249,10 @@ export default function PortalPage() {
     const storedWs = authService.getActiveWorkspaceId();
 
     if (user && token) {
+      if (user.role === "staff") {
+        router.replace("/staff/inbox");
+        return;
+      }
       setCurrentUser(user);
       authService
         .getWorkspaces()
@@ -535,6 +541,9 @@ export default function PortalPage() {
       authService.setActiveWorkspaceId(target);
     } else {
       setActiveWorkspaceId("");
+    }
+    if (user.role === "staff") {
+      router.replace("/staff/inbox");
     }
   };
 

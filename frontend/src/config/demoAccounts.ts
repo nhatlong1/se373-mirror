@@ -45,4 +45,10 @@ export const DEMO_ACCOUNTS: ReadonlyArray<DemoAccountOption> = [
     role: "owner",
     workspaceLabel: "Iron Việt Fitness",
   },
+  {
+    username: "staff_ironviet",
+    label: "Nhân viên Iron Việt",
+    role: "staff",
+    workspaceLabel: "Iron Việt Fitness",
+  },
 ];
