@@ -6,10 +6,10 @@ thuộc đúng workspace mới mở được; mọi API nằm dưới `/api/v1/p
 | Màn | Tab | Làm gì | Dữ liệu lưu ở đâu (agent đọc lại mỗi tin nhắn) |
 |---|---|---|---|
 | S6 | 🤖 Trợ lý | Tên trợ lý, lời chào (bắt buộc có thông báo AI), giọng thương hiệu, giờ nhân viên trực | `widget.json`, `brand_voice.md`, `agent.yaml` của workspace |
-| S7 | 🏪 Doanh nghiệp | Tên hiển thị, hotline, Zalo, **ngưỡng điểm liên quan**, hạn lưu hồ sơ, ngưỡng duyệt tiền | `widget.json`, `agent.yaml`, `policy.yaml` |
+| S7 | 🏪 Doanh nghiệp | Tên hiển thị, hotline, Zalo, **ngưỡng điểm liên quan**, hạn lưu hồ sơ, các trường hợp cần nhân viên duyệt câu trả lời | `widget.json`, `agent.yaml` |
 | S8 | 🧩 Mã nhúng | Đoạn `<script>` + public key, allowlist domain, đổi key, kiểm tra 1 domain | `widget.json` |
 | S9 | 💬 Fanpage | Page ID + page token (mã hoá phía server), xác minh webhook, đăng ký nhận tin, kiểm tra kết nối | `data/channels.db` (không commit) |
-| S10 | 📊 Thống kê | Số lượt, hội thoại, độ trễ TB/p95, token, chi phí, theo UC/ý định/reviewer/ticket + **dashboard eval** | đọc `traces/<ws>/trace.jsonl`, ticket DB, `evals/results/*/*/results.json` |
+| S10 | 📊 Thống kê | Số lượt, hội thoại, độ trễ TB/p95, token, chi phí, theo UC/ý định/reviewer/ticket | đọc `traces/<ws>/trace.jsonl`, ticket DB |
 | S11 | 🔍 Trace | Danh sách run theo ngày → hội thoại; chi tiết: node, phân loại, đoạn truy xuất (doc_id + phiên bản), tool call, skill, review, token + chi phí | đọc `traces/<ws>/trace.jsonl` |
 
 `WORKSPACE_CONFIG_DIR` mặc định là `mock_apis/data`, nên sửa ở portal sẽ làm đổi file mẫu trong repo. Test xong chạy
@@ -48,10 +48,16 @@ thuộc đúng workspace mới mở được; mọi API nằm dưới `/api/v1/p
 ### K2 — S7: cấu hình doanh nghiệp + ngưỡng liên quan
 
 1. Tab **🏪 Doanh nghiệp**: khung phải hiện thông tin từ API nghiệp vụ (tên, ngành, 2 chi nhánh).
-2. Đổi hotline thành `0292 3 999 999` → Lưu → widget cuộc trò chuyện mới hiện hotline mới. Gõ hotline `gọi em nha` → lỗi.
+2. Đổi hotline thành `0292 3 999 999` → Lưu → widget cuộc trò chuyện mới hiện hotline mới (lời chào ghi cả hotline và Zalo).
+   Nhắn `Cho tôi gặp nhân viên` → câu trả lời có `hotline 0292 3 999 999 / Zalo 0939 868 186`. Xoá Zalo, lưu, hỏi lại → chỉ còn
+   hotline. Gõ hotline `gọi em nha` → lỗi.
 3. (Cần kho tri thức UC-02, xem README §5.3) Hỏi `Tiệm có mấy chi nhánh?` → có trả lời kèm nguồn. Kéo ngưỡng liên quan lên `0.95`,
    lưu, hỏi lại → **Mong đợi:** "chưa có thông tin" (đoạn dưới ngưỡng không được dùng). Trả về `0.65`.
-4. Đặt ngưỡng hoàn tiền `300000` → Lưu → mở `mock_apis/data/moc-mien-florist/policy.yaml` thấy `request_rules.refund.auto_approve_max_vnd: 300000`.
+4. Khung "Duyệt phản hồi trước khi gửi khách": 5 ô Khiếu nại, Hoàn tiền / đổi trả, Yêu cầu gặp nhân viên, Khách bức xúc,
+   Dữ liệu chưa khớp hệ thống, mặc định bật hết. Nhắn `Hoa đơn MM10131 giao trễ, sđt 0393826437, tôi muốn khiếu nại` →
+   **Mong đợi:** khách nhận câu báo cần nhân viên xem lại, bản nháp vào hàng chờ duyệt. Bỏ ô **Khiếu nại** → Lưu → mở
+   `mock_apis/data/moc-mien-florist/agent.yaml` thấy `review_triggers: [refund_return, human_request, angry, ungrounded_facts]`
+   → nhắn lại câu khiếu nại → trợ lý trả lời ngay, không chờ duyệt. Workspace khác (Iron Việt) không bị ảnh hưởng. Bật lại ô.
 
 ### K3 — S8: mã nhúng + allowlist có hiệu lực
 
@@ -97,13 +103,13 @@ thuộc đúng workspace mới mở được; mọi API nằm dưới `/api/v1/p
 > Bước 4 "Tin nhắn thật trên fanpage" của tab này hiện các lần gửi đó. Round-trip và test cửa sổ 24 giờ:
 > [`MESSENGER_SETUP.md`](MESSENGER_SETUP.md) §4.
 
-### K5 — S10: dashboard thống kê + dashboard eval
+### K5 — S10: dashboard thống kê
 
 1. Tab **📊 Thống kê**, chọn 7/14/30/90 ngày: số lượt, hội thoại, độ trễ TB và p95, token, chi phí; biểu đồ theo ngày (rê chuột để
    xem số); các bảng theo UC, nhánh xử lý, ý định, reviewer, nhân viên duyệt, ticket.
-2. Dashboard eval: chạy ở gốc repo `backend\.venv\Scripts\python -m evals.run --all --offline --tag baseline`, tải lại tab →
-   chọn lần chạy, mở từng suite xem tiêu chí Đạt / Không đạt / Chưa đo. Chạy thêm một lần `--tag after` → chọn "So sánh với"
-   lần baseline để thấy cột chênh lệch (regression, de_tai_03 §6.3).
+2. Tab "Đánh giá" (dashboard eval) đã gỡ khỏi giao diện portal (#94). Kết quả eval vẫn chạy bằng
+   `backend\.venv\Scripts\python -m evals.run --all --offline --tag baseline` và nằm ở `evals/results/`; API `/portal/evals`
+   vẫn giữ.
 
 ### K6 — S11: trace explorer hiển thị trace 6 UC, từ chối workspace khác
 

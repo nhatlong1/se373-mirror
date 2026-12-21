@@ -184,6 +184,51 @@ def _deliveries(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+# Tool result statuses that mean the tool did its job (tools/result.py); anything else is shown as a warning.
+OK_TOOL_STATUSES = frozenset({"ok", "done", "confirmation_required", "pending_approval"})
+
+
+def _tool_result_status(call: dict[str, Any]) -> str | None:
+    output = call.get("output")
+    return str(output.get("status")) if isinstance(output, dict) and output.get("status") else None
+
+
+def flags(records: list[dict[str, Any]], review: dict[str, Any] | None = None) -> list[str]:
+    """Things worth a highlight in the Portal list and detail (warnings, not failures).
+
+    staff_review   the turn was sent to staff for review
+    uc08_blocked   the UC-08 reviewer did not approve: the safe fallback reply was sent
+    uc08_revised   the UC-08 reviewer rewrote the draft before sending
+    no_info        the knowledge base had no answer
+    tool_failed    a tool call errored or returned a non-success status (not_found, api_unavailable...)
+    retried        the Business API or the UC-02 answer step had to be tried again
+    """
+    kinds = _by_kind(records)
+    wf = kinds.get("workflow", {})
+    review = review or _review(records)
+    out: list[str] = []
+    if review.get("staff_status"):
+        out.append("staff_review")
+    reviewer = wf.get("uc08_review") or {}
+    if reviewer:
+        rounds = reviewer.get("rounds") or []
+        first_draft = (rounds[0] or {}).get("draft") if rounds else None
+        if reviewer.get("final_verdict") not in (None, "approve"):
+            out.append("uc08_blocked")
+        elif first_draft is not None and reviewer.get("final_reply") != first_draft:
+            out.append("uc08_revised")
+    retrieval = wf.get("retrieval") or {}
+    if retrieval.get("no_info"):
+        out.append("no_info")
+    calls = _tool_calls(records)
+    if any(c.get("status") == "error" or (_tool_result_status(c) or "ok") not in OK_TOOL_STATUSES for c in calls):
+        out.append("tool_failed")
+    attempts = [(c.get("output") or {}).get("attempts") for c in calls if isinstance(c.get("output"), dict)]
+    if any(isinstance(a, int) and a > 1 for a in attempts) or (retrieval.get("attempts") or 0) > 1:
+        out.append("retried")
+    return out
+
+
 def _status(records: list[dict[str, Any]], review: dict[str, Any]) -> str:
     if any(r.get("status") == "error" or r.get("error") for r in records):
         return "error"
@@ -221,6 +266,7 @@ def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
         "tool_calls_count": len(_tool_calls(records)),
         "uc08_verdict": review["uc08_verdict"],
         "staff_review": review["staff_status"],
+        "flags": flags(records, review),
         "input_preview": _preview(wf.get("input_message") or uc03.get("input_message")),
         "reply_preview": _preview(
             (kinds.get("review_decision") or {}).get("final_response") or wf.get("final_response")
@@ -292,6 +338,8 @@ def run_detail(workspace_id: str, run_id: str) -> dict[str, Any] | None:
         "summary": summarize(run_id, records),
         "workspace_id": workspace_id,
         "nodes": _nodes(records),
+        # Branch taken at each fork of the turn graph and why (classify -> uc02/uc03..., check_review -> ...)
+        "routing": [r for rec in records for r in rec.get("routing") or [] if isinstance(r, dict)],
         "classification": classification,
         "retrieval": wf.get("retrieval") or uc03.get("retrieval"),
         "tool_calls": _tool_calls(records),

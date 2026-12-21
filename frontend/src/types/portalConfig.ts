@@ -1,11 +1,14 @@
 /** Types of the portal configuration & connection block (P3-T11, backend api/v1/endpoints/portal.py). */
 
+export type WidgetThemeMode = "light" | "dark";
+
 // S6
 export interface AssistantConfig {
   assistant_name: string;
   greeting: string;
   brand_voice: string;
   staff_hours: string | null;
+  widget_theme?: WidgetThemeMode;
 }
 
 /** GET response: stored values, plus whether the stored greeting already has the AI notice. */
@@ -14,12 +17,8 @@ export interface AssistantConfigView extends AssistantConfig {
 }
 
 // S7
-export type RequestType = "refund" | "exchange" | "discount";
-
-export interface ApprovalThreshold {
-  request_type: RequestType;
-  auto_approve_max_vnd: number | null;
-}
+/** What sends a reply to staff review before the customer sees it (backend core/config.py ReviewTrigger). */
+export type ReviewTrigger = "complaint" | "refund_return" | "human_request" | "angry" | "ungrounded_facts";
 
 export interface ApiProfile {
   name?: string | null;
@@ -34,11 +33,73 @@ export interface BusinessConfig {
   zalo: string | null;
   kb_relevance_threshold: number;
   profile_retention_days: number;
-  approval_thresholds: ApprovalThreshold[];
+  review_triggers: ReviewTrigger[];
 }
 
 export interface BusinessConfigView extends BusinessConfig {
   api_profile: ApiProfile;
+}
+
+/** One dynamic input declared by `/meta` for `create_booking` (e.g. "Số người", "Loại hoa"). */
+export interface BusinessApiExtraFieldView {
+  name: string;
+  label: string;
+  type: string;
+  required: boolean;
+  choices?: string[] | null;
+  description?: string | null;
+}
+
+export interface BusinessApiCapabilitiesView {
+  has_order: boolean;
+  has_booking: boolean;
+  has_stock: boolean;
+  has_product?: boolean;
+  request_types: string[];
+  enabled_tools: string[];
+  booking_extra_fields: BusinessApiExtraFieldView[];
+}
+
+/** Why a generic tool is off: no Business API address, `/meta` not synced yet, or `/meta` lacks its group. */
+export type GenericToolOffReason = "not_connected" | "not_synced" | "not_declared";
+
+/** One standard tool of Business API Contract v1.0 and whether this workspace has it on (labels come from the backend). */
+export interface GenericToolStatus {
+  name: string;
+  label: string;
+  endpoint: string;
+  capability: string;
+  description: string;
+  write: boolean;
+  enabled: boolean;
+  reason?: GenericToolOffReason | null;
+  reason_text?: string | null;
+}
+
+export interface BusinessApiView {
+  connected: boolean;
+  business_api_url: string | null;
+  token_saved: boolean;
+  meta_synced: boolean;
+  api_profile: ApiProfile;
+  capabilities: BusinessApiCapabilitiesView | null;
+  generic_tools?: GenericToolStatus[];
+}
+
+export interface BusinessApiUpdate {
+  business_api_url: string | null;
+  /** Write-only: sent once, sealed server-side, never returned. */
+  business_api_token?: string | null;
+  clear_token?: boolean;
+}
+
+export interface BusinessApiCheckResult {
+  ok: boolean;
+  checked_at: string;
+  checks: ConnectionCheck[];
+  capabilities: BusinessApiCapabilitiesView | null;
+  api_profile: ApiProfile;
+  generic_tools?: GenericToolStatus[];
 }
 
 // S8
@@ -199,7 +260,11 @@ export interface TraceRunSummary {
   reply_preview: string;
   /** Messenger only (P3-T12): did the answer reach the customer */
   delivery?: MessengerSendStatus | null;
+  /** Highlights worth a look (services/trace_explorer.py flags) */
+  flags?: TraceFlag[];
 }
+
+export type TraceFlag = "staff_review" | "uc08_blocked" | "uc08_revised" | "no_info" | "tool_failed" | "retried";
 
 export interface TraceDelivery {
   timestamp?: string;
@@ -222,6 +287,15 @@ export interface TraceNode {
   status?: string;
   scope: "workflow" | "uc03" | "staff_review";
   error?: string;
+  /** Short input / output of the step (agents/orchestrator/trace_steps.py) */
+  summary?: { input?: Record<string, unknown>; output?: Record<string, unknown> };
+}
+
+/** Branch the turn graph took at a fork, and why */
+export interface TraceRouting {
+  after: string;
+  route: string;
+  reason: string;
 }
 
 export interface TraceToolCall {
@@ -249,19 +323,37 @@ export interface TraceRetrievalDoc {
   section?: string;
   score?: number | null;
   chunk_text?: string;
+  /** Dense (cosine) similarity of the chunk */
+  dense_score?: number | null;
+  /** Sparse score, when the retriever returns one */
+  sparse_score?: number | null;
+  /** Zero-based position in the hybrid (dense + sparse, RRF) result before gating */
+  fused_rank?: number | null;
+  chunk_index?: number | null;
+  source_url?: string | null;
+  show_quote?: boolean | null;
 }
 
 export interface TraceRunDetail {
   summary: TraceRunSummary;
   workspace_id: string;
   nodes: TraceNode[];
+  routing?: TraceRouting[];
   classification: Record<string, unknown> | null;
   retrieval: {
     no_info?: boolean;
     reason?: string | null;
-    query?: string;
+    query?: string | null;
+    attempts?: number | null;
     documents?: TraceRetrievalDoc[];
-    citations?: { doc_id?: string; title?: string; section?: string; quote?: string }[];
+    citations?: {
+      doc_id?: string;
+      title?: string;
+      section?: string;
+      quote?: string;
+      source_url?: string | null;
+      show_quote?: boolean | null;
+    }[];
   } | null;
   tool_calls: TraceToolCall[];
   deliveries?: TraceDelivery[];
@@ -294,4 +386,40 @@ export interface TraceRunDetail {
   input_message: string | null;
   final_response: string | null;
   raw: Record<string, unknown>[];
+}
+
+// Staff Management (Issue #92)
+export interface StaffMember {
+  user_id: string;
+  username: string;
+  email: string;
+  full_name: string;
+  role: "staff";
+  is_active: boolean;
+  workspace_id: string;
+  created_at: string;
+}
+
+export interface StaffListResponse {
+  workspace_id: string;
+  staff: StaffMember[];
+}
+
+export interface StaffCreatePayload {
+  username: string;
+  email: string;
+  password: string;
+  full_name?: string;
+}
+
+export interface StaffUpdatePayload {
+  is_active?: boolean;
+  password?: string;
+  full_name?: string;
+}
+
+export interface StaffDeleteResponse {
+  status: string;
+  user_id: string;
+  workspace_id: string;
 }

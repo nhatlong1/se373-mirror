@@ -21,6 +21,18 @@ const mono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "BizCare — Chat hỗ trợ khách hàng",
   description: "Chat widget hỗ trợ khách hàng bằng trợ lý AI, nhúng vào website doanh nghiệp qua embed.js",
+  openGraph: {
+    title: "BizCare — AI Helpdesk Agent Platform",
+    description: "Nền tảng trợ lý AI hỗ trợ khách hàng đa doanh nghiệp: RAG có trích dẫn, công cụ nghiệp vụ & nhân viên duyệt.",
+    siteName: "BizCare",
+    locale: "vi_VN",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "BizCare — AI Helpdesk Agent Platform",
+    description: "Nền tảng trợ lý AI hỗ trợ khách hàng đa doanh nghiệp: RAG có trích dẫn, công cụ nghiệp vụ & nhân viên duyệt.",
+  },
 };
 
 export default function RootLayout({

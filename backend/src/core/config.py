@@ -24,6 +24,7 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import dotenv
 import yaml
@@ -454,6 +455,36 @@ class ConfigError(ValueError):
     """A configuration value is missing or invalid. Raised at startup so the backend does not run half-configured."""
 
 
+def validate_business_api_url(value: str | None) -> str | None:
+    """Normalise a business's Business API base address (contract v1); None when unset or blank.
+
+    Only an absolute http(s) address with a host and no embedded credentials is accepted; a trailing "/" is
+    dropped so `f"{url}/{endpoint}"` never ends up with a double slash. Parsed with urllib (no regex).
+    """
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("business_api_url must not contain whitespace")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("business_api_url must start with http:// or https://")
+    if not parsed.netloc:
+        raise ValueError("business_api_url must include a host, e.g. https://api.example.com")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("business_api_url must not embed a username or password")
+    return cleaned.rstrip("/")
+
+
+def seal_secret(value: str) -> str:
+    """Seal a secret for agent.yaml (`sealed:...`): readable only by backend code with the same key."""
+    from security.sealed import seal
+
+    return f"{SEALED_PREFIX}{seal(value)}"
+
+
 class StaffHours(BaseSchema):
     """Hours when staff answer tickets / handoffs, e.g. "08:00-21:00" (local time of the workspace)."""
 
@@ -480,6 +511,19 @@ class StaffHours(BaseSchema):
         return f"{self.opens:%H:%M}-{self.closes:%H:%M}"
 
 
+class ReviewTrigger(StrEnum):
+    """What sends a reply to staff review before the customer sees it (agents/orchestrator/policy.py).
+
+    The owner picks them per workspace on the portal (agent.yaml `review_triggers`); all on when unset.
+    """
+
+    COMPLAINT = "complaint"
+    REFUND_RETURN = "refund_return"
+    HUMAN_REQUEST = "human_request"
+    ANGRY = "angry"  # sentiment of the customer's message
+    UNGROUNDED_FACTS = "ungrounded_facts"  # the reply has figures that do not match the tool results
+
+
 class WorkspaceAgentFile(BaseSchema):
     """Schema of `<workspace>/agent.yaml`: only what a business owner may set. Unknown keys are rejected."""
 
@@ -488,6 +532,10 @@ class WorkspaceAgentFile(BaseSchema):
     compaction_message_threshold: int | None = Field(default=None, ge=2)
     profile_retention_days: int | None = Field(default=None, ge=1, le=90)
     staff_hours: str | None = None
+    # Which ReviewTrigger values send a reply to staff review; [] = none, unset = all.
+    review_triggers: list[ReviewTrigger] | None = None
+    # Base address of the business's own Business API (contract v1), set on the portal (P3-T11 S7/business API).
+    business_api_url: str | None = None
     # A secret is never stored in plain text: run `python backend/scripts/seal_secret.py <value>` and paste
     # the "sealed:..." output here (de_tai_03 §1.5, BizCare §6).
     business_api_token: str | None = Field(default=None, repr=False)
@@ -498,6 +546,11 @@ class WorkspaceAgentFile(BaseSchema):
         if value is not None:
             StaffHours.parse(value)
         return value
+
+    @field_validator("business_api_url")
+    @classmethod
+    def _check_url(cls, value: str | None) -> str | None:
+        return validate_business_api_url(value)
 
     @field_validator("business_api_token")
     @classmethod
@@ -532,10 +585,12 @@ class AgentConfig(BaseSchema):
     compaction_message_threshold: int = Field(default=40, ge=2)
     profile_retention_days: int = Field(default=30, ge=1, le=90)
     staff_hours: StaffHours | None = None
+    review_triggers: frozenset[ReviewTrigger] = frozenset(ReviewTrigger)
+    business_api_url: str | None = None
     business_api_token: str | None = Field(default=None, repr=False)
     # Platform services
     pii_tracer_url: str = Field(default="http://oracle-vps-arm-1:8980", min_length=1)
-    pii_tracer_timeout_seconds: float = Field(default=15.0, gt=0)
+    pii_tracer_timeout_seconds: float = Field(default=3.0, gt=0)
     langsmith_endpoint: str = Field(default="https://api.smith.langchain.com", min_length=1)
     langsmith_project: str = Field(default="helpdesk-agent-se373", min_length=1)
 
@@ -705,18 +760,40 @@ def load_brand_voice(workspace_id: str) -> str:
     return voice
 
 
-def assistant_name(workspace_id: str) -> str:
-    """Assistant display name from the workspace's widget.json, or "" when unset/unreadable."""
+def _widget_data(workspace_id: str) -> dict[str, Any]:
+    """The workspace's widget.json as a dict, or {} when absent/unreadable."""
     path = workspace_file(workspace_id, WIDGET_FILE)
     if not path.is_file():
-        return ""
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    return str(data.get("assistant_name") or "").strip()
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def assistant_name(workspace_id: str) -> str:
+    """Assistant display name from the workspace's widget.json, or "" when unset/unreadable."""
+    return str(_widget_data(workspace_id).get("assistant_name") or "").strip()
+
+
+def workspace_contacts(workspace_id: str) -> dict[str, str]:
+    """The hotline / Zalo the owner published on the portal (widget.json), only the ones that are set."""
+    try:
+        data = _widget_data(workspace_id)
+    except ConfigError:
+        return {}
+    contacts = {key: str(data.get(key) or "").strip() for key in ("hotline", "zalo")}
+    return {key: value for key, value in contacts.items() if value}
+
+
+def contact_phrase(workspace_id: str) -> str:
+    """Customer-facing contacts, e.g. "hotline 0292 3 868 186 / Zalo 0939 868 186", or "" when none is set."""
+    contacts = workspace_contacts(workspace_id)
+    parts = [f"hotline {contacts['hotline']}"] if "hotline" in contacts else []
+    if "zalo" in contacts:
+        parts.append(f"Zalo {contacts['zalo']}")
+    return " / ".join(parts)
 
 
 def configured_workspaces() -> list[str]:

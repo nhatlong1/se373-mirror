@@ -62,9 +62,7 @@ class ReplyReview(BaseModel):
         if self.verdict == "approve" and self.findings:
             raise ValueError("verdict='approve' không được có phần tử trong findings.")
         if self.verdict in ("revise", "block") and not self.findings:
-            raise ValueError(
-                f"verdict='{self.verdict}' bắt buộc phải có ít nhất 1 finding."
-            )
+            raise ValueError(f"verdict='{self.verdict}' bắt buộc phải có ít nhất 1 finding.")
         return self
 
     def verify_spans(self, draft: str) -> bool:
@@ -73,7 +71,7 @@ class ReplyReview(BaseModel):
 
 
 class ExtractedPolicyRules(BaseModel):
-    """Structured policy constraints extracted from `policy.yaml` (via LLM + structural parser) and cached across the session."""
+    """Structured policy constraints extracted from `policy.yaml` and cached across the session."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -83,11 +81,17 @@ class ExtractedPolicyRules(BaseModel):
     )
     min_days_for_any_refund: int | None = Field(
         default=None,
-        description="Minimum notice days required to receive >0% deposit refund; None if workspace has no deposit tier policy.",
+        description=(
+            "Minimum notice days required to receive >0% deposit refund; "
+            "None if workspace has no deposit tier policy."
+        ),
     )
     min_days_for_full_refund: int | None = Field(
         default=None,
-        description="Minimum notice days required to receive 100% deposit refund; None if workspace has no deposit tier policy.",
+        description=(
+            "Minimum notice days required to receive 100% deposit refund; "
+            "None if workspace has no deposit tier policy."
+        ),
     )
     complaint_window_hours: int | None = Field(
         default=None,
@@ -95,12 +99,15 @@ class ExtractedPolicyRules(BaseModel):
     )
     forbid_unapproved_money_promises: bool = Field(
         default=True,
-        description="True if the agent is forbidden from promising refunds, discounts, gifts, or compensation without staff approval.",
+        description=(
+            "True if the agent is forbidden from promising refunds, discounts, gifts, "
+            "or compensation without staff approval."
+        ),
     )
 
 
 class ExtractedBrandVoiceRules(BaseModel):
-    """Structured brand voice constraints extracted from `brand_voice.md` (via LLM + structural parser) and cached across the session."""
+    """Structured brand voice constraints extracted from `brand_voice.md` and cached across the session."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -142,6 +149,7 @@ class ReviewContext(BaseModel):
     brand_voice: str = Field(default="")
     extracted_brand_voice: ExtractedBrandVoiceRules | None = Field(default=None)
     verified_info: dict[str, Any] = Field(default_factory=dict)
+    conversation_history: list[dict[str, Any] | str] = Field(default_factory=list)
     no_info: bool = Field(default=False)
 
 
@@ -150,9 +158,7 @@ class CoordinationRound(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    round_index: int = Field(
-        ..., ge=0, description="0 = kiểm tra bản nháp đầu; 1..2 = vòng sửa"
-    )
+    round_index: int = Field(..., ge=0, description="0 = kiểm tra bản nháp đầu; 1..2 = vòng sửa")
     draft: str = Field(..., description="Bản nháp được Reviewer kiểm tra ở vòng này")
     review: ReplyReview = Field(..., description="Kết quả ReplyReview có cấu trúc")
     reviewer_latency_ms: float = Field(default=0.0, ge=0.0)

@@ -3,6 +3,9 @@ import { authService } from "./authService";
 import {
   AssistantConfig,
   AssistantConfigView,
+  BusinessApiCheckResult,
+  BusinessApiUpdate,
+  BusinessApiView,
   BusinessConfig,
   BusinessConfigView,
   ConnectionCheck,
@@ -12,6 +15,11 @@ import {
   FanpageCheckResult,
   FanpageUpdate,
   FanpageView,
+  StaffCreatePayload,
+  StaffDeleteResponse,
+  StaffListResponse,
+  StaffMember,
+  StaffUpdatePayload,
   TraceListResponse,
   TraceRunDetail,
   WidgetConfigView,
@@ -80,6 +88,7 @@ export const portalConfigService = {
         greeting: body.greeting,
         brand_voice: body.brand_voice,
         staff_hours: body.staff_hours,
+        widget_theme: body.widget_theme ?? "light",
       },
     }),
 
@@ -87,6 +96,11 @@ export const portalConfigService = {
   getBusiness: (ws: string) => request<BusinessConfigView>(ws, "/business", "Không tải được cấu hình doanh nghiệp"),
   saveBusiness: (ws: string, body: BusinessConfig) =>
     request<BusinessConfigView>(ws, "/business", "Lưu cấu hình doanh nghiệp thất bại", { method: "PUT", body }),
+  getBusinessApi: (ws: string) => request<BusinessApiView>(ws, "/business-api", "Không tải được cấu hình Business API"),
+  saveBusinessApi: (ws: string, body: BusinessApiUpdate) =>
+    request<BusinessApiView>(ws, "/business-api", "Lưu cấu hình Business API thất bại", { method: "PUT", body }),
+  checkBusinessApi: (ws: string) =>
+    request<BusinessApiCheckResult>(ws, "/business-api/check", "Kiểm tra & đồng bộ /meta thất bại", { method: "POST" }),
 
   // S8
   getWidget: (ws: string) => request<WidgetConfigView>(ws, "/widget", "Không tải được cấu hình widget"),
@@ -141,4 +155,22 @@ export const portalConfigService = {
   },
   getTrace: (ws: string, runId: string) =>
     request<TraceRunDetail>(ws, `/traces/${encodeURIComponent(runId)}`, "Không tải được trace"),
+
+  // Staff Management (Issue #92)
+  listStaff: (ws: string) =>
+    request<StaffListResponse>(ws, "/staff", "Không tải được danh sách nhân viên"),
+  createStaff: (ws: string, body: StaffCreatePayload) =>
+    request<StaffMember>(ws, "/staff", "Tạo tài khoản nhân viên thất bại", {
+      method: "POST",
+      body,
+    }),
+  updateStaff: (ws: string, userId: string, body: StaffUpdatePayload) =>
+    request<StaffMember>(ws, `/staff/${encodeURIComponent(userId)}`, "Cập nhật nhân viên thất bại", {
+      method: "PATCH",
+      body,
+    }),
+  removeStaff: (ws: string, userId: string) =>
+    request<StaffDeleteResponse>(ws, `/staff/${encodeURIComponent(userId)}`, "Gỡ nhân viên thất bại", {
+      method: "DELETE",
+    }),
 };

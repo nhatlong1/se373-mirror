@@ -328,11 +328,7 @@ class IngestionPipeline:
         normalized_chunks: list[ProcessedChunk] = []
         for i, raw in enumerate(raw_chunks):
             breadcrumb = raw.location
-            embed_text = (
-                f"{breadcrumb}\n\n{raw.page_content}"
-                if breadcrumb
-                else raw.page_content
-            )
+            embed_text = f"{breadcrumb}\n\n{raw.page_content}" if breadcrumb else raw.page_content
             chunk_meta = ChunkMetadata(
                 doc_id=doc_id,
                 content_sha256=content_sha256,
@@ -437,9 +433,7 @@ class IngestionPipeline:
             )
 
         now_utc = datetime.now(UTC).isoformat()
-        for chunk, emb, sparse_emb in zip(
-            normalized_chunks, embeddings, sparse_embeddings, strict=True
-        ):
+        for chunk, emb, sparse_emb in zip(normalized_chunks, embeddings, sparse_embeddings, strict=True):
             chunk.embedding = emb
             chunk.sparse_embedding = sparse_emb
             chunk.metadata.embedding_model = self.embedder.model_name
@@ -542,15 +536,9 @@ class IngestionPipeline:
         assert self.vector_store is not None, "vector_store cannot be empty"
         assert self.document_store is not None, "document_store cannot be empty"
 
-        index_generation = (
-            normalized_chunks[0].metadata.index_generation
-            if normalized_chunks
-            else None
-        )
+        index_generation = normalized_chunks[0].metadata.index_generation if normalized_chunks else None
         try:
-            self.vector_store.upsert_chunks(
-                workspace_id, normalized_chunks, staging=True
-            )
+            self.vector_store.upsert_chunks(workspace_id, normalized_chunks, staging=True)
             self.vector_store.activate_document_chunks(
                 workspace_id,
                 doc_id,
@@ -624,6 +612,8 @@ class IngestionPipeline:
         actor: str,
         ingestion_root: Path,
         reporter: Reporter | None = None,
+        source_url: str | None = None,
+        show_quote: bool | None = None,
     ) -> DocumentIngestionStatus:
         """Process a single document through steps 1 to 6 (discrete ingest).
 
@@ -721,15 +711,24 @@ class IngestionPipeline:
             content_sha256 = hashlib.sha256(raw_bytes).hexdigest()
 
             if not self.dry_run and self.document_store is not None:
-                alloc_ver, is_unchanged, cur_state = (
-                    self.document_store.check_ingest_candidate(
-                        workspace_id, doc_id, raw_bytes
-                    )
+                alloc_ver, is_unchanged, cur_state = self.document_store.check_ingest_candidate(
+                    workspace_id, doc_id, raw_bytes
                 )
                 if is_unchanged:
+                    if source_url is not None or show_quote is not None:
+                        meta_kwargs: dict[str, object] = {"actor": actor}
+                        if source_url is not None:
+                            meta_kwargs["source_url"] = source_url
+                        if show_quote is not None:
+                            meta_kwargs["show_quote"] = show_quote
+                        self.document_store.update_document_metadata(
+                            workspace_id=workspace_id,
+                            doc_id=doc_id,
+                            **meta_kwargs,
+                        )
                     if cur_state == DocumentState.STORED:
                         logger.info(
-                            "Document '%s' is in STORED state with matching content hash; resuming indexing via reindex.",
+                            "Document '%s' is STORED with matching content hash; resuming indexing via reindex.",
                             doc_id,
                         )
                         return self.reindex(
@@ -821,6 +820,8 @@ class IngestionPipeline:
                     extra_metadata=None,
                     doc_type=doc_type,
                     title=title,
+                    source_url=source_url,
+                    show_quote=show_quote,
                 )
             except Exception as store_exc:  # noqa: BLE001
                 return self._fail(
@@ -893,9 +894,7 @@ class IngestionPipeline:
         if self.embedder is None:
             raise RuntimeError("KnowledgeEmbedder is required for reindex operation.")
 
-        validated = self._validate_existing_document(
-            workspace_id, doc_id, reporter
-        )
+        validated = self._validate_existing_document(workspace_id, doc_id, reporter)
         if isinstance(validated, DocumentIngestionStatus):
             return validated
         norm_doc_id, doc_key, manifest = validated
@@ -914,9 +913,7 @@ class IngestionPipeline:
         content_sha256 = manifest.active_sha256
 
         try:
-            raw_bytes = self.document_store.read_version_content(
-                workspace_id, norm_doc_id, target_version
-            )
+            raw_bytes = self.document_store.read_version_content(workspace_id, norm_doc_id, target_version)
         except Exception as exc:  # noqa: BLE001
             return self._fail(
                 norm_doc_id,
@@ -926,9 +923,7 @@ class IngestionPipeline:
                 exc=exc,
             )
 
-        meta = self.document_store.get_version_metadata(
-            workspace_id, doc_key, target_version
-        )
+        meta = self.document_store.get_version_metadata(workspace_id, doc_key, target_version)
         if meta is not None:
             doc_type = meta.doc_type
             filename = meta.filename
@@ -1021,9 +1016,7 @@ class IngestionPipeline:
         if self.embedder is None:
             raise RuntimeError("KnowledgeEmbedder is required for rollback operation.")
 
-        validated = self._validate_existing_document(
-            workspace_id, doc_id, reporter
-        )
+        validated = self._validate_existing_document(workspace_id, doc_id, reporter)
         if isinstance(validated, DocumentIngestionStatus):
             return validated
         norm_doc_id, doc_key, manifest = validated
@@ -1047,9 +1040,7 @@ class IngestionPipeline:
                 version=target_version,
             )
 
-        meta = self.document_store.get_version_metadata(
-            workspace_id, doc_key, target_version
-        )
+        meta = self.document_store.get_version_metadata(workspace_id, doc_key, target_version)
         if meta is None or meta.content_deleted_at is not None:
             return self._fail(
                 norm_doc_id,
@@ -1059,9 +1050,7 @@ class IngestionPipeline:
             )
 
         try:
-            raw_bytes = self.document_store.read_version_content(
-                workspace_id, norm_doc_id, target_version
-            )
+            raw_bytes = self.document_store.read_version_content(workspace_id, norm_doc_id, target_version)
         except Exception as exc:  # noqa: BLE001
             return self._fail(
                 norm_doc_id,
@@ -1172,9 +1161,7 @@ class IngestionPipeline:
         if self.vector_store is None:
             raise RuntimeError("VectorStore is required for retract operation.")
 
-        validated = self._validate_existing_document(
-            workspace_id, doc_id, reporter
-        )
+        validated = self._validate_existing_document(workspace_id, doc_id, reporter)
         if isinstance(validated, DocumentIngestionStatus):
             return validated
         norm_doc_id, _, _ = validated
@@ -1258,9 +1245,7 @@ class IngestionPipeline:
         if self.document_store is None:
             raise RuntimeError("DocumentStore is required for delete operation.")
 
-        validated = self._validate_existing_document(
-            workspace_id, doc_id, reporter, allow_deleted=True
-        )
+        validated = self._validate_existing_document(workspace_id, doc_id, reporter, allow_deleted=True)
         if isinstance(validated, DocumentIngestionStatus):
             return validated
         norm_doc_id, _, manifest = validated

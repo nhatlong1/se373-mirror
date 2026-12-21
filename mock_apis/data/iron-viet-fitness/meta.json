@@ -46,6 +46,28 @@
     "label": "găng tay, phụ kiện tập và nước tăng lực (bán tại quầy)",
     "note": "quantity là số lượng thực tế tại chi nhánh"
   },
+  "product": {
+    "label": "phụ kiện tập, thực phẩm bổ sung và đồ uống bán tại quầy",
+    "note": "Giá bán tại quầy, giống nhau ở mọi chi nhánh; không gồm gói tập và buổi PT",
+    "categories": [
+      {
+        "id": "phu-kien-tap",
+        "label": "Phụ kiện tập luyện"
+      },
+      {
+        "id": "binh-khan",
+        "label": "Bình, chai nước và khăn"
+      },
+      {
+        "id": "dinh-duong",
+        "label": "Thực phẩm bổ sung và đồ uống"
+      },
+      {
+        "id": "trang-phuc",
+        "label": "Trang phục và đồ lưu niệm"
+      }
+    ]
+  },
   "request_types": [
     "refund",
     "exchange",

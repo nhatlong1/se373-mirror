@@ -44,7 +44,7 @@ NO_INFO_REPLY = (
     "Anh/chị muốn em chuyển nhân viên hỗ trợ hoặc ghi nhận yêu cầu để nhân viên liên hệ lại thì cứ nhắn em nhé."
 )
 
-TOP_K = 5  # Number of chunks returned (Recall@5) and passed to the LLM so all citations stay within top-5.
+TOP_K = 10  # Number of chunks returned and passed to the LLM so all citations stay within top-10.
 SHORT_FOLLOWUP_WORDS = 5
 
 # Some OpenAI-compatible proxies ignore the structured-output response_format and return the JSON
@@ -242,6 +242,7 @@ class FaqAgent:
             "reply": reply,
             "citations": meta.pop("citations", []),
             "retrieved": retrieved,
+            "query": getattr(self, "_last_query", None),  # the text sent to the retriever (Portal trace)
             **meta,
         }
 
@@ -250,6 +251,7 @@ class FaqAgent:
         t0 = time.perf_counter()
         history = list(history or [])
         query_text = self.build_query(question, history)
+        self._last_query = query_text
         if query_text:
             query_result = self.retriever.query(
                 workspace_id=self.namespace,
