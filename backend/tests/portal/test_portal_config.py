@@ -765,6 +765,7 @@ def test_disconnect_clears_url_key_and_saved_meta(client, mm, env):
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["connected"] is False and body["token_saved"] is False and body["meta_synced"] is False
+    assert {t["reason"] for t in body["generic_tools"]} == {"not_connected"}  # mọi generic tool tắt, có lý do
     cfg = load_agent_config(MM)
     assert cfg.business_api_url is None and cfg.business_api_token is None
     assert not _ws_file(env, MM, "meta.json").exists()
@@ -939,6 +940,8 @@ def test_check_syncs_meta_and_enables_tools_without_restart(client, mm, env, mon
         ).json()["connected"]
         is True
     )
+    pending = client.get("/api/v1/portal/business-api", headers=mm).json()["generic_tools"]
+    assert pending and {t["reason"] for t in pending} == {"not_synced"}  # có địa chỉ, chưa đồng bộ /meta
     _reset_workspace_cache(monkeypatch)
     _serve_agent_meta(monkeypatch, _meta_payload(MM), meta_status=503)
 
@@ -962,6 +965,7 @@ def test_check_syncs_meta_and_enables_tools_without_restart(client, mm, env, mon
     assert "get_order" in caps["enabled_tools"] and "list_available_slots" in caps["enabled_tools"]
     assert [f["name"] for f in caps["booking_extra_fields"]][:2] == ["event_type", "event_date"]
     assert body["api_profile"]["name"]
+    assert body["generic_tools"] and all(t["enabled"] for t in body["generic_tools"])  # bảng cập nhật ngay sau check
     saved = json.loads(meta_path.read_text(encoding="utf-8"))
     assert saved["workspace_id"] == MM and saved["booking"]["extra_fields"][0]["name"] == "event_type"
 
@@ -1031,6 +1035,38 @@ def test_get_business_api_reports_synced_capabilities(client, mm):
     assert body["capabilities"]["has_order"] is True
     assert "get_order" in body["capabilities"]["enabled_tools"]
     assert body["api_profile"]["name"]
+
+
+def test_get_business_api_lists_every_generic_tool(client, mm):
+    from tools.langchain_tools import UC03_TOOLS
+
+    tools = client.get("/api/v1/portal/business-api", headers=mm).json()["generic_tools"]
+    assert [t["name"] for t in tools] == [str(e) for e in UC03_TOOLS]  # một nguồn: danh sách tool của contract
+    assert all(t["enabled"] and t["reason"] is None for t in tools)  # /meta Mộc Miên khai báo đủ mọi nhóm
+    by_name = {t["name"]: t for t in tools}
+    assert by_name["list_products"]["label"] == "Danh mục & giá sản phẩm"
+    assert by_name["get_order"]["endpoint"] == "POST /get_order" and by_name["get_order"]["capability"] == "order"
+    assert by_name["create_booking"]["write"] is True and by_name["get_order"]["write"] is False
+
+
+def test_generic_tools_say_why_a_tool_is_off():
+    from business_api.contract import BusinessMeta
+
+    payload = _meta_payload(MM)
+    del payload["stock"], payload["product"]  # tiệm chưa cài tồn kho và danh mục sản phẩm
+    tools = {t.name: t for t in portal_settings._generic_tools(BusinessMeta.model_validate(payload), connected=True)}
+    assert tools["get_order"].enabled and tools["create_booking"].enabled
+    for name, capability in (("check_stock", "stock"), ("list_products", "product")):
+        assert not tools[name].enabled and tools[name].reason == "not_declared"
+        assert capability in tools[name].reason_text
+    assert {t.reason for t in portal_settings._generic_tools(None, connected=False)} == {"not_connected"}
+    assert {t.reason for t in portal_settings._generic_tools(None, connected=True)} == {"not_synced"}
+
+
+def test_every_generic_tool_has_a_portal_label():
+    from tools.langchain_tools import UC03_TOOLS
+
+    assert set(UC03_TOOLS) <= set(portal_settings.TOOL_LABELS)  # thêm tool mới thì thêm cả tên hiển thị
 
 
 # ---------------------------------------------------------------------------------------------- fresh workspace

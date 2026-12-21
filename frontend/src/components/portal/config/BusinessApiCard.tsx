@@ -3,20 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
-import { BusinessApiView, ConnectionCheck } from "@/types/portalConfig";
+import { BusinessApiView, ConnectionCheck, GenericToolStatus } from "@/types/portalConfig";
 import { Field, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
-
-/** Friendly names for the tools `UC-03` enables from `/meta`. */
-const TOOL_LABELS: Record<string, string> = {
-  get_order: "Tra cứu đơn",
-  get_booking: "Tra cứu lịch hẹn",
-  list_available_slots: "Xem khung giờ trống",
-  create_booking: "Đặt lịch",
-  reschedule_booking: "Dời lịch",
-  cancel_booking: "Huỷ lịch",
-  check_stock: "Kiểm tra tồn kho",
-  list_products: "Danh mục & giá sản phẩm",
-};
 
 const STATUS: Record<string, { state: "ok" | "fail" | "warn"; label: string }> = {
   refund: { state: "warn", label: "Hoàn tiền" },
@@ -61,6 +49,48 @@ function CheckList({ checks }: { checks: ConnectionCheck[] }) {
   );
 }
 
+/**
+ * Every generic tool of Business API Contract v1.0 with its state for this workspace. The list, labels and reasons
+ * come from the backend (one source: the contract), so a new tool shows up here without a frontend change.
+ */
+export function GenericTools({ tools }: { tools: GenericToolStatus[] }) {
+  const on = tools.filter((t) => t.enabled).length;
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="font-semibold text-ink">Generic tools (Contract v1.0)</span>
+        <span className="text-ink-mute">
+          {on}/{tools.length} đang bật
+        </span>
+      </div>
+      <ul className="space-y-1.5" aria-label="Danh sách generic tools">
+        {tools.map((t) => (
+          <li key={t.name} className="rounded-lg border border-edgeHair bg-surface px-2.5 py-2" data-tool={t.name}>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold text-ink">{t.label}</div>
+                <div className="font-mono text-[10px] text-ink-mute">{t.endpoint}</div>
+              </div>
+              <StatusPill state={t.enabled ? "ok" : "na"} label={t.enabled ? "Đang bật" : "Chưa implement"} />
+            </div>
+            <div className="mt-1 text-[11px] text-ink-mute">
+              {t.description}
+              {t.write && " · ghi dữ liệu, chỉ chạy sau khi khách xác nhận"}
+            </div>
+            {!t.enabled && t.reason_text && <div className="mt-0.5 text-[11px] text-ink-soft">{t.reason_text}</div>}
+          </li>
+        ))}
+      </ul>
+      {on < tools.length && (
+        <p className="mt-2 text-[11px] text-ink-mute">
+          Tool chưa implement: khách hỏi tới sẽ được báo tiệm chưa hỗ trợ qua kênh này và gợi ý tạo ticket để nhân viên
+          liên hệ.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Capabilities({ view }: { view: BusinessApiView }) {
   const caps = view.capabilities;
   return (
@@ -83,20 +113,8 @@ function Capabilities({ view }: { view: BusinessApiView }) {
       )}
 
       <div className="border-t border-edgeHair pt-3">
-        <div className="mb-1.5 font-semibold text-ink">Tool đang bật</div>
-        {caps && caps.enabled_tools.length > 0 ? (
-          <ul className="flex flex-wrap gap-1.5">
-            {caps.enabled_tools.map((tool) => (
-              <li
-                key={tool}
-                className="inline-flex items-center gap-1 rounded-md border border-status-success/30 bg-status-success/10 px-2 py-0.5 text-[11px] font-medium text-status-success"
-                title={tool}
-              >
-                {TOOL_LABELS[tool] ?? tool}
-                <span className="font-mono text-[10px] text-ink-mute">{tool}</span>
-              </li>
-            ))}
-          </ul>
+        {view.generic_tools && view.generic_tools.length > 0 ? (
+          <GenericTools tools={view.generic_tools} />
         ) : (
           <p className="text-ink-mute">Chưa bật tool nghiệp vụ — mới có FAQ &amp; Ticket</p>
         )}
@@ -208,12 +226,14 @@ export function BusinessApiCard({
       const r = await portalConfigService.checkBusinessApi(workspaceId);
       setChecks({ ok: r.ok, at: r.checked_at, list: r.checks });
       // Show the check outcome at once; drop the stale tool list when the sync failed.
-      if (view) onViewChange({ ...view, capabilities: r.capabilities, api_profile: r.api_profile });
+      if (view) {
+        onViewChange({ ...view, capabilities: r.capabilities, api_profile: r.api_profile, generic_tools: r.generic_tools ?? [] });
+      }
       if (r.ok) {
         // Refresh both panels so the read-only card updates without a reload.
         const [v] = await Promise.all([portalConfigService.getBusinessApi(workspaceId), onSynced()]);
         onViewChange(v);
-        setNotice({ kind: "success", text: "Đã đồng bộ /meta: danh mục nghiệp vụ và tool đang bật đã được cập nhật." });
+        setNotice({ kind: "success", text: "Đã đồng bộ /meta: danh mục nghiệp vụ và trạng thái generic tools đã được cập nhật." });
       } else {
         setNotice({ kind: "error", text: "Chưa đồng bộ được /meta: xem các mục không đạt bên dưới." });
       }

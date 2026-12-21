@@ -2,7 +2,7 @@ import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { portalConfigService } from "@/services/portalConfigService";
-import { BusinessApiCheckResult, BusinessApiView, BusinessConfigView } from "@/types/portalConfig";
+import { BusinessApiCheckResult, BusinessApiView, BusinessConfigView, GenericToolStatus } from "@/types/portalConfig";
 import { BusinessConfigPanel } from "./BusinessConfigPanel";
 
 const WS = "ws-test";
@@ -27,6 +27,22 @@ const apiView = (patch: Partial<BusinessApiView> = {}): BusinessApiView => ({
   ...patch,
 });
 
+const genericTools: GenericToolStatus[] = [
+  { name: "get_booking", label: "Tra cứu lịch hẹn", endpoint: "POST /get_booking", capability: "booking", description: "Tra lịch theo mã + SĐT", write: false, enabled: true },
+  { name: "create_booking", label: "Đặt lịch", endpoint: "POST /create_booking", capability: "booking", description: "Đặt lịch", write: true, enabled: true },
+  {
+    name: "check_stock",
+    label: "Kiểm tra tồn kho",
+    endpoint: "POST /check_stock",
+    capability: "stock",
+    description: "Tồn kho theo từ khoá / mã sản phẩm",
+    write: false,
+    enabled: false,
+    reason: "not_declared",
+    reason_text: "/meta chưa khai báo nhóm stock (tồn kho)",
+  },
+];
+
 const checkResult: BusinessApiCheckResult = {
   ok: true,
   checked_at: "2026-01-01T00:00:00+00:00",
@@ -47,6 +63,7 @@ const checkResult: BusinessApiCheckResult = {
       { name: "bouquet", label: "Loại hoa", type: "enum", required: false, choices: ["Hồng", "Ly"] },
     ],
   },
+  generic_tools: genericTools,
 };
 
 describe("BusinessConfigPanel — Business API", () => {
@@ -123,7 +140,9 @@ describe("BusinessConfigPanel — Business API", () => {
     const getBusinessApi = vi
       .spyOn(portalConfigService, "getBusinessApi")
       .mockResolvedValueOnce(apiView({ capabilities: null }))
-      .mockResolvedValueOnce(apiView({ capabilities: checkResult.capabilities, api_profile: checkResult.api_profile }));
+      .mockResolvedValueOnce(
+        apiView({ capabilities: checkResult.capabilities, api_profile: checkResult.api_profile, generic_tools: genericTools })
+      );
     const check = vi.spyOn(portalConfigService, "checkBusinessApi").mockResolvedValue(checkResult);
 
     render(<BusinessConfigPanel workspaceId={WS} />);
@@ -136,6 +155,8 @@ describe("BusinessConfigPanel — Business API", () => {
 
     expect(await screen.findByText("Tra cứu lịch hẹn")).toBeInTheDocument();
     expect(screen.getByText("Đặt lịch")).toBeInTheDocument();
+    expect(screen.getByText("2/3 đang bật")).toBeInTheDocument();
+    expect(screen.getByText("/meta chưa khai báo nhóm stock (tồn kho)")).toBeInTheDocument();
     expect(screen.getByText("Số người")).toBeInTheDocument();
     expect(screen.getByText("Bắt buộc")).toBeInTheDocument();
     expect(screen.getByText("Hồng")).toBeInTheDocument();

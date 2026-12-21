@@ -1,5 +1,6 @@
 "use client";
-import { BarChart3, BookOpen, ChevronDown, Code2, Leaf, ListChecks, MessagesSquare, Search, Sparkles, Store, Users } from "lucide-react";
+import { BarChart3, BookOpen, ChevronDown, Code2, ListChecks, MessagesSquare, Search, Sparkles, Store, Users } from "lucide-react";
+import { BizCareIcon } from "@/components/ui/BizCareIcon";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
@@ -786,7 +787,7 @@ export default function PortalPage() {
                 href="/"
                 className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
               >
-                <Leaf className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+                <BizCareIcon className="h-6 w-6 shrink-0" />
                 <span className="truncate">BizCare</span>
               </Link>
               <span className="hidden h-4 w-px bg-edgeHair sm:block" aria-hidden="true" />

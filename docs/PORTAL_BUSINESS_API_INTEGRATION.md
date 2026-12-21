@@ -88,6 +88,7 @@ Làm theo đúng mẫu **S9 Fanpage** (`GET/PUT` + `POST .../check`):
      - `business_api_url: str | None = Field(default=None, max_length=500)` — validate qua helper không regex (`urlparse`, scheme `http`/`https`, bỏ `/` cuối). Cho phép `None` để ngắt kết nối API.
      - `business_api_token: str | None = Field(default=None, max_length=1024, repr=False)` — write-only; `None` hoặc chuỗi trắng nghĩa là giữ nguyên token cũ nếu đang cập nhật URL (giống `FanpageUpdate`), trừ khi thêm cờ `clear_token: bool = False`.
    - `BusinessApiCapabilitiesView`: tóm tắt `has_order: bool`, `has_booking: bool`, `has_stock: bool`, `request_types: list[str]`, `enabled_tools: list[str]` (tên các tool từ `UC03_TOOLS` sẽ được bật theo `build_arg_models(meta)`).
+   - `GenericToolStatus` (#100): `BusinessApiView` và `BusinessApiCheckResult` luôn có `generic_tools`, liệt kê mọi tool trong `UC03_TOOLS` kèm `label`, `endpoint`, `capability`, `description` (lấy từ `ENDPOINTS`), `write`, `enabled` và lý do khi tắt (`not_connected` chưa kết nối, `not_synced` chưa đồng bộ `/meta`, `not_declared` `/meta` chưa khai báo nhóm). Tên hiển thị nằm ở `TOOL_LABELS` trong `services/portal_settings.py`.
    - `BusinessApiView`:
      - `connected: bool`
      - `business_api_url: str | None = None`
@@ -158,7 +159,7 @@ Làm theo đúng mẫu **S9 Fanpage** (`GET/PUT` + `POST .../check`):
      - Input `Base URL của Business API` (validate sơ bộ `http://` / `https://` ở client).
      - Input `API Key / Token` dạng password (có chú thích giữ trống để giữ khoá cũ, hiện badge `Đã lưu khoá` khi `token_saved === true` giống `FanpagePanel.tsx`).
      - Hai nút hành động rõ ràng: **Lưu kết nối** (`PUT /portal/business-api`) và **Kiểm tra & Đồng bộ `/meta`** (`POST /portal/business-api/check`).
-     - Sau khi check thành công, tự refresh `BusinessConfigPanel` (`getBusiness`) để cập nhật ngay card `Thông tin từ API nghiệp vụ` (chi nhánh, ngành, múi giờ) và hiển thị danh sách **Tool đang bật** (`get_order`, `get_booking`, `list_available_slots`, `create_booking`, `reschedule_booking`, `cancel_booking`, `list_products`, `check_stock`) cùng `extra_fields` của `create_booking`.
+     - Sau khi check thành công, tự refresh `BusinessConfigPanel` (`getBusiness`) để cập nhật ngay card `Thông tin từ API nghiệp vụ` (chi nhánh, ngành, múi giờ) và hiển thị bảng **Generic tools (Contract v1.0)** từ `generic_tools`: mọi tool chuẩn (`get_order`, `get_booking`, `list_available_slots`, `list_products`, `check_stock`, `create_booking`, `reschedule_booking`, `cancel_booking`) với nhãn "Đang bật" hoặc "Chưa implement" kèm lý do, cùng `extra_fields` của `create_booking`.
    - *(Tuỳ chọn tiện lợi cho UX)*: Trong `AuthModal` hoặc banner trống ở tab `Doanh nghiệp` khi mới đăng ký workspace xong, nhắc chủ doanh nghiệp nối `Business API` nếu muốn bật tra đơn / đặt lịch (còn FAQ & Ticket đã dùng được ngay).
 
 ---

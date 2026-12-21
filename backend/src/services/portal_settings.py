@@ -29,7 +29,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from business_api.contract import BusinessMeta, Endpoint, RequestType
+from business_api.contract import ENDPOINTS, BusinessMeta, Capability, Endpoint, RequestType
 from core.config import (
     AGENT_FILE,
     BRAND_VOICE_FILE,
@@ -56,11 +56,13 @@ from schemas.portal_config import (
     BusinessConfig,
     BusinessConfigView,
     ConnectionCheck,
+    GenericToolStatus,
     WidgetConfigUpdate,
     WidgetConfigView,
     has_ai_notice,
 )
 from tools.api_client import BusinessApiClient
+from tools.langchain_tools import UC03_TOOLS
 from tools.schemas import build_arg_models
 from tools.workspace import invalidate_workspace, resolve_workspace_url
 
@@ -304,6 +306,65 @@ def _capabilities_view(meta: BusinessMeta) -> BusinessApiCapabilitiesView:
     )
 
 
+# Portal names of the generic tools. A tool missing here still shows, under its contract summary.
+TOOL_LABELS: dict[Endpoint, str] = {
+    Endpoint.GET_ORDER: "Tra cứu đơn",
+    Endpoint.GET_BOOKING: "Tra cứu lịch hẹn",
+    Endpoint.LIST_AVAILABLE_SLOTS: "Xem khung giờ trống",
+    Endpoint.LIST_PRODUCTS: "Danh mục & giá sản phẩm",
+    Endpoint.CHECK_STOCK: "Kiểm tra tồn kho",
+    Endpoint.CREATE_BOOKING: "Đặt lịch",
+    Endpoint.RESCHEDULE_BOOKING: "Dời lịch",
+    Endpoint.CANCEL_BOOKING: "Huỷ lịch",
+}
+CAPABILITY_LABELS: dict[Capability, str] = {
+    Capability.ORDER: "đơn hàng",
+    Capability.BOOKING: "lịch hẹn",
+    Capability.STOCK: "tồn kho",
+    Capability.PRODUCT: "danh mục sản phẩm",
+    Capability.REQUEST: "yêu cầu hoàn tiền / đổi trả",
+}
+TOOL_OFF_REASONS = {
+    "not_connected": "Chưa kết nối Business API",
+    "not_synced": "Đã lưu địa chỉ nhưng chưa đồng bộ /meta",
+    "not_declared": "/meta chưa khai báo nhóm {capability} ({label})",
+}
+
+
+def _generic_tools(meta: BusinessMeta | None, *, connected: bool) -> list[GenericToolStatus]:
+    """Every standard UC-03 tool of Contract v1.0 and whether this workspace has it on.
+
+    The list (UC03_TOOLS), its details (ENDPOINTS) and the on / off state (build_arg_models) come from the same
+    sources the agent uses, so a tool added to the contract shows up here without touching the portal.
+    """
+    enabled = set(build_arg_models(meta)) if meta is not None else set()
+    if meta is not None:
+        off_reason = "not_declared"
+    else:
+        off_reason = "not_synced" if connected else "not_connected"
+    tools: list[GenericToolStatus] = []
+    for endpoint in UC03_TOOLS:
+        spec = ENDPOINTS[endpoint]
+        on = endpoint in enabled
+        reason_text = TOOL_OFF_REASONS[off_reason].format(
+            capability=spec.capability.value, label=CAPABILITY_LABELS.get(spec.capability, spec.capability.value)
+        )
+        tools.append(
+            GenericToolStatus(
+                name=endpoint.value,
+                label=TOOL_LABELS.get(endpoint, spec.summary),
+                endpoint=f"POST /{endpoint.value}",
+                capability=spec.capability.value,
+                description=spec.summary,
+                write=spec.write,
+                enabled=on,
+                reason=None if on else off_reason,
+                reason_text=None if on else reason_text,
+            )
+        )
+    return tools
+
+
 def _business_api_client(url: str, *, timeout: float, token: str | None) -> BusinessApiClient:
     """One-shot client for the portal "check & sync" action (no retries: the owner is waiting)."""
     return BusinessApiClient(url, timeout=timeout, max_retries=0, token=token)
@@ -335,6 +396,7 @@ def get_business_api_config(workspace_id: str) -> BusinessApiView:
         meta_synced=meta is not None,
         api_profile=_api_profile(workspace_id) if meta is not None else {},
         capabilities=_capabilities_view(meta) if meta is not None else None,
+        generic_tools=_generic_tools(meta, connected=bool(url)),
     )
 
 
@@ -385,6 +447,7 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
             ],
             capabilities=_capabilities_view(meta) if meta is not None else None,
             api_profile=_api_profile(workspace_id) if meta is not None else {},
+            generic_tools=_generic_tools(meta, connected=False),
         )
 
     # Never log or return the key: only the base address (without any query string) is reported.
@@ -448,6 +511,7 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
         checks=checks,
         capabilities=_capabilities_view(meta) if meta is not None else None,
         api_profile=_api_profile(workspace_id) if meta is not None else {},
+        generic_tools=_generic_tools(meta, connected=True),
     )
 
 

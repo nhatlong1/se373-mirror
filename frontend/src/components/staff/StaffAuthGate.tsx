@@ -1,5 +1,6 @@
 "use client";
-import { AlertTriangle, Leaf } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
+import { BizCareIcon } from "@/components/ui/BizCareIcon";
 
 import React, { useState } from "react";
 import { Button } from "@/components/ui/Button";
@@ -52,7 +53,7 @@ export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
     <AuroraBackground className="grid min-h-screen place-items-center px-4 py-10" contentClassName="w-full">
       <div className="mx-auto w-full max-w-sm">
         <div className="mb-6 flex items-center gap-2.5">
-          <Leaf className="h-5 w-5 text-accent" aria-hidden="true" />
+          <BizCareIcon className="h-6 w-6 shrink-0" />
           <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
         </div>
 
