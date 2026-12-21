@@ -123,6 +123,7 @@ NEGATED_CONFIRM_ASCII = (
 )
 # Động từ của chính hành động đang chờ xác nhận cũng tính là đồng ý ("ừ huỷ đi", "đặt luôn").
 ACTION_VERBS = {
+    "create_order": ("đặt", "dat", "mua", "order", "chốt", "chot"),
     "create_booking": ("đặt", "dat", "book", "đăng ký", "dang ky"),
     "reschedule_booking": ("đổi", "doi", "dời", "chuyển", "chuyen"),
     "cancel_booking": ("huỷ", "hủy", "huy", "cancel"),
@@ -170,6 +171,8 @@ FILLER = frozenset(
         "voi",
         "lịch",
         "lich",
+        "đơn",
+        "don",
         "đó",
         "do",
         "này",

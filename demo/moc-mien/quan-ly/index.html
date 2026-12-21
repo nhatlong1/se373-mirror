@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex" />
-  <title>Quản lý đơn &amp; lịch – Mộc Miên Florist</title>
+  <title>Quản lý đơn hàng &amp; tồn kho – Mộc Miên Florist</title>
   <link rel="stylesheet" href="../assets/site.css" />
   <link rel="stylesheet" href="../../assets/dashboard.css" />
   <style>
@@ -26,49 +26,103 @@
       </symbol></defs></svg>
   <header class="d-top">
     <div class="container">
-      <div class="d-top-title"><span class="d-logo" style="background:#fff"><svg aria-hidden="true"><use href="#mm-flower" /></svg></span><div><span data-biz>Mộc Miên Florist</span><small>Bảng quản lý đơn hàng &amp; lịch hẹn</small></div></div>
-      <a class="d-back" href="../">← <span>Về website</span></a>
+      <div class="d-top-title">
+        <span class="d-logo" style="background:#fff"><svg aria-hidden="true"><use href="#mm-flower" /></svg></span>
+        <div><span data-biz>Mộc Miên Florist</span><small>Quản lý đơn hàng &amp; tồn kho</small></div>
+      </div>
+      <div class="d-top-actions">
+        <div class="d-user-bar" data-user-bar hidden>
+          <span class="d-user-name" data-user-label></span>
+          <button class="d-btn d-btn-sm" type="button" data-logout>Đăng xuất</button>
+        </div>
+        <a class="d-back" href="../">← <span>Về website</span></a>
+      </div>
     </div>
   </header>
 
-  <main class="container d-wrap" data-dashboard data-api="/api/moc-mien">
-    <div class="d-head">
-      <div>
-        <h1>Đơn hàng &amp; lịch hẹn</h1>
-        <p>Giờ hệ thống của doanh nghiệp: <b data-now>–</b> · Cập nhật lúc <span data-updated>–</span></p>
+  <main
+    class="container d-wrap"
+    data-dashboard
+    data-api="/api/moc-mien"
+    data-demo-user="quanly@mocmien.vn"
+    data-demo-pass="mocmien123"
+    data-demo-name="Quản lý Mộc Miên Florist"
+    data-demo-role="Chủ cửa hàng"
+  >
+    <section class="d-login-wrap" data-login-gate hidden>
+      <div class="d-login-card">
+        <div class="d-login-head">
+          <span class="d-logo" style="background:#fff"><svg aria-hidden="true"><use href="#mm-flower" /></svg></span>
+          <div>
+            <h2>Đăng nhập quản lý</h2>
+            <p>Mộc Miên Florist · Đơn hàng &amp; tồn kho</p>
+          </div>
+        </div>
+        <form class="d-login-form" data-login-form>
+          <label>
+            <span>Tài khoản / Email</span>
+            <input type="text" name="username" autocomplete="username" placeholder="quanly@mocmien.vn" required />
+          </label>
+          <label>
+            <span>Mật khẩu</span>
+            <input type="password" name="password" autocomplete="current-password" placeholder="Nhập mật khẩu" required />
+          </label>
+          <p class="d-login-err" data-login-error hidden></p>
+          <button class="d-btn d-btn-primary" type="submit">Đăng nhập</button>
+        </form>
+        <div class="d-demo-box">
+          <small>Chọn nhanh tài khoản mẫu (Demo)</small>
+          <button class="d-demo-pick" type="button" data-quick-login>
+            <div>
+              <b data-demo-name-el>Quản lý Mộc Miên Florist</b>
+              <span data-demo-user-el>quanly@mocmien.vn</span>
+            </div>
+            <em data-demo-role-el>Chủ cửa hàng</em>
+          </button>
+        </div>
       </div>
-      <div class="d-tools">
-        <label><input type="checkbox" data-auto checked /> Tự làm mới 5 giây</label>
-        <button class="d-btn" type="button" data-refresh>Làm mới</button>
-      </div>
-    </div>
+    </section>
 
-    <div class="d-error" hidden>
-      <b>Không đọc được dữ liệu từ API giả lập.</b> Hãy chạy API của doanh nghiệp này rồi bấm “Làm mới”
-      – mở terminal ở thư mục <code>nhom-02</code> và chạy:<br /><code>backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010</code>
-      <small data-error-detail></small>
-    </div>
+    <div data-app-shell hidden>
+      <div class="d-head">
+        <div>
+          <h1>Đơn hàng &amp; tồn kho</h1>
+          <p>Giờ hệ thống của doanh nghiệp: <b data-now>–</b> · Cập nhật lúc <span data-updated>–</span></p>
+        </div>
+        <div class="d-tools">
+          <label><input type="checkbox" data-auto checked /> Tự làm mới 5 giây</label>
+          <button class="d-btn" type="button" data-refresh>Làm mới</button>
+        </div>
+      </div>
 
-    <div class="d-body" hidden>
-      <div class="d-kpis"></div>
-      <div class="d-tabs" role="tablist">
-        <button class="d-tab" type="button" role="tab" data-tab="orders" aria-selected="true">Đơn hàng<em data-count-orders></em></button>
-        <button class="d-tab" type="button" role="tab" data-tab="bookings" aria-selected="false">Lịch hẹn<em data-count-bookings></em></button>
+      <div class="d-error" hidden>
+        <b>Không đọc được dữ liệu từ API giả lập.</b> Hãy chạy API của doanh nghiệp này rồi bấm “Làm mới”
+        – mở terminal ở thư mục <code>nhom-02</code> và chạy:<br /><code>backend\.venv\Scripts\python -m mock_apis moc-mien-florist --port 8010</code>
+        <small data-error-detail></small>
       </div>
-      <div class="d-filters">
-        <input type="search" data-search placeholder="Tìm mã đơn, tên, SĐT, sản phẩm…" aria-label="Tìm kiếm" />
-        <select data-filter-status aria-label="Lọc trạng thái"></select>
-        <select data-filter-loc aria-label="Lọc chi nhánh"></select>
-        <select data-filter-when aria-label="Lọc thời gian">
-          <option value="">Mọi thời gian</option>
-          <option value="today">Hôm nay</option>
-          <option value="future">Từ hôm nay trở đi</option>
-          <option value="past">Đã qua</option>
-        </select>
-        <span data-shown></span>
-      </div>
-      <div class="d-table-wrap">
-        <table class="d-table"><thead></thead><tbody></tbody></table>
+
+      <div class="d-body" hidden>
+        <div class="d-kpis"></div>
+        <div class="d-tabs" role="tablist">
+          <button class="d-tab" type="button" role="tab" data-tab="orders" aria-selected="true">Đơn hàng<em data-count-orders></em></button>
+          <button class="d-tab" type="button" role="tab" data-tab="bookings" aria-selected="false" hidden>Lịch hẹn<em data-count-bookings></em></button>
+          <button class="d-tab" type="button" role="tab" data-tab="stock" aria-selected="false">Tồn kho &amp; Sản phẩm<em data-count-stock></em></button>
+        </div>
+        <div class="d-filters">
+          <input type="search" data-search placeholder="Tìm mã đơn, tên, SĐT, sản phẩm…" aria-label="Tìm kiếm" />
+          <select data-filter-status aria-label="Lọc trạng thái"></select>
+          <select data-filter-loc aria-label="Lọc chi nhánh"></select>
+          <select data-filter-when aria-label="Lọc thời gian">
+            <option value="">Mọi thời gian</option>
+            <option value="today">Hôm nay</option>
+            <option value="future">Từ hôm nay trở đi</option>
+            <option value="past">Đã qua</option>
+          </select>
+          <span data-shown></span>
+        </div>
+        <div class="d-table-wrap">
+          <table class="d-table"><thead></thead><tbody></tbody></table>
+        </div>
       </div>
     </div>
   </main>

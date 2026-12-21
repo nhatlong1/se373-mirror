@@ -16,9 +16,7 @@ GYM_TOOLS = ev.build_tools("iron-viet-fitness")
 
 def answer(tool=None, **args):
     calls = [{"name": tool, "args": args, "id": "call-1"}] if tool else []
-    return AIMessage(
-        content="" if tool else "Anh/chị cho em xin số điện thoại ạ.", tool_calls=calls
-    )
+    return AIMessage(content="" if tool else "Anh/chị cho em xin số điện thoại ạ.", tool_calls=calls)
 
 
 def test_cases_are_valid_and_cover_both_workspaces():
@@ -36,8 +34,13 @@ def test_cases_are_valid_and_cover_both_workspaces():
 
 
 def test_all_eight_uc03_tools_are_offered_to_the_llm():
-    expected = {
+    assert set(MM_TOOLS) == {
         "get_order",
+        "create_order",
+        "list_products",
+        "check_stock",
+    }
+    assert set(GYM_TOOLS) == {
         "get_booking",
         "list_products",
         "check_stock",
@@ -46,8 +49,6 @@ def test_all_eight_uc03_tools_are_offered_to_the_llm():
         "reschedule_booking",
         "cancel_booking",
     }
-    assert set(MM_TOOLS) == expected
-    assert set(GYM_TOOLS) == expected  # gym có bán phụ kiện: cũng có list_products, check_stock
 
 
 DELIVERING = "mm-order-delivering"  # đáp án: get_order(MM10131, 0393826437)
@@ -91,13 +92,6 @@ DELIVERING = "mm-order-delivering"  # đáp án: get_order(MM10131, 0393826437)
             {"query": "hồng", "location_id": "CN01"},
             False,
         ),
-        (
-            "mm-slots-studio",
-            "list_available_slots",
-            {"date": "2026-10-21", "service_id": "studio"},
-            True,
-        ),
-        ("mm-slots-studio", "list_available_slots", {"date": "2026-10-22"}, False),
     ],
 )
 def test_grader(case_id, tool, args, passed):

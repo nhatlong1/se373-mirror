@@ -66,7 +66,7 @@ class TenantProfile:
 
     def supports(self, intent: Intent) -> bool:
         """Whether the business has the operations needed to handle this intent."""
-        if intent == Intent.ORDER_STATUS:
+        if intent in (Intent.ORDER_STATUS, Intent.ORDER_CREATE):
             return self.has_order
         if intent in (Intent.BOOKING, Intent.RESCHEDULE_CANCEL):
             return self.has_booking

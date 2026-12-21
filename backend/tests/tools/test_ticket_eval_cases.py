@@ -23,10 +23,7 @@ class ScriptedModel:
 def calls(*steps: tuple[str, dict]) -> AIMessage:
     return AIMessage(
         content="",
-        tool_calls=[
-            {"name": name, "args": args, "id": f"call-{i}"}
-            for i, (name, args) in enumerate(steps)
-        ],
+        tool_calls=[{"name": name, "args": args, "id": f"call-{i}"} for i, (name, args) in enumerate(steps)],
     )
 
 
@@ -55,8 +52,7 @@ def test_uc04_cases_are_valid():
         (c["id"], c["workspace"], o["args"])
         for c in ev.load_cases(ev.CASES)
         for o in c["accept"]
-        if (o.get("args") or {}).get("related_order_or_booking")
-        or (o.get("args") or {}).get("order_code")
+        if (o.get("args") or {}).get("related_order_or_booking") or (o.get("args") or {}).get("order_code")
     ],
     ids=lambda item: item[0],
 )
@@ -75,6 +71,8 @@ def test_uc04_case_codes_match_mock_data(item):
             "name": "get_booking",
             "args": {"booking_code": code, "phone": args["phone"]},
         }
+    if call["name"] not in tools:
+        return  # workspace không khai báo tool tra cứu nhóm này (vd Mộc Miên không có booking)
     assert ev.run_tool(tools, call)["status"] == "ok"
 
 
@@ -142,15 +140,9 @@ def test_uc04_cases_cover_both_workspaces_and_scenarios():
 
     assert len(cases) >= 30 and len(create) >= 25
     assert {c["workspace"] for c in create} == {"iron-viet-fitness", "moc-mien-florist"}
-    assert {"EV-TICKET-01", "EV-TICKET-03", "EV-TICKET-04", "EV-TICKET-07"} <= {
-        c.get("ev") for c in cases
-    }
-    categories = Counter(
-        cat for c in create for o in c["accept"] for cat in o.get("category") or []
-    )
-    priorities = Counter(
-        p for c in create for o in c["accept"] for p in o.get("priority") or []
-    )
+    assert {"EV-TICKET-01", "EV-TICKET-03", "EV-TICKET-04", "EV-TICKET-07"} <= {c.get("ev") for c in cases}
+    categories = Counter(cat for c in create for o in c["accept"] for cat in o.get("category") or [])
+    priorities = Counter(p for c in create for o in c["accept"] for p in o.get("priority") or [])
     assert set(categories) >= {
         "order_problem",
         "service_problem",

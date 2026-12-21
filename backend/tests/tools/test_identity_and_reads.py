@@ -27,9 +27,7 @@ from tools.workspace import Workspace, WorkspaceUnavailable, load_workspace
 
 MM = "moc-mien-florist"
 DATA = Path(__file__).resolve().parents[3] / "mock_apis" / "data"
-META = BusinessMeta.model_validate_json(
-    (DATA / MM / "meta.json").read_text(encoding="utf-8")
-)
+META = BusinessMeta.model_validate_json((DATA / MM / "meta.json").read_text(encoding="utf-8"))
 OWNER = {"order_code": "MM10001", "phone": "0912345678"}  # Trần Minh Khang
 ORDER = {
     "order": {
@@ -40,9 +38,7 @@ ORDER = {
         "total_vnd": 418000,
     }
 }
-MISMATCH = {
-    "error": {"code": "NOT_FOUND_OR_MISMATCH", "message": "Không tìm thấy thông tin."}
-}
+MISMATCH = {"error": {"code": "NOT_FOUND_OR_MISMATCH", "message": "Không tìm thấy thông tin."}}
 
 
 def fake_api(handler):
@@ -53,12 +49,8 @@ def fake_api(handler):
         calls.append(request)
         return handler(request, len(calls))
 
-    http = httpx.Client(
-        base_url="http://mock", transport=httpx.MockTransport(recording)
-    )
-    return BusinessApiClient(
-        "http://mock", http_client=http, sleep=lambda _: None
-    ), calls
+    http = httpx.Client(base_url="http://mock", transport=httpx.MockTransport(recording))
+    return BusinessApiClient("http://mock", http_client=http, sleep=lambda _: None), calls
 
 
 def owner_only(request, n):
@@ -71,9 +63,7 @@ def owner_only(request, n):
 
 def service(api, guard=None, meta=META):
     gate = ConfirmationGate(PendingActionStore())
-    return ToolService(
-        Workspace(meta.workspace_id, api, meta), gate, guard or IdentityGuard()
-    )
+    return ToolService(Workspace(meta.workspace_id, api, meta), gate, guard or IdentityGuard())
 
 
 def ctx(conversation="conv-1", turn=1):
@@ -81,12 +71,8 @@ def ctx(conversation="conv-1", turn=1):
 
 
 def tool(svc, name, args, conversation="conv-1", turn=1):
-    out = {t.name: t for t in build_tools(ctx(conversation, turn), svc)}[name].invoke(
-        args
-    )
-    return (
-        json.loads(out) if isinstance(out, str) else out
-    )  # lỗi tham số trả về chuỗi JSON
+    out = {t.name: t for t in build_tools(ctx(conversation, turn), svc)}[name].invoke(args)
+    return json.loads(out) if isinstance(out, str) else out  # lỗi tham số trả về chuỗi JSON
 
 
 # ======================================================================= lớp 2: sau khi gọi API
@@ -128,12 +114,8 @@ def test_mismatch_reveals_nothing(mock_api, args):
 def test_wrong_phone_and_unknown_code_look_identical(mock_api):
     api, _ = mock_api(MM)
     svc = service(api)
-    wrong_phone = tool(
-        svc, "get_order", {"order_code": "MM10001", "phone": "0901234567"}, "a"
-    )
-    unknown = tool(
-        svc, "get_order", {"order_code": "MM99999", "phone": "0912345678"}, "b"
-    )
+    wrong_phone = tool(svc, "get_order", {"order_code": "MM10001", "phone": "0901234567"}, "a")
+    unknown = tool(svc, "get_order", {"order_code": "MM99999", "phone": "0912345678"}, "b")
     assert wrong_phone == unknown
 
 
@@ -146,14 +128,9 @@ def test_platform_double_checks_masked_phone():
 
 
 def test_response_outside_the_contract_is_not_shown():
-    api, _ = fake_api(
-        lambda req, n: httpx.Response(200, json={"đơn": "MM10001", "trạng thái": "?"})
-    )
+    api, _ = fake_api(lambda req, n: httpx.Response(200, json={"đơn": "MM10001", "trạng thái": "?"}))
     result = tool(service(api), "get_order", OWNER)
-    assert (
-        result["status"] == "api_unavailable"
-        and result["error_code"] == "CONTRACT_VIOLATION"
-    )
+    assert result["status"] == "api_unavailable" and result["error_code"] == "CONTRACT_VIOLATION"
     assert "data" not in result
 
 
@@ -165,9 +142,7 @@ def test_three_failures_lock_the_conversation():
     assert "còn 2 lần" in first["message"] and "còn 1 lần" in second["message"]
     assert tool(svc, "get_order", wrong)["status"] == "verification_locked"
 
-    sent = len(
-        calls
-    )  # đã khoá thì kể cả mã + SĐT đúng cũng không tra, không gọi API nữa
+    sent = len(calls)  # đã khoá thì kể cả mã + SĐT đúng cũng không tra, không gọi API nữa
     assert tool(svc, "get_order", OWNER)["status"] == "verification_locked"
     assert len(calls) == sent
     assert tool(svc, "get_order", OWNER, conversation="conv-2")["status"] == "ok"
@@ -176,22 +151,22 @@ def test_three_failures_lock_the_conversation():
 def test_limit_comes_from_meta():
     api, _ = fake_api(owner_only)
     strict = META.model_copy(update={"max_failed_verifications": 1})
-    result = tool(
-        service(api, meta=strict), "get_order", {**OWNER, "phone": "0901234567"}
-    )
+    result = tool(service(api, meta=strict), "get_order", {**OWNER, "phone": "0901234567"})
     assert result["status"] == "verification_locked"
 
 
 def test_wrong_phone_on_write_tools_counts_too(mock_api):
-    api, _ = mock_api(MM)
-    svc = service(api)
-    wrong = {"booking_code": "TV2003", "phone": "0900000000"}
+    gym_id = "iron-viet-fitness"
+    gym_meta = BusinessMeta.model_validate_json((DATA / gym_id / "meta.json").read_text(encoding="utf-8"))
+    api, _ = mock_api(gym_id)
+    svc = service(api, meta=gym_meta)
+    gym_ctx = TurnContext(gym_id, "conv-1", 1, "khách nhắn gì đó", "run-1")
+    tools = {t.name: t for t in build_tools(gym_ctx, svc)}
+    wrong = {"booking_code": "BKS003", "phone": "0900000099"}
     for _ in range(2):
-        assert tool(svc, "cancel_booking", wrong)["status"] == "not_found"
-    assert tool(svc, "get_booking", wrong)["status"] == "verification_locked"
-    assert (
-        svc.gate.history(MM, "conv-1") == []
-    )  # không tạo đề xuất cho lịch không xác minh được
+        assert tools["cancel_booking"].invoke(wrong)["status"] == "not_found"
+    assert tools["get_booking"].invoke(wrong)["status"] == "verification_locked"
+    assert svc.gate.history(gym_id, "conv-1") == []  # không tạo đề xuất cho lịch không xác minh được
 
 
 def test_failed_attempts_survive_restart(tmp_path):
@@ -201,10 +176,7 @@ def test_failed_attempts_survive_restart(tmp_path):
     tool(service(api, first), "get_order", wrong)
     tool(service(api, first), "get_order", wrong)
     restarted = IdentityGuard(tmp_path / "identity.db")  # server khởi động lại
-    assert (
-        tool(service(api, restarted), "get_order", wrong)["status"]
-        == "verification_locked"
-    )
+    assert tool(service(api, restarted), "get_order", wrong)["status"] == "verification_locked"
 
 
 # ============================================================================ lớp 1: tham số
@@ -216,7 +188,7 @@ def test_failed_attempts_survive_restart(tmp_path):
         ("get_order", {"order_code": "MM10001"}, "phone"),  # thiếu SĐT
         ("get_order", {"phone": "0912345678"}, "order_code"),  # thiếu mã
         ("get_order", {"order_code": "MM10001", "phone": "0912"}, "10 số"),
-        ("list_available_slots", {"date": "2026-10-21", "service_id": "spa"}, "studio"),
+        ("list_products", {"category": "spa"}, "bo-hoa"),
         ("check_stock", {}, "query"),
     ],
 )
@@ -227,9 +199,7 @@ def test_invalid_args_are_blocked_before_any_api_call(name, args, hint):
     assert result["status"] == "invalid_args"
     assert hint in result["message"]
     assert calls == []
-    assert (
-        svc.guard.history(MM, "conv-1") == []
-    )  # lỗi tham số không tính là sai danh tính
+    assert svc.guard.history(MM, "conv-1") == []  # lỗi tham số không tính là sai danh tính
 
 
 # ============================================================================ timeout / retry
@@ -238,9 +208,7 @@ def test_invalid_args_are_blocked_before_any_api_call(name, args, hint):
 def test_client_from_config_uses_5s_timeout_and_2_retries(monkeypatch, tmp_path):
     monkeypatch.delenv("TOOL_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("TOOL_MAX_RETRIES", raising=False)
-    monkeypatch.setenv(
-        "WORKSPACE_CONFIG_DIR", str(tmp_path)
-    )  # no saved meta.json to fall back on
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))  # no saved meta.json to fall back on
     monkeypatch.setenv("WORKSPACE_API_URLS", f"{MM}=http://127.0.0.1:9")
     with pytest.raises(WorkspaceUnavailable):  # không có server nào ở địa chỉ này
         load_workspace(MM, refresh=True)
@@ -251,9 +219,7 @@ def test_client_from_config_uses_5s_timeout_and_2_retries(monkeypatch, tmp_path)
 
 
 def test_server_error_is_retried_then_succeeds():
-    api, calls = fake_api(
-        lambda req, n: httpx.Response(500) if n < 3 else owner_only(req, n)
-    )
+    api, calls = fake_api(lambda req, n: httpx.Response(500) if n < 3 else owner_only(req, n))
     assert tool(service(api), "get_order", OWNER)["status"] == "ok"
     assert len(calls) == 3  # 1 lần gọi + 2 lần retry
 
@@ -276,7 +242,9 @@ def test_gives_up_after_two_retries_without_inventing_state(failure):
 
 def test_real_write_is_not_resent_after_timeout(mock_api):
     """A real write (no dry_run) that times out is not resent: the server may already have written it."""
-    real, _ = mock_api(MM)
+    gym_id = "iron-viet-fitness"
+    gym_meta = BusinessMeta.model_validate_json((DATA / gym_id / "meta.json").read_text(encoding="utf-8"))
+    real, _ = mock_api(gym_id)
 
     def handler(request, n):
         if "dry_run" not in json.loads(request.content):
@@ -289,11 +257,12 @@ def test_real_write_is_not_resent_after_timeout(mock_api):
         return httpx.Response(forwarded.status_code, json=forwarded.json())
 
     api, calls = fake_api(handler)
-    svc = service(api)
-    cancel = {"booking_code": "TV2003", "phone": "0939111222"}
-    result = tool(svc, "cancel_booking", cancel, turn=1)
+    svc = service(api, meta=gym_meta)
+    cancel = {"booking_code": "BKS003", "phone": "0900000003"}
+    gym_ctx1 = TurnContext(gym_id, "conv-1", 1, "huỷ lịch", "run-1")
+    result = {t.name: t for t in build_tools(gym_ctx1, svc)}["cancel_booking"].invoke(cancel)
     assert result["status"] == "confirmation_required"
-    gate_ctx = TurnContext(MM, "conv-1", 2, "ok", "run-2")
+    gate_ctx = TurnContext(gym_id, "conv-1", 2, "ok", "run-2")
     assert svc.answer_pending(gate_ctx).result.status == "api_unavailable"
     real_writes = [c for c in calls if "dry_run" not in json.loads(c.content)]
     assert len(real_writes) == 1

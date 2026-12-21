@@ -38,6 +38,7 @@ INTENT_ROUTE: dict[Intent, Route] = {
     Intent.CHITCHAT: Route.ANSWER,
     Intent.OUT_OF_SCOPE: Route.TICKET,  # BizCare §3.3.a: yêu cầu ngoài phạm vi xử lý bằng ticket
     Intent.ORDER_STATUS: Route.LOOKUP,
+    Intent.ORDER_CREATE: Route.ACTION,
     Intent.COMPLAINT: Route.TICKET,
     # BizCare §1.4.2/§1.4.3: hoàn tiền, đổi trả, giảm giá, gặp nhân viên là ngoài phạm vi của trợ lý:
     # không cam kết gì, tạo ticket kèm thông tin đã trích xuất cho nhân viên.

@@ -23,6 +23,7 @@ class Intent(StrEnum):
     PRICING = "pricing"
     PRODUCT_CATALOG = "product_catalog"
     ORDER_STATUS = "order_status"
+    ORDER_CREATE = "order_create"
     BOOKING = "booking"
     RESCHEDULE_CANCEL = "reschedule_cancel"
     COMPLAINT = "complaint"

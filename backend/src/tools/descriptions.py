@@ -30,9 +30,14 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
         )
         if b:
             text += f" Không dùng cho {b.label} (mã dạng {b.code_example}): dùng get_booking."
+        return text + " Kết quả not_found nghĩa là chưa xác minh được: không nói gì về đơn."
+    if endpoint == Endpoint.CREATE_ORDER:
         return (
-            text
-            + " Kết quả not_found nghĩa là chưa xác minh được: không nói gì về đơn."
+            f"Tạo MỘT {o.label} mới cho khách (trạng thái chờ xác nhận / chưa thanh toán — việc thanh toán "
+            "do doanh nghiệp xử lý trực tiếp, trợ lý không thu tiền). Dùng khi khách muốn đặt mua sản phẩm "
+            "có mã SKU từ list_products / check_stock. Bắt buộc có: danh sách sản phẩm (sku + quantity), "
+            "SĐT 10 số, họ tên người đặt, hình thức nhận (delivery hoặc pickup; nếu delivery phải có "
+            f"delivery_address); {ASK_DONT_GUESS}. {GATE_NOTE}"
         )
     if endpoint == Endpoint.GET_BOOKING:
         text = (
@@ -42,9 +47,7 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             "huỷ thì dùng reschedule_booking / cancel_booking."
         )
         if o:
-            text += (
-                f" Không dùng cho {o.label} (mã dạng {o.code_example}): dùng get_order."
-            )
+            text += f" Không dùng cho {o.label} (mã dạng {o.code_example}): dùng get_order."
         return text
     if endpoint == Endpoint.LIST_AVAILABLE_SLOTS:
         return (
