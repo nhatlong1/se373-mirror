@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { User, WorkspaceInfo, UserRole } from "@/types/auth";
 import { authService } from "@/services/authService";
+import { BizCareIcon } from "@/components/ui/BizCareIcon";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/components/ui/Avatar";
 import { Spinner } from "@/components/ui/Spinner";
@@ -242,8 +243,11 @@ export function AuthModal({
         </button>
 
         <div className="mb-5 pr-6">
-          <h2 className="text-base font-semibold text-ink">BizCare Portal</h2>
-          <p className="mt-0.5 text-xs text-ink-soft">
+          <div className="flex items-center gap-2.5">
+            <BizCareIcon className="h-6 w-6 shrink-0" />
+            <h2 className="text-base font-semibold text-ink">BizCare Portal</h2>
+          </div>
+          <p className="mt-1 text-xs text-ink-soft">
             Quản lý khối tri thức và cấu hình trợ lý AI của doanh nghiệp.
           </p>
         </div>
