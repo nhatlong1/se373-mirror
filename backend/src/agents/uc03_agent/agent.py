@@ -90,6 +90,51 @@ _INTENT_TOOL_ALLOWLIST: dict[str, frozenset[str]] = {
 _TOOL_PRUNE_MIN_CONFIDENCE = 0.85
 
 
+_DSML_BLOCK_RE = re.compile(
+    r"<\s*[|｜]\s*DSML\s*[|｜]\s*calls\s*>.*?</\s*[|｜]\s*DSML\s*[|｜]\s*calls\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+_DSML_INVOKE_RE = re.compile(
+    r'<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name="([^"]+)"[^>]*>(.*?)</\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>',
+    re.DOTALL | re.IGNORECASE,
+)
+_DSML_PARAM_RE = re.compile(
+    r'<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s+name="([^"]+)"([^>]*)>(.*?)</\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>',
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _recover_leaked_dsml_tool_calls(ai_msg: AIMessage) -> AIMessage:
+    """Recover DeepSeek DSML tool calls when the gateway fails to parse them into structured `tool_calls`."""
+    if ai_msg.tool_calls or not isinstance(ai_msg.content, str) or "DSML" not in ai_msg.content:
+        return ai_msg
+    recovered: list[dict[str, Any]] = []
+    for invoke_match in _DSML_INVOKE_RE.finditer(ai_msg.content):
+        tool_name = invoke_match.group(1).strip()
+        body = invoke_match.group(2)
+        args: dict[str, Any] = {}
+        for param_match in _DSML_PARAM_RE.finditer(body):
+            key = param_match.group(1).strip()
+            attrs = param_match.group(2) or ""
+            raw_val = param_match.group(3).strip()
+            if 'string="false"' in attrs.lower():
+                try:
+                    args[key] = json.loads(raw_val)
+                except ValueError:
+                    args[key] = raw_val
+            else:
+                args[key] = raw_val
+        if tool_name:
+            recovered.append({"name": tool_name, "args": args, "id": f"dsml-{uuid.uuid4().hex[:12]}"})
+    cleaned = _DSML_BLOCK_RE.sub("", ai_msg.content).strip()
+    if recovered:
+        logger.warning("Recovered %d leaked DSML tool call(s) from LLM content", len(recovered))
+        return AIMessage(content=cleaned, tool_calls=recovered)
+    if cleaned != ai_msg.content:
+        return AIMessage(content=cleaned)
+    return ai_msg
+
+
 def _prune_tools_for_intent(tools: list[Any], intent_result: dict[str, Any] | None) -> list[Any]:
     """Bind only relevant tools on high-confidence single-intent turns; fall back to all tools otherwise."""
     if not intent_result:
@@ -599,7 +644,7 @@ class UC03Agent:
                 ai_msg = prefetched_ai_msg
                 prefetched_ai_msg = None
             else:
-                ai_msg = bound_llm.invoke(messages, config={"callbacks": [tracer]})
+                ai_msg = _recover_leaked_dsml_tool_calls(bound_llm.invoke(messages, config={"callbacks": [tracer]}))
             messages.append(ai_msg)
 
             if not ai_msg.tool_calls:

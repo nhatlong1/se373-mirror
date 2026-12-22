@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Quản lý đơn hàng, lịch khám &amp; tồn kho – An Nhiên Skin Clinic</title>
+  <link rel="stylesheet" href="../../assets/dashboard.css" />
+  <style>
+    .d-page {
+      --d-bg: #f4faf8;
+      --d-card: #ffffff;
+      --d-text: #0f2421;
+      --d-muted: #4b6560;
+      --d-line: #d6e6e2;
+      --d-accent: #0f766e;
+      --d-accent-ink: #ffffff;
+      --d-head: #ebf5f2;
+      --d-hover: rgba(15, 118, 110, 0.05);
+      --d-new-bg: rgba(15, 118, 110, 0.1);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    }
+    .d-logo-an { width: 34px; height: 34px; border-radius: 10px; background: #0f766e; color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 14px; }
+  </style>
+</head>
+<body class="d-page">
+  <header class="d-top">
+    <div class="container">
+      <div class="d-top-title">
+        <span class="d-logo-an">AN</span>
+        <div><span data-biz>An Nhiên Skin Clinic</span><small>Quản lý đơn dược mỹ phẩm, lịch khám &amp; tồn kho (Hybrid)</small></div>
+      </div>
+      <div class="d-top-actions">
+        <div class="d-user-bar" data-user-bar hidden>
+          <span class="d-user-name" data-user-label></span>
+          <button class="d-btn d-btn-sm" type="button" data-logout>Đăng xuất</button>
+        </div>
+        <a class="d-back" href="../">← <span>Về website</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main
+    class="container d-wrap"
+    data-dashboard
+    data-api="/api/an-nhien"
+    data-demo-user="quanly@annhienclinic.vn"
+    data-demo-pass="annhien123"
+    data-demo-name="Quản lý An Nhiên Skin Clinic"
+    data-demo-role="Quản lý phòng khám"
+  >
+    <section class="d-login-wrap" data-login-gate hidden>
+      <div class="d-login-card">
+        <div class="d-login-head">
+          <span class="d-logo-an">AN</span>
+          <div>
+            <h2>Đăng nhập quản lý</h2>
+            <p>An Nhiên Skin Clinic · Đơn hàng, lịch khám &amp; tồn kho</p>
+          </div>
+        </div>
+        <form class="d-login-form" data-login-form>
+          <label>
+            <span>Tài khoản / Email</span>
+            <input type="text" name="username" autocomplete="username" placeholder="quanly@annhienclinic.vn" required />
+          </label>
+          <label>
+            <span>Mật khẩu</span>
+            <input type="password" name="password" autocomplete="current-password" placeholder="Nhập mật khẩu" required />
+          </label>
+          <p class="d-login-err" data-login-error hidden></p>
+          <button class="d-btn d-btn-primary" type="submit">Đăng nhập</button>
+        </form>
+        <div class="d-demo-box">
+          <small>Chọn nhanh tài khoản mẫu (Demo)</small>
+          <button class="d-demo-pick" type="button" data-quick-login>
+            <div>
+              <b data-demo-name-el>Quản lý An Nhiên Skin Clinic</b>
+              <span data-demo-user-el>quanly@annhienclinic.vn</span>
+            </div>
+            <em data-demo-role-el>Quản lý phòng khám</em>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <div data-app-shell hidden>
+      <div class="d-head">
+        <div>
+          <h1>Đơn hàng, lịch khám &amp; tồn kho</h1>
+          <p>Giờ hệ thống của phòng khám: <b data-now>–</b> · Cập nhật lúc <span data-updated>–</span></p>
+        </div>
+        <div class="d-tools">
+          <label><input type="checkbox" data-auto checked /> Tự làm mới 5 giây</label>
+          <button class="d-btn" type="button" data-refresh>Làm mới</button>
+        </div>
+      </div>
+
+      <div class="d-error" hidden>
+        <b>Không đọc được dữ liệu từ API giả lập.</b> Hãy chạy API của phòng khám rồi bấm “Làm mới”:
+        <br /><code>backend\.venv\Scripts\python -m mock_apis an-nhien-clinic --port 8020</code>
+        <small data-error-detail></small>
+      </div>
+
+      <div class="d-body" hidden>
+        <div class="d-kpis"></div>
+        <div class="d-tabs" role="tablist">
+          <button class="d-tab" type="button" role="tab" data-tab="orders" aria-selected="true">Đơn hàng<em data-count-orders></em></button>
+          <button class="d-tab" type="button" role="tab" data-tab="bookings" aria-selected="false">Lịch khám<em data-count-bookings></em></button>
+          <button class="d-tab" type="button" role="tab" data-tab="stock" aria-selected="false">Tồn kho &amp; Dịch vụ<em data-count-stock></em></button>
+        </div>
+        <div class="d-filters">
+          <input type="search" data-search placeholder="Tìm mã đơn, mã lịch, tên, SĐT, dịch vụ…" aria-label="Tìm kiếm" />
+          <select data-filter-status aria-label="Lọc trạng thái"></select>
+          <select data-filter-loc aria-label="Lọc chi nhánh"></select>
+          <select data-filter-when aria-label="Lọc thời gian">
+            <option value="">Mọi thời gian</option>
+            <option value="today">Hôm nay</option>
+            <option value="future">Từ hôm nay trở đi</option>
+            <option value="past">Đã qua</option>
+          </select>
+          <span data-shown></span>
+        </div>
+        <div class="d-table-wrap">
+          <table class="d-table"><thead></thead><tbody></tbody></table>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="../../assets/dashboard.js"></script>
+</body>
+</html>
