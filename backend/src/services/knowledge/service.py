@@ -827,13 +827,12 @@ class KnowledgeService:
         Returns:
             Raw content bytes of the requested version.
         """
-        doc_key = self.document_store.get_doc_key(doc_id)
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             self._executor,
             self.document_store.read_version_content,
             workspace_id,
-            doc_key,
+            doc_id,
             version,
         )
 

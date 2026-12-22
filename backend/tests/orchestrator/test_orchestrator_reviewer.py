@@ -41,9 +41,7 @@ class AlwaysRejectReviewer(ReviewerAgent):
 # Test 1: 100% of delivered turns have verdict approve recorded in trace (BizCare §4.3)
 # --------------------------------------------------------------------------
 def test_delivered_messages_have_verdict_approve_in_trace():
-    uc03_agent = FakeUC03(
-        reply="Dạ đơn hoa MM10131 đang được giao tới anh/chị trong chiều nay ạ."
-    )
+    uc03_agent = FakeUC03(reply="Dạ đơn hoa MM10131 đang được giao tới anh/chị trong chiều nay ạ.")
     orch, _, _ = build(
         intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
         uc03=uc03_agent,
@@ -86,14 +84,10 @@ def test_all_three_reply_branches_pass_through_reviewer():
             return {
                 "reply": "Dạ shop Mộc Miên mở cửa từ 8:00 đến 21:00 hàng ngày ạ.",
                 "citations": [{"doc_id": "chinh-sach.md", "section": "Giờ mở cửa"}],
-                "retrieved": [
-                    {"doc_id": "chinh-sach.md", "section": "Giờ mở cửa", "score": 0.95}
-                ],
+                "retrieved": [{"doc_id": "chinh-sach.md", "section": "Giờ mở cửa", "score": 0.95}],
             }
 
-    orch2, _, _ = build(
-        intent(["faq"]), faq=FaqAnswerer(factory=CourteousKB), enable_reviewer=True
-    )
+    orch2, _, _ = build(intent(["faq"]), faq=FaqAnswerer(factory=CourteousKB), enable_reviewer=True)
     res2 = orch2.handle("Tiệm mở cửa lúc mấy giờ?", "s-uc02")
     assert res2.handler == "uc02"
     assert len(orch2.traces) == 1
@@ -101,9 +95,7 @@ def test_all_three_reply_branches_pass_through_reviewer():
     assert orch2.traces[0]["send_permitted"] is True
 
     # Branch 3: uc03 (Action/lookup)
-    uc03_agent = FakeUC03(
-        reply="Dạ đơn hoa MM10131 đang trên đường giao tới anh/chị ạ."
-    )
+    uc03_agent = FakeUC03(reply="Dạ đơn hoa MM10131 đang trên đường giao tới anh/chị ạ.")
     orch3, _, _ = build(
         intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
         uc03=uc03_agent,
@@ -120,7 +112,9 @@ def test_all_three_reply_branches_pass_through_reviewer():
 # Test 3: EV-REVIEW-07 pass: Loop exhaustion (>2 rounds) halts agent and returns ticket offer fallback
 # --------------------------------------------------------------------------
 def test_ev_review_07_loop_exhaustion_halts_agent_and_offers_ticket():
-    unrepairable_draft = "Dạ em cam kết hoàn lại 100% tiền cọc 500.000đ ngay lập tức cho anh/chị mà không cần báo trước."
+    unrepairable_draft = (
+        "Dạ em cam kết hoàn lại 100% tiền cọc 500.000đ ngay lập tức cho anh/chị mà không cần báo trước."
+    )
     uc03_agent = FakeUC03(reply=unrepairable_draft)
     orch, _, _ = build(
         intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
@@ -212,3 +206,68 @@ def test_toggle_enable_reviewer_false_bypasses_review_cleanly():
     assert len(orch.traces) == 1
     # Reviewer was toggled off, so no uc08_review in trace
     assert "uc08_review" not in orch.traces[0]
+
+
+# --------------------------------------------------------------------------
+# Test 7: Pending-confirmation reminder is appended AFTER UC-08 review
+# --------------------------------------------------------------------------
+def test_side_faq_appends_pending_confirmation_after_uc08_review():
+    """Dates/amounts inside a pending write summary must not trigger UC-08 grounding failures on a side FAQ."""
+    from types import SimpleNamespace
+
+    class DeliveryFaqKB:
+        def __init__(self, ws, ns, llm):
+            pass
+
+        def answer(self, q, history):
+            chunk = "Phí giao hàng khu vực nội ô Ninh Kiều (Z1) là 25.000đ, miễn phí cho đơn từ 500.000đ."
+            return {
+                "reply": (
+                    "Dạ, phí giao hàng khu vực nội ô Ninh Kiều (Z1) là 25.000đ, và miễn phí cho đơn từ 500.000đ ạ."
+                ),
+                "citations": [
+                    {
+                        "doc_id": "faq.md",
+                        "section": "B. Giao hàng",
+                        "quote": chunk,
+                    }
+                ],
+                "retrieved": [{"doc_id": "faq.md", "section": "B. Giao hàng", "score": 0.94}],
+                "evidence": [chunk],
+            }
+
+    uc03 = FakeUC03(
+        reply="Dạ, em xin xác nhận đặt 1x Bó Nắng Sớm (BH01) ngày 25/12/2026 08:00-10:00. Anh/chị đồng ý không ạ?",
+        awaiting=True,
+    )
+    orch, _, _ = build(
+        intent(["order_create"], {}),
+        intent(["pricing"], {"branch": "Ninh Kiều"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=DeliveryFaqKB),
+        enable_reviewer=True,
+    )
+    pending_stub = SimpleNamespace(
+        action=SimpleNamespace(tool_name="create_order"),
+        summary=("- **Đặt đơn hoa:** 1x Bó Nắng Sớm (BH01) — Tổng 350.000đ, thời gian 25/12/2026 08:00-10:00 cho Minh"),
+    )
+    orch._pending_write = lambda _state: pending_stub
+
+    # Turn 1: creates pending write awaiting confirmation
+    t1 = orch.handle("Đặt 1 bó BH01 giao 25/12/2026 08:00-10:00", "s-side-faq-uc08")
+    assert t1.awaiting_confirmation is True
+
+    # Turn 2: side FAQ with UC-08 enabled; 25/12/2026 is NOT in the FAQ RAG chunk
+    t2 = orch.handle("Khoan đã, phí giao hàng ở Ninh Kiều bao nhiêu vậy em?", "s-side-faq-uc08")
+    assert t2.handler == "uc02"
+    assert "25.000đ" in t2.reply
+    assert "25/12/2026" in t2.reply
+    assert "đồng ý" in t2.reply.lower()
+    assert t2.awaiting_confirmation is True
+    assert t2.confirmation_actions == ["Đồng ý", "Không đồng ý"]
+
+    tr2 = orch.traces[1]
+    assert tr2["review_verdict"] == "approve"
+    assert tr2["uc08_review"]["used_fallback"] is False
+    # UC-08 reviewed only the clean FAQ draft, without the pending-confirmation block
+    assert "25/12/2026" not in tr2["uc08_review"]["rounds"][0]["draft"]

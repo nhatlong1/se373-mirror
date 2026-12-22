@@ -368,7 +368,7 @@ async def test_read_operations_bypass_admission_gate(mock_pipeline: MagicMock, m
         # 4. read_version
         content = await service.read_version("ws-test", "doc1.md", version=1)
         assert content == b"# Sample Content"
-        mock_document_store.read_version_content.assert_called_once_with("ws-test", "key_doc1.md", 1)
+        mock_document_store.read_version_content.assert_called_once_with("ws-test", "doc1.md", 1)
 
         # Verify AdmissionGate was never called for read operations
         gate.acquire.assert_not_called()
