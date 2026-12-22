@@ -97,7 +97,8 @@ class _Facts:
         elif isinstance(value, bool) or value is None:
             return
         elif isinstance(value, int | float):
-            self.amounts.add(round(value))
+            # Negative amounts are discounts/refunds; customers see their magnitude (e.g. -125000 -> "125.000đ").
+            self.amounts.add(abs(round(value)))
         else:
             self._text(str(value), key)
 
