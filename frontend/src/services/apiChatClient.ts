@@ -125,7 +125,18 @@ export async function sendApiChatMessage(
     }
 
     if (!response.ok) {
-      throw new Error(`Chat API error: ${response.status} ${response.statusText}`);
+      let detail = "";
+      try {
+        const errBody = (await response.json()) as { error?: { detail?: string }; detail?: string };
+        detail = errBody?.error?.detail || errBody?.detail || "";
+      } catch {
+        // Non-JSON error body
+      }
+      const err = new Error(
+        detail || `Chat API error: ${response.status} ${response.statusText}`
+      ) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
     }
 
     const contentType = response.headers.get("content-type") ?? "";

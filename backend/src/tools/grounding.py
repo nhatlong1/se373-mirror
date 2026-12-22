@@ -161,6 +161,29 @@ BUDGET_MONEY = re.compile(
     r"(?:dưới|trên|khoảng|tầm|tối\s*đa|tối\s*thiểu|ngân\s*sách|từ|đến|<=|>=|<|>)\s*" + MONEY.pattern,
     re.IGNORECASE,
 )
+_QUANTITY_RE = re.compile(r"\b(\d{1,4})\b")
+
+
+def is_computed_subtotal(amount: int, grounded_amounts: set[int], text: str) -> bool:
+    """True when `amount` is an exact arithmetic subtotal derived from grounded unit prices.
+
+    Accepts:
+    - Single-item multiplication: `qty * unit_price` where `unit_price >= 1000` is in
+      `grounded_amounts` and integer `qty` (2..1000) appears in `text` (e.g. 30 × 18.000đ = 540.000đ).
+    - Sum of two grounded items/subtotals (e.g. 350.000đ + 420.000đ = 770.000đ).
+    Hallucinated or miscalculated amounts still return False.
+    """
+    if amount <= 0 or not grounded_amounts:
+        return False
+    unit_prices = {p for p in grounded_amounts if p >= 1000}
+    if not unit_prices:
+        return False
+    quantities = {int(m.group(1)) for m in _QUANTITY_RE.finditer(text or "") if 2 <= int(m.group(1)) <= 1000}
+    for unit_price in unit_prices:
+        if amount % unit_price == 0 and (amount // unit_price) in quantities:
+            return True
+    single_terms = set(unit_prices) | {p * q for p in unit_prices for q in quantities if p * q < amount}
+    return any((amount - term) in single_terms for term in single_terms)
 
 
 def extract_budget_amounts(text: str | None) -> set[int]:
@@ -186,11 +209,13 @@ def find_ungrounded_facts(
     """
     facts = _Facts(tool_outputs)
     allowed_amounts = facts.amounts | extract_budget_amounts(customer_text)
+    subtotal_context = f"{reply}\n{customer_text or ''}"
     day_months = {(d, m) for d, m, _ in facts.dates}
     problems = [
         f"số tiền {number}{unit}"
         for number, unit in MONEY.findall(reply)
         if _amount(number, unit) not in allowed_amounts
+        and not is_computed_subtotal(_amount(number, unit), facts.amounts, subtotal_context)
     ]
     for day, month, year in sorted(_dates(reply), key=str):
         known = (day, month, year) in facts.dates if year else (day, month) in day_months

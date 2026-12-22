@@ -6,6 +6,48 @@
 .d-top-title small { display: block; color: var(--d-muted); font-weight: 500; font-size: 12.5px; }
 .d-top a.d-back { color: var(--d-muted); font-size: 14px; text-decoration: none; }
 .d-top a.d-back:hover { color: var(--d-text); }
+.d-top-actions { display: flex; align-items: center; gap: 14px; }
+.d-user-bar { display: inline-flex; align-items: center; gap: 10px; font-size: 13.5px; }
+.d-user-bar[hidden] { display: none; }
+.d-user-name { color: var(--d-muted); font-weight: 600; }
+.d-btn-sm { padding: 5px 11px; font-size: 13px; border-radius: 8px; }
+.d-btn-primary { width: 100%; border-color: var(--d-accent); background: var(--d-accent); color: var(--d-accent-ink); padding: 10px 16px; }
+.d-btn-primary:hover { opacity: 0.92; }
+
+.d-login-wrap { display: grid; place-items: center; padding: 36px 0 60px; }
+.d-login-wrap[hidden] { display: none; }
+.d-login-card { width: 100%; max-width: 420px; padding: 28px; border: 1px solid var(--d-line); border-radius: 18px; background: var(--d-card); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08); }
+.d-login-head { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+.d-login-head h2 { margin: 0; font-size: 20px !important; font-weight: 700; line-height: 1.25; }
+.d-login-head p { margin: 2px 0 0; font-size: 13px; color: var(--d-muted); }
+.d-login-form { display: grid; gap: 14px; }
+.d-login-form label { display: grid; gap: 6px; font-size: 13px; color: var(--d-muted); font-weight: 600; }
+.d-login-form input { padding: 10px 12px; border: 1px solid var(--d-line); border-radius: 10px; background: var(--d-bg); color: var(--d-text); font: inherit; font-size: 14px; }
+.d-login-form input:focus { outline: 2px solid var(--d-accent); outline-offset: 1px; }
+.d-login-err { margin: 0; padding: 9px 12px; border-radius: 10px; background: rgba(220, 70, 70, 0.14); color: var(--d-bad); font-size: 13px; }
+.d-demo-box { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--d-line); }
+.d-demo-box small { display: block; margin-bottom: 10px; color: var(--d-muted); font-size: 12.5px; }
+.d-demo-pick { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--d-line); border-radius: 12px; background: var(--d-bg); color: var(--d-text); font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s; }
+.d-demo-pick:hover { border-color: var(--d-accent); }
+.d-demo-pick b { display: block; font-size: 14px; }
+.d-demo-pick span { display: block; margin-top: 2px; font-size: 12.5px; color: var(--d-muted); }
+.d-demo-pick em { padding: 3px 10px; border-radius: 999px; background: var(--d-head); color: var(--d-text); font-style: normal; font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+.d-stock-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.d-stock-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--d-line); border-radius: 999px; background: var(--d-bg); font-size: 12.5px; white-space: nowrap; }
+.d-stock-chip b { font-variant-numeric: tabular-nums; }
+
+.d-edit-box { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--d-line); border-radius: 12px; background: var(--d-card); }
+.d-edit-box h4 { margin: 0 0 10px; color: var(--d-accent); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+.d-edit-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.d-edit-field { display: grid; gap: 5px; font-size: 12.5px; color: var(--d-muted); font-weight: 600; }
+.d-edit-field select, .d-edit-field input { min-width: 150px; padding: 7px 10px; border: 1px solid var(--d-line); border-radius: 8px; background: var(--d-bg); color: var(--d-text); font: inherit; font-size: 13.5px; }
+.d-edit-field input[type="number"] { min-width: 96px; width: 108px; font-variant-numeric: tabular-nums; }
+.d-edit-save { padding: 8px 14px; border: 1px solid var(--d-accent); border-radius: 8px; background: var(--d-accent); color: var(--d-accent-ink); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.d-edit-save:hover { opacity: 0.9; }
+.d-edit-save:disabled { opacity: 0.55; cursor: wait; }
+.d-edit-msg { font-size: 13px; color: var(--d-ok); font-weight: 600; }
+.d-edit-msg.is-err { color: var(--d-bad); }
 .d-logo { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--d-accent); color: var(--d-accent-ink); }
 .d-logo svg { width: 24px; height: 24px; }
 

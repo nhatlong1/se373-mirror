@@ -43,16 +43,12 @@ def get_checkpointer(
         if clean_ws in _connections:
             try:
                 _connections[clean_ws].close()
-            except Exception:
+            except sqlite3.Error:
                 pass
             _connections.pop(clean_ws, None)
             _checkpointers.pop(clean_ws, None)
 
-        target_path = (
-            str(db_path)
-            if db_path is not None
-            else str(get_checkpoint_db_path(clean_ws))
-        )
+        target_path = str(db_path) if db_path is not None else str(get_checkpoint_db_path(clean_ws))
 
         conn = sqlite3.connect(target_path, check_same_thread=False)
         saver = SqliteSaver(conn)
@@ -73,7 +69,7 @@ def close_checkpointer(workspace_id: str) -> None:
         if clean_ws in _connections:
             try:
                 _connections[clean_ws].close()
-            except Exception:
+            except sqlite3.Error:
                 pass
             _connections.pop(clean_ws, None)
         _checkpointers.pop(clean_ws, None)
@@ -82,10 +78,10 @@ def close_checkpointer(workspace_id: str) -> None:
 def close_all_checkpointers() -> None:
     """Close and release all open checkpointer connections (e.g. at shutdown)."""
     with _lock:
-        for ws, conn in list(_connections.items()):
+        for conn in list(_connections.values()):
             try:
                 conn.close()
-            except Exception:
+            except sqlite3.Error:
                 pass
         _connections.clear()
         _checkpointers.clear()

@@ -47,6 +47,7 @@
   var iframe = document.createElement("iframe");
   iframe.id = IFRAME_ID;
   iframe.title = "Chat hỗ trợ khách hàng";
+  iframe.allow = "clipboard-write";
 
   var targetSrc = widgetOrigin + "/widget?workspace_id=" + encodeURIComponent(workspaceId);
   if (publicKey) {

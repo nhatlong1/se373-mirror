@@ -2,7 +2,7 @@
 
 Endpoints:
 - GET  /api/v1/staff/tickets: Queue filtering by status and priority, text search, pagination.
-- GET  /api/v1/staff/tickets/{ticket_id}: Ticket detail with verified customer info (masked phone) and agent trace.
+- GET  /api/v1/staff/tickets/{ticket_id}: Ticket detail with unmasked customer contact info for authenticated staff.
 - POST /api/v1/staff/tickets/{ticket_id}/transition: Status transitions strictly enforced by ticket state machine,
   customer notification logging (P2-T9), and staff notes.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 # ruff: noqa: B008
 import logging
+import re
 from collections import Counter
 from datetime import datetime
 from typing import Any
@@ -35,7 +36,6 @@ from tools.ticket_service import (
     TicketService,
     default_ticket_service,
 )
-from utils.text import mask_phone
 
 logger = logging.getLogger("bizcare.api.staff_tickets")
 router = APIRouter()
@@ -131,12 +131,28 @@ def get_service() -> TicketService:
 
 
 def _to_detail(ticket: Ticket) -> StaffTicketDetail:
-    """Map the stored ticket to the staff response, always masking the customer phone."""
+    """Map the stored ticket to the staff response with unmasked contact info for authenticated staff.
+
+    LLM-facing views (`ticket_view`) and traces still mask customer phones; authenticated staff
+    working inside their own workspace need the real contact number/email to reach the customer.
+    """
     verified_info = dict(ticket.verified_customer_info or {})
-    if "phone" not in verified_info and "customer_phone" not in verified_info:
-        verified_info["customer_phone"] = mask_phone(ticket.customer_ref)
+    verified_info["customer_phone"] = ticket.customer_ref
     if ticket.related_order_or_booking and "order_or_booking" not in verified_info:
         verified_info["order_or_booking"] = ticket.related_order_or_booking
+    entities = ticket.entities or {}
+    if not verified_info.get("customer_email"):
+        email = entities.get("email")
+        if not email:
+            m = re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", ticket.summary or "")
+            if m:
+                email = m.group(0)
+        if email:
+            verified_info["customer_email"] = email
+    if not verified_info.get("customer_name"):
+        name = entities.get("customer_name") or entities.get("name")
+        if name:
+            verified_info["customer_name"] = name
 
     return StaffTicketDetail(
         ticket_id=ticket.ticket_id,
@@ -150,8 +166,8 @@ def _to_detail(ticket: Ticket) -> StaffTicketDetail:
         status=ticket.status,
         status_label=STATUS_LABELS.get(ticket.status, str(ticket.status)),
         channel=ticket.channel,
-        customer_ref=mask_phone(ticket.customer_ref),
-        customer_phone=mask_phone(ticket.customer_ref),
+        customer_ref=ticket.customer_ref,
+        customer_phone=ticket.customer_ref,
         verified_customer_info=verified_info,
         conversation_id=ticket.conversation_id,
         run_id=ticket.run_id,
@@ -207,8 +223,8 @@ def list_staff_tickets(
             status=t.status,
             status_label=STATUS_LABELS.get(t.status, str(t.status)),
             channel=t.channel,
-            customer_ref=mask_phone(t.customer_ref),
-            customer_phone=mask_phone(t.customer_ref),
+            customer_ref=t.customer_ref,
+            customer_phone=t.customer_ref,
             related_order_or_booking=t.related_order_or_booking,
             created_at=t.created_at,
             updated_at=t.updated_at,

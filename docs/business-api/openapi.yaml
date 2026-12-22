@@ -66,6 +66,53 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
       security:
       - APIKeyHeader: []
+  /create_order:
+    post:
+      tags:
+      - order
+      summary: Đặt đơn hàng mới (trạng thái chờ xác nhận / thanh toán)
+      description: 'Tool `create_order` của agent. Mặc định ghi thật; body có ''dry_run'': true (tuỳ chọn)
+        để chỉ xem trước, không ghi.'
+      operationId: create_order
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WriteResult'
+        '401':
+          description: UNAUTHORIZED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: SLOT_UNAVAILABLE, NOT_ALLOWED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: INVALID_INPUT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - APIKeyHeader: []
   /get_booking:
     post:
       tags:
@@ -774,6 +821,63 @@ components:
       - slot_id
       - customer
       title: CreateBookingIn
+    CreateOrderIn:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/OrderItemIn'
+          type: array
+          minItems: 1
+          title: Items
+          description: Danh sách sản phẩm và số lượng cần đặt
+        customer:
+          $ref: '#/components/schemas/CustomerIn'
+        fulfillment:
+          $ref: '#/components/schemas/FulfillmentType'
+          description: delivery (giao tận nơi) hoặc pickup (khách tới nhận tại chi nhánh)
+          default: pickup
+        location_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location Id
+          description: Mã chi nhánh nhận hàng / xuất hàng
+        delivery_address:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Delivery Address
+          description: Địa chỉ giao hàng (bắt buộc khi fulfillment=delivery)
+        scheduled_date:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Scheduled Date
+          description: Ngày nhận / giao mong muốn (YYYY-MM-DD)
+        window_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Window Label
+          description: Khung giờ nhận / giao mong muốn, vd '09:00' hoặc '09:00–11:00'
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        dry_run:
+          type: boolean
+          title: Dry Run
+          description: 'Tuỳ chọn, chỉ để xem trước (preview): kiểm tra sản phẩm, tồn kho, tính tổng tiền
+            nhưng không ghi đơn. Mặc định false = tạo đơn thật ở trạng thái chờ thanh toán (pending /
+            unpaid).'
+          default: false
+      type: object
+      required:
+      - items
+      - customer
+      title: CreateOrderIn
     CreateRequestIn:
       properties:
         type:
@@ -1139,7 +1243,7 @@ components:
             $ref: '#/components/schemas/Product'
           type: array
           title: Items
-          description: Tối đa 20 sản phẩm khớp nhất
+          description: Tối đa 12 sản phẩm khớp nhất
         total:
           type: integer
           minimum: 0.0
@@ -1288,6 +1392,23 @@ components:
       - label
       - code_example
       title: OrderCapability
+    OrderItemIn:
+      properties:
+        sku:
+          type: string
+          title: Sku
+          description: Mã sản phẩm lấy từ list_products hoặc check_stock
+        quantity:
+          type: integer
+          maximum: 100.0
+          minimum: 1.0
+          title: Quantity
+          description: Số lượng đặt
+          default: 1
+      type: object
+      required:
+      - sku
+      title: OrderItemIn
     OrderStatus:
       type: string
       enum:
@@ -1714,6 +1835,10 @@ components:
           title: Summary
           description: Câu tóm tắt do tiệm viết. Với preview, agent đọc nguyên câu này để hỏi khách xác
             nhận, nên phải nêu đủ giờ, phí, mức hoàn, việc cần duyệt.
+        order:
+          anyOf:
+          - $ref: '#/components/schemas/Order'
+          - type: 'null'
         booking:
           anyOf:
           - $ref: '#/components/schemas/Booking'

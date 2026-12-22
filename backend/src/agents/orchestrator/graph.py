@@ -92,6 +92,7 @@ _VERIFIED_TO_ENTITY = {
 }
 _INTENT_VI: dict[str, str] = {
     Intent.ORDER_STATUS.value: "tra cứu đơn",
+    Intent.ORDER_CREATE.value: "đặt đơn hàng",
     Intent.BOOKING.value: "đặt lịch",
     Intent.RESCHEDULE_CANCEL.value: "đổi/hủy lịch",
     Intent.REFUND_RETURN.value: "hoàn tiền/đổi trả",
@@ -118,6 +119,7 @@ SKIPPED_REASONS = frozenset({UNSUPPORTED, META_DOWN})
 # Customer-facing names of the generic tool groups a business may leave out of /meta.
 _UNSUPPORTED_VI: dict[str, str] = {
     Intent.ORDER_STATUS.value: "tra cứu đơn hàng",
+    Intent.ORDER_CREATE.value: "đặt đơn hàng",
     Intent.BOOKING.value: "đặt lịch hẹn",
     Intent.RESCHEDULE_CANCEL.value: "đổi / huỷ lịch hẹn",
 }
@@ -911,10 +913,10 @@ class BizCareOrchestrator:
         return self.reviews.get(review_id) or review
 
     def _write_trace(self, record: dict[str, Any]) -> None:
-        if self._async_trace:
-            # Bản ghi trace bất biến sau khi dựng xong: đẩy sang pool daemon, không chặn handle().
-            if submit_trace_write(self.workspace_id, record):
-                return
+        # Offload immutable trace writes to the daemon pool when async tracing is enabled;
+        # fall back to synchronous writing if the pool is unavailable.
+        if self._async_trace and submit_trace_write(self.workspace_id, record):
+            return
         try:
             self._trace_writer(self.workspace_id, record)
         except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat
@@ -1371,15 +1373,16 @@ class BizCareOrchestrator:
                     uc03_ran = True
                     groups_executed.append(GROUP_UC03)
                     if moved and not awaiting and not _found_items(out.get("tool_outputs")):
-                        # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
-                        ans = self._catalog_answer(state)
                         if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
                             parts.pop()
-                        if ans.reply:
-                            parts.append(ans.reply)
-                        details.update(self._kb_details(ans))
-                        uc02_ran = True
-                        groups_executed.append(GROUP_UC02)
+                        if not has_uc02:
+                            # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
+                            ans = self._catalog_answer(state)
+                            if ans.reply:
+                                parts.append(ans.reply)
+                            details.update(self._kb_details(ans))
+                            uc02_ran = True
+                            groups_executed.append(GROUP_UC02)
                     if skipped_steps:  # after UC-03's answer, unless it already said so
                         parts.append(self._after_uc03(uc03_raw_reply, skipped_steps))
             else:

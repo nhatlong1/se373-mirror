@@ -29,21 +29,27 @@ from business_api.contract import (
     CheckStockIn,
     CheckStockOut,
     CreateBookingIn,
+    CreateOrderIn,
     CreateRequestIn,
     CustomerField,
     CustomerIn,
     ErrorCode,
     ErrorResponse,
     FieldType,
+    Fulfillment,
+    FulfillmentType,
     GetBookingIn,
     GetBookingOut,
     GetOrderIn,
     GetOrderOut,
+    LineItem,
     ListAvailableSlotsIn,
     ListAvailableSlotsOut,
     ListProductsIn,
     ListProductsOut,
     Order,
+    OrderStatus,
+    PaymentStatus,
     Product,
     RequestStatus,
     RequestSummary,
@@ -52,6 +58,7 @@ from business_api.contract import (
     StockItem,
     StockLevel,
     StockStatus,
+    TimelineEvent,
     WriteOutcome,
     WriteResult,
 )
@@ -63,7 +70,7 @@ from utils.text import fold, words  # noqa: E402  (đặt sau sys.path trên)
 
 from mock_apis import rules
 from mock_apis.rules import ContractError, mask, vnd, when
-from mock_apis.store import BookingRecord, Customer, Fault, RequestRecord, Store
+from mock_apis.store import BookingRecord, Customer, Fault, OrderRecord, RequestRecord, Store
 
 MISMATCH_MESSAGE = "Không tìm thấy thông tin khớp với mã và số điện thoại đã cung cấp."
 REQUEST_TYPE_VI = {
@@ -115,6 +122,7 @@ def create_app(
     app = FastAPI(title=f"Mock API: {served_meta.name}", version=CONTRACT_VERSION)
     app.state.store = store
     label = store.meta.booking.label if store.meta.booking else "lịch hẹn"
+    location_names = {loc.id: loc.name for loc in store.meta.locations}
 
     # ------------------------------------------------------------ lỗi và sự cố giả lập
     @app.exception_handler(ContractError)
@@ -195,8 +203,10 @@ def create_app(
         b.fee_vnd = fee
         store.save("bookings", b)
 
-    def check_customer(customer: CustomerIn) -> Customer:
-        required = store.meta.booking.customer_fields
+    def check_customer(customer: CustomerIn, *, for_booking: bool = True) -> Customer:
+        required = (
+            store.meta.booking.customer_fields if for_booking and store.meta.booking else [CustomerField.FULL_NAME]
+        )
         for field in required:
             if not getattr(customer, field):
                 raise ContractError(ErrorCode.INVALID_INPUT, f"Thiếu thông tin khách: {field}.")
@@ -240,22 +250,18 @@ def create_app(
     def meta():
         return served_meta
 
-    @app.post("/get_order", response_model=GetOrderOut, response_model_exclude_none=True)
     def get_order(body: GetOrderIn):
         order = store.order(body.order_code, body.phone) or _mismatch()
         public = {**order.model_dump(), "customer": public_customer(order.customer)}
         return GetOrderOut(order=Order.model_validate(public))
 
-    @app.post("/get_booking", response_model=GetBookingOut, response_model_exclude_none=True)
+    if store.meta.order:
+        app.post("/get_order", response_model=GetOrderOut, response_model_exclude_none=True)(get_order)
+
     def get_booking(body: GetBookingIn):
         booking = store.booking(body.booking_code, body.phone) or _mismatch()
         return GetBookingOut(booking=public_booking(booking))
 
-    @app.post(
-        "/list_available_slots",
-        response_model=ListAvailableSlotsOut,
-        response_model_exclude_none=True,
-    )
     def list_available_slots(body: ListAvailableSlotsIn):
         if body.date < store.now.date():
             raise ContractError(
@@ -264,6 +270,14 @@ def create_app(
             )
         slots = rules.slots_for_day(store, body.date, body.service_id, body.location_id, body.resource_id)
         return ListAvailableSlotsOut(date=body.date, slots=slots)
+
+    if store.meta.booking:
+        app.post("/get_booking", response_model=GetBookingOut, response_model_exclude_none=True)(get_booking)
+        app.post(
+            "/list_available_slots",
+            response_model=ListAvailableSlotsOut,
+            response_model_exclude_none=True,
+        )(list_available_slots)
 
     def check_stock(body: CheckStockIn):
         if not (body.query or body.sku):
@@ -328,7 +342,127 @@ def create_app(
     if store.meta.product:  # tương tự: không khai báo "product" thì không có danh mục sản phẩm
         app.post("/list_products", response_model=ListProductsOut, response_model_exclude_none=True)(list_products)
 
-    @app.post("/create_booking", response_model=WriteResult, response_model_exclude_none=True)
+    def create_order(body: CreateOrderIn):
+        with store.lock:
+            customer = check_customer(body.customer, for_booking=False)
+            if body.fulfillment == FulfillmentType.DELIVERY and not (body.delivery_address or "").strip():
+                raise ContractError(ErrorCode.INVALID_INPUT, "Cần có địa chỉ giao hàng khi chọn giao tận nơi.")
+            if body.scheduled_date is not None and body.scheduled_date < store.now.date():
+                raise ContractError(ErrorCode.INVALID_INPUT, "Ngày giao / nhận không được ở quá khứ.")
+
+            by_sku = {p.sku.upper(): p for p in store.all("products")}
+            line_items: list[LineItem] = []
+            parts_desc: list[str] = []
+            warnings: list[str] = []
+            total_vnd = 0
+            max_lead_hours = 0
+
+            for req_item in body.items:
+                sku = req_item.sku.strip().upper()
+                prod = by_sku.get(sku)
+                if prod is None:
+                    raise ContractError(ErrorCode.INVALID_INPUT, f"Không tìm thấy sản phẩm mã '{sku}'.")
+                if body.location_id:
+                    avail = prod.stock.get(body.location_id, 0)
+                    if avail < req_item.quantity:
+                        raise ContractError(
+                            ErrorCode.NOT_ALLOWED,
+                            f"Sản phẩm {prod.name} ({sku}) tại chi nhánh {body.location_id} chỉ còn {avail}.",
+                        )
+                else:
+                    avail = sum(prod.stock.values())
+                    if avail < req_item.quantity:
+                        raise ContractError(
+                            ErrorCode.NOT_ALLOWED,
+                            f"Sản phẩm {prod.name} ({sku}) hiện chỉ còn tổng cộng {avail}.",
+                        )
+                line_amt = prod.price_vnd * req_item.quantity
+                total_vnd += line_amt
+                max_lead_hours = max(max_lead_hours, prod.lead_time_hours or 0)
+                line_items.append(LineItem(name=prod.name, quantity=req_item.quantity, amount_vnd=line_amt))
+                parts_desc.append(f"{req_item.quantity}x {prod.name} ({sku})")
+
+            if max_lead_hours > 0:
+                warnings.append(f"Sản phẩm cần đặt trước tối thiểu {max_lead_hours} giờ.")
+
+            who = customer.full_name or "khách"
+            if body.fulfillment == FulfillmentType.DELIVERY:
+                fulfill_text = f"giao tận nơi ({body.delivery_address.strip()})"
+            else:
+                loc_label = location_names.get(body.location_id, body.location_id) if body.location_id else "chi nhánh"
+                fulfill_text = f"nhận tại {loc_label}"
+            when_parts = []
+            if body.scheduled_date:
+                when_parts.append(body.scheduled_date.strftime("%d/%m/%Y"))
+            if body.window_label:
+                when_parts.append(body.window_label.strip())
+            when_text = f", thời gian {' '.join(when_parts)}" if when_parts else ""
+            order_label = store.meta.order.label if store.meta.order else "đơn hàng"
+            summary = (
+                f"Đặt {order_label}: {', '.join(parts_desc)} — Tổng {vnd(total_vnd)}, "
+                f"{fulfill_text}{when_text} cho {who} (SĐT {mask(customer.phone)}). "
+                "Đơn tạo ở trạng thái chờ xác nhận & thanh toán trực tiếp với tiệm."
+            )
+            if body.dry_run:
+                return WriteResult(outcome=WriteOutcome.PREVIEW, summary=summary, warnings=warnings)
+
+            code_example = store.meta.order.code_example if store.meta.order else "ORD1001"
+            prefix = "".join(ch for ch in code_example if ch.isalpha()).upper() or "ORD"
+            record = OrderRecord(
+                code=store.next_code(prefix, "orders"),
+                status=OrderStatus.PENDING,
+                status_label="Chờ xác nhận / thanh toán",
+                customer=customer,
+                items=line_items,
+                total_vnd=total_vnd,
+                paid_vnd=0,
+                amount_due_vnd=total_vnd,
+                payment_status=PaymentStatus.UNPAID,
+                fulfillment=Fulfillment(
+                    type=body.fulfillment,
+                    scheduled_date=body.scheduled_date,
+                    window_label=body.window_label,
+                    address=body.delivery_address,
+                    location_id=body.location_id,
+                ),
+                timeline=[
+                    TimelineEvent(
+                        at=store.now,
+                        status=OrderStatus.PENDING,
+                        note="Đơn được tạo qua trợ lý AI (chờ doanh nghiệp xác nhận & thanh toán)",
+                    )
+                ],
+                note=body.note,
+            )
+            store.save("orders", record)
+            # Giảm tồn kho tương ứng để dashboard quản lý kho cập nhật theo thời gian thực
+            for req_item in body.items:
+                prod = by_sku[req_item.sku.strip().upper()]
+                if body.location_id and body.location_id in prod.stock:
+                    prod.stock[body.location_id] = max(0, prod.stock[body.location_id] - req_item.quantity)
+                else:
+                    remaining = req_item.quantity
+                    for loc_id in list(prod.stock):
+                        take = min(prod.stock[loc_id], remaining)
+                        prod.stock[loc_id] -= take
+                        remaining -= take
+                        if remaining <= 0:
+                            break
+                store.save("products", prod)
+            return WriteResult(
+                outcome=WriteOutcome.DONE,
+                summary=(
+                    f"Đã tạo {order_label} {record.code} ({', '.join(parts_desc)}, tổng {vnd(total_vnd)}, "
+                    f"{fulfill_text}{when_text}). Trạng thái hiện tại: Chờ xác nhận / chưa thanh toán — "
+                    "nhân viên sẽ liên hệ hướng dẫn thanh toán ạ."
+                ),
+                order=Order.model_validate({**record.model_dump(), "customer": public_customer(record.customer)}),
+                warnings=warnings,
+            )
+
+    if store.meta.order:
+        app.post("/create_order", response_model=WriteResult, response_model_exclude_none=True)(create_order)
+
     def create_booking(body: CreateBookingIn):
         with store.lock:
             entry, slot = rules.find_slot(store, body.slot_id)
@@ -368,7 +502,6 @@ def create_app(
                 fee_vnd=entry.fee_vnd,
             )
 
-    @app.post("/reschedule_booking", response_model=WriteResult, response_model_exclude_none=True)
     def reschedule_booking(body: RescheduleBookingIn, response: Response):
         with store.lock:
             booking = store.booking(body.booking_code, body.phone) or _mismatch()
@@ -422,7 +555,6 @@ def create_app(
                 booking=public_booking(booking),
             )
 
-    @app.post("/cancel_booking", response_model=WriteResult, response_model_exclude_none=True)
     def cancel_booking(body: CancelBookingIn, response: Response):
         with store.lock:
             booking = store.booking(body.booking_code, body.phone) or _mismatch()
@@ -469,6 +601,13 @@ def create_app(
                 booking=public_booking(booking),
                 **money,
             )
+
+    if store.meta.booking:
+        app.post("/create_booking", response_model=WriteResult, response_model_exclude_none=True)(create_booking)
+        app.post("/reschedule_booking", response_model=WriteResult, response_model_exclude_none=True)(
+            reschedule_booking
+        )
+        app.post("/cancel_booking", response_model=WriteResult, response_model_exclude_none=True)(cancel_booking)
 
     @app.post("/create_request", response_model=WriteResult, response_model_exclude_none=True)
     def create_request(body: CreateRequestIn, response: Response):

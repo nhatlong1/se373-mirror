@@ -139,7 +139,14 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
     onError: (error) => {
       // Khách chủ động dừng trả lời: interruptAnswer đã báo "Đã dừng trả lời." nên im lặng ở đây.
       if (error.name === "AbortError") return;
-      setMessages((prev) => [...prev, createMessage("system", CHAT_TEXT.SEND_ERROR)]);
+      const errObj = error as Error & { status?: number };
+      let notice: string = CHAT_TEXT.SEND_ERROR;
+      if (errObj.status === 429) {
+        notice = errObj.message || "Bạn gửi tin nhắn quá nhanh. Vui lòng chờ một lát rồi thử lại nhé.";
+      } else if (errObj.status === 422) {
+        notice = `Tin nhắn vượt quá giới hạn tối đa ${CHAT_CONSTANTS.MAX_MESSAGE_LENGTH.toLocaleString("vi-VN")} ký tự hoặc không hợp lệ.`;
+      }
+      setMessages((prev) => [...prev, createMessage("system", notice)]);
     },
     onSettled: () => {
       // Dù thành công hay lỗi: giải phóng lượt gửi để hàng đợi đi tiếp.
@@ -227,7 +234,7 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
 
   const sendMessage = useCallback(
     (text: string) => {
-      const trimmed = text.trim().slice(0, CHAT_CONSTANTS.MAX_MESSAGE_LENGTH);
+      const trimmed = text.trim();
       if (!trimmed || !isReady) return;
 
       // Trợ lý còn đang trả lời tin trước → xếp câu hỏi vào hàng đợi thay vì bỏ mất

@@ -998,20 +998,22 @@ def test_check_syncs_meta_and_enables_tools_without_restart(client, mm, env, mon
     assert [c["key"] for c in body["checks"]] == ["url_configured", "reachable", "contract_valid"]
     assert all(c["ok"] for c in body["checks"])
     caps = body["capabilities"]
-    assert caps["has_order"] is True and caps["has_booking"] is True
+    assert caps["has_order"] is True and caps["has_booking"] is False
     assert caps["has_product"] is True and "list_products" in caps["enabled_tools"]  # /meta khai báo product
-    assert "get_order" in caps["enabled_tools"] and "list_available_slots" in caps["enabled_tools"]
-    assert [f["name"] for f in caps["booking_extra_fields"]][:2] == ["event_type", "event_date"]
+    assert "get_order" in caps["enabled_tools"] and "create_order" in caps["enabled_tools"]
+    assert "list_available_slots" not in caps["enabled_tools"]
     assert body["api_profile"]["name"]
-    assert body["generic_tools"] and all(t["enabled"] for t in body["generic_tools"])  # bảng cập nhật ngay sau check
+    by_name = {t["name"]: t for t in body["generic_tools"]}
+    assert by_name["get_order"]["enabled"] and by_name["create_order"]["enabled"]
+    assert not by_name["create_booking"]["enabled"] and by_name["create_booking"]["reason"] == "not_declared"
     saved = json.loads(meta_path.read_text(encoding="utf-8"))
-    assert saved["workspace_id"] == MM and saved["booking"]["extra_fields"][0]["name"] == "event_type"
+    assert saved["workspace_id"] == MM and saved["order"]["code_example"] == "MM10001"
 
     # No restart: the SAME agent's next turn picks up the synced /meta (nothing listening at the saved address,
     # so meta.json answers) and binds the business tools next to the 4 ticket tools.
     _serve_agent_meta(monkeypatch, _meta_payload(MM), meta_status=503)
     reloaded = ws_module.load_workspace(MM)
-    assert reloaded.meta.workspace_id == MM and reloaded.meta.booking is not None
+    assert reloaded.meta.workspace_id == MM and reloaded.meta.order is not None
     assert agent.service.arg_models == {}  # the agent still holds the service built before the sync
 
     bound: list[str] = []
@@ -1028,7 +1030,7 @@ def test_check_syncs_meta_and_enables_tools_without_restart(client, mm, env, mon
 
     agent._llm = QuietLLM()
     agent.run("Tra giúp em đơn hoa, chào ạ.", session_id="conv-sync")
-    assert "get_order" in bound and "create_booking" in bound
+    assert "get_order" in bound and "create_order" in bound
     assert set(TICKET_TOOLS) <= set(bound)
     assert "get_order" in agent.service.arg_models
 
@@ -1043,7 +1045,7 @@ def test_stale_cache_is_dropped_when_the_owner_saves_new_settings(client, mm, en
     # First turn: the live /meta answers, so the description is cached together with its config fingerprint.
     _serve_agent_meta(monkeypatch, _meta_payload(MM))
     before = ws_module.load_workspace(MM)
-    assert before.meta.booking is not None and ws_module.load_workspace(MM) is before
+    assert before.meta.order is not None and ws_module.load_workspace(MM) is before
     assert MM in ws_module._fingerprints
 
     # Saving another key for the same address: the cached Workspace (built with the old key) is dropped.
@@ -1061,7 +1063,7 @@ def test_stale_cache_is_dropped_when_the_owner_saves_new_settings(client, mm, en
     # Next turn: /meta is read again (same description here, but from the new client), then cached again.
     _serve_agent_meta(monkeypatch, _meta_payload(MM))
     after = ws_module.load_workspace(MM)
-    assert after is not before and after.meta.booking is not None
+    assert after is not before and after.meta.order is not None
     assert after.api_header_signature is not None  # (URL, short key digest) travels with the Workspace
     assert ws_module.load_workspace(MM) is after  # cached while the config does not change
 
@@ -1080,8 +1082,11 @@ def test_get_business_api_lists_every_generic_tool(client, mm):
 
     tools = client.get("/api/v1/portal/business-api", headers=mm).json()["generic_tools"]
     assert [t["name"] for t in tools] == [str(e) for e in UC03_TOOLS]  # một nguồn: danh sách tool của contract
-    assert all(t["enabled"] and t["reason"] is None for t in tools)  # /meta Mộc Miên khai báo đủ mọi nhóm
     by_name = {t["name"]: t for t in tools}
+    for name in ("get_order", "create_order", "list_products", "check_stock"):
+        assert by_name[name]["enabled"] and by_name[name]["reason"] is None
+    for name in ("get_booking", "list_available_slots", "create_booking", "reschedule_booking", "cancel_booking"):
+        assert not by_name[name]["enabled"] and by_name[name]["reason"] == "not_declared"
     assert by_name["list_products"]["label"] == "Danh mục & giá sản phẩm"
     assert by_name["get_order"]["endpoint"] == "POST /get_order" and by_name["get_order"]["capability"] == "order"
     assert by_name["create_booking"]["write"] is True and by_name["get_order"]["write"] is False
@@ -1093,7 +1098,7 @@ def test_generic_tools_say_why_a_tool_is_off():
     payload = _meta_payload(MM)
     del payload["stock"], payload["product"]  # tiệm chưa cài tồn kho và danh mục sản phẩm
     tools = {t.name: t for t in portal_settings._generic_tools(BusinessMeta.model_validate(payload), connected=True)}
-    assert tools["get_order"].enabled and tools["create_booking"].enabled
+    assert tools["get_order"].enabled and tools["create_order"].enabled
     for name, capability in (("check_stock", "stock"), ("list_products", "product")):
         assert not tools[name].enabled and tools[name].reason == "not_declared"
         assert capability in tools[name].reason_text

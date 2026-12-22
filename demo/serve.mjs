@@ -16,7 +16,13 @@ const MOCK_APIS = {
   "moc-mien": process.env.MOC_MIEN_API || "http://127.0.0.1:8010",
   "iron-viet": process.env.IRON_VIET_API || "http://127.0.0.1:8001",
 };
-const API_ROUTES = { meta: "/meta", state: "/_admin/state" };
+const API_ROUTES = { meta: "/meta", state: "/_admin/state", load: "/_admin/load" };
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 async function proxyApi(req, res, site, route) {
   const send = (status, body) => {
@@ -25,9 +31,15 @@ async function proxyApi(req, res, site, route) {
   };
   const base = MOCK_APIS[site];
   if (!base) return send(404, JSON.stringify({ error: "Không có website này" }));
-  if (req.method !== "GET") return send(405, JSON.stringify({ error: "Chỉ hỗ trợ GET" }));
+  const expectedMethod = route === "load" ? "POST" : "GET";
+  if (req.method !== expectedMethod) return send(405, JSON.stringify({ error: `Chỉ hỗ trợ ${expectedMethod}` }));
   try {
-    const upstream = await fetch(base + API_ROUTES[route], { signal: AbortSignal.timeout(4000) });
+    const init = { method: expectedMethod, signal: AbortSignal.timeout(4000) };
+    if (expectedMethod === "POST") {
+      init.headers = { "Content-Type": "application/json" };
+      init.body = await readBody(req);
+    }
+    const upstream = await fetch(base + API_ROUTES[route], init);
     send(upstream.status, await upstream.text());
   } catch {
     send(502, JSON.stringify({ error: `Không kết nối được API giả lập tại ${base}` }));
@@ -49,8 +61,15 @@ const CONTENT_TYPES = {
 const server = createServer(async (req, res) => {
   try {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
-    const api = /^\/api\/([a-z-]+)\/(meta|state)$/.exec(pathname);
+    const api = /^\/api\/([a-z-]+)\/(meta|state|load)$/.exec(pathname);
     if (api) return await proxyApi(req, res, api[1], api[2]);
+    // Chuyển hướng URL chính sách cũ (/<site>/chinh-sach/...) về SPA tại /<site>/#chinh-sach/<slug>
+    const legacyPolicy = /^\/(moc-mien|iron-viet)\/chinh-sach(?:\/([a-z0-9-]+)\.html|\/)?$/.exec(pathname);
+    if (legacyPolicy) {
+      const slug = legacyPolicy[2] ? `/${legacyPolicy[2]}` : "";
+      res.writeHead(302, { Location: `/${legacyPolicy[1]}/#chinh-sach${slug}` });
+      return res.end();
+    }
     let filePath = resolve(ROOT, "." + decodeURIComponent(pathname));
     // Chặn đường dẫn kiểu /../ thoát ra ngoài thư mục demo/
     if (filePath !== ROOT && !filePath.startsWith(ROOT + sep)) throw new Error("forbidden");

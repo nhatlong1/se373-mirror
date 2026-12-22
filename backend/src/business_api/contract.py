@@ -47,6 +47,7 @@ class Endpoint(StrEnum):
 
     META = "meta"
     GET_ORDER = "get_order"
+    CREATE_ORDER = "create_order"
     GET_BOOKING = "get_booking"
     LIST_AVAILABLE_SLOTS = "list_available_slots"
     CHECK_STOCK = "check_stock"
@@ -486,6 +487,30 @@ class CustomerIn(BaseModel):
     email: str | None = None
 
 
+class OrderItemIn(BaseModel):
+    sku: str = Field(description="Mã sản phẩm lấy từ list_products hoặc check_stock")
+    quantity: int = Field(1, ge=1, le=100, description="Số lượng đặt")
+
+
+class CreateOrderIn(BaseModel):
+    items: list[OrderItemIn] = Field(min_length=1, description="Danh sách sản phẩm và số lượng cần đặt")
+    customer: CustomerIn
+    fulfillment: FulfillmentType = Field(
+        FulfillmentType.PICKUP,
+        description="delivery (giao tận nơi) hoặc pickup (khách tới nhận tại chi nhánh)",
+    )
+    location_id: str | None = Field(None, description="Mã chi nhánh nhận hàng / xuất hàng")
+    delivery_address: str | None = Field(None, description="Địa chỉ giao hàng (bắt buộc khi fulfillment=delivery)")
+    scheduled_date: Day | None = Field(None, description="Ngày nhận / giao mong muốn (YYYY-MM-DD)")
+    window_label: str | None = Field(None, description="Khung giờ nhận / giao mong muốn, vd '09:00' hoặc '09:00–11:00'")
+    note: str | None = None
+    dry_run: bool = Field(
+        False,
+        description="Tuỳ chọn, chỉ để xem trước (preview): kiểm tra sản phẩm, tồn kho, tính tổng tiền "
+        "nhưng không ghi đơn. Mặc định false = tạo đơn thật ở trạng thái chờ thanh toán (pending / unpaid).",
+    )
+
+
 class CreateBookingIn(BaseModel):
     slot_id: str = Field(description="Lấy từ list_available_slots")
     customer: CustomerIn
@@ -531,6 +556,7 @@ class WriteResult(BaseModel):
         description="Câu tóm tắt do tiệm viết. Với preview, agent đọc nguyên câu này để hỏi khách "
         "xác nhận, nên phải nêu đủ giờ, phí, mức hoàn, việc cần duyệt."
     )
+    order: Order | None = None
     booking: Booking | None = None
     request: RequestSummary | None = None
     fee_vnd: Money = 0
@@ -573,6 +599,13 @@ ENDPOINTS: dict[Endpoint, EndpointSpec] = {
         Capability.ORDER,
         "Tra đơn theo mã đơn + SĐT",
         identity=True,
+    ),
+    Endpoint.CREATE_ORDER: EndpointSpec(
+        CreateOrderIn,
+        WriteResult,
+        Capability.ORDER,
+        "Đặt đơn hàng mới (trạng thái chờ xác nhận / thanh toán)",
+        write=True,
     ),
     Endpoint.GET_BOOKING: EndpointSpec(
         GetBookingIn,

@@ -4,64 +4,146 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex" />
-  <title>Quản lý đơn &amp; lịch – Iron Việt Fitness</title>
+  <title>Quản lý lịch hẹn &amp; tồn kho – Iron Việt Fitness</title>
   <link rel="stylesheet" href="../assets/site.css" />
   <link rel="stylesheet" href="../../assets/dashboard.css" />
   <style>
-    .d-page { --d-bg:var(--bg);--d-card:var(--surface);--d-text:var(--text);--d-muted:var(--muted);--d-line:var(--line);--d-accent:var(--lime);--d-accent-ink:var(--lime-ink);--d-head:var(--surface-2);--d-hover:rgba(255,255,255,.035);--d-new-bg:rgba(212,255,58,.08);--d-ok:#5fdc8f;--d-info:#6fb8ff;--d-warn:#ffc35a;--d-bad:#ff6b6b;--d-purple:#c59bff; }
-    .d-head h1 { font-family: var(--display); }
+    .d-page {
+      --d-bg: #0b1120;
+      --d-card: #111827;
+      --d-text: #f8fafc;
+      --d-muted: #94a3b8;
+      --d-line: rgba(148, 163, 184, 0.16);
+      --d-accent: #10b981;
+      --d-accent-ink: #ffffff;
+      --d-head: #182234;
+      --d-hover: rgba(16, 185, 129, 0.06);
+      --d-new-bg: rgba(16, 185, 129, 0.12);
+      --d-ok: #34d399;
+      --d-info: #60a5fa;
+      --d-warn: #fbbf24;
+      --d-bad: #f87171;
+      --d-purple: #c084fc;
+      background:
+        radial-gradient(900px 420px at 15% -10%, rgba(16, 185, 129, 0.12), transparent 60%),
+        radial-gradient(700px 360px at 85% 0%, rgba(59, 130, 246, 0.1), transparent 55%),
+        var(--d-bg);
+    }
+    .d-page h1, .d-page h2, .d-page h3 {
+      font-family: var(--sans);
+      text-transform: none;
+      letter-spacing: -0.02em;
+    }
+    .d-head h1 { font-size: clamp(26px, 2.8vw, 34px); font-weight: 700; }
+    .d-top { background: rgba(11, 17, 32, 0.86); backdrop-filter: blur(12px); }
+    .d-login-card { box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); }
+    .d-table-wrap, .d-kpi { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); }
   </style>
 </head>
 <body class="d-page">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="logo" viewBox="0 0 48 48">
-        <rect x="2" y="2" width="44" height="44" rx="12" fill="#d4ff3a" />
-        <g fill="#10130a"><rect x="9" y="17" width="5" height="14" rx="1.5" /><rect x="14" y="14" width="5" height="20" rx="1.5" /><rect x="29" y="14" width="5" height="20" rx="1.5" /><rect x="34" y="17" width="5" height="14" rx="1.5" /><rect x="19" y="22" width="10" height="4" /></g>
+        <rect x="2" y="2" width="44" height="44" rx="12" fill="#10b981" />
+        <g fill="#ffffff"><rect x="9" y="17" width="5" height="14" rx="1.5" /><rect x="14" y="14" width="5" height="20" rx="1.5" /><rect x="29" y="14" width="5" height="20" rx="1.5" /><rect x="34" y="17" width="5" height="14" rx="1.5" /><rect x="19" y="22" width="10" height="4" /></g>
       </symbol></defs></svg>
   <header class="d-top">
     <div class="container">
-      <div class="d-top-title"><span class="d-logo"><svg aria-hidden="true"><use href="#logo" /></svg></span><div><span data-biz>Iron Việt Fitness</span><small>Bảng quản lý đơn hàng &amp; lịch hẹn</small></div></div>
-      <a class="d-back" href="../">← <span>Về website</span></a>
+      <div class="d-top-title">
+        <span class="d-logo"><svg aria-hidden="true"><use href="#logo" /></svg></span>
+        <div><span data-biz>Iron Việt Fitness</span><small>Quản lý lịch tập &amp; tồn kho quầy</small></div>
+      </div>
+      <div class="d-top-actions">
+        <div class="d-user-bar" data-user-bar hidden>
+          <span class="d-user-name" data-user-label></span>
+          <button class="d-btn d-btn-sm" type="button" data-logout>Đăng xuất</button>
+        </div>
+        <a class="d-back" href="../">← <span>Về website</span></a>
+      </div>
     </div>
   </header>
 
-  <main class="container d-wrap" data-dashboard data-api="/api/iron-viet">
-    <div class="d-head">
-      <div>
-        <h1>Đơn hàng &amp; lịch hẹn</h1>
-        <p>Giờ hệ thống của doanh nghiệp: <b data-now>–</b> · Cập nhật lúc <span data-updated>–</span></p>
+  <main
+    class="container d-wrap"
+    data-dashboard
+    data-api="/api/iron-viet"
+    data-demo-user="quanly@ironviet.vn"
+    data-demo-pass="ironviet123"
+    data-demo-name="Quản lý Iron Việt Fitness"
+    data-demo-role="Quản lý phòng tập"
+  >
+    <section class="d-login-wrap" data-login-gate hidden>
+      <div class="d-login-card">
+        <div class="d-login-head">
+          <span class="d-logo"><svg aria-hidden="true"><use href="#logo" /></svg></span>
+          <div>
+            <h2>Đăng nhập quản lý</h2>
+            <p>Iron Việt Fitness · Lịch tập &amp; tồn kho quầy</p>
+          </div>
+        </div>
+        <form class="d-login-form" data-login-form>
+          <label>
+            <span>Tài khoản / Email</span>
+            <input type="text" name="username" autocomplete="username" placeholder="quanly@ironviet.vn" required />
+          </label>
+          <label>
+            <span>Mật khẩu</span>
+            <input type="password" name="password" autocomplete="current-password" placeholder="Nhập mật khẩu" required />
+          </label>
+          <p class="d-login-err" data-login-error hidden></p>
+          <button class="d-btn d-btn-primary" type="submit">Đăng nhập</button>
+        </form>
+        <div class="d-demo-box">
+          <small>Chọn nhanh tài khoản mẫu (Demo)</small>
+          <button class="d-demo-pick" type="button" data-quick-login>
+            <div>
+              <b data-demo-name-el>Quản lý Iron Việt Fitness</b>
+              <span data-demo-user-el>quanly@ironviet.vn</span>
+            </div>
+            <em data-demo-role-el>Quản lý phòng tập</em>
+          </button>
+        </div>
       </div>
-      <div class="d-tools">
-        <label><input type="checkbox" data-auto checked /> Tự làm mới 5 giây</label>
-        <button class="d-btn" type="button" data-refresh>Làm mới</button>
-      </div>
-    </div>
+    </section>
 
-    <div class="d-error" hidden>
-      <b>Không đọc được dữ liệu từ API giả lập.</b> Hãy chạy API của doanh nghiệp này rồi bấm “Làm mới”
-      – mở terminal ở thư mục <code>nhom-02</code> và chạy:<br /><code>backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001</code>
-      <small data-error-detail></small>
-    </div>
+    <div data-app-shell hidden>
+      <div class="d-head">
+        <div>
+          <h1>Lịch hẹn &amp; tồn kho</h1>
+          <p>Giờ hệ thống của doanh nghiệp: <b data-now>–</b> · Cập nhật lúc <span data-updated>–</span></p>
+        </div>
+        <div class="d-tools">
+          <label><input type="checkbox" data-auto checked /> Tự làm mới 5 giây</label>
+          <button class="d-btn" type="button" data-refresh>Làm mới</button>
+        </div>
+      </div>
 
-    <div class="d-body" hidden>
-      <div class="d-kpis"></div>
-      <div class="d-tabs" role="tablist">
-        <button class="d-tab" type="button" role="tab" data-tab="orders" aria-selected="true">Đơn hàng<em data-count-orders></em></button>
-        <button class="d-tab" type="button" role="tab" data-tab="bookings" aria-selected="false">Lịch hẹn<em data-count-bookings></em></button>
+      <div class="d-error" hidden>
+        <b>Không đọc được dữ liệu từ API giả lập.</b> Hãy chạy API của doanh nghiệp này rồi bấm “Làm mới”
+        – mở terminal ở thư mục <code>nhom-02</code> và chạy:<br /><code>backend\.venv\Scripts\python -m mock_apis iron-viet-fitness --port 8001</code>
+        <small data-error-detail></small>
       </div>
-      <div class="d-filters">
-        <input type="search" data-search placeholder="Tìm mã đơn, tên, SĐT, sản phẩm…" aria-label="Tìm kiếm" />
-        <select data-filter-status aria-label="Lọc trạng thái"></select>
-        <select data-filter-loc aria-label="Lọc chi nhánh"></select>
-        <select data-filter-when aria-label="Lọc thời gian">
-          <option value="">Mọi thời gian</option>
-          <option value="today">Hôm nay</option>
-          <option value="future">Từ hôm nay trở đi</option>
-          <option value="past">Đã qua</option>
-        </select>
-        <span data-shown></span>
-      </div>
-      <div class="d-table-wrap">
-        <table class="d-table"><thead></thead><tbody></tbody></table>
+
+      <div class="d-body" hidden>
+        <div class="d-kpis"></div>
+        <div class="d-tabs" role="tablist">
+          <button class="d-tab" type="button" role="tab" data-tab="orders" aria-selected="false" hidden>Đơn hàng<em data-count-orders></em></button>
+          <button class="d-tab" type="button" role="tab" data-tab="bookings" aria-selected="true">Lịch hẹn<em data-count-bookings></em></button>
+          <button class="d-tab" type="button" role="tab" data-tab="stock" aria-selected="false">Tồn kho &amp; Sản phẩm<em data-count-stock></em></button>
+        </div>
+        <div class="d-filters">
+          <input type="search" data-search placeholder="Tìm mã lịch, tên, SĐT, lớp, HLV…" aria-label="Tìm kiếm" />
+          <select data-filter-status aria-label="Lọc trạng thái"></select>
+          <select data-filter-loc aria-label="Lọc chi nhánh"></select>
+          <select data-filter-when aria-label="Lọc thời gian">
+            <option value="">Mọi thời gian</option>
+            <option value="today">Hôm nay</option>
+            <option value="future">Từ hôm nay trở đi</option>
+            <option value="past">Đã qua</option>
+          </select>
+          <span data-shown></span>
+        </div>
+        <div class="d-table-wrap">
+          <table class="d-table"><thead></thead><tbody></tbody></table>
+        </div>
       </div>
     </div>
   </main>

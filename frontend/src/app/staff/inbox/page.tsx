@@ -421,6 +421,7 @@ function StaffInboxContent({
                 isLoading={isLoadingList}
                 counts={counts}
                 searchInputRef={searchInputRef}
+                onRefresh={refreshTicket}
               />
             </div>
 

@@ -18,13 +18,23 @@ from .tenant import TenantProfile
 
 INTENT_GUIDE = {
     Intent.FAQ: "general policy/info question: opening hours, branches, rules, delivery/return policy, how things work",
-    Intent.PRICING: "service/policy fee, shipping cost, package/event quotation (NOT browsing catalog products)",
+    Intent.PRICING: (
+        "policy/shipping/cancellation fee, custom event quotation, or pricing NOT in this business's catalog"
+    ),
     Intent.PRODUCT_CATALOG: (
-        "browse products/catalog, list items, product prices, filter by category/budget (e.g. under 500k), "
-        "or check product stock/availability"
+        "browse catalog products/services, list items/packages, ask prices, compare cheapest/most expensive, "
+        "filter by category/budget (e.g. under 500k), or check stock/availability "
+        "(NOT class/appointment slot availability)"
     ),
     Intent.ORDER_STATUS: "status of an existing order or subscription",
-    Intent.BOOKING: "wants a new booking / appointment / consultation",
+    Intent.ORDER_CREATE: (
+        "wants to place / buy / create a new product order for delivery or pickup "
+        "(e.g. buy flowers, order items — NOT booking an appointment, class, or consultation)"
+    ),
+    Intent.BOOKING: (
+        "wants to check available slots/classes/PT hours OR create a new booking / appointment / consultation / "
+        "class / PT session (NOT buying or ordering retail products)"
+    ),
     Intent.RESCHEDULE_CANCEL: "change the time of, or cancel, an existing booking",
     Intent.COMPLAINT: (
         "complains about quality, service or a delivered result; a reported problem (damaged, late, wrong item) "
@@ -56,7 +66,7 @@ Fill in this order:
 
 Intents:
 {intent_lines}
-
+{catalog_line}
 Entities:
 - order_id: code of {order_label}{order_example}
 - booking_id: code of {booking_label}{booking_example}
@@ -68,6 +78,8 @@ that has already passed this year is next year; no concrete date -> ""
 
 Examples (never copy their values, or the code formats above, into entities):
 "shop oi co mau hoa nao duoi 500k ko" -> [product_catalog], neutral
+"dat giup chi 1 bo hoa BH01 giao toi 86 Tran Van Hoai ngay mai, ten Oanh, sdt 0909888777" -> [order_create], neutral
+"ngay 26/10 con lop tap nhom nao trong khong" -> [booking], date_time "2026-10-26", neutral
 "bo hong do gia bn v, con hang ko" -> [product_catalog], product "bó hồng đỏ", neutral
 "giao tre 2 tieng roi, cho gap quan ly" -> [complaint, human_request], angry
 "hoa bi dap, toi muon hoan tien va gap quan ly" -> [complaint, refund_return, human_request], angry
@@ -97,10 +109,25 @@ def build_system_prompt(profile: TenantProfile, now: datetime | None = None) -> 
 
     order_label, order_example = labelled(profile.order_label, profile.order_example)
     booking_label, booking_example = labelled(profile.booking_label, profile.booking_example)
+    catalog_line = ""
+    if profile.has_product:
+        parts = []
+        if profile.product_label:
+            parts.append(profile.product_label)
+        if profile.product_categories:
+            cats = ", ".join(label for _, label in profile.product_categories)
+            parts.append(f"categories: {cats}")
+        if parts:
+            catalog_line = (
+                "\nCatalog (route browsing, prices, comparisons, and budget filters for these to product_catalog): "
+                + " — ".join(parts)
+                + "\n"
+            )
     return SYSTEM_TEMPLATE.format(
         name=profile.name,
         industry=profile.industry,
         intent_lines=intent_lines,
+        catalog_line=catalog_line,
         order_label=order_label,
         order_example=order_example,
         booking_label=booking_label,

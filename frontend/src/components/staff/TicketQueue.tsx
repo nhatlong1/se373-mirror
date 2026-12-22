@@ -1,5 +1,5 @@
 "use client";
-import { ChevronDown, Search } from "lucide-react";
+import { ChevronDown, RefreshCw, Search } from "lucide-react";
 
 import React, { useMemo } from "react";
 import {
@@ -27,6 +27,7 @@ interface TicketQueueProps {
   isLoading: boolean;
   counts?: Partial<Record<TicketStatus, number>>;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  onRefresh?: () => void;
 }
 
 const STATUS_TABS: Array<{ id: TicketStatus | null; label: string }> = [
@@ -92,6 +93,7 @@ export function TicketQueue({
   isLoading,
   counts = {},
   searchInputRef,
+  onRefresh,
 }: TicketQueueProps) {
   const sortedTickets = useMemo(
     () => [...tickets].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
@@ -115,9 +117,27 @@ export function TicketQueue({
       {/* Header: title + priority | search | status chips */}
       <div className="shrink-0 space-y-2.5 border-b border-edgeHair bg-surface px-3.5 pb-2.5 pt-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[13px] font-semibold tracking-tight text-ink">
-            Hàng đợi Ticket ({totalCount})
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[13px] font-semibold tracking-tight text-ink">
+              Hàng đợi Ticket ({totalCount})
+            </h2>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={isLoading}
+                title="Làm mới danh sách ticket"
+                aria-label="Làm mới danh sách ticket"
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-ink-mute transition-colors hover:bg-surface-subtle hover:text-ink disabled:cursor-wait disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={cn("h-3.5 w-3.5", isLoading && "animate-spin")}
+                  strokeWidth={2}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+          </div>
           <div className="flex items-center gap-1">
             {filtersActive && (
               <button

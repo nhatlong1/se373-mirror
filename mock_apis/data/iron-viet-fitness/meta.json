@@ -17,11 +17,7 @@
     }
   ],
   "max_failed_verifications": 3,
-  "order": {
-    "label": "đăng ký gói tập / thẻ hội viên",
-    "code_example": "MS0001",
-    "code_hint": "trong email xác nhận đăng ký gói"
-  },
+  "order": null,
   "booking": {
     "label": "lịch tập lớp nhóm / buổi PT",
     "code_example": "BKS001",
@@ -47,9 +43,21 @@
     "note": "quantity là số lượng thực tế tại chi nhánh"
   },
   "product": {
-    "label": "phụ kiện tập, thực phẩm bổ sung và đồ uống bán tại quầy",
-    "note": "Giá bán tại quầy, giống nhau ở mọi chi nhánh; không gồm gói tập và buổi PT",
+    "label": "gói tập hội viên, vé lớp tập nhóm, gói PT 1 kèm 1 và phụ kiện/đồ uống bán tại quầy",
+    "note": "Giá niêm yết đã gồm VAT, áp dụng đồng nhất tại Quận 7 và Quận 4; hỗ trợ đặt lịch tập lớp nhóm và PT qua chat (không hỗ trợ đặt đơn giao hàng)",
     "categories": [
+      {
+        "id": "goi-hoi-vien",
+        "label": "Gói tập hội viên & vé ngày"
+      },
+      {
+        "id": "lop-tap-nhom",
+        "label": "Lớp tập nhóm (Yoga, HIIT, Boxing, Zumba, Pilates, Spinning)"
+      },
+      {
+        "id": "goi-pt",
+        "label": "Gói PT 1 kèm 1"
+      },
       {
         "id": "phu-kien-tap",
         "label": "Phụ kiện tập luyện"

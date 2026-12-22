@@ -44,6 +44,7 @@ from tools.grounding import (
     _Facts,
     extract_budget_amounts,
     grounding_evidence,
+    is_computed_subtotal,
 )
 from tools.money_guard import clauses, find_money_promises
 from tools.workspace import workspace_urls
@@ -705,11 +706,17 @@ class ReviewerAgent:
         ]
         customer_amounts = extract_budget_amounts("\n".join(t for t in customer_texts if t))
 
+        subtotal_context = f"{draft}\n" + "\n".join(t for t in customer_texts if t)
         for m_money in MONEY.finditer(draft):
             num_str, unit_str = m_money.group(1), m_money.group(2)
             amt = _amount(num_str, unit_str)
             raw_digits = int("".join(ch for ch in num_str if ch.isdigit()) or "0")
-            if amt not in facts.amounts and raw_digits not in facts.amounts and amt not in customer_amounts:
+            if (
+                amt not in facts.amounts
+                and raw_digits not in facts.amounts
+                and amt not in customer_amounts
+                and not is_computed_subtotal(amt, facts.amounts, subtotal_context)
+            ):
                 findings.append(
                     ReviewFinding(
                         rule="grounded",

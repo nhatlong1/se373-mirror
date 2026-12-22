@@ -51,9 +51,7 @@ SPA = BusinessMeta.model_validate(
 
 
 def meta(workspace: str) -> BusinessMeta:
-    return BusinessMeta.model_validate_json(
-        (DATA / workspace / "meta.json").read_text("utf-8")
-    )
+    return BusinessMeta.model_validate_json((DATA / workspace / "meta.json").read_text("utf-8"))
 
 
 def tools_for(m: BusinessMeta) -> dict:
@@ -63,9 +61,7 @@ def tools_for(m: BusinessMeta) -> dict:
         ConfirmationGate(PendingActionStore()),
         IdentityGuard(),
     )
-    return {
-        t.name: t for t in build_tools(TurnContext(m.workspace_id, "c", 1, ""), service)
-    }
+    return {t.name: t for t in build_tools(TurnContext(m.workspace_id, "c", 1, ""), service)}
 
 
 def schema(tools: dict, name: str) -> dict:
@@ -74,12 +70,21 @@ def schema(tools: dict, name: str) -> dict:
 
 def test_tools_follow_capabilities_in_meta():
     all_tools = set(Endpoint) - {Endpoint.META, Endpoint.CREATE_REQUEST}
-    assert set(tools_for(meta("moc-mien-florist"))) == all_tools
-    assert set(tools_for(meta("iron-viet-fitness"))) == all_tools
+    assert set(tools_for(meta("moc-mien-florist"))) == {
+        Endpoint.GET_ORDER,
+        Endpoint.CREATE_ORDER,
+        Endpoint.LIST_PRODUCTS,
+        Endpoint.CHECK_STOCK,
+    }  # Mộc Miên tập trung đơn hàng, sản phẩm và tồn kho (không có booking)
+    assert set(tools_for(meta("iron-viet-fitness"))) == all_tools - {
+        Endpoint.GET_ORDER,
+        Endpoint.CREATE_ORDER,
+    }  # Iron Việt tập trung đặt lịch tập, sản phẩm và tồn kho (không có order)
     assert set(tools_for(SPA)) == all_tools - {
         Endpoint.GET_ORDER,
+        Endpoint.CREATE_ORDER,
         Endpoint.LIST_PRODUCTS,
-    }  # spa không có tra đơn, không khai báo danh mục sản phẩm
+    }  # spa không có tra/đặt đơn, không khai báo danh mục sản phẩm
 
 
 def test_new_business_needs_only_meta():
@@ -99,45 +104,35 @@ def test_new_business_needs_only_meta():
 
 
 def test_values_from_meta_become_enums():
-    tools = tools_for(meta("moc-mien-florist"))
-    slots = schema(tools, "list_available_slots")["properties"]
-    assert slots["service_id"]["anyOf"][0]["enum"] == ["studio", "online", "onsite"]
-    assert slots["location_id"]["anyOf"][0]["enum"] == ["CN01", "CN02"]
-    extra = schema(tools, "create_booking")["$defs"]["ExtraArgs"]
-    assert extra["properties"]["event_type"]["enum"] == [
-        "wedding",
-        "opening",
-        "conference",
-        "party",
-    ]
-    assert set(extra["required"]) == {"event_type", "event_date"}
+    gym = tools_for(meta("iron-viet-fitness"))
+    slots = schema(gym, "list_available_slots")["properties"]
+    assert slots["service_id"]["anyOf"][0]["enum"] == ["class", "pt"]
+    assert slots["location_id"]["anyOf"][0]["enum"] == ["quan-7", "quan-4"]
+    florist = tools_for(meta("moc-mien-florist"))
+    order = schema(florist, "create_order")["properties"]
+    assert order["location_id"]["anyOf"][0]["enum"] == ["CN01", "CN02"]
 
 
 @pytest.mark.parametrize(
-    ("workspace", "required"),
+    ("meta_obj", "required"),
     [
-        ("moc-mien-florist", {"phone", "full_name"}),
-        ("iron-viet-fitness", {"phone", "member_code"}),
+        (SPA, {"phone", "full_name"}),
+        (meta("iron-viet-fitness"), {"phone", "member_code"}),
     ],
 )
-def test_customer_fields_follow_meta(workspace, required):
-    customer = schema(tools_for(meta(workspace)), "create_booking")["$defs"][
-        "CustomerArgs"
-    ]
+def test_customer_fields_follow_meta(meta_obj, required):
+    customer = schema(tools_for(meta_obj), "create_booking")["$defs"]["CustomerArgs"]
     assert set(customer["required"]) == required
 
 
 def test_descriptions_use_each_business_wording_and_point_to_the_right_tool():
     gym = tools_for(meta("iron-viet-fitness"))
-    order = gym["get_order"].description
-    assert "đăng ký gói tập" in order and "MS0001" in order
-    assert (
-        "BKS001" in order and "dùng get_booking" in order
-    )  # nhầm mã lịch thì biết đổi tool
     assert "mã hội viên" in gym["create_booking"].description
+    assert "BKS001" in gym["get_booking"].description
     florist = tools_for(meta("moc-mien-florist"))
     assert "đơn hoa" in florist["get_order"].description
-    assert "TV2001" in florist["get_order"].description
+    assert "MM10001" in florist["get_order"].description
+    assert "đơn hoa" in florist["create_order"].description
 
 
 def test_product_catalog_tool_follows_meta():
@@ -170,8 +165,6 @@ def test_list_products_args_are_a_valid_contract_body():
 
 
 def test_write_tools_explain_the_confirmation_gate():
+    assert "confirmation_required" in tools_for(meta("moc-mien-florist"))["create_order"].description
     for name in ("create_booking", "reschedule_booking", "cancel_booking"):
-        assert (
-            "confirmation_required"
-            in tools_for(meta("moc-mien-florist"))[name].description
-        )
+        assert "confirmation_required" in tools_for(meta("iron-viet-fitness"))[name].description
