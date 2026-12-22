@@ -1126,6 +1126,18 @@ class BizCareOrchestrator:
         except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
             return None
 
+    def _mark_pending_confirmation(self, state: TurnState, details: dict[str, Any]) -> None:
+        """Defer appending the pending-write confirmation reminder until after UC-08 review.
+
+        Appending the reminder before UC-08 causes the reviewer to flag dates/amounts from the
+        earlier pending write as ungrounded against the current turn's RAG/tool outputs (and
+        counts the reminder against the brand-voice length budget).
+        """
+        if not state.get("awaiting_confirmation"):
+            return
+        details["awaiting_confirmation"] = True
+        details["append_confirmation_reminder"] = True
+
     def _with_pending_confirmation(self, state: TurnState, reply: str, details: dict[str, Any]) -> str:
         """When a side question is answered outside UC-03 while a write is pending, keep the confirmation alive."""
         if not state.get("awaiting_confirmation"):
@@ -1175,7 +1187,8 @@ class BizCareOrchestrator:
 
     def _uc01_reply(self, state: TurnState) -> dict[str, Any]:
         details: dict[str, Any] = {}
-        reply = self._with_pending_confirmation(state, state["uc01_reply"] or "", details)
+        reply = state["uc01_reply"] or ""
+        self._mark_pending_confirmation(state, details)
         self._remember_turn(state, reply)
         return {"handler": "uc01", "draft": reply, "details": details}
 
@@ -1195,7 +1208,7 @@ class BizCareOrchestrator:
         else:
             kind = str((state.get("intent") or {}).get("primary_intent") or "")
             reply = self._build_fast_reply(kind)
-        reply = self._with_pending_confirmation(state, reply, details)
+        self._mark_pending_confirmation(state, details)
         self._remember_turn(state, reply, ticket_offer=offer)
         details["fast_path"] = {"kind": kind, "skipped": ["uc03", "uc08_review"]}
         return {"handler": "uc01", "draft": reply, "details": details, "send_permitted": True}
@@ -1208,7 +1221,8 @@ class BizCareOrchestrator:
             "uc02_available": ans.available,
             "rag": ans.meta,
         }
-        reply = self._with_pending_confirmation(state, ans.reply, details)
+        reply = ans.reply
+        self._mark_pending_confirmation(state, details)
         self._remember_turn(state, reply)
         return {
             "handler": "uc02",
@@ -1243,6 +1257,7 @@ class BizCareOrchestrator:
                 run_id=state["run_id"],
                 intent_hint=hint,
                 intent_result=intent_result,
+                defer_confirmation_reminder=True,
             )
         except WorkspaceUnavailable as exc:
             # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
@@ -1272,6 +1287,8 @@ class BizCareOrchestrator:
             "fast_path": out.get("fast_path") or {},
             "compaction": out.get("compaction") or {},
         }
+        if out.get("pending_confirmation_reminder"):
+            details["append_confirmation_reminder"] = True
         if follow_up:
             offered = (state.get("ticket_offer") or "").split(",")
             details["unsupported"] = {"ticket_follow_up": True, "requests": offered}
@@ -1399,6 +1416,7 @@ class BizCareOrchestrator:
                         run_id=state["run_id"],
                         intent_hint=hint,
                         intent_result=scoped,
+                        defer_confirmation_reminder=True,
                     )
                 except WorkspaceUnavailable as exc:
                     logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
@@ -1434,6 +1452,8 @@ class BizCareOrchestrator:
                             "compaction": out.get("compaction") or {},
                         }
                     )
+                    if out.get("pending_confirmation_reminder"):
+                        details["append_confirmation_reminder"] = True
                     uc03_ran = True
                     groups_executed.append(GROUP_UC03)
                     if moved and not awaiting and not _found_items(out.get("tool_outputs")):
@@ -1481,7 +1501,7 @@ class BizCareOrchestrator:
             if offer and not awaiting:
                 self._offer_ticket(state, offer)
         else:
-            draft = self._with_pending_confirmation(state, draft, details)
+            self._mark_pending_confirmation(state, details)
             self._remember_turn(state, draft, ticket_offer=offer)
 
         handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
@@ -1568,7 +1588,17 @@ class BizCareOrchestrator:
             awaiting_confirmation=bool(details.get("awaiting_confirmation")),
             triggers=self._review_triggers(),
         )
-        return {"review_reason": reason}
+        result: dict[str, Any] = {"review_reason": reason}
+        if details.get("append_confirmation_reminder"):
+            clean_draft = state.get("draft") or ""
+            updated_details = dict(details)
+            updated_details.pop("append_confirmation_reminder", None)
+            final_draft = self._with_pending_confirmation(state, clean_draft, updated_details)
+            if final_draft != clean_draft:
+                self._replace_reply(state, clean_draft, final_draft)
+            result["draft"] = final_draft
+            result["details"] = updated_details
+        return result
 
     def _review_triggers(self) -> frozenset[str] | None:
         """The owner's review triggers (agent.yaml, portal), read every turn so a change applies to the next reply."""

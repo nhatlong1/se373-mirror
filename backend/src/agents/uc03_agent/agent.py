@@ -379,6 +379,7 @@ class UC03Agent:
         today: str | None = None,
         intent_hint: str | None = None,
         intent_result: dict[str, Any] | None = None,
+        defer_confirmation_reminder: bool = False,
     ) -> dict[str, Any]:
         """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver.
 
@@ -756,6 +757,7 @@ class UC03Agent:
 
         # A vague answer leaves the write paused, so ask again: the customer's next "ok" must be
         # answering this question and not whatever the LLM just said.
+        pending_confirmation_reminder = False
         still_paused = self.service.gate.pending(ctx)
         if (
             write_reply is not None
@@ -764,8 +766,11 @@ class UC03Agent:
             and still_paused is not None
             and still_paused.action.action_id == write_reply.action.action_id
         ):
-            final_reply = f"{final_reply}\n\n{confirmation_question(still_paused.summary)}"
-            messages[-1] = AIMessage(content=str(final_reply))
+            if defer_confirmation_reminder:
+                pending_confirmation_reminder = True
+            else:
+                final_reply = f"{final_reply}\n\n{confirmation_question(still_paused.summary)}"
+                messages[-1] = AIMessage(content=str(final_reply))
         state.next_step = f"awaiting_confirmation:{still_paused.action.action_id}" if still_paused is not None else None
 
         # 6. Check and perform context compaction if exceeding thresholds (UC-06, BizCare §3.7.a, node 7)
@@ -880,4 +885,5 @@ class UC03Agent:
             },
             "is_resumed": is_resumed,
             "fast_path": tracer.fast_path or {},
+            "pending_confirmation_reminder": pending_confirmation_reminder,
         }
