@@ -442,6 +442,11 @@ class ReviewerAgent:
         self.tools: tuple[Any, ...] = ()
         self._llm = llm
 
+    @property
+    def llm(self) -> BaseChatModel | None:
+        """The LLM bound to this reviewer (None = deterministic checks only)."""
+        return self._llm
+
     def bind_tools(self, tools: Sequence[Any]) -> None:
         """Explicitly block any attempt to attach write, send, or business tools to the Reviewer Agent."""
         assert_readonly_permissions(tools, self.permissions)
