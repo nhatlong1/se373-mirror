@@ -180,3 +180,84 @@ def test_demo_anchor_date_invalid_raises_config_error(monkeypatch):
     monkeypatch.setenv("DEMO_ANCHOR_DATE", "19/10/2026")
     with pytest.raises(ConfigError):
         demo_anchor_date()
+
+
+def test_citation_verifier_allows_current_date_but_rejects_non_date_same_number(monkeypatch):
+    monkeypatch.setenv("DEMO_ANCHOR_DATE", "2026-10-19")
+    ok_llm = _ScriptedLLM(
+        {
+            "answerable": True,
+            "answer": "Hôm nay ngày 19/10/2026, khuyến mãi KM-01 đang áp dụng từ 01/10/2026 đến 30/11/2026 ạ.",
+            "citations": [
+                {"source": 1, "quote": "KM-01: Thời gian 01/10/2026 – 30/11/2026."}
+            ],
+        }
+    )
+    faq = FaqAgent(
+        WS,
+        None,
+        ok_llm,
+        retriever=_ScriptedRetriever(),
+        business_name="Iron Việt Fitness",
+        relevance_threshold=0.05,
+    )
+    out = faq.answer("Khuyến mãi KM-01 còn hiệu lực không?", [])
+    assert out["no_info"] is False
+    assert "19/10/2026" in out["reply"]
+
+    bad_llm = _ScriptedLLM(
+        {
+            "answerable": True,
+            "answer": "Hôm nay ngày 19/10/2026, khuyến mãi KM-01 giảm 19% đến 30/11/2026 ạ.",
+            "citations": [
+                {"source": 1, "quote": "KM-01: Thời gian 01/10/2026 – 30/11/2026."}
+            ],
+        }
+    )
+    bad_faq = FaqAgent(
+        WS,
+        None,
+        bad_llm,
+        retriever=_ScriptedRetriever(),
+        business_name="Iron Việt Fitness",
+        relevance_threshold=0.05,
+    )
+    bad_out = bad_faq.answer("Khuyến mãi KM-01 còn hiệu lực không?", [])
+    assert bad_out["no_info"] is True
+    assert bad_out["reason"] == "validation_failed"
+
+
+def test_current_date_mask_does_not_corrupt_cited_doc_dates():
+    from services.knowledge.citation import unsupported_numbers
+
+    # All supported formats of current_date are allowed
+    for expr in (
+        "22/12",
+        "22/12/2026",
+        "2026-12-22",
+        "Ngày 22 tháng 12",
+        "22.12.2026",
+        "22/12/26",
+        "tháng 12/2026",
+        "năm 2026",
+    ):
+        assert unsupported_numbers(
+            f"Hôm nay {expr}, áp dụng bình thường.",
+            ["Áp dụng bình thường."],
+            current_date="2026-12-22",
+        ) == [], f"expected {expr!r} to be allowed"
+
+    # Wrong day/year still flagged
+    assert unsupported_numbers(
+        "Hạn 23/12/2026.", ["Áp dụng."], current_date="2026-12-22"
+    ) == ["12", "2026", "23"]
+    assert unsupported_numbers(
+        "Áp dụng ngày 22 tháng 12 năm 2025.", ["Áp dụng."], current_date="2026-12-22"
+    ) == ["12", "2025", "22"]
+
+    # Cited doc dates sharing day/month substring are untouched
+    assert unsupported_numbers(
+        "Hôm nay 1/10/2026, chương trình áp dụng đến 21/10/2026.",
+        ["Chương trình áp dụng đến 21/10/2026."],
+        current_date="2026-10-01",
+    ) == []

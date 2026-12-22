@@ -11,12 +11,16 @@ then check every piece of information in the reply. Statuses are compared using 
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
+from decimal import Decimal
+
 from business_api.contract import OrderStatus, PaymentStatus, RequestStatus
+from tools.money import money, unit_from_header
 from utils.text import contains_phrase, fold, words
 
 # Ba mẫu duy nhất: số tiền có đơn vị, ngày dd/mm(/yyyy), giờ hh:mm / hhhmm / "lúc 9h".
@@ -54,6 +58,37 @@ def _amount(number: str, unit: str) -> int:
     else:  # 1,5 triệu, 2tr
         value = float(".".join(parts[:2]))
     return round(value * SCALE.get(unit.lower(), 1))
+
+
+def _money_normalizer_enabled() -> bool:
+    """Kill switch for tools.money table/header normalization (default on; set GROUNDING_MONEY_NORMALIZER_ENABLED=false to disable)."""
+    raw = (os.getenv("GROUNDING_MONEY_NORMALIZER_ENABLED") or "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _table_money(text: str) -> list[tuple[int | Decimal | None, str]]:
+    """Extract money from pipe/CSV tables using unit_from_header as the `assume` hint."""
+    out: list[tuple[int | Decimal | None, str]] = []
+    for sep in ("|", ","):
+        if sep not in text:
+            continue
+        cols: dict[int, tuple[int, str]] = {}
+        width = 0
+        for raw in text.splitlines():
+            cells = [c.strip() for c in raw.strip().strip("|").split(sep)] if sep in raw else []
+            if len(cells) < 2:
+                cols = {}
+            elif not cols or len(cells) != width:
+                cols = {
+                    i: hint
+                    for i, c in enumerate(cells)
+                    if len(c) <= 40 and (hint := unit_from_header(c)) is not None
+                }
+                width = len(cells) if cols else 0
+            else:
+                for i, hint in cols.items():
+                    out.extend(money(cells[i], assume=hint))
+    return out
 
 
 def _dates(text: str) -> set[tuple[int, int, int | None]]:
@@ -112,7 +147,11 @@ class _Facts:
             return
         except ValueError:
             pass
-        self.amounts |= {_amount(n, u) for n, u in MONEY.findall(text)}
+        if _money_normalizer_enabled():
+            extracted = money(text, assume=unit_from_header(key) if key else None) + _table_money(text)
+            self.amounts |= {v for v, _ in extracted if v is not None}
+        else:
+            self.amounts |= {_amount(n, u) for n, u in MONEY.findall(text)}
         self.dates |= _dates(text)
         self.times |= _times(text)
         self.tokens += words(fold(text)) + ["|"]  # "|" ngăn hai chuỗi liền nhau ghép thành cụm

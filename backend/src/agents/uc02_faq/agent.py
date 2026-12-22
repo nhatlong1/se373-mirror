@@ -1107,7 +1107,12 @@ class FaqAgent:
             pool.add_chunks(result.chunks)
 
     def _run_submit_answer(
-        self, raw_args: Any, pool: _EvidencePool, *, question: str
+        self,
+        raw_args: Any,
+        pool: _EvidencePool,
+        *,
+        question: str,
+        current_date: str | None = None,
     ) -> tuple[_ToolOutcome, bool]:
         """Validate an experimental 1-call `submit_answer` tool exit under strict CitationVerifier."""
         pool.submit_attempts += 1
@@ -1124,7 +1129,9 @@ class FaqAgent:
         if not draft.answerable or not draft.answer.strip():
             pool.submitted_unanswerable = True
             return _ToolOutcome(observation="Submitted unanswerable."), True
-        verification = self.verifier.verify_draft(draft, pool.by_num, question=question)
+        verification = self.verifier.verify_draft(
+            draft, pool.by_num, question=question, current_date=current_date
+        )
         if verification.is_valid:
             pool.submitted_verification = verification
             return _ToolOutcome(observation="Answer verified."), True
@@ -1192,7 +1199,12 @@ class FaqAgent:
                 tool_name = str(call.get("name") or "")
                 call_id = str(call.get("id") or f"call_{step}_{idx}")
                 if single_call_submit and tool_name == "submit_answer":
-                    outcome, done = self._run_submit_answer(call.get("args"), pool, question=question)
+                    outcome, done = self._run_submit_answer(
+                        call.get("args"),
+                        pool,
+                        question=question,
+                        current_date=current_date_iso,
+                    )
                     if done:
                         submit_done = True
                         break
@@ -1402,7 +1414,9 @@ class FaqAgent:
                 return no_info(
                     "llm_unanswerable", retrieved, pool=pool, flagged=pool.flagged, attempts=attempt
                 )
-            verification = self.verifier.verify_draft(draft, pool.by_num, question=question)
+            verification = self.verifier.verify_draft(
+                draft, pool.by_num, question=question, current_date=resolved_date
+            )
             if verification.is_valid:
                 return self._result(
                     verification.answer,

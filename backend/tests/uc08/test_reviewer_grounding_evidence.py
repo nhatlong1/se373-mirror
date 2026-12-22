@@ -71,3 +71,88 @@ def test_grounded_revision_preserves_verified_ticket_id():
     )
     trace = run_review_loop(reviewer, ctx, llm=None, max_rounds=2)
     assert "TK542665" in trace.final_reply
+
+
+def test_bare_integer_in_money_column_grounds_formatted_price():
+    reviewer = ReviewerAgent(workspace_id=WS)
+    pipe_table = "sku | ten_san_pham | gia_vnd\nHL01 | Hoa lan | 18000\nDP01 | Day Pass | 150000"
+    ctx = ReviewContext(
+        workspace_id=WS,
+        draft="Dạ Hoa lan giá 18.000đ và Day Pass giá 150k ạ.",
+        customer_message="Hoa lan và Day Pass giá bao nhiêu?",
+        rag_chunks=[{"content": pipe_table}],
+    )
+    assert reviewer.review_context(ctx).verdict == "approve"
+
+    bad_ctx = ReviewContext(
+        workspace_id=WS,
+        draft="Dạ Hoa lan giá 99.000đ ạ.",
+        customer_message="Hoa lan giá bao nhiêu?",
+        rag_chunks=[{"content": pipe_table}],
+    )
+    bad_review = reviewer.review_context(bad_ctx)
+    assert bad_review.verdict == "revise"
+    assert any(f.rule == "grounded" and "99.000đ" in f.span for f in bad_review.findings)
+
+
+def test_bare_integer_in_csv_and_scaled_money_column():
+    reviewer = ReviewerAgent(workspace_id=WS)
+    csv_chunk = "sku,ten_san_pham,gia_vnd\nHL01,Hoa lan,10000\n"
+    ctx = ReviewContext(
+        workspace_id=WS,
+        draft="Dạ Hoa lan giá 10.000đ (10k) ạ.",
+        customer_message="Hoa lan giá bao nhiêu?",
+        rag_chunks=[{"content": csv_chunk}],
+    )
+    assert reviewer.review_context(ctx).verdict == "approve"
+
+    scaled_table = "goi | gia_k\nDay Pass | 150"
+    scaled_ctx = ReviewContext(
+        workspace_id=WS,
+        draft="Dạ gói Day Pass giá 150.000đ ạ.",
+        customer_message="Gói Day Pass giá bao nhiêu?",
+        rag_chunks=[{"content": scaled_table}],
+    )
+    assert reviewer.review_context(scaled_ctx).verdict == "approve"
+
+
+def test_bare_integer_in_non_money_column_never_grounds_price():
+    reviewer = ReviewerAgent(workspace_id=WS)
+    non_money_table = "id | so_luong | discount_pct\n150000 | 18000 | 20"
+    ctx = ReviewContext(
+        workspace_id=WS,
+        draft="Dạ sản phẩm giá 150.000đ ạ.",
+        customer_message="Sản phẩm giá bao nhiêu?",
+        rag_chunks=[{"content": non_money_table}],
+    )
+    review = reviewer.review_context(ctx)
+    assert review.verdict == "revise"
+    assert any(f.rule == "grounded" and "150.000đ" in f.span for f in review.findings)
+
+
+def test_money_normalizer_compound_ambiguous_and_header_hints():
+    from tools.money import money, unit_from_header, unsupported
+
+    assert money("1 triệu 200 nghìn") == [(1_200_000, "VND")]
+    assert money("1,500 triệu") == [(None, "VND")]
+    assert money("1 triệu rưỡi") == [(None, "VND")]
+    assert money("150", assume=unit_from_header("gia_k")) == [(150_000, "VND")]
+    assert unit_from_header("discount_pct") is None
+    assert unit_from_header("so_luong") is None
+    assert unsupported("Các mẫu dưới 70.000đ gồm 18.000đ", "HL01 | 18000", "dưới 70k") == []
+    assert unsupported("Giá 99.000đ", "HL01 | 18000") == [(99_000, "VND")]
+
+
+def test_money_normalizer_kill_switch_restores_legacy_behavior(monkeypatch):
+    monkeypatch.setenv("GROUNDING_MONEY_NORMALIZER_ENABLED", "false")
+    reviewer = ReviewerAgent(workspace_id=WS)
+    pipe_table = "sku | ten_san_pham | gia_vnd\nHL01 | Hoa lan | 18000"
+    ctx = ReviewContext(
+        workspace_id=WS,
+        draft="Dạ Hoa lan giá 18.000đ ạ.",
+        customer_message="Hoa lan giá bao nhiêu?",
+        rag_chunks=[{"content": pipe_table}],
+    )
+    review = reviewer.review_context(ctx)
+    assert review.verdict == "revise"
+    assert any(f.rule == "grounded" and "18.000đ" in f.span for f in review.findings)
