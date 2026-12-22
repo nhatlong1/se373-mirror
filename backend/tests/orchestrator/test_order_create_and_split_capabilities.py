@@ -236,3 +236,26 @@ def test_uc03_remembers_and_hydrates_nested_customer_phone_on_followup_orders():
         state.verified_info,
     )
     assert preserved["customer"]["phone"] == "12345"
+
+
+def test_recover_leaked_dsml_tool_calls_parses_xml_into_structured_tool_calls():
+    from langchain_core.messages import AIMessage
+
+    from agents.uc03_agent.agent import _recover_leaked_dsml_tool_calls
+
+    leaked = AIMessage(
+        content=(
+            "Dạ, em kiểm tra lịch KH2004 cho anh/chị ngay ạ.\n\n"
+            "< | DSML | calls>\n"
+            '< | DSML | invoke name="get_booking">\n'
+            '< | DSML | parameter name="booking_code" string="true">KH2004</ | DSML | parameter>\n'
+            '< | DSML | parameter name="phone" string="true">0905222333</ | DSML | parameter>\n'
+            "</ | DSML | invoke>\n"
+            "</ | DSML | calls>"
+        )
+    )
+    recovered = _recover_leaked_dsml_tool_calls(leaked)
+    assert "DSML" not in recovered.content
+    assert len(recovered.tool_calls) == 1
+    assert recovered.tool_calls[0]["name"] == "get_booking"
+    assert recovered.tool_calls[0]["args"] == {"booking_code": "KH2004", "phone": "0905222333"}
