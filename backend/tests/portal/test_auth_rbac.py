@@ -275,6 +275,60 @@ def test_register_owner_with_initial_workspace_provisions_config(client):
     assert (ws_dir / "brand_voice.md").is_file()
 
 
+def test_owner_can_delete_own_workspace_and_others_are_forbidden(client):
+    """Owner can delete their own workspace (and deprovision config); staff and other owners get 403."""
+    import os
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "del_owner",
+            "email": "del_owner@bizcare.vn",
+            "password": "secure_password_123",  # pragma: allowlist secret
+            "role": "owner",
+            "full_name": "Delete Owner",
+            "initial_workspace_name": "Shop Test Xoa",
+        },
+    )
+    assert reg.status_code == 201
+    owner_token = reg.json()["token"]
+    ws_id = reg.json()["workspaces"][0]["workspace_id"]
+    ws_dir = Path(os.environ["WORKSPACE_CONFIG_DIR"]) / ws_id
+    assert ws_dir.is_dir()
+
+    # Staff cannot delete
+    staff_token = client.post(
+        "/api/v1/auth/login",
+        json={"username_or_email": "staff_mocmien", "password": "password123"},  # pragma: allowlist secret
+    ).json()["token"]
+    assert (
+        client.delete(f"/api/v1/workspaces/{ws_id}", headers={"Authorization": f"Bearer {staff_token}"}).status_code
+        == 403
+    )
+
+    # Another owner cannot delete
+    other_owner_token = client.post(
+        "/api/v1/auth/login",
+        json={"username_or_email": "owner_mocmien", "password": "password123"},  # pragma: allowlist secret
+    ).json()["token"]
+    assert (
+        client.delete(
+            f"/api/v1/workspaces/{ws_id}", headers={"Authorization": f"Bearer {other_owner_token}"}
+        ).status_code
+        == 403
+    )
+
+    # Actual owner deletes successfully and config directory is removed
+    deleted = client.delete(f"/api/v1/workspaces/{ws_id}", headers={"Authorization": f"Bearer {owner_token}"})
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True, "workspace_id": ws_id}
+    assert not ws_dir.exists()
+
+    # Deleting again returns 404
+    again = client.delete(f"/api/v1/workspaces/{ws_id}", headers={"Authorization": f"Bearer {owner_token}"})
+    assert again.status_code == 404
+
+
 def test_kb_routes_reject_unauthenticated_and_spoofed_header(client):
     """KB routes strictly require Bearer token; X-User-Role header spoofing is rejected with 401."""
     res_anon = client.get(
