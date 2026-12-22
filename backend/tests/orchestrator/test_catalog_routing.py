@@ -147,3 +147,13 @@ def test_product_catalog_intent_falls_back_to_uc02_when_tenant_has_no_catalog_ap
     orch, _, _ = build(asked, profile=PROFILE, uc03=uc03, faq=kb())
     res = orch.handle("Tiệm có bán những loại hoa nào?", "c13")
     assert res.handler == "uc02" and KB_REPLY in res.reply and uc03.calls == []
+
+
+def test_faq_and_product_catalog_miss_does_not_duplicate_kb_reply():
+    asked = intent(["faq", "product_catalog"], {})
+    uc03 = FakeUC03(reply="Dạ em chưa tìm thấy sản phẩm này ạ.", outputs=[NO_MATCH])
+    orch, _, _ = build(asked, profile=CATALOG, uc03=uc03, faq=kb())
+    res = orch.handle("Boxing và Pilates tập trong bao lâu?", "c14")
+    assert res.reply.count(KB_REPLY) == 1
+    assert uc03.reply not in res.reply
+    assert skills(orch).count("policy-answer") == 1

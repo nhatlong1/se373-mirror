@@ -197,3 +197,42 @@ def test_uc03_eval_cases_jsonl_is_valid():
 
     assert ev.check_cases(ev.load_cases(ev.CASES)) == []
     assert ev.check_cases(ev.load_cases(ev.CALIB)) == []
+
+
+def test_uc03_remembers_and_hydrates_nested_customer_phone_on_followup_orders():
+    from agents.uc03_agent.agent import UC03Agent
+    from memory.state import ConversationState
+
+    state = ConversationState(session_id="s-order", workspace_id=MM)
+    UC03Agent._remember_verified(
+        state,
+        {
+            "customer": {"phone": "0909888777", "full_name": "Nguyễn Minh Khang"},
+            "items": [{"sku": "BH01", "quantity": 1}],
+        },
+        {"status": "confirmation_required"},
+    )
+    assert state.verified_info["phone"] == "0909888777"
+    assert state.verified_info["customer_name"] == "Nguyễn Minh Khang"
+
+    # Follow-up turn where LLM copies masked placeholder from history -> restored automatically
+    hydrated = UC03Agent._hydrate_verified_placeholders(
+        {"customer": {"phone": "[REDACTED_PHONE]", "full_name": "[TÊN]"}, "items": [{"sku": "BH02", "quantity": 3}]},
+        state.verified_info,
+    )
+    assert hydrated["customer"]["phone"] == "0909888777"
+    assert hydrated["customer"]["full_name"] == "Nguyễn Minh Khang"
+
+    # Masked format 0909 xxx 777 is also restored
+    hydrated_mask = UC03Agent._hydrate_verified_placeholders(
+        {"phone": "0909 xxx 777"},
+        state.verified_info,
+    )
+    assert hydrated_mask["phone"] == "0909888777"
+
+    # Genuine invalid digit input from customer is NOT overwritten
+    preserved = UC03Agent._hydrate_verified_placeholders(
+        {"customer": {"phone": "12345", "full_name": "An"}},
+        state.verified_info,
+    )
+    assert preserved["customer"]["phone"] == "12345"

@@ -169,8 +169,8 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
 
   return (
     <div className="rounded-xl border border-[var(--w-border)] bg-[var(--w-surface-subtle)] px-2.5 py-2 text-[11.5px] leading-snug text-[var(--w-ink-body)] transition-colors hover:border-[var(--w-border-card-hover)]">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-start gap-1.5">
+      <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 items-start gap-1.5">
           <span className="mt-0.5 inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-md bg-[var(--w-badge-bg)] px-1 text-[10px] font-semibold tabular-nums text-[var(--w-ink-badge)]">
             {displayIndex}
           </span>
@@ -180,9 +180,10 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
                 href={citation.source_url!.trim()}
                 target="_blank"
                 rel="noopener noreferrer"
+                title={label}
                 className="group inline-flex max-w-full items-center gap-1 font-medium text-[var(--w-link)] underline-offset-2 hover:underline"
               >
-                <span className="break-words">{label}</span>
+                <span className="min-w-0 truncate">{label}</span>
                 <ExternalLink
                   className="h-3 w-3 shrink-0 opacity-80 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
                   strokeWidth={2}
@@ -190,13 +191,16 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
                 />
               </a>
             ) : (
-              <span className="inline-flex max-w-full items-center gap-1 font-medium text-[var(--w-ink-body)]">
+              <span
+                title={label}
+                className="inline-flex max-w-full items-center gap-1 font-medium text-[var(--w-ink-body)]"
+              >
                 <FileText
                   className="h-3 w-3 shrink-0 text-[var(--w-ink-mute)]"
                   strokeWidth={2}
                   aria-hidden="true"
                 />
-                <span className="break-words">{label}</span>
+                <span className="min-w-0 truncate">{label}</span>
               </span>
             )}
             {citation.section && (
@@ -207,28 +211,30 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {!hasUrl && (
-            <span className="rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mute)]">
-              Tài liệu nội bộ
-            </span>
-          )}
-          {hasQuote && (
-            <button
-              type="button"
-              onClick={() => setExpanded((prev) => !prev)}
-              aria-expanded={expanded}
-              className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-border-card-hover)] hover:bg-[var(--w-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/30"
-            >
-              <span>{expanded ? "Ẩn trích dẫn" : "Trích dẫn"}</span>
-              {expanded ? (
-                <ChevronUp className="h-2.5 w-2.5" strokeWidth={2.2} aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-2.5 w-2.5" strokeWidth={2.2} aria-hidden="true" />
-              )}
-            </button>
-          )}
-        </div>
+        {(!hasUrl || hasQuote) && (
+          <div className="flex flex-wrap items-center gap-1.5 pl-6">
+            {!hasUrl && (
+              <span className="rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mute)]">
+                Tài liệu nội bộ
+              </span>
+            )}
+            {hasQuote && (
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                aria-expanded={expanded}
+                className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-border-card-hover)] hover:bg-[var(--w-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/30"
+              >
+                <span>{expanded ? "Ẩn trích dẫn" : "Trích dẫn"}</span>
+                {expanded ? (
+                  <ChevronUp className="h-2.5 w-2.5" strokeWidth={2.2} aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-2.5 w-2.5" strokeWidth={2.2} aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {expanded && hasQuote && (
