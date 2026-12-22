@@ -226,3 +226,23 @@ def test_check_review_does_not_use_customer_message_as_grounding_evidence():
     }
     out = orch._check_review(state)
     assert out["review_reason"] is not None
+
+
+def test_uc03_intent_hint_drops_already_verified_phone():
+    """Once phone is verified in session state, UC-01's missing_fields=['phone'] must not tell UC-03 to ask again."""
+    uc03 = FakeUC03(reply="Dạ em đã ghi nhận phản ánh của anh ạ.")
+    orch, _, _ = build(
+        intent(["complaint"], {"order_id": "MM10147"}, sentiment="negative"),
+        uc03=uc03,
+    )
+    # Seed verified phone in memory (as happens after get_order / create_order succeeds on an earlier turn)
+    st = orch.memory.load_state("s-verified-phone")
+    st.update_verified_info("phone", "0912344456")
+    st.update_verified_info("order_code", "MM10147")
+    orch.memory.save_state("s-verified-phone", st, [], run_id="seed")
+
+    orch.handle("mẫu baby trắng và tôi muốn gặp nhân viên", "s-verified-phone")
+    hint = uc03.calls[0]["intent_hint"]
+    assert "missing_fields" not in hint
+    assert "route=clarify" not in hint
+    assert "route=action" in hint

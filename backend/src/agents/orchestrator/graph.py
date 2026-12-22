@@ -409,19 +409,24 @@ def _round(value: Any) -> float | None:
     return round(float(value), 3) if isinstance(value, int | float) else None
 
 
-def intent_hint(intent: dict[str, Any] | None) -> str | None:
-    """Summarise the UC-01 result for the UC-03 prompt."""
+def intent_hint(intent: dict[str, Any] | None, *, verified: set[str] | None = None) -> str | None:
+    """Summarise the UC-01 result for the UC-03 prompt, dropping fields already verified in memory."""
     if not intent:
         return None
     entities = {k: v for k, v in (intent.get("entities") or {}).items() if v}
+    raw_missing = list(intent.get("missing_fields") or [])
+    missing = [f for f in raw_missing if f not in (verified or ())]
+    route = intent.get("route")
+    if route == "clarify" and raw_missing and not missing:
+        route = "action"
     parts = [
         f"primary_intent={intent.get('primary_intent')}",
         f"intents={intent.get('intents')}",
         f"sentiment={intent.get('sentiment')}",
-        f"route={intent.get('route')}",
+        f"route={route}",
     ]
-    if intent.get("missing_fields"):
-        parts.append(f"missing_fields={intent['missing_fields']} (hỏi khách đúng các trường này)")
+    if missing:
+        parts.append(f"missing_fields={missing} (hỏi khách đúng các trường này)")
     if entities:
         parts.append(f"entities={entities}")
     return "; ".join(parts)
@@ -1217,7 +1222,8 @@ class BizCareOrchestrator:
         catalog = frozenset() if follow_up else self._catalog(state)
         only_catalog = _only_catalog(intent, catalog)
         skipped = [] if follow_up else _skipped_steps(state.get("plan"))
-        hint = intent_hint(intent)
+        verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
+        hint = intent_hint(intent, verified=verified)
         intent_result = intent
         if follow_up:
             # Last turn offered a ticket for an unsupported request and the customer sent a phone: UC-03's LLM
