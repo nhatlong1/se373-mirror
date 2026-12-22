@@ -306,24 +306,36 @@ export function MessageBubble({
   };
 
   const handleCopy = async () => {
-    try {
-      if (navigator.clipboard?.writeText) {
+    let ok = false;
+    if (navigator.clipboard?.writeText) {
+      try {
         await navigator.clipboard.writeText(bodyText);
-      } else {
+        ok = true;
+      } catch {
+        // Cross-origin iframe without clipboard-write permission: fall back to execCommand
+      }
+    }
+    if (!ok) {
+      try {
         const ta = document.createElement("textarea");
         ta.value = bodyText;
+        ta.setAttribute("readonly", "");
         ta.style.position = "fixed";
+        ta.style.top = "-9999px";
         ta.style.opacity = "0";
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
-        document.execCommand("copy");
+        ok = document.execCommand("copy");
         document.body.removeChild(ta);
+      } catch {
+        ok = false;
       }
+    }
+    if (ok) {
       setCopied(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Clipboard bị chặn trong iframe: bỏ qua nhẹ nhàng
     }
   };
 

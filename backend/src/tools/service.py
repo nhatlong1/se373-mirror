@@ -155,6 +155,13 @@ class ToolService:
                 else "Không có sản phẩm nào khớp."
             )
         else:
+            # Hide exact internal inventory counts for in_stock branches so the assistant
+            # reports availability status without leaking internal stock levels to customers.
+            for item in data.get("items") or []:
+                if isinstance(item, dict) and isinstance(item.get("stock"), list):
+                    for level in item["stock"]:
+                        if isinstance(level, dict) and level.get("status") == "in_stock":
+                            level.pop("quantity", None)
             message = f"Tìm thấy {len(out.items)} sản phẩm." if out.items else "Không tìm thấy."
         return tool_result("ok", message, data=data)
 

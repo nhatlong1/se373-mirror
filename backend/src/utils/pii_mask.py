@@ -993,20 +993,28 @@ def _regex_mask(
     return masked
 
 
+_SLOW_CALL_THRESHOLD_SECONDS = 2.0  # trip cooldown when remote tracer is chronically slow (>2s/string)
+
+
 @functools.lru_cache(maxsize=2048)
 def _predict_spans_cached(text: str) -> tuple[Any, ...]:
     """Single shared cache of prepared PII spans across `detect_pii`, `mask_text`, and `redact_text`.
 
-    Raises on transport failure so failures are never pinned into the cache; timeouts trip the
-    short circuit-breaker cooldown so one slow/unreachable tracer does not stall a turn for minutes.
+    Raises on transport failure so failures are never pinned into the cache; timeouts or chronically
+    slow calls trip the short circuit-breaker cooldown so one slow/unreachable tracer does not stall
+    a turn for minutes.
     """
+    global _cooldown_until
     if _in_cooldown():
         raise TimeoutError("PII-Tracer in cooldown after recent timeout")
+    t0 = time.monotonic()
     try:
         spans, _ = _get_client().predict(text)
     except Exception as exc:  # noqa: BLE001
         _record_failure(exc)
         raise
+    if (time.monotonic() - t0) >= _SLOW_CALL_THRESHOLD_SECONDS:
+        _cooldown_until = time.monotonic() + _FAILURE_COOLDOWN_SECONDS
     return tuple(_prepare_spans(text, spans))
 
 
@@ -1096,10 +1104,28 @@ def redact_text(text: str, *, workspace_id: str | None = None) -> str:
 redact_text.cache_clear = clear_pii_caches  # type: ignore[attr-defined]
 
 
+_NON_PII_ARG_KEYS = frozenset(
+    {
+        "sku",
+        "category",
+        "unit",
+        "status",
+        "status_label",
+        "location_id",
+        "service_id",
+        "slot_id",
+        "workspace_id",
+        "tool_name",
+        "fulfillment",
+        "error_code",
+    }
+)
+
+
 def mask_args(value: Any, *, workspace_id: str | None = None) -> Any:
     """Recursively mask phone/card/OTP/CCCD values in tool parameters before storing the trace."""
     if isinstance(value, dict):
-        return {k: mask_args(v, workspace_id=workspace_id) for k, v in value.items()}
+        return {k: (v if k in _NON_PII_ARG_KEYS else mask_args(v, workspace_id=workspace_id)) for k, v in value.items()}
     if isinstance(value, list):
         return [mask_args(v, workspace_id=workspace_id) for v in value]
     return mask_text(value, workspace_id=workspace_id) if isinstance(value, str) else value
