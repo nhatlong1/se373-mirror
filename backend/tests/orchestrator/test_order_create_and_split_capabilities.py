@@ -236,3 +236,70 @@ def test_uc03_remembers_and_hydrates_nested_customer_phone_on_followup_orders():
         state.verified_info,
     )
     assert preserved["customer"]["phone"] == "12345"
+
+
+def test_iron_viet_booking_requires_phone_only_no_member_code():
+    from tools.descriptions import describe
+    from tools.schemas import build_arg_models
+
+    store = Store(GYM, ":memory:")
+    api = TestClient(create_app(GYM, store))
+
+    meta_raw = api.get("/meta").json()
+    assert meta_raw["booking"]["customer_fields"] == []
+
+    meta = BusinessMeta.model_validate(meta_raw)
+    desc = describe(Endpoint.CREATE_BOOKING, meta)
+    assert "mã hội viên" not in desc.lower()
+    assert "thẻ hội viên" not in desc.lower()
+
+    models = build_arg_models(meta)
+    # Valid with phone only (no member_code, no full_name)
+    parsed = models[Endpoint.CREATE_BOOKING].model_validate(
+        {"slot_id": "YOGA01@2026-10-26T06:00", "customer": {"phone": "0909123456"}}
+    )
+    assert parsed.customer.phone == "0909123456"
+
+    # Mock API accepts any 10-digit phone without member_code
+    slots = api.post("/list_available_slots", json={"date": "2026-10-22", "service_id": "class"}).json()["slots"]
+    open_slot = next(s for s in slots if s["available"])
+    created = api.post(
+        "/create_booking",
+        json={"slot_id": open_slot["slot_id"], "customer": {"phone": "0909123456"}},
+    )
+    assert created.status_code == 200
+    assert created.json()["outcome"] == "done"
+
+
+def test_verbatim_delivery_address_rule_present_in_prompt_and_tool_description():
+    from agents.uc03_agent.prompt import build_uc03_system_prompt
+    from tools.descriptions import describe
+
+    mm_meta = BusinessMeta.model_validate_json((DATA_DIR / MM / "meta.json").read_text(encoding="utf-8"))
+    prompt = build_uc03_system_prompt(mm_meta)
+    assert "NEVER expand, autocomplete, or invent extra ward" in prompt
+    desc = describe(Endpoint.CREATE_ORDER, mm_meta)
+    assert "nguyên văn delivery_address" in desc
+
+
+def test_recover_leaked_dsml_tool_calls_parses_xml_into_structured_tool_calls():
+    from langchain_core.messages import AIMessage
+
+    from agents.uc03_agent.agent import _recover_leaked_dsml_tool_calls
+
+    leaked = AIMessage(
+        content=(
+            "Dạ, em kiểm tra lịch KH2004 cho anh/chị ngay ạ.\n\n"
+            "< | DSML | calls>\n"
+            '< | DSML | invoke name="get_booking">\n'
+            '< | DSML | parameter name="booking_code" string="true">KH2004</ | DSML | parameter>\n'
+            '< | DSML | parameter name="phone" string="true">0905222333</ | DSML | parameter>\n'
+            "</ | DSML | invoke>\n"
+            "</ | DSML | calls>"
+        )
+    )
+    recovered = _recover_leaked_dsml_tool_calls(leaked)
+    assert "DSML" not in recovered.content
+    assert len(recovered.tool_calls) == 1
+    assert recovered.tool_calls[0]["name"] == "get_booking"
+    assert recovered.tool_calls[0]["args"] == {"booking_code": "KH2004", "phone": "0905222333"}

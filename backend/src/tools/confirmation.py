@@ -229,11 +229,14 @@ def classify_confirmation(message: str, action: str) -> Verdict:
         text_for_confirm = text_for_confirm.replace(f" {neg} ", " ")
     text_for_confirm = " ".join(text_for_confirm.split())
 
+    if "?" in message:
+        return "unclear"
+
     confirm_words = _hits(text_for_confirm, confirm_phrases) if text_for_confirm else []
     if _hits(text, reject_phrases):
         # "thôi không huỷ nữa": động từ nằm trong câu phủ định nên không tính là đồng ý.
         return "unclear" if confirm_words else "reject"
-    if not (confirm_words or _hits(text, verbs)) or "?" in message:
+    if not (confirm_words or _hits(text, verbs)):
         return "unclear"
     tokens = text.split()
     allowed = FILLER | {word for phrase in confirm_phrases + verbs for word in phrase.split()}

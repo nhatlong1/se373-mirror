@@ -36,8 +36,9 @@ def describe(endpoint: Endpoint, meta: BusinessMeta) -> str:
             f"Tạo MỘT {o.label} mới cho khách (trạng thái chờ xác nhận / chưa thanh toán — việc thanh toán "
             "do doanh nghiệp xử lý trực tiếp, trợ lý không thu tiền). Dùng khi khách muốn đặt mua sản phẩm "
             "có mã SKU từ list_products / check_stock. Bắt buộc có: danh sách sản phẩm (sku + quantity), "
-            "SĐT 10 số, họ tên người đặt, hình thức nhận (delivery hoặc pickup; nếu delivery phải có "
-            f"delivery_address); {ASK_DONT_GUESS}. {GATE_NOTE}"
+            "SĐT 10 số, họ tên người đặt, hình thức nhận (delivery hoặc pickup; nếu delivery phải ghi nhận "
+            "đúng nguyên văn delivery_address khách đưa, không tự suy đoán hay thêm phường/quận/thành phố); "
+            f"{ASK_DONT_GUESS}. {GATE_NOTE}"
         )
     if endpoint == Endpoint.GET_BOOKING:
         text = (

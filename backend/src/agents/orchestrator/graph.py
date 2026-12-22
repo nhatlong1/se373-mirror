@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 import uuid
 from collections.abc import Callable
@@ -41,7 +42,7 @@ from langgraph.types import Command, interrupt
 from agents.uc01_intent_extraction.schemas import Intent
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc03_agent.agent import UC03Agent
-from agents.uc08_reviewer import ReviewContext, ReviewerAgent, run_review_loop
+from agents.uc08_reviewer import ReviewContext, ReviewerAgent, make_reviewer_llm, run_review_loop
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
 from core.config import ConfigError, contact_phrase, load_agent_config
 from memory.checkpoint import get_checkpointer
@@ -51,7 +52,13 @@ from memory.thread import build_thread_id
 from observability.token_counter import TokenUsageCounter
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
-from tools.confirmation import CONFIRMATION_ACTION_LABELS
+from tools.confirmation import (
+    CONFIRMATION_ACTION_LABELS,
+    PendingWrite,
+    TurnContext,
+    classify_confirmation,
+    confirmation_question,
+)
 from tools.grounding import find_ungrounded_facts, grounding_evidence
 from tools.workspace import WorkspaceUnavailable
 from utils.text import fold, mask_phones
@@ -68,6 +75,14 @@ from .trace_steps import route_reason, step_summary
 from .uc02 import FaqAnswer, FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
+
+_TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _llm_reviewer_enabled() -> bool:
+    """Whether UC-08 adds an LLM pass; deterministic checks always run either way."""
+    return os.getenv("UC08_LLM_REVIEW", "").strip().lower() in _TRUE_ENV_VALUES
+
 
 FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
 FAST_PATH_INTENTS = frozenset(
@@ -401,19 +416,24 @@ def _round(value: Any) -> float | None:
     return round(float(value), 3) if isinstance(value, int | float) else None
 
 
-def intent_hint(intent: dict[str, Any] | None) -> str | None:
-    """Summarise the UC-01 result for the UC-03 prompt."""
+def intent_hint(intent: dict[str, Any] | None, *, verified: set[str] | None = None) -> str | None:
+    """Summarise the UC-01 result for the UC-03 prompt, dropping fields already verified in memory."""
     if not intent:
         return None
     entities = {k: v for k, v in (intent.get("entities") or {}).items() if v}
+    raw_missing = list(intent.get("missing_fields") or [])
+    missing = [f for f in raw_missing if f not in (verified or ())]
+    route = intent.get("route")
+    if route == "clarify" and raw_missing and not missing:
+        route = "action"
     parts = [
         f"primary_intent={intent.get('primary_intent')}",
         f"intents={intent.get('intents')}",
         f"sentiment={intent.get('sentiment')}",
-        f"route={intent.get('route')}",
+        f"route={route}",
     ]
-    if intent.get("missing_fields"):
-        parts.append(f"missing_fields={intent['missing_fields']} (hỏi khách đúng các trường này)")
+    if missing:
+        parts.append(f"missing_fields={missing} (hỏi khách đúng các trường này)")
     if entities:
         parts.append(f"entities={entities}")
     return "; ".join(parts)
@@ -646,7 +666,10 @@ class BizCareOrchestrator:
     ) -> None:
         self.workspace_id = workspace_id
         self.enable_reviewer = enable_reviewer
-        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id)
+        # Deterministic checks are the default (fast, reproducible). The LLM reviewer is opt-in:
+        # set UC08_LLM_REVIEW=true to add semantic review + LLM revision on top of the same checks.
+        reviewer_llm = make_reviewer_llm() if _llm_reviewer_enabled() else None
+        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id, llm=reviewer_llm)
         # Mỗi lượt chat ghi một dòng trace của workflow tổng (đề §4.4): nhánh nào trả lời, kết quả UC-01,
         # nguồn RAG của UC-02, trạng thái duyệt. Lượt UC-03 còn có trace chi tiết tool của chính UC-03.
         self._trace_writer = trace_writer or default_trace_writer
@@ -1091,15 +1114,58 @@ class BizCareOrchestrator:
         self._note_route(state, "classify", route, route_reason(dict(state), route, fast_path=fast_path))
         return route
 
+    def _pending_write(self, state: TurnState) -> PendingWrite | None:
+        """Inspect the active pending write (if any) without mutating gate state."""
+        try:
+            agent = self._uc03_factory(self.workspace_id)
+            service = getattr(agent, "service", None)
+            gate = getattr(service, "gate", None)
+            if gate is None:
+                return None
+            ctx = TurnContext(
+                workspace_id=self.workspace_id,
+                conversation_id=state["session_id"],
+                turn_id=0,
+                customer_message=self._input(state)["message"],
+                run_id=state["run_id"],
+            )
+            return gate.pending(ctx)
+        except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
+            return None
+
+    def _with_pending_confirmation(self, state: TurnState, reply: str, details: dict[str, Any]) -> str:
+        """When a side question is answered outside UC-03 while a write is pending, keep the confirmation alive."""
+        if not state.get("awaiting_confirmation"):
+            return reply
+        details["awaiting_confirmation"] = True
+        pending = self._pending_write(state)
+        reminder = (
+            confirmation_question(pending.summary)
+            if pending is not None and pending.summary
+            else "Anh/chị vẫn muốn em thực hiện yêu cầu đang chờ xác nhận ở trên không ạ?"
+        )
+        return f"{reply.rstrip()}\n\n{reminder}" if reply.strip() else reminder
+
     def _after_context(self, state: TurnState) -> str:
         if state.get("awaiting_confirmation"):
+            pending = self._pending_write(state)
+            action = pending.action.tool_name if pending is not None else ""
+            verdict = classify_confirmation(self._input(state)["message"], action)
+            if verdict in ("confirm", "reject"):
+                self._note_route(
+                    state,
+                    "load_context",
+                    "uc03",
+                    "Khách đang trả lời câu hỏi xác nhận: bỏ qua phân loại, xử lý tiếp thao tác đang chờ",
+                )
+                return "uc03"
             self._note_route(
                 state,
                 "load_context",
-                "uc03",
-                "Khách đang trả lời câu hỏi xác nhận: bỏ qua phân loại, xử lý tiếp thao tác đang chờ",
+                "classify",
+                "Khách chưa xác nhận rõ (có thể hỏi thêm thông tin): chuyển qua phân loại ý định",
             )
-            return "uc03"
+            return "classify"
         return "classify"
 
     def _after_check_review(self, state: TurnState) -> str:
@@ -1115,9 +1181,10 @@ class BizCareOrchestrator:
         self._input(state).setdefault("routing", []).append({"after": after, "route": route, "reason": reason})
 
     def _uc01_reply(self, state: TurnState) -> dict[str, Any]:
-        reply = state["uc01_reply"] or ""
+        details: dict[str, Any] = {}
+        reply = self._with_pending_confirmation(state, state["uc01_reply"] or "", details)
         self._remember_turn(state, reply)
-        return {"handler": "uc01", "draft": reply, "details": {}}
+        return {"handler": "uc01", "draft": reply, "details": details}
 
     def _fast_reply(self, state: TurnState) -> dict[str, Any]:
         plan = state.get("plan") or []
@@ -1135,6 +1202,7 @@ class BizCareOrchestrator:
         else:
             kind = str((state.get("intent") or {}).get("primary_intent") or "")
             reply = self._build_fast_reply(kind)
+        reply = self._with_pending_confirmation(state, reply, details)
         self._remember_turn(state, reply, ticket_offer=offer)
         details["fast_path"] = {"kind": kind, "skipped": ["uc03", "uc08_review"]}
         return {"handler": "uc01", "draft": reply, "details": details, "send_permitted": True}
@@ -1142,15 +1210,17 @@ class BizCareOrchestrator:
     def _uc02(self, state: TurnState) -> dict[str, Any]:
         inp = self._input(state)
         ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"])
-        self._remember_turn(state, ans.reply)
+        details: dict[str, Any] = {
+            "citations": ans.citations,
+            "uc02_available": ans.available,
+            "rag": ans.meta,
+        }
+        reply = self._with_pending_confirmation(state, ans.reply, details)
+        self._remember_turn(state, reply)
         return {
             "handler": "uc02",
-            "draft": ans.reply,
-            "details": {
-                "citations": ans.citations,
-                "uc02_available": ans.available,
-                "rag": ans.meta,
-            },
+            "draft": reply,
+            "details": details,
         }
 
     def _uc03(self, state: TurnState) -> dict[str, Any]:
@@ -1159,7 +1229,8 @@ class BizCareOrchestrator:
         catalog = frozenset() if follow_up else self._catalog(state)
         only_catalog = _only_catalog(intent, catalog)
         skipped = [] if follow_up else _skipped_steps(state.get("plan"))
-        hint = intent_hint(intent)
+        verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
+        hint = intent_hint(intent, verified=verified)
         intent_result = intent
         if follow_up:
             # Last turn offered a ticket for an unsupported request and the customer sent a phone: UC-03's LLM
@@ -1417,6 +1488,7 @@ class BizCareOrchestrator:
             if offer and not awaiting:
                 self._offer_ticket(state, offer)
         else:
+            draft = self._with_pending_confirmation(state, draft, details)
             self._remember_turn(state, draft, ticket_offer=offer)
 
         handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
@@ -1445,7 +1517,7 @@ class BizCareOrchestrator:
             conversation_history=list(self._input(state).get("history") or []),
             no_info=bool(rag_meta.get("no_info", False)),
         )
-        trace = run_review_loop(self.reviewer, ctx, max_rounds=2)
+        trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm)
         details["uc08_review"] = trace.model_dump()
 
         if trace.final_verdict == "approve":
@@ -1591,7 +1663,7 @@ class BizCareOrchestrator:
         if intent.get("primary_intent"):
             conv.primary_intent = str(intent["primary_intent"])
         conv.turn_count += 1
-        if ticket_offer:
+        if ticket_offer and not (conv.next_step or "").startswith("awaiting_confirmation"):
             conv.next_step = TICKET_OFFER + ticket_offer
         elif (conv.next_step or "").startswith(TICKET_OFFER):
             conv.next_step = None
