@@ -2,7 +2,7 @@
 import { ArrowRight, X } from "lucide-react";
 
 import React, { useEffect, useRef, useState } from "react";
-import { CHAT_CONSTANTS, UI_TEXT } from "@/config/constants";
+import { UI_TEXT } from "@/config/constants";
 import { cn } from "@/utils";
 
 interface ChatInputProps {
@@ -138,7 +138,6 @@ export function ChatInput({
           onKeyDown={handleKeyDown}
           placeholder={UI_TEXT.INPUT_PLACEHOLDER}
           aria-label={UI_TEXT.INPUT_LABEL}
-          maxLength={CHAT_CONSTANTS.MAX_MESSAGE_LENGTH}
           disabled={disabled}
           style={{ height: `${MIN_TEXTAREA_HEIGHT_PX}px` }}
           className={cn(

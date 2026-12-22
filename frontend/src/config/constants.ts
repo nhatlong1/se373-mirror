@@ -8,8 +8,8 @@ export const CHAT_CONSTANTS = {
   WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
   API_TIMEOUT_MS: 1200000,
-  /** Số ký tự tối đa của một tin khách gửi */
-  MAX_MESSAGE_LENGTH: 1000,
+  /** Số ký tự tối đa của một tin khách gửi (khớp backend CHAT_MESSAGE_MAX_CHARS) */
+  MAX_MESSAGE_LENGTH: 2000,
   /** Maximum number of messages kept in localStorage */
   MAX_STORED_MESSAGES: 100,
   /** A stored chat session older than this (no activity) is dropped and a new one is started: 7 days */
