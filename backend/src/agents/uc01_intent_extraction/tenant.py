@@ -31,6 +31,8 @@ class TenantProfile:
     locations: tuple[tuple[str, str], ...] = ()  # (id, tên)
     has_stock: bool = False
     has_product: bool = False
+    product_label: str | None = None
+    product_categories: tuple[tuple[str, str], ...] = ()  # (id, label)
     request_types: tuple[str, ...] = ()
     # /meta could not be read this turn (API down): the profile is a minimal stand-in, so a missing group means
     # "temporarily unavailable", not "the business does not offer it".
@@ -51,6 +53,12 @@ class TenantProfile:
             locations=tuple((loc.id, loc.name) for loc in meta.locations),
             has_stock=meta.stock is not None,
             has_product=meta.product is not None,
+            product_label=meta.product.label if meta.product else None,
+            product_categories=(
+                tuple((cat.id, cat.label) for cat in meta.product.categories)
+                if meta.product and meta.product.categories
+                else ()
+            ),
             request_types=tuple(str(t.value) for t in meta.request_types),
             timezone=meta.timezone,
         )

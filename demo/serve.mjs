@@ -63,6 +63,13 @@ const server = createServer(async (req, res) => {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
     const api = /^\/api\/([a-z-]+)\/(meta|state|load)$/.exec(pathname);
     if (api) return await proxyApi(req, res, api[1], api[2]);
+    // Chuyển hướng URL chính sách cũ (/<site>/chinh-sach/...) về SPA tại /<site>/#chinh-sach/<slug>
+    const legacyPolicy = /^\/(moc-mien|iron-viet)\/chinh-sach(?:\/([a-z0-9-]+)\.html|\/)?$/.exec(pathname);
+    if (legacyPolicy) {
+      const slug = legacyPolicy[2] ? `/${legacyPolicy[2]}` : "";
+      res.writeHead(302, { Location: `/${legacyPolicy[1]}/#chinh-sach${slug}` });
+      return res.end();
+    }
     let filePath = resolve(ROOT, "." + decodeURIComponent(pathname));
     // Chặn đường dẫn kiểu /../ thoát ra ngoài thư mục demo/
     if (filePath !== ROOT && !filePath.startsWith(ROOT + sep)) throw new Error("forbidden");

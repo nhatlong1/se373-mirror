@@ -8462,6 +8462,356 @@
  "requests": [],
  "products": [
   {
+   "sku": "MEM-TRIAL",
+   "name": "Gói Tập Thử 1 Ngày",
+   "unit": "gói",
+   "price_vnd": 0,
+   "lead_time_hours": 0,
+   "search_terms": "gói tập thử miễn phí free trial gym hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Trải nghiệm khu gym tự do miễn phí cho khách mới",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-DAY",
+   "name": "Vé Ngày (Gym + 1 Lớp Nhóm)",
+   "unit": "vé",
+   "price_vnd": 150000,
+   "lead_time_hours": 0,
+   "search_terms": "vé ngày day pass gym lớp nhóm hội viên gói tập",
+   "category": "goi-hoi-vien",
+   "description": "Tập gym tự do cả ngày và tham gia 1 lớp tập nhóm bất kỳ (nếu còn chỗ)",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-1M-B",
+   "name": "Gói Tháng Cơ Bản",
+   "unit": "tháng",
+   "price_vnd": 800000,
+   "lead_time_hours": 0,
+   "search_terms": "gói tháng cơ bản 1 tháng hội viên gym lớp nhóm không giới hạn",
+   "category": "goi-hoi-vien",
+   "description": "Gym tự do + lớp tập nhóm không giới hạn + phòng tắm & tủ đồ tại 1 chi nhánh",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-1M-P",
+   "name": "Gói Tháng Premium",
+   "unit": "tháng",
+   "price_vnd": 1200000,
+   "lead_time_hours": 0,
+   "search_terms": "gói tháng premium cao cấp 1 tháng sauna xông hơi pt mọi chi nhánh hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Gym + lớp nhóm không giới hạn + sauna & xông hơi + 2 buổi PT miễn phí + tập mọi chi nhánh",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-3M-B",
+   "name": "Gói Quý Cơ Bản (3 Tháng)",
+   "unit": "quý",
+   "price_vnd": 2100000,
+   "lead_time_hours": 0,
+   "search_terms": "gói quý 3 tháng cơ bản hội viên gym lớp nhóm",
+   "category": "goi-hoi-vien",
+   "description": "3 tháng tập gym tự do + lớp nhóm không giới hạn tại 1 chi nhánh",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-3M-P",
+   "name": "Gói Quý Premium (3 Tháng)",
+   "unit": "quý",
+   "price_vnd": 3200000,
+   "lead_time_hours": 0,
+   "search_terms": "gói quý 3 tháng premium cao cấp sauna 6 buổi pt mọi chi nhánh hội viên",
+   "category": "goi-hoi-vien",
+   "description": "3 tháng tập mọi chi nhánh + lớp nhóm không giới hạn + sauna & xông hơi + 6 buổi PT miễn phí",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-1Y-B",
+   "name": "Gói Năm Cơ Bản (12 Tháng)",
+   "unit": "năm",
+   "price_vnd": 6900000,
+   "lead_time_hours": 0,
+   "search_terms": "gói năm 12 tháng cơ bản hội viên mọi chi nhánh gym lớp nhóm",
+   "category": "goi-hoi-vien",
+   "description": "12 tháng tập gym tự do mọi chi nhánh + lớp nhóm không giới hạn",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-1Y-P",
+   "name": "Gói Năm Premium (12 Tháng)",
+   "unit": "năm",
+   "price_vnd": 9900000,
+   "lead_time_hours": 0,
+   "search_terms": "gói năm 12 tháng premium cao cấp sauna 24 buổi pt mọi chi nhánh hội viên",
+   "category": "goi-hoi-vien",
+   "description": "12 tháng tập mọi chi nhánh + lớp nhóm không giới hạn + sauna & xông hơi + 24 buổi PT miễn phí",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-SV-1M",
+   "name": "Gói Sinh Viên Tháng",
+   "unit": "tháng",
+   "price_vnd": 640000,
+   "lead_time_hours": 0,
+   "search_terms": "gói sinh viên 1 tháng học sinh ưu đãi hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Ưu đãi sinh viên (cần thẻ SV): gym tự do + lớp nhóm không giới hạn trong 1 tháng",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-SV-3M",
+   "name": "Gói Sinh Viên Quý (3 Tháng)",
+   "unit": "quý",
+   "price_vnd": 1680000,
+   "lead_time_hours": 0,
+   "search_terms": "gói sinh viên quý 3 tháng học sinh ưu đãi hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Ưu đãi sinh viên 3 tháng: gym tự do + lớp nhóm không giới hạn",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-SV-1Y",
+   "name": "Gói Sinh Viên Năm (12 Tháng)",
+   "unit": "năm",
+   "price_vnd": 5865000,
+   "lead_time_hours": 0,
+   "search_terms": "gói sinh viên năm 12 tháng học sinh ưu đãi hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Ưu đãi sinh viên 12 tháng: gym tự do + lớp nhóm không giới hạn",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-CORP-10",
+   "name": "Gói Doanh Nghiệp (10–29 nhân viên)",
+   "unit": "người/tháng",
+   "price_vnd": 680000,
+   "lead_time_hours": 0,
+   "search_terms": "gói doanh nghiệp công ty nhân viên corporate hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Áp dụng cho công ty đăng ký 10–29 nhân viên, tính theo từng nhân viên/tháng",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-CORP-30",
+   "name": "Gói Doanh Nghiệp (30–49 nhân viên)",
+   "unit": "người/tháng",
+   "price_vnd": 600000,
+   "lead_time_hours": 0,
+   "search_terms": "gói doanh nghiệp công ty nhân viên corporate hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Áp dụng cho công ty đăng ký 30–49 nhân viên, tính theo từng nhân viên/tháng",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "MEM-CORP-50",
+   "name": "Gói Doanh Nghiệp (50+ nhân viên)",
+   "unit": "người/tháng",
+   "price_vnd": 560000,
+   "lead_time_hours": 0,
+   "search_terms": "gói doanh nghiệp công ty nhân viên corporate hội viên",
+   "category": "goi-hoi-vien",
+   "description": "Áp dụng cho công ty đăng ký từ 50 nhân viên trở lên, tính theo từng nhân viên/tháng",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "CLS-01",
+   "name": "Vé Lẻ 1 Lớp Tập Nhóm (Yoga, HIIT, Boxing, Zumba, Pilates, Spinning)",
+   "unit": "buổi",
+   "price_vnd": 80000,
+   "lead_time_hours": 0,
+   "search_terms": "lớp tập nhóm môn học thể thao yoga hiit boxing zumba pilates spinning stretching vé lẻ drop in",
+   "category": "lop-tap-nhom",
+   "description": "Đồng giá 80.000đ/buổi cho mọi môn lớp nhóm (Yoga, HIIT, Boxing, Zumba, Pilates, Spinning, Stretching) dành cho khách chưa có gói hội viên; hội viên tháng trở lên học miễn phí không giới hạn",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "CLS-10",
+   "name": "Gói 10 Lớp Tập Nhóm Bất Kỳ",
+   "unit": "gói",
+   "price_vnd": 650000,
+   "lead_time_hours": 0,
+   "search_terms": "gói 10 lớp tập nhóm yoga hiit boxing zumba pilates spinning môn tập",
+   "category": "lop-tap-nhom",
+   "description": "Tham gia 10 buổi lớp tập nhóm bất kỳ (Yoga, HIIT, Boxing, Zumba, Pilates, Spinning…), hạn sử dụng 90 ngày",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "CLS-20",
+   "name": "Gói 20 Lớp Tập Nhóm Bất Kỳ",
+   "unit": "gói",
+   "price_vnd": 1200000,
+   "lead_time_hours": 0,
+   "search_terms": "gói 20 lớp tập nhóm yoga hiit boxing zumba pilates spinning môn tập",
+   "category": "lop-tap-nhom",
+   "description": "Tham gia 20 buổi lớp tập nhóm bất kỳ (Yoga, HIIT, Boxing, Zumba, Pilates, Spinning…), hạn sử dụng 180 ngày",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "CLS-CROSS",
+   "name": "Phụ Thu Lớp Nhóm Chi Nhánh Khác",
+   "unit": "buổi",
+   "price_vnd": 50000,
+   "lead_time_hours": 0,
+   "search_terms": "phụ thu lớp nhóm chi nhánh khác single branch hội viên",
+   "category": "lop-tap-nhom",
+   "description": "Phí tham gia 1 lớp nhóm tại chi nhánh khác dành cho hội viên gói 1 chi nhánh",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "PT-DEMO",
+   "name": "Vé Ngày + PT Demo 1 Buổi",
+   "unit": "gói",
+   "price_vnd": 350000,
+   "lead_time_hours": 0,
+   "search_terms": "vé ngày pt demo thử huấn luyện viên cá nhân 1 kèm 1",
+   "category": "goi-pt",
+   "description": "Vé tập ngày kèm 1 buổi trải nghiệm PT 1 kèm 1 với huấn luyện viên",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "PT-01",
+   "name": "Buổi Tập PT 1 Kèm 1 (Lẻ)",
+   "unit": "buổi",
+   "price_vnd": 400000,
+   "lead_time_hours": 12,
+   "search_terms": "pt 1 kèm 1 huấn luyện viên cá nhân buổi lẻ đặt lịch pt",
+   "category": "goi-pt",
+   "description": "1 buổi PT 1 kèm 1 (60 phút) với HLV tại Quận 7 hoặc Quận 4; đặt lịch trước tối thiểu 12 giờ",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "PT-05",
+   "name": "Gói PT Starter (5 Buổi – Tier A)",
+   "unit": "gói",
+   "price_vnd": 2500000,
+   "lead_time_hours": 12,
+   "search_terms": "gói pt starter 5 buổi huấn luyện viên 1 kèm 1 tier a",
+   "category": "goi-pt",
+   "description": "5 buổi PT 1 kèm 1 với HLV Tier A (500.000đ/buổi, hạn 60 ngày); HLV Tier B giảm 15% còn 2.125.000đ",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "PT-10",
+   "name": "Gói PT Basic (10 Buổi – Tier A)",
+   "unit": "gói",
+   "price_vnd": 4500000,
+   "lead_time_hours": 12,
+   "search_terms": "gói pt basic 10 buổi huấn luyện viên 1 kèm 1 tier a",
+   "category": "goi-pt",
+   "description": "10 buổi PT 1 kèm 1 với HLV Tier A (450.000đ/buổi, hạn 90 ngày); HLV Tier B giảm 15%",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "PT-20",
+   "name": "Gói PT Standard (20 Buổi – Tier A)",
+   "unit": "gói",
+   "price_vnd": 8000000,
+   "lead_time_hours": 12,
+   "search_terms": "gói pt standard 20 buổi huấn luyện viên 1 kèm 1 tier a",
+   "category": "goi-pt",
+   "description": "20 buổi PT 1 kèm 1 với HLV Tier A (400.000đ/buổi, hạn 150 ngày); HLV Tier B giảm 15%",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "PT-30",
+   "name": "Gói PT Premium (30 Buổi – Tier A)",
+   "unit": "gói",
+   "price_vnd": 10500000,
+   "lead_time_hours": 12,
+   "search_terms": "gói pt premium 30 buổi huấn luyện viên 1 kèm 1 tier a",
+   "category": "goi-pt",
+   "description": "30 buổi PT 1 kèm 1 với HLV Tier A (350.000đ/buổi, hạn 210 ngày); HLV Tier B giảm 15%",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
+   "sku": "PT-50",
+   "name": "Gói PT Elite (50 Buổi – Tier A)",
+   "unit": "gói",
+   "price_vnd": 15000000,
+   "lead_time_hours": 12,
+   "search_terms": "gói pt elite 50 buổi huấn luyện viên 1 kèm 1 tier a",
+   "category": "goi-pt",
+   "description": "50 buổi PT 1 kèm 1 với HLV Tier A (300.000đ/buổi, hạn 365 ngày); HLV Tier B giảm 15%",
+   "stock": {
+    "quan-7": 99,
+    "quan-4": 99
+   }
+  },
+  {
    "sku": "GT01",
    "name": "Găng Tay Tập Gym Iron Việt",
    "unit": "đôi",

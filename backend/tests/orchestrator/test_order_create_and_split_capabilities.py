@@ -35,9 +35,52 @@ def test_uc01_prompt_distinguishes_order_create_booking_and_catalog():
     assert "order_create:" in mm_prompt
     assert "available slots/classes/PT hours" in mm_prompt
     assert "NOT class/appointment slot availability" in mm_prompt
+    assert (
+        "Catalog (route browsing, prices, comparisons, and budget filters for these to product_catalog):" in mm_prompt
+    )
+    assert "Bó hoa" in mm_prompt
     assert INTENT_ROUTE[Intent.ORDER_CREATE] == Route.ACTION
     assert _INTENT_VI[Intent.ORDER_CREATE.value] == "đặt đơn hàng"
     assert _UNSUPPORTED_VI[Intent.ORDER_CREATE.value] == "đặt đơn hàng"
+
+    gym_prof = _profile(GYM)
+    gym_prompt = build_system_prompt(gym_prof)
+    assert "Gói tập hội viên & vé ngày" in gym_prompt
+    assert "Lớp tập nhóm" in gym_prompt
+    assert "Gói PT 1 kèm 1" in gym_prompt
+
+    no_catalog_prompt = build_system_prompt(TenantProfile(workspace_id="x", name="Demo", industry="Test"))
+    assert "Catalog (" not in no_catalog_prompt
+
+
+def test_iron_viet_service_catalog_live_query_and_price_update():
+    store = Store(GYM, ":memory:")
+    api = TestClient(create_app(GYM, store))
+
+    meta = api.get("/meta").json()
+    assert meta.get("order") is None
+    assert meta.get("booking") is not None
+    cat_ids = {c["id"] for c in meta["product"]["categories"]}
+    assert {"goi-hoi-vien", "lop-tap-nhom", "goi-pt"} <= cat_ids
+
+    # Query membership plans under 1M VND
+    res = api.post("/list_products", json={"category": "goi-hoi-vien", "max_price_vnd": 1_000_000})
+    assert res.status_code == 200
+    items = res.json()["items"]
+    assert any(it["sku"] == "MEM-1M-B" and it["price_vnd"] == 800_000 for it in items)
+    assert all(it["price_vnd"] <= 1_000_000 for it in items)
+
+    # Query group class pricing
+    cls_res = api.post("/list_products", json={"category": "lop-tap-nhom"})
+    assert cls_res.status_code == 200
+    assert any(it["sku"] == "CLS-01" and it["price_vnd"] == 80_000 for it in cls_res.json()["items"])
+
+    # Live price edit via /_admin/load immediately reflects in /list_products
+    raw = next(p for p in store.all("products") if p.sku == "MEM-1M-B").model_dump(mode="json")
+    raw["price_vnd"] = 850_000
+    assert api.post("/_admin/load", json={"products": [raw]}).status_code == 200
+    updated = api.post("/list_products", json={"sku": "MEM-1M-B"}).json()["items"]
+    assert updated[0]["price_vnd"] == 850_000
 
 
 def test_moc_mien_supports_order_not_booking():

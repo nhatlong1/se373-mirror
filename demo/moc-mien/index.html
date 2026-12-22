@@ -7,7 +7,7 @@
   <meta name="description" content="Mộc Miên Florist – hoa tươi gói tay, hoa cưới và hoa sự kiện tại Ninh Kiều và Cái Răng, Cần Thơ." />
   <link rel="stylesheet" href="assets/site.css" />
 </head>
-<body>
+<body data-site-name="Mộc Miên Florist">
   <!-- Bộ hình minh hoạ dùng chung (SVG nội tuyến, không phụ thuộc ảnh bên ngoài) -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
@@ -90,7 +90,7 @@
 
   <header class="site-header">
     <div class="container nav">
-      <a class="brand" href="./" aria-label="Mộc Miên Florist – trang chủ">
+      <a class="brand" href="#" data-go-home aria-label="Mộc Miên Florist – trang chủ">
         <svg aria-hidden="true"><use href="#mm-flower" /></svg>
         <span class="brand-name">Mộc Miên<small>Florist · Cần Thơ</small></span>
       </a>
@@ -115,6 +115,7 @@
   </header>
 
   <main>
+    <div data-spa-view="home">
     <!-- Hero -->
     <section class="hero">
       <div class="container hero-grid">
@@ -157,7 +158,7 @@
             <p class="eyebrow">Danh mục</p>
             <h2>Hoa cho <em>mọi khoảnh khắc</em></h2>
           </div>
-          <a class="link-arrow" href="chinh-sach/bang-gia.html">Xem bảng giá đầy đủ →</a>
+          <a class="link-arrow" href="#chinh-sach/bang-gia">Xem bảng giá đầy đủ →</a>
         </div>
         <div class="cats">
           <a class="cat" href="#san-pham"><span class="cat-icon"><img src="assets/img/cat-bo-hoa.jpg" alt="Bó hoa hướng dương gói giấy kraft" loading="lazy" /></span><b>Bó hoa</b><span>từ 290.000đ</span></a>
@@ -227,7 +228,7 @@
               <div class="tier"><b>0%</b><span>dưới 15 ngày</span></div>
             </div>
           </div>
-          <p style="margin-top:22px"><a class="btn btn-primary" href="chinh-sach/dat-lich-tu-van.html">Hướng dẫn đặt lịch tư vấn →</a></p>
+          <p style="margin-top:22px"><a class="btn btn-primary" href="#chinh-sach/dat-lich-tu-van">Hướng dẫn đặt lịch tư vấn →</a></p>
         </div>
         <div class="wedding-side">
           <figure class="wedding-photo"><img src="assets/img/wedding.jpg" alt="Cô dâu chú rể cầm hoa cưới tông kem" loading="lazy" /></figure>
@@ -248,7 +249,7 @@
             <p class="eyebrow">Ghé thăm tiệm</p>
             <h2>Hai chi nhánh <em>tại Cần Thơ</em></h2>
           </div>
-          <a class="link-arrow" href="chinh-sach/chi-nhanh.html">Chi nhánh &amp; giờ mở cửa →</a>
+          <a class="link-arrow" href="#chinh-sach/chi-nhanh">Chi nhánh &amp; giờ mở cửa →</a>
         </div>
         <div class="branches">
           <article class="branch">
@@ -274,24 +275,259 @@
           </div>
         </div>
         <div class="info-grid">
-          <a class="info-card" href="chinh-sach/chi-nhanh.html"><b>Chi nhánh &amp; giờ mở cửa</b><span>Địa chỉ, giờ hoạt động, hotline</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/giao-hang.html"><b>Giao hàng</b><span>Khung giờ giao và phí ship</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/doi-tra.html"><b>Đổi trả</b><span>Điều kiện và cách đổi hoa</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/hoan-tien.html"><b>Hoàn tiền</b><span>Trường hợp và thời gian hoàn tiền</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/thanh-toan.html"><b>Thanh toán</b><span>Phương thức và tài khoản chính thức</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/dat-lich-tu-van.html"><b>Đặt lịch tư vấn</b><span>Hoa cưới, sự kiện, khảo sát tận nơi</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/bang-gia.html"><b>Bảng giá sản phẩm</b><span>Bó hoa, hộp hoa, kệ, lan, phụ kiện</span><i>Xem chi tiết →</i></a>
-          <a class="info-card" href="chinh-sach/huong-dan-cham-soc-hoa.html"><b>Chăm sóc hoa</b><span>Giữ hoa tươi lâu hơn tại nhà</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/chi-nhanh"><b>Chi nhánh &amp; giờ mở cửa</b><span>Địa chỉ, giờ hoạt động, hotline</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/giao-hang"><b>Giao hàng</b><span>Khung giờ giao và phí ship</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/doi-tra"><b>Đổi trả</b><span>Điều kiện và cách đổi hoa</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/hoan-tien"><b>Hoàn tiền</b><span>Trường hợp và thời gian hoàn tiền</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/thanh-toan"><b>Thanh toán</b><span>Phương thức và tài khoản chính thức</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/dat-lich-tu-van"><b>Đặt lịch tư vấn</b><span>Hoa cưới, sự kiện, khảo sát tận nơi</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/bang-gia"><b>Bảng giá sản phẩm</b><span>Bó hoa, hộp hoa, kệ, lan, phụ kiện</span><i>Xem chi tiết →</i></a>
+          <a class="info-card" href="#chinh-sach/huong-dan-cham-soc-hoa"><b>Chăm sóc hoa</b><span>Giữ hoa tươi lâu hơn tại nhà</span><i>Xem chi tiết →</i></a>
         </div>
       </div>
     </section>
+  </div>
+    <div data-spa-view="policy" hidden>
+    <section class="page-hero">
+      <div class="container">
+        <p class="crumbs"><a href="#" data-go-home>Trang chủ</a> / <a href="#thong-tin">Thông tin &amp; chính sách</a> / <span data-policy-crumb>Chi nhánh &amp; giờ mở cửa</span></p>
+        <h1 data-policy-title>Chi nhánh &amp; giờ mở cửa</h1>
+        <p data-policy-subtitle>Địa chỉ hai cửa hàng Mộc Miên tại Cần Thơ và cách liên hệ với tiệm.</p>
+      </div>
+    </section>
+    <div class="container page-body">
+      <nav class="side-nav" aria-label="Thông tin &amp; chính sách">
+          <a href="#chinh-sach/chi-nhanh" data-policy-link="chi-nhanh" aria-current="page">Chi nhánh &amp; giờ mở cửa</a>
+          <a href="#chinh-sach/giao-hang" data-policy-link="giao-hang">Giao hàng</a>
+          <a href="#chinh-sach/doi-tra" data-policy-link="doi-tra">Đổi trả</a>
+          <a href="#chinh-sach/hoan-tien" data-policy-link="hoan-tien">Hoàn tiền</a>
+          <a href="#chinh-sach/thanh-toan" data-policy-link="thanh-toan">Thanh toán</a>
+          <a href="#chinh-sach/dat-lich-tu-van" data-policy-link="dat-lich-tu-van">Đặt lịch tư vấn</a>
+          <a href="#chinh-sach/bang-gia" data-policy-link="bang-gia">Bảng giá sản phẩm</a>
+          <a href="#chinh-sach/huong-dan-cham-soc-hoa" data-policy-link="huong-dan-cham-soc-hoa">Chăm sóc hoa</a>
+      </nav>
+      <article class="prose" id="policy-chi-nhanh" data-policy-panel="chi-nhanh" data-title="Chi nhánh & giờ mở cửa" data-subtitle="Địa chỉ hai cửa hàng Mộc Miên tại Cần Thơ và cách liên hệ với tiệm.">
+<h2>Hai chi nhánh tại Cần Thơ</h2>
+<table>
+<thead><tr><th>Chi nhánh</th><th>Địa chỉ</th></tr></thead>
+<tbody>
+<tr><td><b>Ninh Kiều</b></td><td>86 Trần Văn Hoài, phường Ninh Kiều, TP. Cần Thơ (cửa hàng chính + studio hoa cưới)</td></tr>
+<tr><td><b>Cái Răng</b></td><td>215 Võ Nguyên Giáp, phường Cái Răng, TP. Cần Thơ</td></tr>
+</tbody>
+</table>
+<p>Studio hoa cưới đặt tại chi nhánh Ninh Kiều. Studio nghỉ <b>Thứ Hai</b>; lịch tư vấn tại studio cần đặt trước tối thiểu 24 giờ.</p>
+<h2>Liên hệ</h2>
+<ul>
+<li>Hotline: <b>0292 3 868 186</b></li>
+<li>Zalo: <b>0939 868 186</b></li>
+<li>Giờ hỗ trợ khách hàng: <b>07:00 – 21:00</b> (giờ Việt Nam).</li>
+</ul>
+<h2>Giờ mở cửa từng chi nhánh</h2>
+<!-- TODO(#99): đồng bộ nội dung chi tiết với tài liệu kho tri thức. -->
+<p class="callout">Thông tin chi tiết của mục này đang được cập nhật. Bạn có thể hỏi trợ lý AI ở góc phải màn hình hoặc gọi hotline để được hỗ trợ.</p>
+      </article>
+      <article class="prose" id="policy-giao-hang" data-policy-panel="giao-hang" data-title="Giao hàng" data-subtitle="Khung giờ giao hoa, nhận tại cửa hàng và thời gian chuẩn bị của từng mẫu." hidden>
+<h2>Hình thức nhận hoa</h2>
+<ul>
+<li><b>Giao tận nơi</b> theo khung giờ bạn chọn khi đặt đơn.</li>
+<li><b>Nhận tại cửa hàng</b> Ninh Kiều hoặc Cái Răng.</li>
+</ul>
+<h2>Khung giờ giao</h2>
+<p>Mỗi đơn được giao trong một khung 2 giờ:</p>
+<ul><li>08:00–10:00</li><li>10:00–12:00</li><li>13:00–15:00</li><li>15:00–17:00</li><li>17:00–19:00</li><li>19:00–21:00</li></ul>
+<h2>Thời gian chuẩn bị</h2>
+<p>Mỗi mẫu hoa có thời gian chuẩn bị riêng, ghi rõ trên <a href="#chinh-sach/bang-gia" data-policy-link="bang-gia">bảng giá</a>. Bó hoa thông dụng chuẩn bị trong khoảng 3 giờ; hoa cưới cần đặt trước ít nhất 48 giờ.</p>
+<h2>Phí giao hàng</h2>
+<p>Phí giao tính theo khu vực và hiển thị trong tin nhắn xác nhận đơn.</p>
+<!-- TODO(#99): đồng bộ nội dung chi tiết với tài liệu kho tri thức. -->
+<p class="callout">Thông tin chi tiết của mục này đang được cập nhật. Bạn có thể hỏi trợ lý AI ở góc phải màn hình hoặc gọi hotline để được hỗ trợ.</p>
+      </article>
+      <article class="prose" id="policy-doi-tra" data-policy-panel="doi-tra" data-title="Đổi trả" data-subtitle="Cách gửi yêu cầu đổi hoa khi đơn hàng có vấn đề." hidden>
+<h2>Gửi yêu cầu đổi trả</h2>
+<p>Bạn có thể gửi yêu cầu qua trợ lý AI ở góc phải màn hình, hotline hoặc Zalo. Vui lòng chuẩn bị <b>mã đơn hoa</b> (ví dụ <code>MM10001</code>, có trong tin nhắn xác nhận đơn) và số điện thoại đặt hàng.</p>
+<p>Mọi yêu cầu đổi trả được nhân viên chăm sóc khách hàng xem xét. Kết quả được thông báo sau khi duyệt; trợ lý AI không tự hứa đổi trả.</p>
+<h2>Điều kiện đổi trả</h2>
+<!-- TODO(#99): đồng bộ nội dung chi tiết với tài liệu kho tri thức. -->
+<p class="callout">Thông tin chi tiết của mục này đang được cập nhật. Bạn có thể hỏi trợ lý AI ở góc phải màn hình hoặc gọi hotline để được hỗ trợ.</p>
+      </article>
+      <article class="prose" id="policy-hoan-tien" data-policy-panel="hoan-tien" data-title="Hoàn tiền" data-subtitle="Cách yêu cầu hoàn tiền đơn hoa và mức hoàn tiền cọc dịch vụ hoa cưới, sự kiện." hidden>
+<h2>Hoàn tiền đơn hoa</h2>
+<p>Gửi yêu cầu kèm mã đơn hoa và số điện thoại đặt hàng qua trợ lý AI, hotline hoặc Zalo. Nhân viên chăm sóc khách hàng xem xét từng yêu cầu và báo kết quả; trợ lý AI không tự hứa hoàn tiền.</p>
+<h2>Hoàn tiền cọc hoa cưới &amp; sự kiện</h2>
+<p>Mức hoàn tiền cọc tính theo số ngày từ lúc báo huỷ đến <b>ngày diễn ra sự kiện</b>:</p>
+<table>
+<thead><tr><th>Thời điểm báo huỷ (trước ngày sự kiện)</th><th>Mức hoàn cọc</th></tr></thead>
+<tbody>
+<tr><td>Từ 30 ngày trở lên</td><td><b>100%</b></td></tr>
+<tr><td>Từ 15 ngày trở lên</td><td><b>50%</b></td></tr>
+<tr><td>Dưới 15 ngày</td><td><b>0%</b></td></tr>
+</tbody>
+</table>
+<p>Yêu cầu hoàn cọc cần được nhân viên duyệt.</p>
+<h2>Thời gian nhận tiền hoàn</h2>
+<!-- TODO(#99): đồng bộ nội dung chi tiết với tài liệu kho tri thức. -->
+<p class="callout">Thông tin chi tiết của mục này đang được cập nhật. Bạn có thể hỏi trợ lý AI ở góc phải màn hình hoặc gọi hotline để được hỗ trợ.</p>
+      </article>
+      <article class="prose" id="policy-thanh-toan" data-policy-panel="thanh-toan" data-title="Thanh toán" data-subtitle="Các phương thức thanh toán Mộc Miên đang nhận." hidden>
+<h2>Phương thức thanh toán</h2>
+<ul><li>Ví MoMo</li><li>Chuyển khoản ngân hàng</li><li>VNPay QR</li><li>Tiền mặt tại cửa hàng</li><li>Thanh toán khi nhận hàng (COD)</li><li>Quẹt thẻ tại cửa hàng</li></ul>
+<h2>Tài khoản nhận tiền chính thức</h2>
+<!-- TODO(#99): đồng bộ nội dung chi tiết với tài liệu kho tri thức. -->
+<p class="callout">Thông tin chi tiết của mục này đang được cập nhật. Bạn có thể hỏi trợ lý AI ở góc phải màn hình hoặc gọi hotline để được hỗ trợ.</p>
+      </article>
+      <article class="prose" id="policy-dat-lich-tu-van" data-policy-panel="dat-lich-tu-van" data-title="Đặt lịch tư vấn" data-subtitle="Đặt lịch tư vấn hoa cưới, hoa sự kiện tại studio, online hoặc khảo sát tận nơi." hidden>
+<h2>Ba hình thức tư vấn</h2>
+<table>
+<thead><tr><th>Hình thức</th><th>Ghi chú</th></tr></thead>
+<tbody>
+<tr><td><b>Tư vấn tại studio Ninh Kiều</b></td><td>Studio nghỉ Thứ Hai; đặt trước tối thiểu 24 giờ</td></tr>
+<tr><td><b>Tư vấn online qua Zalo / Google Meet</b></td><td></td></tr>
+<tr><td><b>Khảo sát tận nơi</b></td><td>Chỉ 09:00 và 14:00; phí 300.000đ, trừ vào hợp đồng nếu ký</td></tr>
+</tbody>
+</table>
+<h2>Quy định đặt lịch</h2>
+<ul>
+<li>Đặt trước tối thiểu <b>24 giờ</b> và tối đa <b>90 ngày</b>.</li>
+<li>Ngày diễn ra sự kiện cách ngày tư vấn ít nhất <b>7 ngày</b>.</li>
+<li>Đổi lịch trước giờ hẹn tối thiểu <b>12 giờ</b>; mỗi lịch đổi tối đa <b>2 lần</b>. Đổi sát giờ cần nhân viên duyệt.</li>
+</ul>
+<h2>Thông tin cần chuẩn bị</h2>
+<ul>
+<li>Họ tên người đặt lịch.</li>
+<li>Loại sự kiện: tiệc cưới, khai trương, hội nghị hoặc tiệc.</li>
+<li>Ngày diễn ra sự kiện, số khách dự kiến.</li>
+<li>Với khảo sát tận nơi: địa chỉ tổ chức và khu vực (Z1: nội ô Ninh Kiều; Z2: Bình Thủy – Cái Răng; Z3: Ô Môn – Phong Điền).</li>
+</ul>
+<p>Sau khi đặt, bạn nhận mã lịch tư vấn dạng <code>TV2001</code> để tra cứu hoặc đổi lịch.</p>
+<p>Tiền cọc dịch vụ được hoàn theo mốc thời gian trong trang <a href="#chinh-sach/hoan-tien" data-policy-link="hoan-tien">Hoàn tiền</a>.</p>
+      </article>
+      <article class="prose" id="policy-bang-gia" data-policy-panel="bang-gia" data-title="Bảng giá sản phẩm" data-subtitle="Giá niêm yết các mẫu hoa, hoa lẻ và phụ kiện của Mộc Miên." hidden>
+<p>Giá chưa gồm phí giao hàng. Bấm vào trợ lý AI để kiểm tra mẫu còn nhận trong ngày tại chi nhánh gần bạn.</p>
+<h2>Bó hoa</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>BH01</code></td><td><b>Bó Nắng Sớm</b><br /><small>Hướng dương, cúc mẫu đơn trắng, lá bạc</small></td><td>bó</td><td>3 giờ</td><td class="num">350.000đ</td></tr>
+<tr><td><code>BH02</code></td><td><b>Bó Thương Thương</b><br /><small>10 hồng đỏ Đà Lạt, baby trắng</small></td><td>bó</td><td>3 giờ</td><td class="num">420.000đ</td></tr>
+<tr><td><code>BH03</code></td><td><b>Bó Mộc Miên</b><br /><small>20 hồng đỏ Ecuador, lá bạc, cỏ đuôi thỏ</small></td><td>bó</td><td>6 giờ</td><td class="num">1.250.000đ</td></tr>
+<tr><td><code>BH04</code></td><td><b>Bó Hồng Phấn</b><br /><small>15 hồng kem dâu, cẩm chướng hồng, baby</small></td><td>bó</td><td>3 giờ</td><td class="num">550.000đ</td></tr>
+<tr><td><code>BH05</code></td><td><b>Bó Cát Tường</b><br /><small>Cát tường tím, thạch thảo, lá phi lao</small></td><td>bó</td><td>3 giờ</td><td class="num">380.000đ</td></tr>
+<tr><td><code>BH06</code></td><td><b>Bó Tulip Hà Lan</b><br /><small>10 tulip nhập Hà Lan, lá bạc</small></td><td>bó</td><td>6 giờ</td><td class="num">890.000đ</td></tr>
+<tr><td><code>BH07</code></td><td><b>Bó Baby Trắng</b><br /><small>Baby trắng Đà Lạt, giấy kraft</small></td><td>bó</td><td>3 giờ</td><td class="num">320.000đ</td></tr>
+<tr><td><code>BH08</code></td><td><b>Bó Tốt Nghiệp Rạng Rỡ</b><br /><small>3 hướng dương, đồng tiền cam, cúc tana</small></td><td>bó</td><td>3 giờ</td><td class="num">290.000đ</td></tr>
+<tr><td><code>BH09</code></td><td><b>Bó 99 Hồng Trọn Đời</b><br /><small>99 hồng đỏ Đà Lạt, baby, ruy băng satin</small></td><td>bó</td><td>24 giờ</td><td class="num">2.990.000đ</td></tr>
+<tr><td><code>BH10</code></td><td><b>Bó Mẫu Đơn</b><br /><small>7 mẫu đơn nhập, hồng kem, lá bạc</small></td><td>bó</td><td>72 giờ</td><td class="num">1.590.000đ</td></tr>
+<tr><td><code>BH11</code></td><td><b>Bó Cẩm Tú Cầu Xanh</b><br /><small>3 cẩm tú cầu xanh Đà Lạt, lá bạc</small></td><td>bó</td><td>3 giờ</td><td class="num">480.000đ</td></tr>
+</tbody>
+</table>
+<h2>Hộp &amp; giỏ hoa</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>GH01</code></td><td><b>Hộp Hoa Ngọt Ngào</b><br /><small>Hồng pastel, cẩm chướng, baby trong hộp tròn</small></td><td>hộp</td><td>3 giờ</td><td class="num">520.000đ</td></tr>
+<tr><td><code>GH02</code></td><td><b>Giỏ Hoa Tri Ân</b><br /><small>Đồng tiền, cúc mẫu đơn, hồng, lá chanh</small></td><td>giỏ</td><td>4 giờ</td><td class="num">650.000đ</td></tr>
+<tr><td><code>GH03</code></td><td><b>Hộp Hoa Socola</b><br /><small>9 hồng đỏ + 8 viên socola</small></td><td>hộp</td><td>3 giờ</td><td class="num">690.000đ</td></tr>
+<tr><td><code>GH04</code></td><td><b>Giỏ Trái Cây Miệt Vườn &amp; Hoa</b><br /><small>Trái cây vườn Phong Điền theo mùa + hoa cúc, hồng</small></td><td>giỏ</td><td>6 giờ</td><td class="num">990.000đ</td></tr>
+</tbody>
+</table>
+<h2>Hoa cưới</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>HC01</code></td><td><b>Hoa Cầm Tay Cô Dâu Hồng Trắng</b><br /><small>Hồng trắng, baby, lá bạc</small></td><td>bó</td><td>48 giờ</td><td class="num">650.000đ</td></tr>
+<tr><td><code>HC02</code></td><td><b>Hoa Cầm Tay Cô Dâu Cẩm Tú Cầu</b><br /><small>Cẩm tú cầu, hồng kem, lá bạc</small></td><td>bó</td><td>48 giờ</td><td class="num">750.000đ</td></tr>
+<tr><td><code>HC03</code></td><td><b>Hoa Cài Áo Chú Rể</b><br /><small>Hồng mini, baby</small></td><td>cái</td><td>48 giờ</td><td class="num">60.000đ</td></tr>
+<tr><td><code>HC04</code></td><td><b>Hoa Cổ Tay Phù Dâu</b><br /><small>Hồng mini, baby, ruy băng</small></td><td>cái</td><td>48 giờ</td><td class="num">90.000đ</td></tr>
+</tbody>
+</table>
+<h2>Kệ khai trương</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>KT01</code></td><td><b>Kệ Khai Trương Phát Lộc (1 tầng)</b><br /><small>Đồng tiền, hồng, lay ơn, lá cọ</small></td><td>kệ</td><td>6 giờ</td><td class="num">800.000đ</td></tr>
+<tr><td><code>KT02</code></td><td><b>Kệ Khai Trương Hồng Phát (2 tầng)</b><br /><small>Hồng, lan vũ nữ, đồng tiền, lay ơn</small></td><td>kệ</td><td>6 giờ</td><td class="num">1.500.000đ</td></tr>
+<tr><td><code>KT03</code></td><td><b>Kệ Khai Trương Đại Cát (3 tầng)</b><br /><small>Hồng Ecuador, lan hồ điệp cắt cành, cát tường, lay ơn</small></td><td>kệ</td><td>12 giờ</td><td class="num">2.600.000đ</td></tr>
+</tbody>
+</table>
+<h2>Lan hồ điệp</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>LC01</code></td><td><b>Lan Hồ Điệp 3 Cành Trắng</b><br /><small>3 cành lan hồ điệp trắng, chậu sứ</small></td><td>chậu</td><td>4 giờ</td><td class="num">1.350.000đ</td></tr>
+<tr><td><code>LC02</code></td><td><b>Lan Hồ Điệp 5 Cành Vàng</b><br /><small>5 cành lan hồ điệp vàng, chậu gốm men</small></td><td>chậu</td><td>6 giờ</td><td class="num">2.250.000đ</td></tr>
+<tr><td><code>LC03</code></td><td><b>Lan Hồ Điệp Mini 1 Cành</b><br /><small>1 cành lan hồ điệp mini, chậu sứ nhỏ</small></td><td>chậu</td><td>3 giờ</td><td class="num">390.000đ</td></tr>
+</tbody>
+</table>
+<h2>Bình hoa</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>BN01</code></td><td><b>Bình Hoa Bàn Làm Việc</b><br /><small>Hoa mix theo mùa trong bình thủy tinh nhỏ</small></td><td>bình</td><td>3 giờ</td><td class="num">300.000đ</td></tr>
+<tr><td><code>BN02</code></td><td><b>Bình Hoa Sảnh Lễ Tân</b><br /><small>Lily, hồng, lá trầu bà, cành thân gỗ</small></td><td>bình</td><td>24 giờ</td><td class="num">1.200.000đ</td></tr>
+<tr><td><code>BN03</code></td><td><b>Bình Hoa Cúng</b><br /><small>Cúc vàng, lay ơn, huệ trắng (tùy mùa)</small></td><td>bình</td><td>3 giờ</td><td class="num">220.000đ</td></tr>
+</tbody>
+</table>
+<h2>Hoa chia buồn</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>CB01</code></td><td><b>Kệ Chia Buồn Tiễn Biệt</b><br /><small>Cúc trắng, lan trắng, lay ơn trắng</small></td><td>kệ</td><td>3 giờ</td><td class="num">1.200.000đ</td></tr>
+<tr><td><code>CB02</code></td><td><b>Vòng Hoa Vĩnh Hằng</b><br /><small>Cúc trắng, hồng trắng, lan tím</small></td><td>vòng</td><td>3 giờ</td><td class="num">1.800.000đ</td></tr>
+<tr><td><code>CB03</code></td><td><b>Kệ Chia Buồn Thanh Thản (2 tầng)</b><br /><small>Lan hồ điệp trắng, cúc mẫu đơn, lily trắng</small></td><td>kệ</td><td>4 giờ</td><td class="num">2.500.000đ</td></tr>
+</tbody>
+</table>
+<h2>Hoa sáp &amp; hoa khô</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>HS01</code></td><td><b>Bó Hồng Sáp 9 Bông</b><br /><small>Hồng sáp thơm</small></td><td>bó</td><td>3 giờ</td><td class="num">250.000đ</td></tr>
+<tr><td><code>HS02</code></td><td><b>Hộp Hoa Khô Bất Tử</b><br /><small>Hồng bất tử, cỏ lau, hoa khô mix</small></td><td>hộp</td><td>3 giờ</td><td class="num">420.000đ</td></tr>
+</tbody>
+</table>
+<h2>Hoa lẻ</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>HL01</code></td><td><b>Hồng đỏ Đà Lạt</b></td><td>cành</td><td>3 giờ</td><td class="num">18.000đ</td></tr>
+<tr><td><code>HL02</code></td><td><b>Hồng Ecuador</b></td><td>cành</td><td>3 giờ</td><td class="num">55.000đ</td></tr>
+<tr><td><code>HL03</code></td><td><b>Hướng dương</b></td><td>cành</td><td>3 giờ</td><td class="num">30.000đ</td></tr>
+<tr><td><code>HL04</code></td><td><b>Tulip Hà Lan</b></td><td>cành</td><td>3 giờ</td><td class="num">65.000đ</td></tr>
+<tr><td><code>HL05</code></td><td><b>Cẩm tú cầu</b></td><td>cành</td><td>3 giờ</td><td class="num">70.000đ</td></tr>
+<tr><td><code>HL06</code></td><td><b>Cát tường</b></td><td>cành</td><td>3 giờ</td><td class="num">15.000đ</td></tr>
+<tr><td><code>HL07</code></td><td><b>Baby trắng (bó nhỏ)</b></td><td>bó</td><td>3 giờ</td><td class="num">120.000đ</td></tr>
+<tr><td><code>HL08</code></td><td><b>Cúc mẫu đơn</b></td><td>cành</td><td>3 giờ</td><td class="num">20.000đ</td></tr>
+<tr><td><code>HL09</code></td><td><b>Lay ơn</b></td><td>cành</td><td>3 giờ</td><td class="num">12.000đ</td></tr>
+<tr><td><code>HL10</code></td><td><b>Đồng tiền</b></td><td>cành</td><td>3 giờ</td><td class="num">10.000đ</td></tr>
+<tr><td><code>HL11</code></td><td><b>Lily (hoa ly)</b></td><td>cành</td><td>3 giờ</td><td class="num">45.000đ</td></tr>
+</tbody>
+</table>
+<h2>Phụ kiện &amp; quà tặng</h2>
+<table>
+<thead><tr><th>Mã</th><th>Sản phẩm</th><th>Đơn vị</th><th>Chuẩn bị</th><th>Giá</th></tr></thead>
+<tbody>
+<tr><td><code>PK01</code></td><td><b>Thiệp viết tay</b></td><td>cái</td><td>3 giờ</td><td class="num">15.000đ</td></tr>
+<tr><td><code>PK02</code></td><td><b>Gấu bông Mộc (25cm)</b></td><td>con</td><td>3 giờ</td><td class="num">150.000đ</td></tr>
+<tr><td><code>PK03</code></td><td><b>Socola hộp 8 viên</b></td><td>hộp</td><td>3 giờ</td><td class="num">160.000đ</td></tr>
+<tr><td><code>PK04</code></td><td><b>Bình thủy tinh trụ</b></td><td>cái</td><td>3 giờ</td><td class="num">120.000đ</td></tr>
+<tr><td><code>PK05</code></td><td><b>Nến thơm hoa nhài</b></td><td>hũ</td><td>3 giờ</td><td class="num">180.000đ</td></tr>
+<tr><td><code>PK06</code></td><td><b>Bóng bay chữ chúc mừng</b></td><td>bộ</td><td>3 giờ</td><td class="num">90.000đ</td></tr>
+</tbody>
+</table>
+      </article>
+      <article class="prose" id="policy-huong-dan-cham-soc-hoa" data-policy-panel="huong-dan-cham-soc-hoa" data-title="Chăm sóc hoa" data-subtitle="Mẹo giữ hoa tươi lâu hơn sau khi nhận." hidden>
+<h2>Hướng dẫn chăm sóc</h2>
+<!-- TODO(#99): đồng bộ nội dung chi tiết với tài liệu kho tri thức. -->
+<p class="callout">Thông tin chi tiết của mục này đang được cập nhật. Bạn có thể hỏi trợ lý AI ở góc phải màn hình hoặc gọi hotline để được hỗ trợ.</p>
+      </article>
+    </div>
+  </div>
   </main>
 
   <footer class="site-footer">
     <div class="container">
       <div class="footer-grid">
         <div>
-          <a class="brand" href="./"><svg aria-hidden="true" style="width:36px;height:36px"><use href="#mm-flower" /></svg><span class="brand-name">Mộc Miên<small>Florist · Cần Thơ</small></span></a>
+          <a class="brand" href="#" data-go-home><svg aria-hidden="true" style="width:36px;height:36px"><use href="#mm-flower" /></svg><span class="brand-name">Mộc Miên<small>Florist · Cần Thơ</small></span></a>
           <p style="max-width:360px;margin-top:16px">Tiệm hoa thủ công, hoa cưới và hoa sự kiện tại Ninh Kiều và Cái Răng.</p>
         </div>
         <div>
@@ -305,10 +541,10 @@
         <div>
           <h4>Chính sách</h4>
           <ul>
-            <li><a href="chinh-sach/giao-hang.html">Giao hàng</a></li>
-            <li><a href="chinh-sach/doi-tra.html">Đổi trả</a></li>
-            <li><a href="chinh-sach/hoan-tien.html">Hoàn tiền</a></li>
-            <li><a href="chinh-sach/thanh-toan.html">Thanh toán</a></li>
+            <li><a href="#chinh-sach/giao-hang">Giao hàng</a></li>
+            <li><a href="#chinh-sach/doi-tra">Đổi trả</a></li>
+            <li><a href="#chinh-sach/hoan-tien">Hoàn tiền</a></li>
+            <li><a href="#chinh-sach/thanh-toan">Thanh toán</a></li>
           </ul>
         </div>
       </div>
@@ -318,5 +554,100 @@
 
   <!-- Mã nhúng chat widget BizCare: sử dụng public key công khai (de_tai_03 §1.5) -->
   <script src="http://localhost:3000/embed.js" data-workspace-id="moc-mien-florist" data-public-key="pk_live_moc_mien_florist_98f12" async></script>
+
+  <script>
+    (function () {
+      const homeView = document.querySelector("[data-spa-view='home']");
+      const policyView = document.querySelector("[data-spa-view='policy']");
+      const panels = Array.from(document.querySelectorAll("[data-policy-panel]"));
+      const navLinks = Array.from(document.querySelectorAll(".side-nav a[data-policy-link]"));
+      const titleEl = document.querySelector("[data-policy-title]");
+      const subtitleEl = document.querySelector("[data-policy-subtitle]");
+      const crumbEl = document.querySelector("[data-policy-crumb]");
+      const bySlug = new Map(panels.map((p) => [p.dataset.policyPanel, p]));
+      const defaultSlug = panels[0] ? panels[0].dataset.policyPanel : "";
+      const baseTitle = document.title;
+      const siteName = document.body.dataset.siteName || baseTitle;
+
+      function parseHash() {
+        const raw = decodeURIComponent((location.hash || "").replace(/^#/, ""));
+        if (raw === "chinh-sach" || raw.startsWith("chinh-sach/")) {
+          const slug = raw.replace(/^chinh-sach\/?/, "").replace(/\.html$/, "");
+          return { view: "policy", slug: bySlug.has(slug) ? slug : defaultSlug };
+        }
+        return { view: "home", anchor: raw };
+      }
+
+      function render(scrollBehavior) {
+        const route = parseHash();
+        if (route.view === "policy") {
+          if (homeView) homeView.hidden = true;
+          if (policyView) policyView.hidden = false;
+          panels.forEach((p) => {
+            p.hidden = p.dataset.policyPanel !== route.slug;
+          });
+          navLinks.forEach((a) => {
+            if (a.dataset.policyLink === route.slug) {
+              a.setAttribute("aria-current", "page");
+            } else {
+              a.removeAttribute("aria-current");
+            }
+          });
+          const active = bySlug.get(route.slug);
+          if (active) {
+            const t = active.dataset.title || "";
+            const s = active.dataset.subtitle || "";
+            if (titleEl) titleEl.textContent = t;
+            if (subtitleEl) subtitleEl.textContent = s;
+            if (crumbEl) crumbEl.textContent = t;
+            document.title = t + " – " + siteName;
+          }
+          if (scrollBehavior) window.scrollTo({ top: 0, behavior: scrollBehavior });
+        } else {
+          if (policyView) policyView.hidden = true;
+          if (homeView) homeView.hidden = false;
+          document.title = baseTitle;
+          if (route.anchor) {
+            const target = document.getElementById(route.anchor);
+            if (target) {
+              requestAnimationFrame(() => target.scrollIntoView({ behavior: scrollBehavior || "auto" }));
+              return;
+            }
+          }
+          if (scrollBehavior) window.scrollTo({ top: 0, behavior: scrollBehavior });
+        }
+      }
+
+      document.addEventListener("click", (e) => {
+        const link = e.target.closest("a");
+        if (!link) return;
+        const href = link.getAttribute("href") || "";
+        if (link.hasAttribute("data-go-home") || href === "#" || href === "./") {
+          e.preventDefault();
+          if (location.hash) history.pushState(null, "", location.pathname);
+          render("smooth");
+          return;
+        }
+        if (href.startsWith("#chinh-sach")) {
+          e.preventDefault();
+          if (location.hash !== href) history.pushState(null, "", href);
+          render("smooth");
+          return;
+        }
+        if (href.startsWith("#") && href.length > 1) {
+          const anchor = href.slice(1);
+          if (document.getElementById(anchor) && !bySlug.has(anchor)) {
+            e.preventDefault();
+            if (location.hash !== href) history.pushState(null, "", href);
+            render("smooth");
+          }
+        }
+      });
+
+      window.addEventListener("hashchange", () => render("auto"));
+      window.addEventListener("popstate", () => render("auto"));
+      render(null);
+    })();
+  </script>
 </body>
 </html>
