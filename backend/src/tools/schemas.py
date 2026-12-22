@@ -299,6 +299,14 @@ class CreateTicketArgs(BaseModel):
         None,
         description="Related order / booking code if the customer gave one; otherwise leave empty",
     )
+    customer_name: str | None = Field(
+        None,
+        description="Customer's full name if mentioned in chat (for staff contact); otherwise leave empty",
+    )
+    customer_email: str | None = Field(
+        None,
+        description="Customer's email if mentioned in chat (for staff contact); otherwise leave empty",
+    )
 
 
 class GetTicketArgs(BaseModel):
@@ -323,6 +331,14 @@ class UpdateTicketArgs(BaseModel):
         description=(
             "Only in_progress, and only when the ticket is waiting_customer and the customer sent what was asked"
         ),
+    )
+    customer_name: str | None = Field(
+        None,
+        description="Customer's full name if the customer just provided or corrected it",
+    )
+    customer_email: str | None = Field(
+        None,
+        description="Customer's email address if the customer just provided or corrected it",
     )
 
 

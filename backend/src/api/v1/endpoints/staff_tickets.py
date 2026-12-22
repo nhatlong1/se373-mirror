@@ -11,6 +11,7 @@ from __future__ import annotations
 
 # ruff: noqa: B008
 import logging
+import re
 from collections import Counter
 from datetime import datetime
 from typing import Any
@@ -140,8 +141,14 @@ def _to_detail(ticket: Ticket) -> StaffTicketDetail:
     if ticket.related_order_or_booking and "order_or_booking" not in verified_info:
         verified_info["order_or_booking"] = ticket.related_order_or_booking
     entities = ticket.entities or {}
-    if not verified_info.get("customer_email") and entities.get("email"):
-        verified_info["customer_email"] = entities["email"]
+    if not verified_info.get("customer_email"):
+        email = entities.get("email")
+        if not email:
+            m = re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", ticket.summary or "")
+            if m:
+                email = m.group(0)
+        if email:
+            verified_info["customer_email"] = email
     if not verified_info.get("customer_name"):
         name = entities.get("customer_name") or entities.get("name")
         if name:

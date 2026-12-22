@@ -67,3 +67,49 @@ def test_staff_inbox_exposes_unmasked_contact_while_llm_view_stays_masked():
         assert detail["verified_customer_info"]["customer_name"] == "Trần Minh Khang"
     finally:
         app.dependency_overrides.pop(get_service, None)
+
+
+def test_create_and_update_ticket_tools_persist_customer_name_and_email():
+    from schemas.ticket import TicketDraft
+    from tools.confirmation import TurnContext
+
+    store = TicketStore(":memory:")
+    service = TicketService(store, mask=mask_phones)
+    ctx = TurnContext(WS, "conv-name-1", 1, "tôi tên An, email an@example.com, sđt 0901234567", "run-1")
+    draft = TicketDraft(
+        category=Category.ORDER_PROBLEM,
+        priority=Priority.NORMAL,
+        priority_reason="Khách phản ánh hoa bị héo.",
+        summary="Đơn MM10010 hoa bị héo, khách cần hỗ trợ.",
+        details="Hoa héo sau 1 ngày.",
+        related_order_or_booking="MM10010",
+    )
+    created = service.create_ticket(
+        ctx,
+        "0901234567",
+        draft,
+        customer_name="Nguyễn Văn An",
+        customer_email="an@example.com",
+    )
+    assert created.status == "done"
+    tid = created.data["ticket"]["ticket_id"]
+
+    # Update name/email on follow-up turn
+    updated = service.update_ticket(
+        ctx,
+        tid,
+        "0901234567",
+        note="Khách cập nhật tên đầy đủ",
+        customer_name="Nguyễn Hoàng An",
+    )
+    assert updated.status == "done"
+
+    app.dependency_overrides[get_service] = lambda: service
+    try:
+        client = TestClient(app)
+        detail = client.get(f"/api/v1/staff/tickets/{tid}", headers={"X-Workspace-ID": WS}).json()["ticket"]
+        assert detail["customer_phone"] == "0901234567"
+        assert detail["verified_customer_info"]["customer_name"] == "Nguyễn Hoàng An"
+        assert detail["verified_customer_info"]["customer_email"] == "an@example.com"
+    finally:
+        app.dependency_overrides.pop(get_service, None)
