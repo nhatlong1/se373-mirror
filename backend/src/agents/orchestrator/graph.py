@@ -1366,15 +1366,16 @@ class BizCareOrchestrator:
                     uc03_ran = True
                     groups_executed.append(GROUP_UC03)
                     if moved and not awaiting and not _found_items(out.get("tool_outputs")):
-                        # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
-                        ans = self._catalog_answer(state)
                         if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
                             parts.pop()
-                        if ans.reply:
-                            parts.append(ans.reply)
-                        details.update(self._kb_details(ans))
-                        uc02_ran = True
-                        groups_executed.append(GROUP_UC02)
+                        if not has_uc02:
+                            # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
+                            ans = self._catalog_answer(state)
+                            if ans.reply:
+                                parts.append(ans.reply)
+                            details.update(self._kb_details(ans))
+                            uc02_ran = True
+                            groups_executed.append(GROUP_UC02)
                     if skipped_steps:  # after UC-03's answer, unless it already said so
                         parts.append(self._after_uc03(uc03_raw_reply, skipped_steps))
             else:

@@ -212,6 +212,39 @@ class UC03Agent:
         return self._profile_store
 
     @staticmethod
+    def _is_masked_placeholder(value: Any) -> bool:
+        """True when an LLM arg is empty or a masked PII token like '[REDACTED_PHONE]', '[SĐT]', '0909 xxx 777'."""
+        if not isinstance(value, str):
+            return value is None
+        s = value.strip()
+        if not s:
+            return True
+        if "[" in s and "]" in s:
+            return True
+        lower = s.lower()
+        return "xxx" in lower or "***" in lower
+
+    @classmethod
+    def _hydrate_verified_placeholders(cls, tool_args: dict[str, Any], verified_info: dict[str, Any]) -> dict[str, Any]:
+        """Restore verified phone/name when the LLM copies a masked placeholder from chat history."""
+        if not isinstance(tool_args, dict) or not verified_info:
+            return tool_args
+        v_phone = verified_info.get("phone")
+        v_name = verified_info.get("customer_name")
+        updated = dict(tool_args)
+        if v_phone and "phone" in updated and cls._is_masked_placeholder(updated.get("phone")):
+            updated["phone"] = v_phone
+        cust = updated.get("customer")
+        if isinstance(cust, dict):
+            new_cust = dict(cust)
+            if v_phone and ("phone" not in new_cust or cls._is_masked_placeholder(new_cust.get("phone"))):
+                new_cust["phone"] = v_phone
+            if v_name and "full_name" in new_cust and cls._is_masked_placeholder(new_cust.get("full_name")):
+                new_cust["full_name"] = v_name
+            updated["customer"] = new_cust
+        return updated
+
+    @staticmethod
     def _remember_verified(state: ConversationState, tool_args: dict[str, Any], res: Any) -> None:
         """Capture verified info into state ONLY when tool execution is successful.
 
@@ -224,8 +257,10 @@ class UC03Agent:
             state.update_verified_info("order_code", tool_args["order_code"])
         if "booking_code" in tool_args:
             state.update_verified_info("booking_code", tool_args["booking_code"])
-        if "phone" in tool_args:
-            state.update_verified_info("phone", tool_args["phone"])
+        cust_arg = tool_args.get("customer") if isinstance(tool_args.get("customer"), dict) else {}
+        phone_val = tool_args.get("phone") or cust_arg.get("phone")
+        if phone_val and not UC03Agent._is_masked_placeholder(phone_val):
+            state.update_verified_info("phone", str(phone_val))
         data_field = res.get("data")
         customer_name = None
         if isinstance(data_field, dict):
@@ -237,8 +272,10 @@ class UC03Agent:
                 elif isinstance(cust, str):
                     customer_name = cust
         if not customer_name:
-            customer_name = res.get("full_name") or res.get("customer") or res.get("customer_name")
-        if customer_name:
+            customer_name = (
+                cust_arg.get("full_name") or res.get("full_name") or res.get("customer") or res.get("customer_name")
+            )
+        if customer_name and not UC03Agent._is_masked_placeholder(customer_name):
             state.update_verified_info("customer_name", str(customer_name))
 
     @staticmethod
@@ -607,7 +644,8 @@ class UC03Agent:
                 tool_fn = tool_map.get(tool_name)
                 if tool_fn is not None:
                     try:
-                        res = tool_fn.invoke(tool_args, config={"callbacks": [tracer]})
+                        hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
+                        res = tool_fn.invoke(hydrated_args, config={"callbacks": [tracer]})
                         res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
                         if isinstance(res, dict):
                             tool_outputs.append(res)
@@ -616,7 +654,7 @@ class UC03Agent:
                                 # written by code from the business's own preview text.
                                 tracer.record_confirmation("proposed", res["confirmation"])
                                 paused_question = confirmation_question(res["message"])
-                        self._remember_verified(state, tool_args, res)
+                        self._remember_verified(state, hydrated_args, res)
                     except Exception as err:  # noqa: BLE001
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},

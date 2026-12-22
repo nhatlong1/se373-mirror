@@ -18,10 +18,13 @@ from .tenant import TenantProfile
 
 INTENT_GUIDE = {
     Intent.FAQ: "general policy/info question: opening hours, branches, rules, delivery/return policy, how things work",
-    Intent.PRICING: "service/policy fee, shipping cost, package/event quotation (NOT browsing catalog products)",
+    Intent.PRICING: (
+        "policy/shipping/cancellation fee, custom event quotation, or pricing NOT in this business's catalog"
+    ),
     Intent.PRODUCT_CATALOG: (
-        "browse retail products/catalog, list items, product prices, filter by category/budget (e.g. under 500k), "
-        "or check retail product stock/availability (NOT class/appointment slot availability)"
+        "browse catalog products/services, list items/packages, ask prices, compare cheapest/most expensive, "
+        "filter by category/budget (e.g. under 500k), or check stock/availability "
+        "(NOT class/appointment slot availability)"
     ),
     Intent.ORDER_STATUS: "status of an existing order or subscription",
     Intent.ORDER_CREATE: (
@@ -63,7 +66,7 @@ Fill in this order:
 
 Intents:
 {intent_lines}
-
+{catalog_line}
 Entities:
 - order_id: code of {order_label}{order_example}
 - booking_id: code of {booking_label}{booking_example}
@@ -106,10 +109,25 @@ def build_system_prompt(profile: TenantProfile, now: datetime | None = None) -> 
 
     order_label, order_example = labelled(profile.order_label, profile.order_example)
     booking_label, booking_example = labelled(profile.booking_label, profile.booking_example)
+    catalog_line = ""
+    if profile.has_product:
+        parts = []
+        if profile.product_label:
+            parts.append(profile.product_label)
+        if profile.product_categories:
+            cats = ", ".join(label for _, label in profile.product_categories)
+            parts.append(f"categories: {cats}")
+        if parts:
+            catalog_line = (
+                "\nCatalog (route browsing, prices, comparisons, and budget filters for these to product_catalog): "
+                + " — ".join(parts)
+                + "\n"
+            )
     return SYSTEM_TEMPLATE.format(
         name=profile.name,
         industry=profile.industry,
         intent_lines=intent_lines,
+        catalog_line=catalog_line,
         order_label=order_label,
         order_example=order_example,
         booking_label=booking_label,
