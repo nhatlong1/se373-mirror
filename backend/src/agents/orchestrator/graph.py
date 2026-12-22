@@ -92,6 +92,7 @@ _VERIFIED_TO_ENTITY = {
 }
 _INTENT_VI: dict[str, str] = {
     Intent.ORDER_STATUS.value: "tra cứu đơn",
+    Intent.ORDER_CREATE.value: "đặt đơn hàng",
     Intent.BOOKING.value: "đặt lịch",
     Intent.RESCHEDULE_CANCEL.value: "đổi/hủy lịch",
     Intent.REFUND_RETURN.value: "hoàn tiền/đổi trả",
@@ -118,6 +119,7 @@ SKIPPED_REASONS = frozenset({UNSUPPORTED, META_DOWN})
 # Customer-facing names of the generic tool groups a business may leave out of /meta.
 _UNSUPPORTED_VI: dict[str, str] = {
     Intent.ORDER_STATUS.value: "tra cứu đơn hàng",
+    Intent.ORDER_CREATE.value: "đặt đơn hàng",
     Intent.BOOKING.value: "đặt lịch hẹn",
     Intent.RESCHEDULE_CANCEL.value: "đổi / huỷ lịch hẹn",
 }

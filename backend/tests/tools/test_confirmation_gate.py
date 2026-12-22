@@ -29,10 +29,10 @@ from tools import (
 )
 from tools.confirmation import new_action_id
 
-WS = "moc-mien-florist"
-CANCEL = {"booking_code": "TV2003", "phone": "0939111222"}  # tư vấn studio 18/10 09:00
-RESCHEDULE = {**CANCEL, "new_slot_id": "studio@2026-10-20T14:00"}
-FULL_SLOT = "studio@2026-10-22T14:00"  # 2 tư vấn viên đều bận
+WS = "iron-viet-fitness"
+CANCEL = {"booking_code": "BKS003", "phone": "0900000003"}  # lớp yoga 18/10 07:15
+RESCHEDULE = {"booking_code": "BKS001", "phone": "0900000001", "new_slot_id": "ZUMBA01@2026-10-26T19:30"}
+FULL_SLOT = "BOX01@2026-10-26T19:00"  # lớp boxing đã kín chỗ
 WRITE_PATHS = {
     "/create_booking",
     "/reschedule_booking",
@@ -99,9 +99,7 @@ def ctx(turn, message, conversation="conv-1", workspace=WS):
 
 
 def call(env, endpoint, turn_ctx, args):
-    return env.service.run(
-        turn_ctx, endpoint, env.service.arg_models[endpoint].model_validate(args)
-    )
+    return env.service.run(turn_ctx, endpoint, env.service.arg_models[endpoint].model_validate(args))
 
 
 def cancel(env, turn_ctx, args=CANCEL):
@@ -120,21 +118,21 @@ def reply(env, turn_ctx):
 
 
 def test_first_call_only_proposes(env):
-    result = cancel(env, ctx(1, "Huỷ giúp mình lịch TV2003, sđt 0939111222"))
+    result = cancel(env, ctx(1, "Huỷ giúp mình lịch BKS003, sđt 0900000003"))
     assert result.status == "confirmation_required"
-    assert "TV2003" in result.message
+    assert "BKS003" in result.message
     assert env.writes == []
 
 
 def test_runs_after_explicit_confirmation_next_turn(env):
-    cancel(env, ctx(1, "Huỷ giúp mình lịch TV2003"))
+    cancel(env, ctx(1, "Huỷ giúp mình lịch BKS003"))
     outcome = reply(env, ctx(2, "ừ huỷ đi em"))
     assert outcome.verdict == "confirm"
     assert outcome.result.status == "done"
     assert len(env.writes) == 1
     assert outcome.result.confirmation["customer_message"] == "ừ huỷ đi em"
     assert outcome.result.confirmation["decided_turn"] == 2
-    assert env.store.booking("TV2003").status == "cancelled"
+    assert env.store.booking("BKS003").status == "cancelled"
 
 
 def test_write_uses_exactly_the_args_the_customer_was_asked_about(env):
@@ -145,8 +143,8 @@ def test_write_uses_exactly_the_args_the_customer_was_asked_about(env):
         (
             "/reschedule_booking",
             {
-                "booking_code": "TV2003",
-                "phone": "0939111222",
+                "booking_code": "BKS001",
+                "phone": "0900000001",
                 "new_slot_id": RESCHEDULE["new_slot_id"],
                 "reason": "bận",
             },
@@ -155,8 +153,8 @@ def test_write_uses_exactly_the_args_the_customer_was_asked_about(env):
 
 
 def test_confirmation_turn_is_saved_for_trace(env):
-    cancel(env, ctx(1, "Huỷ lịch TV2003, số 0939111222"))
-    reply(env, ctx(2, "ok, sđt mình 0939111222"))  # có thêm ý -> chưa rõ -> hỏi lại
+    cancel(env, ctx(1, "Huỷ lịch BKS003, số 0900000003"))
+    reply(env, ctx(2, "ok, sđt mình 0900000003"))  # có thêm ý -> chưa rõ -> hỏi lại
     reply(env, ctx(3, "đồng ý"))
     history = env.gate.history(WS, "conv-1")
     assert [a.status for a in history] == ["executed"]
@@ -171,7 +169,8 @@ def test_confirmation_turn_is_saved_for_trace(env):
 
 
 def test_llm_cannot_commit_by_calling_the_tool_again(env):
-    """A tool never writes by itself: even on the turn where the customer says ok, calling the tool again is still only a proposal."""
+    """A tool never writes by itself: even on the turn where the customer says ok,
+    calling the tool again is still only a proposal."""
     first = cancel(env, ctx(1, "huỷ lịch TV2003"))
     again = cancel(env, ctx(2, "ok"))
     assert again.status == "confirmation_required"
@@ -193,10 +192,10 @@ def test_ok_without_any_proposal_does_not_run(env):
 
 def test_changed_args_replace_the_waiting_proposal(env):
     reschedule(env, ctx(1, "đổi lịch"))
-    other = {**RESCHEDULE, "new_slot_id": "studio@2026-10-20T15:30"}
-    result = reschedule(env, ctx(2, "đổi sang 15h30 đi"), other)
+    other = {**RESCHEDULE, "new_slot_id": "HIIT01@2026-10-26T18:00"}
+    result = reschedule(env, ctx(2, "đổi sang 18h00 đi"), other)
     assert result.status == "confirmation_required"
-    assert "15:30" in result.message
+    assert "18:00" in result.message
     assert env.writes == []
     assert [a.status for a in env.gate.history(WS, "conv-1")] == [
         "superseded",
@@ -209,8 +208,8 @@ def test_changed_args_replace_the_waiting_proposal(env):
 
 def test_different_phone_is_a_different_proposal(env):
     """Match on RAW parameters: two phone numbers that mask to the same value are still not treated as one."""
-    cancel(env, ctx(1, "huỷ lịch TV2003"))
-    other = cancel(env, ctx(2, "số khác"), {**CANCEL, "phone": "0939111223"})
+    cancel(env, ctx(1, "huỷ lịch BKS003"))
+    other = cancel(env, ctx(2, "số khác"), {**CANCEL, "phone": "0900000004"})
     assert other.status != "confirmation_required"
     assert env.writes == []
 
@@ -263,7 +262,7 @@ def test_vague_reply_keeps_the_write_paused_at_the_same_action(env):
     outcome = reply(env, ctx(2, "ok nhưng mà có mất phí không?"))
     assert outcome.verdict == "unclear"
     assert outcome.result is None
-    assert "TV2003" in outcome.summary
+    assert "BKS003" in outcome.summary
     still = env.gate.pending(ctx(2, "ok nhưng mà có mất phí không?"))
     assert still.action.action_id == first.confirmation["action_id"]
     assert env.writes == []
@@ -274,9 +273,7 @@ def test_vague_reply_keeps_the_write_paused_at_the_same_action(env):
 
 def test_llm_cannot_self_confirm_through_tool_arguments(env):
     tools = {t.name: t for t in build_tools(ctx(1, "huỷ lịch"), env.service)}
-    first = tools["cancel_booking"].invoke(
-        {**CANCEL, "confirmed": True, "customer_confirmed": "ok"}
-    )
+    first = tools["cancel_booking"].invoke({**CANCEL, "confirmed": True, "customer_confirmed": "ok"})
     assert first["status"] == "confirmation_required"
     assert env.writes == []
 
@@ -335,17 +332,11 @@ class Server:
     """One server "run": a new SQLite connection and gate on the same files."""
 
     def __init__(self, tmp_path, api):
-        self.conn = sqlite3.connect(
-            tmp_path / "checkpoints.db", check_same_thread=False
-        )
+        self.conn = sqlite3.connect(tmp_path / "checkpoints.db", check_same_thread=False)
         saver = SqliteSaver(self.conn)
         saver.setup()
-        self.gate = ConfirmationGate(
-            PendingActionStore(tmp_path / "pending.db"), checkpointer=saver
-        )
-        self.service = ToolService(
-            load_workspace(WS, api=api), self.gate, IdentityGuard()
-        )
+        self.gate = ConfirmationGate(PendingActionStore(tmp_path / "pending.db"), checkpointer=saver)
+        self.service = ToolService(load_workspace(WS, api=api), self.gate, IdentityGuard())
 
     def stop(self):
         self.conn.close()
@@ -354,9 +345,7 @@ class Server:
 @pytest.fixture()
 def server_env(tmp_path, mock_api, real_writes):
     api, store = mock_api(WS)
-    return SimpleNamespace(
-        api=api, store=store, writes=real_writes(api), tmp_path=tmp_path
-    )
+    return SimpleNamespace(api=api, store=store, writes=real_writes(api), tmp_path=tmp_path)
 
 
 def propose_cancel(server):
@@ -374,15 +363,13 @@ def test_pending_write_survives_restart_and_runs_once(server_env):
     assert outcome.verdict == "confirm"
     assert outcome.result.status == "done"
     assert outcome.action.action_id == proposal.confirmation["action_id"]
-    assert (
-        server_env.writes[0][1]["phone"] == "0939111222"
-    )  # SĐT thật, không phải bản đã che
+    assert server_env.writes[0][1]["phone"] == "0900000003"  # SĐT thật, không phải bản đã che
     second.stop()
 
     third = Server(server_env.tmp_path, server_env.api)
     assert third.service.answer_pending(ctx(3, "ok")) is None
     assert len(server_env.writes) == 1
-    assert server_env.store.booking("TV2003").status == "cancelled"
+    assert server_env.store.booking("BKS003").status == "cancelled"
     third.stop()
 
 
@@ -430,12 +417,11 @@ def test_lost_key_asks_again_instead_of_guessing(server_env, monkeypatch):
 
 
 def test_no_raw_pii_on_disk(server_env):
-    name, phone = "Đỗ Thị Kiều Oanh", "0909888777"
+    name, phone = "Đỗ Thị Kiều Oanh", "0900000005"
     server = Server(server_env.tmp_path, server_env.api)
     args = {
-        "slot_id": "studio@2026-10-21T09:00",
-        "customer": {"phone": phone, "full_name": name},
-        "extra": {"event_type": "wedding", "event_date": "2026-12-20"},
+        "slot_id": "ZUMBA01@2026-10-26T19:30",
+        "customer": {"phone": phone, "member_code": "MB0005", "full_name": name},
     }
     model = server.service.arg_models[Endpoint.CREATE_BOOKING].model_validate(args)
     asked = server.service.run(ctx(1, "đặt lịch"), Endpoint.CREATE_BOOKING, model)
@@ -455,7 +441,8 @@ def test_no_raw_pii_on_disk(server_env):
 
 
 def test_action_ids_never_look_like_pii():
-    """A hex id has about a 3% chance of containing a digit run that looks like a card / national ID, causing PII false positives."""
+    """A hex id has about a 3% chance of containing a digit run that looks like a card / national ID,
+    causing PII false positives."""
     assert scan_for_unmasked_pii([new_action_id() for _ in range(5000)]) == []
 
 
@@ -478,14 +465,10 @@ def test_customer_reply_is_masked_before_reaching_the_checkpoint(server_env):
 
 
 def test_full_slot_is_refused_with_suggestions(env):
-    result = reschedule(
-        env, ctx(1, "đổi sang 14h ngày 22/10"), {**RESCHEDULE, "new_slot_id": FULL_SLOT}
-    )
+    result = reschedule(env, ctx(1, "đổi sang 14h ngày 22/10"), {**RESCHEDULE, "new_slot_id": FULL_SLOT})
     assert result.status == "slot_unavailable"
     assert result.alternatives
-    assert all(
-        alt["slot_id"] != FULL_SLOT and alt["available"] for alt in result.alternatives
-    )
+    assert all(alt["slot_id"] != FULL_SLOT and alt["available"] for alt in result.alternatives)
     assert env.gate.history(WS, "conv-1") == []  # không tạo đề xuất cho khung đã kín
     assert reply(env, ctx(2, "ok")) is None
     assert env.writes == []
@@ -493,9 +476,9 @@ def test_full_slot_is_refused_with_suggestions(env):
 
 def test_service_refuses_context_of_another_workspace(env):
     with pytest.raises(ValueError):
-        cancel(env, ctx(1, "huỷ lịch", workspace="iron-viet-fitness"))
+        cancel(env, ctx(1, "huỷ lịch", workspace="moc-mien-florist"))
     with pytest.raises(ValueError):
-        reply(env, ctx(1, "ok", workspace="iron-viet-fitness"))
+        reply(env, ctx(1, "ok", workspace="moc-mien-florist"))
 
 
 def test_tool_output_with_confirmation_reaches_trace_callbacks(env):
@@ -509,9 +492,7 @@ def test_tool_output_with_confirmation_reaches_trace_callbacks(env):
             self.outputs.append(output)
 
     capture = Capture()
-    tool = {t.name: t for t in build_tools(ctx(1, "huỷ lịch"), env.service)}[
-        "cancel_booking"
-    ]
+    tool = {t.name: t for t in build_tools(ctx(1, "huỷ lịch"), env.service)}["cancel_booking"]
     tool.invoke(CANCEL, config={"callbacks": [capture]})
     traced = capture.outputs[-1]
     assert traced["status"] == "confirmation_required"

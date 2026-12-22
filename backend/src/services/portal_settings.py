@@ -293,6 +293,7 @@ def _capabilities_view(meta: BusinessMeta) -> BusinessApiCapabilitiesView:
 # Portal names of the generic tools. A tool missing here still shows, under its contract summary.
 TOOL_LABELS: dict[Endpoint, str] = {
     Endpoint.GET_ORDER: "Tra cứu đơn",
+    Endpoint.CREATE_ORDER: "Đặt đơn hàng",
     Endpoint.GET_BOOKING: "Tra cứu lịch hẹn",
     Endpoint.LIST_AVAILABLE_SLOTS: "Xem khung giờ trống",
     Endpoint.LIST_PRODUCTS: "Danh mục & giá sản phẩm",

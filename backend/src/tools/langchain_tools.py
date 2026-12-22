@@ -4,7 +4,8 @@ Tools are rebuilt on EVERY chat turn by `build_tools(ctx, service)`: the workspa
 and the customer's message are baked into the tool, so the LLM can only fill in business parameters, never the
 workspace or "the customer has confirmed". A business that declares no group in /meta gets no tools for that
 group (e.g. a gym that sells nothing -> no check_stock).
-If the LLM fills in wrong parameters it gets status=invalid_args with the reason, so it can fix them or ask the customer.
+If the LLM fills in wrong parameters it gets status=invalid_args with the reason,
+so it can fix them or ask the customer.
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ from tools.schemas import (
 from tools.service import ToolService
 from tools.ticket_service import TicketService, ticket_validation_message
 
-# 8 tool của UC-03, theo thứ tự hiện cho LLM. create_request thuộc UC-07, chưa bật ở đây.
+# 9 tool của UC-03, theo thứ tự hiện cho LLM. create_request thuộc UC-07, chưa bật ở đây.
 UC03_TOOLS = (
     Endpoint.GET_ORDER,
+    Endpoint.CREATE_ORDER,
     Endpoint.GET_BOOKING,
     Endpoint.LIST_AVAILABLE_SLOTS,
     Endpoint.LIST_PRODUCTS,
@@ -40,9 +42,7 @@ UC03_TOOLS = (
 )
 
 
-def _tool(
-    ctx: TurnContext, service: ToolService, endpoint: Endpoint, schema: type[BaseModel]
-) -> BaseTool:
+def _tool(ctx: TurnContext, service: ToolService, endpoint: Endpoint, schema: type[BaseModel]) -> BaseTool:
     def run(**kwargs) -> dict:
         return service.run(ctx, endpoint, schema.model_validate(kwargs)).dump()
 
@@ -79,14 +79,10 @@ def build_ticket_tools(ctx: TurnContext, tickets: TicketService) -> list[BaseToo
         return tickets.get_ticket(ctx, args.ticket_id, args.phone)
 
     def list_(args: ListTicketsArgs) -> ToolResult:
-        return tickets.list_tickets(
-            ctx, args.phone, args.status, args.related_order_or_booking
-        )
+        return tickets.list_tickets(ctx, args.phone, args.status, args.related_order_or_booking)
 
     def update(args: UpdateTicketArgs) -> ToolResult:
-        return tickets.update_ticket(
-            ctx, args.ticket_id, args.phone, args.note, args.status
-        )
+        return tickets.update_ticket(ctx, args.ticket_id, args.phone, args.note, args.status)
 
     handlers = {
         "create_ticket": create,
@@ -94,10 +90,7 @@ def build_ticket_tools(ctx: TurnContext, tickets: TicketService) -> list[BaseToo
         "list_tickets": list_,
         "update_ticket": update,
     }
-    return [
-        _ticket_tool(name, TICKET_ARG_MODELS[name], handlers[name])
-        for name in TICKET_TOOLS
-    ]
+    return [_ticket_tool(name, TICKET_ARG_MODELS[name], handlers[name]) for name in TICKET_TOOLS]
 
 
 def _ticket_tool(name: str, schema: type[BaseModel], handler) -> BaseTool:

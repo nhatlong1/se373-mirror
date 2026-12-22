@@ -1,0 +1,156 @@
+"""Regression & eval tests for create_order, split capabilities (Moc Mien vs Iron Viet), and live demo edits."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from mock_apis.app import create_app
+from mock_apis.store import Store
+
+from agents.orchestrator.graph import _INTENT_VI, _UNSUPPORTED_VI, UNSUPPORTED
+from agents.uc01_intent_extraction.prompt import build_system_prompt
+from agents.uc01_intent_extraction.router import INTENT_ROUTE, build_plan
+from agents.uc01_intent_extraction.schemas import Entities, Intent, Route
+from agents.uc01_intent_extraction.tenant import TenantProfile
+from business_api.contract import BusinessMeta, Endpoint, OrderStatus, PaymentStatus
+from tools.confirmation import classify_confirmation
+
+DATA_DIR = Path(__file__).resolve().parents[3] / "mock_apis" / "data"
+MM = "moc-mien-florist"
+GYM = "iron-viet-fitness"
+
+
+def _profile(workspace: str) -> TenantProfile:
+    meta = BusinessMeta.model_validate_json((DATA_DIR / workspace / "meta.json").read_text(encoding="utf-8"))
+    return TenantProfile.from_meta(meta)
+
+
+# ------------------------------------------------------------------ 1. UC-01 order_create & split capabilities
+
+
+def test_uc01_prompt_distinguishes_order_create_booking_and_catalog():
+    mm_prompt = build_system_prompt(_profile(MM))
+    assert "order_create:" in mm_prompt
+    assert "available slots/classes/PT hours" in mm_prompt
+    assert "NOT class/appointment slot availability" in mm_prompt
+    assert INTENT_ROUTE[Intent.ORDER_CREATE] == Route.ACTION
+    assert _INTENT_VI[Intent.ORDER_CREATE.value] == "đặt đơn hàng"
+    assert _UNSUPPORTED_VI[Intent.ORDER_CREATE.value] == "đặt đơn hàng"
+
+
+def test_moc_mien_supports_order_not_booking():
+    prof = _profile(MM)
+    assert prof.has_order is True and prof.has_booking is False
+    assert prof.supports(Intent.ORDER_STATUS) is True
+    assert prof.supports(Intent.ORDER_CREATE) is True
+    assert prof.supports(Intent.BOOKING) is False
+    assert prof.supports(Intent.RESCHEDULE_CANCEL) is False
+
+    order_plan = build_plan([Intent.ORDER_CREATE], Intent.ORDER_CREATE, Entities(), prof)
+    assert len(order_plan) == 1
+    assert order_plan[0].route == Route.ACTION and not order_plan[0].blocked and order_plan[0].reason == ""
+
+    booking_plan = build_plan([Intent.BOOKING], Intent.BOOKING, Entities(date_time="2026-12-24"), prof)
+    assert booking_plan[0].reason == UNSUPPORTED
+
+
+def test_iron_viet_supports_booking_not_order():
+    prof = _profile(GYM)
+    assert prof.has_booking is True and prof.has_order is False
+    assert prof.supports(Intent.BOOKING) is True
+    assert prof.supports(Intent.RESCHEDULE_CANCEL) is True
+    assert prof.supports(Intent.ORDER_STATUS) is False
+    assert prof.supports(Intent.ORDER_CREATE) is False
+
+    booking_plan = build_plan([Intent.BOOKING], Intent.BOOKING, Entities(date_time="2026-10-26"), prof)
+    assert booking_plan[0].route == Route.ACTION and not booking_plan[0].blocked
+
+    order_plan = build_plan([Intent.ORDER_CREATE], Intent.ORDER_CREATE, Entities(), prof)
+    assert order_plan[0].reason == UNSUPPORTED
+
+    status_plan = build_plan([Intent.ORDER_STATUS], Intent.ORDER_STATUS, Entities(order_id="MS0001"), prof)
+    assert status_plan[0].reason == UNSUPPORTED
+
+
+# ------------------------------------------------------------------ 2. Confirmation gate for create_order
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("ok em, chốt đặt giúp chị nha", "confirm"),
+        ("đặt đơn luôn em", "confirm"),
+        ("mua luôn nhé", "confirm"),
+        ("đồng ý", "confirm"),
+        ("thôi không đặt nữa", "reject"),
+        ("khoan đã để mình nghĩ thêm", "reject"),
+        ("ok nhưng thêm 2 bó nữa nhé", "unclear"),
+    ],
+)
+def test_confirmation_gate_classifies_create_order_replies(message, expected):
+    assert classify_confirmation(message, str(Endpoint.CREATE_ORDER)) == expected
+
+
+# ------------------------------------------------------------------ 3. Mock API create_order + stock + demo edit
+
+
+def test_create_order_deducts_stock_and_admin_load_updates_state():
+    store = Store(MM, ":memory:")
+    api = TestClient(create_app(MM, store))
+
+    before_orders = len(store.all("orders"))
+    bh01_before = next(p for p in store.all("products") if p.sku == "BH01").stock["CN01"]
+
+    payload = {
+        "customer": {"phone": "0909888777", "full_name": "Đỗ Thị Kiều Oanh"},
+        "items": [{"sku": "BH01", "quantity": 2}],
+        "fulfillment": "delivery",
+        "delivery_address": "86 Trần Văn Hoài, Ninh Kiều",
+        "location_id": "CN01",
+        "scheduled_date": "2026-12-23",
+        "window_label": "08:00-10:00",
+    }
+
+    # Preview writes nothing and deducts no stock
+    preview = api.post("/create_order", json={**payload, "dry_run": True})
+    assert preview.status_code == 200 and preview.json()["outcome"] == "preview"
+    assert len(store.all("orders")) == before_orders
+    assert next(p for p in store.all("products") if p.sku == "BH01").stock["CN01"] == bh01_before
+
+    # Real commit creates pending/unpaid order and deducts stock
+    created = api.post("/create_order", json=payload)
+    assert created.status_code == 200
+    body = created.json()
+    assert body["outcome"] == "done"
+    order = body["order"]
+    assert order["status"] == OrderStatus.PENDING
+    assert order["payment_status"] == PaymentStatus.UNPAID
+    assert len(store.all("orders")) == before_orders + 1
+    assert next(p for p in store.all("products") if p.sku == "BH01").stock["CN01"] == bh01_before - 2
+
+    # Demo dashboard live edit via /_admin/load (status -> delivering, payment -> paid)
+    raw_order = store.order(order["code"], "0909888777").model_dump(mode="json")
+    raw_order["status"] = OrderStatus.DELIVERING
+    raw_order["status_label"] = "Đang giao"
+    raw_order["payment_status"] = PaymentStatus.PAID
+    raw_order["paid_vnd"] = raw_order["total_vnd"]
+    raw_order["amount_due_vnd"] = 0
+    assert api.post("/_admin/load", json={"orders": [raw_order]}).status_code == 200
+
+    # Agent's get_order immediately sees the dashboard's live edit
+    looked_up = api.post("/get_order", json={"order_code": order["code"], "phone": "0909888777"}).json()["order"]
+    assert looked_up["status"] == OrderStatus.DELIVERING
+    assert looked_up["payment_status"] == PaymentStatus.PAID
+    assert looked_up["amount_due_vnd"] == 0
+
+
+def test_uc03_eval_cases_jsonl_is_valid():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from evals.uc03 import tool_selection as ev
+
+    assert ev.check_cases(ev.load_cases(ev.CASES)) == []
+    assert ev.check_cases(ev.load_cases(ev.CALIB)) == []

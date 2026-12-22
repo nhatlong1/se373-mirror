@@ -5,18 +5,41 @@ from fastapi.testclient import TestClient
 from mock_apis.app import create_app, drop_capabilities
 from mock_apis.store import Store
 
-from business_api.contract import BookingStatus, OrderStatus
+from business_api.contract import BookingCapability, BookingStatus, OrderStatus
 
 MM, GYM = "moc-mien-florist", "iron-viet-fitness"
-CREATE = {
-    "slot_id": "studio@2026-10-21T09:00",
-    "customer": {"phone": "0909888777", "full_name": "Đỗ Thị Kiều Oanh"},
-    "extra": {"event_type": "wedding", "event_date": "2026-12-20"},
+CREATE_GYM = {
+    "slot_id": "ZUMBA01@2026-10-26T19:30",
+    "customer": {"phone": "0900000005", "member_code": "MB0005"},
 }
+MM_BOOKING_CAP = BookingCapability.model_validate(
+    {
+        "label": "lịch tư vấn hoa cưới / sự kiện",
+        "code_example": "TV2001",
+        "services": [
+            {"id": "studio", "label": "Tư vấn tại studio Ninh Kiều"},
+            {"id": "online", "label": "Tư vấn online qua Zalo / Google Meet"},
+            {"id": "onsite", "label": "Khảo sát tận nơi"},
+        ],
+        "customer_fields": ["full_name"],
+        "extra_fields": [
+            {
+                "name": "event_type",
+                "label": "Loại sự kiện",
+                "type": "choice",
+                "required": True,
+                "choices": ["wedding", "opening", "conference", "party"],
+            },
+            {"name": "event_date", "label": "Ngày diễn ra sự kiện", "type": "date", "required": True},
+        ],
+    }
+)
 
 
-def client(workspace, db=":memory:"):
+def client(workspace, db=":memory:", *, booking_cap: BookingCapability | None = None):
     store = Store(workspace, db)
+    if booking_cap is not None:
+        store.meta = store.meta.model_copy(update={"booking": booking_cap})
     return TestClient(create_app(workspace, store)), store
 
 
@@ -34,14 +57,23 @@ def test_seed_data_meets_the_brief(workspace):
 
 
 def test_writes_survive_restart_and_reset_restores_seed(tmp_path):
-    db = tmp_path / "mm.db"
-    api, _ = client(MM, db)
-    code = api.post("/create_booking", json=CREATE).json()["booking"]["code"]
+    db = tmp_path / "gym.db"
+    api, _ = client(GYM, db)
+    code = api.post("/create_booking", json=CREATE_GYM).json()["booking"]["code"]
 
-    restarted, store = client(MM, db)  # tắt server, mở lại với cùng file SQLite
+    restarted, store = client(GYM, db)  # tắt server, mở lại với cùng file SQLite
     assert store.booking(code) is not None
     restarted.post("/_admin/reset")
     assert store.booking(code) is None
+
+
+def test_split_capabilities_hide_unsupported_endpoints():
+    mm_api, _ = client(MM)
+    assert mm_api.post("/create_booking", json=CREATE_GYM).status_code == 404
+    assert mm_api.post("/list_available_slots", json={"date": "2026-10-22"}).status_code == 404
+    gym_api, _ = client(GYM)
+    assert gym_api.post("/get_order", json={"order_code": "MS0001", "phone": "0900000001"}).status_code == 404
+    assert gym_api.post("/create_order", json={}).status_code == 404
 
 
 def test_load_scenario_overrides_records_and_clock():
@@ -67,17 +99,17 @@ def test_simulated_fault_then_back_to_normal():
 
 def test_dry_run_true_writes_nothing_but_real_write_defaults_to_done():
     """dry_run=true only previews (nothing written); omitting dry_run writes for real."""
-    api, store = client(MM)
+    api, store = client(GYM)
     before = len(store.all("bookings"))
-    preview = api.post("/create_booking", json={**CREATE, "dry_run": True}).json()
+    preview = api.post("/create_booking", json={**CREATE_GYM, "dry_run": True}).json()
     assert preview["outcome"] == "preview" and len(store.all("bookings")) == before
-    done = api.post("/create_booking", json=CREATE).json()
+    done = api.post("/create_booking", json=CREATE_GYM).json()
     assert done["outcome"] == "done" and len(store.all("bookings")) == before + 1
 
 
 def test_consultants_are_shared_across_services():
     """Studio and online share 2 consultants (capacity_group): online at 09:00 leaves studio with 1."""
-    api, _ = client(MM)
+    api, _ = client(MM, booking_cap=MM_BOOKING_CAP)
     slots = api.post("/list_available_slots", json={"date": "2026-10-22"}).json()["slots"]
     by_id = {s["slot_id"]: s for s in slots}
     assert by_id["studio@2026-10-22T09:00"]["remaining"] == 1  # TV2024 đặt online lúc 09:00
@@ -93,13 +125,13 @@ def test_consultants_are_shared_across_services():
     ],
 )
 def test_deposit_refund_tiers_always_need_approval(code, phone, refund):
-    api, _ = client(MM)
+    api, _ = client(MM, booking_cap=MM_BOOKING_CAP)
     preview = api.post("/cancel_booking", json={"booking_code": code, "phone": phone}).json()
     assert (preview["refund_vnd"], preview["requires_approval"]) == (refund, True)
 
 
 def test_late_reschedule_needs_approval_then_staff_moves_it():
-    api, store = client(MM)  # TV2004: tư vấn online 14:00 hôm nay, còn 6 giờ (< 12 giờ)
+    api, store = client(MM, booking_cap=MM_BOOKING_CAP)  # TV2004: tư vấn online 14:00 hôm nay, còn 6 giờ (< 12 giờ)
     body = {
         "booking_code": "TV2004",
         "phone": "0918222333",
@@ -191,6 +223,45 @@ def test_without_flag_hides_groups_from_meta_and_drops_their_endpoints():
     api = TestClient(create_app(MM, store))
     meta = api.get("/meta").json()
     assert "product" not in meta and "stock" not in meta and not meta.get("request_types")
-    assert meta["order"] and meta["booking"]  # nhóm khác giữ nguyên
+    assert meta["order"] and "booking" not in meta  # nhóm khác giữ nguyên
     assert api.post("/list_products", json={}).status_code == 404
     assert api.post("/check_stock", json={"query": "hồng"}).status_code == 404
+
+
+def test_create_order_preview_commit_and_get_order():
+    api, _ = client(MM)
+    payload = {
+        "items": [{"sku": "CB01", "quantity": 1}],
+        "customer": {"phone": "0901234567", "full_name": "Nguyễn Văn An"},
+        "fulfillment": "delivery",
+        "location_id": "CN01",
+        "delivery_address": "Bến Ninh Kiều, Cần Thơ",
+        "window_label": "09:00",
+        "dry_run": True,
+    }
+    preview = api.post("/create_order", json=payload)
+    assert preview.status_code == 200
+    assert preview.json()["outcome"] == "preview"
+    assert "1.200.000đ" in preview.json()["summary"]
+
+    # Real write creates a pending / unpaid order readable via /get_order
+    payload["dry_run"] = False
+    created = api.post("/create_order", json=payload)
+    assert created.status_code == 200
+    body = created.json()
+    assert body["outcome"] == "done"
+    order = body["order"]
+    assert order["status"] == "pending"
+    assert order["payment_status"] == "unpaid"
+    assert order["total_vnd"] == 1200000
+    assert order["amount_due_vnd"] == 1200000
+
+    # Immediately queryable via /get_order with the same code + phone
+    looked_up = api.post("/get_order", json={"order_code": order["code"], "phone": "0901234567"})
+    assert looked_up.status_code == 200
+    assert looked_up.json()["order"]["code"] == order["code"]
+    assert looked_up.json()["order"]["payment_status"] == "unpaid"
+
+    # Delivery without address fails with 422 INVALID_INPUT
+    bad = dict(payload, delivery_address="", dry_run=True)
+    assert api.post("/create_order", json=bad).status_code == 422

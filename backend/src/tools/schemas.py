@@ -67,11 +67,7 @@ def _location_field(locations: list[Location]) -> tuple:
 
 
 def _extra_field(field: ExtraField) -> tuple:
-    kind = (
-        choice(field.choices)
-        if field.type == FieldType.CHOICE
-        else FIELD_TYPES[field.type]
-    )
+    kind = choice(field.choices) if field.type == FieldType.CHOICE else FIELD_TYPES[field.type]
     note = f"{field.label}. {field.description}" if field.description else field.label
     if field.required:
         return (kind, Field(description=note))
@@ -82,9 +78,15 @@ class _NeedQueryOrSku(BaseModel):
     @model_validator(mode="after")
     def _need_one(self):
         if not (self.query or self.sku):
-            raise ValueError(
-                "Cần query (tên sản phẩm) hoặc sku. Hỏi khách muốn tìm gì."
-            )
+            raise ValueError("Cần query (tên sản phẩm) hoặc sku. Hỏi khách muốn tìm gì.")
+        return self
+
+
+class _NeedAddressWhenDelivery(BaseModel):
+    @model_validator(mode="after")
+    def _check_delivery(self):
+        if self.fulfillment == "delivery" and not (self.delivery_address or "").strip():
+            raise ValueError("Khi giao tận nơi (delivery) cần có delivery_address. Hỏi khách địa chỉ giao hàng.")
         return self
 
 
@@ -112,14 +114,49 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
     if meta.order:
         order_code = (
             CodeArg,
-            Field(
-                description=f"Mã {meta.order.label} khách cung cấp, dạng {meta.order.code_example}"
-            ),
+            Field(description=f"Mã {meta.order.label} khách cung cấp, dạng {meta.order.code_example}"),
         )
         models[Endpoint.GET_ORDER] = create_model(
             "GetOrderArgs",
             order_code=order_code,
             phone=_phone("người ĐẶT (không phải SĐT người nhận)"),
+        )
+        order_item = create_model(
+            "OrderItemArgs",
+            sku=(CodeArg, Field(description="Mã sản phẩm (SKU) lấy từ list_products hoặc check_stock")),
+            quantity=(int, Field(1, ge=1, le=100, description="Số lượng đặt")),
+        )
+        order_customer = create_model(
+            "OrderCustomerArgs",
+            phone=_phone("người đặt"),
+            full_name=(str, Field(min_length=1, description="Họ tên người đặt")),
+        )
+        models[Endpoint.CREATE_ORDER] = create_model(
+            "CreateOrderArgs",
+            __base__=_NeedAddressWhenDelivery,
+            items=(list[order_item], Field(min_length=1, description="Danh sách sản phẩm (sku + quantity)")),
+            customer=(order_customer, Field(description="Thông tin người đặt (SĐT 10 số + họ tên)")),
+            fulfillment=(
+                Literal["delivery", "pickup"],
+                Field(
+                    "pickup",
+                    description="delivery (giao tận nơi, cần delivery_address) hoặc pickup (nhận tại chi nhánh)",
+                ),
+            ),
+            location_id=_location_field(meta.locations),
+            delivery_address=(
+                str | None,
+                Field(None, description="Địa chỉ giao hàng (bắt buộc khi fulfillment='delivery')"),
+            ),
+            scheduled_date=(
+                date | None,
+                Field(None, description="Ngày nhận / giao mong muốn (YYYY-MM-DD), không chọn ngày quá khứ"),
+            ),
+            window_label=(
+                str | None,
+                Field(None, description="Giờ hoặc khung giờ nhận / giao, vd '09:00' hoặc '09:00–11:00'"),
+            ),
+            note=(str | None, Field(None, description="Ghi chú đơn hàng nếu khách nêu (lời chúc, thiệp...)")),
         )
 
     if meta.booking:
@@ -129,10 +166,7 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             Field(description=f"Mã {b.label} khách cung cấp, dạng {b.code_example}"),
         )
         reason = (str | None, Field(None, description="Lý do (nếu khách nói)"))
-        services = "; ".join(
-            f"{s.id}: {s.label}" + (f" ({s.note})" if s.note else "")
-            for s in b.services
-        )
+        services = "; ".join(f"{s.id}: {s.label}" + (f" ({s.note})" if s.note else "") for s in b.services)
         models[Endpoint.GET_BOOKING] = create_model(
             "GetBookingArgs", booking_code=booking_code, phone=_phone("người đặt")
         )
@@ -140,15 +174,11 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             "ListAvailableSlotsArgs",
             date=(
                 date,
-                Field(
-                    description="Ngày cần xem (YYYY-MM-DD); khách chưa nói ngày thì hỏi lại"
-                ),
+                Field(description="Ngày cần xem (YYYY-MM-DD); khách chưa nói ngày thì hỏi lại"),
             ),
             service_id=(
                 choice([s.id for s in b.services]) | None,
-                Field(
-                    None, description=f"Loại dịch vụ ({services}); bỏ trống = tất cả"
-                ),
+                Field(None, description=f"Loại dịch vụ ({services}); bỏ trống = tất cả"),
             ),
             location_id=_location_field(meta.locations),
             resource_id=(
@@ -156,13 +186,8 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
                 Field(None, description="Mã HLV / tư vấn viên nếu khách nói, vd PT002"),
             ),
         )
-        customer_fields = {
-            str(f): (str, Field(description=CUSTOMER_FIELD_LABELS[f]))
-            for f in b.customer_fields
-        }
-        customer = create_model(
-            "CustomerArgs", phone=_phone("người đặt"), **customer_fields
-        )
+        customer_fields = {str(f): (str, Field(description=CUSTOMER_FIELD_LABELS[f])) for f in b.customer_fields}
+        customer = create_model("CustomerArgs", phone=_phone("người đặt"), **customer_fields)
         create_fields: dict[str, Any] = {
             "slot_id": (
                 str,
@@ -171,9 +196,7 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             "customer": (customer, Field(description="Thông tin người đặt")),
         }
         if b.extra_fields:
-            extra = create_model(
-                "ExtraArgs", **{f.name: _extra_field(f) for f in b.extra_fields}
-            )
+            extra = create_model("ExtraArgs", **{f.name: _extra_field(f) for f in b.extra_fields})
             create_fields["extra"] = (
                 extra,
                 Field(description=f"Thông tin riêng khi đặt {b.label}"),
@@ -182,9 +205,7 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             str | None,
             Field(None, description="Ghi chú thêm của khách"),
         )
-        models[Endpoint.CREATE_BOOKING] = create_model(
-            "CreateBookingArgs", **create_fields
-        )
+        models[Endpoint.CREATE_BOOKING] = create_model("CreateBookingArgs", **create_fields)
         models[Endpoint.RESCHEDULE_BOOKING] = create_model(
             "RescheduleBookingArgs",
             booking_code=booking_code,
@@ -251,9 +272,7 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
 # The four ticket tools are the same for every business (tickets belong to BizCare), so their
 # argument models are static. Agent-facing texts are in English; the agent still answers in Vietnamese.
 TicketIdArg = CodeArg  # "tk 123456" -> "TK123456"
-TICKET_PHONE = Field(
-    description="Customer phone exactly as the customer gave it (the ticket's customer key)"
-)
+TICKET_PHONE = Field(description="Customer phone exactly as the customer gave it (the ticket's customer key)")
 TICKET_ID = Field(description="Ticket id given by the customer, like TK123456")
 
 
@@ -263,9 +282,7 @@ def _options(hints: dict) -> str:
 
 class CreateTicketArgs(BaseModel):
     phone: PhoneArg = TICKET_PHONE
-    category: Category = Field(
-        description=f"Kind of problem. {_options(CATEGORY_HINTS)}. {CATEGORY_TIE_BREAK}"
-    )
+    category: Category = Field(description=f"Kind of problem. {_options(CATEGORY_HINTS)}. {CATEGORY_TIE_BREAK}")
     priority: Priority = Field(description=f"Urgency. {_options(PRIORITY_HINTS)}")
     priority_reason: str = Field(description="One sentence: why this priority")
     summary: str = Field(
@@ -291,9 +308,7 @@ class GetTicketArgs(BaseModel):
 
 class ListTicketsArgs(BaseModel):
     phone: PhoneArg = TICKET_PHONE
-    status: TicketStatus | None = Field(
-        None, description="Only tickets in this status; empty = all"
-    )
+    status: TicketStatus | None = Field(None, description="Only tickets in this status; empty = all")
     related_order_or_booking: CodeArg | None = Field(
         None, description="Only tickets linked to this order / booking code"
     )
@@ -302,9 +317,7 @@ class ListTicketsArgs(BaseModel):
 class UpdateTicketArgs(BaseModel):
     ticket_id: TicketIdArg = TICKET_ID
     phone: PhoneArg = TICKET_PHONE
-    note: str | None = Field(
-        None, description="What the customer just added, written briefly for staff"
-    )
+    note: str | None = Field(None, description="What the customer just added, written briefly for staff")
     status: TicketStatus | None = Field(
         None,
         description=(

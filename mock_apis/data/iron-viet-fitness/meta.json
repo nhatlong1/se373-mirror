@@ -17,11 +17,7 @@
     }
   ],
   "max_failed_verifications": 3,
-  "order": {
-    "label": "đăng ký gói tập / thẻ hội viên",
-    "code_example": "MS0001",
-    "code_hint": "trong email xác nhận đăng ký gói"
-  },
+  "order": null,
   "booking": {
     "label": "lịch tập lớp nhóm / buổi PT",
     "code_example": "BKS001",

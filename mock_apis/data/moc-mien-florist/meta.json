@@ -22,73 +22,7 @@
     "code_example": "MM10001",
     "code_hint": "trong tin nhắn xác nhận đơn"
   },
-  "booking": {
-    "label": "lịch tư vấn hoa cưới / sự kiện",
-    "code_example": "TV2001",
-    "services": [
-      {
-        "id": "studio",
-        "label": "Tư vấn tại studio Ninh Kiều",
-        "note": "Studio nghỉ Thứ Hai; đặt trước tối thiểu 24 giờ"
-      },
-      {
-        "id": "online",
-        "label": "Tư vấn online qua Zalo / Google Meet"
-      },
-      {
-        "id": "onsite",
-        "label": "Khảo sát tận nơi",
-        "note": "Chỉ 09:00 và 14:00; phí 300.000đ, trừ vào hợp đồng nếu ký"
-      }
-    ],
-    "customer_fields": [
-      "full_name"
-    ],
-    "extra_fields": [
-      {
-        "name": "event_type",
-        "label": "Loại sự kiện",
-        "type": "choice",
-        "required": true,
-        "choices": [
-          "wedding",
-          "opening",
-          "conference",
-          "party"
-        ],
-        "description": "wedding: tiệc cưới; opening: khai trương; conference: hội nghị; party: tiệc"
-      },
-      {
-        "name": "event_date",
-        "label": "Ngày diễn ra sự kiện",
-        "type": "date",
-        "required": true,
-        "description": "Cách ngày tư vấn ít nhất 7 ngày"
-      },
-      {
-        "name": "venue",
-        "label": "Địa chỉ tổ chức",
-        "type": "string",
-        "description": "Bắt buộc khi khảo sát tận nơi"
-      },
-      {
-        "name": "zone_id",
-        "label": "Khu vực",
-        "type": "choice",
-        "choices": [
-          "Z1",
-          "Z2",
-          "Z3"
-        ],
-        "description": "Bắt buộc khi khảo sát tận nơi. Z1: nội ô Ninh Kiều; Z2: Bình Thủy – Cái Răng; Z3: Ô Môn – Phong Điền"
-      },
-      {
-        "name": "guest_count",
-        "label": "Số khách dự kiến",
-        "type": "integer"
-      }
-    ]
-  },
+  "booking": null,
   "stock": {
     "label": "hoa tươi, hoa cắm sẵn và quà tặng",
     "note": "Sản phẩm cắm sẵn: quantity là số suất còn nhận trong ngày; hoa lẻ và phụ kiện: số lượng thực tế"
