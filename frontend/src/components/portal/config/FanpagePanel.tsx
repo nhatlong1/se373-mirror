@@ -3,9 +3,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
-import { ConnectionCheck, FanpageView, MessengerSend } from "@/types/portalConfig";
+import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
-import { SEND_REASON_LABELS } from "@/config/labels";
 
 function CheckList({ checks }: { checks: ConnectionCheck[] }) {
   return (
@@ -16,45 +15,6 @@ function CheckList({ checks }: { checks: ConnectionCheck[] }) {
           <div>
             <div className="font-medium">{c.label}</div>
             {c.detail && <div className="text-xs text-ink-mute break-all">{c.detail}</div>}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-const SEND_KIND_LABEL: Record<string, string> = {
-  greeting: "Lời chào (thông báo AI)",
-  reply: "Trả lời",
-  review_reply: "Trả lời sau khi nhân viên duyệt",
-  ticket_update: "Cập nhật ticket",
-  notice: "Thông báo hệ thống",
-  manual: "Gửi thử (script)",
-};
-
-const SEND_STATUS: Record<MessengerSend["status"], { state: "ok" | "fail" | "warn"; label: string }> = {
-  sent: { state: "ok", label: "Đã gửi" },
-  blocked: { state: "warn", label: "Bị chặn" },
-  failed: { state: "fail", label: "Lỗi" },
-};
-
-function SendList({ sends }: { sends: MessengerSend[] }) {
-  return (
-    <ul className="space-y-2">
-      {sends.map((s, i) => (
-        <li key={`${s.at}-${i}`} className="flex items-start gap-3 text-sm">
-          <StatusPill state={SEND_STATUS[s.status]?.state ?? "na"} label={SEND_STATUS[s.status]?.label ?? s.status} />
-          <div className="min-w-0">
-            <div className="font-medium">
-              {SEND_KIND_LABEL[s.kind] ?? s.kind} → khách {s.recipient}
-              <span className="ml-2 text-xs font-normal text-ink-mute">{formatDateTime(s.at)}</span>
-            </div>
-            {s.reason && (
-              <div className="text-xs text-ink-mute break-all">
-                <span className="mr-2">{SEND_REASON_LABELS[s.reason] ?? "Không gửi được"}</span>
-                {s.detail}
-              </div>
-            )}
           </div>
         </li>
       ))}
@@ -168,8 +128,6 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
     });
 
   const testWebhook = () => run("selftest", async () => setSelfTest(await portalConfigService.selfTestWebhook(workspaceId)));
-
-  const refresh = () => run("refresh", async () => apply(await portalConfigService.getFanpage(workspaceId)));
 
   return (
     <Panel

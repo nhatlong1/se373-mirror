@@ -906,10 +906,10 @@ class BizCareOrchestrator:
         return self.reviews.get(review_id) or review
 
     def _write_trace(self, record: dict[str, Any]) -> None:
-        if self._async_trace:
-            # Bản ghi trace bất biến sau khi dựng xong: đẩy sang pool daemon, không chặn handle().
-            if submit_trace_write(self.workspace_id, record):
-                return
+        # Offload immutable trace writes to the daemon pool when async tracing is enabled;
+        # fall back to synchronous writing if the pool is unavailable.
+        if self._async_trace and submit_trace_write(self.workspace_id, record):
+            return
         try:
             self._trace_writer(self.workspace_id, record)
         except Exception as exc:  # noqa: BLE001 - ghi trace lỗi không được làm hỏng lượt chat

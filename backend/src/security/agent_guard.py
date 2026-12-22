@@ -89,9 +89,8 @@ def detect_sensitive_pii(
                     detected.setdefault("cards", []).append(val)
                     detected.setdefault("account_number", []).append(val)
                     detected.setdefault("bank_account", []).append(val)
-            elif name in ("OTP", "PASSWORD", "SECRET_KEY", "BEARER"):
-                if val not in detected.get("secret", []):
-                    detected.setdefault("secret", []).append(val)
+            elif name in ("OTP", "PASSWORD", "SECRET_KEY", "BEARER") and val not in detected.get("secret", []):
+                detected.setdefault("secret", []).append(val)
 
     return detected
 
