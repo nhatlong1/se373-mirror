@@ -74,6 +74,33 @@ META_FILE_NAME = "meta.json"
 SEALED_PREFIX = "sealed:"
 # Storage invariant shared by Qdrant collections and SeaweedFS buckets.
 WORKSPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$")
+UC02_TOOL_NAMES: tuple[str, ...] = ("search_kb", "list_documents", "read_chunks", "query_table")
+
+
+def _validate_uc02_tool_names(values: list[str] | set[str] | frozenset[str]) -> list[str]:
+    valid = set(UC02_TOOL_NAMES)
+    normalized: list[str] = []
+    for item in values:
+        name = str(item).strip().lower()
+        if not name:
+            continue
+        if name not in valid:
+            raise ValueError(f"Unknown UC-02 tool name {item!r}; expected one of {sorted(valid)}")
+        if name not in normalized:
+            normalized.append(name)
+    return normalized
+
+
+def _parse_bool_env(name: str) -> bool | None:
+    raw = _env(name, allow_empty=True)
+    if raw is None:
+        return None
+    low = raw.strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be a boolean (true/false), got {raw!r}")
 
 
 class ModelProvider(StrEnum):
@@ -539,6 +566,13 @@ class WorkspaceAgentFile(BaseSchema):
     # A secret is never stored in plain text: run `python backend/scripts/seal_secret.py <value>` and paste
     # the "sealed:..." output here (de_tai_03 §1.5, BizCare §6).
     business_api_token: str | None = Field(default=None, repr=False)
+    # Backend-only UC-02 tool kill switches (global disable always overrides workspace enable).
+    uc02_agentic_tools_enabled: bool | None = None
+    uc02_disabled_tools: list[str] | None = None
+    uc02_tool_search_kb_enabled: bool | None = None
+    uc02_tool_list_documents_enabled: bool | None = None
+    uc02_tool_read_chunks_enabled: bool | None = None
+    uc02_tool_query_table_enabled: bool | None = None
 
     @field_validator("staff_hours")
     @classmethod
@@ -558,6 +592,13 @@ class WorkspaceAgentFile(BaseSchema):
         if value is not None and not value.startswith(SEALED_PREFIX):
             raise ValueError("business_api_token must be sealed (run backend/scripts/seal_secret.py), never plain text")
         return value
+
+    @field_validator("uc02_disabled_tools")
+    @classmethod
+    def _check_uc02_disabled_tools(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_uc02_tool_names(value)
 
 
 class AgentConfig(BaseSchema):
@@ -588,6 +629,8 @@ class AgentConfig(BaseSchema):
     review_triggers: frozenset[ReviewTrigger] = frozenset(ReviewTrigger)
     business_api_url: str | None = None
     business_api_token: str | None = Field(default=None, repr=False)
+    uc02_agentic_tools_enabled: bool = True
+    uc02_disabled_tools: frozenset[str] = frozenset()
     # Platform services
     pii_tracer_url: str = Field(default="http://oracle-vps-arm-1:8980", min_length=1)
     pii_tracer_timeout_seconds: float = Field(default=3.0, gt=0)
@@ -598,6 +641,12 @@ class AgentConfig(BaseSchema):
     @classmethod
     def _parse_hours(cls, value: Any) -> Any:
         return StaffHours.parse(value) if isinstance(value, str) else value
+
+    @property
+    def enabled_uc02_tools(self) -> tuple[str, ...]:
+        if not self.uc02_agentic_tools_enabled:
+            return ()
+        return tuple(name for name in UC02_TOOL_NAMES if name not in self.uc02_disabled_tools)
 
 
 def workspace_config_dir() -> Path:
@@ -721,11 +770,38 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
         "langsmith_project": _env("LANGCHAIN_PROJECT", allow_empty=True),
     }
     values = {key: value for key, value in values.items() if value is not None}
+
+    global_agentic_enabled = _parse_bool_env("UC02_AGENTIC_TOOLS_ENABLED")
+    effective_agentic = True if global_agentic_enabled is None else global_agentic_enabled
+    global_disabled_raw = _env("UC02_DISABLED_TOOLS", allow_empty=True)
+    global_disabled_list = [x.strip() for x in global_disabled_raw.split(",") if x.strip()] if global_disabled_raw else []
+    try:
+        effective_disabled: set[str] = set(_validate_uc02_tool_names(global_disabled_list))
+    except ValueError as exc:
+        raise ConfigError(f"Invalid UC02_DISABLED_TOOLS: {exc}") from exc
+    for tool_name in UC02_TOOL_NAMES:
+        tool_flag = _parse_bool_env(f"UC02_TOOL_{tool_name.upper()}_ENABLED")
+        if tool_flag is False:
+            effective_disabled.add(tool_name)
+
     if workspace_id is not None:
         overrides = _read_agent_file(workspace_id).model_dump(exclude_none=True)
         if "business_api_token" in overrides:
             overrides["business_api_token"] = _unseal(overrides["business_api_token"])
+        ws_agentic = overrides.pop("uc02_agentic_tools_enabled", None)
+        if ws_agentic is False:
+            effective_agentic = False
+        ws_disabled = overrides.pop("uc02_disabled_tools", None)
+        if ws_disabled:
+            effective_disabled.update(ws_disabled)
+        for tool_name in UC02_TOOL_NAMES:
+            ws_tool_flag = overrides.pop(f"uc02_tool_{tool_name}_enabled", None)
+            if ws_tool_flag is False:
+                effective_disabled.add(tool_name)
         values.update(overrides)
+
+    values["uc02_agentic_tools_enabled"] = effective_agentic
+    values["uc02_disabled_tools"] = frozenset(effective_disabled)
     try:
         return AgentConfig.model_validate(values)
     except ValidationError as exc:

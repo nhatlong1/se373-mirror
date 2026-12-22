@@ -9,6 +9,7 @@ audit/{doc_key}/{utc_ts}-{event_id}.json
 """
 
 import hashlib
+import json
 import logging
 import threading
 import unicodedata
@@ -285,6 +286,16 @@ class DocumentStore:
             S3 object key for the version content blob.
         """
         return f"documents/{doc_key}/versions/{version:06d}/content"
+
+    @staticmethod
+    def get_normalized_key(doc_key: str, version: int) -> str:
+        """Derive S3 storage key for immutable ingest-time normalized.md."""
+        return f"documents/{doc_key}/versions/{version:06d}/normalized.md"
+
+    @staticmethod
+    def get_tables_key(doc_key: str, version: int) -> str:
+        """Derive S3 storage key for immutable ingest-time tables.json."""
+        return f"documents/{doc_key}/versions/{version:06d}/tables.json"
 
     @staticmethod
     def get_meta_key(doc_key: str, version: int) -> str:
@@ -625,6 +636,8 @@ class DocumentStore:
         title: str | None = None,
         source_url: str | None = None,
         show_quote: bool | None = None,
+        normalized_markdown: str | None = None,
+        tables_payload: dict[str, Any] | None = None,
     ) -> str:
         """Store a document following the S3 layout and state machine write order.
 
@@ -694,13 +707,27 @@ class DocumentStore:
         manifest_key = self.get_manifest_key(doc_key)
         now_iso = datetime.now(UTC).isoformat()
 
-        # 1. Write immutable content bytes
+        # 1. Write immutable content bytes and optional ingest-time derived artifacts
         self._s3.put_object(
             Bucket=bucket,
             Key=content_key,
             Body=content_bytes,
             ContentType="application/octet-stream",
         )
+        if normalized_markdown is not None:
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_normalized_key(doc_key, version),
+                Body=normalized_markdown.encode("utf-8"),
+                ContentType="text/markdown; charset=utf-8",
+            )
+        if tables_payload is not None:
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_tables_key(doc_key, version),
+                Body=json.dumps(tables_payload, ensure_ascii=False).encode("utf-8"),
+                ContentType="application/json",
+            )
 
         # 2. Write meta.json with conditional write (If-None-Match: *) as cross-process guard
         meta = DocumentMetadata(
@@ -1227,6 +1254,8 @@ class DocumentStore:
 
         for v in range(1, manifest.latest_version + 1):
             self._s3.delete_object(Bucket=bucket, Key=self.get_content_key(doc_key, v))
+            self._s3.delete_object(Bucket=bucket, Key=self.get_normalized_key(doc_key, v))
+            self._s3.delete_object(Bucket=bucket, Key=self.get_tables_key(doc_key, v))
             meta = self.get_version_metadata(workspace_id, doc_key, v)
             if meta is not None and meta.content_deleted_at is None:
                 meta.content_deleted_at = now_iso
@@ -1305,6 +1334,30 @@ class DocumentStore:
                     f"Content for document '{norm_doc_id}' version {version} has been deleted or does not exist."
                 ) from exc
             raise
+
+    def _read_optional_version_text(self, workspace_id: str, key: str) -> str | None:
+        if not self.is_bucket_exists(workspace_id):
+            return None
+        bucket = self.get_workspace_bucket(workspace_id)
+        try:
+            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            return resp["Body"].read().decode("utf-8")
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+
+    def read_version_normalized_markdown(self, workspace_id: str, doc_id: str, version: int) -> str | None:
+        """Read ingest-time derived normalized.md for a version, or None if absent (legacy version)."""
+        doc_key = self.get_doc_key(normalize_doc_id(doc_id))
+        return self._read_optional_version_text(workspace_id, self.get_normalized_key(doc_key, version))
+
+    def read_version_tables(self, workspace_id: str, doc_id: str, version: int) -> dict[str, Any] | None:
+        """Read ingest-time derived tables.json for a version, or None if absent (legacy version)."""
+        doc_key = self.get_doc_key(normalize_doc_id(doc_id))
+        raw = self._read_optional_version_text(workspace_id, self.get_tables_key(doc_key, version))
+        return json.loads(raw) if raw is not None else None
 
     def read_active_content(self, workspace_id: str, doc_id: str) -> bytes:
         """Read raw bytes of the currently active version in two GETs (manifest -> content).

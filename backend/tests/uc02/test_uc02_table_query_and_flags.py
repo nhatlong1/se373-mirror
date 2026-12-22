@@ -1,0 +1,618 @@
+"""TDD tests for UC-02 feature flags, Round-1 pre-seed, query_table integration, scalable list_documents, and smoke checks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from langchain_core.messages import AIMessage
+
+from agents.orchestrator.trace_steps import step_summary
+from agents.orchestrator.uc02 import FaqAnswerer
+from agents.uc02_faq.agent import (
+    MAX_LIST_DOCUMENTS_CALLS,
+    MAX_TABLE_QUERIES,
+    MAX_TOOL_STEPS,
+    DocumentCatalogEntry,
+    FaqAgent,
+)
+from agents.uc02_faq.prompt import USER_TEMPLATE
+from core.config import ConfigError, UC02_TOOL_NAMES, load_agent_config
+from services.knowledge.document_store import DocumentStore
+from services.knowledge.schemas import (
+    ChunkMetadata,
+    ChunkReadResult,
+    DocType,
+    KnowledgeQueryResult,
+    QueryStatus,
+    RetrievedChunk,
+)
+from services.knowledge.table_query import TableQueryService, build_tables_payload_from_csv
+
+if TYPE_CHECKING:
+    from tests.conftest import FakeS3Client
+
+WS = "moc-mien-florist"
+CSV_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "brain"
+    / "synthetic-business-documents"
+    / "moc-mien-florist"
+    / "knowledge"
+    / "25-bang-gia-san-pham.csv"
+)
+
+
+def _make_store(fake_s3: FakeS3Client) -> DocumentStore:
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",
+        region_name="us-east-1",
+    )
+    store._s3 = fake_s3  # type: ignore[assignment]
+    return store
+
+
+def _seed_csv(store: DocumentStore, ws: str, doc_id: str, csv_text: str, title: str = "Bảng giá") -> None:
+    tables_payload = build_tables_payload_from_csv(csv_text.lstrip("\ufeff"), sheet_name=title)
+    store.store_document(
+        workspace_id=ws,
+        doc_id=doc_id,
+        version=1,
+        filename=Path(doc_id).name,
+        content_bytes=csv_text.encode("utf-8"),
+        actor="tester",
+        doc_type=DocType.CSV,
+        title=title,
+        tables_payload=tables_payload,
+    )
+    store.record_indexed(ws, doc_id, 1, chunk_count=1, actor="tester")
+
+
+def _make_hit(doc_id: str, idx: int, text: str, title: str = "Doc", doc_type: DocType = DocType.MARKDOWN) -> RetrievedChunk:
+    return RetrievedChunk(
+        similarity=0.9,
+        fused_rank=0,
+        chunk_metadata=ChunkMetadata(
+            doc_id=doc_id,
+            content_sha256="sha-" + doc_id,
+            version=1,
+            title=title,
+            doc_type=doc_type,
+            location=title,
+            heading_path=[title],
+            chunk_index=idx,
+            chunk_count=1,
+            embedding_model="test",
+            indexed_at="2026-10-19T00:00:00Z",
+            page_content=text,
+        ),
+    )
+
+
+class _StubRetriever:
+    def __init__(self, hits: list[RetrievedChunk] | None = None) -> None:
+        self.hits = list(hits or [])
+        self.queries: list[str] = []
+
+    def query(self, workspace_id: str, query_text: str, **kwargs: Any) -> KnowledgeQueryResult:
+        self.queries.append(query_text)
+        return KnowledgeQueryResult(
+            workspace_id=workspace_id,
+            status=QueryStatus.RETRIEVED if self.hits else QueryStatus.INSUFFICIENT_KNOWLEDGE,
+            relevance_threshold=0.05,
+            chunks=list(self.hits),
+        )
+
+    def read_chunks(self, workspace_id: str, doc_id: str, start_chunk: int = 0, limit: int = 10) -> ChunkReadResult:
+        return ChunkReadResult(
+            workspace_id=workspace_id,
+            doc_id=doc_id,
+            start_chunk=start_chunk,
+            limit=limit,
+            total_chunks=0,
+            chunks=[],
+        )
+
+
+class _ScriptedLLM:
+    def __init__(
+        self,
+        tool_responses: list[AIMessage] | None = None,
+        drafts: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self._tool_responses = list(tool_responses or [])
+        self._drafts = list(drafts or [])
+        self.bound_tool_names: list[str] | None = None
+        self.tool_invocations: list[list[Any]] = []
+        self.draft_invocations: list[list[Any]] = []
+
+    def bind_tools(self, tools: list[Any]) -> "_ScriptedLLM":
+        self.bound_tool_names = [t.name for t in tools]
+        return self
+
+    def with_structured_output(self, schema: Any) -> Any:
+        parent = self
+
+        class _Structured:
+            def invoke(self, messages: Any) -> Any:
+                parent.draft_invocations.append(list(messages))
+                raw = parent._drafts.pop(0)
+                return schema.model_validate(raw)
+
+        return _Structured()
+
+    def invoke(self, messages: Any) -> AIMessage:
+        self.tool_invocations.append(list(messages))
+        if self._tool_responses:
+            return self._tool_responses.pop(0)
+        return AIMessage(content="", tool_calls=[])
+
+
+# ---------------------------------------------------------------------------
+# 1. Global & per-workspace feature flags (core/config.py)
+# ---------------------------------------------------------------------------
+
+
+def test_uc02_feature_flags_defaults_and_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    ws_dir = tmp_path / WS
+    ws_dir.mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    for var in (
+        "UC02_AGENTIC_TOOLS_ENABLED",
+        "UC02_DISABLED_TOOLS",
+        "UC02_TOOL_SEARCH_KB_ENABLED",
+        "UC02_TOOL_LIST_DOCUMENTS_ENABLED",
+        "UC02_TOOL_READ_CHUNKS_ENABLED",
+        "UC02_TOOL_QUERY_TABLE_ENABLED",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    # Defaults: all 4 tools enabled
+    cfg = load_agent_config(WS)
+    assert cfg.uc02_agentic_tools_enabled is True
+    assert cfg.uc02_disabled_tools == frozenset()
+    assert cfg.enabled_uc02_tools == UC02_TOOL_NAMES
+
+    # Workspace disables master switch
+    (ws_dir / "agent.yaml").write_text("uc02_agentic_tools_enabled: false\n", encoding="utf-8")
+    cfg = load_agent_config(WS)
+    assert cfg.uc02_agentic_tools_enabled is False
+    assert cfg.enabled_uc02_tools == ()
+
+    # Global disable ALWAYS overrides workspace enable (master switch)
+    (ws_dir / "agent.yaml").write_text(
+        "uc02_agentic_tools_enabled: true\nuc02_tool_query_table_enabled: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("UC02_AGENTIC_TOOLS_ENABLED", "false")
+    cfg = load_agent_config(WS)
+    assert cfg.uc02_agentic_tools_enabled is False
+    assert cfg.enabled_uc02_tools == ()
+
+    # Global per-tool disable overrides workspace per-tool enable
+    monkeypatch.setenv("UC02_AGENTIC_TOOLS_ENABLED", "true")
+    monkeypatch.setenv("UC02_TOOL_QUERY_TABLE_ENABLED", "false")
+    monkeypatch.setenv("UC02_DISABLED_TOOLS", "read_chunks")
+    (ws_dir / "agent.yaml").write_text(
+        "uc02_tool_query_table_enabled: true\nuc02_disabled_tools: [list_documents]\n",
+        encoding="utf-8",
+    )
+    cfg = load_agent_config(WS)
+    assert cfg.uc02_disabled_tools == frozenset({"query_table", "read_chunks", "list_documents"})
+    assert cfg.enabled_uc02_tools == ("search_kb",)
+
+    # Invalid tool name rejected
+    monkeypatch.setenv("UC02_DISABLED_TOOLS", "not_a_real_tool")
+    with pytest.raises(ConfigError):
+        load_agent_config(WS)
+
+
+# ---------------------------------------------------------------------------
+# 2. Feature flags in FaqAgent.answer
+# ---------------------------------------------------------------------------
+
+
+def test_faq_agent_master_switch_disabled_routes_preseed_to_draft(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("UC02_AGENTIC_TOOLS_ENABLED", "false")
+
+    hit = _make_hit("02-gio-mo-cua.md", 0, "Mở cửa từ 7:00 đến 21:00 mỗi ngày.", title="Giờ mở cửa")
+    retriever = _StubRetriever([hit])
+    llm = _ScriptedLLM(
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ bên em mở cửa từ 7:00 đến 21:00 mỗi ngày ạ.",
+                "citations": [{"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày."}],
+            }
+        ]
+    )
+    agent = FaqAgent(WS, None, llm, retriever=retriever, business_name="Mộc Miên", relevance_threshold=0.05)
+
+    # Even with short question (<4 words) and non-empty history, disabled tools ALWAYS pre-seed
+    out = agent.answer("Mấy giờ?", history=["Xin chào"])
+    assert out["no_info"] is False
+    assert llm.bound_tool_names is None  # Zero tool-loop setup or calls
+    assert llm.tool_invocations == []
+    assert len(retriever.queries) == 1
+    assert len(out["citations"]) == 1
+
+
+def test_faq_agent_individual_tool_disabled_omitted_from_bind_prompt_and_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("UC02_DISABLED_TOOLS", "query_table")
+
+    hit = _make_hit("02-gio-mo-cua.md", 0, "Mở cửa từ 7:00 đến 21:00 mỗi ngày.", title="Giờ mở cửa")
+    retriever = _StubRetriever([hit])
+    llm = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "query_table", "args": {"doc_id": "25-bang-gia.csv"}, "id": "qt1"}],
+            ),
+            AIMessage(content="", tool_calls=[]),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ bên em mở cửa từ 7:00 đến 21:00 mỗi ngày ạ.",
+                "citations": [{"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày."}],
+            }
+        ],
+    )
+    agent = FaqAgent(WS, None, llm, retriever=retriever, business_name="Mộc Miên", relevance_threshold=0.05)
+    out = agent.answer("Cho em hỏi mấy giờ mở cửa ạ?", history=[])
+
+    assert llm.bound_tool_names is not None
+    assert "query_table" not in llm.bound_tool_names
+    system_prompt = str(llm.tool_invocations[0][0].content)
+    assert "query_table" not in system_prompt
+    # Hallucinated call to disabled tool was rejected cleanly
+    tool_msg = str(llm.tool_invocations[1][-1].content)
+    assert "disabled" in tool_msg.lower()
+    assert out["table_queries"] == []
+
+
+# ---------------------------------------------------------------------------
+# 3. Conditional Round-1 pre-seed, prompt <history>, caps, duplicate rejection, scalable list_documents
+# ---------------------------------------------------------------------------
+
+
+def test_prompt_history_adjacent_to_question():
+    assert USER_TEMPLATE.index("<sources>") < USER_TEMPLATE.index("<history>") < USER_TEMPLATE.index("<question>")
+
+
+def test_conditional_round1_preseed_rules(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("UC02_AGENTIC_TOOLS_ENABLED", raising=False)
+    monkeypatch.delenv("UC02_DISABLED_TOOLS", raising=False)
+
+    hit = _make_hit("02-gio-mo-cua.md", 0, "Mở cửa từ 7:00 đến 21:00 mỗi ngày.", title="Giờ mở cửa")
+
+    # 1. Empty history + >=4 words -> pre-seed runs, model stops immediately with 0 tool calls
+    ret1 = _StubRetriever([hit])
+    llm1 = _ScriptedLLM(
+        tool_responses=[AIMessage(content="", tool_calls=[])],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ mở cửa từ 7:00 đến 21:00 mỗi ngày ạ.",
+                "citations": [{"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày."}],
+            }
+        ],
+    )
+    agent1 = FaqAgent(WS, None, llm1, retriever=ret1, business_name="Mộc Miên", relevance_threshold=0.05)
+    out1 = agent1.answer("Shop mở cửa mấy giờ vậy?", history=[])
+    assert ret1.queries == ["Shop mở cửa mấy giờ vậy?"]
+    assert "Mở cửa từ 7:00 đến 21:00 mỗi ngày." in str(llm1.tool_invocations[0][1].content)
+    assert out1["no_info"] is False
+
+    # 2. Non-empty history -> NO pre-seed
+    ret2 = _StubRetriever([hit])
+    llm2 = _ScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
+    agent2 = FaqAgent(WS, None, llm2, retriever=ret2, business_name="Mộc Miên", relevance_threshold=0.05)
+    agent2.answer("Shop mở cửa mấy giờ vậy?", history=["Khách hỏi về hoa"])
+    assert ret2.queries == []
+
+    # 3. < 4 words -> NO pre-seed
+    ret3 = _StubRetriever([hit])
+    llm3 = _ScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
+    agent3 = FaqAgent(WS, None, llm3, retriever=ret3, business_name="Mộc Miên", relevance_threshold=0.05)
+    agent3.answer("Giờ mở cửa?", history=[])
+    assert ret3.queries == []
+
+
+def test_max_tool_steps_6_and_table_query_quota_and_duplicates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeS3Client
+):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("UC02_AGENTIC_TOOLS_ENABLED", raising=False)
+    monkeypatch.delenv("UC02_DISABLED_TOOLS", raising=False)
+
+    assert MAX_TOOL_STEPS == 6
+    assert MAX_TABLE_QUERIES == 5
+    assert MAX_LIST_DOCUMENTS_CALLS == 3
+
+    store = _make_store(fake_s3)
+    _seed_csv(
+        store,
+        WS,
+        "menu.csv",
+        "sku,ten,gia\nA1,Hoa A,10000\nA2,Hoa B,20000\nA3,Hoa C,30000\n",
+        title="Bảng giá",
+    )
+    table_svc = TableQueryService(store)
+    ret = _StubRetriever([])
+
+    # Test: schema error does NOT charge quota; duplicate call rejected as budget_skipped
+    llm = _ScriptedLLM(
+        tool_responses=[
+            # Step 1: unknown column -> schema error, quota stays 5/5
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_table",
+                        "args": {"doc_id": "menu.csv", "filters": [{"column": "price", "op": "lt", "value": 50000}]},
+                        "id": "qt_bad",
+                    }
+                ],
+            ),
+            # Step 2: valid query -> quota becomes 4/5
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_table",
+                        "args": {"doc_id": "menu.csv", "filters": [{"column": "gia", "op": "lt", "value": 25000}]},
+                        "id": "qt_ok",
+                    }
+                ],
+            ),
+            # Step 3: exact duplicate -> budget_skipped=True, stops loop immediately, quota stays 4/5
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_table",
+                        "args": {"doc_id": "menu.csv", "filters": [{"column": "gia", "op": "lt", "value": 25000}]},
+                        "id": "qt_dup",
+                    }
+                ],
+            ),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ có 2 sản phẩm dưới 25000đ là Hoa A (10000đ) và Hoa B (20000đ) ạ.",
+                "citations": [
+                    {
+                        "source": 1,
+                        "quote": "Bảng: menu.csv | Tổng số dòng: 3 | Số dòng khớp: 2 | Hiển thị: 1..2/2",
+                    }
+                ],
+            }
+        ],
+    )
+    agent = FaqAgent(
+        WS,
+        None,
+        llm,
+        retriever=ret,
+        document_store=store,
+        table_query_service=table_svc,
+        business_name="Mộc Miên",
+        relevance_threshold=0.05,
+    )
+    out = agent.answer("Hoa rẻ?", history=[])
+    assert out["no_info"] is False
+    # Step 1 error mentioned exact headers and 5/5 remaining
+    err_obs = str(llm.tool_invocations[1][-1].content)
+    assert "sku" in err_obs and "gia" in err_obs
+    assert "table_queries_remaining=5/5" in err_obs
+    # Step 2 succeeded with 4/5 remaining
+    ok_obs = str(llm.tool_invocations[2][-1].content)
+    assert "table_queries_remaining=4/5" in ok_obs
+    # Only 1 table_query recorded (schema error and duplicate not charged)
+    assert len(out["table_queries"]) == 1
+    assert out["table_queries"][0]["matched_rows"] == 2
+
+
+def test_scalable_list_documents_filtering_pagination_and_duplicate_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("UC02_AGENTIC_TOOLS_ENABLED", raising=False)
+    monkeypatch.delenv("UC02_DISABLED_TOOLS", raising=False)
+
+    catalog = [
+        DocumentCatalogEntry(doc_id="01-chinh-sach.md", title="Chính sách đổi trả", doc_type="markdown", chunk_count=2),
+        DocumentCatalogEntry(doc_id="25-bang-gia.csv", title="Bảng giá hoa tươi", doc_type="csv", chunk_count=1),
+        DocumentCatalogEntry(doc_id="26-phu-kien.csv", title="Bảng giá phụ kiện", doc_type="csv", chunk_count=1),
+    ]
+    llm = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "list_documents", "args": {"query": "bang gia", "doc_type": "csv", "offset": 0, "limit": 1}, "id": "l1"}
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "list_documents", "args": {"query": "bang gia", "doc_type": "csv", "offset": 1, "limit": 1}, "id": "l2"}
+                ],
+            ),
+            # Exact duplicate of l2 -> skipped without charging 3rd call
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "list_documents", "args": {"query": "bang gia", "doc_type": "csv", "offset": 1, "limit": 1}, "id": "l3"}
+                ],
+            ),
+        ]
+    )
+    agent = FaqAgent(
+        WS,
+        None,
+        llm,
+        retriever=_StubRetriever([]),
+        catalog_provider=lambda _ws: catalog,
+        business_name="Mộc Miên",
+        relevance_threshold=0.05,
+    )
+    out = agent.answer("Xem bảng giá?", history=[])
+    assert out["list_documents_calls"] == 2
+    obs1 = str(llm.tool_invocations[1][-1].content)
+    assert "showing=1..1 of 2 (total_active=3)" in obs1
+    assert "list_calls_remaining=2/3" in obs1
+    assert "25-bang-gia.csv" in obs1 and "26-phu-kien.csv" not in obs1
+    obs2 = str(llm.tool_invocations[2][-1].content)
+    assert "showing=2..2 of 2 (total_active=3)" in obs2
+    assert "list_calls_remaining=1/3" in obs2
+    assert "26-phu-kien.csv" in obs2
+
+
+# ---------------------------------------------------------------------------
+# 4. Smoke verification: MM-COUNT and MM-UNDER-70K on real Moc Mien CSV
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_mm_count_and_mm_under_70k_with_citations_and_trace_meta(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeS3Client
+):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("UC02_AGENTIC_TOOLS_ENABLED", raising=False)
+    monkeypatch.delenv("UC02_DISABLED_TOOLS", raising=False)
+
+    csv_text = CSV_PATH.read_text(encoding="utf-8-sig")
+    store = _make_store(fake_s3)
+    _seed_csv(store, WS, "25-bang-gia-san-pham.csv", csv_text, title="Bảng giá sản phẩm")
+    table_svc = TableQueryService(store)
+
+    # MM-COUNT: exact total rows = 50, grouped by danh_muc
+    llm_count = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_table",
+                        "args": {"doc_id": "25-bang-gia-san-pham.csv", "group_by": "danh_muc", "limit": 5},
+                        "id": "mm_count",
+                    }
+                ],
+            ),
+            AIMessage(content="", tool_calls=[]),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": "Dạ hiện tại bảng giá của shop có tổng cộng 50 sản phẩm (trong đó 11 Bó hoa, 11 Hoa lẻ theo cành, 6 Phụ kiện & quà tặng) ạ.",
+                "citations": [
+                    {
+                        "source": 1,
+                        "quote": "Bảng: 25-bang-gia-san-pham.csv | Tổng số dòng: 50 | Số dòng khớp: 50 | Hiển thị: 1..5/50",
+                    }
+                ],
+            }
+        ],
+    )
+    ans_count = FaqAnswerer(
+        factory=lambda ws, ns, _llm: FaqAgent(
+            ws,
+            ns,
+            llm_count,
+            retriever=_StubRetriever([]),
+            document_store=store,
+            table_query_service=table_svc,
+            business_name="Mộc Miên Florist",
+            relevance_threshold=0.05,
+        )
+    ).answer("Shop bán bao nhiêu sản phẩm hoa vậy?", WS, [])
+
+    assert ans_count.meta["no_info"] is False
+    assert len(ans_count.citations) == 1
+    assert len(ans_count.meta["table_queries"]) == 1
+    assert ans_count.meta["table_queries"][0]["total_rows"] == 50
+    uc02_step = step_summary("uc02", {}, {"details": {"rag": ans_count.meta, "citations": ans_count.citations}, "draft": ans_count.reply})
+    assert uc02_step["output"]["table_queries"] == 1
+
+    # MM-UNDER-70K: strict < 70,000 VND (excludes HL05 Cẩm tú cầu at 70,000 VND)
+    llm_under = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_table",
+                        "args": {
+                            "doc_id": "25-bang-gia-san-pham.csv",
+                            "filters": [{"column": "gia_vnd", "op": "lt", "value": "70k"}],
+                            "columns": ["sku", "ten_san_pham", "danh_muc", "gia_vnd"],
+                            "sort_by": "gia_vnd",
+                            "sort_dir": "asc",
+                            "limit": 20,
+                        },
+                        "id": "mm_under",
+                    }
+                ],
+            ),
+            AIMessage(content="", tool_calls=[]),
+        ],
+        drafts=[
+            {
+                "answerable": True,
+                "answer": (
+                    "Dạ hiện có 11 sản phẩm giá dưới 70.000đ, gồm: Đồng tiền (10000đ), Lay ơn (12000đ), "
+                    "Cát tường (15000đ), Thiệp viết tay (15000đ), Hồng đỏ Đà Lạt (18000đ), Cúc mẫu đơn (20000đ), "
+                    "Hướng dương (30000đ), Lily (45000đ), Hồng Ecuador (55000đ), Hoa Cài Áo Chú Rể (60000đ), và Tulip Hà Lan (65000đ) ạ."
+                ),
+                "citations": [
+                    {
+                        "source": 1,
+                        "quote": "Bảng: 25-bang-gia-san-pham.csv | Tổng số dòng: 50 | Số dòng khớp: 11 | Hiển thị: 1..11/11",
+                    }
+                ],
+            }
+        ],
+    )
+    ans_under = FaqAnswerer(
+        factory=lambda ws, ns, _llm: FaqAgent(
+            ws,
+            ns,
+            llm_under,
+            retriever=_StubRetriever([]),
+            document_store=store,
+            table_query_service=table_svc,
+            business_name="Mộc Miên Florist",
+            relevance_threshold=0.05,
+        )
+    ).answer("Có những sản phẩm hoa nào giá dưới 70k?", WS, [])
+
+    assert ans_under.meta["no_info"] is False
+    assert len(ans_under.citations) == 1
+    assert ans_under.meta["table_queries"][0]["matched_rows"] == 11
+    # Verify 70,000 VND item (HL05 Cẩm tú cầu) is strictly excluded from evidence and reply
+    evidence_text = "\n".join(e["text"] for e in ans_under.meta["evidence"])
+    assert "HL05" not in evidence_text
+    assert "Cẩm tú cầu" not in evidence_text
+    assert "Hồng đỏ Đà Lạt" in evidence_text
+    assert "Hướng dương" in evidence_text
+    assert "Cát tường" in evidence_text
+    assert "Đồng tiền" in evidence_text
+    assert "Tulip Hà Lan" in evidence_text
