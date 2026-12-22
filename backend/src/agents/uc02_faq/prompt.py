@@ -104,7 +104,7 @@ def build_search_system_prompt(
     idx = 2
     if "search_kb" in enabled:
         rule_lines.append(
-            f"{idx}. Default to `search_kb` for general FAQ, policy, hours, branch, and prose questions; use `doc_ids` to scope searches inside multi-chunk PDFs/Markdown."
+            f"{idx}. Default to `search_kb` for general FAQ, policy, hours, branch, and prose questions; use `doc_ids` to scope searches inside larger documents (chunks > 3)."
         )
         idx += 1
     if "list_documents" in enabled:
@@ -119,7 +119,7 @@ def build_search_system_prompt(
         idx += 1
     if "read_chunks" in enabled:
         rule_lines.append(
-            f"{idx}. Call `read_chunks` ONLY for adjacent chunk expansion (`limit=1..3`) or compact non-tabular reads when `search_kb` misses; never bulk-read large files."
+            f"{idx}. Call `read_chunks` ONLY for adjacent chunk expansion (`limit=1..3`) or compact non-tabular files (chunks <= 3) when `search_kb` misses; never bulk-read large files."
         )
         idx += 1
     rule_lines.append(

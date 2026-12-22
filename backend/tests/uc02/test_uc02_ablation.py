@@ -71,9 +71,9 @@ def test_faq_agent_forwards_default_coalesce_and_max_chunks_per_doc() -> None:
 
     agent.answer("Chính sách đổi trả là gì?")
 
-    assert len(retriever.calls) == 1
-    assert retriever.calls[0]["coalesce"] is True
-    assert retriever.calls[0]["max_chunks_per_doc"] == 3
+    # Round-1 pre-seed + 1 scripted search_kb call both forward the ablation params.
+    assert len(retriever.calls) == 2
+    assert all(c["coalesce"] is True and c["max_chunks_per_doc"] == 3 for c in retriever.calls)
 
 
 def test_faq_agent_forwards_coalesce_false() -> None:
@@ -87,9 +87,8 @@ def test_faq_agent_forwards_coalesce_false() -> None:
 
     agent.answer("Chính sách đổi trả là gì?")
 
-    assert len(retriever.calls) == 1
-    assert retriever.calls[0]["coalesce"] is False
-    assert retriever.calls[0]["max_chunks_per_doc"] == 3
+    assert len(retriever.calls) == 2
+    assert all(c["coalesce"] is False and c["max_chunks_per_doc"] == 3 for c in retriever.calls)
 
 
 def test_faq_agent_forwards_coalesce_true_max_chunks_one() -> None:
@@ -104,9 +103,8 @@ def test_faq_agent_forwards_coalesce_true_max_chunks_one() -> None:
 
     agent.answer("Chính sách đổi trả là gì?")
 
-    assert len(retriever.calls) == 1
-    assert retriever.calls[0]["coalesce"] is True
-    assert retriever.calls[0]["max_chunks_per_doc"] == 1
+    assert len(retriever.calls) == 2
+    assert all(c["coalesce"] is True and c["max_chunks_per_doc"] == 1 for c in retriever.calls)
 
 
 def test_faq_agent_rejects_invalid_max_chunks_per_doc() -> None:

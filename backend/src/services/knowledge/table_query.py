@@ -242,6 +242,31 @@ def _format_header_and_groups(result: TableQueryResult, group_by: str | None) ->
     return lines
 
 
+def _fit_rows_to_budget(
+    result: TableQueryResult,
+    *,
+    group_by: str | None = None,
+    max_chars: int = MAX_TABLE_OUTPUT_CHARS,
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Return (rendered_lines, kept_rows) bounded by max_chars so shown_rows and formatted text never drift."""
+    prefix_lines = _format_header_and_groups(result, group_by)
+    if not result.rows:
+        return prefix_lines, []
+
+    cols = list(result.rows[0].keys())
+    out_lines = [*prefix_lines, " | ".join(cols)]
+    used = sum(len(line) + 1 for line in out_lines)
+    kept_rows: list[dict[str, str]] = []
+    for row in result.rows:
+        row_line = " | ".join(row.get(c, "") for c in cols)
+        if used + len(row_line) + 1 > max_chars:
+            break
+        out_lines.append(row_line)
+        kept_rows.append(row)
+        used += len(row_line) + 1
+    return out_lines, kept_rows
+
+
 def format_table_result(
     result: TableQueryResult,
     *,
@@ -249,21 +274,7 @@ def format_table_result(
     max_chars: int = MAX_TABLE_OUTPUT_CHARS,
 ) -> str:
     """Format a deterministic, citation-verifiable text block bounded by MAX_TABLE_OUTPUT_CHARS."""
-    prefix_lines = _format_header_and_groups(result, group_by)
-    if not result.rows:
-        text = "\n".join(prefix_lines)
-        return text[:max_chars]
-
-    cols = list(result.rows[0].keys())
-    col_header = " | ".join(cols)
-    out_lines = [*prefix_lines, col_header]
-    used = sum(len(line) + 1 for line in out_lines)
-    for row in result.rows:
-        row_line = " | ".join(row.get(c, "") for c in cols)
-        if used + len(row_line) + 1 > max_chars:
-            break
-        out_lines.append(row_line)
-        used += len(row_line) + 1
+    out_lines, _ = _fit_rows_to_budget(result, group_by=group_by, max_chars=max_chars)
     return "\n".join(out_lines)[:max_chars]
 
 
@@ -443,31 +454,22 @@ class TableQueryService:
 
         if sort_idx is not None:
             reverse = params.sort_dir == "desc"
-
-            def _sort_key(row: list[str]) -> tuple[int, int, float, str]:
+            numeric_rows: list[tuple[float, list[str]]] = []
+            text_rows: list[tuple[str, list[str]]] = []
+            empty_rows: list[list[str]] = []
+            for row in matched:
                 val = row[sort_idx] if sort_idx < len(row) else ""
                 if not val.strip():
-                    return (1, 0, 0.0, "")
+                    empty_rows.append(row)
+                    continue
                 num = parse_vn_number(val)
                 if num is not None:
-                    return (0, 0, -num if reverse else num, "")
-                return (0, 1, 0.0, fold(val))
-
-            if reverse:
-                # Keep empty values last while reversing non-empty strings/numbers.
-                non_empty = [r for r in matched if (r[sort_idx] if sort_idx < len(r) else "").strip()]
-                empty = [r for r in matched if not (r[sort_idx] if sort_idx < len(r) else "").strip()]
-                non_empty.sort(
-                    key=lambda r: (
-                        (0, parse_vn_number(r[sort_idx]), "")
-                        if parse_vn_number(r[sort_idx]) is not None
-                        else (1, 0.0, fold(r[sort_idx]))
-                    ),
-                    reverse=True,
-                )
-                matched = non_empty + empty
-            else:
-                matched.sort(key=_sort_key)
+                    numeric_rows.append((num, row))
+                else:
+                    text_rows.append((fold(val), row))
+            numeric_rows.sort(key=lambda pair: pair[0], reverse=reverse)
+            text_rows.sort(key=lambda pair: pair[0], reverse=reverse)
+            matched = [r for _, r in numeric_rows] + [r for _, r in text_rows] + empty_rows
 
         group_counts: dict[str, int] | None = None
         if group_idx is not None:
@@ -502,16 +504,5 @@ class TableQueryService:
             version=version,
             doc_type=manifest.doc_type,
         )
-        prefix_lines = _format_header_and_groups(candidate, params.group_by)
-        col_header = " | ".join(out_cols)
-        budget = MAX_TABLE_OUTPUT_CHARS - (sum(len(line) + 1 for line in prefix_lines) + len(col_header) + 1)
-        kept_rows: list[dict[str, str]] = []
-        used = 0
-        for row in projected_rows:
-            row_len = len(" | ".join(row.get(c, "") for c in out_cols)) + 1
-            if used + row_len > budget:
-                break
-            kept_rows.append(row)
-            used += row_len
-
+        _, kept_rows = _fit_rows_to_budget(candidate, group_by=params.group_by)
         return candidate.model_copy(update={"rows": kept_rows, "shown_rows": len(kept_rows)})

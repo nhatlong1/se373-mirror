@@ -758,7 +758,7 @@ def test_multi_round_search_reformulates_merges_and_verifies():
 
     out = faq.answer("Cho em hỏi gói hoa cưới cơ bản bên mình giá nhiêu ạ?", [])
 
-    assert llm.bound_tool_names == ["search_kb", "list_documents", "read_chunks"]
+    assert llm.bound_tool_names == ["search_kb", "list_documents", "read_chunks", "query_table"]
     assert out["no_info"] is False
     assert out["reply"] == "Dạ Gói Hoa Cưới Cơ Bản giá 2.500.000đ ạ."
     assert out["retrieval_rounds"] == 2
@@ -810,7 +810,8 @@ def test_retrieval_round_cap_enforced_sequential_returns_no_info():
 
     out = faq.answer("Shop có bán hoa lan xanh không?", [])
 
-    assert len(fake_retriever.calls) == 3
+    # 1 conditional Round-1 pre-seed + 3 capped search_kb rounds
+    assert len(fake_retriever.calls) == 4
     assert out["reply"] == NO_INFO_REPLY
     assert out["no_info"] is True
     assert out["reason"] == "below_threshold"
@@ -853,7 +854,8 @@ def test_retrieval_round_cap_enforced_parallel_tool_calls():
 
     out = faq.answer("Shop có chi nhánh ở Đà Nẵng không?", [])
 
-    assert len(fake_retriever.calls) == 3
+    # 1 conditional Round-1 pre-seed + 3 capped search_kb rounds
+    assert len(fake_retriever.calls) == 4
     assert out["retrieval_rounds"] == 3
     assert out["queries"] == ["q1", "q2", "q3"]
     assert out["reply"] == NO_INFO_REPLY
@@ -877,7 +879,8 @@ def test_zero_tool_calls_returns_no_info_without_fabricating():
         relevance_threshold=0.05,
     )
 
-    out = faq.answer("Shop mở cửa mấy giờ?", [])
+    # Non-empty history disables conditional Round-1 pre-seed so 0 tool calls truly performs 0 searches.
+    out = faq.answer("Shop mở cửa mấy giờ?", ["Khách hàng: Xin chào"])
 
     assert fake_retriever.calls == []
     assert llm.draft_calls == []
@@ -1050,7 +1053,8 @@ def test_invalid_search_kb_args_do_not_crash_or_consume_round():
 
     out = faq.answer("Bó hoa hồng giá bao nhiêu?", [])
 
-    assert len(fake_retriever.calls) == 1
+    # 1 conditional Round-1 pre-seed + 1 valid search_kb round
+    assert len(fake_retriever.calls) == 2
     assert out["no_info"] is False
     assert out["retrieval_rounds"] == 1
     assert out["queries"] == ["bó hoa hồng"]
@@ -1199,7 +1203,7 @@ def test_document_catalog_exposes_active_docs_without_llm_summarization():
         relevance_threshold=0.05,
     )
 
-    out = faq.answer("Shop có bán bao nhiêu loại hoa?", [])
+    out = faq.answer("Shop có bán bao nhiêu loại hoa?", ["Khách hàng: Xin chào"])
 
     assert out["no_info"] is True
     assert out["reply"] == NO_INFO_REPLY
@@ -1276,7 +1280,7 @@ def test_list_documents_repeated_calls_are_bounded_and_budget_skipped():
         business_name="Mộc Miên Florist",
         relevance_threshold=0.05,
     )
-    seq_out = seq_faq.answer("Shop có những tài liệu nào?", [])
+    seq_out = seq_faq.answer("Shop có những tài liệu nào?", ["Khách hàng: Xin chào"])
     assert seq_out["reply"] == NO_INFO_REPLY
     assert seq_out["no_info"] is True
     assert seq_out["reason"] == "llm_unanswerable"
@@ -1318,14 +1322,14 @@ def test_list_documents_repeated_calls_are_bounded_and_budget_skipped():
         business_name="Mộc Miên Florist",
         relevance_threshold=0.05,
     )
-    par_out = par_faq.answer("Shop có những tài liệu nào?", [])
+    par_out = par_faq.answer("Shop có những tài liệu nào?", ["Khách hàng: Xin chào"])
     assert par_out["reason"] == "llm_unanswerable"
     assert par_out["list_documents_calls"] == 1
     assert store_par.index_calls == 1
     obs1 = str(par_llm.tool_calls_log[1][-2].content)
     obs2 = str(par_llm.tool_calls_log[1][-1].content)
     assert "25-bang-gia-san-pham.csv" in obs1
-    assert "Document catalog already listed in this turn" in obs2
+    assert "duplicate list_documents call" in obs2
 
 
 def test_list_documents_not_called_skips_document_store():
@@ -1519,8 +1523,10 @@ def test_search_kb_forwards_single_and_multiple_doc_ids():
     out = faq.answer("Gói doanh nghiệp giá và điều kiện hoàn tiền ra sao?", [])
 
     assert out["no_info"] is False
-    assert fake_retriever.calls[0]["doc_ids"] == ["corp-pricing.csv"]
-    assert fake_retriever.calls[1]["doc_ids"] == ["corp-pricing.csv", "refund-policy.md"]
+    # Index 0 is the unscoped Round-1 pre-seed; indices 1 and 2 are the scoped search_kb calls.
+    assert fake_retriever.calls[0]["doc_ids"] is None
+    assert fake_retriever.calls[1]["doc_ids"] == ["corp-pricing.csv"]
+    assert fake_retriever.calls[2]["doc_ids"] == ["corp-pricing.csv", "refund-policy.md"]
     assert [r["doc_id"] for r in out["retrieved"]] == [
         "corp-pricing.csv",
         "refund-policy.md",
@@ -1603,7 +1609,7 @@ def test_read_chunks_quota_clamped_reported_and_hard_enforced():
 
     out = faq.answer("Điều khoản số 9 phí xử lý bao nhiêu?", [])
 
-    assert llm.bound_tool_names == ["search_kb", "list_documents", "read_chunks"]
+    assert llm.bound_tool_names == ["search_kb", "list_documents", "read_chunks", "query_table"]
     read_tool = next(t for t in llm.bound_tools if t.name == "read_chunks")
     assert "10" in read_tool.description
     assert "quota" in read_tool.description.lower()
@@ -2664,7 +2670,7 @@ def test_retrieval_loop_breaks_after_two_consecutive_unproductive_steps(
         relevance_threshold=0.05,
     )
 
-    out = faq.answer("Shop mở cửa mấy giờ?", [])
+    out = faq.answer("Shop mở cửa mấy giờ?", ["Khách hàng: Xin chào"])
 
     assert len(llm.tool_calls_log) == 2
     assert out["no_info"] is True

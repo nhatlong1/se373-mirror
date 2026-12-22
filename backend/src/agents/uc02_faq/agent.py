@@ -673,7 +673,7 @@ class FaqAgent:
                 description=(
                     "Default hybrid semantic and keyword search over the workspace knowledge base. "
                     "Pass concise Vietnamese keywords; optionally pass exact `doc_ids` to scope search. "
-                    f"Per-turn cap: maximum {self.max_retrieval_rounds} search_kb calls."
+                    f"Per-turn cap: maximum {self.max_retrieval_rounds} search_kb retrieval rounds."
                 ),
                 args_schema=SearchKbInput,
             ),
@@ -1221,6 +1221,7 @@ class FaqAgent:
         read_chunks_used: int = 0,
         list_documents_calls: int = 0,
         table_queries: list[dict[str, Any]] | None = None,
+        preseeded: bool = False,
         **meta: Any,
     ) -> dict[str, Any]:
         return {
@@ -1234,6 +1235,7 @@ class FaqAgent:
             "read_chunks_used": read_chunks_used,
             "list_documents_calls": list_documents_calls,
             "table_queries": list(table_queries or []),
+            "preseeded": preseeded,
             **meta,
         }
 
@@ -1261,6 +1263,7 @@ class FaqAgent:
                 read_chunks_used=pool.read_chunks_used if pool is not None else 0,
                 list_documents_calls=pool.list_documents_calls if pool is not None else 0,
                 table_queries=[t.model_dump() for t in pool.table_queries] if pool is not None else [],
+                preseeded=pool.preseeded if pool is not None else False,
                 no_info=True,
                 reason=reason,
                 latency_ms=round((time.perf_counter() - t0) * 1000),
@@ -1312,6 +1315,7 @@ class FaqAgent:
                     read_chunks_used=pool.read_chunks_used,
                     list_documents_calls=pool.list_documents_calls,
                     table_queries=[t.model_dump() for t in pool.table_queries],
+                    preseeded=pool.preseeded,
                     citations=verification.citations,
                     no_info=False,
                     flagged=pool.flagged,

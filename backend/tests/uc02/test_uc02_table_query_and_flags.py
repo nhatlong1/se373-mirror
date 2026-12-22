@@ -316,20 +316,25 @@ def test_conditional_round1_preseed_rules(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert ret1.queries == ["Shop mở cửa mấy giờ vậy?"]
     assert "Mở cửa từ 7:00 đến 21:00 mỗi ngày." in str(llm1.tool_invocations[0][1].content)
     assert out1["no_info"] is False
+    assert out1["preseeded"] is True
+    uc02_step = step_summary("uc02", {}, {"details": {"rag": out1, "citations": out1["citations"]}, "draft": out1["reply"]})
+    assert uc02_step["output"]["preseeded"] is True
 
     # 2. Non-empty history -> NO pre-seed
     ret2 = _StubRetriever([hit])
     llm2 = _ScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
     agent2 = FaqAgent(WS, None, llm2, retriever=ret2, business_name="Mộc Miên", relevance_threshold=0.05)
-    agent2.answer("Shop mở cửa mấy giờ vậy?", history=["Khách hỏi về hoa"])
+    out2 = agent2.answer("Shop mở cửa mấy giờ vậy?", history=["Khách hỏi về hoa"])
     assert ret2.queries == []
+    assert out2["preseeded"] is False
 
     # 3. < 4 words -> NO pre-seed
     ret3 = _StubRetriever([hit])
     llm3 = _ScriptedLLM(tool_responses=[AIMessage(content="", tool_calls=[])])
     agent3 = FaqAgent(WS, None, llm3, retriever=ret3, business_name="Mộc Miên", relevance_threshold=0.05)
-    agent3.answer("Giờ mở cửa?", history=[])
+    out3 = agent3.answer("Giờ mở cửa?", history=[])
     assert ret3.queries == []
+    assert out3["preseeded"] is False
 
 
 def test_max_tool_steps_6_and_table_query_quota_and_duplicates(
@@ -395,7 +400,7 @@ def test_max_tool_steps_6_and_table_query_quota_and_duplicates(
         drafts=[
             {
                 "answerable": True,
-                "answer": "Dạ có 2 sản phẩm dưới 25000đ là Hoa A (10000đ) và Hoa B (20000đ) ạ.",
+                "answer": "Dạ có 2 sản phẩm phù hợp là Hoa A (10000đ) và Hoa B (20000đ) ạ.",
                 "citations": [
                     {
                         "source": 1,
@@ -427,6 +432,80 @@ def test_max_tool_steps_6_and_table_query_quota_and_duplicates(
     # Only 1 table_query recorded (schema error and duplicate not charged)
     assert len(out["table_queries"]) == 1
     assert out["table_queries"][0]["matched_rows"] == 2
+
+
+def test_step_cap_and_table_query_quota_exhaustion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3: FakeS3Client
+):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("UC02_AGENTIC_TOOLS_ENABLED", raising=False)
+    monkeypatch.delenv("UC02_DISABLED_TOOLS", raising=False)
+
+    store = _make_store(fake_s3)
+    _seed_csv(
+        store,
+        WS,
+        "menu.csv",
+        "sku,ten,gia\nA1,Hoa A,10000\nA2,Hoa B,20000\nA3,Hoa C,30000\n",
+        title="Bảng giá",
+    )
+    table_svc = TableQueryService(store)
+
+    # 1. Table-query quota exhaustion: 6 distinct queries -> 5 execute, 6th hits remaining=0/5 and stops
+    six_table_calls = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "query_table",
+                    "args": {"doc_id": "menu.csv", "filters": [{"column": "gia", "op": "lte", "value": (i + 1) * 10000}]},
+                    "id": f"qt_{i}",
+                }
+            ],
+        )
+        for i in range(6)
+    ]
+    llm_quota = _ScriptedLLM(tool_responses=six_table_calls)
+    agent_quota = FaqAgent(
+        WS, None, llm_quota, retriever=_StubRetriever([]), document_store=store, table_query_service=table_svc
+    )
+    out_quota = agent_quota.answer("Xem giá?", history=[])
+    assert len(out_quota["table_queries"]) == MAX_TABLE_QUERIES
+    assert len(llm_quota.tool_invocations) == 6
+    assert "table_queries_remaining=0/5" in str(llm_quota.tool_invocations[5][-1].content)
+
+    # 2. Hard MAX_TOOL_STEPS = 6 cap: 5 distinct table queries + 1 list_documents + 1 extra queued call never reached
+    step_calls = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "query_table",
+                    "args": {"doc_id": "menu.csv", "filters": [{"column": "gia", "op": "lte", "value": (i + 1) * 10000}]},
+                    "id": f"st_{i}",
+                }
+            ],
+        )
+        for i in range(5)
+    ] + [
+        AIMessage(content="", tool_calls=[{"name": "list_documents", "args": {"offset": 0, "limit": 10}, "id": "st_5"}]),
+        AIMessage(content="", tool_calls=[{"name": "list_documents", "args": {"offset": 1, "limit": 10}, "id": "st_6_unreached"}]),
+    ]
+    llm_steps = _ScriptedLLM(tool_responses=step_calls)
+    agent_steps = FaqAgent(
+        WS,
+        None,
+        llm_steps,
+        retriever=_StubRetriever([]),
+        document_store=store,
+        table_query_service=table_svc,
+        catalog_provider=lambda _ws: [DocumentCatalogEntry(doc_id="menu.csv", title="Bảng giá", doc_type="csv", chunk_count=1)],
+    )
+    out_steps = agent_steps.answer("Xem giá?", history=[])
+    assert len(llm_steps.tool_invocations) == MAX_TOOL_STEPS
+    assert len(out_steps["table_queries"]) == 5
+    assert out_steps["list_documents_calls"] == 1
 
 
 def test_scalable_list_documents_filtering_pagination_and_duplicate_rejection(
@@ -498,6 +577,7 @@ def test_smoke_mm_count_and_mm_under_70k_with_citations_and_trace_meta(
     monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("UC02_AGENTIC_TOOLS_ENABLED", raising=False)
     monkeypatch.delenv("UC02_DISABLED_TOOLS", raising=False)
+    monkeypatch.setattr("agents.orchestrator.uc02._resolve_citation_settings", lambda _ws: ({}, {}))
 
     csv_text = CSV_PATH.read_text(encoding="utf-8-sig")
     store = _make_store(fake_s3)
@@ -578,7 +658,7 @@ def test_smoke_mm_count_and_mm_under_70k_with_citations_and_trace_meta(
             {
                 "answerable": True,
                 "answer": (
-                    "Dạ hiện có 11 sản phẩm giá dưới 70.000đ, gồm: Đồng tiền (10000đ), Lay ơn (12000đ), "
+                    "Dạ hiện có 11 sản phẩm giá dưới 70k, gồm: Đồng tiền (10000đ), Lay ơn (12000đ), "
                     "Cát tường (15000đ), Thiệp viết tay (15000đ), Hồng đỏ Đà Lạt (18000đ), Cúc mẫu đơn (20000đ), "
                     "Hướng dương (30000đ), Lily (45000đ), Hồng Ecuador (55000đ), Hoa Cài Áo Chú Rể (60000đ), và Tulip Hà Lan (65000đ) ạ."
                 ),

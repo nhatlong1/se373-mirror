@@ -116,6 +116,7 @@ class FaqAnswerer:
             "read_chunks_used": int(out.get("read_chunks_used") or 0),
             "list_documents_calls": int(out.get("list_documents_calls") or 0),
             "table_queries": list(out.get("table_queries") or []),
+            "preseeded": bool(out.get("preseeded", False)),
             "no_info": bool(out.get("no_info", not citations)),
             "reason": out.get("reason"),
             "attempts": out.get("attempts"),

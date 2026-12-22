@@ -268,17 +268,6 @@ class IngestionPipeline:
 
         return raw_chunks, title, normalized_md, tables_payload
 
-    def _extract_raw_chunks(
-        self,
-        file_path: Path,
-        doc_type: DocType,
-        default_title: str,
-    ) -> tuple[list[RawChunk], str]:
-        raw_chunks, title, _, _ = self._extract_raw_chunks_with_derived(
-            file_path, doc_type, default_title
-        )
-        return raw_chunks, title
-
     def _parse_and_build_chunks(
         self,
         file_path: Path,

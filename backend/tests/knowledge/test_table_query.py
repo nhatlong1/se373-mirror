@@ -590,3 +590,44 @@ def test_table_query_lru_cache_version_invalidation_and_bounds(fake_s3: FakeS3Cl
     svc.query(ws, QueryTableInput(doc_id="t2.csv"))
     svc.query(ws, QueryTableInput(doc_id="t1.csv"))
     assert reads == ["t1.csv:v1", "t1.csv:v2", "t2.csv:v1", "t1.csv:v2"]
+
+
+def test_table_query_sort_desc_mixed_types_and_ragged_rows(fake_s3: FakeS3Client):
+    store = _make_store(fake_s3)
+    ws = "moc-mien-florist"
+    ragged_payload = {
+        "schema_version": 1,
+        "sheets": [
+            {
+                "name": "ragged.csv",
+                "headers": ["sku", "gia"],
+                "rows": [
+                    ["S1"],  # short row (missing gia) -> treated as blank, stays last
+                    ["S2", ""],  # explicit blank -> stays last
+                    ["S3", "10.000đ"],
+                    ["S4", "50k"],
+                    ["S5", "Liên hệ"],
+                    ["S6", "Báo giá"],
+                ],
+            }
+        ],
+    }
+    store.store_document(
+        workspace_id=ws,
+        doc_id="ragged.csv",
+        version=1,
+        filename="ragged.csv",
+        content_bytes=b"sku,gia\nS1,\n",
+        actor="tester",
+        doc_type=DocType.CSV,
+        tables_payload=ragged_payload,
+    )
+    store.record_indexed(ws, "ragged.csv", 1, chunk_count=1, actor="tester")
+    svc = TableQueryService(store)
+
+    res_desc = svc.query(ws, QueryTableInput(doc_id="ragged.csv", sort_by="gia", sort_dir="desc"))
+    assert [r["sku"] for r in res_desc.rows] == ["S4", "S3", "S5", "S6", "S1", "S2"]
+
+    res_asc = svc.query(ws, QueryTableInput(doc_id="ragged.csv", sort_by="gia", sort_dir="asc"))
+    assert [r["sku"] for r in res_asc.rows] == ["S3", "S4", "S6", "S5", "S1", "S2"]
+
