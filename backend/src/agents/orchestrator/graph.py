@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 import uuid
 from collections.abc import Callable
@@ -68,6 +69,14 @@ from .trace_steps import route_reason, step_summary
 from .uc02 import FaqAnswer, FaqAnswerer
 
 logger = logging.getLogger("bizcare.orchestrator")
+
+_TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _llm_reviewer_enabled() -> bool:
+    """Whether UC-08 adds an LLM pass; deterministic checks always run either way."""
+    return os.getenv("UC08_LLM_REVIEW", "").strip().lower() in _TRUE_ENV_VALUES
+
 
 FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
 FAST_PATH_INTENTS = frozenset(
@@ -639,7 +648,10 @@ class BizCareOrchestrator:
     ) -> None:
         self.workspace_id = workspace_id
         self.enable_reviewer = enable_reviewer
-        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id, llm=make_reviewer_llm())
+        # Deterministic checks are the default (fast, reproducible). The LLM reviewer is opt-in:
+        # set UC08_LLM_REVIEW=true to add semantic review + LLM revision on top of the same checks.
+        reviewer_llm = make_reviewer_llm() if _llm_reviewer_enabled() else None
+        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id, llm=reviewer_llm)
         # Mỗi lượt chat ghi một dòng trace của workflow tổng (đề §4.4): nhánh nào trả lời, kết quả UC-01,
         # nguồn RAG của UC-02, trạng thái duyệt. Lượt UC-03 còn có trace chi tiết tool của chính UC-03.
         self._trace_writer = trace_writer or default_trace_writer

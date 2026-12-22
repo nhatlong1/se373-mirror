@@ -32,8 +32,19 @@ class _FakeRevisionLLM:
         return AIMessage(content=self.reply)
 
 
-def test_orchestrator_binds_reviewer_llm(monkeypatch):
+def test_orchestrator_defaults_to_deterministic_reviewer(monkeypatch):
     sentinel = object()
+    monkeypatch.delenv("UC08_LLM_REVIEW", raising=False)
+    monkeypatch.setattr(graph_module, "make_reviewer_llm", lambda: sentinel)
+
+    orch = BizCareOrchestrator(WS, trace_writer=lambda _ws, _record: None)
+
+    assert orch.reviewer.llm is None
+
+
+def test_orchestrator_binds_reviewer_llm_when_opted_in(monkeypatch):
+    sentinel = object()
+    monkeypatch.setenv("UC08_LLM_REVIEW", "true")
     monkeypatch.setattr(graph_module, "make_reviewer_llm", lambda: sentinel)
 
     orch = BizCareOrchestrator(WS, trace_writer=lambda _ws, _record: None)
