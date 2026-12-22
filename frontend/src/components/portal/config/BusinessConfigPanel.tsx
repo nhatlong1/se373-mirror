@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { authService } from "@/services/authService";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/portalConfig";
 import { BusinessApiCard } from "./BusinessApiCard";
@@ -29,6 +30,10 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [apiView, setApiView] = useState<BusinessApiView | null>(null);
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
@@ -51,7 +56,22 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
       .getBusinessApi(workspaceId)
       .then((v) => !cancelled && setApiView(v))
       .catch(() => !cancelled && setApiView(null));
-    return () => {
+    const handleDeleteWorkspace = async () => {
+    if (deleteConfirmText.trim().toLowerCase() !== workspaceId.toLowerCase()) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await authService.deleteWorkspace(workspaceId);
+      if (typeof window !== "undefined") {
+        window.location.href = "/portal";
+      }
+    } catch (e: unknown) {
+      setDeleteError(e instanceof Error ? e.message : String(e));
+      setDeleting(false);
+    }
+  };
+
+  return () => {
       cancelled = true;
     };
   }, [workspaceId]);
@@ -101,6 +121,21 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeleteWorkspace = async () => {
+    if (deleteConfirmText.trim().toLowerCase() !== workspaceId.toLowerCase()) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await authService.deleteWorkspace(workspaceId);
+      if (typeof window !== "undefined") {
+        window.location.href = "/portal";
+      }
+    } catch (e: unknown) {
+      setDeleteError(e instanceof Error ? e.message : String(e));
+      setDeleting(false);
     }
   };
 
@@ -201,6 +236,70 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
           </fieldset>
         </div>
       </Panel>
+
+      <div className="rounded-2xl border border-red-500/30 bg-red-500/5 p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-semibold text-red-400">Vùng nguy hiểm — Xóa doanh nghiệp</h3>
+            <p className="mt-1 text-xs text-ink-mute">
+              Xóa vĩnh viễn doanh nghiệp <code className="font-mono text-ink">{workspaceId}</code> khỏi tài khoản chủ sở hữu, gỡ cấu hình và dữ liệu cục bộ. Hành động này không thể hoàn tác.
+            </p>
+          </div>
+          {!showDeleteConfirm && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowDeleteConfirm(true);
+                setDeleteConfirmText("");
+                setDeleteError(null);
+              }}
+              className="shrink-0 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20"
+            >
+              Xóa doanh nghiệp
+            </button>
+          )}
+        </div>
+
+        {showDeleteConfirm && (
+          <div className="mt-4 space-y-3 border-t border-red-500/20 pt-4">
+            {deleteError && <Notice kind="error" onClose={() => setDeleteError(null)}>{deleteError}</Notice>}
+            <p className="text-xs text-ink-soft">
+              Nhập chính xác mã doanh nghiệp <strong className="font-mono text-ink">{workspaceId}</strong> để xác nhận xóa:
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder={workspaceId}
+                aria-label="Xác nhận mã doanh nghiệp cần xóa"
+                className={`${inputClass} sm:max-w-xs font-mono`}
+                disabled={deleting}
+              />
+              <button
+                type="button"
+                disabled={deleting || deleteConfirmText.trim().toLowerCase() !== workspaceId.toLowerCase()}
+                onClick={handleDeleteWorkspace}
+                className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {deleting ? "Đang xóa..." : "Xác nhận xóa vĩnh viễn"}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => {
+                  setShowDeleteConfirm(false);
+                  setDeleteConfirmText("");
+                  setDeleteError(null);
+                }}
+                className="rounded-lg border border-edgeHair px-3.5 py-2 text-xs font-medium text-ink-soft hover:border-edgeStrong"
+              >
+                Hủy
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

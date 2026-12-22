@@ -319,4 +319,26 @@ export const authService = {
 
     return await response.json();
   },
+
+  async deleteWorkspace(workspaceId: string): Promise<{ deleted: boolean; workspace_id: string }> {
+    const token = this.getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(
+      `${ENV.API_BASE_URL}/api/v1/workspaces/${encodeURIComponent(workspaceId.trim().toLowerCase())}`,
+      {
+        method: "DELETE",
+        headers,
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(await parseApiError(response, "Xóa doanh nghiệp thất bại"));
+    }
+
+    return await response.json();
+  },
 };

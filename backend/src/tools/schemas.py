@@ -146,7 +146,13 @@ def build_arg_models(meta: BusinessMeta) -> dict[Endpoint, type[BaseModel]]:
             location_id=_location_field(meta.locations),
             delivery_address=(
                 str | None,
-                Field(None, description="Địa chỉ giao hàng (bắt buộc khi fulfillment='delivery')"),
+                Field(
+                    None,
+                    description=(
+                        "Địa chỉ giao hàng nguyên văn đúng như khách cung cấp (bắt buộc khi fulfillment='delivery'); "
+                        "TUYỆT ĐỐI KHÔNG tự thêm hay suy đoán phường, quận, thành phố từ kiến thức bên ngoài"
+                    ),
+                ),
             ),
             scheduled_date=(
                 date | None,

@@ -959,6 +959,32 @@ class AuthService:
                 cursor.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
                 conn.commit()
 
+    def delete_workspace_for_owner(self, user: User, workspace_id: str) -> str:
+        """Verify owner ownership and delete the workspace + its staff bindings from SQLite."""
+        if user.role != UserRole.OWNER:
+            raise ForbiddenError(
+                detail="Quyền truy cập bị từ chối: Chỉ tài khoản Chủ doanh nghiệp (owner) mới có quyền xóa workspace."
+            )
+        ws_id = workspace_id.strip().lower()
+        with self._lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT owner_id FROM workspaces WHERE workspace_id = ?",
+                    (ws_id,),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    raise NotFoundError(detail=f"Workspace '{ws_id}' không tồn tại.")
+                if row["owner_id"] != user.user_id:
+                    raise ForbiddenError(
+                        detail="Quyền truy cập bị từ chối: Bạn chỉ có thể xóa doanh nghiệp do chính mình sở hữu."
+                    )
+                cursor.execute("DELETE FROM user_workspaces WHERE workspace_id = ?", (ws_id,))
+                cursor.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
+                conn.commit()
+        return ws_id
+
     def rollback_registration(self, user_id: str, workspace_id: str | None = None) -> None:
         """Remove user, sessions, and optional workspace records after provisioning failure."""
         with self._lock:

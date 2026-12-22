@@ -33,9 +33,7 @@
         "note": "Đặt trước tối thiểu 12 giờ; có phí theo HLV"
       }
     ],
-    "customer_fields": [
-      "member_code"
-    ],
+    "customer_fields": [],
     "extra_fields": []
   },
   "stock": {

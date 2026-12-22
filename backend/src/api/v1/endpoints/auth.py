@@ -213,3 +213,24 @@ async def create_workspace(
         )
         raise
     return workspace
+
+
+@workspaces_router.delete(
+    "/{workspace_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Delete a workspace owned by the authenticated business owner",
+)
+async def delete_workspace(
+    workspace_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service_dep)],
+) -> dict[str, str | bool]:
+    """Delete a workspace owned by the current owner and clean up its provisioned files."""
+    deleted_id = await asyncio.to_thread(
+        auth_service.delete_workspace_for_owner,
+        user=current_user,
+        workspace_id=workspace_id,
+    )
+    provisioner = WorkspaceProvisioner()
+    await provisioner.deprovision(deleted_id)
+    return {"deleted": True, "workspace_id": deleted_id}

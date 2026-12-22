@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import shutil
 from pathlib import Path
 
 import yaml
@@ -18,6 +20,8 @@ from core.config import (
     load_agent_config,
     workspace_config_dir,
 )
+
+logger = logging.getLogger("bizcare.provisioning")
 
 
 class WorkspaceProvisioner:
@@ -111,3 +115,32 @@ class WorkspaceProvisioner:
             )
 
         return ws_dir
+
+    async def deprovision(self, workspace_id: str) -> None:
+        """Remove provisioned workspace config files and local checkpoints (best-effort)."""
+        await asyncio.to_thread(self._cleanup_workspace_files, workspace_id)
+
+    def _cleanup_workspace_files(self, workspace_id: str) -> None:
+        ws_id = workspace_id.strip().lower()
+        if not ws_id or "/" in ws_id or "\\" in ws_id or ".." in ws_id:
+            return
+        ws_dir = workspace_config_dir() / ws_id
+        # Protect repo-tracked mock_apis seed folders (which contain data.json); remove user-provisioned folders.
+        if ws_dir.is_dir() and not (ws_dir / "data.json").exists():
+            shutil.rmtree(ws_dir, ignore_errors=True)
+        # Clean up local LangGraph checkpoints for this workspace if present.
+        try:
+            from core.config import get_settings
+
+            ckpt_dir = Path(get_settings().checkpoint_db_dir) / ws_id
+            if ckpt_dir.is_dir():
+                shutil.rmtree(ckpt_dir, ignore_errors=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping checkpoint cleanup for %s: %s", ws_id, exc)
+        # Best-effort Qdrant collection cleanup (never blocks workspace deletion if Qdrant is offline).
+        try:
+            from services.knowledge.vector_store import QdrantVectorStore
+
+            QdrantVectorStore().delete_collection(ws_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping Qdrant cleanup for %s: %s", ws_id, exc)
