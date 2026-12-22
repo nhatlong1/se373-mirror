@@ -18,6 +18,14 @@ from core.middleware import (
     AccessLogMiddleware,
     RequestIDMiddleware,
 )
+from core.rate_limit import (
+    HEADER_RATELIMIT_LIMIT,
+    HEADER_RATELIMIT_REMAINING,
+    HEADER_RATELIMIT_RESET,
+    HEADER_RETRY_AFTER,
+    RateLimitMiddleware,
+    SlidingWindowRateLimiter,
+)
 
 logger = logging.getLogger("bizcare.main")
 
@@ -64,19 +72,36 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Cross-Origin Resource Sharing middleware
+    # Tiered sliding-window rate limiting middleware (inner to CORS so 429s still carry CORS headers)
+    rate_limiter = SlidingWindowRateLimiter(
+        window_seconds=settings.rate_limit_window_seconds,
+        chat_limit=settings.rate_limit_chat_rpm,
+        auth_limit=settings.rate_limit_auth_rpm,
+        default_limit=settings.rate_limit_default_rpm,
+        enabled=settings.rate_limit_enabled,
+    )
+    app_instance.state.rate_limiter = rate_limiter
+    app_instance.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
+
+    # Logging and correlation middleware
+    app_instance.add_middleware(AccessLogMiddleware)
+    app_instance.add_middleware(RequestIDMiddleware)
+
+    # Cross-Origin Resource Sharing middleware (outermost so error/429 responses include CORS headers)
     app_instance.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=[HEADER_REQUEST_ID],
+        expose_headers=[
+            HEADER_REQUEST_ID,
+            HEADER_RATELIMIT_LIMIT,
+            HEADER_RATELIMIT_REMAINING,
+            HEADER_RATELIMIT_RESET,
+            HEADER_RETRY_AFTER,
+        ],
     )
-
-    # Logging and correlation middleware
-    app_instance.add_middleware(AccessLogMiddleware)
-    app_instance.add_middleware(RequestIDMiddleware)
 
     # Centralized RFC 9457 exception handlers
     register_exception_handlers(app_instance)

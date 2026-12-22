@@ -58,6 +58,19 @@ def setup_test_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    """Start every test with a clean rate-limit window so suites using TestClient stay isolated."""
+    from main import app
+
+    limiter = getattr(app.state, "rate_limiter", None)
+    if limiter is not None:
+        limiter.reset()
+    yield
+    if limiter is not None:
+        limiter.reset()
+
+
+@pytest.fixture(autouse=True)
 def bypass_staff_auth(request):
     """Keep older endpoint tests focused on tickets, not login.
 

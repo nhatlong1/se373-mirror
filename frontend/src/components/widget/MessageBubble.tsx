@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { Check, ChevronDown, ChevronUp, ExternalLink, FileText, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, X } from "lucide-react";
 import { ChatCitation, ChatMessage } from "@/types";
 import { formatMessageTime } from "@/utils";
 
@@ -264,8 +264,16 @@ export function MessageBubble({
   onConfirmAction,
 }: MessageBubbleProps) {
   const [actionDismissed, setActionDismissed] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isUser = message.sender === "user";
   const isSystem = message.sender === "system";
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   if (isSystem) {
     return (
@@ -297,8 +305,30 @@ export function MessageBubble({
     onConfirmAction(label);
   };
 
+  const handleCopy = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(bodyText);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = bodyText;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Clipboard bị chặn trong iframe: bỏ qua nhẹ nhàng
+    }
+  };
+
   return (
-    <div className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
+    <div className={`group flex flex-col ${isUser ? "items-end" : "items-start"}`}>
       {!isUser && assistantName?.trim() && (
         <span className="mb-1 px-1 text-[10.5px] font-semibold tracking-[-0.01em] text-[var(--w-ink-mute)] select-none">
           {assistantName.trim()}
@@ -361,11 +391,34 @@ export function MessageBubble({
           </div>
         )}
       </div>
-      {time && (
-        <span className="mt-1 px-1 text-[9.5px] font-medium tabular-nums text-[var(--w-ink-mute)] select-none">
-          {time}
-        </span>
-      )}
+      <div
+        className={`mt-1 flex items-center gap-1.5 px-1 ${
+          isUser ? "flex-row-reverse" : "flex-row"
+        }`}
+      >
+        {time && (
+          <span className="text-[9.5px] font-medium tabular-nums text-[var(--w-ink-mute)] select-none">
+            {time}
+          </span>
+        )}
+        {bodyText.trim().length > 0 && (
+          <button
+            type="button"
+            onClick={handleCopy}
+            title={copied ? "Đã sao chép" : "Sao chép tin nhắn"}
+            aria-label={copied ? "Đã sao chép tin nhắn" : "Sao chép tin nhắn"}
+            className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-[var(--w-ink-mute)] motion-safe:transition-all hover:bg-[var(--w-surface-subtle)] hover:text-[var(--w-ink-strong)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/40 ${
+              copied ? "opacity-100 text-emerald-500" : "opacity-0 group-hover:opacity-100"
+            }`}
+          >
+            {copied ? (
+              <Check className="h-3 w-3" strokeWidth={2.4} aria-hidden="true" />
+            ) : (
+              <Copy className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+            )}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

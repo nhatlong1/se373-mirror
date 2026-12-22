@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query, status
 from fastapi.responses import StreamingResponse
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from agents.orchestrator import BizCareOrchestrator
 from api.deps import validate_widget_session_id
@@ -48,14 +48,27 @@ router = APIRouter()
 
 WIDGET_SUMMARY_MIN_INPUT_CHARS = 5
 WIDGET_VALID_PHONE_LENGTHS = (10, 11)
+CHAT_MESSAGE_MAX_CHARS = 2000
 
 
 class ChatRequest(BaseSchema):
     """Payload matching frontend ChatRequestPayload."""
 
-    workspace_id: str = Field(..., description="Target tenant workspace ID")
-    session_id: str = Field(..., description="Client session identifier")
-    message: str = Field(..., description="Customer message text")
+    workspace_id: str = Field(..., min_length=1, max_length=64, description="Target tenant workspace ID")
+    session_id: str = Field(..., min_length=1, max_length=128, description="Client session identifier")
+    message: str = Field(
+        ...,
+        min_length=1,
+        max_length=CHAT_MESSAGE_MAX_CHARS,
+        description="Customer message text (bounded to protect LLM token budget)",
+    )
+
+    @field_validator("message")
+    @classmethod
+    def _reject_blank_message(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Tin nhắn không được để trống.")
+        return value
 
 
 class ChatCitation(BaseSchema):

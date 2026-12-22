@@ -136,6 +136,33 @@ class Settings(BaseSchema):
         description="Allowed CORS origin domains.",
     )
 
+    # Rate Limiting (sliding window per client IP)
+    rate_limit_enabled: bool = Field(
+        default=True,
+        description="Enable in-memory sliding-window rate limiting middleware.",
+    )
+    rate_limit_window_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=3600,
+        description="Sliding-window duration in seconds for rate limits.",
+    )
+    rate_limit_chat_rpm: int = Field(
+        default=20,
+        ge=1,
+        description="Maximum LLM chat requests per window per client IP.",
+    )
+    rate_limit_auth_rpm: int = Field(
+        default=15,
+        ge=1,
+        description="Maximum auth login/register requests per window per client IP.",
+    )
+    rate_limit_default_rpm: int = Field(
+        default=120,
+        ge=1,
+        description="Maximum general API requests per window per client IP.",
+    )
+
     # OpenAPI and Swagger documentation endpoints
     docs_url: str | None = Field(
         default="/docs",
@@ -407,6 +434,11 @@ def load_settings() -> Settings:
         "host": _env("APP_HOST", allow_empty=True),
         "port": _env("APP_PORT", "PORT", allow_empty=True),
         "cors_origins": _env("APP_CORS_ORIGINS", "CORS_ORIGINS", allow_empty=True),
+        "rate_limit_enabled": _env("RATE_LIMIT_ENABLED", allow_empty=True),
+        "rate_limit_window_seconds": _env("RATE_LIMIT_WINDOW_SECONDS", allow_empty=True),
+        "rate_limit_chat_rpm": _env("RATE_LIMIT_CHAT_RPM", allow_empty=True),
+        "rate_limit_auth_rpm": _env("RATE_LIMIT_AUTH_RPM", allow_empty=True),
+        "rate_limit_default_rpm": _env("RATE_LIMIT_DEFAULT_RPM", allow_empty=True),
         "docs_url": os.getenv("DOCS_URL"),
         "redoc_url": os.getenv("REDOC_URL"),
         "openapi_url": os.getenv("OPENAPI_URL"),
