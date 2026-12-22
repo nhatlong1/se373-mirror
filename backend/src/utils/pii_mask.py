@@ -749,10 +749,9 @@ def _clean_and_resolve_spans(text: str, spans):
             if not _DOB_CONTEXT_RE.search(preceding):
                 continue
 
-        # Đường dẫn công khai (URL tài liệu, website cửa hàng) không phải PII trừ khi chứa token/secret.
-        if s.label == "private_url":
-            if _PUBLIC_URL_RE.match(span_text) and not _URL_SECRET_PARAM_RE.search(span_text):
-                continue
+        # Public URLs (KB docs, shop website) are not PII unless they carry secret query params
+        if s.label == "private_url" and _PUBLIC_URL_RE.match(span_text) and not _URL_SECRET_PARAM_RE.search(span_text):
+            continue
 
         # Tên người trong tiếng Việt phải có ký tự viết hoa; danh từ thường / đại từ xưng hô không phải tên riêng
         if s.label == "private_person":
@@ -821,9 +820,9 @@ def _clean_and_resolve_spans(text: str, spans):
                     text[max(0, start - 35) : min(len(text), end + 25)]
                 ):
                     continue
-            elif lbl == "other_pii":
-                if len(clean_digits) < 9 or _CURRENCY_TRAILING_RE.match(text[end : end + 10]):
-                    continue
+            # Ignore short numbers (<9 digits) or currency amounts misclassified as generic PII
+            elif lbl == "other_pii" and (len(clean_digits) < 9 or _CURRENCY_TRAILING_RE.match(text[end : end + 10])):
+                continue
 
             cleaned.append(PredictedSpan(start, end, lbl, s.score))
         else:

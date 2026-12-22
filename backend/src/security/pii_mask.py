@@ -549,9 +549,13 @@ def scan_for_unmasked_sensitive_data(data: Any) -> list[str]:
     elif isinstance(data, dict):
         for k, v in data.items():
             key_lower = str(k).lower()
-            if any(s in key_lower for s in ("access_token", "api_key", "secret", "private_key")):
-                if isinstance(v, str) and not v.startswith("["):
-                    violations.append(f"Unmasked SECRET in key '{k}': '{v[:10]}...'")
+            # Flag any unmasked string stored under a secret-like key name regardless of value length
+            if (
+                any(s in key_lower for s in ("access_token", "api_key", "secret", "private_key"))
+                and isinstance(v, str)
+                and not v.startswith("[")
+            ):
+                violations.append(f"Unmasked SECRET in key '{k}': '{v[:10]}...'")
             if isinstance(v, str):
                 _check_text(v)
             else:

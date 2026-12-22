@@ -352,8 +352,6 @@ export function DocumentListView({
                   );
                   const activeOp = latestOpsByDocId?.[doc.doc_id];
                   const canCancel = Boolean(activeOp && isActiveOperationStatus(activeOp.status));
-                  const targetVer = doc.active_version || doc.latest_version || 1;
-                  const latestVer = doc.latest_version || targetVer;
                   const stageText = formatPortalStageLabel(resolved.stage);
 
                   return (
