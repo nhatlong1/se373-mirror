@@ -1,6 +1,7 @@
 """Run one business's simulated API: python -m mock_apis <workspace> [--port N] [--reset] [--without g1,g2]."""
 
 import argparse
+from datetime import datetime
 
 import uvicorn
 from business_api.contract import Capability
@@ -22,6 +23,11 @@ parser.add_argument(
 )
 parser.add_argument("--reset", action="store_true", help="Nạp lại data.json trước khi chạy")
 parser.add_argument(
+    "--frozen-clock",
+    action="store_true",
+    help="Giữ nguyên giờ giả lập cố định trong data.json thay vì đồng bộ theo giờ hiện tại",
+)
+parser.add_argument(
     "--without",
     default="",
     help=f"Giả lập tiệm KHÔNG cài các nhóm này (bỏ khỏi /meta), cách nhau dấu phẩy: {', '.join(Capability)}",
@@ -35,6 +41,8 @@ if unknown:
 store = Store(args.workspace, args.db)
 if args.reset:
     store.reset()
+if not args.frozen_clock:
+    store.load({"now": datetime.now(store.now.tzinfo).replace(microsecond=0).isoformat()})
 if groups:
     store.meta = drop_capabilities(store.meta, groups)
 uvicorn.run(

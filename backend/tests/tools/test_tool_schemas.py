@@ -117,7 +117,7 @@ def test_values_from_meta_become_enums():
     ("meta_obj", "required"),
     [
         (SPA, {"phone", "full_name"}),
-        (meta("iron-viet-fitness"), {"phone", "member_code"}),
+        (meta("iron-viet-fitness"), {"phone"}),
     ],
 )
 def test_customer_fields_follow_meta(meta_obj, required):
@@ -127,7 +127,8 @@ def test_customer_fields_follow_meta(meta_obj, required):
 
 def test_descriptions_use_each_business_wording_and_point_to_the_right_tool():
     gym = tools_for(meta("iron-viet-fitness"))
-    assert "mã hội viên" in gym["create_booking"].description
+    assert "Cần: SĐT;" in gym["create_booking"].description
+    assert "mã hội viên" not in gym["create_booking"].description
     assert "BKS001" in gym["get_booking"].description
     florist = tools_for(meta("moc-mien-florist"))
     assert "đơn hoa" in florist["get_order"].description
