@@ -1,7 +1,7 @@
 "use client";
-import { Check } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   CHANNEL_LABELS_VI,
   PRIORITY_LABELS_VI,
@@ -190,6 +190,8 @@ export function TicketDetailView({
   onTransition,
   onReply,
 }: TicketDetailViewProps) {
+  const [phoneCopied, setPhoneCopied] = useState(false);
+
   if (isLoading && !detailResponse) {
     return (
       <div
@@ -228,9 +230,23 @@ export function TicketDetailView({
   const channel = channelLabel(ticket.channel);
   const categoryLabel = formatCategoryLabel(ticket.category);
   const phone = ticket.customer_phone || ticket.verified_customer_info?.customer_phone || "—";
+  const hasCallablePhone = Boolean(phone && phone !== "—" && !phone.includes("x"));
   const order = ticket.related_order_or_booking || ticket.verified_customer_info?.order_or_booking || null;
   const customerName = ticket.verified_customer_info?.customer_name ?? "—";
+  const customerEmail =
+    (ticket.verified_customer_info as Record<string, string | undefined> | undefined)?.customer_email ?? null;
   const history = ticket.history ?? [];
+
+  const handleCopyPhone = async () => {
+    if (!hasCallablePhone) return;
+    try {
+      await navigator.clipboard.writeText(phone);
+      setPhoneCopied(true);
+      setTimeout(() => setPhoneCopied(false), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
 
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
@@ -402,8 +418,31 @@ export function TicketDetailView({
                   label="Số điện thoại"
                   value={
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="font-mono text-[12px] tabular-nums">{phone}</span>
-                      <Check className="h-3.5 w-3.5 shrink-0 text-status-success" strokeWidth={2.5} aria-hidden="true" />
+                      {hasCallablePhone ? (
+                        <a
+                          href={`tel:${phone}`}
+                          className="font-mono text-[12px] tabular-nums text-accent-ink underline-offset-2 hover:underline"
+                        >
+                          {phone}
+                        </a>
+                      ) : (
+                        <span className="font-mono text-[12px] tabular-nums">{phone}</span>
+                      )}
+                      {hasCallablePhone && (
+                        <button
+                          type="button"
+                          onClick={handleCopyPhone}
+                          title={phoneCopied ? "Đã sao chép SĐT" : "Sao chép SĐT"}
+                          aria-label={phoneCopied ? "Đã sao chép SĐT" : "Sao chép SĐT"}
+                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-mute transition-colors hover:bg-surface-subtle hover:text-ink"
+                        >
+                          {phoneCopied ? (
+                            <Check className="h-3.5 w-3.5 text-status-success" strokeWidth={2.4} aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
                     </span>
                   }
                 />
@@ -413,9 +452,10 @@ export function TicketDetailView({
                   mono={Boolean(order)}
                 />
                 <PropertyRow label="Tên khách hàng" value={customerName} />
+                {customerEmail && <PropertyRow label="Email" value={customerEmail} />}
               </dl>
               <p className="pt-0.5 text-[11px] leading-relaxed text-ink-mute">
-                Thông tin nhạy cảm đã được che.
+                Thông tin liên hệ chỉ hiển thị cho nhân viên đã đăng nhập.
               </p>
             </div>
 
