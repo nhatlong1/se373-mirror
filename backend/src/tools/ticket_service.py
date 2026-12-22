@@ -135,9 +135,7 @@ def staff_replies(ticket: Ticket) -> list[dict]:
     return [
         {"at": entry.at.isoformat(), "text": mask_customer_reply((entry.note or "").strip())}
         for entry in ticket.history
-        if entry.actor == Actor.STAFF
-        and entry.action in CUSTOMER_VISIBLE_ACTIONS
-        and (entry.note or "").strip()
+        if entry.actor == Actor.STAFF and entry.action in CUSTOMER_VISIBLE_ACTIONS and (entry.note or "").strip()
     ]
 
 
@@ -201,10 +199,14 @@ class TicketService:
         *,
         entities: dict[str, str] | None = None,
         channel: Channel | None = None,
+        customer_name: str | None = None,
+        customer_email: str | None = None,
     ) -> ToolResult:
         """`entities` (UC-01's extraction) and `channel` come from code, never from the LLM.
         Without an explicit channel it is the conversation's (a Messenger conversation id -> MESSENGER)."""
         entities = {k: v for k, v in (entities or {}).items() if v and k != "phone"}
+        clean_name = (customer_name or "").strip() or None
+        clean_email = (customer_email or "").strip() or (entities.get("email") or "").strip() or None
         problems = check_ticket(draft)
         if problems:
             return ticket_result(
@@ -219,6 +221,12 @@ class TicketService:
             ticket = self._follow_up(old, draft, now)
             # keep what was already known, add what is new
             ticket.entities = {**entities, **ticket.entities}
+            info = dict(ticket.verified_customer_info or {})
+            if clean_name:
+                info["customer_name"] = clean_name
+            if clean_email:
+                info["customer_email"] = clean_email
+            ticket.verified_customer_info = info
             self.store.save(ticket)
             return ticket_result(
                 "done",
@@ -227,6 +235,14 @@ class TicketService:
                 "customer this ticket id.",
                 data={"ticket": ticket_view(ticket), "deduplicated": True},
             )
+        verified_info: dict[str, str | None] = {
+            "customer_phone": mask_phone(phone),
+            "related_order_or_booking": draft.related_order_or_booking,
+        }
+        if clean_name:
+            verified_info["customer_name"] = clean_name
+        if clean_email:
+            verified_info["customer_email"] = clean_email
         ticket = Ticket(
             **draft.model_dump(),
             ticket_id=self.store.new_ticket_id(),
@@ -234,10 +250,7 @@ class TicketService:
             customer_ref=phone,
             conversation_id=ctx.conversation_id,
             run_id=ctx.run_id,
-            verified_customer_info={
-                "customer_phone": mask_phone(phone),
-                "related_order_or_booking": draft.related_order_or_booking,
-            },
+            verified_customer_info=verified_info,
             created_at=now,
             updated_at=now,
             history=[HistoryEntry(at=now, actor=Actor.AGENT, action="created")],
@@ -304,11 +317,16 @@ class TicketService:
         phone: str,
         note: str | None = None,
         status: TicketStatus | None = None,
+        *,
+        customer_name: str | None = None,
+        customer_email: str | None = None,
     ) -> ToolResult:
         ticket = self._customer_ticket(ctx.workspace_id, ticket_id, phone)
         if ticket is None:
             return ticket_result("not_found", NOT_FOUND)
-        if not (note and note.strip()) and status is None:
+        clean_name = (customer_name or "").strip() or None
+        clean_email = (customer_email or "").strip() or None
+        if not (note and note.strip()) and status is None and not clean_name and not clean_email:
             return ticket_result("invalid_args", "Give a note (what the customer added) or a status.")
         closed = ticket.status == TicketStatus.CLOSED
         if status is not None:
@@ -334,6 +352,13 @@ class TicketService:
         before = ticket.status
         if note and note.strip():
             self._add_note(ticket, note, Actor.AGENT, now)
+        if clean_name or clean_email:
+            info = dict(ticket.verified_customer_info or {})
+            if clean_name:
+                info["customer_name"] = clean_name
+            if clean_email:
+                info["customer_email"] = clean_email
+            ticket.verified_customer_info = info
         if status is not None and status != ticket.status:
             self._set_status(ticket, status, Actor.AGENT, now)
         self.store.save(ticket)
@@ -398,9 +423,7 @@ class TicketService:
         # mask identifiers that must never be stored or echoed (phone / email / CCCD / card).
         text = mask_customer_reply(message.strip())
         ticket = ticket.model_copy(deep=True)
-        ticket.history.append(
-            HistoryEntry(at=now, actor=Actor.STAFF, action="replied", note=text)
-        )
+        ticket.history.append(HistoryEntry(at=now, actor=Actor.STAFF, action="replied", note=text))
         ticket.updated_at = now
 
         note: Notification | None = None
@@ -410,9 +433,7 @@ class TicketService:
             except TicketStoreUnavailable as err:  # the reply itself is still saved
                 logger.error("Could not queue the customer reply: %s", err)
             else:
-                outcome = f"{note.status} via {note.channel}" + (
-                    f" ({note.reason})" if note.reason else ""
-                )
+                outcome = f"{note.status} via {note.channel}" + (f" ({note.reason})" if note.reason else "")
                 ticket.history.append(
                     HistoryEntry(
                         at=now,

@@ -72,8 +72,14 @@ TICKET_TOOLS = ("create_ticket", "get_ticket", "list_tickets", "update_ticket")
 
 def build_ticket_tools(ctx: TurnContext, tickets: TicketService) -> list[BaseTool]:
     def create(args: CreateTicketArgs) -> ToolResult:
-        draft = TicketDraft.model_validate(args.model_dump(exclude={"phone"}))
-        return tickets.create_ticket(ctx, args.phone, draft)
+        draft = TicketDraft.model_validate(args.model_dump(exclude={"phone", "customer_name", "customer_email"}))
+        return tickets.create_ticket(
+            ctx,
+            args.phone,
+            draft,
+            customer_name=args.customer_name,
+            customer_email=args.customer_email,
+        )
 
     def get(args: GetTicketArgs) -> ToolResult:
         return tickets.get_ticket(ctx, args.ticket_id, args.phone)
@@ -82,7 +88,15 @@ def build_ticket_tools(ctx: TurnContext, tickets: TicketService) -> list[BaseToo
         return tickets.list_tickets(ctx, args.phone, args.status, args.related_order_or_booking)
 
     def update(args: UpdateTicketArgs) -> ToolResult:
-        return tickets.update_ticket(ctx, args.ticket_id, args.phone, args.note, args.status)
+        return tickets.update_ticket(
+            ctx,
+            args.ticket_id,
+            args.phone,
+            args.note,
+            args.status,
+            customer_name=args.customer_name,
+            customer_email=args.customer_email,
+        )
 
     handlers = {
         "create_ticket": create,
