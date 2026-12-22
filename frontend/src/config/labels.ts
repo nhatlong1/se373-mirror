@@ -77,6 +77,7 @@ export const SEVERITY_LABELS: Record<string, string> = {
 export const WORKSPACE_LABELS: Record<string, string> = {
   "moc-mien-florist": "Mộc Miên Florist",
   "iron-viet-fitness": "Iron Việt Fitness",
+  "an-nhien-clinic": "An Nhiên Skin Clinic",
 };
 
 export function workspaceLabel(id?: string | null): string {

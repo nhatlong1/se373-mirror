@@ -1,0 +1,51 @@
+workspace_id: an-nhien-clinic
+name: An Nhiên Skin Clinic
+booking_code_prefix: KH
+request_code_prefix: YC
+low_stock_at: 3
+
+booking_rules:
+  kham-da:
+    min_hours_ahead: 2
+    max_days_ahead: 30
+    reschedule_min_hours: 4
+    late_reschedule: approval
+    max_reschedules: 2
+    cancel_free_hours: 4
+    late_cancel_fee_vnd: 0
+    late_cancel_requires_approval: false
+  tri-mun:
+    min_hours_ahead: 4
+    max_days_ahead: 30
+    reschedule_min_hours: 6
+    late_reschedule: approval
+    max_reschedules: 2
+    cancel_free_hours: 6
+    late_cancel_fee_vnd: 100000
+    late_cancel_requires_approval: true
+  laser:
+    min_hours_ahead: 12
+    max_days_ahead: 30
+    reschedule_min_hours: 12
+    late_reschedule: approval
+    max_reschedules: 2
+    cancel_free_hours: 12
+    late_cancel_fee_vnd: 200000
+    late_cancel_requires_approval: true
+
+deposit_refund: null
+
+request_rules:
+  refund:
+    auto_approve_max_vnd: 300000
+    agent_may_promise: false
+  exchange:
+    auto_approve_max_vnd: null
+    agent_may_promise: false
+  discount:
+    auto_approve_max_vnd: null
+    agent_may_promise: false
+
+prohibited_promises:
+  - "Không chẩn đoán bệnh lý da liễu, không kê đơn thuốc uống/bôi kê toa và không cam kết khỏi bệnh 100% thay bác sĩ."
+  - "Không tự hứa hoàn tiền liệu trình, đổi sản phẩm đã mở seal hoặc giảm giá ngoài bảng giá niêm yết."

@@ -1,0 +1,346 @@
+{
+  "now": "2026-12-22T08:00:00+07:00",
+  "customers": [
+    {"phone": "0905111222", "full_name": "Nguyễn Thảo Vy"},
+    {"phone": "0905333444", "full_name": "Trần Quốc Khánh"},
+    {"phone": "0905555666", "full_name": "Lê Ngọc Bích"},
+    {"phone": "0905777888", "full_name": "Phạm Gia Bảo"}
+  ],
+  "orders": [
+    {
+      "code": "AN3001",
+      "status": "delivering",
+      "status_label": "Đang giao hàng",
+      "customer": {"full_name": "Nguyễn Thảo Vy", "phone": "0905111222"},
+      "items": [
+        {"name": "Kem Chống Nắng Phổ Rộng SPF50+ An Nhiên (50ml)", "quantity": 1, "amount_vnd": 490000},
+        {"name": "Sữa Rửa Mặt Dịu Nhẹ pH 5.5 (150ml)", "quantity": 1, "amount_vnd": 320000}
+      ],
+      "total_vnd": 810000,
+      "paid_vnd": 810000,
+      "refunded_vnd": 0,
+      "amount_due_vnd": 0,
+      "payment_status": "paid",
+      "payment_method_label": "Chuyển khoản ngân hàng",
+      "fulfillment": {
+        "type": "delivery",
+        "scheduled_date": "2026-12-22",
+        "window_label": "14:00–17:00",
+        "address": "25 Bạch Đằng, quận Hải Châu, TP. Đà Nẵng",
+        "location_id": "DN01"
+      }
+    },
+    {
+      "code": "AN3002",
+      "status": "pending",
+      "status_label": "Chờ xác nhận",
+      "customer": {"full_name": "Trần Quốc Khánh", "phone": "0905333444"},
+      "items": [
+        {"name": "Serum Niacinamide 10% + Zinc 1% (30ml)", "quantity": 1, "amount_vnd": 560000}
+      ],
+      "total_vnd": 560000,
+      "paid_vnd": 0,
+      "refunded_vnd": 0,
+      "amount_due_vnd": 560000,
+      "payment_status": "unpaid",
+      "payment_method_label": "Thanh toán khi nhận hàng (COD)",
+      "fulfillment": {
+        "type": "pickup",
+        "scheduled_date": "2026-12-23",
+        "window_label": "09:00–12:00",
+        "location_id": "DN02"
+      }
+    },
+    {
+      "code": "AN3003",
+      "status": "completed",
+      "status_label": "Đã hoàn tất",
+      "customer": {"full_name": "Lê Ngọc Bích", "phone": "0905555666"},
+      "items": [
+        {"name": "Kem Dưỡng Phục Hồi B5 Ceramide (50ml)", "quantity": 2, "amount_vnd": 960000}
+      ],
+      "total_vnd": 960000,
+      "paid_vnd": 960000,
+      "refunded_vnd": 0,
+      "amount_due_vnd": 0,
+      "payment_status": "paid",
+      "payment_method_label": "Chuyển khoản ngân hàng",
+      "fulfillment": {
+        "type": "delivery",
+        "scheduled_date": "2026-12-18",
+        "window_label": "09:00–12:00",
+        "address": "88 Phan Châu Trinh, quận Hải Châu, TP. Đà Nẵng",
+        "location_id": "DN01"
+      }
+    }
+  ],
+  "bookings": [
+    {
+      "code": "KH2001",
+      "status": "confirmed",
+      "status_label": "Đã xác nhận",
+      "customer": {"full_name": "Nguyễn Thảo Vy", "phone": "0905111222"},
+      "service_id": "kham-da",
+      "schedule_id": "KHAM-DN01",
+      "service_label": "Khám bác sĩ da liễu & soi da",
+      "start_at": "2026-12-24T09:00:00+07:00",
+      "end_at": "2026-12-24T09:45:00+07:00",
+      "location_id": "DN01",
+      "resource_id": "BS01",
+      "resource_name": "BS. CK1 Trần Minh Thư",
+      "details": {"Tình trạng da cần tư vấn": "mun", "Lần khám": "lan-dau"},
+      "reschedule_count": 0
+    },
+    {
+      "code": "KH2002",
+      "status": "confirmed",
+      "status_label": "Đã xác nhận",
+      "customer": {"full_name": "Lê Ngọc Bích", "phone": "0905555666"},
+      "service_id": "laser",
+      "schedule_id": "LASER-DN01",
+      "service_label": "Liệu trình Laser trẻ hoá / mờ thâm nám",
+      "start_at": "2026-12-25T14:00:00+07:00",
+      "end_at": "2026-12-25T15:00:00+07:00",
+      "location_id": "DN01",
+      "resource_id": "BS01",
+      "resource_name": "BS. CK1 Trần Minh Thư",
+      "details": {"Tình trạng da cần tư vấn": "nam-tan-nhang", "Lần khám": "tai-kham"},
+      "reschedule_count": 0
+    },
+    {
+      "code": "KH2003",
+      "status": "confirmed",
+      "status_label": "Đã xác nhận",
+      "customer": {"full_name": "Phạm Gia Bảo", "phone": "0905777888"},
+      "service_id": "tri-mun",
+      "schedule_id": "MUN-DN02",
+      "service_label": "Liệu trình lấy nhân mụn chuẩn y khoa",
+      "start_at": "2026-12-23T15:30:00+07:00",
+      "end_at": "2026-12-23T16:30:00+07:00",
+      "location_id": "DN02",
+      "resource_id": "KTV01",
+      "resource_name": "KTV Nguyễn Ngọc Ánh",
+      "details": {"Tình trạng da cần tư vấn": "mun", "Lần khám": "lan-dau"},
+      "reschedule_count": 0
+    }
+  ],
+  "requests": [],
+  "products": [
+    {
+      "sku": "DV-KHAM",
+      "name": "Khám Bác Sĩ Da Liễu & Soi Da VISIA",
+      "unit": "lần",
+      "price_vnd": 250000,
+      "lead_time_hours": 2,
+      "search_terms": "khám da liễu soi da visia bác sĩ tư vấn dịch vụ",
+      "category": "dich-vu-kham",
+      "description": "Khám trực tiếp cùng bác sĩ chuyên khoa da liễu và phân tích da đa tầng VISIA (45 phút); miễn phí khám nếu đăng ký liệu trình trong ngày",
+      "stock": {"DN01": 99, "DN02": 99}
+    },
+    {
+      "sku": "DV-MUN",
+      "name": "Liệu Trình Lấy Nhân Mụn Chuẩn Y Khoa + Chiếu Đèn LED",
+      "unit": "buổi",
+      "price_vnd": 450000,
+      "lead_time_hours": 4,
+      "search_terms": "lấy nhân mụn trị mụn chiếu đèn led sinh học y khoa",
+      "category": "dich-vu-kham",
+      "description": "Làm sạch sâu, lấy nhân mụn vô khuẩn 1 lần dụng cụ, đắp mặt nạ phục hồi và chiếu ánh sáng sinh học LED giảm viêm (60 phút)",
+      "stock": {"DN01": 99, "DN02": 99}
+    },
+    {
+      "sku": "DV-PEEL",
+      "name": "Peel Da Sinh Học Tái Tạo Bề Mặt (BHA/AHA)",
+      "unit": "buổi",
+      "price_vnd": 890000,
+      "lead_time_hours": 4,
+      "search_terms": "peel da sinh học bha aha mờ thâm mụn sáng da",
+      "category": "dich-vu-kham",
+      "description": "Peel da chuẩn y khoa theo nồng độ bác sĩ chỉ định giúp giảm thâm mụn, thông thoáng lỗ chân lông",
+      "stock": {"DN01": 99, "DN02": 99}
+    },
+    {
+      "sku": "DV-LASER",
+      "name": "Liệu Trình Laser Pico Trẻ Hoá & Mờ Thâm Nám",
+      "unit": "buổi",
+      "price_vnd": 1800000,
+      "lead_time_hours": 12,
+      "search_terms": "laser pico trẻ hoá mờ thâm nám tàn nhang sắc tố",
+      "category": "dich-vu-kham",
+      "description": "Điều trị sắc tố, thâm mụn và trẻ hoá da bằng Laser Pico do bác sĩ chuyên khoa trực tiếp thực hiện (60 phút)",
+      "stock": {"DN01": 99, "DN02": 99}
+    },
+    {
+      "sku": "SRM01",
+      "name": "Sữa Rửa Mặt Dịu Nhẹ pH 5.5 (150ml)",
+      "unit": "chai",
+      "price_vnd": 320000,
+      "lead_time_hours": 0,
+      "search_terms": "sữa rửa mặt dịu nhẹ da nhạy cảm da mụn ph 5.5 làm sạch",
+      "category": "lam-sach",
+      "description": "Không chứa xà phòng và hương liệu, phù hợp da nhạy cảm, da mụn và da sau liệu trình",
+      "stock": {"DN01": 24, "DN02": 16}
+    },
+    {
+      "sku": "TT01",
+      "name": "Nước Tẩy Trang Micellar Cho Da Nhạy Cảm (250ml)",
+      "unit": "chai",
+      "price_vnd": 290000,
+      "lead_time_hours": 0,
+      "search_terms": "nước tẩy trang micellar làm sạch dịu nhẹ da nhạy cảm",
+      "category": "lam-sach",
+      "description": "Làm sạch kem chống nắng và bụi mịn mà không gây khô căng hay kích ứng",
+      "stock": {"DN01": 20, "DN02": 14}
+    },
+    {
+      "sku": "KCN01",
+      "name": "Kem Chống Nắng Phổ Rộng SPF50+ PA++++ (50ml)",
+      "unit": "tuýp",
+      "price_vnd": 490000,
+      "lead_time_hours": 0,
+      "search_terms": "kem chống nắng phổ rộng spf50 da dầu mụn bảo vệ da",
+      "category": "chong-nang",
+      "description": "Kết cấu mỏng nhẹ không gây bít tắc lỗ chân lông, bảo vệ tối ưu khỏi tia UVA/UVB và ánh sáng xanh",
+      "stock": {"DN01": 30, "DN02": 18}
+    },
+    {
+      "sku": "KCN02",
+      "name": "Kem Chống Nắng Vật Lý Thuần Cho Da Sau Laser (50ml)",
+      "unit": "tuýp",
+      "price_vnd": 580000,
+      "lead_time_hours": 0,
+      "search_terms": "kem chống nắng vật lý da nhạy cảm sau laser peel bà bầu",
+      "category": "chong-nang",
+      "description": "100% màng lọc khoáng Zinc Oxide dịu nhẹ, an toàn cho da nhạy cảm và da đang phục hồi sau peel/laser",
+      "stock": {"DN01": 15, "DN02": 10}
+    },
+    {
+      "sku": "SER01",
+      "name": "Serum Niacinamide 10% + Zinc 1% (30ml)",
+      "unit": "chai",
+      "price_vnd": 560000,
+      "lead_time_hours": 0,
+      "search_terms": "serum niacinamide zinc kiềm dầu thu nhỏ lỗ chân lông thâm mụn",
+      "category": "dac-tri",
+      "description": "Hỗ trợ kiềm dầu, làm dịu nốt mụn viêm và làm sáng đều màu da",
+      "stock": {"DN01": 18, "DN02": 12}
+    },
+    {
+      "sku": "SER02",
+      "name": "Serum Azelaic Acid 10% Giảm Thâm Đỏ (30ml)",
+      "unit": "chai",
+      "price_vnd": 640000,
+      "lead_time_hours": 0,
+      "search_terms": "serum azelaic acid thâm đỏ mụn ẩn da nhạy cảm",
+      "category": "dac-tri",
+      "description": "Giảm thâm đỏ sau mụn, hỗ trợ kiểm soát mụn ẩn dịu nhẹ",
+      "stock": {"DN01": 12, "DN02": 8}
+    },
+    {
+      "sku": "SER03",
+      "name": "Serum Vitamin C 15% + Ferulic Chống Oxy Hoá (30ml)",
+      "unit": "chai",
+      "price_vnd": 790000,
+      "lead_time_hours": 0,
+      "search_terms": "serum vitamin c sáng da mờ nám chống lão hoá",
+      "category": "dac-tri",
+      "description": "Hỗ trợ làm sáng da, mờ đốm nâu và tăng hiệu quả chống nắng khi dùng buổi sáng",
+      "stock": {"DN01": 10, "DN02": 6}
+    },
+    {
+      "sku": "KD01",
+      "name": "Kem Dưỡng Phục Hồi B5 Ceramide (50ml)",
+      "unit": "tuýp",
+      "price_vnd": 480000,
+      "lead_time_hours": 0,
+      "search_terms": "kem dưỡng phục hồi b5 ceramide cấp ẩm dịu da sau laser",
+      "category": "phuc-hoi",
+      "description": "Panthenol 5% kết hợp Ceramide NP phục hồi hàng rào bảo vệ da, giảm khô bong tróc",
+      "stock": {"DN01": 25, "DN02": 15}
+    },
+    {
+      "sku": "KD02",
+      "name": "Gel Dưỡng Ẩm Không Dầu Cho Da Mụn (50ml)",
+      "unit": "hũ",
+      "price_vnd": 410000,
+      "lead_time_hours": 0,
+      "search_terms": "gel dưỡng ẩm da dầu mụn không bít tắc cấp nước",
+      "category": "phuc-hoi",
+      "description": "Cấp ẩm tức thì dạng gel thấm nhanh, không gây bóng nhờn cho da dầu mụn",
+      "stock": {"DN01": 22, "DN02": 14}
+    },
+    {
+      "sku": "MN01",
+      "name": "Hộp 5 Mặt Nạ Giấy Phục Hồi HA + B5",
+      "unit": "hộp",
+      "price_vnd": 260000,
+      "lead_time_hours": 0,
+      "search_terms": "mặt nạ giấy phục hồi cấp ẩm ha b5 dịu da",
+      "category": "phuc-hoi",
+      "description": "Làm dịu tức thì làn da đỏ rát sau nắng hoặc sau lấy nhân mụn/peel",
+      "stock": {"DN01": 35, "DN02": 20}
+    }
+  ],
+  "schedule": [
+    {
+      "id": "KHAM-DN01",
+      "service_id": "kham-da",
+      "label": "Khám bác sĩ da liễu & soi da",
+      "weekdays": [0, 1, 2, 3, 4, 5, 6],
+      "times": ["09:00", "10:00", "14:00", "15:30", "17:00"],
+      "duration_minutes": 45,
+      "capacity": 1,
+      "location_id": "DN01",
+      "resource_id": "BS01",
+      "resource_name": "BS. CK1 Trần Minh Thư"
+    },
+    {
+      "id": "KHAM-DN02",
+      "service_id": "kham-da",
+      "label": "Khám bác sĩ da liễu & soi da",
+      "weekdays": [0, 1, 2, 3, 4, 5, 6],
+      "times": ["09:30", "11:00", "14:30", "16:00"],
+      "duration_minutes": 45,
+      "capacity": 1,
+      "location_id": "DN02",
+      "resource_id": "BS02",
+      "resource_name": "BS. CK1 Lê Hoàng Nam"
+    },
+    {
+      "id": "MUN-DN01",
+      "service_id": "tri-mun",
+      "label": "Liệu trình lấy nhân mụn chuẩn y khoa",
+      "weekdays": [0, 1, 2, 3, 4, 5, 6],
+      "times": ["09:00", "10:30", "14:00", "15:30", "17:30"],
+      "duration_minutes": 60,
+      "capacity": 2,
+      "location_id": "DN01",
+      "resource_id": "KTV02",
+      "resource_name": "Đội ngũ KTV Hải Châu"
+    },
+    {
+      "id": "MUN-DN02",
+      "service_id": "tri-mun",
+      "label": "Liệu trình lấy nhân mụn chuẩn y khoa",
+      "weekdays": [0, 1, 2, 3, 4, 5, 6],
+      "times": ["09:30", "11:00", "14:00", "15:30", "17:00"],
+      "duration_minutes": 60,
+      "capacity": 2,
+      "location_id": "DN02",
+      "resource_id": "KTV01",
+      "resource_name": "KTV Nguyễn Ngọc Ánh"
+    },
+    {
+      "id": "LASER-DN01",
+      "service_id": "laser",
+      "label": "Liệu trình Laser trẻ hoá / mờ thâm nám",
+      "weekdays": [0, 1, 2, 3, 4, 5],
+      "times": ["10:00", "14:00", "16:00"],
+      "duration_minutes": 60,
+      "capacity": 1,
+      "location_id": "DN01",
+      "resource_id": "BS01",
+      "resource_name": "BS. CK1 Trần Minh Thư"
+    }
+  ]
+}

@@ -15,6 +15,7 @@ const PORT = Number(process.env.PORT) || 5500;
 const MOCK_APIS = {
   "moc-mien": process.env.MOC_MIEN_API || "http://127.0.0.1:8010",
   "iron-viet": process.env.IRON_VIET_API || "http://127.0.0.1:8001",
+  "an-nhien": process.env.AN_NHIEN_API || "http://127.0.0.1:8020",
 };
 const API_ROUTES = { meta: "/meta", state: "/_admin/state", load: "/_admin/load" };
 
@@ -64,7 +65,7 @@ const server = createServer(async (req, res) => {
     const api = /^\/api\/([a-z-]+)\/(meta|state|load)$/.exec(pathname);
     if (api) return await proxyApi(req, res, api[1], api[2]);
     // Chuyển hướng URL chính sách cũ (/<site>/chinh-sach/...) về SPA tại /<site>/#chinh-sach/<slug>
-    const legacyPolicy = /^\/(moc-mien|iron-viet)\/chinh-sach(?:\/([a-z0-9-]+)\.html|\/)?$/.exec(pathname);
+    const legacyPolicy = /^\/(moc-mien|iron-viet|an-nhien)\/chinh-sach(?:\/([a-z0-9-]+)\.html|\/)?$/.exec(pathname);
     if (legacyPolicy) {
       const slug = legacyPolicy[2] ? `/${legacyPolicy[2]}` : "";
       res.writeHead(302, { Location: `/${legacyPolicy[1]}/#chinh-sach${slug}` });

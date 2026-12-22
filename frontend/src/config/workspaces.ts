@@ -186,6 +186,60 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
       ],
     },
   ],
+  [
+    "an-nhien-clinic",
+    {
+      id: "an-nhien-clinic",
+      displayName: "An Nhiên Skin Clinic",
+      assistantName: "Trợ lý An Nhiên",
+      shortName: "An Nhiên",
+      greeting:
+        "Dạ, An Nhiên Skin Clinic xin chào anh/chị ạ! Em là trợ lý AI của phòng khám, hỗ trợ đặt lịch khám da liễu, tra cứu bảng giá và đặt dược mỹ phẩm chính hãng.",
+      hotline: "0236 3 888 999",
+      hotlineHours: "08:00–20:00",
+      zalo: "0905 888 999",
+      publicKey: "pk_live_an_nhien_clinic_73a91",
+      allowedDomains: [
+        "localhost",
+        "127.0.0.1",
+        "annhienclinic.vn",
+        "demo.bizcare.vn",
+      ],
+      theme: {
+        accent: "#0F766E",
+        accentSoft: "#E6F4F1",
+      },
+      quickMenu: [
+        {
+          id: "an-booking",
+          label: "🩺 Đặt lịch khám & liệu trình",
+          description: "Quy định đặt, đổi và huỷ lịch tại An Nhiên",
+          answer:
+            "Dạ, anh/chị có thể đặt lịch khám bác sĩ da liễu (trước 2 giờ), lấy nhân mụn y khoa (trước 4 giờ) hoặc Laser Pico (trước 12 giờ) ngay trên khung chat. Vui lòng cho em biết ngày giờ, chi nhánh (Hải Châu / Sơn Trà) và tình trạng da cần tư vấn ạ.",
+        },
+        {
+          id: "an-order",
+          label: "🧴 Đặt dược mỹ phẩm chính hãng",
+          description: "Giao tận nơi hoặc nhận tại phòng khám",
+          answer:
+            "Dạ, An Nhiên hỗ trợ đặt trực tiếp sữa rửa mặt, kem chống nắng y khoa, serum và kem phục hồi ngay qua chat (miễn phí giao nội thành Đà Nẵng cho đơn từ 500.000đ). Anh/chị cần tìm dòng sản phẩm nào cứ nhắn em ạ.",
+        },
+        {
+          id: "an-contact",
+          label: "📞 Hotline & Chi nhánh Đà Nẵng",
+          description: "Liên hệ trực tiếp phòng khám",
+          answer:
+            "Dạ, hotline An Nhiên Skin Clinic là 0236 3 888 999 (08:00–20:00 hằng ngày) và Zalo 0905 888 999. Hai chi nhánh: 118 Nguyễn Văn Linh (Hải Châu) và 42 Võ Nguyên Giáp (Sơn Trà), TP. Đà Nẵng ạ.",
+        },
+        {
+          id: "an-support",
+          label: "🙋 Gặp nhân viên (Tạo Ticket)",
+          description: "Chuyển yêu cầu tới điều dưỡng / CSKH phòng khám",
+          action: "open_support_ticket",
+        },
+      ],
+    },
+  ],
 ]);
 
 /** Public profile the owner sets on the portal (S6/S7), returned by /api/chat/widget-config. */

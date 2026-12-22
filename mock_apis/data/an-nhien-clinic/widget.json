@@ -1,0 +1,16 @@
+{
+  "workspace_id": "an-nhien-clinic",
+  "public_key": "pk_live_an_nhien_clinic_73a91",
+  "allowed_domains": [
+    "localhost",
+    "127.0.0.1",
+    "annhienclinic.vn",
+    "demo.bizcare.vn"
+  ],
+  "brand_name": "An Nhiên Skin Clinic",
+  "assistant_name": "Trợ lý An Nhiên",
+  "greeting": "Dạ, An Nhiên Skin Clinic xin chào anh/chị ạ! Em là trợ lý AI của phòng khám, hỗ trợ đặt lịch khám da liễu, tra cứu bảng giá và đặt dược mỹ phẩm chính hãng.",
+  "hotline": "0236 3 888 999",
+  "zalo": "0905 888 999",
+  "widget_theme": "light"
+}

@@ -1,0 +1,111 @@
+{
+  "contract_version": "1.0",
+  "workspace_id": "an-nhien-clinic",
+  "name": "An Nhiên Skin Clinic",
+  "industry": "Phòng khám da liễu và dược mỹ phẩm chính hãng",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "locations": [
+    {
+      "id": "DN01",
+      "name": "Hải Châu",
+      "address": "118 Nguyễn Văn Linh, quận Hải Châu, TP. Đà Nẵng"
+    },
+    {
+      "id": "DN02",
+      "name": "Sơn Trà",
+      "address": "42 Võ Nguyên Giáp, quận Sơn Trà, TP. Đà Nẵng"
+    }
+  ],
+  "max_failed_verifications": 3,
+  "order": {
+    "label": "đơn dược mỹ phẩm",
+    "code_example": "AN3001",
+    "code_hint": "trong tin nhắn xác nhận đơn"
+  },
+  "booking": {
+    "label": "lịch khám da liễu / liệu trình",
+    "code_example": "KH2001",
+    "services": [
+      {
+        "id": "kham-da",
+        "label": "Khám bác sĩ da liễu & soi da",
+        "note": "Đặt trước tối thiểu 2 giờ, tối đa 30 ngày; miễn phí huỷ trước 4 giờ"
+      },
+      {
+        "id": "tri-mun",
+        "label": "Liệu trình lấy nhân mụn chuẩn y khoa",
+        "note": "Đặt trước tối thiểu 4 giờ; miễn phí huỷ trước 6 giờ"
+      },
+      {
+        "id": "laser",
+        "label": "Liệu trình Laser trẻ hoá / mờ thâm nám",
+        "note": "Đặt trước tối thiểu 12 giờ; miễn phí huỷ trước 12 giờ"
+      }
+    ],
+    "customer_fields": [
+      "full_name"
+    ],
+    "extra_fields": [
+      {
+        "name": "skin_concern",
+        "label": "Tình trạng da cần tư vấn",
+        "type": "choice",
+        "required": true,
+        "choices": [
+          "mun",
+          "nam-tan-nhang",
+          "nhay-cam",
+          "lao-hoa",
+          "khac"
+        ],
+        "description": "mun: mụn; nam-tan-nhang: nám/tàn nhang; nhay-cam: da nhạy cảm/kích ứng; lao-hoa: lão hoá; khac: nhu cầu khác"
+      },
+      {
+        "name": "first_visit",
+        "label": "Lần khám",
+        "type": "choice",
+        "required": false,
+        "choices": [
+          "lan-dau",
+          "tai-kham"
+        ],
+        "description": "lan-dau: khám lần đầu; tai-kham: tái khám"
+      }
+    ]
+  },
+  "stock": {
+    "label": "dược mỹ phẩm chính hãng tại phòng khám",
+    "note": "quantity là số lượng thực tế tại từng chi nhánh"
+  },
+  "product": {
+    "label": "dịch vụ khám/liệu trình da liễu và dược mỹ phẩm chính hãng",
+    "note": "Giá niêm yết đã gồm VAT; sản phẩm dược mỹ phẩm hỗ trợ đặt giao tận nơi hoặc nhận tại phòng khám",
+    "categories": [
+      {
+        "id": "dich-vu-kham",
+        "label": "Khám da liễu & Liệu trình"
+      },
+      {
+        "id": "lam-sach",
+        "label": "Sữa rửa mặt & Tẩy trang"
+      },
+      {
+        "id": "chong-nang",
+        "label": "Kem chống nắng y khoa"
+      },
+      {
+        "id": "dac-tri",
+        "label": "Serum & Kem đặc trị"
+      },
+      {
+        "id": "phuc-hoi",
+        "label": "Kem dưỡng phục hồi da"
+      }
+    ]
+  },
+  "request_types": [
+    "refund",
+    "exchange",
+    "discount"
+  ]
+}
