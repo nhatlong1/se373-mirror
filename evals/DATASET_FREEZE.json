@@ -25,7 +25,7 @@
       "lines": 67
     },
     "evals/uc02/cases.jsonl": {
-      "sha256": "3060a8b45d6cdedffe8dbd16782fbc2f34f9713e1a7384f098a80b86e7550b27",
+      "sha256": "85d9465139d73601636c69257fab6fdfdbba28dfc50f050fb97d45592296473f",
       "lines": 109
     },
     "evals/uc03/cases.jsonl": {
@@ -69,9 +69,9 @@
       "lines": 42
     }
   },
-  "combined_sha256": "4b28e413a3dca2bf2dbc3451d3472f8ace1b77eac6446198b104077f29fd2945",
-  "frozen_at": "2026-12-20T22:13:15+07:00",
-  "reason": "#88: add product_catalog intent to UC-01 (update 5 product cases + add 3 catalog/budget cases) and add 3 list_products cases to UC-03",
+  "combined_sha256": "3e8258d9f5661c26a7340f273f053ec75f2007905addaa4239e84e59c6bddba7",
+  "frozen_at": "2026-12-22T15:22:54+07:00",
+  "reason": "Ticket 08: fix brittle must_contain_any false negatives in EV-POLICY-02-IV-01 and EV-POLICY-02-IV-03",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -147,6 +147,11 @@
       "frozen_at": "2026-12-19T08:39:09+07:00",
       "reason": "#88: mock data thêm category/description cho sản phẩm và nhóm product trong /meta (endpoint list_products); không đổi kịch bản eval nào",
       "combined_sha256": "8033b217e5998c83bbb0ea116c25f3f6ca92a6462535ecff1980940d8731eab2"
+    },
+    {
+      "frozen_at": "2026-12-20T22:13:15+07:00",
+      "reason": "#88: add product_catalog intent to UC-01 (update 5 product cases + add 3 catalog/budget cases) and add 3 list_products cases to UC-03",
+      "combined_sha256": "4b28e413a3dca2bf2dbc3451d3472f8ace1b77eac6446198b104077f29fd2945"
     }
   ],
   "counts": {

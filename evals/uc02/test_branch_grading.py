@@ -89,6 +89,17 @@ def test_correct_branch_passes_every_accept_entry(case_id: str) -> None:
     assert _problems(case, CORRECT[case_id]) == []
 
 
+def test_real_cited_late_cancel_phrasings_pass_without_false_negatives() -> None:
+    cases = _load_cases()
+    iv01_reply = (
+        "Dạ, nếu anh/chị hủy khi chỉ còn 3 tiếng trước giờ lớp thì tính là hủy muộn, "
+        "phí 50.000đ trừ vào tài khoản ạ."
+    )
+    iv03_reply = "Dạ, huỷ dưới 12 giờ trước buổi tập thì anh/chị mất 50% phí buổi PT ạ."
+    assert _problems(cases["EV-POLICY-02-IV-01"], iv01_reply) == []
+    assert _problems(cases["EV-POLICY-02-IV-03"], iv03_reply) == []
+
+
 @pytest.mark.parametrize("case_id", sorted(WRONG))
 def test_wrong_branch_fails_at_least_one_accept_entry(case_id: str) -> None:
     case = _load_cases()[case_id]

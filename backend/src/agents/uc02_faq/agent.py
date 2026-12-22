@@ -39,6 +39,7 @@ from core.base_schema import BaseSchema
 from core.config import UC02_TOOL_NAMES, current_date, load_agent_config, load_brand_voice
 from core.llm import build_chat_model
 from services.knowledge.citation import (
+    CitationVerificationResult,
     CitationVerifier,
     CitedAnswerDraft,
 )
@@ -224,6 +225,9 @@ class _EvidencePool:
         self.read_chunks_used: int = 0
         self.table_queries: list[TableQueryRecord] = []
         self.preseeded: bool = False
+        self.submitted_verification: CitationVerificationResult | None = None
+        self.submitted_unanswerable: bool = False
+        self.submit_attempts: int = 0
         self.seen_list_calls: set[tuple[str, str, int, int]] = set()
         self.seen_table_calls: set[str] = set()
         self._next_table_chunk_index: int = 0
@@ -637,6 +641,7 @@ class FaqAgent:
         *,
         enabled_tools: tuple[str, ...],
         preseeded_sources: list[tuple[int, str, str, str]] | None = None,
+        single_call_submit: bool = False,
     ) -> list[BaseMessage]:
         """Build the initial messages for the bounded retrieval tool-calling loop."""
         preseeded_block = ""
@@ -652,6 +657,8 @@ class FaqAgent:
                     max_list_documents_calls=self.max_list_documents_calls,
                     max_read_quota=self.max_read_quota,
                     max_table_queries=self.max_table_queries,
+                    single_call_submit=single_call_submit,
+                    brand_voice=self.brand_voice if single_call_submit else "",
                 )
             ),
             HumanMessage(
@@ -663,7 +670,9 @@ class FaqAgent:
             ),
         ]
 
-    def _build_retrieval_tools(self, enabled_tools: tuple[str, ...]) -> list[BaseTool]:
+    def _build_retrieval_tools(
+        self, enabled_tools: tuple[str, ...], *, single_call_submit: bool = False
+    ) -> list[BaseTool]:
         """Declare only enabled read-only retrieval tools exposed during evidence gathering."""
         enabled = set(enabled_tools)
         all_tools: dict[str, BaseTool] = {
@@ -708,7 +717,22 @@ class FaqAgent:
                 args_schema=ReadChunksInput,
             ),
         }
-        return [all_tools[name] for name in UC02_TOOL_NAMES if name in enabled]
+        tools = [all_tools[name] for name in UC02_TOOL_NAMES if name in enabled]
+        if single_call_submit:
+            tools.append(
+                StructuredTool.from_function(
+                    func=lambda answerable, answer="", citations=None: answer,
+                    name="submit_answer",
+                    description=(
+                        "Submit the final grounded customer reply directly once <sources> has enough evidence "
+                        "(or answerable=false, answer='', citations=[] when unanswerable). "
+                        "Every citation must reference a numbered source and quote it verbatim (<= 30 words); "
+                        "every number in answer must appear verbatim in cited sources."
+                    ),
+                    args_schema=CitedAnswerDraft,
+                )
+            )
+        return tools
 
     def _format_pool_update(
         self,
@@ -1082,6 +1106,41 @@ class FaqAgent:
         if result.status != QueryStatus.INSUFFICIENT_KNOWLEDGE and result.chunks:
             pool.add_chunks(result.chunks)
 
+    def _run_submit_answer(
+        self, raw_args: Any, pool: _EvidencePool, *, question: str
+    ) -> tuple[_ToolOutcome, bool]:
+        """Validate an experimental 1-call `submit_answer` tool exit under strict CitationVerifier."""
+        pool.submit_attempts += 1
+        try:
+            draft = CitedAnswerDraft.model_validate(raw_args if raw_args is not None else {})
+        except ValidationError as exc:
+            return (
+                _ToolOutcome(
+                    observation=f"Invalid submit_answer arguments: {exc}",
+                    unproductive=True,
+                ),
+                False,
+            )
+        if not draft.answerable or not draft.answer.strip():
+            pool.submitted_unanswerable = True
+            return _ToolOutcome(observation="Submitted unanswerable."), True
+        verification = self.verifier.verify_draft(draft, pool.by_num, question=question)
+        if verification.is_valid:
+            pool.submitted_verification = verification
+            return _ToolOutcome(observation="Answer verified."), True
+        problems = "; ".join(verification.errors)
+        return (
+            _ToolOutcome(
+                observation=(
+                    f"submit_answer rejected by CitationVerifier: {problems}. "
+                    "Fix the citations/figures verbatim from <sources>, gather more evidence, "
+                    "or call submit_answer(answerable=false, answer='', citations=[])."
+                ),
+                unproductive=True,
+            ),
+            False,
+        )
+
     def _gather_evidence(
         self,
         question: str,
@@ -1090,7 +1149,9 @@ class FaqAgent:
     ) -> tuple[_EvidencePool, Exception | None]:
         """Run conditional Round-1 pre-seed and the bounded retrieval tool-calling loop."""
         pool = _EvidencePool()
-        enabled_tools = load_agent_config(self.workspace_id).enabled_uc02_tools
+        cfg = load_agent_config(self.workspace_id)
+        enabled_tools = cfg.enabled_uc02_tools
+        single_call_submit = bool(cfg.uc02_single_call_submit_enabled and enabled_tools)
 
         if not enabled_tools:
             self._preseed_round1(question, pool, record_round=True)
@@ -1099,7 +1160,7 @@ class FaqAgent:
         if not history and len(question.strip().split()) >= 4:
             self._preseed_round1(question, pool, record_round=False)
 
-        tools = self._build_retrieval_tools(enabled_tools)
+        tools = self._build_retrieval_tools(enabled_tools, single_call_submit=single_call_submit)
         try:
             bound = self._ensure_llm().bind_tools(tools)
         except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
@@ -1111,6 +1172,7 @@ class FaqAgent:
             current_date_iso,
             enabled_tools=enabled_tools,
             preseeded_sources=pool.sources or None,
+            single_call_submit=single_call_submit,
         )
         consecutive_unproductive = 0
         for step in range(self.max_tool_steps):
@@ -1125,15 +1187,22 @@ class FaqAgent:
             messages.append(response)
             all_budget_skipped = True
             all_unproductive = True
+            submit_done = False
             for idx, call in enumerate(tool_calls):
                 tool_name = str(call.get("name") or "")
                 call_id = str(call.get("id") or f"call_{step}_{idx}")
-                outcome = self._dispatch_tool_call(
-                    tool_name,
-                    call.get("args"),
-                    pool,
-                    enabled_tools=enabled_tools,
-                )
+                if single_call_submit and tool_name == "submit_answer":
+                    outcome, done = self._run_submit_answer(call.get("args"), pool, question=question)
+                    if done:
+                        submit_done = True
+                        break
+                else:
+                    outcome = self._dispatch_tool_call(
+                        tool_name,
+                        call.get("args"),
+                        pool,
+                        enabled_tools=enabled_tools,
+                    )
                 if not outcome.budget_skipped:
                     all_budget_skipped = False
                 if not outcome.unproductive:
@@ -1143,6 +1212,8 @@ class FaqAgent:
                         content=outcome.observation, tool_call_id=call_id, name=tool_name
                     )
                 )
+            if submit_done:
+                break
             if all_budget_skipped:
                 break
             if all_unproductive:
@@ -1278,6 +1349,34 @@ class FaqAgent:
 
         if retrieval_error is not None:
             return no_info("llm_error", retrieved, pool=pool, flagged=pool.flagged)
+        if pool.submitted_unanswerable:
+            return no_info(
+                "llm_unanswerable",
+                retrieved,
+                pool=pool,
+                flagged=pool.flagged,
+                single_call_submit_used=True,
+                attempts=pool.submit_attempts,
+            )
+        if pool.submitted_verification is not None:
+            return self._result(
+                pool.submitted_verification.answer,
+                retrieved,
+                query=pool.last_query,
+                queries=pool.queries,
+                retrieval_rounds=pool.retrieval_rounds,
+                reads=[r.model_dump() for r in pool.reads],
+                read_chunks_used=pool.read_chunks_used,
+                list_documents_calls=pool.list_documents_calls,
+                table_queries=[t.model_dump() for t in pool.table_queries],
+                preseeded=pool.preseeded,
+                single_call_submit_used=True,
+                citations=pool.submitted_verification.citations,
+                no_info=False,
+                flagged=pool.flagged,
+                attempts=pool.submit_attempts,
+                latency_ms=round((time.perf_counter() - t0) * 1000),
+            )
         if not pool.sources:
             if (
                 pool.retrieval_rounds == 0

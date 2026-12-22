@@ -696,3 +696,149 @@ def test_smoke_mm_count_and_mm_under_70k_with_citations_and_trace_meta(
     assert "Cát tường" in evidence_text
     assert "Đồng tiền" in evidence_text
     assert "Tulip Hà Lan" in evidence_text
+
+
+# ---------------------------------------------------------------------------
+# 5. Experimental 1-call submit_answer tool exit (ticket 08)
+# ---------------------------------------------------------------------------
+
+
+def test_single_call_submit_answer_verified_exit_repair_and_abstention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / WS).mkdir()
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("UC02_AGENTIC_TOOLS_ENABLED", raising=False)
+    monkeypatch.delenv("UC02_DISABLED_TOOLS", raising=False)
+
+    # Default off: submit_answer is not bound
+    monkeypatch.delenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", raising=False)
+    assert load_agent_config(WS).uc02_single_call_submit_enabled is False
+
+    # Precedence: workspace true + env unset -> True
+    ws_yaml = tmp_path / WS / "agent.yaml"
+    ws_yaml.write_text("uc02_single_call_submit_enabled: true\n", encoding="utf-8")
+    assert load_agent_config(WS).uc02_single_call_submit_enabled is True
+
+    # Precedence: workspace false + env true -> False
+    ws_yaml.write_text("uc02_single_call_submit_enabled: false\n", encoding="utf-8")
+    monkeypatch.setenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", "true")
+    assert load_agent_config(WS).uc02_single_call_submit_enabled is False
+
+    # Precedence: workspace true + env false -> False (global disable always wins)
+    ws_yaml.write_text("uc02_single_call_submit_enabled: true\n", encoding="utf-8")
+    monkeypatch.setenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", "false")
+    assert load_agent_config(WS).uc02_single_call_submit_enabled is False
+
+    # Clean workspace override and enable 1-call submit_answer via env
+    ws_yaml.unlink()
+    monkeypatch.setenv("UC02_SINGLE_CALL_SUBMIT_ENABLED", "true")
+    assert load_agent_config(WS).uc02_single_call_submit_enabled is True
+
+    preseed_hit = _make_hit(
+        "02-gio-mo-cua.md",
+        0,
+        "Mở cửa từ 7:00 đến 21:00 mỗi ngày tại 123 Nguyễn Trãi.",
+        title="Giờ mở cửa",
+    )
+
+    # 1. Valid 1-call submit_answer exits in 1 LLM call with 0 _draft calls
+    llm_ok = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "submit_answer",
+                        "args": {
+                            "answerable": True,
+                            "answer": "Dạ tiệm mở cửa từ 7:00 đến 21:00 mỗi ngày ạ.",
+                            "citations": [
+                                {"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày tại 123 Nguyễn Trãi."}
+                            ],
+                        },
+                        "id": "sub_1",
+                    }
+                ],
+            )
+        ],
+        drafts=[],
+    )
+    agent_ok = FaqAgent(WS, None, llm_ok, retriever=_StubRetriever([preseed_hit]), business_name="Mộc Miên")
+    out_ok = agent_ok.answer("Tiệm mở cửa từ mấy giờ đến mấy giờ?", history=[])
+    assert out_ok["no_info"] is False
+    assert out_ok["single_call_submit_used"] is True
+    assert out_ok["attempts"] == 1
+    assert "submit_answer" in llm_ok.bound_tool_names
+    assert len(llm_ok.tool_invocations) == 1
+    assert len(llm_ok.draft_invocations) == 0
+    assert len(out_ok["citations"]) == 1
+
+    # 2. Unsupported number in submit_answer is rejected by CitationVerifier and repaired on step 2
+    llm_repair = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "submit_answer",
+                        "args": {
+                            "answerable": True,
+                            "answer": "Dạ tiệm mở cửa đến 22:00 ạ.",
+                            "citations": [
+                                {"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày tại 123 Nguyễn Trãi."}
+                            ],
+                        },
+                        "id": "sub_bad",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "submit_answer",
+                        "args": {
+                            "answerable": True,
+                            "answer": "Dạ tiệm mở cửa đến 21:00 ạ.",
+                            "citations": [
+                                {"source": 1, "quote": "Mở cửa từ 7:00 đến 21:00 mỗi ngày tại 123 Nguyễn Trãi."}
+                            ],
+                        },
+                        "id": "sub_good",
+                    }
+                ],
+            ),
+        ],
+        drafts=[],
+    )
+    agent_repair = FaqAgent(WS, None, llm_repair, retriever=_StubRetriever([preseed_hit]), business_name="Mộc Miên")
+    out_repair = agent_repair.answer("Tiệm mở cửa đến mấy giờ mỗi ngày?", history=[])
+    assert out_repair["no_info"] is False
+    assert out_repair["attempts"] == 2
+    assert "21:00" in out_repair["reply"]
+    assert "CitationVerifier" in str(llm_repair.tool_invocations[1][-1].content)
+    assert len(llm_repair.draft_invocations) == 0
+
+    # 3. Unanswerable submit_answer returns NO_INFO_REPLY with zero citations
+    llm_abstain = _ScriptedLLM(
+        tool_responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "submit_answer",
+                        "args": {"answerable": False, "answer": "", "citations": []},
+                        "id": "sub_ood",
+                    }
+                ],
+            )
+        ],
+        drafts=[],
+    )
+    agent_abstain = FaqAgent(WS, None, llm_abstain, retriever=_StubRetriever([preseed_hit]), business_name="Mộc Miên")
+    out_abstain = agent_abstain.answer("Shop có bán hoa sen trắng quan âm không?", history=[])
+    assert out_abstain["no_info"] is True
+    assert out_abstain["reason"] == "llm_unanswerable"
+    assert out_abstain["citations"] == []
+    assert len(llm_abstain.draft_invocations) == 0

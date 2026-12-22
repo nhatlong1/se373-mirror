@@ -36,7 +36,7 @@ _NOISY_THIRD_PARTY_LOGGERS = ("httpx", "httpcore", "openai", "botocore", "urllib
 
 def _configure_logging(out_dir: Path, console_level: str = "WARNING", debug: bool = False) -> None:
     """Configure eval.log (INFO+) and stderr (WARNING+ by default), clamping third-party noise."""
-    warnings.filterwarnings("once", message=r".*PydanticSerializationUnexpectedValue.*")
+    warnings.filterwarnings("ignore", message=r".*PydanticSerializationUnexpectedValue.*")
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
 
     file_handler = logging.FileHandler(out_dir / "eval.log", encoding="utf-8")

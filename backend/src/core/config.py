@@ -38,7 +38,10 @@ from pydantic import (
 
 from core.base_schema import BaseSchema
 
-dotenv.load_dotenv()
+try:
+    dotenv.load_dotenv()
+except PermissionError:
+    pass
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -573,6 +576,7 @@ class WorkspaceAgentFile(BaseSchema):
     uc02_tool_list_documents_enabled: bool | None = None
     uc02_tool_read_chunks_enabled: bool | None = None
     uc02_tool_query_table_enabled: bool | None = None
+    uc02_single_call_submit_enabled: bool | None = None
 
     @field_validator("staff_hours")
     @classmethod
@@ -631,6 +635,7 @@ class AgentConfig(BaseSchema):
     business_api_token: str | None = Field(default=None, repr=False)
     uc02_agentic_tools_enabled: bool = True
     uc02_disabled_tools: frozenset[str] = frozenset()
+    uc02_single_call_submit_enabled: bool = False
     # Platform services
     pii_tracer_url: str = Field(default="http://oracle-vps-arm-1:8980", min_length=1)
     pii_tracer_timeout_seconds: float = Field(default=3.0, gt=0)
@@ -783,6 +788,8 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
         tool_flag = _parse_bool_env(f"UC02_TOOL_{tool_name.upper()}_ENABLED")
         if tool_flag is False:
             effective_disabled.add(tool_name)
+    global_single_call = _parse_bool_env("UC02_SINGLE_CALL_SUBMIT_ENABLED")
+    effective_single_call = False if global_single_call is None else global_single_call
 
     if workspace_id is not None:
         overrides = _read_agent_file(workspace_id).model_dump(exclude_none=True)
@@ -798,10 +805,14 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
             ws_tool_flag = overrides.pop(f"uc02_tool_{tool_name}_enabled", None)
             if ws_tool_flag is False:
                 effective_disabled.add(tool_name)
+        ws_single_call = overrides.pop("uc02_single_call_submit_enabled", None)
+        if ws_single_call is not None and global_single_call is not False:
+            effective_single_call = ws_single_call
         values.update(overrides)
 
     values["uc02_agentic_tools_enabled"] = effective_agentic
     values["uc02_disabled_tools"] = frozenset(effective_disabled)
+    values["uc02_single_call_submit_enabled"] = effective_single_call
     try:
         return AgentConfig.model_validate(values)
     except ValidationError as exc:
