@@ -623,12 +623,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.end_time = time.perf_counter()
         self.total_latency_ms = round((self.end_time - self.start_time) * 1000, 2)
 
-        # Default intent classification if missing
-        intent_data = self.intent_classification or {
-            "primary_intent": "general_inquiry",
-            "confidence": 0.90,
-            "route": "answer",
-        }
+        # Record actual intent classification without fabricating a default intent
+        intent_data = self.intent_classification
 
         # Build comprehensive trace payload
         trace_record: dict[str, Any] = {

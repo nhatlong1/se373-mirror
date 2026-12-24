@@ -50,6 +50,7 @@ from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
 from observability.middleware import create_traced_config, propagate_config, supports_kwarg
+from observability.status import TraceStatus
 from observability.token_counter import TokenUsageCounter
 from observability.trace_writer import submit_trace_task
 from services.knowledge.citation import display_section
@@ -288,6 +289,58 @@ def skills_used(nodes: list[dict[str, Any]], details: dict[str, Any]) -> list[di
     return out
 
 
+def _workflow_status_and_error(
+    state: dict[str, Any],
+    details: dict[str, Any],
+    intent: dict[str, Any],
+    nodes: list[dict[str, Any]] | None,
+    *,
+    paused: bool,
+    error: str | None = None,
+) -> tuple[TraceStatus, str | None]:
+    """Derive explicit workflow trace status and error message using the shared TraceStatus enum."""
+    error_msg: str | None = error or state.get("error") or details.get("error")
+    node_errors = [
+        str(n.get("error") or f"node_error:{n.get('node')}")
+        for n in (nodes or [])
+        if isinstance(n, dict) and (n.get("status") == TraceStatus.ERROR.value or n.get("error"))
+    ]
+    if not error_msg and node_errors:
+        error_msg = node_errors[0]
+
+    rag = details.get("rag") or {}
+    if not error_msg and rag.get("reason") == "llm_error":
+        error_msg = "retrieval:llm_error"
+
+    tool_outputs = details.get("tool_outputs") or []
+    has_api_unavailable = any(isinstance(o, dict) and o.get("status") == "api_unavailable" for o in tool_outputs)
+    if not error_msg and has_api_unavailable:
+        error_msg = "tool:api_unavailable"
+
+    if error_msg:
+        return TraceStatus.ERROR, str(error_msg)
+
+    uc08 = details.get("uc08_review") or {}
+    if (
+        details.get("ungrounded_facts")
+        or state.get("agent_halted")
+        or uc08.get("final_verdict") not in (None, "approve")
+    ):
+        return TraceStatus.FLAGGED, None
+
+    money_guard = details.get("money_guard")
+    has_money_guard = isinstance(money_guard, dict) and bool(money_guard.get("reply_replaced"))
+    classify_ran = any(isinstance(n, dict) and n.get("node") == "classify" for n in (nodes or []))
+    missing_intent = (classify_ran or bool(state.get("handler"))) and not intent.get("primary_intent")
+    if details.get("workspace_unavailable") or has_money_guard or missing_intent:
+        return TraceStatus.DEGRADED, None
+
+    if paused:
+        return TraceStatus.PENDING_REVIEW, None
+
+    return TraceStatus.SUCCESS, None
+
+
 def workflow_trace(
     workspace_id: str,
     session_id: str,
@@ -302,17 +355,28 @@ def workflow_trace(
     token_usage: dict[str, Any] | None = None,
     history_turns: int | None = None,
     routing: list[dict[str, Any]] | None = None,
+    error: str | None = None,
 ) -> dict[str, Any]:
     """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
     details = state.get("details") or {}
     intent = dict(state.get("intent") or {})
     intent["entities"] = {k: v for k, v in (intent.get("entities") or {}).items() if v}  # bỏ trường rỗng
+    trace_status, trace_error = _workflow_status_and_error(
+        state,
+        details,
+        intent,
+        nodes,
+        paused=paused,
+        error=error,
+    )
     record: dict[str, Any] = {
         "run_id": run_id,
         "node": "workflow",
         "workspace_id": workspace_id,
         "conversation_id": session_id,
         "timestamp": datetime.now(UTC).isoformat(),
+        "status": trace_status.value,
+        "error": trace_error,
         "total_latency_ms": latency_ms,
         "input_message": message,
         "handler": state.get("handler", ""),
