@@ -1,8 +1,9 @@
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { portalConfigService } from "@/services/portalConfigService";
 import { DashboardData } from "@/types/portalConfig";
-import { DailyChart } from "./DashboardPanel";
+import { DailyChart, DashboardPanel } from "./DashboardPanel";
 
 const SAMPLE_SERIES: DashboardData["series"] = [
   { date: "2026-12-20", runs: 12, conversations: 5, cost_usd: 0.042 },
@@ -77,5 +78,119 @@ describe("DailyChart accessibility (WCAG 2.2 SC 4.1.2 & SC 1.4.13)", () => {
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip).toHaveTextContent("2026-12-21");
     expect(bar2).toHaveAttribute("aria-describedby", tooltip.id);
+  });
+});
+
+const SAMPLE_DASHBOARD: DashboardData = {
+  workspace_id: "moc-mien-florist",
+  days: 14,
+  totals: {
+    runs: 40,
+    conversations: 18,
+    avg_latency_ms: 1200,
+    p95_latency_ms: 2800,
+    total_tokens: 15400,
+    avg_tokens_per_run: 385,
+    estimated_cost_usd: 0.142,
+    errors: 1,
+    pending_reviews: 2,
+  },
+  by_handler: {
+    uc02: 20,
+    uc03: 14,
+    uc01: 6,
+  },
+  by_use_case: {
+    "UC-01": 40,
+    "UC-02": 20,
+    "UC-03": 14,
+    "UC-08": 30,
+  },
+  by_intent: {
+    faq: 20,
+    order_status: 14,
+  },
+  by_channel: {
+    widget: 25,
+    messenger: 15,
+  },
+  uc08_verdicts: {
+    approve: 22,
+    revise: 6,
+    block: 2,
+  },
+  staff_reviews: {
+    approve: 4,
+    pending: 2,
+  },
+  tickets: {
+    total: 5,
+    by_status: { open: 2, resolved: 3 },
+    by_priority: { urgent: 1, high: 1, normal: 3 },
+  },
+  series: SAMPLE_SERIES,
+};
+
+describe("DashboardPanel observability parity", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders by_handler and by_use_case summary card and opens its drill-down drawer", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    await screen.findByText("Bộ xử lý & Chức năng");
+    expect(screen.getByText("3 bộ xử lý · 4 chức năng")).toBeInTheDocument();
+    expect(screen.getByText("Hỏi đáp kho tri thức")).toBeInTheDocument();
+    expect(screen.getByText("Tra cứu đơn hàng / lịch hẹn")).toBeInTheDocument();
+    expect(screen.queryByText(/UC-0[1-8]/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Bộ xử lý & Chức năng"));
+
+    const dialog = await screen.findByRole("dialog", { name: "Chi tiết bộ xử lý & Chức năng" });
+    expect(within(dialog).getByText("Tổng lượt bộ xử lý")).toBeInTheDocument();
+    expect(within(dialog).getByText("Tổng lượt chức năng")).toBeInTheDocument();
+    expect(within(dialog).getByText("Theo bộ xử lý")).toBeInTheDocument();
+    expect(within(dialog).getByText("Theo chức năng")).toBeInTheDocument();
+    expect(within(dialog).getByText("Hỏi đáp kho tri thức")).toBeInTheDocument();
+    expect(within(dialog).getByText("Kiểm duyệt câu trả lời")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/UC-0[1-8]/)).not.toBeInTheDocument();
+  });
+
+  it("renders approve, revise, and block UC-08 verdicts with Vietnamese labels in the channels drawer", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue(SAMPLE_DASHBOARD);
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    await screen.findByText("Kênh hỗ trợ & Phản hồi");
+    fireEvent.click(screen.getByText("Kênh hỗ trợ & Phản hồi"));
+
+    const dialog = await screen.findByRole("dialog", { name: "Chi tiết kênh hỗ trợ & Phản hồi" });
+    expect(within(dialog).getByText("Kiểm duyệt tự động bằng AI")).toBeInTheDocument();
+    expect(within(dialog).getByText("Đạt")).toBeInTheDocument();
+    expect(within(dialog).getByText("Cần chỉnh sửa")).toBeInTheDocument();
+    expect(within(dialog).getByText("Bị chặn")).toBeInTheDocument();
+    expect(within(dialog).queryByText("approve")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("revise")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("block")).not.toBeInTheDocument();
+  });
+
+  it("handles empty by_handler and by_use_case gracefully", async () => {
+    vi.spyOn(portalConfigService, "getDashboard").mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      by_handler: {},
+      by_use_case: {},
+      uc08_verdicts: {},
+    });
+
+    render(<DashboardPanel workspaceId="moc-mien-florist" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Bộ xử lý & Chức năng")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Chưa có dữ liệu bộ xử lý.")).toBeInTheDocument();
+    expect(screen.getByText("Chưa có dữ liệu chức năng.")).toBeInTheDocument();
   });
 });

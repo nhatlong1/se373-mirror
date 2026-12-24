@@ -4,6 +4,7 @@ import { RefreshCw } from "lucide-react";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { SlideDrawer } from "@/components/ui/SlideDrawer";
+import { REVIEW_VERDICT_LABELS, USE_CASE_LABELS, getUseCaseLabel } from "@/config/labels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { DashboardData } from "@/types/portalConfig";
 import { LoadingRow, Notice, Panel, formatNumber, formatUsd } from "./shared";
@@ -88,10 +89,21 @@ const PRIORITY_CHIP_STYLES: Record<string, string> = {
   low: "border-edgeHair bg-surface-subtle text-ink-soft",
 };
 
-const VERDICT_LABELS: Record<string, string> = {
-  pass: "Đạt kiểm duyệt",
-  revise: "Tự động chỉnh sửa",
-  escalate: "Chuyển nhân viên",
+const VERDICT_TONES: Record<string, string> = {
+  approve: "bg-status-success",
+  revise: "bg-status-high",
+  block: "bg-status-urgent",
+};
+
+const HANDLER_LABELS: Record<string, string> = {
+  uc01: "Trả lời trực tiếp",
+  uc01_reply: "Trả lời trực tiếp",
+  fast_reply: "Trả lời nhanh",
+  uc02: "Hỏi đáp kho tri thức",
+  uc03: "Tra cứu & tạo ticket",
+  multi_intent: "Xử lý nhiều yêu cầu",
+  staff_review: "Chuyển nhân viên duyệt",
+  khác: "Khác",
 };
 
 /** Order a breakdown by a fixed lifecycle order, then append any unknown keys. */
@@ -121,7 +133,7 @@ function Metric({ label, value, sub }: { label: string; value: string; sub?: Rea
 }
 
 /**
- * Shared shell for the three bottom summary cards. The whole card is clickable
+ * Shared shell for the bottom summary cards. The whole card is clickable
  * (opens the drill-down drawer); the footer CTA is a real button so it is
  * keyboard reachable, and it stops propagation to avoid a double open.
  */
@@ -213,6 +225,7 @@ function DetailBarList({
   title,
   entries,
   labels,
+  formatLabel,
   tones,
   emptyText,
   right,
@@ -220,6 +233,7 @@ function DetailBarList({
   title: string;
   entries: [string, number][];
   labels?: Record<string, string>;
+  formatLabel?: (key: string) => string;
   tones?: Record<string, string>;
   emptyText: string;
   right?: React.ReactNode;
@@ -239,7 +253,7 @@ function DetailBarList({
       ) : (
         <ul className="mt-3 space-y-3">
           {entries.map(([key, value]) => {
-            const name = labels?.[key] ?? key;
+            const name = formatLabel ? formatLabel(key) : (labels?.[key] ?? key);
             const pct = pctOf(value, sum);
             return (
               <li key={key}>
@@ -504,7 +518,7 @@ export function DailyChart({ series }: { series: DashboardData["series"] }) {
   );
 }
 
-type DashboardDrawerView = "intents" | "channels" | "tickets";
+type DashboardDrawerView = "intents" | "channels" | "tickets" | "handlers";
 
 export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
   const [days, setDays] = useState(14);
@@ -593,6 +607,25 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
     () => (data ? orderedEntries(data.tickets.by_priority, PRIORITY_ORDER) : []),
     [data]
   );
+
+  const handlerEntries = useMemo<[string, number][]>(
+    () => (data ? Object.entries(data.by_handler ?? {}).sort((a, b) => b[1] - a[1]) : []),
+    [data]
+  );
+  const handlerTotal = useMemo(
+    () => handlerEntries.reduce((s, [, v]) => s + v, 0),
+    [handlerEntries]
+  );
+
+  const useCaseEntries = useMemo<[string, number][]>(
+    () => (data ? Object.entries(data.by_use_case ?? {}).sort((a, b) => b[1] - a[1]) : []),
+    [data]
+  );
+  const useCaseTotal = useMemo(
+    () => useCaseEntries.reduce((s, [, v]) => s + v, 0),
+    [useCaseEntries]
+  );
+
   const activeTicketsCount = data
     ? (data.tickets.by_status.open ?? 0) +
       (data.tickets.by_status.in_progress ?? 0) +
@@ -604,6 +637,8 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
       ? "Chi tiết kênh hỗ trợ & Phản hồi"
       : displayView === "tickets"
       ? "Chi tiết tình trạng Ticket"
+      : displayView === "handlers"
+      ? "Chi tiết bộ xử lý & Chức năng"
       : "Chi tiết chủ đề khách hỏi";
 
   const t = data?.totals;
@@ -683,8 +718,8 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
 
             <DailyChart series={data.series} />
 
-            {/* Balanced insight cards → each opens a drill-down drawer. */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {/* Balanced 2x2 insight cards → each opens a drill-down drawer. */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {/* Card 1 — intents */}
               <InsightCard
                 title="Chủ đề khách hỏi"
@@ -864,6 +899,77 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
                   </div>
                 </div>
               </InsightCard>
+
+              {/* Card 4 — handlers & use cases */}
+              <InsightCard
+                title="Bộ xử lý & Chức năng"
+                totalText={`${formatNumber(handlerTotal)} lượt`}
+                metaText={`${formatNumber(handlerEntries.length)} bộ xử lý · ${formatNumber(useCaseEntries.length)} chức năng`}
+                ctaLabel="Xem chi tiết →"
+                onOpen={() => setDrawerView("handlers")}
+              >
+                <div className="space-y-3.5">
+                  <div>
+                    <MicroRow label="Theo bộ xử lý" />
+                    {handlerEntries.length === 0 ? (
+                      <p className="mt-2 text-xs text-ink-mute">Chưa có dữ liệu bộ xử lý.</p>
+                    ) : (
+                      <ul className="mt-2 space-y-2">
+                        {handlerEntries.slice(0, 3).map(([key, value]) => {
+                          const label = HANDLER_LABELS[key] ?? key;
+                          const pct = pctOf(value, handlerTotal);
+                          return (
+                            <li key={key}>
+                              <div className="flex items-baseline justify-between gap-3">
+                                <span className="truncate text-xs font-medium text-ink-soft" title={label}>
+                                  {label}
+                                </span>
+                                <span className="shrink-0 tabular-nums">
+                                  <span className="font-semibold text-ink">{formatNumber(value)}</span>
+                                  <span className="ml-1.5 text-[11px] text-ink-mute">({pct}%)</span>
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle">
+                                <span
+                                  className="block h-full rounded-full bg-accent"
+                                  style={{ width: `${value > 0 ? Math.max(4, pct) : 0}%` }}
+                                />
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+
+                  <div className="border-t border-edgeHair pt-3">
+                    <MicroRow
+                      label="Chức năng đã chạy"
+                      right={useCaseTotal > 0 ? `${formatNumber(useCaseTotal)} lượt` : undefined}
+                    />
+                    {useCaseEntries.length === 0 ? (
+                      <p className="mt-2 text-xs text-ink-mute">Chưa có dữ liệu chức năng.</p>
+                    ) : (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {useCaseEntries.slice(0, 4).map(([code, value]) => {
+                          const label = getUseCaseLabel(code);
+                          return (
+                            <span
+                              key={code}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-edgeHair bg-surface-subtle/60 px-2 py-1 text-[11px] font-medium text-ink-soft tabular-nums"
+                            >
+                              <span className="truncate max-w-[180px]" title={label}>
+                                {label}
+                              </span>
+                              <span className="font-semibold text-ink">{formatNumber(value)}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </InsightCard>
             </div>
           </div>
         ) : null}
@@ -941,7 +1047,8 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
               <DetailBarList
                 title="Kiểm duyệt tự động bằng AI"
                 entries={verdictEntries}
-                labels={VERDICT_LABELS}
+                labels={REVIEW_VERDICT_LABELS}
+                tones={VERDICT_TONES}
                 emptyText="Chưa có kết quả kiểm duyệt tự động."
                 right={`${formatNumber(verdictTotal)} lượt`}
               />
@@ -971,6 +1078,32 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
               labels={PRIORITY_LABELS}
               tones={PRIORITY_BAR_TONES}
               emptyText="Chưa có ticket nào."
+            />
+          </>
+        )}
+
+        {displayView === "handlers" && (
+          <>
+            <SummaryStrip
+              items={[
+                { label: "Tổng lượt bộ xử lý", value: formatNumber(handlerTotal) },
+                { label: "Tổng lượt chức năng", value: formatNumber(useCaseTotal) },
+              ]}
+            />
+            <DetailBarList
+              title="Theo bộ xử lý"
+              entries={handlerEntries}
+              labels={HANDLER_LABELS}
+              emptyText="Chưa có dữ liệu bộ xử lý."
+              right={`${formatNumber(handlerTotal)} lượt`}
+            />
+            <DetailBarList
+              title="Theo chức năng"
+              entries={useCaseEntries}
+              labels={USE_CASE_LABELS}
+              formatLabel={getUseCaseLabel}
+              emptyText="Chưa có dữ liệu chức năng."
+              right={`${formatNumber(useCaseTotal)} lượt`}
             />
           </>
         )}

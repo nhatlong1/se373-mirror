@@ -213,4 +213,60 @@ describe("TraceRunDetail — chi tiết từng bước (Portal > Tiến trình)"
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
+
+  it("renders a dedicated Messenger deliveries section with status, kind, mapped reason, detail, and message IDs", () => {
+    const detailWithDeliveries: Detail = {
+      ...detail,
+      summary: { ...detail.summary, channel: "messenger", delivery: "blocked" },
+      deliveries: [
+        {
+          timestamp: "2026-01-12T10:05:00Z",
+          kind: "reply",
+          status: "sent",
+          reason: null,
+          detail: "Đã gửi thành công qua Graph API",
+          message_ids: ["m_123456", "m_789012"],
+        },
+        {
+          timestamp: "2026-01-12T10:10:00Z",
+          kind: "review_reply",
+          status: "blocked",
+          reason: "OUTSIDE_24H_WINDOW",
+          detail: "Khách đã nhắn quá 24 giờ nên Messenger chặn gửi.",
+          message_ids: [],
+        },
+        {
+          timestamp: "2026-01-12T10:15:00Z",
+          kind: "ticket_update",
+          status: "failed",
+          reason: "NO_CONVERSATION",
+          detail: "Không tìm thấy hội thoại khách hàng",
+        },
+      ],
+    };
+
+    render(<TraceRunDetail detail={detailWithDeliveries} />);
+
+    expect(screen.getByText("Gửi qua Messenger")).toBeInTheDocument();
+    expect(screen.getByText("Đã gửi")).toBeInTheDocument();
+    expect(screen.getByText("Trả lời tự động")).toBeInTheDocument();
+    expect(screen.getByText("Đã gửi thành công qua Graph API")).toBeInTheDocument();
+    expect(screen.getByText("m_123456")).toBeInTheDocument();
+    expect(screen.getByText("m_789012")).toBeInTheDocument();
+
+    expect(screen.getByText("Bị chặn")).toBeInTheDocument();
+    expect(screen.getByText("Trả lời sau duyệt")).toBeInTheDocument();
+    expect(screen.getByText("Ngoài 24 giờ")).toBeInTheDocument();
+    expect(screen.getByText("Khách đã nhắn quá 24 giờ nên Messenger chặn gửi.")).toBeInTheDocument();
+
+    expect(screen.getByText("Gửi lỗi")).toBeInTheDocument();
+    expect(screen.getByText("Cập nhật ticket")).toBeInTheDocument();
+    expect(screen.getByText("Không có hội thoại")).toBeInTheDocument();
+    expect(screen.getByText("Không tìm thấy hội thoại khách hàng")).toBeInTheDocument();
+  });
+
+  it("omits the Messenger deliveries section when deliveries is empty or undefined", () => {
+    render(<TraceRunDetail detail={{ ...detail, deliveries: [] }} />);
+    expect(screen.queryByText("Gửi qua Messenger")).not.toBeInTheDocument();
+  });
 });

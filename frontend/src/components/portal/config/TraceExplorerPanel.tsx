@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, MessageSquare } from "lucide-react";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { USE_CASE_LABELS } from "@/config/labels";
 import { portalConfigService } from "@/services/portalConfigService";
 import {
   TraceListResponse,
@@ -10,7 +11,7 @@ import {
   TraceRunSummary,
 } from "@/types/portalConfig";
 import { TraceRunDetail, TraceFlagBadges } from "./TraceRunDetail";
-import { ErrorRetryState, LoadingRow, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
+import { ErrorRetryState, LoadingRow, Notice, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
 import { cn } from "@/utils";
 
 function parseTs(iso: string): number {
@@ -73,7 +74,7 @@ function summarize(conversationId: string, items: TraceRunSummary[]): Conversati
 export interface TraceExplorerClient {
   listTraces: (
     workspaceId: string,
-    params: { conversationId?: string; useCase?: string; q?: string }
+    params: { conversationId?: string; useCase?: string; q?: string; limit?: number }
   ) => Promise<TraceListResponse>;
   getTrace: (workspaceId: string, runId: string) => Promise<Detail>;
 }
@@ -121,6 +122,8 @@ function RunStatusPill({ status }: { status: TraceRunSummary["status"] }) {
 }
 
 const PAGE_SIZE_OPTIONS = [8, 15, 30] as const;
+const TRACE_LIMIT_OPTIONS = [100, 300, 500, 1000] as const;
+const DEFAULT_TRACE_LIMIT = 300;
 
 /** Runs of this workspace only, grouped into an expandable, paginated table by conversation. */
 export function TraceExplorerPanel({
@@ -137,6 +140,8 @@ export function TraceExplorerPanel({
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
   const [day, setDay] = useState("");
+  const [useCase, setUseCase] = useState("");
+  const [limit, setLimit] = useState<number>(DEFAULT_TRACE_LIMIT);
   const [conversation, setConversation] = useState(initialConversation ?? "");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
@@ -157,6 +162,8 @@ export function TraceExplorerPanel({
     setDetailError(null);
     setConversation("");
     setDay("");
+    setUseCase("");
+    setLimit(DEFAULT_TRACE_LIMIT);
     setPage(1);
     setExpandedIds(new Set());
   }
@@ -170,14 +177,14 @@ export function TraceExplorerPanel({
     }
   }
 
-  const filterPageKey = `${query}\0${day}\0${conversation}\0${pageSize}`;
+  const filterPageKey = `${query}\0${day}\0${conversation}\0${useCase}\0${limit}\0${pageSize}`;
   const [prevFilterPageKey, setPrevFilterPageKey] = useState(filterPageKey);
   if (prevFilterPageKey !== filterPageKey) {
     setPrevFilterPageKey(filterPageKey);
     setPage(1);
   }
 
-  const listQueryKey = `${workspaceId}\0${query}\0${conversation}`;
+  const listQueryKey = `${workspaceId}\0${query}\0${conversation}\0${useCase}\0${limit}`;
   const [prevListQueryKey, setPrevListQueryKey] = useState(listQueryKey);
   if (prevListQueryKey !== listQueryKey) {
     setPrevListQueryKey(listQueryKey);
@@ -200,7 +207,12 @@ export function TraceExplorerPanel({
   const fetchList = useCallback(() => {
     const reqId = ++listReqRef.current;
     client
-      .listTraces(workspaceId, { q: query || undefined, conversationId: conversation || undefined })
+      .listTraces(workspaceId, {
+        q: query || undefined,
+        conversationId: conversation || undefined,
+        useCase: useCase || undefined,
+        limit,
+      })
       .then((res) => {
         if (reqId !== listReqRef.current) return;
         setRuns(res.runs);
@@ -225,7 +237,7 @@ export function TraceExplorerPanel({
           setLoadingList(false);
         }
       });
-  }, [workspaceId, query, conversation, client, day, initialConversation]);
+  }, [workspaceId, query, conversation, useCase, limit, client, day, initialConversation]);
 
   const load = useCallback(() => {
     setLoadingList(true);
@@ -306,11 +318,12 @@ export function TraceExplorerPanel({
   const rangeEnd = Math.min(startIdx + pageSize, conversations.length);
   const selectedInList = selected && (runs ?? []).some((r) => r.run_id === selected);
 
-  const hasActiveFilters = Boolean(query || q.trim() || day || conversation);
+  const hasActiveFilters = Boolean(query || q.trim() || day || conversation || useCase);
   const resetFilters = () => {
     setQ("");
     setQuery("");
     setDay("");
+    setUseCase("");
     setConversation("");
   };
 
@@ -345,6 +358,31 @@ export function TraceExplorerPanel({
         </Button>
         <select
           className={`${inputClass} max-w-[220px]`}
+          value={useCase}
+          onChange={(e) => setUseCase(e.target.value)}
+          aria-label="Lọc theo chức năng"
+        >
+          <option value="">Mọi chức năng</option>
+          {Object.entries(USE_CASE_LABELS).map(([code, label]) => (
+            <option key={code} value={code}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <select
+          className={`${inputClass} max-w-[170px]`}
+          value={limit}
+          onChange={(e) => setLimit(Number(e.target.value))}
+          aria-label="Giới hạn số lượt tải"
+        >
+          {TRACE_LIMIT_OPTIONS.map((opt) => (
+            <option key={opt} value={opt}>
+              Tối đa {formatNumber(opt)} lượt
+            </option>
+          ))}
+        </select>
+        <select
+          className={`${inputClass} max-w-[220px]`}
           value={day}
           onChange={(e) => setDay(e.target.value)}
           aria-label="Lọc theo ngày"
@@ -357,6 +395,25 @@ export function TraceExplorerPanel({
           ))}
         </select>
       </div>
+
+      {runs !== null && total > runs.length && limit < 1000 && (
+        <div className="mb-3">
+          <Notice kind="info">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Đang hiển thị {formatNumber(runs.length)} / {formatNumber(total)} lượt gần nhất. Tăng giới hạn tải để xem thêm lịch sử cũ hơn.
+              </span>
+              <button
+                type="button"
+                onClick={() => setLimit(1000)}
+                className="cursor-pointer rounded font-semibold text-accent-ink hover:text-accent-hover hover:underline bizcare-focus"
+              >
+                Tải tối đa 1.000 lượt
+              </button>
+            </div>
+          </Notice>
+        </div>
+      )}
 
       {conversation && (
         <div className="mb-3 flex items-center gap-2 text-xs text-ink-soft">
