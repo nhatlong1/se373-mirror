@@ -499,10 +499,7 @@ class UC03Agent:
                 "run_id": run_id,
                 "tool_calls_count": 0,
                 "ungrounded_facts": [],
-                "messages": [
-                    m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else str(m))
-                    for m in final_messages
-                ],
+                "messages": [m.model_dump() if hasattr(m, "model_dump") else str(m) for m in final_messages],
                 "trace": tracer.final_trace,
                 "verified_info": dict(state.verified_info),
                 "primary_intent": state.primary_intent,
@@ -870,10 +867,7 @@ class UC03Agent:
             "tool_calls_count": tool_calls_count,
             "tool_outputs": tool_outputs,
             "ungrounded_facts": ungrounded,
-            "messages": [
-                m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else str(m))
-                for m in messages
-            ],
+            "messages": [m.model_dump() if hasattr(m, "model_dump") else str(m) for m in messages],
             "trace": tracer.final_trace,
             "verified_info": dict(saved_state.verified_info),
             "primary_intent": saved_state.primary_intent,

@@ -21,7 +21,6 @@ from schemas.customer_profile import (
 from schemas.db_schema import (
     CUSTOMER_PROFILES_SCHEMA,
     CUSTOMER_PROFILES_TABLE,
-    SCHEMA,
 )
 from schemas.reply_review import (
     CoordinationRound,
@@ -42,7 +41,6 @@ __all__ = [
     "DEFAULT_PROFILE_RETENTION_DAYS",
     "FORBIDDEN_SENSITIVE_KEYS",
     "PROFILE_ALLOWLIST_KEYS",
-    "SCHEMA",
     "AuthResponse",
     "BaseSchema",
     "CoordinationRound",
