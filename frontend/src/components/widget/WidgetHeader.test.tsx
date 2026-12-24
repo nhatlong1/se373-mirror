@@ -1,7 +1,8 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { WidgetHeader } from "./WidgetHeader";
+import { UI_TEXT } from "@/config/constants";
 import { getWorkspaceProfile, resolveChatTitle, withPublicProfile } from "@/config/workspaces";
 
 describe("WidgetHeader & assistant_name profile resolution (#98)", () => {
@@ -35,5 +36,40 @@ describe("WidgetHeader & assistant_name profile resolution (#98)", () => {
 
     expect(screen.getByRole("heading", { name: "Trợ lý Mộc Miên" })).toBeInTheDocument();
     expect(screen.getByText(/Mộc Miên Florist/)).toBeInTheDocument();
+  });
+
+  it("keeps the New Chat button visible without hidden classes and compacts Talk to Human below 360px", () => {
+    const onNewChat = vi.fn();
+    const onTalkToHuman = vi.fn();
+
+    render(
+      <WidgetHeader
+        title="Mộc Miên Florist"
+        assistantName="Trợ lý Mộc Miên"
+        subtitle="Mộc Miên Florist"
+        isOnline={true}
+        onMinimize={vi.fn()}
+        onTalkToHuman={onTalkToHuman}
+        onNewChat={onNewChat}
+      />
+    );
+
+    const newChatButton = screen.getByRole("button", { name: "Cuộc trò chuyện mới" });
+    expect(newChatButton).toBeVisible();
+    expect(newChatButton).toHaveClass("flex");
+    expect(newChatButton).not.toHaveClass("hidden");
+    expect(newChatButton.className).not.toContain("min-[420px]:flex");
+
+    fireEvent.click(newChatButton);
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+
+    const talkToHumanButton = screen.getByRole("button", { name: UI_TEXT.TALK_TO_HUMAN });
+    expect(talkToHumanButton).toHaveAttribute("aria-label", UI_TEXT.TALK_TO_HUMAN);
+    const labelSpan = screen.getByText(UI_TEXT.TALK_TO_HUMAN);
+    expect(labelSpan).toHaveClass("sr-only");
+    expect(labelSpan).toHaveClass("min-[360px]:not-sr-only");
+
+    fireEvent.click(talkToHumanButton);
+    expect(onTalkToHuman).toHaveBeenCalledTimes(1);
   });
 });

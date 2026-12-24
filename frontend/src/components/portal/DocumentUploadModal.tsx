@@ -38,6 +38,7 @@ export function DocumentUploadModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isReplaceMode = Boolean(lockedDocId && lockedDocId.trim().length > 0);
@@ -47,6 +48,9 @@ export function DocumentUploadModal({
       if (closeTimerRef.current !== null) {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
+      }
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
       }
       setSelectedFile(null);
       setCustomDocId("");
@@ -58,6 +62,9 @@ export function DocumentUploadModal({
       return;
     }
     // Fresh cycle: seed the locked id in replace mode and clear any leftovers.
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
     setCustomDocId(lockedDocId?.trim() ?? "");
     setSourceUrl("");
     setShowQuote(true);
@@ -119,11 +126,12 @@ export function DocumentUploadModal({
     const file =
       e.target.files && e.target.files.length > 0 ? e.target.files[0] : null;
     validateAndSelectFile(file);
+    e.target.value = "";
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (!isDragging) setIsDragging(true);
+    if (!loading && !isDragging) setIsDragging(true);
   };
 
   const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
@@ -134,6 +142,7 @@ export function DocumentUploadModal({
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
+    if (loading) return;
     const file =
       e.dataTransfer.files && e.dataTransfer.files.length > 0
         ? e.dataTransfer.files[0]
@@ -273,35 +282,45 @@ export function DocumentUploadModal({
             }`}
           >
             <input
+              ref={fileInputRef}
               type="file"
               id="file-upload"
               accept=".txt,.md,.markdown,.html,.pdf,.csv,.xlsx"
               onChange={handleFileChange}
+              tabIndex={-1}
+              aria-hidden="true"
               className="hidden"
             />
-            <label htmlFor="file-upload" className="block cursor-pointer">
+            <button
+              type="button"
+              onClick={() => {
+                if (!loading) fileInputRef.current?.click();
+              }}
+              disabled={loading}
+              className="block w-full cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+            >
               <FolderOpen className="mx-auto mb-2 h-8 w-8 text-accent-ink" strokeWidth={1.6} aria-hidden="true" />
               {selectedFile ? (
-                <div>
-                  <div className="text-sm font-semibold text-ink">
+                <span className="block">
+                  <span className="block text-sm font-semibold text-ink">
                     {selectedFile.name}
-                  </div>
-                  <div className="mt-1 text-xs text-ink-soft">
+                  </span>
+                  <span className="mt-1 block text-xs text-ink-soft">
                     {(selectedFile.size / 1024).toFixed(1)} KB
-                  </div>
-                </div>
+                  </span>
+                </span>
               ) : (
-                <div>
+                <span className="block">
                   <span className="text-sm font-semibold text-accent-ink">
                     Bấm để chọn tệp
                   </span>{" "}
                   <span className="text-xs text-ink-soft">hoặc kéo thả vào đây</span>
-                  <div className="mt-2 text-[11px] text-ink-mute">
+                  <span className="mt-2 block text-[11px] text-ink-mute">
                     TXT, MD, MARKDOWN, HTML, PDF, CSV, XLSX (Tối đa 50 MB, từ chối tệp rỗng)
-                  </div>
-                </div>
+                  </span>
+                </span>
               )}
-            </label>
+            </button>
           </div>
 
           {showExtMismatch && (

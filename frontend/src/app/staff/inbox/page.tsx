@@ -21,11 +21,13 @@ import {
 } from "@/types/staffTicket";
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
 import { Button } from "@/components/ui/Button";
+import { SlideDrawer } from "@/components/ui/SlideDrawer";
 import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 
 type InboxTab = "tickets" | "reviews";
+const DESKTOP_BREAKPOINT_QUERY = "(min-width: 768px)";
 
 function isInboxTab(value: string | null): value is InboxTab {
   return value === "tickets" || value === "reviews";
@@ -115,7 +117,37 @@ function StaffInboxContent({
   const [tickets, setTickets] = useState<StaffTicketSummary[]>([]);
   const [counts, setCounts] = useState<Partial<Record<TicketStatus, number>>>({});
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const selectedTicketIdRef = useRef<string | null>(null);
   const [detailResponse, setDetailResponse] = useState<StaffTicketDetailResponse | null>(null);
+  const [isDesktop, setIsDesktop] = useState(true);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+
+  selectedTicketIdRef.current = selectedTicketId;
+
+  // Track the 768px split-pane breakpoint safely after hydration.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia(DESKTOP_BREAKPOINT_QUERY);
+    const syncViewport = (matches: boolean) => {
+      setIsDesktop(matches);
+      if (matches) {
+        setMobileDetailOpen(false);
+      }
+    };
+    syncViewport(mq.matches);
+
+    const handleChange = (event: MediaQueryListEvent) => {
+      syncViewport(event.matches);
+    };
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", handleChange);
+      return () => mq.removeEventListener("change", handleChange);
+    }
+    mq.addListener(handleChange);
+    return () => mq.removeListener(handleChange);
+  }, []);
 
   // Loading & Error States
   const [isLoadingList, setIsLoadingList] = useState(false);
@@ -140,6 +172,7 @@ function StaffInboxContent({
     setCurrentWorkspace(ws);
     authService.setActiveWorkspaceId(ws);
     setSelectedTicketId(null);
+    setMobileDetailOpen(false);
     setDetailResponse(null);
     setPendingReviewCount(0);
   };
@@ -154,10 +187,20 @@ function StaffInboxContent({
 
   const handleTabChange = (tab: InboxTab) => {
     setActiveTab(tab);
+    if (tab !== "tickets") {
+      setMobileDetailOpen(false);
+    }
     const url = new URL(window.location.href);
     if (tab === "tickets") url.searchParams.delete("tab");
     else url.searchParams.set("tab", tab);
     window.history.replaceState(null, "", url.toString());
+  };
+
+  const handleSelectTicket = (ticketId: string) => {
+    setSelectedTicketId(ticketId);
+    if (!isDesktop) {
+      setMobileDetailOpen(true);
+    }
   };
 
   // Background badge: poll the pending review count while the review panel is
@@ -217,6 +260,14 @@ function StaffInboxContent({
       });
       setTickets(res.tickets);
       setCounts(res.counts);
+
+      const currentSelected = selectedTicketIdRef.current;
+      const stillInList =
+        currentSelected !== null &&
+        res.tickets.some((ticket) => ticket.ticket_id === currentSelected);
+      if (!stillInList) {
+        setMobileDetailOpen(false);
+      }
 
       // Keep the current selection when it is still in the filtered list; otherwise
       // move to the first ticket. Using a functional update keeps `loadTickets`
@@ -352,6 +403,14 @@ function StaffInboxContent({
     }
   };
 
+  const selectedTicket = tickets.find((t) => t.ticket_id === selectedTicketId) ?? null;
+  const drawerTitle =
+    detailResponse?.ticket.ticket_id ?? selectedTicket?.ticket_id ?? "Chi tiết ticket";
+  const drawerSubtitle = detailResponse?.ticket.summary ?? selectedTicket?.summary;
+  const drawerAriaLabel = selectedTicketId
+    ? `Chi tiết ticket ${selectedTicketId}`
+    : "Chi tiết ticket";
+
   return (
     <AuroraBackground className="h-screen overflow-hidden" contentClassName="h-full">
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -411,7 +470,7 @@ function StaffInboxContent({
               <TicketQueue
                 tickets={tickets}
                 selectedTicketId={selectedTicketId}
-                onSelectTicket={setSelectedTicketId}
+                onSelectTicket={handleSelectTicket}
                 statusFilter={statusFilter}
                 onStatusFilterChange={setStatusFilter}
                 priorityFilter={priorityFilter}
@@ -425,16 +484,36 @@ function StaffInboxContent({
               />
             </div>
 
-            {/* Right column: Ticket Detail + Actions + Trace */}
-            <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
-              <TicketDetailView
-                detailResponse={detailResponse}
-                isLoading={isLoadingDetail}
-                isSubmitting={isSubmitting}
-                onTransition={handleTransition}
-                onReply={handleReply}
-              />
-            </div>
+            {/* Right column on desktop (>=768px) or full-width SlideDrawer below 768px */}
+            {isDesktop ? (
+              <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
+                <TicketDetailView
+                  detailResponse={detailResponse}
+                  isLoading={isLoadingDetail}
+                  isSubmitting={isSubmitting}
+                  onTransition={handleTransition}
+                  onReply={handleReply}
+                />
+              </div>
+            ) : (
+              <SlideDrawer
+                isOpen={mobileDetailOpen && selectedTicketId !== null}
+                onClose={() => setMobileDetailOpen(false)}
+                title={drawerTitle}
+                subtitle={drawerSubtitle}
+                ariaLabel={drawerAriaLabel}
+                maxWidthClassName="max-w-full"
+                bodyClassName="p-0"
+              >
+                <TicketDetailView
+                  detailResponse={detailResponse}
+                  isLoading={isLoadingDetail}
+                  isSubmitting={isSubmitting}
+                  onTransition={handleTransition}
+                  onReply={handleReply}
+                />
+              </SlideDrawer>
+            )}
           </div>
         )}
       </div>

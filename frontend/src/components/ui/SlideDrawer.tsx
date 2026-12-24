@@ -51,8 +51,8 @@ export function SlideDrawer({
   const [entered, setEntered] = useState(false);
   const startedInsidePanelRef = useRef(false);
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const titleId = useId();
-  void ariaLabel;
 
   // Mount / enter / exit state machine.
   useEffect(() => {
@@ -83,6 +83,7 @@ export function SlideDrawer({
   // Trap focus while mounted; restore focus once the exit transition finishes and unmounts.
   useFocusTrap(drawerRef, {
     isActive: mounted,
+    initialFocusRef: closeButtonRef,
     onEscape: isOpen ? onClose : undefined,
   });
 
@@ -98,8 +99,11 @@ export function SlideDrawer({
 
   if (!mounted) return null;
 
+  const hasCustomPadding = Boolean(bodyClassName && /\bp[xytrbl]?-/.test(bodyClassName));
+
   const closeButton = (
     <button
+      ref={closeButtonRef}
       type="button"
       onClick={onClose}
       aria-label="Đóng"
@@ -114,7 +118,8 @@ export function SlideDrawer({
       ref={drawerRef}
       role="dialog"
       aria-modal="true"
-      aria-labelledby={titleId}
+      aria-label={ariaLabel || undefined}
+      aria-labelledby={ariaLabel ? undefined : titleId}
       tabIndex={-1}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) startedInsidePanelRef.current = false;
@@ -136,7 +141,7 @@ export function SlideDrawer({
           startedInsidePanelRef.current = true;
         }}
         className={cn(
-          "relative flex h-full w-full flex-col border-l border-edgeStrong/80 bg-surface text-ink shadow-2xl",
+          "relative flex h-full w-full flex-col border-l border-edgeStrong/80 bg-surface text-ink shadow-2xl focus:outline-none",
           "transition-transform duration-[240ms] ease-out motion-reduce:transition-none",
           maxWidthClassName,
           entered ? "translate-x-0" : "translate-x-full"
@@ -153,7 +158,13 @@ export function SlideDrawer({
           </div>
         </div>
 
-        <div className={cn("bizcare-scroll min-h-0 flex-1 overflow-y-auto bg-surface p-5", bodyClassName)}>
+        <div
+          className={cn(
+            "bizcare-scroll min-h-0 flex-1 overflow-y-auto bg-surface",
+            !hasCustomPadding && "p-5",
+            bodyClassName
+          )}
+        >
           {children}
         </div>
 

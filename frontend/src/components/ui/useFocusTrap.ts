@@ -262,10 +262,10 @@ export function useFocusTrap(
       }
     };
 
-    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown);
 
     return () => {
-      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown);
 
       const idx = activeTrapStack.lastIndexOf(trapId);
       if (idx !== -1) {
