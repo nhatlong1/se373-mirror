@@ -34,7 +34,7 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 4 | APP_DEBUG | boolean string (true/1/yes or false/0/no) | false | false | Controls verbose logging and stack trace generation. |
 | 5 | APP_HOST | IPv4 / IPv6 / hostname | 0.0.0.0 | false | Network interface bound by Uvicorn server. |
 | 6 | APP_PORT | integer [1-65535] | 8000 | false | Port number bound by Uvicorn server. |
-| 7 | APP_CORS_ORIGINS | comma-separated strings or all origins (*) | * | false | Permitted CORS origin domains. |
+| 7 | APP_CORS_ORIGINS | comma-separated http(s) origins (no wildcards or trailing slashes) | http://localhost:3000 | false | Permitted CORS origin domains. |
 | 8 | DOCS_URL | relative path string or empty | /docs | false | Route serving Swagger UI documentation. |
 | 9 | REDOC_URL | relative path string or empty | /redoc | false | Route serving ReDoc UI documentation. |
 | 10 | OPENAPI_URL | relative path string or empty | /openapi.json | false | Route serving OpenAPI JSON specification schema. |
@@ -155,8 +155,8 @@ The API router is assembled in [src/main.py](src/main.py). The service exposes 6
 | 57 | GET | /api/v1/webhook/messenger | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
 | 58 | GET | /api/v1/workspaces | List workspaces accessible to the authenticated user | None | JSON object |
 | 59 | POST | /api/v1/workspaces | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
-| 60 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile | None | CustomerProfileResponse |
-| 61 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile | None | DeleteProfileResponse |
+| 60 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | CustomerProfileResponse |
+| 61 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | DeleteProfileResponse |
 | 62 | GET | /health | Health Check Probe | None | HealthResponse |
 ---
 

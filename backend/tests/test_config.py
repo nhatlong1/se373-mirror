@@ -209,7 +209,7 @@ def test_settings_empty_optional_runtime_env_vars_fall_back_to_defaults(blank: s
         assert settings.host == "0.0.0.0"
         assert settings.port == 8000
         assert settings.debug is False
-        assert settings.cors_origins == ["*"]
+        assert settings.cors_origins == ["http://localhost:3000"]
         assert settings.qdrant_grpc_url is None
         assert settings.fs_s3_region == "us-east-1"
         assert settings.model_provider == ModelProvider.OPENAI
@@ -338,3 +338,61 @@ def test_settings_rate_limit_trusted_proxies_defaults_and_parses_cidrs():
             "::1",
             "2001:db8::/32",
         ]
+
+
+def test_settings_cors_origins_multiple_valid():
+    """Verify comma-separated http(s) origins are parsed and stripped cleanly."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env["APP_CORS_ORIGINS"] = "http://localhost:3000, https://app.example.com"
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.cors_origins == [
+            "http://localhost:3000",
+            "https://app.example.com",
+        ]
+
+
+@pytest.mark.parametrize("app_env", ["development", "staging", "production"])
+@pytest.mark.parametrize(
+    "raw_origins",
+    [
+        "*",
+        "http://localhost:3000,*",
+        "https://*.example.com",
+    ],
+)
+def test_settings_rejects_wildcard_cors_origins(app_env: str, raw_origins: str):
+    """Verify wildcard CORS origins fail fast at startup in every environment."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env["APP_ENV"] = app_env
+    env["APP_CORS_ORIGINS"] = raw_origins
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
+        load_settings()
+    assert "APP_CORS_ORIGINS" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "invalid_origin",
+    [
+        "http://localhost:3000/",
+        "https://app.example.com/",
+        "localhost:3000",
+        "ftp://app.example.com",
+        "https://app.example.com/api",
+        "https://app.example.com?foo=bar",
+        "https://user:pass@app.example.com",
+    ],
+)
+def test_settings_rejects_malformed_cors_origins(invalid_origin: str):
+    """Verify malformed CORS origins (trailing slash, missing/bad scheme, path, credentials) fail fast."""
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env["APP_CORS_ORIGINS"] = invalid_origin
+    with (
+        patch.dict(os.environ, env, clear=True),
+        pytest.raises(ValidationError) as exc_info,
+    ):
+        load_settings()
+    assert "APP_CORS_ORIGINS" in str(exc_info.value)

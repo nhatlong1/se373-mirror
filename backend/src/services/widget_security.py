@@ -9,7 +9,6 @@ import json
 from dataclasses import dataclass
 
 from core.config import (
-    DEFAULT_WIDGET_HOST_DOMAIN,
     WIDGET_FILE,
     ConfigError,
     workspace_file,
@@ -96,18 +95,25 @@ def verify_widget_access(
     """
     config = get_workspace_security_config(workspace_id)
     if config is None:
-        raise ForbiddenError(
-            detail=f"Workspace '{workspace_id}' không tồn tại hoặc chưa được kích hoạt widget."
-        )
+        raise ForbiddenError(detail=f"Workspace '{workspace_id}' không tồn tại hoặc chưa được kích hoạt widget.")
 
     # 1. Verify public key
     if not public_key or public_key.strip() != config.public_key:
         raise UnauthorizedError(
-            detail=f"Public key không hợp lệ cho workspace '{workspace_id}'. Vui lòng kiểm tra thuộc tính data-public-key."
+            detail=(
+                f"Public key không hợp lệ cho workspace '{workspace_id}'. Vui lòng kiểm tra thuộc tính data-public-key."
+            )
         )
 
     # 2. Verify domain allowlist
-    effective_domain = clean_domain(host_domain) or DEFAULT_WIDGET_HOST_DOMAIN
+    effective_domain = clean_domain(host_domain)
+    if not effective_domain:
+        raise ForbiddenError(
+            detail=(
+                f"Thiếu tên miền nhúng (domain) hợp lệ cho workspace '{workspace_id}' "
+                "theo quy định an toàn BizCare §6 & de_tai_03 §1.5."
+            )
+        )
     if not is_domain_allowed(effective_domain, config.allowed_domains):
         raise ForbiddenError(
             detail=(

@@ -28,8 +28,10 @@ import {
   getSlidingTabId,
   getSlidingTabPanelId,
 } from "@/components/ui/SlidingTabs";
+import { SkipLink } from "@/components/ui/SkipLink";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
+import { cn } from "@/utils";
 
 type InboxTab = "tickets" | "reviews";
 const DESKTOP_BREAKPOINT_QUERY = "(min-width: 768px)";
@@ -59,10 +61,13 @@ export default function StaffInboxPage() {
   if (isCheckingSession) {
     return (
       <AuroraBackground className="grid place-items-center">
-        <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
-          <Spinner size="sm" decorative />
-          {STAFF_UI_TEXT.SESSION_CHECKING}
-        </div>
+        <main id="main-content" tabIndex={-1} className="focus:outline-none">
+          <h1 className="sr-only">Hộp thư nhân viên BizCare</h1>
+          <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
+            <Spinner size="sm" decorative />
+            {STAFF_UI_TEXT.SESSION_CHECKING}
+          </div>
+        </main>
       </AuroraBackground>
     );
   }
@@ -420,6 +425,7 @@ function StaffInboxContent({
   return (
     <AuroraBackground className="h-screen overflow-hidden" contentClassName="h-full">
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
+        <SkipLink />
         {/* Top Bar: Workspace Switcher + user */}
         <WorkspaceSwitcher
           currentWorkspace={currentWorkspace}
@@ -449,14 +455,22 @@ function StaffInboxContent({
 
         <ToastStack toasts={toasts} onDismiss={handleToastDismiss} />
 
-        {activeTab === "reviews" ? (
-          <div
-            role="tabpanel"
-            id={getSlidingTabPanelId(tabsIdPrefix, "reviews")}
-            aria-labelledby={getSlidingTabId(tabsIdPrefix, "reviews")}
-            tabIndex={0}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
-          >
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className={cn(
+            "flex min-h-0 flex-1 overflow-hidden focus:outline-none",
+            activeTab === "reviews" && "flex-col"
+          )}
+        >
+          {activeTab === "reviews" ? (
+            <div
+              role="tabpanel"
+              id={getSlidingTabPanelId(tabsIdPrefix, "reviews")}
+              aria-labelledby={getSlidingTabId(tabsIdPrefix, "reviews")}
+              tabIndex={0}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
+            >
             <StaffReviewsPanel
               key={currentWorkspace}
               workspaceId={currentWorkspace}
@@ -474,67 +488,71 @@ function StaffInboxContent({
                 </Button>
               }
             />
-          </div>
-        ) : (
-          /* Main Split-View Area */
-          <div
-            role="tabpanel"
-            id={getSlidingTabPanelId(tabsIdPrefix, "tickets")}
-            aria-labelledby={getSlidingTabId(tabsIdPrefix, "tickets")}
-            tabIndex={0}
-            className="flex min-h-0 flex-1 overflow-hidden focus-visible:outline-none"
-          >
-            {/* Left column: Ticket Queue */}
-            <div className="flex h-full min-h-0 w-full flex-shrink-0 flex-col md:w-[328px] lg:w-[344px]">
-              <TicketQueue
-                tickets={tickets}
-                selectedTicketId={selectedTicketId}
-                onSelectTicket={handleSelectTicket}
-                statusFilter={statusFilter}
-                onStatusFilterChange={setStatusFilter}
-                priorityFilter={priorityFilter}
-                onPriorityFilterChange={setPriorityFilter}
-                searchTerm={searchTerm}
-                onSearchChange={setSearchTerm}
-                isLoading={isLoadingList}
-                counts={counts}
-                searchInputRef={searchInputRef}
-                onRefresh={refreshTicket}
-              />
             </div>
-
-            {/* Right column on desktop (>=768px) or full-width SlideDrawer below 768px */}
-            {isDesktop ? (
-              <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
-                <TicketDetailView
-                  detailResponse={detailResponse}
-                  isLoading={isLoadingDetail}
-                  isSubmitting={isSubmitting}
-                  onTransition={handleTransition}
-                  onReply={handleReply}
+          ) : (
+            /* Main Split-View Area */
+            <div
+              role="tabpanel"
+              id={getSlidingTabPanelId(tabsIdPrefix, "tickets")}
+              aria-labelledby={getSlidingTabId(tabsIdPrefix, "tickets")}
+              tabIndex={0}
+              className="flex min-h-0 flex-1 overflow-hidden focus-visible:outline-none"
+            >
+              {(!detailResponse || (!isDesktop && !(mobileDetailOpen && selectedTicketId !== null))) && (
+                <h1 className="sr-only">Hộp thư nhân viên — Hàng đợi Ticket</h1>
+              )}
+              {/* Left column: Ticket Queue */}
+              <div className="flex h-full min-h-0 w-full flex-shrink-0 flex-col md:w-[328px] lg:w-[344px]">
+                <TicketQueue
+                  tickets={tickets}
+                  selectedTicketId={selectedTicketId}
+                  onSelectTicket={handleSelectTicket}
+                  statusFilter={statusFilter}
+                  onStatusFilterChange={setStatusFilter}
+                  priorityFilter={priorityFilter}
+                  onPriorityFilterChange={setPriorityFilter}
+                  searchTerm={searchTerm}
+                  onSearchChange={setSearchTerm}
+                  isLoading={isLoadingList}
+                  counts={counts}
+                  searchInputRef={searchInputRef}
+                  onRefresh={refreshTicket}
                 />
               </div>
-            ) : (
-              <SlideDrawer
-                isOpen={mobileDetailOpen && selectedTicketId !== null}
-                onClose={() => setMobileDetailOpen(false)}
-                title={drawerTitle}
-                subtitle={drawerSubtitle}
-                ariaLabel={drawerAriaLabel}
-                maxWidthClassName="max-w-full"
-                bodyClassName="p-0"
-              >
-                <TicketDetailView
-                  detailResponse={detailResponse}
-                  isLoading={isLoadingDetail}
-                  isSubmitting={isSubmitting}
-                  onTransition={handleTransition}
-                  onReply={handleReply}
-                />
-              </SlideDrawer>
-            )}
-          </div>
-        )}
+
+              {/* Right column on desktop (>=768px) or full-width SlideDrawer below 768px */}
+              {isDesktop ? (
+                <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
+                  <TicketDetailView
+                    detailResponse={detailResponse}
+                    isLoading={isLoadingDetail}
+                    isSubmitting={isSubmitting}
+                    onTransition={handleTransition}
+                    onReply={handleReply}
+                  />
+                </div>
+              ) : (
+                <SlideDrawer
+                  isOpen={mobileDetailOpen && selectedTicketId !== null}
+                  onClose={() => setMobileDetailOpen(false)}
+                  title={drawerTitle}
+                  subtitle={drawerSubtitle}
+                  ariaLabel={drawerAriaLabel}
+                  maxWidthClassName="max-w-full"
+                  bodyClassName="p-0"
+                >
+                  <TicketDetailView
+                    detailResponse={detailResponse}
+                    isLoading={isLoadingDetail}
+                    isSubmitting={isSubmitting}
+                    onTransition={handleTransition}
+                    onReply={handleReply}
+                  />
+                </SlideDrawer>
+              )}
+            </div>
+          )}
+        </main>
       </div>
     </AuroraBackground>
   );

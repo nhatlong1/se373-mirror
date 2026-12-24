@@ -109,7 +109,7 @@ export function SupportTicketModal({
                 <User className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
               </span>
               <div>
-                <h4 id={titleId} className="text-[14px] font-semibold tracking-[-0.01em]">Gặp nhân viên</h4>
+                <h2 id={titleId} className="text-[14px] font-semibold tracking-[-0.01em]">Gặp nhân viên</h2>
               <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--w-ink-mute)]">
                 Điền thông tin để CSKH liên hệ lại. Trong lúc chờ, anh/chị vẫn chat được với trợ lý AI.
               </p>

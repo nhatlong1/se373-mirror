@@ -8,6 +8,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from api.deps import HEADER_WORKSPACE_ID
 from api.v1.endpoints.health import router as health_router
 from api.v1.router import api_v1_router
 from core.config import get_settings, validate_config_on_startup
@@ -95,9 +96,14 @@ def create_app() -> FastAPI:
     app_instance.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            HEADER_WORKSPACE_ID,
+            HEADER_REQUEST_ID,
+        ],
         expose_headers=[
             HEADER_REQUEST_ID,
             HEADER_RATELIMIT_LIMIT,

@@ -26,21 +26,68 @@ def test_app_health_endpoint():
 
 
 def test_app_cors_headers():
-    """Verify CORS middleware is active on application."""
+    """Verify CORS middleware allows trusted origins with explicit methods/headers and no credentials."""
     client = TestClient(app)
     response = client.options(
-        "/health",
+        "/api/v1/portal/dashboard",
         headers={
             "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization, Content-Type, X-Workspace-ID, X-Request-ID",
         },
     )
     assert response.status_code == 200
-    assert "access-control-allow-origin" in response.headers
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:3000"
+    assert "access-control-allow-credentials" not in response.headers
 
     get_response = client.get("/health", headers={"Origin": "http://localhost:3000"})
+    assert get_response.status_code == 200
+    assert get_response.headers.get("access-control-allow-origin") == "http://localhost:3000"
+    assert "access-control-allow-credentials" not in get_response.headers
     assert "access-control-expose-headers" in get_response.headers
     assert HEADER_REQUEST_ID.lower() in get_response.headers["access-control-expose-headers"].lower()
+
+
+def test_app_cors_rejects_untrusted_origin():
+    """Verify untrusted origins never receive ACAO reflection or ACAC headers on OPTIONS or GET."""
+    client = TestClient(app)
+    preflight = client.options(
+        "/api/v1/portal/dashboard",
+        headers={
+            "Origin": "https://untrusted.example",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization, X-Workspace-ID",
+        },
+    )
+    assert preflight.status_code == 400
+    assert "access-control-allow-origin" not in preflight.headers
+    assert "access-control-allow-credentials" not in preflight.headers
+
+    get_response = client.get(
+        "/health",
+        headers={
+            "Origin": "https://untrusted.example",
+            "Cookie": "canary=1",
+        },
+    )
+    assert get_response.status_code == 200
+    assert "access-control-allow-origin" not in get_response.headers
+    assert "access-control-allow-credentials" not in get_response.headers
+
+
+def test_app_cors_rejects_disallowed_request_header():
+    """Verify preflight rejects headers outside the explicit CORS allowlist."""
+    client = TestClient(app)
+    preflight = client.options(
+        "/api/v1/portal/dashboard",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "X-Disallowed-Header",
+        },
+    )
+    assert preflight.status_code == 400
+    assert "x-disallowed-header" not in preflight.headers.get("access-control-allow-headers", "").lower()
 
 
 def test_health_only_on_global_route():
