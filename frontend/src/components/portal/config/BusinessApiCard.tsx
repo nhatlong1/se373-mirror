@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalConfigService } from "@/services/portalConfigService";
@@ -168,7 +168,13 @@ export function BusinessApiCard({
   /** Asks the parent to re-fetch the business config after a successful `/meta` sync. */
   onSynced: () => Promise<void>;
 }) {
-  const [url, setUrl] = useState(view?.business_api_url ?? "");
+  const syncedUrl = view?.business_api_url ?? "";
+  const [prevSyncedUrl, setPrevSyncedUrl] = useState(syncedUrl);
+  const [url, setUrl] = useState(syncedUrl);
+  if (syncedUrl !== prevSyncedUrl) {
+    setPrevSyncedUrl(syncedUrl);
+    setUrl(syncedUrl);
+  }
   const [token, setToken] = useState("");
   const [clearToken, setClearToken] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -177,10 +183,6 @@ export function BusinessApiCard({
 
   const tokenSaved = view?.token_saved === true;
   const urlErr = baseUrlError(url);
-
-  useEffect(() => {
-    setUrl(view?.business_api_url ?? "");
-  }, [view?.business_api_url]);
 
   const run = async (name: string, fn: () => Promise<void>) => {
     setBusy(name);
