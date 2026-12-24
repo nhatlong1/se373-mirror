@@ -369,6 +369,15 @@ def _is_allowlisted_structured_key(key_lower: str) -> bool:
     return key_lower in _STRUCTURED_ALLOWLIST_KEYS or key_lower.endswith("_vnd")
 
 
+def _is_compacted_summary_message(msg: SystemMessage) -> bool:
+    """Return True when a SystemMessage represents a compacted conversation summary."""
+    kwargs = msg.additional_kwargs or {}
+    if kwargs.get("is_compacted_summary") or kwargs.get("compacted_summary"):
+        return True
+    response_meta = getattr(msg, "response_metadata", None) or {}
+    return bool(response_meta.get("is_compacted_summary") or response_meta.get("compacted_summary"))
+
+
 def mask_sensitive_payload(
     data: Any,
     *,
@@ -384,7 +393,7 @@ def mask_sensitive_payload(
         )
 
     if isinstance(data, BaseMessage):
-        if isinstance(data, SystemMessage):
+        if isinstance(data, SystemMessage) and not _is_compacted_summary_message(data):
             # System prompt contains developer instructions, zero customer PII
             return data
 

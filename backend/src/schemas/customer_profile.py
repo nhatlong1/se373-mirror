@@ -101,9 +101,9 @@ class CustomerProfile(BaseModel):
         default_factory=lambda: datetime.datetime.now(datetime.UTC).isoformat(),
         description="ISO 8601 UTC timestamp of most recent interaction",
     )
-    retention_days: int = Field(
-        default=DEFAULT_PROFILE_RETENTION_DAYS,
-        description="Configured retention period in days (default 30 days)",
+    retention_days: int | None = Field(
+        default=None,
+        description="Configured retention period in days (None resolves to workspace config or default 30 days)",
     )
 
     def calculate_expires_at(self) -> datetime.datetime:
@@ -114,7 +114,8 @@ class CustomerProfile(BaseModel):
             last_dt = datetime.datetime.now(datetime.UTC)
         if last_dt.tzinfo is None:
             last_dt = last_dt.replace(tzinfo=datetime.UTC)
-        return last_dt + datetime.timedelta(days=self.retention_days)
+        days = self.retention_days if self.retention_days is not None else DEFAULT_PROFILE_RETENTION_DAYS
+        return last_dt + datetime.timedelta(days=days)
 
     def is_expired(self, now: datetime.datetime | None = None) -> bool:
         """Check whether the profile has exceeded the retention threshold."""
