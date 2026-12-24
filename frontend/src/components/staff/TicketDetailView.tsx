@@ -15,6 +15,7 @@ import {
 import { StateActionControls } from "./StateActionControls";
 import { StaffReplyComposer } from "./StaffReplyComposer";
 import { ConversationContextPanel } from "./ConversationContextPanel";
+import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
@@ -33,13 +34,15 @@ interface TicketDetailViewProps {
   onReply: (message: string, notifyCustomer: boolean) => Promise<boolean>;
 }
 
-/** Soft, borderless status badge — used only in the right properties panel. */
-const STATUS_BADGE: Record<TicketStatus, { chip: string; dot: string }> = {
-  open: { chip: "bg-status-info/10 text-status-info", dot: "bg-status-info" },
-  in_progress: { chip: "bg-accent/10 text-accent-ink", dot: "bg-accent" },
-  waiting_customer: { chip: "bg-status-high/10 text-status-high", dot: "bg-status-high" },
-  resolved: { chip: "bg-status-success/10 text-status-success", dot: "bg-status-success" },
-  closed: { chip: "bg-surface-subtle text-ink-soft", dot: "bg-status-neutral" },
+const STATUS_BADGE_VARIANT: Record<
+  TicketStatus,
+  "info" | "warning" | "success" | "neutral"
+> = {
+  open: "info",
+  in_progress: "info",
+  waiting_customer: "warning",
+  resolved: "success",
+  closed: "neutral",
 };
 
 const CHANNEL_SHORT: Record<string, string> = { widget: "Widget", messenger: "Messenger" };
@@ -233,7 +236,6 @@ export function TicketDetailView({
   }
 
   const { ticket } = detailResponse;
-  const statusBadge = STATUS_BADGE[ticket.status] ?? STATUS_BADGE.open;
   const channel = channelLabel(ticket.channel);
   const categoryLabel = formatCategoryLabel(ticket.category);
   const phone = ticket.customer_phone || ticket.verified_customer_info?.customer_phone || "—";
@@ -381,18 +383,9 @@ export function TicketDetailView({
                 <PropertyRow
                   label="Trạng thái"
                   value={
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium",
-                        statusBadge.chip
-                      )}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={cn("h-1.5 w-1.5 rounded-full", statusBadge.dot)}
-                      />
+                    <Badge variant={STATUS_BADGE_VARIANT[ticket.status] ?? "neutral"}>
                       {STATUS_LABELS_VI[ticket.status] ?? ticket.status}
-                    </span>
+                    </Badge>
                   }
                 />
                 <PropertyRow

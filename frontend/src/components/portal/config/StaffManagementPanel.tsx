@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { KeyRound, Lock, Trash2, Unlock, UserPlus, Users } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { portalConfigService } from "@/services/portalConfigService";
 import { StaffMember } from "@/types/portalConfig";
 import {
@@ -40,7 +41,9 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [tempPassword, setTempPassword] = useState("");
-  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    { type: "lock" | "remove"; member: StaffMember } | null
+  >(null);
 
   const loadStaff = useCallback(async () => {
     setLoading(true);
@@ -150,7 +153,6 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
     try {
       await portalConfigService.removeStaff(workspaceId, member.user_id);
       setStaff((prev) => prev.filter((item) => item.user_id !== member.user_id));
-      setConfirmRemoveId(null);
       setNotice({
         kind: "success",
         text: `Đã gỡ nhân viên "${member.username}" khỏi workspace ${workspaceId}.`,
@@ -163,6 +165,17 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
     } finally {
       setBusyUserId(null);
     }
+  };
+
+  const handleConfirmAction = async () => {
+    if (!confirmAction) return;
+    const { type, member } = confirmAction;
+    if (type === "lock") {
+      await handleToggleActive(member);
+    } else {
+      await handleRemove(member);
+    }
+    setConfirmAction(null);
   };
 
   return (
@@ -266,7 +279,6 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
             {staff.map((member) => {
               const isBusy = busyUserId === member.user_id;
               const isResetOpen = resetTargetId === member.user_id;
-              const isConfirmRemove = confirmRemoveId === member.user_id;
 
               return (
                 <div key={member.user_id} className="space-y-2.5 p-3.5">
@@ -295,7 +307,14 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                         size="sm"
                         variant="outline"
                         disabled={isBusy}
-                        onClick={() => void handleToggleActive(member)}
+                        onClick={() => {
+                          if (member.is_active) {
+                            setResetTargetId(null);
+                            setConfirmAction({ type: "lock", member });
+                          } else {
+                            void handleToggleActive(member);
+                          }
+                        }}
                       >
                         {member.is_active ? (
                           <>
@@ -319,7 +338,6 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                         onClick={() => {
                           setResetTargetId(isResetOpen ? null : member.user_id);
                           setTempPassword("");
-                          setConfirmRemoveId(null);
                         }}
                       >
                         <KeyRound className="mr-1 h-3 w-3" aria-hidden="true" />
@@ -329,14 +347,12 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                       <Button
                         type="button"
                         size="sm"
-                        variant="outline"
-                        aria-expanded={isConfirmRemove}
+                        variant="danger"
                         disabled={isBusy}
                         onClick={() => {
-                          setConfirmRemoveId(isConfirmRemove ? null : member.user_id);
                           setResetTargetId(null);
+                          setConfirmAction({ type: "remove", member });
                         }}
-                        className="text-status-urgent hover:border-status-urgent/40"
                       >
                         <Trash2 className="mr-1 h-3 w-3" aria-hidden="true" />
                         Gỡ
@@ -378,38 +394,48 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                       </div>
                     </div>
                   )}
-
-                  {isConfirmRemove && (
-                    <div className="flex flex-col gap-2 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.06] p-2.5 text-xs text-status-urgent sm:flex-row sm:items-center sm:justify-between">
-                      <span>
-                        Xác nhận gỡ nhân viên <strong>{member.username}</strong> khỏi workspace {workspaceId}?
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => void handleRemove(member)}
-                        >
-                          Xác nhận gỡ
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setConfirmRemoveId(null)}
-                        >
-                          Hủy
-                        </Button>
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}
           </div>
         )}
       </Panel>
+
+      <ConfirmDialog
+        isOpen={confirmAction !== null}
+        title={
+          confirmAction?.type === "lock"
+            ? "Khóa tài khoản nhân viên?"
+            : "Gỡ nhân viên khỏi doanh nghiệp?"
+        }
+        description={
+          confirmAction?.type === "lock" ? (
+            <>
+              Khóa tài khoản{" "}
+              <strong className="font-mono text-ink">{confirmAction.member.username}</strong>{" "}
+              trong doanh nghiệp <strong className="font-mono text-ink">{workspaceId}</strong>.
+            </>
+          ) : confirmAction?.type === "remove" ? (
+            <>
+              Gỡ nhân viên{" "}
+              <strong className="font-mono text-ink">{confirmAction.member.username}</strong>{" "}
+              khỏi doanh nghiệp <strong className="font-mono text-ink">{workspaceId}</strong>.
+            </>
+          ) : (
+            ""
+          )
+        }
+        impact={
+          confirmAction?.type === "lock"
+            ? "Các phiên đăng nhập đang hoạt động của nhân viên sẽ bị thu hồi ngay và tài khoản không thể đăng nhập cho tới khi bạn mở khóa."
+            : "Nhân viên sẽ mất toàn bộ quyền truy cập vào Hộp thư Ticket và Duyệt phản hồi của doanh nghiệp này."
+        }
+        confirmLabel={confirmAction?.type === "lock" ? "Khóa tài khoản" : "Xác nhận gỡ"}
+        busy={Boolean(confirmAction && busyUserId === confirmAction.member.user_id)}
+        busyLabel={confirmAction?.type === "lock" ? "Đang khóa..." : "Đang gỡ..."}
+        onConfirm={handleConfirmAction}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 }

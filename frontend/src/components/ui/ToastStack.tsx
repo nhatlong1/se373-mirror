@@ -41,7 +41,7 @@ export function appendToastCapped(
 
 const TONE_STYLES: Record<ToastTone, string> = {
   success:
-    "border-accent/30 bg-surface text-accent-ink",
+    "border-status-success/30 bg-surface text-status-success",
   error:
     "border-status-urgent/30 bg-surface text-status-urgent",
   warning:

@@ -146,4 +146,24 @@ describe("BusinessApiCard — generic tools", () => {
     render(<BusinessApiCard workspaceId={WS} view={view([])} onViewChange={() => {}} onSynced={async () => {}} />);
     expect(screen.getByText(/Chưa bật tính năng nghiệp vụ/)).toBeInTheDocument();
   });
+
+  it("opens ConfirmDialog before disconnecting Business API", async () => {
+    const saveApi = vi
+      .spyOn(portalConfigService, "saveBusinessApi")
+      .mockResolvedValue(view([], { connected: false, business_api_url: null, token_saved: false }));
+    const onSynced = vi.fn(async () => {});
+
+    render(<Harness initial={view([tool("get_order", "Tra cứu đơn")])} onSynced={onSynced} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Ngắt kết nối" }));
+    expect(saveApi).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    const confirmButtons = screen.getAllByRole("button", { name: "Ngắt kết nối" });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+
+    await waitFor(() =>
+      expect(saveApi).toHaveBeenCalledWith(WS, { business_api_url: null, clear_token: true })
+    );
+  });
 });

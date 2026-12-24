@@ -46,6 +46,7 @@ import {
   isTerminalOperationStatus,
 } from "@/components/portal/portalStatus";
 import { Button, buttonClasses } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
 import {
   SlidingTabs,
@@ -155,6 +156,12 @@ type PendingNavigation =
   | { type: "tab"; tab: PortalTab }
   | { type: "workspace"; wsId: string };
 
+type PendingPortalConfirm =
+  | { type: "rollback"; docId: string; version: number }
+  | { type: "retract"; docId: string }
+  | { type: "delete"; docId: string; state?: string }
+  | { type: "cancelOp"; opId: string };
+
 export default function PortalPage() {
   return (
     <UnsavedChangesProvider>
@@ -198,6 +205,8 @@ function PortalPageContent() {
     activeVersion: number;
     latestVersion: number;
   } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingPortalConfirm | null>(null);
+  const [deletingDocIds, setDeletingDocIds] = useState<Record<string, boolean>>({});
 
   const openAuthModal = useCallback((tab: AuthTab = "login") => {
     setAuthModalInitialTab(tab);
@@ -753,10 +762,11 @@ function PortalPageContent() {
     }
   };
 
-  const handleRollback = async (docId: string, version: number) => {
-    if (!window.confirm(`Khôi phục tài liệu '${docId}' về phiên bản v${version}?`)) {
-      return;
-    }
+  const handleRollback = (docId: string, version: number) => {
+    setPendingConfirm({ type: "rollback", docId, version });
+  };
+
+  const executeRollback = async (docId: string, version: number) => {
     setError(null);
     try {
       const handle = await portalKbService.rollbackDocument(
@@ -773,14 +783,11 @@ function PortalPageContent() {
     }
   };
 
-  const handleRetract = async (docId: string) => {
-    if (
-      !window.confirm(
-        `Thu hồi '${docId}' khỏi kết quả tìm kiếm? Tài liệu vẫn còn trong kho và có thể index lại sau.`
-      )
-    ) {
-      return;
-    }
+  const handleRetract = (docId: string) => {
+    setPendingConfirm({ type: "retract", docId });
+  };
+
+  const executeRetract = async (docId: string) => {
     setError(null);
     try {
       const handle = await portalKbService.retractDocument(activeWorkspaceId, docId);
@@ -804,16 +811,17 @@ function PortalPageContent() {
     });
   };
 
-  const handleDeleteDoc = async (docId: string, state?: string) => {
+  const handleDeleteDoc = (docId: string, state?: string) => {
+    if (deletingDocIds[docId]) return;
+    setPendingConfirm({ type: "delete", docId, state });
+  };
+
+  const executeDeleteDoc = async (docId: string, state?: string) => {
+    if (deletingDocIds[docId]) return;
     const upperState = (state || "").trim().toUpperCase();
     const needsRetract = upperState === "ACTIVE" || upperState === "STORED";
-    const message = needsRetract
-      ? `Xóa vĩnh viễn '${docId}'? Tài liệu đang ${upperState}, hệ thống sẽ thu hồi khỏi tìm kiếm trước rồi xóa toàn bộ phiên bản.`
-      : `Xóa vĩnh viễn '${docId}'? Tất cả phiên bản và vector tìm kiếm sẽ bị xóa.`;
-    if (!window.confirm(message)) {
-      return;
-    }
     setError(null);
+    setDeletingDocIds((prev) => ({ ...prev, [docId]: true }));
     try {
       if (needsRetract) {
         const retractHandle = await portalKbService.retractDocument(
@@ -841,13 +849,21 @@ function PortalPageContent() {
       if (detailDocId === docId) setDetailDocId(null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Xóa tài liệu thất bại");
+    } finally {
+      setDeletingDocIds((prev) => {
+        if (!prev[docId]) return prev;
+        const next = { ...prev };
+        delete next[docId];
+        return next;
+      });
     }
   };
 
-  const handleCancelOperation = async (opId: string) => {
-    if (!window.confirm(`Hủy tác vụ ${opId.slice(0, 8)}?`)) {
-      return;
-    }
+  const handleCancelOperation = (opId: string) => {
+    setPendingConfirm({ type: "cancelOp", opId });
+  };
+
+  const executeCancelOperation = async (opId: string) => {
     setError(null);
     try {
       const result = await portalKbService.cancelOperation(activeWorkspaceId, opId);
@@ -859,6 +875,21 @@ function PortalPageContent() {
       );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Hủy tác vụ thất bại");
+    }
+  };
+
+  const handleConfirmPendingAction = () => {
+    if (!pendingConfirm) return;
+    const action = pendingConfirm;
+    setPendingConfirm(null);
+    if (action.type === "rollback") {
+      void executeRollback(action.docId, action.version);
+    } else if (action.type === "retract") {
+      void executeRetract(action.docId);
+    } else if (action.type === "delete") {
+      void executeDeleteDoc(action.docId, action.state);
+    } else if (action.type === "cancelOp") {
+      void executeCancelOperation(action.opId);
     }
   };
 
@@ -1119,6 +1150,7 @@ function PortalPageContent() {
                     documents={documents}
                     latestOpsByDocId={latestOpsByDocId}
                     lastErrorsByDocId={lastErrorsByDocId}
+                    deletingDocIds={deletingDocIds}
                     loading={loading}
                     error={error}
                     onRefresh={fetchDocuments}
@@ -1216,6 +1248,73 @@ function PortalPageContent() {
         latestVersion={editingDoc?.latestVersion ?? 1}
         ownerUsername={currentUser?.username || "owner"}
         onSaveSuccess={handleEditSuccess}
+      />
+
+      {/* Shared confirmation dialog for KB destructive actions */}
+      <ConfirmDialog
+        isOpen={pendingConfirm !== null}
+        title={
+          pendingConfirm?.type === "rollback"
+            ? "Khôi phục phiên bản tài liệu?"
+            : pendingConfirm?.type === "retract"
+            ? "Thu hồi tài liệu khỏi tìm kiếm?"
+            : pendingConfirm?.type === "delete"
+            ? "Xóa vĩnh viễn tài liệu?"
+            : "Hủy tác vụ đang chạy?"
+        }
+        description={
+          pendingConfirm?.type === "rollback" ? (
+            <>
+              Khôi phục tài liệu{" "}
+              <strong className="font-mono text-ink">{pendingConfirm.docId}</strong> về
+              phiên bản <strong>v{pendingConfirm.version}</strong>.
+            </>
+          ) : pendingConfirm?.type === "retract" ? (
+            <>
+              Thu hồi tài liệu{" "}
+              <strong className="font-mono text-ink">{pendingConfirm.docId}</strong> khỏi kết
+              quả tìm kiếm của trợ lý AI. Tài liệu vẫn còn trong kho và có thể index lại sau.
+            </>
+          ) : pendingConfirm?.type === "delete" ? (
+            <>
+              Xóa vĩnh viễn tài liệu{" "}
+              <strong className="font-mono text-ink">{pendingConfirm.docId}</strong> khỏi kho
+              tri thức.
+            </>
+          ) : pendingConfirm?.type === "cancelOp" ? (
+            <>
+              Gửi yêu cầu hủy tác vụ{" "}
+              <strong className="font-mono text-ink">
+                {pendingConfirm.opId.slice(0, 8)}
+              </strong>
+              .
+            </>
+          ) : (
+            ""
+          )
+        }
+        impact={
+          pendingConfirm?.type === "delete" ? (
+            (() => {
+              const upperState = (pendingConfirm.state || "").trim().toUpperCase();
+              const needsRetract = upperState === "ACTIVE" || upperState === "STORED";
+              return needsRetract
+                ? `Tài liệu đang ở trạng thái ${upperState}. Hệ thống sẽ thu hồi khỏi tìm kiếm trước rồi xóa toàn bộ phiên bản và vector tìm kiếm. Hành động này không thể hoàn tác.`
+                : "Tất cả phiên bản và vector tìm kiếm của tài liệu sẽ bị xóa vĩnh viễn. Hành động này không thể hoàn tác.";
+            })()
+          ) : undefined
+        }
+        confirmLabel={
+          pendingConfirm?.type === "rollback"
+            ? "Khôi phục phiên bản"
+            : pendingConfirm?.type === "retract"
+            ? "Thu hồi tài liệu"
+            : pendingConfirm?.type === "delete"
+            ? "Xóa vĩnh viễn"
+            : "Hủy tác vụ"
+        }
+        onConfirm={handleConfirmPendingAction}
+        onCancel={() => setPendingConfirm(null)}
       />
     </AuroraBackground>
   );

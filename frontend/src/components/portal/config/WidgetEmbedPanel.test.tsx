@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { portalConfigService } from "@/services/portalConfigService";
 import { WidgetEmbedPanel } from "./WidgetEmbedPanel";
@@ -112,5 +112,32 @@ describe("WidgetEmbedPanel accessibility", () => {
     expect(screen.queryByText("shop.vn")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Thao tác lưu cấu hình" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lưu danh sách" })).toBeDisabled();
+  });
+
+  it("opens ConfirmDialog before rotating the public widget embed key", async () => {
+    vi.spyOn(portalConfigService, "getWidget").mockResolvedValue({
+      workspace_id: "ws-1",
+      public_key: "pk_test_123",
+      allowed_domains: ["example.com"],
+    });
+    const rotateKey = vi.spyOn(portalConfigService, "rotateKey").mockResolvedValue({
+      workspace_id: "ws-1",
+      public_key: "pk_test_456",
+      allowed_domains: ["example.com"],
+    });
+
+    render(<WidgetEmbedPanel workspaceId="ws-1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Đổi mã công khai" }));
+    expect(rotateKey).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    const confirmButtons = screen.getAllByRole("button", { name: "Đổi mã công khai" });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(rotateKey).toHaveBeenCalledWith("ws-1");
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
   });
 });

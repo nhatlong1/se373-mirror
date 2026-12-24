@@ -6,6 +6,8 @@ import { ACCOUNT_UI_TEXT } from "@/config/constants";
 import { getUserRoleLabel } from "@/config/portalLabels";
 import { User } from "@/types/auth";
 import { Avatar } from "@/components/ui/Avatar";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { getTabbableElements } from "@/components/ui/useFocusTrap";
 import { SessionsPanel } from "@/components/auth/SessionsPanel";
 import { cn } from "@/utils";
@@ -116,9 +118,7 @@ export function AccountPopover({
         <span className="sr-only sm:not-sr-only sm:inline sm:max-w-[9rem] sm:truncate">
           {user.full_name || user.username}
         </span>
-        <span className="rounded-md border border-edgeHair bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-ink-soft">
-          {getUserRoleLabel(user.role)}
-        </span>
+        <Badge variant="neutral">{getUserRoleLabel(user.role)}</Badge>
         <ChevronDown className={cn(
             "h-3.5 w-3.5 text-ink-mute motion-safe:transition-transform motion-safe:duration-150",
             open && "rotate-180"
@@ -146,9 +146,7 @@ export function AccountPopover({
               </p>
               <p className="truncate text-[11.5px] text-ink-soft">{user.email}</p>
             </div>
-            <span className="shrink-0 rounded-md border border-edgeHair bg-surface px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-ink-soft">
-              {getUserRoleLabel(user.role)}
-            </span>
+            <Badge variant="neutral">{getUserRoleLabel(user.role)}</Badge>
           </div>
 
           {/* Zone 2 — scrollable body */}
@@ -158,20 +156,16 @@ export function AccountPopover({
 
           {/* Zone 3 — sticky footer */}
           <div className="shrink-0 border-t border-edgeHair bg-surface-subtle/40 px-4 py-3">
-            <button
-              type="button"
+            <Button
+              variant="danger"
+              size="sm"
               onClick={() => void handleLogout()}
               disabled={loggingOut}
-              className={cn(
-                "flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-3 py-2 text-xs font-semibold text-status-urgent",
-                "motion-safe:transition-[background-color] motion-safe:duration-150 hover:bg-status-urgent/[0.15]",
-                "disabled:cursor-not-allowed disabled:opacity-50",
-                "bizcare-focus"
-              )}
+              className="w-full"
             >
               <LogOut className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
               {loggingOut ? ACCOUNT_UI_TEXT.LOGGING_OUT : ACCOUNT_UI_TEXT.LOGOUT}
-            </button>
+            </Button>
           </div>
         </div>
       )}

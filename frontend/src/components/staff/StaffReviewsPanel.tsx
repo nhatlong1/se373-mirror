@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { Button, iconTargetClasses } from "@/components/ui/Button";
@@ -35,11 +36,14 @@ export interface StaffReviewsPanelProps {
 
 type ReviewFilter = "pending" | "all";
 
-const STATUS_STYLE: Record<ReviewStatus, string> = {
-  pending: "border-status-high/30 bg-status-high/10 text-status-high",
-  approved: "border-status-success/30 bg-status-success/10 text-status-success",
-  edited: "border-accent/30 bg-accent-soft text-accent-ink",
-  rejected: "border-status-urgent/30 bg-status-urgent/10 text-status-urgent",
+const STATUS_BADGE_VARIANT: Record<
+  ReviewStatus,
+  "warning" | "success" | "info" | "danger"
+> = {
+  pending: "warning",
+  approved: "success",
+  edited: "info",
+  rejected: "danger",
 };
 
 const CARD = "overflow-hidden rounded-xl border border-edgeHair bg-surface shadow-card";
@@ -417,13 +421,9 @@ export function StaffReviewsPanel({
                       <span className="text-xs font-semibold text-ink">
                         Yêu cầu duyệt #{pageStart + index + 1}
                       </span>
-                      <span className="rounded-full border border-status-high/30 bg-status-high/10 px-2 py-0.5 text-[10.5px] font-semibold text-status-high">
-                        {reasonLabel}
-                      </span>
+                      <Badge variant="warning">{reasonLabel}</Badge>
                       {intentLabel && intentLabel !== reasonLabel && (
-                        <span className="rounded-full border border-edgeHair bg-surface-subtle px-2 py-0.5 text-[10.5px] font-medium text-ink-soft">
-                          {intentLabel}
-                        </span>
+                        <Badge variant="neutral">{intentLabel}</Badge>
                       )}
                       <span
                         title={formatFullTimestamp(r.created_at)}
@@ -432,19 +432,12 @@ export function StaffReviewsPanel({
                         <Clock className="h-3.5 w-3.5 text-ink-mute" strokeWidth={1.8} aria-hidden="true" />
                         {waitLabel}
                       </span>
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium",
-                          r.delivered
-                            ? "border-accent/25 bg-accent-soft/60 text-accent-ink"
-                            : "border-edgeHair bg-surface-subtle text-ink-mute"
-                        )}
-                      >
+                      <Badge variant={r.delivered ? "info" : "neutral"}>
                         {r.delivered && (
                           <CheckCircle2 className="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden="true" />
                         )}
                         {r.delivered ? "Đã gửi khách" : "Chưa gửi khách"}
-                      </span>
+                      </Badge>
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -456,11 +449,9 @@ export function StaffReviewsPanel({
                           Duyệt lúc {decidedLabel}
                         </span>
                       )}
-                      <span
-                        className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${STATUS_STYLE[r.status]}`}
-                      >
+                      <Badge variant={STATUS_BADGE_VARIANT[r.status]}>
                         {getReviewStatusLabel(r.status)}
-                      </span>
+                      </Badge>
                     </div>
                   </div>
 
@@ -525,10 +516,10 @@ export function StaffReviewsPanel({
                         {pending && (
                           <div className="flex items-center gap-2">
                             {isDirty && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink">
+                              <Badge variant="info">
                                 <Pencil className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
                                 Đã chỉnh sửa
-                              </span>
+                              </Badge>
                             )}
                             <p id={hintId} className="text-[10.5px] text-ink-mute">
                               Sửa trực tiếp nếu cần
@@ -595,27 +586,27 @@ export function StaffReviewsPanel({
                         Từ chối sẽ không gửi bản nháp; khách nhận thông báo nhân viên sẽ liên hệ trực tiếp.
                       </p>
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
+                        <Button
+                          variant="danger"
+                          size="sm"
                           disabled={busy === r.review_id}
                           onClick={() => decide(r, "reject")}
                           title="Không gửi bản nháp; khách nhận câu báo nhân viên sẽ liên hệ trực tiếp"
-                          className="cursor-pointer rounded-lg border border-status-urgent/45 bg-surface px-3.5 py-1.5 text-xs font-semibold text-status-urgent motion-safe:transition-colors hover:bg-status-urgent/10 disabled:cursor-not-allowed disabled:opacity-50 bizcare-focus"
                         >
                           Từ chối
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
                           disabled={busy === r.review_id}
                           onClick={() => decide(r, "approve")}
-                          className="cursor-pointer rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-[color:var(--on-accent)] shadow-sm motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150 hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 bizcare-focus"
                         >
                           {busy === r.review_id
                             ? "Đang gửi..."
                             : isDirty
                             ? "Gửi bản đã sửa"
                             : "Duyệt & gửi"}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   )}
