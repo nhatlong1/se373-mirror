@@ -60,7 +60,9 @@ export function Toast({
   onDismiss: (id: string) => void;
 }) {
   const dismissRef = useRef(onDismiss);
-  dismissRef.current = onDismiss;
+  useEffect(() => {
+    dismissRef.current = onDismiss;
+  }, [onDismiss]);
 
   const durationMs = toast.tone === "error" ? 7000 : 5000;
   const remainingRef = useRef(durationMs);

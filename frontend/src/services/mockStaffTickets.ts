@@ -277,7 +277,7 @@ const INITIAL_MOCK_TICKETS: StaffTicketDetail[] = [
 ];
 
 // In-memory mutable state for the session
-let mockTickets: StaffTicketDetail[] = [...INITIAL_MOCK_TICKETS];
+const mockTickets: StaffTicketDetail[] = [...INITIAL_MOCK_TICKETS];
 
 export function getMockTickets(
   workspaceId: string,

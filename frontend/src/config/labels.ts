@@ -11,7 +11,7 @@ export const USE_CASE_LABELS: Record<string, string> = {
   "UC-08": "Kiểm duyệt câu trả lời",
 };
 
-export function useCaseLabel(code?: string | null): string {
+export function getUseCaseLabel(code?: string | null): string {
   if (!code) return "Xử lý khác";
   return USE_CASE_LABELS[code] ?? "Xử lý khác";
 }

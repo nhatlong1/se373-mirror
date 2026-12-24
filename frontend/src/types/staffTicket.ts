@@ -43,8 +43,10 @@ export interface StaffTicketDetail extends StaffTicketSummary {
   details: string;
   verified_customer_info: {
     customer_phone?: string;
+    customer_name?: string;
+    customer_email?: string;
     order_or_booking?: string;
-    [key: string]: any;
+    [key: string]: unknown;
   };
   conversation_id?: string | null;
   run_id?: string | null;

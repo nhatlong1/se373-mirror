@@ -180,13 +180,14 @@ export function useFocusTrap(
   }: UseFocusTrapOptions
 ): void {
   const onEscapeRef = useRef(onEscape);
-  onEscapeRef.current = onEscape;
-
   const initialFocusRefRef = useRef(initialFocusRef);
-  initialFocusRefRef.current = initialFocusRef;
-
   const restoreFocusRef = useRef(restoreFocus);
-  restoreFocusRef.current = restoreFocus;
+
+  useEffect(() => {
+    onEscapeRef.current = onEscape;
+    initialFocusRefRef.current = initialFocusRef;
+    restoreFocusRef.current = restoreFocus;
+  }, [onEscape, initialFocusRef, restoreFocus]);
 
   useEffect(() => {
     if (!isActive) return;

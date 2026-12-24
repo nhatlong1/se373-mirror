@@ -5,7 +5,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { PortalApiError, portalConfigService } from "@/services/portalConfigService";
 import { EvalCheck, EvalRunDetail, EvalRunSummary } from "@/types/portalConfig";
 import { LoadingRow, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
-import { EVAL_STATUS_LABELS, useCaseLabel } from "@/config/labels";
+import { EVAL_STATUS_LABELS, getUseCaseLabel } from "@/config/labels";
 
 const FORBIDDEN_EVAL_MESSAGE =
   "Bảng đánh giá chất lượng toàn hệ thống chỉ dành cho quản trị viên nền tảng (platform admin).";
@@ -198,7 +198,7 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
                       aria-expanded={isOpen}
                     >
                       <ChevronRight className={`h-4 w-4 shrink-0 text-ink-mute transition-transform duration-150 ${isOpen ? "rotate-90" : ""}`} strokeWidth={2} aria-hidden="true" />
-                      <span className="text-xs font-semibold text-ink-soft">{useCaseLabel(s.uc)}</span>
+                      <span className="text-xs font-semibold text-ink-soft">{getUseCaseLabel(s.uc)}</span>
                       <span className="text-sm font-medium flex-1 min-w-[10rem] text-ink">{s.title}</span>
                       <StatusPill state={suiteState(s.status)} label={EVAL_STATUS_LABELS[s.status] ?? "Chưa xác định"} />
                       <span className="text-[11px] tabular-nums">
