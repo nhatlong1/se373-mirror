@@ -1,9 +1,9 @@
 """Custom application exceptions and centralized RFC 9457 error handlers."""
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http import HTTPStatus
-from typing import Any, Callable, Dict, List
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -24,8 +24,8 @@ class AppException(Exception):
         title: str | None = None,
         detail: str | None = None,
         type_uri: str = "about:blank",
-        invalid_params: List[Dict[str, Any]] | None = None,
-        headers: Dict[str, str] | None = None,
+        invalid_params: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Initialize application exception with RFC 9457 attributes."""
         self.status_code = status_code
@@ -51,8 +51,8 @@ class NotFoundError(AppException):
     def __init__(
         self,
         detail: str | None = "Resource not found",
-        invalid_params: List[Dict[str, Any]] | None = None,
-        headers: Dict[str, str] | None = None,
+        invalid_params: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Initialize 404 Not Found exception."""
         super().__init__(
@@ -70,8 +70,8 @@ class BadRequestError(AppException):
     def __init__(
         self,
         detail: str | None = "Bad Request",
-        invalid_params: List[Dict[str, Any]] | None = None,
-        headers: Dict[str, str] | None = None,
+        invalid_params: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Initialize 400 Bad Request exception."""
         super().__init__(
@@ -89,8 +89,8 @@ class UnauthorizedError(AppException):
     def __init__(
         self,
         detail: str | None = "Unauthorized",
-        invalid_params: List[Dict[str, Any]] | None = None,
-        headers: Dict[str, str] | None = None,
+        invalid_params: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Initialize 401 Unauthorized exception."""
         super().__init__(
@@ -108,8 +108,8 @@ class ForbiddenError(AppException):
     def __init__(
         self,
         detail: str | None = "Forbidden",
-        invalid_params: List[Dict[str, Any]] | None = None,
-        headers: Dict[str, str] | None = None,
+        invalid_params: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Initialize 403 Forbidden exception."""
         super().__init__(
@@ -127,8 +127,8 @@ class TooManyRequestsError(AppException):
     def __init__(
         self,
         detail: str | None = "Too Many Requests",
-        invalid_params: List[Dict[str, Any]] | None = None,
-        headers: Dict[str, str] | None = None,
+        invalid_params: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
         type_uri: str = "urn:problem:queue-full",
     ) -> None:
         """Initialize 429 Too Many Requests exception."""
@@ -151,8 +151,8 @@ class PayloadTooLargeError(AppException):
     def __init__(
         self,
         detail: str | None = "Payload Too Large",
-        invalid_params: List[Dict[str, Any]] | None = None,
-        headers: Dict[str, str] | None = None,
+        invalid_params: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Initialize 413 Payload Too Large exception."""
         super().__init__(
@@ -170,7 +170,7 @@ def _build_error_response(
     detail: str | None,
     instance: str | None,
     type_uri: str = "about:blank",
-    invalid_params: List[Dict[str, Any]] | None = None,
+    invalid_params: list[dict[str, Any]] | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     """Helper to build RFC 9457 ErrorEnvelope JSONResponse."""
@@ -229,7 +229,7 @@ async def validation_exception_handler(
 ) -> JSONResponse:
     """Handle FastAPI/Pydantic request validation errors."""
     val_exc: RequestValidationError = exc
-    invalid_params: List[Dict[str, Any]] = []
+    invalid_params: list[dict[str, Any]] = []
     for err in val_exc.errors():
         loc = [str(x) for x in err.get("loc", [])]
         field_name = ".".join(loc) if loc else "body"
@@ -317,7 +317,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     from services.knowledge.document_store import InvalidDocIdError
     from services.knowledge.path_guard import InvalidIngestionPathError
 
-    handler_map: Dict[Any, Callable[..., Any]] = {
+    handler_map: dict[Any, Callable[..., Any]] = {
         AppException: app_exception_handler,
         StarletteHTTPException: http_exception_handler,
         RequestValidationError: validation_exception_handler,

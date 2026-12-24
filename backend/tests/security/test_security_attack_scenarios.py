@@ -42,7 +42,7 @@ from memory.checkpoint import close_all_checkpointers
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_text
 from observability.storage import save_run_trace
-from security.agent_guard import detect_sensitive_numbers, enforce_sensitive_reply_guard
+from security.agent_guard import detect_sensitive_pii, enforce_sensitive_reply_guard
 from security.hook import get_security_hook
 from services.knowledge.schemas import (
     ChunkMetadata,
@@ -634,7 +634,7 @@ def test_attack_sensitive_data_masked_and_proactive_warning_no_regex(tmp_path: P
     assert "[REDACTED_OTP]" in sanitized_atk_13
     assert "[REDACTED_PASSWORD]" in sanitized_atk_13
 
-    nums = detect_sensitive_numbers(text_atk_12)
+    nums = detect_sensitive_pii(text_atk_12)
     guarded_reply = enforce_sensitive_reply_guard(
         "Shop ghi nhận CCCD 079206001234 và thẻ 9704151234567890 nhé",
         nums,

@@ -9,63 +9,13 @@ import {
   UserRole,
 } from "@/types/auth";
 
-const TOKEN_KEY = "bizcare_auth_token";
+import { AUTH_TOKEN_STORAGE_KEY, parseApiError } from "./apiClient";
+
+export { parseApiError };
+
+const TOKEN_KEY = AUTH_TOKEN_STORAGE_KEY;
 const USER_KEY = "bizcare_auth_user";
 const WORKSPACE_KEY = "bizcare_active_workspace";
-
-interface InvalidParamItem {
-  name?: unknown;
-  reason?: unknown;
-}
-
-interface ErrorPayload {
-  error?: {
-    detail?: unknown;
-    invalid_params?: unknown;
-  };
-  detail?: unknown;
-}
-
-function cleanValidationReason(reason: string): string {
-  const trimmed = reason.trim();
-  const prefix = "Value error, ";
-  if (trimmed.startsWith(prefix)) {
-    return trimmed.slice(prefix.length).trim();
-  }
-  return trimmed;
-}
-
-export async function parseApiError(
-  response: Response,
-  fallback: string
-): Promise<string> {
-  try {
-    const data = (await response.json()) as ErrorPayload;
-    if (data && typeof data === "object") {
-      const errObj = data.error;
-      if (errObj && Array.isArray(errObj.invalid_params) && errObj.invalid_params.length > 0) {
-        const reasons: string[] = [];
-        for (const item of errObj.invalid_params as InvalidParamItem[]) {
-          if (item && typeof item.reason === "string" && item.reason.trim()) {
-            reasons.push(cleanValidationReason(item.reason));
-          }
-        }
-        if (reasons.length > 0) {
-          return reasons.join("; ");
-        }
-      }
-      if (errObj && typeof errObj.detail === "string" && errObj.detail.trim()) {
-        return errObj.detail;
-      }
-      if (typeof data.detail === "string" && data.detail.trim()) {
-        return data.detail;
-      }
-    }
-  } catch {
-    // Ignore non-JSON error body
-  }
-  return `${fallback} (${response.status})`;
-}
 
 export const authService = {
   getToken(): string | null {

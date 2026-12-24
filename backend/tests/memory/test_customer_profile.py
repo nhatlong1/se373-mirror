@@ -108,7 +108,7 @@ def test_customer_profile_30_day_retention_and_expiration(tmp_path):
     """Verify profile automatically expires and purges after 30 days of inactivity (BizCare §3.7.a, EV-MEMORY-08)."""
     store = CustomerProfileStore(tmp_path / "profiles.db")
     customer_id = "0912345678"
-    base_time = datetime.datetime(2026, 1, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    base_time = datetime.datetime(2026, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
 
     profile = CustomerProfile(
         workspace_id="moc-mien-florist",
@@ -142,7 +142,7 @@ def test_customer_profile_30_day_retention_and_expiration(tmp_path):
 def test_customer_profile_cleanup_expired_profiles(tmp_path):
     """Verify cleanup_expired_profiles cleans all expired rows and logs audit records (EV-MEMORY-08)."""
     store = CustomerProfileStore(tmp_path / "profiles.db")
-    base_time = datetime.datetime(2026, 3, 1, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    base_time = datetime.datetime(2026, 3, 1, 0, 0, 0, tzinfo=datetime.UTC)
 
     # Cust 1: last interaction 40 days ago (expired)
     store.save_profile(

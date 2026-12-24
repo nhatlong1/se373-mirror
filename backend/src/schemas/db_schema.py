@@ -23,6 +23,3 @@ CREATE TABLE IF NOT EXISTS customer_profiles (
 CREATE INDEX IF NOT EXISTS idx_customer_profiles_expires ON customer_profiles(expires_at);
 CREATE INDEX IF NOT EXISTS idx_customer_profiles_lookup ON customer_profiles(workspace_id, customer_id);
 """
-
-# Alias for backward compatibility with callers expecting SCHEMA
-SCHEMA = CUSTOMER_PROFILES_SCHEMA
