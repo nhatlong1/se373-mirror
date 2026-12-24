@@ -8,14 +8,11 @@ S8  GET/PUT  /portal/widget               public key + domain allowlist; POST /p
 S9  GET/PUT/DELETE /portal/fanpage        fanpage id + page token (write-only, sealed server-side)
     POST /portal/fanpage/check | /subscribe | /webhook-self-test
 S10 GET      /portal/dashboard            stats from the workspace's traces + tickets
-    GET      /portal/evals, /portal/evals/{tag}/{stamp}   eval dashboard (structured runner output)
 S11 GET      /portal/traces, /portal/traces/{run_id}      trace explorer
 
 Every route needs a Bearer token of an owner who belongs to the X-Workspace-ID workspace
 (api.deps.require_portal_owner): 401 without login, 403 for staff/customer and for another workspace
 (de_tai_03 §4.4: "chủ workspace chỉ xem được trace của workspace mình").
-Platform-wide eval endpoints (/portal/evals*) additionally require platform-admin allowlisting
-(api.deps.require_platform_admin).
 
 STRICT CONSTRAINT: No regular expressions are used in this module.
 """
@@ -30,7 +27,6 @@ from fastapi import APIRouter, Depends, Query, status
 from api.deps import (
     get_auth_service_dep,
     get_tenant_context,
-    require_platform_admin,
     require_portal_owner,
 )
 from core.exceptions import NotFoundError
@@ -58,7 +54,7 @@ from schemas.portal_config import (
     WidgetConfigUpdate,
     WidgetConfigView,
 )
-from services import eval_results, fanpage, portal_settings, trace_explorer
+from services import fanpage, portal_settings, trace_explorer
 from services.auth import AuthService
 from tools.ticket_service import default_ticket_service
 
@@ -66,7 +62,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 Owner = Annotated[User, Depends(require_portal_owner)]
-PlatformAdmin = Annotated[User, Depends(require_platform_admin)]
 Tenant = Annotated[TenantContext, Depends(get_tenant_context)]
 AuthSvc = Annotated[AuthService, Depends(get_auth_service_dep)]
 DASHBOARD_MAX_DAYS = 90
@@ -228,19 +223,6 @@ def get_dashboard(
 ) -> dict[str, Any]:
     ticket_counts = default_ticket_service().store.count_by_status_and_priority(tenant.workspace_id)
     return trace_explorer.dashboard(tenant.workspace_id, days, ticket_counts=ticket_counts)
-
-
-@router.get("/evals", summary="S10: danh sách lần chạy eval")
-def get_eval_runs(admin: PlatformAdmin, tenant: Tenant) -> dict[str, Any]:
-    return {"runs": eval_results.list_runs()}
-
-
-@router.get("/evals/{tag}/{stamp}", summary="S10: chi tiết một lần chạy eval")
-def get_eval_run(tag: str, stamp: str, admin: PlatformAdmin, tenant: Tenant) -> dict[str, Any]:
-    detail = eval_results.run_detail(tag, stamp)
-    if detail is None:
-        raise NotFoundError(detail=f"Không có kết quả eval {tag}/{stamp}")
-    return detail
 
 
 # ---------------------------------------------------------------------------------------------- S11

@@ -59,9 +59,8 @@ DEFAULT_WIDGET_SESSION_TTL_SECONDS = 3600
 DEFAULT_WIDGET_SESSION_REFRESH_GRACE_SECONDS = 7 * 24 * 3600
 WIDGET_SESSION_SECRET_ENV = "WIDGET_SESSION_SECRET"  # pragma: allowlist secret
 WIDGET_SESSION_KEY_FILE = ".widget_session.key"
-# Portal (P3-T11): channel connections, Meta Graph API, eval results the dashboard reads.
+# Portal (P3-T11): channel connections, Meta Graph API.
 DEFAULT_CHANNELS_DB = REPO_ROOT / "data" / "channels.db"
-DEFAULT_EVAL_RESULTS_DIR = REPO_ROOT / "evals" / "results"
 DEFAULT_KB_INGEST_ROOT_DIR = REPO_ROOT / "data" / "kb_ingest"
 DEFAULT_GRAPH_API_BASE = "https://graph.facebook.com"
 DEFAULT_GRAPH_API_VERSION = "v24.0"
@@ -865,12 +864,6 @@ def channels_db_path() -> Path:
     """SQLite file of channel connections (fanpage id + sealed page token). Under data/, never committed."""
     raw = _env("CHANNELS_DB_PATH", allow_empty=True)
     return Path(raw.strip() if raw else DEFAULT_CHANNELS_DB).resolve()
-
-
-def eval_results_dir() -> Path:
-    """Folder the eval runner writes to (evals/results/<tag>/<stamp>/results.json); read by the eval dashboard."""
-    raw = _env("EVAL_RESULTS_DIR", allow_empty=True)
-    return Path(raw.strip() if raw else DEFAULT_EVAL_RESULTS_DIR).resolve()
 
 
 def kb_ingest_root_dir() -> Path:
