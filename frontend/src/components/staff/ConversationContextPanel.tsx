@@ -40,9 +40,13 @@ export function ConversationContextPanel({
 
   const reqSeqRef = useRef(0);
   const cleanSessionId = (sessionId ?? "").trim();
+  const targetKey = `${workspaceId}\0${cleanSessionId}`;
+  const prevTargetKeyRef = useRef(targetKey);
 
   // Reset state whenever the target session or workspace changes.
   useEffect(() => {
+    if (prevTargetKeyRef.current === targetKey) return;
+    prevTargetKeyRef.current = targetKey;
     reqSeqRef.current += 1;
     setIsExpanded(false);
     setIsLoading(false);
@@ -51,7 +55,7 @@ export function ConversationContextPanel({
     setTurns([]);
     setTotalTurns(0);
     setHasMore(false);
-  }, [workspaceId, cleanSessionId]);
+  }, [targetKey]);
 
   const fetchTurns = useCallback(async () => {
     if (!cleanSessionId) {
