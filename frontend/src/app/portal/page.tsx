@@ -18,6 +18,7 @@ import {
   MAX_DOCUMENT_ERRORS_BATCH_SIZE,
   portalKbService,
 } from "@/services/portalKbService";
+import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { AuthModal, AuthTab } from "@/components/portal/AuthModal";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
 import { DocumentListView } from "@/components/portal/DocumentListView";
@@ -631,7 +632,8 @@ function PortalPageContent() {
     };
   }, [currentUserId, currentUserRole, activeWorkspaceId]);
 
-  // Fallback polling ONLY while there are actively tracked in-flight operations AND SSE is not healthy
+  // Fallback polling ONLY while there are actively tracked in-flight operations, SSE is disconnected,
+  // the browser tab is visible, and no previous poll batch is still in flight.
   useEffect(() => {
     if (
       !currentUserId ||
@@ -643,7 +645,7 @@ function PortalPageContent() {
       return;
     }
 
-    const interval = setInterval(async () => {
+    return startVisibilityGuardedPoll(async () => {
       const currentOps = [...trackedOpIds];
       await Promise.all(
         currentOps.map(async (opId) => {
@@ -660,8 +662,6 @@ function PortalPageContent() {
         })
       );
     }, 2000);
-
-    return () => clearInterval(interval);
   }, [currentUserId, currentUserRole, activeWorkspaceId, trackedOpIds, sseConnected]);
 
   const trackNewOperation = (

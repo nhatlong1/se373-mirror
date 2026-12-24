@@ -650,3 +650,185 @@ describe("useChat delivery status, retry, and confirmation recovery", () => {
     expect(result.current.pendingReviews).toContain("rev-reconcile-1");
   });
 });
+
+describe("useChat SSE push stream and visibility-guarded fallback polling", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    vi.spyOn(chatService, "registerWidgetBootstrap").mockImplementation(() => {});
+    vi.spyOn(chatService, "getWidgetSession").mockReturnValue({
+      workspaceId: WORKSPACE_ID,
+      sessionId: "sess-sse-test",
+      token: "tok-sse",
+    });
+    vi.spyOn(chatService, "onWidgetSessionChange").mockReturnValue(() => {});
+    vi.spyOn(chatService, "bootstrapWidgetSession").mockResolvedValue(null);
+    vi.spyOn(chatService, "fetchNotifications").mockResolvedValue([]);
+    vi.spyOn(chatService, "fetchUpdates").mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    window.localStorage.clear();
+  });
+
+  it("does not open SSE or poll when a new widget is minimized with no pending reviews, and opens/closes SSE with widget open state", async () => {
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    let capturedOnOpen: (() => void) | undefined;
+    let capturedOnEvent: ((ev: import("@/types").ChatSessionEvent) => void) | undefined;
+
+    const subscribeSpy = vi
+      .spyOn(chatService, "subscribeEvents")
+      .mockImplementation((_ws, _sid, onEvent, options) => {
+        capturedOnEvent = onEvent;
+        capturedSignal = options?.signal;
+        capturedOnOpen = options?.onOpen;
+        return new Promise<void>(() => {});
+      });
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.isReady).toBe(true);
+    expect(result.current.isOpen).toBe(false);
+    expect(subscribeSpy).not.toHaveBeenCalled();
+
+    // Advance 30s while minimized -> zero SSE, zero notification/update polling
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    expect(chatService.fetchNotifications).not.toHaveBeenCalled();
+    expect(chatService.fetchUpdates).not.toHaveBeenCalled();
+
+    // Expanding widget opens SSE stream
+    act(() => {
+      result.current.openChat();
+    });
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+    // Mark SSE connected -> advance 30s -> zero steady-state polling
+    act(() => {
+      capturedOnOpen?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30000);
+    });
+    expect(chatService.fetchNotifications).not.toHaveBeenCalled();
+    expect(chatService.fetchUpdates).not.toHaveBeenCalled();
+
+    // Pushed SSE notification and review_update appear immediately
+    act(() => {
+      capturedOnEvent?.({
+        type: "notification",
+        notification_id: "nt-live-1",
+        ticket_id: "TK-55",
+        text: "Yêu cầu TK-55 đang được xử lý.",
+        created_at: "2026-12-24T10:10:00Z",
+      });
+      capturedOnEvent?.({
+        type: "review_update",
+        review_id: "rv-live-1",
+        reply: "Nhân viên đã duyệt câu trả lời.",
+        status: "approved",
+        timestamp: "2026-12-24T10:11:00Z",
+      });
+    });
+
+    expect(result.current.messages.some((m) => m.text === "Yêu cầu TK-55 đang được xử lý.")).toBe(
+      true
+    );
+    expect(result.current.messages.some((m) => m.text === "Nhân viên đã duyệt câu trả lời.")).toBe(
+      true
+    );
+
+    // Closing widget with no pending reviews aborts and closes the SSE stream
+    act(() => {
+      result.current.closeChat();
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it("triggers visibility-guarded fallback polling on SSE disconnect and stops polling on reconnect", async () => {
+    vi.useFakeTimers();
+    let capturedOnOpen: (() => void) | undefined;
+    let capturedOnError: ((err: unknown) => void) | undefined;
+
+    vi.spyOn(chatService, "subscribeEvents").mockImplementation((_ws, _sid, _onEvent, options) => {
+      capturedOnOpen = options?.onOpen;
+      capturedOnError = options?.onError;
+      return new Promise<void>(() => {});
+    });
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      result.current.openChat();
+    });
+    act(() => {
+      capturedOnOpen?.();
+    });
+
+    // While SSE connected: zero polling
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_CONSTANTS.NOTIFICATION_POLL_MS * 2);
+    });
+    expect(chatService.fetchNotifications).not.toHaveBeenCalled();
+
+    // SSE disconnects while tab is hidden -> still zero polling
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      capturedOnError?.(new Error("stream dropped"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_CONSTANTS.NOTIFICATION_POLL_MS * 2);
+    });
+    expect(chatService.fetchNotifications).not.toHaveBeenCalled();
+
+    // Tab becomes visible -> fallback polling fires immediately
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+    expect(chatService.fetchNotifications).toHaveBeenCalledTimes(1);
+
+    // Reconnecting SSE stops periodic fallback polling (only one-shot reconnect catch-up runs)
+    act(() => {
+      capturedOnOpen?.();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const callsAfterReconnect = vi.mocked(chatService.fetchNotifications).mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_CONSTANTS.NOTIFICATION_POLL_MS * 3);
+    });
+    expect(chatService.fetchNotifications).toHaveBeenCalledTimes(callsAfterReconnect);
+  });
+});

@@ -26,6 +26,7 @@ from schemas.ticket import (
     Ticket,
     TicketStatus,
 )
+from services.sse_events import get_sse_event_hub
 from tools.ticket_store import TicketStore
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,19 @@ class TicketNotifier:
         if sender is not None and note.status == NotificationStatus.PENDING:
             note = sender(note, last_inbound)
         self.store.save_notification(note)
+        if note.channel == Channel.WIDGET and note.status == NotificationStatus.PENDING and note.conversation_id:
+            get_sse_event_hub().publish_chat_event(
+                note.workspace_id,
+                note.conversation_id,
+                "notification",
+                {
+                    "type": "notification",
+                    "notification_id": note.notification_id,
+                    "ticket_id": note.ticket_id,
+                    "text": note.text,
+                    "created_at": note.created_at.isoformat(),
+                },
+            )
         logger.info(
             "Ticket %s %s -> %s: customer notification %s via %s%s",
             ticket.ticket_id,
@@ -151,3 +165,17 @@ class TicketNotifier:
             self.store.save_notification(note)
             delivered.append(note)
         return delivered
+
+    def mark_delivered(self, workspace_id: str, conversation_id: str, notification_id: str) -> None:
+        """Mark a single widget notification as delivered after pushing over SSE."""
+        now = self._clock()
+        pending = self.store.notifications(
+            workspace_id,
+            conversation_id=conversation_id,
+            status=NotificationStatus.PENDING,
+        )
+        for note in pending:
+            if note.notification_id == notification_id and note.channel == Channel.WIDGET:
+                updated = note.model_copy(update={"status": NotificationStatus.DELIVERED, "delivered_at": now})
+                self.store.save_notification(updated)
+                break

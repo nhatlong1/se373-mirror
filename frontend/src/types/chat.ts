@@ -67,6 +67,25 @@ export interface ChatUpdate {
   citations?: ChatCitation[];
 }
 
+export type ChatSessionEvent =
+  | {
+      type: "connected";
+      workspace_id: string;
+      session_id: string;
+    }
+  | ({
+      type: "notification";
+    } & TicketNotificationPayload)
+  | ({
+      type: "review_update";
+    } & ChatUpdate);
+
+export interface ChatEventsSubscribeOptions {
+  signal?: AbortSignal;
+  onOpen?: () => void;
+  onError?: (err: unknown) => void;
+}
+
 export type MessageSender = "user" | "agent" | "system";
 
 export interface ChatMessage {

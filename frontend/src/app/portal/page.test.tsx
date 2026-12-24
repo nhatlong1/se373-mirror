@@ -265,6 +265,92 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     expect(portalKbService.getOperation).toHaveBeenCalledWith("ws-1", "op_poll1234");
   });
 
+  it("pauses portal fallback polling when tab is hidden and prevents overlapping in-flight getOperation requests", async () => {
+    let resolveOp: ((ev: OperationEvent) => void) | null = null;
+    vi.mocked(portalKbService.getOperation).mockImplementation(
+      () =>
+        new Promise<OperationEvent>((resolve) => {
+          resolveOp = resolve;
+        })
+    );
+    vi.mocked(portalKbService.reindexDocument).mockResolvedValue({
+      op_id: "op_slow1234",
+      kind: "index",
+      workspace_id: "ws-1",
+      doc_id: "faq.md",
+      status: "QUEUED",
+      submitted_at: "2026-01-01T00:00:01Z",
+    });
+
+    render(<PortalPage />);
+    await waitFor(() => {
+      expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+    });
+
+    vi.useFakeTimers();
+
+    // Start tracking an operation while SSE is disconnected
+    const actionButtons = screen.getAllByRole("button", { name: /^Thao tác cho / });
+    act(() => {
+      actionButtons[0].click();
+    });
+    const reindexItem = screen.getByRole("menuitem", { name: "Index lại" });
+    await act(async () => {
+      reindexItem.click();
+      await Promise.resolve();
+    });
+
+    // Hide tab -> 2s interval ticks must NOT poll
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(portalKbService.getOperation).not.toHaveBeenCalled();
+
+    // Show tab -> immediate poll starts, and stays non-overlapping while slow request is in flight
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+    expect(portalKbService.getOperation).toHaveBeenCalledTimes(1);
+
+    // Advance 6s while first request is still pending -> no overlapping requests
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(portalKbService.getOperation).toHaveBeenCalledTimes(1);
+
+    // Resolve first request -> next 2s tick polls again
+    await act(async () => {
+      resolveOp?.({
+        op_id: "op_slow1234",
+        kind: "index",
+        workspace_id: "ws-1",
+        doc_id: "faq.md",
+        seq: 1,
+        at: "2026-01-01T00:00:05Z",
+        status: "RUNNING",
+        stage: "PARSED",
+        stage_index: 1,
+        stage_count: 5,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(portalKbService.getOperation).toHaveBeenCalledTimes(2);
+  });
+
   it("links the Portal brand logo to /portal and shows the console switcher for owners", async () => {
     render(<PortalPage />);
 

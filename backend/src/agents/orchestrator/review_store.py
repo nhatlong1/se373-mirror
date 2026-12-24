@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from memory.config import get_checkpoint_dir
+from schemas.ticket import Channel, conversation_channel
+from services.sse_events import get_sse_event_hub
 
 
 class ReviewStatus(StrEnum):
@@ -113,11 +115,29 @@ class ReviewStore:
         cites = values.pop("citations", [])
         values["citations_json"] = json.dumps(cites or [], ensure_ascii=False)
         with self._lock, self._conn:
-            self._conn.execute(
+            cur = self._conn.execute(
                 f"INSERT OR IGNORE INTO reviews ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' for _ in _COLUMNS)})",
                 [values[c] for c in _COLUMNS],
             )
-        return self.get(review.review_id) or review
+            inserted = cur.rowcount == 1
+        saved = self.get(review.review_id) or review
+        if inserted:
+            pending = self.count(saved.workspace_id, ReviewStatus.PENDING.value)
+            total = self.count(saved.workspace_id, None)
+            get_sse_event_hub().publish_staff_review(
+                saved.workspace_id,
+                "review_created",
+                {
+                    "type": "review_created",
+                    "workspace_id": saved.workspace_id,
+                    "review_id": saved.review_id,
+                    "status": saved.status,
+                    "pending": pending,
+                    "total": total,
+                    "at": saved.created_at,
+                },
+            )
+        return saved
 
     def get(self, review_id: str) -> Review | None:
         with self._lock:
@@ -170,6 +190,7 @@ class ReviewStore:
         staff_note: str = "",
     ) -> bool:
         """Record the decision. Succeeds only while the record is still `pending` (prevents double review)."""
+        decided_at = _now()
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "UPDATE reviews SET status = ?, final_reply = ?, staff_note = ?, decided_at = ? "
@@ -178,12 +199,56 @@ class ReviewStore:
                     status.value,
                     final_reply,
                     staff_note,
-                    _now(),
+                    decided_at,
                     review_id,
                     ReviewStatus.PENDING.value,
                 ),
             )
-        return cur.rowcount == 1
+            updated = cur.rowcount == 1
+        if updated:
+            review = self.get(review_id)
+            if review is not None:
+                hub = get_sse_event_hub()
+                pending = self.count(review.workspace_id, ReviewStatus.PENDING.value)
+                total = self.count(review.workspace_id, None)
+                hub.publish_staff_review(
+                    review.workspace_id,
+                    "review_decided",
+                    {
+                        "type": "review_decided",
+                        "workspace_id": review.workspace_id,
+                        "review_id": review.review_id,
+                        "status": review.status,
+                        "pending": pending,
+                        "total": total,
+                        "at": review.decided_at or decided_at,
+                    },
+                )
+                if conversation_channel(review.session_id) == Channel.WIDGET:
+                    hub.publish_chat_event(
+                        review.workspace_id,
+                        review.session_id,
+                        "review_update",
+                        {
+                            "type": "review_update",
+                            "review_id": review.review_id,
+                            "reply": review.final_reply,
+                            "status": review.status,
+                            "timestamp": review.decided_at or decided_at,
+                            "citations": review.citations if review.status != ReviewStatus.REJECTED.value else [],
+                        },
+                    )
+        return updated
+
+    def mark_delivered(self, review_ids: builtins.list[str]) -> None:
+        """Mark decided reviews as delivered to the customer."""
+        if not review_ids:
+            return
+        with self._lock, self._conn:
+            self._conn.execute(
+                f"UPDATE reviews SET delivered = 1 WHERE review_id IN ({', '.join('?' for _ in review_ids)})",
+                review_ids,
+            )
 
     def take_undelivered(self, workspace_id: str, session_id: str) -> builtins.list[Review]:
         """Approved replies the customer has not received yet; marked as delivered once fetched."""

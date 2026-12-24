@@ -37,3 +37,19 @@ export interface ReviewListResult {
   pendingCount: number;
   etag: string | null;
 }
+
+export interface StaffReviewEvent {
+  type: "snapshot" | "review_created" | "review_decided";
+  workspace_id: string;
+  pending: number;
+  total: number;
+  review_id?: string;
+  status?: ReviewStatus;
+  at?: string;
+}
+
+export interface SubscribeStaffReviewEventsOptions {
+  signal?: AbortSignal;
+  onOpen?: () => void;
+  onError?: (err: unknown) => void;
+}
