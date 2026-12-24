@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import shutil
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -274,6 +274,72 @@ class KnowledgeService:
     # Mutating Lifecycle Operations
     # -------------------------------------------------------------------------
 
+    def _schedule_document_operation(
+        self,
+        *,
+        kind: OperationKind,
+        workspace_id: str,
+        doc_id: str,
+        operation_label: str,
+        worker: Callable[[str, ThreadSafeReporter], Any],
+        on_finally: Callable[[], Awaitable[None]] | None = None,
+    ) -> OperationHandle:
+        """Normalize doc_id, check admission, register operation, and schedule background execution.
+
+        Args:
+            kind: OperationKind recorded in the operations registry and reporter.
+            workspace_id: Tenant workspace ID.
+            doc_id: Raw relative document POSIX path to normalize.
+            operation_label: Prefix used in cancellation and failure log messages.
+            worker: Synchronous callable invoked on the worker pool with ``(norm_doc_id, reporter)``.
+            on_finally: Optional async cleanup callback awaited after admission exits.
+
+        Returns:
+            OperationHandle recording initial QUEUED state.
+
+        Raises:
+            QueueFullError: If admission wait queue is saturated.
+        """
+        norm_doc_id = normalize_doc_id(doc_id)
+        self._assert_admissible(workspace_id, norm_doc_id)
+
+        handle = self._operations.register(
+            kind=kind,
+            workspace_id=workspace_id,
+            doc_id=norm_doc_id,
+        )
+
+        async def _run() -> None:
+            """Execute the admitted operation on the worker pool."""
+            try:
+                async with self._gate.admit(workspace_id, norm_doc_id):
+                    loop = asyncio.get_running_loop()
+                    reporter = ThreadSafeReporter(
+                        op_id=handle.op_id,
+                        kind=kind,
+                        workspace_id=workspace_id,
+                        doc_id=norm_doc_id,
+                        loop=loop,
+                        on_event=self._operations.record,
+                    )
+                    await loop.run_in_executor(
+                        self._executor,
+                        worker,
+                        norm_doc_id,
+                        reporter,
+                    )
+            except asyncio.CancelledError:
+                logger.info("%s %s cancelled", operation_label, handle.op_id)
+            except Exception:
+                logger.exception("%s %s failed", operation_label, handle.op_id)
+            finally:
+                if on_finally is not None:
+                    await on_finally()
+
+        task = asyncio.create_task(_run())
+        self._track_task(task)
+        return handle
+
     async def ingest_file(
         self,
         workspace_id: str,
@@ -306,54 +372,34 @@ class KnowledgeService:
             allow_upload_staging=cleanup_on_completion,
         )
         rel_path = path.relative_to(root).as_posix()
-        doc_id = normalize_doc_id(rel_path)
 
-        self._assert_admissible(workspace_id, doc_id)
+        on_finally: Callable[[], Awaitable[None]] | None = None
+        if cleanup_on_completion and root != allowed_root:
 
-        handle = self._operations.register(
+            async def _cleanup() -> None:
+                try:
+                    await asyncio.to_thread(shutil.rmtree, root, ignore_errors=True)
+                except asyncio.CancelledError:
+                    shutil.rmtree(root, ignore_errors=True)
+
+            on_finally = _cleanup
+
+        return self._schedule_document_operation(
             kind=OperationKind.INGEST,
             workspace_id=workspace_id,
-            doc_id=doc_id,
+            doc_id=rel_path,
+            operation_label="Ingest file operation",
+            worker=lambda _doc_id, reporter: self._pipeline.ingest(
+                path,
+                workspace_id,
+                actor,
+                root,
+                reporter,
+                source_url,
+                show_quote,
+            ),
+            on_finally=on_finally,
         )
-
-        async def _run() -> None:
-            """Execute the admitted operation on the worker pool."""
-            try:
-                async with self._gate.admit(workspace_id, doc_id):
-                    loop = asyncio.get_running_loop()
-                    reporter = ThreadSafeReporter(
-                        op_id=handle.op_id,
-                        kind=OperationKind.INGEST,
-                        workspace_id=workspace_id,
-                        doc_id=doc_id,
-                        loop=loop,
-                        on_event=self._operations.record,
-                    )
-                    await loop.run_in_executor(
-                        self._executor,
-                        self._pipeline.ingest,
-                        path,
-                        workspace_id,
-                        actor,
-                        root,
-                        reporter,
-                        source_url,
-                        show_quote,
-                    )
-            except asyncio.CancelledError:
-                logger.info("Ingest file operation %s cancelled", handle.op_id)
-            except Exception:
-                logger.exception("Ingest file operation %s failed", handle.op_id)
-            finally:
-                if cleanup_on_completion and root != allowed_root:
-                    try:
-                        await asyncio.to_thread(shutil.rmtree, root, ignore_errors=True)
-                    except asyncio.CancelledError:
-                        shutil.rmtree(root, ignore_errors=True)
-
-        task = asyncio.create_task(_run())
-        self._track_task(task)
-        return handle
 
     async def ingest_directory(
         self,
@@ -503,46 +549,18 @@ class KnowledgeService:
         Returns:
             OperationHandle recording the queued reindex operation.
         """
-        norm_doc_id = normalize_doc_id(doc_id)
-        self._assert_admissible(workspace_id, norm_doc_id)
-
-        handle = self._operations.register(
+        return self._schedule_document_operation(
             kind=OperationKind.INDEX,
             workspace_id=workspace_id,
-            doc_id=norm_doc_id,
+            doc_id=doc_id,
+            operation_label="Reindex operation",
+            worker=lambda norm_doc_id, reporter: self._pipeline.reindex(
+                workspace_id,
+                norm_doc_id,
+                actor=actor,
+                reporter=reporter,
+            ),
         )
-
-        async def _run() -> None:
-            """Execute the admitted operation on the worker pool."""
-            try:
-                async with self._gate.admit(workspace_id, norm_doc_id):
-                    loop = asyncio.get_running_loop()
-                    reporter = ThreadSafeReporter(
-                        op_id=handle.op_id,
-                        kind=OperationKind.INDEX,
-                        workspace_id=workspace_id,
-                        doc_id=norm_doc_id,
-                        loop=loop,
-                        on_event=self._operations.record,
-                    )
-                    await loop.run_in_executor(
-                        self._executor,
-                        partial(
-                            self._pipeline.reindex,
-                            workspace_id,
-                            norm_doc_id,
-                            actor=actor,
-                            reporter=reporter,
-                        ),
-                    )
-            except asyncio.CancelledError:
-                logger.info("Reindex operation %s cancelled", handle.op_id)
-            except Exception:
-                logger.exception("Reindex operation %s failed", handle.op_id)
-
-        task = asyncio.create_task(_run())
-        self._track_task(task)
-        return handle
 
     async def rollback(
         self,
@@ -562,47 +580,19 @@ class KnowledgeService:
         Returns:
             OperationHandle recording the queued rollback operation.
         """
-        norm_doc_id = normalize_doc_id(doc_id)
-        self._assert_admissible(workspace_id, norm_doc_id)
-
-        handle = self._operations.register(
+        return self._schedule_document_operation(
             kind=OperationKind.ROLLBACK,
             workspace_id=workspace_id,
-            doc_id=norm_doc_id,
+            doc_id=doc_id,
+            operation_label="Rollback operation",
+            worker=lambda norm_doc_id, reporter: self._pipeline.rollback(
+                workspace_id,
+                norm_doc_id,
+                target_version,
+                actor=actor,
+                reporter=reporter,
+            ),
         )
-
-        async def _run() -> None:
-            """Execute the admitted operation on the worker pool."""
-            try:
-                async with self._gate.admit(workspace_id, norm_doc_id):
-                    loop = asyncio.get_running_loop()
-                    reporter = ThreadSafeReporter(
-                        op_id=handle.op_id,
-                        kind=OperationKind.ROLLBACK,
-                        workspace_id=workspace_id,
-                        doc_id=norm_doc_id,
-                        loop=loop,
-                        on_event=self._operations.record,
-                    )
-                    await loop.run_in_executor(
-                        self._executor,
-                        partial(
-                            self._pipeline.rollback,
-                            workspace_id,
-                            norm_doc_id,
-                            target_version,
-                            actor=actor,
-                            reporter=reporter,
-                        ),
-                    )
-            except asyncio.CancelledError:
-                logger.info("Rollback operation %s cancelled", handle.op_id)
-            except Exception:
-                logger.exception("Rollback operation %s failed", handle.op_id)
-
-        task = asyncio.create_task(_run())
-        self._track_task(task)
-        return handle
 
     async def retract(
         self,
@@ -620,46 +610,18 @@ class KnowledgeService:
         Returns:
             OperationHandle recording the queued retract operation.
         """
-        norm_doc_id = normalize_doc_id(doc_id)
-        self._assert_admissible(workspace_id, norm_doc_id)
-
-        handle = self._operations.register(
+        return self._schedule_document_operation(
             kind=OperationKind.RETRACT,
             workspace_id=workspace_id,
-            doc_id=norm_doc_id,
+            doc_id=doc_id,
+            operation_label="Retract operation",
+            worker=lambda norm_doc_id, reporter: self._pipeline.retract(
+                workspace_id,
+                norm_doc_id,
+                actor=actor,
+                reporter=reporter,
+            ),
         )
-
-        async def _run() -> None:
-            """Execute the admitted operation on the worker pool."""
-            try:
-                async with self._gate.admit(workspace_id, norm_doc_id):
-                    loop = asyncio.get_running_loop()
-                    reporter = ThreadSafeReporter(
-                        op_id=handle.op_id,
-                        kind=OperationKind.RETRACT,
-                        workspace_id=workspace_id,
-                        doc_id=norm_doc_id,
-                        loop=loop,
-                        on_event=self._operations.record,
-                    )
-                    await loop.run_in_executor(
-                        self._executor,
-                        partial(
-                            self._pipeline.retract,
-                            workspace_id,
-                            norm_doc_id,
-                            actor=actor,
-                            reporter=reporter,
-                        ),
-                    )
-            except asyncio.CancelledError:
-                logger.info("Retract operation %s cancelled", handle.op_id)
-            except Exception:
-                logger.exception("Retract operation %s failed", handle.op_id)
-
-        task = asyncio.create_task(_run())
-        self._track_task(task)
-        return handle
 
     async def delete(
         self,
@@ -677,46 +639,18 @@ class KnowledgeService:
         Returns:
             OperationHandle recording the queued delete operation.
         """
-        norm_doc_id = normalize_doc_id(doc_id)
-        self._assert_admissible(workspace_id, norm_doc_id)
-
-        handle = self._operations.register(
+        return self._schedule_document_operation(
             kind=OperationKind.DELETE,
             workspace_id=workspace_id,
-            doc_id=norm_doc_id,
+            doc_id=doc_id,
+            operation_label="Delete operation",
+            worker=lambda norm_doc_id, reporter: self._pipeline.delete(
+                workspace_id,
+                norm_doc_id,
+                actor=actor,
+                reporter=reporter,
+            ),
         )
-
-        async def _run() -> None:
-            """Execute the admitted operation on the worker pool."""
-            try:
-                async with self._gate.admit(workspace_id, norm_doc_id):
-                    loop = asyncio.get_running_loop()
-                    reporter = ThreadSafeReporter(
-                        op_id=handle.op_id,
-                        kind=OperationKind.DELETE,
-                        workspace_id=workspace_id,
-                        doc_id=norm_doc_id,
-                        loop=loop,
-                        on_event=self._operations.record,
-                    )
-                    await loop.run_in_executor(
-                        self._executor,
-                        partial(
-                            self._pipeline.delete,
-                            workspace_id,
-                            norm_doc_id,
-                            actor=actor,
-                            reporter=reporter,
-                        ),
-                    )
-            except asyncio.CancelledError:
-                logger.info("Delete operation %s cancelled", handle.op_id)
-            except Exception:
-                logger.exception("Delete operation %s failed", handle.op_id)
-
-        task = asyncio.create_task(_run())
-        self._track_task(task)
-        return handle
 
     # -------------------------------------------------------------------------
     # Read Operations (Direct; Bypass AdmissionGate)

@@ -95,10 +95,6 @@ def detect_sensitive_pii(
     return detected
 
 
-# Backwards compatibility alias
-detect_sensitive_numbers = detect_sensitive_pii
-
-
 def is_pii_type(label: str) -> bool:
     """Check if a label belongs to SensitiveDataType / PII_SENSITIVE_TYPES."""
     if label in PII_MODEL_LABELS or label in PII_SENSITIVE_TYPES:

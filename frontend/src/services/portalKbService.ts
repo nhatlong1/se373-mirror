@@ -323,28 +323,6 @@ export const portalKbService = {
     return await response.json();
   },
 
-  async editDocument(
-    workspaceId: string,
-    docId: string,
-    content: string
-  ): Promise<OperationHandle> {
-    const encodedPath = encodeDocPath(docId);
-    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/${encodedPath}/edit`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: buildAuthHeaders(workspaceId, { json: true }),
-      body: JSON.stringify({
-        content,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(await parseKbError(response, "Lưu chỉnh sửa thất bại"));
-    }
-
-    return await response.json();
-  },
-
   async reindexDocument(
     workspaceId: string,
     docId: string

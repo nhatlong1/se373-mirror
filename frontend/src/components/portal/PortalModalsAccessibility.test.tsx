@@ -1,62 +1,18 @@
-import React, { useState } from "react";
+import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { portalKbService } from "@/services/portalKbService";
 import { OperationHandle } from "@/types/portal";
-import { DocumentEditorModal } from "./DocumentEditorModal";
 import { DocumentUploadModal } from "./DocumentUploadModal";
 import { DirectoryIngestModal } from "./DirectoryIngestModal";
 
 vi.mock("@/services/portalKbService", () => ({
   portalKbService: {
-    readVersionContent: vi.fn().mockResolvedValue("Hello document content"),
-    editDocument: vi.fn(),
     uploadDocument: vi.fn(),
   },
 }));
 
 describe("Portal modals keyboard accessibility", () => {
-  it("DocumentEditorModal exposes aria-labelledby, traps focus, dismisses on Escape, and restores focus", async () => {
-    function EditorHarness() {
-      const [open, setOpen] = useState(false);
-      return (
-        <div>
-          <button type="button" onClick={() => setOpen(true)}>
-            Edit document
-          </button>
-          <DocumentEditorModal
-            isOpen={open}
-            onClose={() => setOpen(false)}
-            workspaceId="ws-1"
-            docId="faq/policy.md"
-            activeVersion={1}
-            latestVersion={1}
-            ownerUsername="owner_demo"
-            onSaveSuccess={vi.fn()}
-          />
-        </div>
-      );
-    }
-
-    render(<EditorHarness />);
-    const trigger = screen.getByRole("button", { name: "Edit document" });
-    trigger.focus();
-    fireEvent.click(trigger);
-
-    const dialog = screen.getByRole("dialog", { name: "Chỉnh sửa Tài liệu / FAQ / Chính sách" });
-    const heading = screen.getByRole("heading", { name: "Chỉnh sửa Tài liệu / FAQ / Chính sách" });
-    expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(dialog.getAttribute("aria-labelledby")).toBe(heading.id);
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue("Hello document content")).toBeInTheDocument();
-    });
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(trigger);
-  });
-
   it("DocumentUploadModal blocks Escape dismissal while an upload is in progress", async () => {
     let resolveUpload: ((value: OperationHandle) => void) | undefined;
     vi.mocked(portalKbService.uploadDocument).mockImplementation(

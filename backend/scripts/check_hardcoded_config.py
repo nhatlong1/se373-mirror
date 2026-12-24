@@ -47,10 +47,6 @@ ALLOWED: dict[tuple[str, str], str] = {
         "observability/cost_calculator.py",
         "model",
     ): "price list keyed by model name (data, not a model choice)",
-    (
-        "services/knowledge/evaluation.py",
-        "workspace",
-    ): "evaluation dataset targets the sample businesses; ids are fixture data, not a tenant choice",
 }
 
 
