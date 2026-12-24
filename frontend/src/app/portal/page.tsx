@@ -28,8 +28,11 @@ import { StaffManagementPanel } from "@/components/portal/config/StaffManagement
 import { TraceExplorerPanel } from "@/components/portal/config/TraceExplorerPanel";
 import { WidgetEmbedPanel } from "@/components/portal/config/WidgetEmbedPanel";
 import {
+  OperationBannerState,
+  applyOperationEventToDocuments,
   createInitialQueuedEvent,
-  formatPortalStageLabel,
+  formatActiveOperationsBanner,
+  formatTerminalOperationBanner,
   isActiveOperationStatus,
   isNewerOperationEvent,
   isTerminalOperationStatus,
@@ -42,67 +45,6 @@ import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AccountPopover } from "@/components/auth/AccountPopover";
-
-type BannerTone = "info" | "success" | "warning" | "error";
-
-interface OperationBannerState {
-  tone: BannerTone;
-  message: string;
-}
-
-function formatTerminalBanner(ev: OperationEvent): OperationBannerState {
-  const shortId = ev.op_id.slice(0, 8);
-  const status = (ev.status || "").toUpperCase();
-  const docLabel = ev.doc_id || shortId;
-  const kind = (ev.kind || "").toUpperCase();
-  const actionLabel =
-    kind === "DELETE"
-      ? "xóa"
-      : kind === "RETRACT"
-      ? "thu hồi"
-      : kind === "ROLLBACK"
-      ? "khôi phục"
-      : "index";
-  const actionTitle = actionLabel.charAt(0).toUpperCase() + actionLabel.slice(1);
-
-  if (status === "SUCCEEDED") {
-    const versionSuffix = ev.version ? ` (v${ev.version})` : "";
-    return {
-      tone: "success",
-      message: `Hoàn tất tác vụ ${shortId}: tài liệu '${docLabel}' đã ${actionLabel} thành công${versionSuffix}.`,
-    };
-  }
-
-  if (status === "UNCHANGED") {
-    const versionSuffix = ev.version ? ` (v${ev.version})` : "";
-    return {
-      tone: "warning",
-      message: `Tài liệu '${docLabel}' trùng nội dung với phiên bản hiện tại${versionSuffix} — hệ thống giữ nguyên và không index lại.`,
-    };
-  }
-
-  if (status === "FAILED") {
-    const stagePart = ev.failed_stage ? ` tại bước ${ev.failed_stage}` : "";
-    const reason = ev.error?.message || "Không rõ nguyên nhân";
-    return {
-      tone: "error",
-      message: `${actionTitle} tài liệu '${docLabel}' thất bại${stagePart}: ${reason}`,
-    };
-  }
-
-  if (status === "SKIPPED") {
-    const reason = ev.error?.message || ev.stage;
-    return {
-      tone: "warning",
-      message: `Tác vụ ${shortId} cho '${docLabel}' đã được bỏ qua (${reason}).`,
-    };
-  }
-
-  return {
-    tone: "warning",
-    message: `Tác vụ ${shortId} cho '${docLabel}' đã bị hủy.`,
-  };
-}
 
 /** Portal sections: knowledge base + configuration & connection block. */
 type PortalTab = "kb" | "assistant" | "business" | "staff" | "widget" | "fanpage" | "dashboard" | "traces";
@@ -223,6 +165,7 @@ export default function PortalPage() {
   // Multi-operation tracking & notifications
   const [opBanner, setOpBanner] = useState<OperationBannerState | null>(null);
   const [trackedOpIds, setTrackedOpIds] = useState<string[]>([]);
+  const [sseConnected, setSseConnected] = useState(false);
 
   const fetchSeqRef = useRef<number>(0);
   const sessionActiveOpsRef = useRef<Set<string>>(new Set());
@@ -335,6 +278,16 @@ export default function PortalPage() {
     fetchDocuments();
   }, [fetchDocuments]);
 
+  const getActiveSessionEvents = useCallback((): OperationEvent[] => {
+    const active: OperationEvent[] = [];
+    for (const [opId, opEv] of latestEventsByOpIdRef.current.entries()) {
+      if (sessionActiveOpsRef.current.has(opId) && isActiveOperationStatus(opEv.status)) {
+        active.push(opEv);
+      }
+    }
+    return active;
+  }, []);
+
   // Unified handler for incoming operation events (SSE + fallback polling)
   const handleOperationEvent = useCallback(
     (ev: OperationEvent) => {
@@ -343,7 +296,8 @@ export default function PortalPage() {
       }
 
       const prevOpEv = latestEventsByOpIdRef.current.get(ev.op_id);
-      if (isNewerOperationEvent(ev, prevOpEv)) {
+      const isNewerForOp = isNewerOperationEvent(ev, prevOpEv);
+      if (isNewerForOp) {
         latestEventsByOpIdRef.current.set(ev.op_id, ev);
       }
 
@@ -358,16 +312,43 @@ export default function PortalPage() {
         };
       });
 
+      if (isNewerForOp && (ev.doc_state || ev.version != null)) {
+        setDocuments((prev) => applyOperationEventToDocuments(prev, ev));
+      }
+
+      const upperStatus = (ev.status || "").toUpperCase();
+      if (isNewerForOp && upperStatus === "FAILED" && ev.error) {
+        setLastErrorsByDocId((prev) => ({
+          ...prev,
+          [ev.doc_id]: {
+            stage: ev.failed_stage || ev.stage,
+            message: ev.error?.message || "Index tài liệu thất bại",
+            at: ev.at,
+          },
+        }));
+      } else if (
+        isNewerForOp &&
+        upperStatus === "SUCCEEDED" &&
+        (ev.doc_state || "").toUpperCase() === "ACTIVE"
+      ) {
+        setLastErrorsByDocId((prev) => {
+          if (!(ev.doc_id in prev)) return prev;
+          const next = { ...prev };
+          delete next[ev.doc_id];
+          return next;
+        });
+      }
+
       if (isActiveOperationStatus(ev.status)) {
         sessionActiveOpsRef.current.add(ev.op_id);
-        if ((ev.status || "").toUpperCase() === "RUNNING") {
-          const stageLabel = formatPortalStageLabel(ev.stage);
-          setOpBanner({
-            tone: "info",
-            message: `Đang xử lý index '${ev.doc_id}'${
-              stageLabel ? ` (${stageLabel})` : ""
-            }...`,
-          });
+        if (upperStatus === "RUNNING") {
+          const nextBanner = formatActiveOperationsBanner(
+            getActiveSessionEvents(),
+            ev
+          );
+          if (nextBanner) {
+            setOpBanner(nextBanner);
+          }
         }
         return;
       }
@@ -384,12 +365,14 @@ export default function PortalPage() {
         ) {
           notifiedTerminalOpsRef.current.add(ev.op_id);
           sessionActiveOpsRef.current.delete(ev.op_id);
-          setOpBanner(formatTerminalBanner(ev));
+          setOpBanner(
+            formatTerminalOperationBanner(ev, sessionActiveOpsRef.current.size)
+          );
           fetchDocuments();
         }
       }
     },
-    [activeWorkspaceId, fetchDocuments]
+    [activeWorkspaceId, fetchDocuments, getActiveSessionEvents]
   );
 
   const handleOperationEventRef = useRef(handleOperationEvent);
@@ -411,6 +394,7 @@ export default function PortalPage() {
     setLastErrorsByDocId({});
     setTrackedOpIds([]);
     setOpBanner(null);
+    setSseConnected(false);
     sessionActiveOpsRef.current.clear();
     notifiedTerminalOpsRef.current.clear();
     latestEventsByOpIdRef.current.clear();
@@ -438,9 +422,22 @@ export default function PortalPage() {
           (ev) => handleOperationEventRef.current(ev),
           {
             signal: controller.signal,
+            onOpen: () => {
+              if (!isDisposed) {
+                setSseConnected(true);
+              }
+            },
+            onError: () => {
+              if (!isDisposed) {
+                setSseConnected(false);
+              }
+            },
           }
         )
         .finally(() => {
+          if (!isDisposed) {
+            setSseConnected(false);
+          }
           scheduleReconnect();
         });
     };
@@ -449,6 +446,7 @@ export default function PortalPage() {
 
     return () => {
       isDisposed = true;
+      setSseConnected(false);
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
       }
@@ -456,13 +454,14 @@ export default function PortalPage() {
     };
   }, [currentUserId, currentUserRole, activeWorkspaceId]);
 
-  // Fallback polling ONLY while there are actively tracked in-flight operations
+  // Fallback polling ONLY while there are actively tracked in-flight operations AND SSE is not healthy
   useEffect(() => {
     if (
       !currentUserId ||
       currentUserRole !== "owner" ||
       !activeWorkspaceId ||
-      trackedOpIds.length === 0
+      trackedOpIds.length === 0 ||
+      sseConnected
     ) {
       return;
     }
@@ -486,7 +485,7 @@ export default function PortalPage() {
     }, 2000);
 
     return () => clearInterval(interval);
-  }, [currentUserId, currentUserRole, activeWorkspaceId, trackedOpIds]);
+  }, [currentUserId, currentUserRole, activeWorkspaceId, trackedOpIds, sseConnected]);
 
   const trackNewOperation = (
     handle: OperationHandle,
@@ -497,7 +496,12 @@ export default function PortalPage() {
     if (alreadySeen && isTerminalOperationStatus(alreadySeen.status)) {
       if (!notifiedTerminalOpsRef.current.has(handle.op_id)) {
         notifiedTerminalOpsRef.current.add(handle.op_id);
-        setOpBanner(formatTerminalBanner(alreadySeen));
+        setOpBanner(
+          formatTerminalOperationBanner(
+            alreadySeen,
+            sessionActiveOpsRef.current.size
+          )
+        );
         fetchDocuments();
       }
       return;
@@ -508,6 +512,9 @@ export default function PortalPage() {
       prev.includes(handle.op_id) ? prev : [...prev, handle.op_id]
     );
     const initialEvent = createInitialQueuedEvent(handle);
+    if (isNewerOperationEvent(initialEvent, alreadySeen)) {
+      latestEventsByOpIdRef.current.set(handle.op_id, initialEvent);
+    }
     setLatestOpsByDocId((prev) => {
       const existing = prev[handle.doc_id];
       if (!isNewerOperationEvent(initialEvent, existing)) {
@@ -518,10 +525,21 @@ export default function PortalPage() {
         [handle.doc_id]: initialEvent,
       };
     });
-    setOpBanner({
-      tone: "info",
-      message: initialMessage,
-    });
+    const activeEvents = getActiveSessionEvents();
+    if (activeEvents.length > 1) {
+      const summaryBanner = formatActiveOperationsBanner(
+        activeEvents,
+        initialEvent
+      );
+      if (summaryBanner) {
+        setOpBanner(summaryBanner);
+      }
+    } else {
+      setOpBanner({
+        tone: "info",
+        message: initialMessage,
+      });
+    }
     fetchDocuments();
   };
 
@@ -628,13 +646,14 @@ export default function PortalPage() {
   };
 
   const waitForOperation = async (opId: string, timeoutMs = 180000) => {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-      const event = await portalKbService.getOperation(activeWorkspaceId, opId);
-      if (isTerminalOperationStatus(event.status)) return event;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+    const existing = latestEventsByOpIdRef.current.get(opId);
+    if (existing && isTerminalOperationStatus(existing.status)) {
+      return existing;
     }
-    throw new Error(`Tác vụ ${opId.slice(0, 8)} chưa hoàn tất sau 180 giây.`);
+    return portalKbService.waitForOperation(activeWorkspaceId, opId, {
+      timeoutMs,
+      onEvent: (ev) => handleOperationEventRef.current(ev),
+    });
   };
 
   const handleDeleteDoc = async (docId: string, state?: string) => {
@@ -771,7 +790,7 @@ export default function PortalPage() {
             role="status"
             className="flex items-center gap-2.5 text-[13px] text-ink-soft"
           >
-            <Spinner size="sm" />
+            <Spinner size="sm" decorative />
             Đang kiểm tra phiên đăng nhập…
           </div>
         </main>

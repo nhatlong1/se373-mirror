@@ -6,6 +6,8 @@ import { authService } from "@/services/authService";
 import { SessionInfo } from "@/types/auth";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import { Button } from "@/components/ui/Button";
+import { LiveBanner } from "@/components/ui/LiveBanner";
+import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { cn } from "@/utils";
 
 interface SessionsPanelProps {
@@ -84,6 +86,8 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
         </p>
       </div>
 
+      <SrLiveRegion message={loading ? SESSION_UI_TEXT.LOADING : ""} />
+
       {loading ? (
         <div className="space-y-2" aria-busy="true" aria-label={SESSION_UI_TEXT.LOADING}>
           {[0, 1, 2].map((i) => (
@@ -94,7 +98,7 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-3 py-2.5 text-[11.5px] text-status-urgent">
+        <LiveBanner tone="error" className="px-3 py-2.5 text-[11.5px]">
           <p className="leading-relaxed">{error || SESSION_UI_TEXT.ERROR}</p>
           <button
             type="button"
@@ -103,7 +107,7 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
           >
             {SESSION_UI_TEXT.RETRY}
           </button>
-        </div>
+        </LiveBanner>
       ) : sessions.length === 0 ? (
         <p className="rounded-lg border border-edgeHair bg-surface px-3 py-4 text-center text-[11.5px] text-ink-mute">
           {SESSION_UI_TEXT.EMPTY}

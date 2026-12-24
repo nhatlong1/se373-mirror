@@ -99,6 +99,7 @@ export const SEARCH_SHORTCUT_LABEL = "⌘K";
 export const UI_LABELS = {
   CLOSE: "Đóng",
   CLOSE_NOTICE: "Đóng thông báo",
+  LOADING: "Đang tải...",
 } as const;
 
 /** Chữ cố định trên giao diện widget */

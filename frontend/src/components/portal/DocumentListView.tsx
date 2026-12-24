@@ -12,8 +12,12 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import {
+  formatChunkProgress,
+  formatOperationErrorCode,
+  formatOperationStep,
   formatPortalStageLabel,
   getFormatGroup,
+  getOperationProgressPercent,
   isActiveOperationStatus,
   resolveDocumentPortalStatus,
 } from "@/components/portal/portalStatus";
@@ -354,6 +358,20 @@ export function DocumentListView({
                   const activeOp = latestOpsByDocId?.[doc.doc_id];
                   const canCancel = Boolean(activeOp && isActiveOperationStatus(activeOp.status));
                   const stageText = formatPortalStageLabel(resolved.stage);
+                  const stepText = formatOperationStep(
+                    resolved.stageIndex,
+                    resolved.stageCount
+                  );
+                  const chunkText = formatChunkProgress(resolved.progress);
+                  const progressPercent = getOperationProgressPercent(
+                    resolved.stageIndex,
+                    resolved.stageCount,
+                    resolved.progress
+                  );
+                  const errorCodeLabel = formatOperationErrorCode(resolved.errorCode);
+                  const indexingDetail = [stepText, stageText]
+                    .filter(Boolean)
+                    .join(" · ");
 
                   return (
                     <tr
@@ -425,15 +443,51 @@ export function DocumentListView({
                             Đã index (v{doc.active_version})
                           </Badge>
                         ) : resolved.status === "indexing" ? (
-                          <Badge variant="warning" pulseDot>
-                            Đang index{stageText ? ` (${stageText})` : "..."}
-                          </Badge>
+                          <div className="space-y-1">
+                            <Badge variant="warning" pulseDot>
+                              Đang index{indexingDetail ? ` (${indexingDetail})` : "..."}
+                            </Badge>
+                            {(chunkText || progressPercent !== null) && (
+                              <div className="flex items-center gap-2">
+                                {progressPercent !== null && (
+                                  <div
+                                    role="progressbar"
+                                    aria-label={`Tiến độ index ${doc.doc_id}`}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-valuenow={progressPercent}
+                                    className="h-1.5 w-24 overflow-hidden rounded-full bg-surface-subtle"
+                                  >
+                                    <div
+                                      className="h-full rounded-full bg-status-high motion-safe:transition-[width] motion-safe:duration-200"
+                                      style={{ width: `${progressPercent}%` }}
+                                    />
+                                  </div>
+                                )}
+                                <span className="text-[10px] tabular-nums text-ink-soft">
+                                  {chunkText ?? `${progressPercent}%`}
+                                </span>
+                              </div>
+                            )}
+                          </div>
                         ) : resolved.status === "failed" ? (
                           <div className="inline-flex flex-wrap items-center gap-1.5">
                             <Badge variant="danger">Lỗi index</Badge>
+                            {resolved.errorCode && (
+                              <span
+                                title={errorCodeLabel ?? resolved.errorCode}
+                                className="rounded border border-status-urgent/25 bg-status-urgent/[0.08] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-status-urgent"
+                              >
+                                {resolved.errorCode}
+                              </span>
+                            )}
                             {resolved.errorReason && (
                               <span
-                                title={resolved.errorReason}
+                                title={
+                                  resolved.errorCode
+                                    ? `[${resolved.errorCode}] ${resolved.errorReason}`
+                                    : resolved.errorReason
+                                }
                                 className="max-w-[180px] truncate text-[10px] text-status-urgent"
                               >
                                 ({resolved.errorReason})
@@ -441,7 +495,9 @@ export function DocumentListView({
                             )}
                           </div>
                         ) : resolved.status === "pending" ? (
-                          <Badge variant="warning">Chờ index (pending)</Badge>
+                          <Badge variant="warning">
+                            Chờ index{indexingDetail ? ` (${indexingDetail})` : " (pending)"}
+                          </Badge>
                         ) : resolved.status === "retracted" ? (
                           <Badge variant="warning">Đã thu hồi</Badge>
                         ) : resolved.status === "deleted" ? (

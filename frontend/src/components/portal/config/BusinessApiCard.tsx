@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, ConnectionCheck, GenericToolStatus } from "@/types/portalConfig";
 import { Field, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
@@ -351,7 +352,9 @@ export function BusinessApiCard({
       <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_320px]">
         <div className="min-w-0 space-y-4">
           {checks ? (
-            <div
+            <LiveBanner
+              tone={checks.ok ? "success" : "error"}
+              unstyled
               className={`rounded-lg border p-4 ${
                 checks.ok ? "border-accent/25 bg-accent-soft" : "border-status-urgent/25 bg-status-urgent/[0.06]"
               }`}
@@ -361,7 +364,7 @@ export function BusinessApiCard({
                 <span className="text-xs font-normal text-ink-mute">Lúc {formatDateTime(checks.at)}</span>
               </div>
               <CheckList checks={checks.list} />
-            </div>
+            </LiveBanner>
           ) : (
             <p className="text-xs text-ink-mute">
               Bấm “Kiểm tra &amp; Đồng bộ /meta” sau khi lưu để kiểm tra địa chỉ, chữ ký khoá API và tính hợp lệ của hợp đồng `/meta`.

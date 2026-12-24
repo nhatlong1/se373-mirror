@@ -12,6 +12,7 @@ import {
 import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
+import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { cn } from "@/utils";
 
 interface TicketQueueProps {
@@ -250,6 +251,7 @@ export function TicketQueue({
         className="bizcare-scroll min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
         aria-busy={isLoading}
       >
+        <SrLiveRegion message={isLoading ? "Đang tải danh sách ticket..." : ""} />
         {isLoading ? (
           <div className="divide-y divide-edgeHair" aria-busy="true" aria-label="Đang tải danh sách ticket...">
             {[0, 1, 2, 3].map((i) => (

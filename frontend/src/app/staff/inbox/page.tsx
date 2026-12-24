@@ -59,7 +59,7 @@ export default function StaffInboxPage() {
         <main id="main-content" tabIndex={-1} className="focus:outline-none">
           <h1 className="sr-only">Hộp thư nhân viên BizCare</h1>
           <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
-            <Spinner size="sm" />
+            <Spinner size="sm" decorative />
             {STAFF_UI_TEXT.SESSION_CHECKING}
           </div>
         </main>
