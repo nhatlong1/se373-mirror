@@ -1,4 +1,11 @@
 from observability.cost_calculator import MODEL_PRICING, calculate_cost
+from observability.langfuse_client import (
+    create_langfuse_handler,
+    flush_and_shutdown,
+    get_langfuse_client,
+    is_langfuse_configured,
+    verify_langfuse_auth,
+)
 from observability.middleware import (
     create_traced_config,
     extract_callbacks,
@@ -36,14 +43,18 @@ __all__ = [
     "HelpdeskTraceCallbackHandler",
     "TraceStatus",
     "calculate_cost",
+    "create_langfuse_handler",
     "create_langsmith_tracer",
     "create_traced_config",
     "extract_callbacks",
+    "flush_and_shutdown",
     "flush_external_trace_clients",
     "flush_trace_writer",
+    "get_langfuse_client",
     "get_trace_handler",
     "get_trace_writer",
     "get_workspace_traces",
+    "is_langfuse_configured",
     "make_external_trace_masker",
     "mask_sensitive_data",
     "propagate_config",
@@ -55,4 +66,5 @@ __all__ = [
     "submit_trace_task",
     "sync_trace_writes",
     "unregister_external_trace_client",
+    "verify_langfuse_auth",
 ]
