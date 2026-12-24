@@ -207,4 +207,46 @@ describe("portalKbService SSE helpers", () => {
     expect(result.status).toBe("SUCCEEDED");
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("getDocumentErrors short-circuits on empty list and posts bounded doc_ids to /documents/errors", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          errors: {
+            "broken.pdf": {
+              stage: "index",
+              message: "Embedding failed",
+              at: "2026-01-01T00:00:00Z",
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    global.fetch = fetchMock;
+
+    const emptyResult = await portalKbService.getDocumentErrors("ws-1", []);
+    expect(emptyResult).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const errors = await portalKbService.getDocumentErrors("ws-1", [
+      "broken.pdf",
+      "broken.pdf",
+    ]);
+    expect(errors).toEqual({
+      "broken.pdf": {
+        stage: "index",
+        message: "Embedding failed",
+        at: "2026-01-01T00:00:00Z",
+      },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("/api/v1/kb/documents/errors"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ doc_ids: ["broken.pdf"] }),
+      })
+    );
+  });
 });

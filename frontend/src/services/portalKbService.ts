@@ -4,6 +4,8 @@ import { isTerminalOperationStatus } from "@/components/portal/portalStatus";
 import {
   AuditEvent,
   DirectoryIndex,
+  DocumentError,
+  DocumentErrorsBatchResponse,
   DocumentManifest,
   DocumentMetadata,
   KnowledgeQueryRequest,
@@ -12,6 +14,8 @@ import {
   OperationEvent,
   ReconcileResponse,
 } from "@/types/portal";
+
+export const MAX_DOCUMENT_ERRORS_BATCH_SIZE = 50;
 
 function encodeDocPath(docId: string): string {
   const trimmed = docId.startsWith("/") ? docId.slice(1) : docId;
@@ -189,6 +193,33 @@ export const portalKbService = {
     }
 
     return await response.json();
+  },
+
+  async getDocumentErrors(
+    workspaceId: string,
+    docIds: string[]
+  ): Promise<Record<string, DocumentError>> {
+    const uniqueDocIds = Array.from(new Set(docIds.filter((id) => id.trim().length > 0))).slice(
+      0,
+      MAX_DOCUMENT_ERRORS_BATCH_SIZE
+    );
+    if (uniqueDocIds.length === 0) {
+      return {};
+    }
+
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/documents/errors`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: buildAuthHeaders(workspaceId, { json: true }),
+      body: JSON.stringify({ doc_ids: uniqueDocIds }),
+    });
+
+    if (!response.ok) {
+      throw new Error(await parseKbError(response, "Không thể tải chi tiết lỗi tài liệu"));
+    }
+
+    const data = (await response.json()) as DocumentErrorsBatchResponse;
+    return data.errors ?? {};
   },
 
   async updateDocumentMetadata(

@@ -228,4 +228,52 @@ describe("portalStatus SSE helpers", () => {
     expect(failedBanner.message).toContain("Upstream 400");
     expect(failedBanner.message).toContain("còn 1 tác vụ đang xử lý");
   });
+
+  it("marks STORED documents with has_error=true as failed even before error details load", () => {
+    const failedFromIndex = resolveDocumentPortalStatus({
+      state: "STORED",
+      updated_at: "2026-01-01T00:00:00Z",
+      has_error: true,
+    });
+    expect(failedFromIndex.status).toBe("failed");
+
+    const pendingFromIndex = resolveDocumentPortalStatus({
+      state: "STORED",
+      updated_at: "2026-01-01T00:00:00Z",
+      has_error: false,
+    });
+    expect(pendingFromIndex.status).toBe("pending");
+
+    const docs: IndexDocumentEntry[] = [
+      {
+        doc_id: "faq.md",
+        doc_key: "key-faq",
+        state: "STORED",
+        active_version: 0,
+        latest_version: 1,
+        updated_at: "2026-01-01T00:00:00Z",
+        has_error: false,
+      },
+    ];
+    const afterFail = applyOperationEventToDocuments(
+      docs,
+      makeEvent({
+        status: "FAILED",
+        doc_state: "STORED",
+        at: "2026-01-01T00:01:00Z",
+      })
+    );
+    expect(afterFail[0].has_error).toBe(true);
+
+    const afterSuccess = applyOperationEventToDocuments(
+      afterFail,
+      makeEvent({
+        status: "SUCCEEDED",
+        doc_state: "ACTIVE",
+        version: 1,
+        at: "2026-01-01T00:02:00Z",
+      })
+    );
+    expect(afterSuccess[0].has_error).toBe(false);
+  });
 });

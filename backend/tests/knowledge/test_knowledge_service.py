@@ -689,3 +689,76 @@ async def test_ingest_file_cleanup_on_completion_runs_off_event_loop(
     assert not staging_root.exists()
     assert len(rmtree_threads) == 1
     assert rmtree_threads[0] != loop_thread
+
+
+@pytest.mark.asyncio
+async def test_get_document_errors_single_bucket_check_and_bounded_concurrency(
+    mock_pipeline: MagicMock,
+):
+    """KnowledgeService.get_document_errors checks bucket once, bounds concurrency, and omits healthy docs."""
+    import threading
+    import time
+
+    from services.knowledge.document_store import MAX_DOCUMENT_ERRORS_BATCH_SIZE, DocumentStore
+    from services.knowledge.schemas import DocumentError
+
+    store = mock_pipeline.document_store
+    store.get_doc_key.side_effect = DocumentStore.get_doc_key
+    store.is_bucket_exists.return_value = True
+
+    active_calls = 0
+    max_observed_concurrency = 0
+    lock = threading.Lock()
+
+    err_a = DocumentError(stage="index", message="Embed failed A", at="2026-01-01T00:00:00Z")
+    err_c = DocumentError(stage="index", message="Embed failed C", at="2026-01-01T00:00:01Z")
+    errors_by_key = {
+        DocumentStore.get_doc_key("a.md"): err_a,
+        DocumentStore.get_doc_key("b.md"): None,
+        DocumentStore.get_doc_key("c.md"): err_c,
+        DocumentStore.get_doc_key("d.md"): None,
+    }
+
+    def _fake_get_document_error(ws_id: str, doc_key: str, *, check_bucket: bool = True):
+        nonlocal active_calls, max_observed_concurrency
+        assert check_bucket is False
+        with lock:
+            active_calls += 1
+            max_observed_concurrency = max(max_observed_concurrency, active_calls)
+        time.sleep(0.02)
+        with lock:
+            active_calls -= 1
+        return errors_by_key.get(doc_key)
+
+    store.get_document_error.side_effect = _fake_get_document_error
+
+    async with KnowledgeService(pipeline=mock_pipeline, max_workers=4) as service:
+        # Empty list performs zero S3 calls
+        assert await service.get_document_errors("ws-test", []) == {}
+        assert store.is_bucket_exists.call_count == 0
+
+        # Batch with duplicates: single head_bucket check and bounded concurrency
+        result = await service.get_document_errors(
+            "ws-test",
+            ["a.md", "b.md", "c.md", "d.md", "a.md"],
+            max_concurrency=2,
+        )
+        assert result == {"a.md": err_a, "c.md": err_c}
+        assert store.is_bucket_exists.call_count == 1
+        assert store.get_document_error.call_count == 4
+        assert max_observed_concurrency <= 2
+
+        # Missing bucket short-circuits without calling get_document_error
+        store.is_bucket_exists.reset_mock()
+        store.get_document_error.reset_mock()
+        store.is_bucket_exists.return_value = False
+        assert await service.get_document_errors("ws-missing", ["a.md"]) == {}
+        assert store.is_bucket_exists.call_count == 1
+        assert store.get_document_error.call_count == 0
+
+        # Enforces batch limit defense-in-depth
+        with pytest.raises(ValueError, match="maximum batch size"):
+            await service.get_document_errors(
+                "ws-test",
+                [f"doc_{i}.md" for i in range(MAX_DOCUMENT_ERRORS_BATCH_SIZE + 1)],
+            )

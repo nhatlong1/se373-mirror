@@ -21,6 +21,7 @@ from services.knowledge.schemas import (
     AuditEventType,
     DirectoryIndex,
     DocType,
+    DocumentError,
     DocumentManifest,
     DocumentMetadata,
     DocumentState,
@@ -57,6 +58,7 @@ def mock_knowledge_service() -> MagicMock:
     service = MagicMock()
     service.list_documents = AsyncMock()
     service.get_document = AsyncMock()
+    service.get_document_errors = AsyncMock()
     service.list_versions = AsyncMock()
     service.read_version = AsyncMock()
     service.list_audit_events = AsyncMock()
@@ -606,3 +608,49 @@ def test_kb_module_has_zero_getattr_isinstance_or_legacy_helpers() -> None:
     assert "_resolve_portal_status" not in vars(kb_module)
     assert "_normalize_rel_doc_id" not in vars(kb_module)
     assert kb_module.KnowledgeServiceProtocol is ports_module.KnowledgeServiceProtocol
+
+
+def test_post_document_errors_batch_projection_success(mock_knowledge_service: MagicMock) -> None:
+    """Verify POST /documents/errors returns only {errors: {doc_id: DocumentError}}."""
+    err = DocumentError(stage="index", message="Embedding 503", at="2026-11-01T00:00:00Z")
+    mock_knowledge_service.get_document_errors.return_value = {"failed.md": err}
+
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/documents/errors",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+        json={"doc_ids": ["failed.md", "healthy.md"]},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data == {
+        "errors": {
+            "failed.md": {
+                "stage": "index",
+                "message": "Embedding 503",
+                "at": "2026-11-01T00:00:00Z",
+            }
+        }
+    }
+    mock_knowledge_service.get_document_errors.assert_awaited_once_with(
+        "test-workspace",
+        ["failed.md", "healthy.md"],
+    )
+
+
+def test_post_document_errors_enforces_batch_limit_422(mock_knowledge_service: MagicMock) -> None:
+    """Verify POST /documents/errors rejects batches larger than 50 doc_ids with HTTP 422."""
+    app = create_test_app(mock_knowledge_service)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/kb/documents/errors",
+        headers={HEADER_WORKSPACE_ID: "test-workspace"},
+        json={"doc_ids": [f"doc_{i}.md" for i in range(51)]},
+    )
+    assert response.status_code == 422
+    data = response.json()
+    assert data["error"]["status"] == 422
+    mock_knowledge_service.get_document_errors.assert_not_called()
