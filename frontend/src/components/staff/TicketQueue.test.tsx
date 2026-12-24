@@ -152,4 +152,31 @@ describe("TicketQueue", () => {
     const normalItem = screen.getByText("TK-2").closest("li") as HTMLElement;
     expect(within(normalItem).queryByText("Bình thường")).not.toBeInTheDocument();
   });
+
+  it("renders the search clear button with 24x24px minimum target classes and clears search on click (SC 2.5.8)", () => {
+    const onSearchChange = vi.fn();
+    render(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm="hoa"
+        onSearchChange={onSearchChange}
+        isLoading={false}
+      />
+    );
+
+    const clearBtn = screen.getByRole("button", { name: "Xoá từ khoá tìm kiếm" });
+    expect(clearBtn.className).toContain("min-h-6");
+    expect(clearBtn.className).toContain("min-w-6");
+    expect(clearBtn.className).not.toContain("h-5");
+    expect(clearBtn.className).not.toContain("w-5");
+
+    fireEvent.click(clearBtn);
+    expect(onSearchChange).toHaveBeenCalledWith("");
+  });
 });

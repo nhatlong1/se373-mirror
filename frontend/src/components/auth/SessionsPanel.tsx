@@ -5,7 +5,7 @@ import { SESSION_UI_TEXT } from "@/config/constants";
 import { authService } from "@/services/authService";
 import { SessionInfo } from "@/types/auth";
 import { SkeletonLine } from "@/components/ui/Skeleton";
-import { Button } from "@/components/ui/Button";
+import { Button, MIN_TARGET_SIZE_CLASSES } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { cn } from "@/utils";
@@ -103,7 +103,10 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
           <button
             type="button"
             onClick={() => void load()}
-            className="mt-2 cursor-pointer rounded font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 bizcare-focus"
+            className={cn(
+              "mt-1.5 inline-flex cursor-pointer items-center rounded py-1 font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 bizcare-focus",
+              MIN_TARGET_SIZE_CLASSES
+            )}
           >
             {SESSION_UI_TEXT.RETRY}
           </button>

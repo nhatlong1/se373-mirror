@@ -1,7 +1,19 @@
 import React from "react";
+import { cn } from "@/utils";
 
 export type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger";
-export type ButtonSize = "sm" | "md" | "lg";
+export type ButtonSize = "sm" | "md" | "lg" | "icon";
+
+/** WCAG 2.2 SC 2.5.8 (C42): enforce a 24x24 CSS pixel minimum hit target. */
+export const MIN_TARGET_SIZE_CLASSES = "min-h-6 min-w-6";
+
+/**
+ * Headless 24x24px minimum target-size helper for icon buttons (including widget
+ * controls that use `--w-*` / `--widget-accent` CSS variables instead of portal tokens).
+ */
+export function iconTargetClasses(className?: string): string {
+  return cn("inline-flex min-h-6 min-w-6 items-center justify-center", className);
+}
 
 export interface ButtonStyleOptions {
   variant?: ButtonVariant;
@@ -29,9 +41,10 @@ const VARIANTS: Record<ButtonVariant, string> = {
 };
 
 const SIZES: Record<ButtonSize, string> = {
-  sm: "px-2.5 py-1 text-xs",
+  sm: `${MIN_TARGET_SIZE_CLASSES} px-2.5 py-1 text-xs`,
   md: "px-3.5 py-2 text-sm",
   lg: "px-4 py-2.5 text-sm",
+  icon: `${MIN_TARGET_SIZE_CLASSES} p-1`,
 };
 
 export function buttonClasses({

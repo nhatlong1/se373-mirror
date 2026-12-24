@@ -11,6 +11,7 @@ import {
 } from "@/types/staffTicket";
 import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
 import { Badge } from "@/components/ui/Badge";
+import { iconTargetClasses } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
@@ -193,7 +194,9 @@ export function TicketQueue({
               type="button"
               onClick={() => onSearchChange("")}
               aria-label="Xoá từ khoá tìm kiếm"
-              className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface hover:text-ink bizcare-focus"
+              className={iconTargetClasses(
+                "absolute right-1 top-1/2 h-6 w-6 -translate-y-1/2 cursor-pointer rounded text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface hover:text-ink bizcare-focus"
+              )}
             >
               ×
             </button>

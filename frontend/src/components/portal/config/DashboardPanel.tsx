@@ -1,7 +1,7 @@
 "use client";
 import { RefreshCw } from "lucide-react";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { SlideDrawer } from "@/components/ui/SlideDrawer";
 import { portalConfigService } from "@/services/portalConfigService";
@@ -305,12 +305,39 @@ function formatShortDate(dateStr: string): string {
  * for zero-run days and a hover tooltip pinned inside the plot area (so it is
  * never clipped by a card's paint containment or the viewport).
  */
-function DailyChart({ series }: { series: DashboardData["series"] }) {
-  const [hover, setHover] = useState<number | null>(null);
+export function DailyChart({ series }: { series: DashboardData["series"] }) {
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const plotRef = useRef<HTMLDivElement>(null);
+  const tooltipId = useId();
+
   const rawMax = series.reduce((m, d) => Math.max(m, d.runs), 0);
   const totalRuns = series.reduce((s, d) => s + d.runs, 0);
   const { yMax, ticks } = computeNiceScale(rawMax);
-  const active = hover !== null ? series[hover] : null;
+  const activeIndex = dismissed ? null : (hoveredIndex ?? focusedIndex);
+  const active = activeIndex !== null ? (series[activeIndex] ?? null) : null;
+
+  useEffect(() => {
+    if (active === null) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setDismissed(true);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      if (plotRef.current && !plotRef.current.contains(event.target as Node | null)) {
+        setHoveredIndex(null);
+        setFocusedIndex(null);
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [active]);
 
   const xAxisIndices = useMemo(() => {
     const n = series.length;
@@ -347,7 +374,11 @@ function DailyChart({ series }: { series: DashboardData["series"] }) {
                 ))}
               </div>
 
-              <div className="relative h-52 flex-1" onMouseLeave={() => setHover(null)}>
+              <div
+                ref={plotRef}
+                className="relative h-52 flex-1"
+                onMouseLeave={() => setHoveredIndex(null)}
+              >
                 {/* Gridlines: dashed quarter steps + solid baseline */}
                 {[0, 25, 50, 75].map((top) => (
                   <div
@@ -369,16 +400,29 @@ function DailyChart({ series }: { series: DashboardData["series"] }) {
                   )}
                 >
                   {series.map((d, i) => {
-                    const isActive = hover === i;
+                    const isActive = activeIndex === i;
                     return (
-                      <div
+                      <button
                         key={d.date}
-                        tabIndex={0}
-                        onMouseEnter={() => setHover(i)}
-                        onFocus={() => setHover(i)}
-                        onBlur={() => setHover(null)}
+                        type="button"
+                        onMouseEnter={() => {
+                          setHoveredIndex(i);
+                          setDismissed(false);
+                        }}
+                        onFocus={() => {
+                          setFocusedIndex(i);
+                          setDismissed(false);
+                        }}
+                        onClick={() => {
+                          setFocusedIndex(i);
+                          setDismissed(false);
+                        }}
+                        onBlur={() => {
+                          setFocusedIndex((prev) => (prev === i ? null : prev));
+                        }}
                         aria-label={`${d.date}: ${d.runs} lượt, ${d.conversations} hội thoại, ${formatUsd(d.cost_usd)}`}
-                        className="relative flex h-full flex-1 cursor-pointer flex-col items-center justify-end bizcare-focus-inset"
+                        aria-describedby={isActive && active !== null ? tooltipId : undefined}
+                        className="relative flex h-full flex-1 cursor-pointer flex-col items-center justify-end border-0 bg-transparent p-0 bizcare-focus-inset"
                       >
                         <span
                           aria-hidden="true"
@@ -387,13 +431,14 @@ function DailyChart({ series }: { series: DashboardData["series"] }) {
                             isActive ? "bg-surface-subtle/80" : "bg-transparent"
                           )}
                         />
-                        <div
+                        <span
+                          aria-hidden="true"
                           className={cn(
-                            "relative z-10 w-full max-w-[36px] rounded-t-[4px] motion-safe:transition-colors motion-safe:duration-100",
+                            "relative z-10 block w-full max-w-[36px] rounded-t-[4px] motion-safe:transition-colors motion-safe:duration-100",
                             d.runs > 0
                               ? isActive
                                 ? "bg-accent"
-                                : hover !== null
+                                : activeIndex !== null
                                   ? "bg-accent/45"
                                   : "bg-accent/85"
                               : isActive
@@ -405,14 +450,14 @@ function DailyChart({ series }: { series: DashboardData["series"] }) {
                             minHeight: d.runs > 0 ? "4px" : "2px",
                           }}
                         />
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
 
                 {/* Floating tooltip, positioned inside the plot top so nothing clips it */}
-                {active !== null && hover !== null && (() => {
-                  const pct = ((hover + 0.5) / series.length) * 100;
+                {active !== null && activeIndex !== null && (() => {
+                  const pct = ((activeIndex + 0.5) / series.length) * 100;
                   const style: React.CSSProperties =
                     pct < 20
                       ? { left: 0 }
@@ -421,7 +466,9 @@ function DailyChart({ series }: { series: DashboardData["series"] }) {
                         : { left: `${pct}%`, transform: "translateX(-50%)" };
                   return (
                     <div
-                      className="pointer-events-none absolute top-1 z-20 whitespace-nowrap rounded-lg border border-edgeStrong bg-surface-elevated px-3 py-2 text-[11.5px] text-ink shadow-popover"
+                      id={tooltipId}
+                      role="tooltip"
+                      className="absolute top-1 z-20 select-text whitespace-nowrap rounded-lg border border-edgeStrong bg-surface-elevated px-3 py-2 text-[11.5px] text-ink shadow-popover"
                       style={style}
                     >
                       <div className="font-semibold tabular-nums text-ink">{active.date}</div>

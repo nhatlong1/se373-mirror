@@ -2,6 +2,7 @@
 import { ArrowRight, X } from "lucide-react";
 
 import React, { useEffect, useRef, useState } from "react";
+import { iconTargetClasses } from "@/components/ui/Button";
 import { UI_TEXT } from "@/config/constants";
 import { cn } from "@/utils";
 
@@ -116,7 +117,9 @@ export function ChatInput({
                   onClick={() => onRemoveQueued(item.id)}
                   aria-label={`Bỏ câu hỏi đang chờ: ${item.text}`}
                   title="Bỏ khỏi hàng đợi"
-                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--w-ink-faint)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
+                  className={iconTargetClasses(
+                    "h-6 w-6 shrink-0 cursor-pointer rounded-full text-[var(--w-ink-faint)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
+                  )}
                 >
                   <X className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
                 </button>

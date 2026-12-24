@@ -3,8 +3,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, X } from "lucide-react";
 import { ChatCitation, ChatMessage } from "@/types";
+import { MIN_TARGET_SIZE_CLASSES, iconTargetClasses } from "@/components/ui/Button";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
-import { formatMessageTime } from "@/utils";
+import { cn, formatMessageTime } from "@/utils";
 
 const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
 
@@ -224,7 +225,10 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
                 type="button"
                 onClick={() => setExpanded((prev) => !prev)}
                 aria-expanded={expanded}
-                className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-border-card-hover)] hover:bg-[var(--w-surface-hover)] bizcare-widget-focus/30"
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-2 py-1 text-[9.5px] font-medium text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-border-card-hover)] hover:bg-[var(--w-surface-hover)] bizcare-widget-focus/30",
+                  MIN_TARGET_SIZE_CLASSES
+                )}
               >
                 <span>{expanded ? "Ẩn trích dẫn" : "Trích dẫn"}</span>
                 {expanded ? (
@@ -427,9 +431,12 @@ export function MessageBubble({
               onClick={handleCopy}
               title={copied ? "Đã sao chép" : "Sao chép tin nhắn"}
               aria-label={copied ? "Đã sao chép tin nhắn" : "Sao chép tin nhắn"}
-              className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-[var(--w-ink-mute)] motion-safe:transition-all hover:bg-[var(--w-surface-subtle)] hover:text-[var(--w-ink-strong)] focus-visible:opacity-100 bizcare-widget-focus/40 ${
-                copied ? "opacity-100 text-emerald-500" : "opacity-0 group-hover:opacity-100"
-              }`}
+              className={iconTargetClasses(
+                cn(
+                  "h-6 w-6 cursor-pointer rounded-md text-[var(--w-ink-mute)] motion-safe:transition-all hover:bg-[var(--w-surface-subtle)] hover:text-[var(--w-ink-strong)] focus-visible:opacity-100 bizcare-widget-focus/40",
+                  copied ? "opacity-100 text-emerald-500" : "opacity-0 group-hover:opacity-100"
+                )
+              )}
             >
               {copied ? (
                 <Check className="h-3 w-3" strokeWidth={2.4} aria-hidden="true" />
