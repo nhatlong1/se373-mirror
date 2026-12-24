@@ -23,6 +23,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
+
+from observability.middleware import supports_kwarg
 from services.knowledge.citation import CitationVerifier, dedupe_citations
 
 logger = logging.getLogger("bizcare.orchestrator.uc02")
@@ -88,12 +91,22 @@ class FaqAnswerer:
     def available(self) -> bool:
         return self._factory is not None
 
-    def answer(self, question: str, workspace_id: str, history: list[str]) -> FaqAnswer:
+    def answer(
+        self,
+        question: str,
+        workspace_id: str,
+        history: list[str],
+        *,
+        config: RunnableConfig | None = None,
+    ) -> FaqAnswer:
         if self._factory is None:
             return FaqAnswer(NO_INFO_REPLY)
         try:
             agent = self._factory(workspace_id, None, self._llm)
-            out = agent.answer(question, history)
+            if config is not None and supports_kwarg(agent.answer, "config"):
+                out = agent.answer(question, history, config=config)
+            else:
+                out = agent.answer(question, history)
         except Exception as exc:  # noqa: BLE001 - lỗi kho tri thức không được làm hỏng lượt chat
             logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc)
             return FaqAnswer(NO_INFO_REPLY, available=True)

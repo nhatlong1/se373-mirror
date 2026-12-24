@@ -18,6 +18,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.uc03_agent.prompt import build_uc03_context, build_uc03_system_prompt
@@ -39,6 +40,7 @@ from memory.customer_profile import (
 )
 from memory.manager import ConversationMemoryManager
 from memory.state import ConversationState
+from observability.middleware import extract_callbacks, get_trace_handler, propagate_config
 from observability.tracer import HelpdeskTraceCallbackHandler
 from security.agent_guard import (
     SENSITIVE_REPLY_GUARD_LABELS,
@@ -380,6 +382,7 @@ class UC03Agent:
         intent_hint: str | None = None,
         intent_result: dict[str, Any] | None = None,
         defer_confirmation_reminder: bool = False,
+        config: RunnableConfig | None = None,
     ) -> dict[str, Any]:
         """Execute a single conversation turn through the agent loop, preserving state across restarts via SqliteSaver.
 
@@ -402,14 +405,30 @@ class UC03Agent:
         is_resumed = self._memory.has_state(session_id)
         actual_turn_id = (state.turn_count + 1) if (turn_id == 1 and state.turn_count > 0) else turn_id
 
-        # Observability tracer
-        tracer = HelpdeskTraceCallbackHandler(
-            workspace_id=self.workspace_id,
-            conversation_id=session_id,
-            run_id=run_id,
-        )
-        tracer.user_input = message
-        tracer.root_run_id = run_id
+        # Observability tracer: reuse the parent config's HelpdeskTraceCallbackHandler when propagated
+        # so orchestrator + UC-03 share one run_id without duplicate local JSONL trace writes.
+        parent_tracer = get_trace_handler(config)
+        owns_tracer = parent_tracer is None
+        if parent_tracer is not None:
+            tracer = parent_tracer
+            if tracer.user_input is None:
+                tracer.user_input = message
+            invoke_config: RunnableConfig = propagate_config(config) or {"callbacks": [tracer]}
+            gate_callbacks: Any = invoke_config.get("callbacks") or [tracer]
+        else:
+            tracer = HelpdeskTraceCallbackHandler(
+                workspace_id=self.workspace_id,
+                conversation_id=session_id,
+                run_id=run_id,
+            )
+            tracer.user_input = message
+            tracer.root_run_id = run_id
+            inherited = extract_callbacks(config)
+            merged_callbacks = [tracer, *[cb for cb in inherited if cb is not tracer]]
+            base_propagated: RunnableConfig = propagate_config(config) or {}
+            base_propagated["callbacks"] = merged_callbacks
+            invoke_config = base_propagated
+            gate_callbacks = merged_callbacks
 
         # 1.1. Check for customer data erasure request (BizCare §3.7.a, EV-MEMORY-06, de_tai_03 UC-06)
         erasure_pattern = re.compile(
@@ -443,10 +462,11 @@ class UC03Agent:
                 "Dạ, em đã thực hiện xóa toàn bộ thông tin cá nhân và hồ sơ của anh/chị trên hệ thống theo yêu cầu ạ. "
                 "Em rất tiếc và hy vọng có cơ hội phục vụ anh/chị lần sau."
             )
-            try:
-                tracer._finalize_and_save(status="success")
-            except Exception as e:  # noqa: BLE001
-                logger.warning("Failed to finalize trace: %s", e)
+            if owns_tracer:
+                try:
+                    tracer._finalize_and_save(status="success")
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Failed to finalize trace: %s", e)
 
             return {
                 "reply": erasure_reply,
@@ -489,10 +509,11 @@ class UC03Agent:
                 messages=final_messages,
                 run_id=run_id,
             )
-            try:
-                tracer._finalize_and_save(status="success")
-            except Exception as e:  # noqa: BLE001
-                logger.warning("Failed to finalize trace: %s", e)
+            if owns_tracer:
+                try:
+                    tracer._finalize_and_save(status="success")
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Failed to finalize trace: %s", e)
 
             return {
                 "reply": consent_reply,
@@ -519,7 +540,7 @@ class UC03Agent:
         # 3. The customer may be answering a write paused for confirmation. Code decides this,
         # before the LLM runs, and the write itself runs here (inside the gate's graph).
         write_started = time.perf_counter()
-        write_reply = self.service.answer_pending(ctx)
+        write_reply = self.service.answer_pending(ctx, callbacks=gate_callbacks)
         write_latency_ms = (time.perf_counter() - write_started) * 1000
         write_messages: list[BaseMessage] = []
         tool_calls_count = 0
@@ -553,7 +574,7 @@ class UC03Agent:
                     tracer.record_tool_call(action.tool_name, action.args, output, write_latency_ms)
                     self._remember_verified(state, write_reply.args, output)
 
-        tools = build_tools(ctx, self.service) + build_ticket_tools(ctx, self.tickets)
+        tools = build_tools(ctx, self.service, callbacks=gate_callbacks) + build_ticket_tools(ctx, self.tickets)
         tool_map = {tool.name: tool for tool in tools}
 
         base_system_prompt = build_uc03_system_prompt(
@@ -613,7 +634,7 @@ class UC03Agent:
         # Deterministic read fast path: save one LLM tool-selection call when UC-01 already
         # extracted a lookup code + phone. Read-only tools only; everything else falls back.
         prefetched_ai_msg: AIMessage | None = None
-        if intent_result and write_reply is None and self.service.gate.pending(ctx) is None:
+        if intent_result and write_reply is None and self.service.gate.pending(ctx, callbacks=gate_callbacks) is None:
             fast_call = self._deterministic_read_call(intent_result, tool_map)
             if fast_call is not None:
                 tool_name, tool_args = fast_call
@@ -642,7 +663,7 @@ class UC03Agent:
                 ai_msg = prefetched_ai_msg
                 prefetched_ai_msg = None
             else:
-                ai_msg = _recover_leaked_dsml_tool_calls(bound_llm.invoke(messages, config={"callbacks": [tracer]}))
+                ai_msg = _recover_leaked_dsml_tool_calls(bound_llm.invoke(messages, config=invoke_config))
             messages.append(ai_msg)
 
             if not ai_msg.tool_calls:
@@ -688,7 +709,7 @@ class UC03Agent:
                 if tool_fn is not None:
                     try:
                         hydrated_args = self._hydrate_verified_placeholders(tool_args, state.verified_info)
-                        res = tool_fn.invoke(hydrated_args, config={"callbacks": [tracer]})
+                        res = tool_fn.invoke(hydrated_args, config=invoke_config)
                         res_str = json.dumps(res, ensure_ascii=False) if isinstance(res, dict) else str(res)
                         if isinstance(res, dict):
                             tool_outputs.append(res)
@@ -721,7 +742,7 @@ class UC03Agent:
 
         final_reply = messages[-1].content if messages and isinstance(messages[-1], AIMessage) else ""
         if not final_reply and messages:
-            final_ai = self.llm.invoke(messages, config={"callbacks": [tracer]})
+            final_ai = self.llm.invoke(messages, config=invoke_config)
             final_reply = final_ai.content
             messages.append(AIMessage(content=str(final_reply)))
 
@@ -755,7 +776,7 @@ class UC03Agent:
         # A vague answer leaves the write paused, so ask again: the customer's next "ok" must be
         # answering this question and not whatever the LLM just said.
         pending_confirmation_reminder = False
-        still_paused = self.service.gate.pending(ctx)
+        still_paused = self.service.gate.pending(ctx, callbacks=gate_callbacks)
         if (
             write_reply is not None
             and write_reply.verdict == "unclear"
@@ -786,6 +807,7 @@ class UC03Agent:
                 verified_info=state.verified_info,
                 llm=self.llm,
                 previous_summary=state.summary,
+                config=invoke_config,
             )
             if compaction_res.compacted and compaction_res.summary:
                 state.summary = compaction_res.summary
@@ -854,12 +876,13 @@ class UC03Agent:
             except Exception as prof_err:  # noqa: BLE001
                 logger.warning("Failed to auto-update customer profile: %s", prof_err)
 
-        # Finalize and persist trace
-        try:
-            status = "flagged" if ungrounded else "success"
-            tracer._finalize_and_save(status=status)
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Failed to finalize trace: %s", e)
+        # Finalize and persist trace only when this agent owns the tracer lifecycle
+        if owns_tracer:
+            try:
+                status = "flagged" if ungrounded else "success"
+                tracer._finalize_and_save(status=status)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Failed to finalize trace: %s", e)
 
         return {
             "reply": str(final_reply),

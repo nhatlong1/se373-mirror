@@ -22,6 +22,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from core import config
@@ -336,6 +337,7 @@ def compact_conversation(
     keep_recent: int = DEFAULT_KEEP_RECENT_MESSAGES,
     force_invalid_test: bool = False,
     previous_summary: str | None = None,
+    config: RunnableConfig | None = None,
 ) -> CompactionResult:
     """Perform conversation compaction with LLM and enforce zero-bypass validator.
 
@@ -371,7 +373,8 @@ def compact_conversation(
         try:
             # Try structured output first if supported by model
             prompt = build_compaction_prompt(messages, verified_info, pending_tickets, previous_summary)
-            ai_msg = llm.invoke([SystemMessage(content=prompt)])
+            prompt_messages = [SystemMessage(content=prompt)]
+            ai_msg = llm.invoke(prompt_messages, config=config) if config is not None else llm.invoke(prompt_messages)
             summary_text = str(ai_msg.content).strip()
         except Exception as e:  # noqa: BLE001
             logger.warning("LLM compaction prompt failed: %s", e)

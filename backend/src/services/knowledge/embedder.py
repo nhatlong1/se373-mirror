@@ -26,6 +26,8 @@ from langchain_openai import OpenAIEmbeddings
 from pyvi import ViTokenizer
 
 from core.config import get_settings
+from observability.middleware import get_trace_handler
+from observability.pii_masker import mask_sensitive_data
 from services.knowledge.schemas import SparseVector
 
 if TYPE_CHECKING:
@@ -39,6 +41,51 @@ TARGET_VECTOR_DIMENSION = 768
 SLOW_SLOT_WAIT_WARNING_SECONDS = 30.0
 
 _HYPHENATED_TOKEN_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
+
+
+def _emit_embedding_trace(
+    trace_callback: Any,
+    *,
+    operation: str,
+    batch_size: int,
+    latency_ms: float,
+    status: str = "success",
+    model_name: str | None = None,
+    error: BaseException | str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    """Emit structured embedding telemetry to a HelpdeskTraceCallbackHandler, RunnableConfig, or callable hook."""
+    if trace_callback is None:
+        return
+    try:
+        handler = get_trace_handler(trace_callback)
+        if handler is not None:
+            handler.record_embedding(
+                operation=operation,
+                batch_size=batch_size,
+                latency_ms=latency_ms,
+                status=status,
+                model_name=model_name,
+                error=error,
+                metadata=metadata,
+            )
+            return
+        if callable(trace_callback):
+            payload: dict[str, Any] = {
+                "operation": operation,
+                "batch_size": batch_size,
+                "latency_ms": round(latency_ms, 2),
+                "status": status,
+            }
+            if model_name:
+                payload["model_name"] = model_name
+            if error is not None:
+                payload["error"] = mask_sensitive_data(str(error))
+            if metadata:
+                payload["metadata"] = mask_sensitive_data(metadata)
+            trace_callback(payload)
+    except Exception:  # noqa: BLE001 - trace hooks must never break embedding calls
+        logger.debug("Embedding trace callback failed for %s", operation, exc_info=True)
 
 
 class EmbeddingSlotGate:
@@ -488,12 +535,15 @@ class KnowledgeEmbedder:
         self,
         texts: list[str],
         titles: "Sequence[str | None] | None" = None,
+        *,
+        trace_callback: Any = None,
     ) -> list[list[float]]:
         """Generate embeddings for a list of document chunk texts in batches.
 
         Args:
             texts: List of chunk text strings.
             titles: Optional parallel list of document titles for task prompt interpolation.
+            trace_callback: Optional HelpdeskTraceCallbackHandler, RunnableConfig, or callable span hook.
 
         Returns:
             List of embedding coordinate vectors (each length 768).
@@ -510,12 +560,42 @@ class KnowledgeEmbedder:
         for i in range(0, len(formatted_texts), self.batch_size):
             batch = formatted_texts[i : i + self.batch_size]
             t0 = time.perf_counter()
-            with self.slot_gate.batch_slot():
-                batch_vectors = self._retry_embed_call(
-                    "embed_texts",
-                    lambda current_batch=batch: self._client.embed_documents(current_batch),
+            try:
+                with self.slot_gate.batch_slot():
+                    batch_vectors = self._retry_embed_call(
+                        "embed_texts",
+                        lambda current_batch=batch: self._client.embed_documents(current_batch),
+                    )
+                for vec in batch_vectors:
+                    if len(vec) != TARGET_VECTOR_DIMENSION:
+                        logger.error(
+                            "Embedding dimension mismatch: expected %d, got %d",
+                            TARGET_VECTOR_DIMENSION,
+                            len(vec),
+                        )
+                        raise ValueError(
+                            f"Embedding dimension mismatch: expected {TARGET_VECTOR_DIMENSION}, got {len(vec)}"
+                        )
+            except Exception as exc:
+                _emit_embedding_trace(
+                    trace_callback,
+                    operation="embed_texts",
+                    batch_size=len(batch),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    status="error",
+                    model_name=self.model_name,
+                    error=exc,
                 )
+                raise
             elapsed = time.perf_counter() - t0
+            _emit_embedding_trace(
+                trace_callback,
+                operation="embed_texts",
+                batch_size=len(batch),
+                latency_ms=elapsed * 1000.0,
+                status="success",
+                model_name=self.model_name,
+            )
             if elapsed > 5.0:
                 logger.warning(
                     "Slow embedding batch (op=embed_texts, target=%s, batch_size=%d, elapsed_s=%.2f)",
@@ -523,16 +603,6 @@ class KnowledgeEmbedder:
                     len(batch),
                     elapsed,
                 )
-            for vec in batch_vectors:
-                if len(vec) != TARGET_VECTOR_DIMENSION:
-                    logger.error(
-                        "Embedding dimension mismatch: expected %d, got %d",
-                        TARGET_VECTOR_DIMENSION,
-                        len(vec),
-                    )
-                    raise ValueError(
-                        f"Embedding dimension mismatch: expected {TARGET_VECTOR_DIMENSION}, got {len(vec)}"
-                    )
             all_embeddings.extend(batch_vectors)
 
         return all_embeddings
@@ -581,24 +651,53 @@ class KnowledgeEmbedder:
         results: Iterable[SparseEmbedding] = self._sparse_client.query_embed(prepare_sparse_text(query))
         return self._to_sparse_vector(results.__iter__().__next__())
 
-    def embed_query(self, query: str, task: str = "search") -> list[float]:
+    def embed_query(
+        self,
+        query: str,
+        task: str = "search",
+        *,
+        trace_callback: Any = None,
+    ) -> list[float]:
         """Generate embedding for a single user query.
 
         Args:
             query: User query text string.
             task: Task type identifier ('search', 'qa', 'factchecking', etc.).
+            trace_callback: Optional HelpdeskTraceCallbackHandler, RunnableConfig, or callable span hook.
 
         Returns:
             768-dimensional dense vector coordinates.
         """
         formatted_query = self._format_query_text(query, task=task)
         t0 = time.perf_counter()
-        with self.slot_gate.query_slot():
-            vec = self._retry_embed_call(
-                "embed_query",
-                lambda: self._client.embed_query(formatted_query),
+        try:
+            with self.slot_gate.query_slot():
+                vec = self._retry_embed_call(
+                    "embed_query",
+                    lambda: self._client.embed_query(formatted_query),
+                )
+        except Exception as exc:
+            _emit_embedding_trace(
+                trace_callback,
+                operation="embed_query",
+                batch_size=1,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                status="error",
+                model_name=self.model_name,
+                error=exc,
+                metadata={"task": task},
             )
+            raise
         elapsed = time.perf_counter() - t0
+        _emit_embedding_trace(
+            trace_callback,
+            operation="embed_query",
+            batch_size=1,
+            latency_ms=elapsed * 1000.0,
+            status="success",
+            model_name=self.model_name,
+            metadata={"task": task},
+        )
         if elapsed > 5.0:
             logger.warning(
                 "Slow embedding query (op=embed_query, target=%s, task=%s, elapsed_s=%.2f)",

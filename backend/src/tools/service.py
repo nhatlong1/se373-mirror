@@ -18,6 +18,8 @@ Every call has a timeout and bounded retries on 5xx errors / timeouts (api_clien
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, ValidationError
 
 from business_api.contract import (
@@ -72,19 +74,26 @@ class ToolService:
         if ctx.workspace_id != self.workspace.workspace_id:
             raise ValueError("TurnContext và ToolService thuộc hai workspace khác nhau.")
 
-    def answer_pending(self, ctx: TurnContext) -> ReplyOutcome | None:
+    def answer_pending(self, ctx: TurnContext, *, callbacks: Any = None) -> ReplyOutcome | None:
         """Called at the start of every turn, before the LLM: is this message an answer to a pending write?"""
         self._check_workspace(ctx)
-        return self.gate.answer(ctx)
+        return self.gate.answer(ctx, callbacks=callbacks)
 
-    def run(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def run(
+        self,
+        ctx: TurnContext,
+        endpoint: Endpoint,
+        args: BaseModel,
+        *,
+        callbacks: Any = None,
+    ) -> ToolResult:
         self._check_workspace(ctx)
         spec = ENDPOINTS[endpoint]
         if spec.identity and self._attempts_left(ctx) == 0:
             return self._locked()
         self._api_attempts = 0
         if spec.write:
-            result = self._gated_write(ctx, endpoint, args)
+            result = self._gated_write(ctx, endpoint, args, callbacks=callbacks)
         else:
             result = self._read(ctx, endpoint, args)
         return self._with_attempts(result)
@@ -166,7 +175,14 @@ class ToolService:
         return tool_result("ok", message, data=data)
 
     # ------------------------------------------------------------------ tool ghi
-    def _gated_write(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
+    def _gated_write(
+        self,
+        ctx: TurnContext,
+        endpoint: Endpoint,
+        args: BaseModel,
+        *,
+        callbacks: Any = None,
+    ) -> ToolResult:
         """When the LLM calls a write tool it only creates a proposal.
 
         The real write sits behind the gate's stop point.
@@ -176,7 +192,7 @@ class ToolService:
         done = self.gate.finished_this_turn(ctx, tool, request)
         if done is not None:  # LLM gọi lặp ngay sau khi vừa ghi: trả lại kết quả cũ
             return done
-        pending = self.gate.pending(ctx)
+        pending = self.gate.pending(ctx, callbacks=callbacks)
         if pending is not None and pending.matches(tool, request):
             return self._ask(pending)  # đang chờ đúng đề xuất này: không xem trước lại
 
@@ -190,7 +206,7 @@ class ToolService:
             self._record(ctx, endpoint, args, verified=True)
         summary = " ".join([result.summary, *(f"Lưu ý: {w}" for w in result.warnings)])
         audit = result.model_dump(mode="json", exclude_none=True, include=PREVIEW_AUDIT_FIELDS)
-        return self._ask(self.gate.propose(ctx, tool, request, summary, audit))
+        return self._ask(self.gate.propose(ctx, tool, request, summary, audit, callbacks=callbacks))
 
     def _run_confirmed_write(self, ctx: TurnContext, tool_name: str, raw_args: dict) -> ToolResult:
         """Called by the gate once the customer has agreed.

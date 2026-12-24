@@ -33,6 +33,7 @@ from datetime import UTC, datetime
 from typing import Any, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
@@ -48,6 +49,7 @@ from memory.checkpoint import get_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
+from observability.middleware import create_traced_config, propagate_config, supports_kwarg
 from observability.token_counter import TokenUsageCounter
 from observability.trace_writer import submit_trace_task
 from services.knowledge.citation import display_section
@@ -688,10 +690,11 @@ class BizCareOrchestrator:
         return self._faq
 
     # ------------------------------------------------------------------ graph
-    def _timed(self, name: str, fn: Callable[[TurnState], dict[str, Any]]):
+    def _timed(self, name: str, fn: Callable[..., dict[str, Any]]):
         """Wrap a node so its name, latency and outcome go into the turn's node log."""
+        accepts_config = supports_kwarg(fn, "config")
 
-        def run(state: TurnState) -> dict[str, Any]:
+        def run(state: TurnState, config: RunnableConfig) -> dict[str, Any]:
             started = time.perf_counter()
             status = "success"
             cb = self._progress_callbacks.get(state["run_id"])
@@ -704,7 +707,7 @@ class BizCareOrchestrator:
             update: dict[str, Any] | None = None
             error: str | None = None
             try:
-                update = fn(state)
+                update = fn(state, config=config) if accepts_config else fn(state)
                 return update
             except GraphBubbleUp:  # interrupt(): the turn waits for staff review
                 status = "paused"
@@ -797,6 +800,24 @@ class BizCareOrchestrator:
         thread = f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
         return {"configurable": {"thread_id": thread}}
 
+    def _traced_config(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        extra_callbacks: list[Any] | None = None,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> RunnableConfig:
+        thread = f"orchestrator/{build_thread_id(self.workspace_id, session_id)}/{run_id}"
+        return create_traced_config(
+            workspace_id=self.workspace_id,
+            conversation_id=session_id,
+            run_id=run_id,
+            thread_id=thread,
+            extra_callbacks=extra_callbacks,
+            extra_metadata=extra_metadata,
+        )
+
     # ------------------------------------------------------------------ public API
     def handle(
         self,
@@ -807,12 +828,12 @@ class BizCareOrchestrator:
     ) -> TurnResult:
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         started = time.perf_counter()
-        config = self._config(session_id, run_id)
+        tokens = TokenUsageCounter()
+        config = self._traced_config(session_id, run_id, extra_callbacks=[tokens])
         is_resumed = self.memory.has_state(session_id)
         self._inputs[run_id] = {"message": message, "history": []}
         if on_status is not None:
             self._progress_callbacks[run_id] = on_status
-        tokens = TokenUsageCounter()
         try:
             state: TurnState = self.graph.invoke(
                 {
@@ -821,7 +842,7 @@ class BizCareOrchestrator:
                     "run_id": run_id,
                     "message_masked": sanitize_text(message),
                 },
-                {**config, "callbacks": [tokens]},
+                config,
                 durability="sync",
             )
         finally:
@@ -879,7 +900,13 @@ class BizCareOrchestrator:
             raise ValueError("decision phải là approve, edit hoặc reject")
         if decision == "edit" and not (reply or "").strip():
             raise ValueError("Sửa câu trả lời thì phải gửi kèm nội dung mới (reply)")
-        config = self._config(review.session_id, review.run_id)
+        tokens = TokenUsageCounter()
+        config = self._traced_config(
+            review.session_id,
+            review.run_id,
+            extra_callbacks=[tokens],
+            extra_metadata={"review_id": review_id, "decision": decision},
+        )
         if not self._is_paused(config):
             raise ValueError(f"Lượt chat của {review_id} không còn ở trạng thái chờ duyệt")
         try:
@@ -932,7 +959,7 @@ class BizCareOrchestrator:
         """Staff-approved replies that the customer's widget has not received yet."""
         return self.reviews.take_undelivered(self.workspace_id, session_id)
 
-    def _is_paused(self, config: dict[str, Any]) -> bool:
+    def _is_paused(self, config: RunnableConfig) -> bool:
         snapshot = self.graph.get_state(config)
         return any(task.interrupts for task in snapshot.tasks)
 
@@ -954,13 +981,18 @@ class BizCareOrchestrator:
             "review_reason": None,
         }
 
-    def _classify(self, state: TurnState) -> dict[str, Any]:
+    def _classify(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         inp = self._input(state)
+        child_config = propagate_config(config)
+        uc01_kwargs: dict[str, Any] = {}
+        if child_config is not None and supports_kwarg(self.uc01.classify, "config"):
+            uc01_kwargs["config"] = child_config
         out = self.uc01.classify(
             inp["message"],
             self.workspace_id,
             history=inp["history"],
             conversation_id=state["session_id"],
+            **uc01_kwargs,
         )
         result = out.get("result")
         if result is not None:
@@ -1097,7 +1129,7 @@ class BizCareOrchestrator:
         self._note_route(state, "classify", route, route_reason(dict(state), route, fast_path=fast_path))
         return route
 
-    def _pending_write(self, state: TurnState) -> PendingWrite | None:
+    def _pending_write(self, state: TurnState, *, config: RunnableConfig | None = None) -> PendingWrite | None:
         """Inspect the active pending write (if any) without mutating gate state."""
         try:
             agent = self._uc03_factory(self.workspace_id)
@@ -1112,6 +1144,9 @@ class BizCareOrchestrator:
                 customer_message=self._input(state)["message"],
                 run_id=state["run_id"],
             )
+            callbacks = config.get("callbacks") if isinstance(config, dict) else None
+            if callbacks is not None and supports_kwarg(gate.pending, "callbacks"):
+                return gate.pending(ctx, callbacks=callbacks)
             return gate.pending(ctx)
         except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
             return None
@@ -1128,12 +1163,23 @@ class BizCareOrchestrator:
         details["awaiting_confirmation"] = True
         details["append_confirmation_reminder"] = True
 
-    def _with_pending_confirmation(self, state: TurnState, reply: str, details: dict[str, Any]) -> str:
+    def _with_pending_confirmation(
+        self,
+        state: TurnState,
+        reply: str,
+        details: dict[str, Any],
+        *,
+        config: RunnableConfig | None = None,
+    ) -> str:
         """When a side question is answered outside UC-03 while a write is pending, keep the confirmation alive."""
         if not state.get("awaiting_confirmation"):
             return reply
         details["awaiting_confirmation"] = True
-        pending = self._pending_write(state)
+        pending = (
+            self._pending_write(state, config=config)
+            if config is not None and supports_kwarg(self._pending_write, "config")
+            else self._pending_write(state)
+        )
         reminder = (
             confirmation_question(pending.summary)
             if pending is not None and pending.summary
@@ -1203,9 +1249,13 @@ class BizCareOrchestrator:
         details["fast_path"] = {"kind": kind, "skipped": ["uc03", "uc08_review"]}
         return {"handler": "uc01", "draft": reply, "details": details, "send_permitted": True}
 
-    def _uc02(self, state: TurnState) -> dict[str, Any]:
+    def _uc02(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         inp = self._input(state)
-        ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"])
+        child_config = propagate_config(config)
+        faq_kwargs: dict[str, Any] = {}
+        if child_config is not None and supports_kwarg(self.faq.answer, "config"):
+            faq_kwargs["config"] = child_config
+        ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
         details: dict[str, Any] = {
             "citations": ans.citations,
             "uc02_available": ans.available,
@@ -1220,7 +1270,7 @@ class BizCareOrchestrator:
             "details": details,
         }
 
-    def _uc03(self, state: TurnState) -> dict[str, Any]:
+    def _uc03(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         intent = state.get("intent")
         follow_up = self._ticket_follow_up(state)
         catalog = frozenset() if follow_up else self._catalog(state)
@@ -1239,8 +1289,12 @@ class BizCareOrchestrator:
             hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
         if catalog and not only_catalog:
             hint = "; ".join(p for p in (hint, CATALOG_HINT) if p)
+        child_config = propagate_config(config)
         try:
             agent = self._uc03_factory(self.workspace_id)
+            run_kwargs: dict[str, Any] = {}
+            if child_config is not None and supports_kwarg(agent.run, "config"):
+                run_kwargs["config"] = child_config
             out = agent.run(
                 message=self._input(state)["message"],
                 session_id=state["session_id"],
@@ -1248,6 +1302,7 @@ class BizCareOrchestrator:
                 intent_hint=hint,
                 intent_result=intent_result,
                 defer_confirmation_reminder=True,
+                **run_kwargs,
             )
         except WorkspaceUnavailable as exc:
             # The business's /meta is temporarily unreadable (system down, still connecting): answer politely
@@ -1305,7 +1360,7 @@ class BizCareOrchestrator:
 
         # The catalog tools found nothing for this price / product question (no tool fit, no match, API error):
         # the knowledge base answers it, replacing UC-03's reply, or after it when other requests were answered too.
-        ans = self._catalog_answer(state)
+        ans = self._catalog_answer(state, config=child_config)
         if only_catalog:
             self._replace_reply(state, reply, ans.reply)
             return {"handler": "uc02", "draft": ans.reply, "details": self._kb_details(ans)}
@@ -1314,9 +1369,12 @@ class BizCareOrchestrator:
             self._replace_reply(state, reply, draft)
         return {"handler": "uc03", "draft": draft, "details": {**details, **self._kb_details(ans)}}
 
-    def _catalog_answer(self, state: TurnState) -> FaqAnswer:
+    def _catalog_answer(self, state: TurnState, *, config: RunnableConfig | None = None) -> FaqAnswer:
         inp = self._input(state)
-        return self.faq.answer(inp["message"], self.workspace_id, inp["history"])
+        faq_kwargs: dict[str, Any] = {}
+        if config is not None and supports_kwarg(self.faq.answer, "config"):
+            faq_kwargs["config"] = config
+        return self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
 
     @staticmethod
     def _kb_details(ans: FaqAnswer) -> dict[str, Any]:
@@ -1331,9 +1389,10 @@ class BizCareOrchestrator:
     def _short_chitchat(is_first: bool) -> str:
         return "Dạ em chào anh/chị ạ!" if is_first else "Dạ rất vui được hỗ trợ anh/chị ạ!"
 
-    def _multi_intent(self, state: TurnState) -> dict[str, Any]:
+    def _multi_intent(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         """Run multi-group plans sequentially in plan order, calling each group at most once."""
         inp = self._input(state)
+        child_config = propagate_config(config)
         intent = state.get("intent") or {}
         plan = state.get("plan") or []
         catalog = self._catalog(state)
@@ -1358,7 +1417,10 @@ class BizCareOrchestrator:
                 continue
 
             if group == GROUP_UC02:
-                ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"])
+                faq_kwargs: dict[str, Any] = {}
+                if child_config is not None and supports_kwarg(self.faq.answer, "config"):
+                    faq_kwargs["config"] = child_config
+                ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
                 if ans.reply:
                     parts.append(ans.reply)
                 details["citations"] = ans.citations
@@ -1400,6 +1462,9 @@ class BizCareOrchestrator:
                     hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
                 try:
                     agent = self._uc03_factory(self.workspace_id)
+                    run_kwargs: dict[str, Any] = {}
+                    if child_config is not None and supports_kwarg(agent.run, "config"):
+                        run_kwargs["config"] = child_config
                     out = agent.run(
                         message=inp["message"],
                         session_id=state["session_id"],
@@ -1407,6 +1472,7 @@ class BizCareOrchestrator:
                         intent_hint=hint,
                         intent_result=scoped,
                         defer_confirmation_reminder=True,
+                        **run_kwargs,
                     )
                 except WorkspaceUnavailable as exc:
                     logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
@@ -1451,7 +1517,7 @@ class BizCareOrchestrator:
                             parts.pop()
                         if not has_uc02:
                             # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
-                            ans = self._catalog_answer(state)
+                            ans = self._catalog_answer(state, config=child_config)
                             if ans.reply:
                                 parts.append(ans.reply)
                             details.update(self._kb_details(ans))
@@ -1497,7 +1563,7 @@ class BizCareOrchestrator:
         handler = "uc03" if (uc03_ran or uc03_degraded) else ("uc02" if uc02_ran else "uc01")
         return {"handler": handler, "draft": draft, "details": details}
 
-    def _uc08_review(self, state: TurnState) -> dict[str, Any]:
+    def _uc08_review(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         """UC-08 Multi-Agent Reviewer node: inspects draft in read-only mode (up to 2 revision rounds)."""
         details = dict(state.get("details") or {})
         draft = state.get("draft") or ""
@@ -1520,7 +1586,8 @@ class BizCareOrchestrator:
             conversation_history=list(self._input(state).get("history") or []),
             no_info=bool(rag_meta.get("no_info", False)),
         )
-        trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm)
+        child_config = propagate_config(config)
+        trace = run_review_loop(self.reviewer, ctx, max_rounds=2, llm=self.reviewer.llm, config=child_config)
         details["uc08_review"] = trace.model_dump()
 
         if trace.final_verdict == "approve":
@@ -1544,7 +1611,7 @@ class BizCareOrchestrator:
             "send_permitted": True,
         }
 
-    def _check_review(self, state: TurnState) -> dict[str, Any]:
+    def _check_review(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         if state.get("agent_halted"):
             return {"review_reason": None}
         details = state.get("details") or {}
@@ -1583,7 +1650,7 @@ class BizCareOrchestrator:
             clean_draft = state.get("draft") or ""
             updated_details = dict(details)
             updated_details.pop("append_confirmation_reminder", None)
-            final_draft = self._with_pending_confirmation(state, clean_draft, updated_details)
+            final_draft = self._with_pending_confirmation(state, clean_draft, updated_details, config=config)
             if final_draft != clean_draft:
                 self._replace_reply(state, clean_draft, final_draft)
             result["draft"] = final_draft

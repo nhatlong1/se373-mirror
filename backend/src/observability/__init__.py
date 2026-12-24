@@ -1,5 +1,10 @@
 from observability.cost_calculator import MODEL_PRICING, calculate_cost
-from observability.middleware import create_traced_config
+from observability.middleware import (
+    create_traced_config,
+    extract_callbacks,
+    get_trace_handler,
+    propagate_config,
+)
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import (
     DEFAULT_TRACE_DIR,
@@ -31,12 +36,15 @@ __all__ = [
     "calculate_cost",
     "create_langsmith_tracer",
     "create_traced_config",
+    "extract_callbacks",
     "flush_external_trace_clients",
     "flush_trace_writer",
+    "get_trace_handler",
     "get_trace_writer",
     "get_workspace_traces",
     "make_external_trace_masker",
     "mask_sensitive_data",
+    "propagate_config",
     "register_external_trace_client",
     "sanitize_trace_payload",
     "save_run_trace",
