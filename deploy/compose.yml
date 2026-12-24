@@ -1,16 +1,20 @@
-# BizCare application stack for Portainer.
+# BizCare application stack for Portainer 2.45 LTS (GitOps or Web editor).
 #
-# Portainer deploys this file from its stack editor. A stack created without
-# GitOps has no repository checkout and no build context, so this file must
-# not contain `build:`, relative `env_file:` paths, or relative bind mounts.
-# Build the three images first, push them to a registry, then deploy this file.
-# Full walkthrough: deploy/README.md.
+# Designed for Portainer GitOps (Repository stack tracking refs/heads/staging,
+# Compose path: deploy/compose.yml) as well as the Portainer Web editor.
+# Keeps zero `build:`, `env_file:`, or relative/host bind mounts so the stack
+# works cleanly in both modes. Build and push the three images first, then
+# deploy this file.
+#
+# Portainer 2.45 LTS GitOps walkthrough: deploy/PORTAINER_GITOPS.md
+# Full build and deployment walkthrough: deploy/README.md
 #
 # Image variables:
-# - BIZCARE_IMAGE_REGISTRY (default: ghcr.io/se373agenticengineering/nhom-02)
-# - BIZCARE_IMAGE_TAG      (default: latest)
+# - BIZCARE_IMAGE_REGISTRY (default: ghcr.io/nhatlong1/se373-mirror)
+# - BIZCARE_IMAGE_TAG      (required; immutable tag such as sha-<short-sha> or 1.0.0)
 #
 # Required stack variables:
+# - BIZCARE_IMAGE_TAG
 # - QDRANT_URL, QDRANT_API_KEY
 # - FS_S3_ENDPOINT, SEAWEEDFS_ACCESS_KEY, SEAWEEDFS_SECRET_KEY
 # - EMBEDDING_ENDPOINT, EMBEDDING_MODEL
@@ -26,7 +30,7 @@ name: bizcare-app
 
 services:
   api:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:-latest}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-api
     restart: unless-stopped
     stop_grace_period: 30s
@@ -141,7 +145,7 @@ services:
         max-file: 3
 
   mock-moc:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:-latest}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-mock-moc
     restart: unless-stopped
     stop_grace_period: 10s
@@ -177,7 +181,7 @@ services:
         max-file: 3
 
   mock-gym:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:-latest}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-mock-gym
     restart: unless-stopped
     stop_grace_period: 10s
@@ -213,7 +217,7 @@ services:
         max-file: 3
 
   web:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/web:${BIZCARE_IMAGE_TAG:-latest}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/web:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-web
     restart: unless-stopped
     stop_grace_period: 10s
@@ -237,7 +241,7 @@ services:
         max-file: 3
 
   demo:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/demo:${BIZCARE_IMAGE_TAG:-latest}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/demo:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-demo
     restart: unless-stopped
     stop_grace_period: 5s

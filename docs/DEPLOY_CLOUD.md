@@ -168,8 +168,12 @@ cp .env.example .env
 
 ### Cách A — Portainer (khuyến nghị)
 
-Xem hướng dẫn build image, push registry và tạo stack trong
-[`deploy/README.md`](../deploy/README.md).
+- **Portainer 2.45 LTS GitOps (nhánh `staging`):** Xem hướng dẫn chi tiết thiết lập
+  Repository stack (`refs/heads/staging`, `deploy/compose.yml`, polling/webhook,
+  re-pull image, xác thực GHCR) tại
+  [`deploy/PORTAINER_GITOPS.md`](../deploy/PORTAINER_GITOPS.md).
+- **Web editor / build image thủ công:** Xem hướng dẫn build image, push registry
+  và tạo stack trong [`deploy/README.md`](../deploy/README.md).
 
 ### Cách B — CLI trên máy có Docker
 
