@@ -245,19 +245,18 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
               Xóa vĩnh viễn doanh nghiệp <code className="font-mono text-ink">{workspaceId}</code> khỏi tài khoản chủ sở hữu, gỡ cấu hình và dữ liệu cục bộ. Hành động này không thể hoàn tác.
             </p>
           </div>
-          {!showDeleteConfirm && (
-            <button
-              type="button"
-              onClick={() => {
-                setShowDeleteConfirm(true);
-                setDeleteConfirmText("");
-                setDeleteError(null);
-              }}
-              className="shrink-0 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20"
-            >
-              Xóa doanh nghiệp
-            </button>
-          )}
+          <button
+            type="button"
+            aria-expanded={showDeleteConfirm}
+            onClick={() => {
+              setShowDeleteConfirm((prev) => !prev);
+              setDeleteConfirmText("");
+              setDeleteError(null);
+            }}
+            className="shrink-0 cursor-pointer rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20 bizcare-focus"
+          >
+            Xóa doanh nghiệp
+          </button>
         </div>
 
         {showDeleteConfirm && (

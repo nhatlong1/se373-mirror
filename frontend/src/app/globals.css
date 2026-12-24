@@ -411,6 +411,7 @@ body {
 
 /* Honour the user's motion preference: no drift, no shimmer, no entrances. */
 @media (prefers-reduced-motion: reduce) {
+  .bizcare-typing-dot,
   .bizcare-dot,
   .animate-shimmer,
   .animate-enter,

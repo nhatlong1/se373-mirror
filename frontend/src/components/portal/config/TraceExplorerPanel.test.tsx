@@ -69,4 +69,74 @@ describe("TraceExplorerPanel", () => {
     expect(toggleButton).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(/Cửa hàng mở từ 8h đến 21h\./i)).not.toBeInTheDocument();
   });
+
+  it("sets aria-current='true' and a non-color left border cue on the selected trace run", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const clientWithDetail: TraceExplorerClient = {
+      listTraces: mockClient.listTraces,
+      getTrace: vi.fn().mockResolvedValue({
+        summary: {
+          run_id: "run-1",
+          conversation_id: "conv-1",
+          channel: "widget",
+          timestamp: "2026-01-12T10:00:00Z",
+          handler: "uc02",
+          use_cases: [],
+          intent: "faq",
+          status: "success",
+          latency_ms: 420,
+          total_tokens: 180,
+          estimated_cost_usd: 0.0012,
+          tool_calls_count: 0,
+          uc08_verdict: null,
+          staff_review: null,
+          input_preview: "Cho hỏi giờ mở cửa?",
+          reply_preview: "Cửa hàng mở từ 8h đến 21h.",
+        },
+        workspace_id: "ws-1",
+        nodes: [],
+        classification: null,
+        retrieval: null,
+        tool_calls: [],
+        skills: [],
+        reviewer: null,
+        review: { uc08_verdict: null, staff_status: null, staff_reason: null, review_id: null },
+        tokens: { total_tokens: 180, prompt_tokens: 100, completion_tokens: 80, estimated_cost_usd: 0.0012, sources: [] },
+        memory: null,
+        compaction: null,
+        ticket_branch: [],
+        money_guard: null,
+        confirmations: [],
+        errors: [],
+        input_message: "Cho hỏi giờ mở cửa?",
+        final_response: "Cửa hàng mở từ 8h đến 21h.",
+        raw: [],
+      }),
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={clientWithDetail} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Cho hỏi giờ mở cửa?")).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Mở rộng hội thoại: Cho hỏi giờ mở cửa\?/i })
+    );
+
+    const runButton = screen.getByRole("button", { name: /Cửa hàng mở từ 8h đến 21h\./i });
+    expect(runButton).not.toHaveAttribute("aria-current");
+    expect(runButton.className).toContain("border-transparent");
+
+    fireEvent.click(runButton);
+
+    await waitFor(() => {
+      expect(runButton).toHaveAttribute("aria-current", "true");
+    });
+    expect(runButton.className).toContain("border-l-2");
+    expect(runButton.className).toContain("border-accent");
+    await waitFor(() => {
+      expect(clientWithDetail.getTrace).toHaveBeenCalledWith("ws-1", "run-1");
+    });
+  });
 });

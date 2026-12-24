@@ -10,6 +10,7 @@ import {
   TicketStatus,
 } from "@/types/staffTicket";
 import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
+import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
@@ -285,7 +286,7 @@ export function TicketQueue({
           <ul aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
             {sortedTickets.map((t) => {
               const isSelected = selectedTicketId === t.ticket_id;
-              const showPriorityDot = t.priority === "urgent" || t.priority === "high";
+              const showPriorityBadge = t.priority === "urgent" || t.priority === "high";
 
               return (
                 <li key={t.ticket_id}>
@@ -309,22 +310,14 @@ export function TicketQueue({
 
                     <span className="flex items-center justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        {showPriorityDot && (
-                          <>
-                            <span
-                              aria-hidden="true"
-                              title={PRIORITY_LABELS_VI[t.priority]}
-                              className={cn(
-                                "h-1.5 w-1.5 shrink-0 rounded-full",
-                                t.priority === "urgent" ? "bg-status-urgent" : "bg-status-high"
-                              )}
-                            />
-                            <span className="sr-only">{PRIORITY_LABELS_VI[t.priority]} </span>
-                          </>
+                        {showPriorityBadge && (
+                          <Badge variant={t.priority === "urgent" ? "danger" : "warning"}>
+                            {PRIORITY_LABELS_VI[t.priority]}
+                          </Badge>
                         )}
                         <span
                           className={cn(
-                            "font-mono text-[11.5px] font-medium tabular-nums",
+                            "truncate font-mono text-[11.5px] font-medium tabular-nums",
                             isSelected ? "text-ink-soft" : "text-ink-mute"
                           )}
                         >

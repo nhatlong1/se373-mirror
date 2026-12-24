@@ -258,4 +258,23 @@ describe("BusinessConfigPanel — review triggers", () => {
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][1].review_triggers).toEqual([]);
   });
+
+  it("keeps the delete workspace disclosure button mounted and updates aria-expanded", async () => {
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue(business("Mộc Miên"));
+
+    render(<BusinessConfigPanel workspaceId={WS} />);
+
+    const deleteToggle = await screen.findByRole("button", { name: "Xóa doanh nghiệp" });
+    expect(deleteToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Xác nhận mã doanh nghiệp cần xóa")).not.toBeInTheDocument();
+
+    fireEvent.click(deleteToggle);
+    expect(deleteToggle).toBeInTheDocument();
+    expect(deleteToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText("Xác nhận mã doanh nghiệp cần xóa")).toBeInTheDocument();
+
+    fireEvent.click(deleteToggle);
+    expect(deleteToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Xác nhận mã doanh nghiệp cần xóa")).not.toBeInTheDocument();
+  });
 });

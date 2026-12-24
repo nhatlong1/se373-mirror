@@ -240,6 +240,8 @@ export function JsonBlock({ value, max = 600 }: { value: unknown; max?: number }
       </pre>
       {long && (
         <button
+          type="button"
+          aria-expanded={full}
           className="mt-1 cursor-pointer rounded text-[11px] font-medium text-accent-ink hover:text-accent-hover hover:underline bizcare-focus"
           onClick={() => setFull(!full)}
         >
@@ -596,6 +598,8 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
 
       <Section title="Dữ liệu gốc">
         <button
+          type="button"
+          aria-expanded={showRaw}
           className="cursor-pointer rounded text-xs font-medium text-accent-ink hover:text-accent-hover hover:underline bizcare-focus"
           onClick={() => setShowRaw(!showRaw)}
         >

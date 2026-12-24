@@ -306,6 +306,7 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                         type="button"
                         size="sm"
                         variant="outline"
+                        aria-expanded={isResetOpen}
                         disabled={isBusy}
                         onClick={() => {
                           setResetTargetId(isResetOpen ? null : member.user_id);
@@ -321,6 +322,7 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                         type="button"
                         size="sm"
                         variant="outline"
+                        aria-expanded={isConfirmRemove}
                         disabled={isBusy}
                         onClick={() => {
                           setConfirmRemoveId(isConfirmRemove ? null : member.user_id);

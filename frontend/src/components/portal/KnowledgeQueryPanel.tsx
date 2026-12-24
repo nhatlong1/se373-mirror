@@ -192,6 +192,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
 
             <button
               type="button"
+              aria-expanded={advanced}
               onClick={() => setAdvanced((v) => !v)}
               className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-accent-ink hover:underline bizcare-focus"
             >
