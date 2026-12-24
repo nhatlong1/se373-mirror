@@ -48,7 +48,7 @@ export function WorkspaceSwitcher({
               <select
                 value={currentWorkspace}
                 onChange={(event) => onWorkspaceChange(event.target.value)}
-                className="h-8 max-w-[14rem] cursor-pointer appearance-none rounded-lg border border-edgeHair bg-surface-subtle/60 py-1 pl-2.5 pr-8 text-[13px] font-medium text-ink hover:border-edgeStrong hover:bg-surface-subtle focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                className="h-8 max-w-[14rem] cursor-pointer appearance-none rounded-lg border border-edgeControl bg-surface-subtle/60 py-1 pl-2.5 pr-8 text-[13px] font-medium text-ink hover:border-edgeStrong hover:bg-surface-subtle focus-visible:border-accent bizcare-focus"
               >
                 {workspaces.map((ws) => (
                   <option key={ws.workspace_id} value={ws.workspace_id}>
