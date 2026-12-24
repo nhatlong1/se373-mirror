@@ -48,7 +48,7 @@ def _make_store(fake_s3: FakeS3Client) -> DocumentStore:
     store = DocumentStore(
         endpoint_url="http://fake-s3:8333",
         access_key="fake-key",
-        secret_key="fake-secret",
+        secret_key="fake-secret",  # pragma: allowlist secret
         region_name="us-east-1",
     )
     store._s3 = fake_s3  # type: ignore[assignment]
