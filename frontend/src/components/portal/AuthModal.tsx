@@ -1,14 +1,19 @@
 "use client";
 import { X } from "lucide-react";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { User, WorkspaceInfo, UserRole } from "@/types/auth";
 import { authService } from "@/services/authService";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/components/ui/Avatar";
 import { Spinner } from "@/components/ui/Spinner";
-import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import {
+  SlidingTabs,
+  SlidingTabItem,
+  getSlidingTabId,
+  getSlidingTabPanelId,
+} from "@/components/ui/SlidingTabs";
 import { UI_LABELS } from "@/config/constants";
 import {
   DEMO_ACCOUNTS,
@@ -69,6 +74,7 @@ export function AuthModal({
   onWorkspaceChange,
   onLogout,
 }: AuthModalProps) {
+  const tabsIdPrefix = useId();
   const [tab, setTab] = useState<AuthTab>("login");
   const [loading, setLoading] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -263,6 +269,7 @@ export function AuthModal({
             activeId={tab}
             onChange={handleTabChange}
             ariaLabel="Chế độ đăng nhập"
+            idPrefix={tabsIdPrefix}
           />
         </div>
 
@@ -304,6 +311,14 @@ export function AuthModal({
           </div>
         )}
 
+        {/* Active tab panel */}
+        <div
+          role="tabpanel"
+          id={getSlidingTabPanelId(tabsIdPrefix, tab)}
+          aria-labelledby={getSlidingTabId(tabsIdPrefix, tab)}
+          tabIndex={0}
+          className="focus-visible:outline-none"
+        >
         {/* Tab 1: Login */}
         {tab === "login" && (
           <form onSubmit={handleLogin} className="space-y-4 text-sm">
@@ -584,6 +599,7 @@ export function AuthModal({
             </div>
           </form>
         )}
+        </div>
       </div>
     </div>
   );

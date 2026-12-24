@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/utils";
 
 export interface SlidingTabItem<T extends string> {
@@ -8,11 +8,20 @@ export interface SlidingTabItem<T extends string> {
   label: React.ReactNode;
 }
 
+export function getSlidingTabId(prefix: string, tabId: string): string {
+  return `${prefix}-tab-${tabId}`;
+}
+
+export function getSlidingTabPanelId(prefix: string, tabId: string): string {
+  return `${prefix}-panel-${tabId}`;
+}
+
 interface SlidingTabsProps<T extends string> {
   tabs: ReadonlyArray<SlidingTabItem<T>>;
   activeId: T;
   onChange: (id: T) => void;
   ariaLabel: string;
+  idPrefix?: string;
   className?: string;
 }
 
@@ -26,8 +35,11 @@ export function SlidingTabs<T extends string>({
   activeId,
   onChange,
   ariaLabel,
+  idPrefix,
   className,
 }: SlidingTabsProps<T>) {
+  const generatedId = useId();
+  const prefix = idPrefix ?? generatedId;
   const listRef = useRef<HTMLDivElement | null>(null);
   const buttonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [indicator, setIndicator] = useState({ left: 0, width: 0, ready: false });
@@ -97,12 +109,14 @@ export function SlidingTabs<T extends string>({
           return (
             <button
               key={tab.id}
+              id={getSlidingTabId(prefix, tab.id)}
               ref={(node) => {
                 buttonRefs.current[tab.id] = node;
               }}
               type="button"
               role="tab"
               aria-selected={selected}
+              aria-controls={getSlidingTabPanelId(prefix, tab.id)}
               tabIndex={selected ? 0 : -1}
               onClick={() => onChange(tab.id)}
               className={cn(

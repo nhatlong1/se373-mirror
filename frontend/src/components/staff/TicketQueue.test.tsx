@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { StaffTicketSummary } from "@/types/staffTicket";
 import { TicketQueue } from "./TicketQueue";
@@ -55,10 +55,50 @@ describe("TicketQueue", () => {
     );
 
     expect(screen.getByText("Hàng đợi Ticket (2)")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Mới\s*\(1\)/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Đang xử lý\s*\(1\)/ })).toBeInTheDocument();
+    const statusGroup = screen.getByRole("group", { name: "Lọc theo trạng thái" });
+    expect(within(statusGroup).getByRole("button", { name: /Mới\s*\(1\)/ })).toBeInTheDocument();
+    expect(within(statusGroup).getByRole("button", { name: /Đang xử lý\s*\(1\)/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Đang xử lý/ }));
+    fireEvent.click(within(statusGroup).getByRole("button", { name: /Đang xử lý/ }));
     expect(onStatusFilterChange).toHaveBeenCalledWith("in_progress");
+  });
+
+  it("renders native buttons inside a semantic list with aria-current and exposed sr-only priority", () => {
+    const onSelectTicket = vi.fn();
+    render(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId="TK-1"
+        onSelectTicket={onSelectTicket}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+      />
+    );
+
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    const list = screen.getByRole("list", { name: "Danh sách ticket" });
+    expect(within(list).queryByRole("option")).not.toBeInTheDocument();
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+
+    const firstButton = within(items[0]).getByRole("button");
+    expect(firstButton.tagName).toBe("BUTTON");
+    expect(firstButton).toHaveAttribute("aria-current", "true");
+    expect(firstButton).not.toHaveAttribute("aria-label");
+    expect(firstButton).toHaveAccessibleName(/Cấp thiết.*TK-1.*Hoa bị dập.*Mới/i);
+
+    const secondButton = within(items[1]).getByRole("button");
+    expect(secondButton.tagName).toBe("BUTTON");
+    expect(secondButton).not.toHaveAttribute("aria-current");
+    expect(secondButton).toHaveAccessibleName(/TK-2.*Giao trễ.*Đang xử lý/i);
+
+    fireEvent.click(secondButton);
+    expect(onSelectTicket).toHaveBeenCalledWith("TK-2");
   });
 });
