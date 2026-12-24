@@ -47,6 +47,9 @@ jobs:
           git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline --exclude-files '.*\.lock$' --exclude-files '.*-lock\.yaml$' --exclude-files 'package-lock\.json' --exclude-files 'skills-lock\.json' --exclude-files 'evals/DATASET_FREEZE\.json'
 
   validate-portainer-gitops:
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
