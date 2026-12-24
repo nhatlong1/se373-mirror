@@ -10,7 +10,7 @@ The backend depends on the local editable submodule `backend/vendored/pyvi` (def
 git submodule update --init --recursive
 ```
 
-Python 3.12 and [`uv`](https://docs.astral.sh/uv/) are required for the backend.
+Python 3.12 and [`uv`](https://docs.astral.sh/uv/) are required for the backend. Node 22 and [`pnpm`](https://pnpm.io/) 10.26.0 are required for the frontend.
 
 ## Backend Dependency Installation
 
@@ -29,10 +29,11 @@ Notes:
 
 ## Running Tests (CI Suite)
 
-Run the unit and integration test suite from `backend/` with a mock OpenAI key (matching `.github/workflows/ci.yml`):
+Run backend type checking (`ty`, installed via `uv sync` from the `dev` dependency group in `backend/pyproject.toml`) and the unit/integration test suite from `backend/` with a mock OpenAI key (matching the `test` job in `.github/workflows/ci.yml`):
 
 ```bash
 cd backend
+uv run ty check --baseline ty-baseline.json --output-format github
 export OPENAI_API_KEY="mock-key-for-tests"  # pragma: allowlist secret
 uv run pytest -m "not external_service and not slow"
 ```
@@ -55,6 +56,9 @@ python backend/scripts/check_hardcoded_config.py
 # Skills contract validation
 python backend/scripts/check_skills.py
 
+# Logging guardrail: all backend/src module loggers must use logging.getLogger(__name__)
+python backend/scripts/check_logger_names.py
+
 # Secret scan against .secrets.baseline
 git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
   --exclude-files '.*\.lock$' \
@@ -66,6 +70,36 @@ git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
 # Or run all local hooks together via pre-commit
 pre-commit run --all-files
 ```
+
+## Portainer GitOps Validation
+
+Run Portainer 2.45 LTS GitOps validation from the repository root (matching the `validate-portainer-gitops` job in `.github/workflows/ci.yml`, which runs on PRs targeting `main` and pushes to `main`):
+
+```bash
+pip install pyyaml
+python3 deploy/validate_portainer_gitops.py --require-docker
+```
+
+Note: If Docker is not installed locally, omit `--require-docker` (`python3 deploy/validate_portainer_gitops.py`) to skip `docker compose config` checks and run YAML, `deploy/.env.example`, and GitOps branch-reference validation only.
+
+## Frontend Verification (CI Suite)
+
+Run frontend lint, typecheck, tests, and production build from `frontend/` (matching the `frontend-lint` and `frontend` jobs in `.github/workflows/ci.yml`):
+
+```bash
+cd frontend
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm typecheck
+pnpm test
+NEXT_TELEMETRY_DISABLED=1 \
+  NEXT_PUBLIC_USE_MOCK=false \
+  NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 \
+  NEXT_PUBLIC_DEFAULT_WORKSPACE_ID=moc-mien-florist \
+  pnpm build
+```
+
+See [`frontend/AGENTS.md`](frontend/AGENTS.md) for full frontend architectural guidelines and local CI parity commands (Section 9).
 
 ## Backend Container Build
 
