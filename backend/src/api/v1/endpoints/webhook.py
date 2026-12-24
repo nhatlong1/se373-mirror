@@ -15,7 +15,7 @@ import hashlib
 import hmac
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Header, Request, Response
 from starlette.concurrency import run_in_threadpool
@@ -89,7 +89,7 @@ def verify_hub_signature(
 async def receive_messenger_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
-    x_hub_signature_256: str | None = Header(default=None, alias="X-Hub-Signature-256"),
+    x_hub_signature_256: Annotated[str | None, Header(alias="X-Hub-Signature-256")] = None,
 ) -> dict[str, Any]:
     raw_body = await request.body()
     secret = get_messenger_app_secret()

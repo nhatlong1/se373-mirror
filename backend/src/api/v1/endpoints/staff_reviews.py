@@ -7,10 +7,9 @@
                                               Send API, only inside the 24-hour window, services/messenger.py)
 """
 
-# ruff: noqa: B008
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field
@@ -63,12 +62,13 @@ class ReviewDecisionRequest(BaseSchema):
 
 @router.get("/staff/reviews", response_model=ReviewListResponse)
 def list_reviews(
-    status: str | None = Query(  # noqa: B008
-        ReviewStatus.PENDING.value, description="Lọc theo trạng thái; bỏ trống hoặc 'all' = tất cả"
-    ),
-    limit: int = Query(50, ge=1, le=200),
-    workspace_id: str = Depends(get_current_workspace_id),
-    _staff: User = Depends(require_staff),
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
+    status: Annotated[
+        str | None,
+        Query(description="Lọc theo trạng thái; bỏ trống hoặc 'all' = tất cả"),
+    ] = ReviewStatus.PENDING.value,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> ReviewListResponse:
     raw = (status or "").strip().lower()
     if not raw or raw == "all":
@@ -85,8 +85,8 @@ def list_reviews(
 @router.get("/staff/reviews/{review_id}", response_model=ReviewOut)
 def get_review(
     review_id: str,
-    workspace_id: str = Depends(get_current_workspace_id),
-    _staff: User = Depends(require_staff),
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
 ) -> ReviewOut:
     review = chat.get_orchestrator(workspace_id).reviews.get(review_id)
     if review is None or review.workspace_id != workspace_id:
@@ -98,8 +98,8 @@ def get_review(
 def decide_review(
     review_id: str,
     payload: ReviewDecisionRequest,
-    workspace_id: str = Depends(get_current_workspace_id),
-    _staff: User = Depends(require_staff),
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
 ) -> ReviewOut:
     orchestrator = chat.get_orchestrator(workspace_id)
     try:

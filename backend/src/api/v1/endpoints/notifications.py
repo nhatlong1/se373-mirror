@@ -35,8 +35,8 @@ class NotificationOut(BaseSchema):
 @router.get("/chat/notifications", response_model=list[NotificationOut])
 def fetch_notifications(
     widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
-    workspace_id: str | None = Query(None),
-    session_id: str | None = Query(None, min_length=1),
+    workspace_id: Annotated[str | None, Query()] = None,
+    session_id: Annotated[str | None, Query(min_length=1)] = None,
 ) -> list[NotificationOut]:
     resolved_ws, resolved_sid = resolve_widget_session_scope(
         widget_session,
