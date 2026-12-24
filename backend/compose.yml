@@ -25,6 +25,11 @@
 # - FS_ADMIN_USER=admin
 # - FS_ADMIN_PORT=23646
 # - FS_MASTER_PORT=9333
+# - VALKEY_BIND_ADDRESS=127.0.0.1
+# - VALKEY_PORT=6379
+# - VALKEY_PASSWORD= (required when VALKEY_BIND_ADDRESS is not 127.0.0.1)
+# - VALKEY_MAXMEMORY=256mb
+# - VALKEY_MEMORY_LIMIT=512m
 # Fixed:
 # - QDRANT__SERVICE__JWT_RBAC=true
 # - QDRANT_ALLOW_RECOVERY_MODE=true
@@ -260,6 +265,64 @@ services:
     depends_on:
       fs-filer:
         condition: service_healthy
+
+  valkey:
+    container_name: bizcare-valkey
+    image: valkey/valkey:8.1-alpine
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+    ports:
+      # Bind to loopback/private interface only; set VALKEY_PASSWORD when exposing beyond 127.0.0.1.
+      - "${VALKEY_BIND_ADDRESS:-127.0.0.1}:${VALKEY_PORT:-6379}:6379"
+    expose:
+      - 6379
+
+    environment:
+      VALKEY_BIND_ADDRESS: ${VALKEY_BIND_ADDRESS:-127.0.0.1}
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
+      VALKEY_MAXMEMORY: ${VALKEY_MAXMEMORY:-256mb}
+
+    command:
+      - sh
+      - -c
+      - |
+        if [ "$$VALKEY_BIND_ADDRESS" != "127.0.0.1" ] && [ -z "$$VALKEY_PASSWORD" ]; then
+          echo "VALKEY_PASSWORD must be set when VALKEY_BIND_ADDRESS is not 127.0.0.1" >&2
+          exit 1
+        fi
+        if [ -n "$$VALKEY_PASSWORD" ]; then
+          exec valkey-server --save "" --appendonly no --maxmemory "$$VALKEY_MAXMEMORY" --maxmemory-policy allkeys-lru --requirepass "$$VALKEY_PASSWORD"
+        else
+          exec valkey-server --save "" --appendonly no --maxmemory "$$VALKEY_MAXMEMORY" --maxmemory-policy allkeys-lru
+        fi
+
+    healthcheck:
+      test:
+        - CMD
+        - sh
+        - -c
+        - |
+          if [ -n "$$VALKEY_PASSWORD" ]; then
+            valkey-cli -a "$$VALKEY_PASSWORD" --no-auth-warning ping | grep -q PONG
+          else
+            valkey-cli ping | grep -q PONG
+          fi
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    deploy:
+      resources:
+        limits:
+          memory: ${VALKEY_MEMORY_LIMIT:-512m}
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
 
 volumes:
   fs-master-data:
