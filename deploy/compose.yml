@@ -46,10 +46,12 @@ services:
       # --- App ---
       APP_NAME: ${APP_NAME:-BizCare API}
       APP_VERSION: ${APP_VERSION:-0.1.0}
-      APP_ENV: ${APP_ENV:-development}
+      APP_ENV: ${APP_ENV:-production}
       APP_HOST: 0.0.0.0
       APP_PORT: 8000
       APP_DEBUG: ${APP_DEBUG:-false}
+      LOG_FORMAT: ${LOG_FORMAT:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
       APP_CORS_ORIGINS: "${APP_CORS_ORIGINS:-http://localhost:3000}"
       DOCS_URL: ${DOCS_URL:-/docs}
       OPENAPI_URL: ${OPENAPI_URL:-/openapi.json}

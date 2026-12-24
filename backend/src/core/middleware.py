@@ -63,21 +63,24 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         """Log request duration, path, status code, and correlation ID."""
         start_time = time.perf_counter()
-        response = await call_next(request)
-        duration_ms = (time.perf_counter() - start_time) * 1000
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            duration_ms = (time.perf_counter() - start_time) * 1000
+            req_id = getattr(request.state, "request_id", "unknown")
+            sanitized_path = self._sanitize_path(request.url.path)
 
-        req_id = getattr(request.state, "request_id", "unknown")
-        sanitized_path = self._sanitize_path(request.url.path)
-
-        logger.info(
-            "%s %s -> %d (%.2fms) [request_id=%s]",
-            request.method,
-            sanitized_path,
-            response.status_code,
-            duration_ms,
-            req_id,
-        )
-        return response
+            logger.info(
+                "%s %s -> %d (%.2fms) [request_id=%s]",
+                request.method,
+                sanitized_path,
+                status_code,
+                duration_ms,
+                req_id,
+            )
 
     @staticmethod
     def _sanitize_path(path: str) -> str:

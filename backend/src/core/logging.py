@@ -205,6 +205,13 @@ def setup_logging(
     handler.addFilter(PiiRedactionFilter())
     root_logger.addHandler(handler)
 
+    # Route uvicorn and uvicorn.error through the root handler (JSON formatting, correlation, PII redaction)
+    for uvicorn_name in ("uvicorn", "uvicorn.error"):
+        uvicorn_logger = logging.getLogger(uvicorn_name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.setLevel(logging.NOTSET)
+        uvicorn_logger.propagate = True
+
     # Prevent duplicate access logs from uvicorn.access (AccessLogMiddleware owns HTTP access logs)
     uvicorn_access = logging.getLogger("uvicorn.access")
     uvicorn_access.handlers.clear()
