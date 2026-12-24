@@ -14,3 +14,12 @@ repos:
       - id: detect-secrets
         args: ["--baseline", ".secrets.baseline"]
         exclude: (package-lock\.json|skills-lock\.json|.*-lock\.yaml|.*\.lock$|evals/DATASET_FREEZE\.json)
+
+  - repo: local
+    hooks:
+      - id: ty
+        name: ty type check
+        entry: uv run --directory backend ty check --baseline ty-baseline.json
+        language: system
+        files: ^backend/.*\.py$
+        pass_filenames: false

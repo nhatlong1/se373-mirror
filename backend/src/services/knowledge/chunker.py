@@ -76,7 +76,7 @@ class StructureAwareChunker:
         for child in children:
             # mistletoe assigns line_number dynamically in block_tokenizer.tokenize;
             # no class declares it, so the attribute is invisible to the type checker.
-            line_no = child.line_number  # ty: ignore[unresolved-attribute]
+            line_no = child.line_number  # ty: ignore[missing-attribute]
             if line_no is None or not isinstance(line_no, int) or line_no <= prev_line:
                 raise ValueError(
                     f"Corrupted mistletoe AST line_number: expected line > {prev_line}, got {line_no}"
