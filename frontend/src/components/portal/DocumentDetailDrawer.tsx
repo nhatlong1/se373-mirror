@@ -54,6 +54,10 @@ interface DocumentDetailDrawerProps {
   onMetadataUpdated?: () => void;
 }
 
+const DEFAULT_AUDIT_LIMIT = 50;
+const AUDIT_LIMIT_STEP = 50;
+const MAX_AUDIT_LIMIT = 200;
+
 function isTextPreviewable(docId: string): boolean {
   return isEditableTextDoc(docId) || getFileExtension(docId) === ".csv";
 }
@@ -73,6 +77,8 @@ export function DocumentDetailDrawer({
   const [manifest, setManifest] = useState<DocumentManifest | null>(null);
   const [versions, setVersions] = useState<DocumentMetadata[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [auditLimit, setAuditLimit] = useState(DEFAULT_AUDIT_LIMIT);
+  const [auditLoadingMore, setAuditLoadingMore] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [versionContent, setVersionContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(isOpen && docId));
@@ -158,6 +164,8 @@ export function DocumentDetailDrawer({
   const [prevFetchKey, setPrevFetchKey] = useState(fetchKey);
   if (prevFetchKey !== fetchKey) {
     setPrevFetchKey(fetchKey);
+    setAuditLimit(DEFAULT_AUDIT_LIMIT);
+    setAuditLoadingMore(false);
     if (fetchKey) {
       setManifest(null);
       setError(null);
@@ -223,7 +231,9 @@ export function DocumentDetailDrawer({
       }
     );
 
-    const auditPromise = portalKbService.listAuditEvents(workspaceId, docId).then(
+    const auditPromise = portalKbService
+      .listAuditEvents(workspaceId, docId, DEFAULT_AUDIT_LIMIT)
+      .then(
       (audits) => {
         if (auditReqId !== auditReqRef.current) return;
         setAuditEvents(audits);
@@ -291,7 +301,8 @@ export function DocumentDetailDrawer({
     try {
       const audits = await portalKbService.listAuditEvents(
         workspaceId,
-        displayDocId
+        displayDocId,
+        auditLimit
       );
       if (reqId !== auditReqRef.current) return;
       setAuditEvents(audits);
@@ -306,7 +317,52 @@ export function DocumentDetailDrawer({
         setAuditRetrying(false);
       }
     }
-  }, [workspaceId, displayDocId]);
+  }, [workspaceId, displayDocId, auditLimit]);
+
+  const handleLoadMoreAuditEvents = useCallback(async () => {
+    if (!isOpen || !docId) return;
+    if (
+      auditLoading ||
+      auditLoadingMore ||
+      auditRetrying ||
+      auditLimit >= MAX_AUDIT_LIMIT ||
+      auditEvents.length < auditLimit
+    ) {
+      return;
+    }
+    const nextLimit = Math.min(MAX_AUDIT_LIMIT, auditLimit + AUDIT_LIMIT_STEP);
+    const reqId = ++auditReqRef.current;
+    setAuditLoadingMore(true);
+    try {
+      const audits = await portalKbService.listAuditEvents(
+        workspaceId,
+        docId,
+        nextLimit
+      );
+      if (reqId !== auditReqRef.current) return;
+      setAuditEvents(audits);
+      setAuditLimit(nextLimit);
+      setAuditError(null);
+    } catch (err: unknown) {
+      if (reqId !== auditReqRef.current) return;
+      setAuditError(
+        err instanceof Error ? err.message : "Không thể tải nhật ký kiểm toán"
+      );
+    } finally {
+      if (reqId === auditReqRef.current) {
+        setAuditLoadingMore(false);
+      }
+    }
+  }, [
+    isOpen,
+    docId,
+    workspaceId,
+    auditLoading,
+    auditLoadingMore,
+    auditRetrying,
+    auditLimit,
+    auditEvents.length,
+  ]);
 
   const isDeleted = (manifest?.state || "").toUpperCase() === "DELETED";
 
@@ -405,6 +461,13 @@ export function DocumentDetailDrawer({
   );
   const activeActionLabel = formatOperationActionLabel(resolved.operationKind);
   const stepAndStageText = [stepText, stageText].filter(Boolean).join(" · ");
+  const canLoadMoreAudit =
+    !auditLoading &&
+    !auditLoadingMore &&
+    !auditRetrying &&
+    !auditError &&
+    auditLimit < MAX_AUDIT_LIMIT &&
+    auditEvents.length >= auditLimit;
 
   return (
     <SlideDrawer
@@ -938,8 +1001,15 @@ export function DocumentDetailDrawer({
 
           {/* Append-only Audit Trail */}
           <div>
-            <div className="mb-2 text-[13px] font-semibold text-ink">
-              Nhật ký hoạt động{auditError || auditLoading ? "" : ` (${auditEvents.length})`}
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="text-[13px] font-semibold text-ink">
+                Nhật ký hoạt động{auditError || auditLoading ? "" : ` (${auditEvents.length})`}
+              </div>
+              {!auditError && !auditLoading && auditEvents.length > 0 && (
+                <span className="text-[11px] text-ink-mute">
+                  Giới hạn {auditLimit}/{MAX_AUDIT_LIMIT}
+                </span>
+              )}
             </div>
             {auditError ? (
               <ErrorRetryState
@@ -959,59 +1029,83 @@ export function DocumentDetailDrawer({
                   Chưa có hoạt động nào được ghi nhận.
                 </div>
               ) : (
-                <div className="divide-y divide-edgeHair">
-                  {auditEvents.map((evt) => (
-                    <div
-                      key={evt.event_id}
-                      className="space-y-1.5 p-3"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft">
-                              {getAuditEventLabel(evt.event)}
-                            </span>
-                            <span className="font-semibold text-ink">
-                              v{evt.version}
-                            </span>
-                            <span className="text-ink-mute">
-                              ({getDocumentStateLabel(evt.from_state)} → {getDocumentStateLabel(evt.to_state)})
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-ink-mute">
-                            Thực hiện bởi{" "}
-                            <span className="font-semibold text-ink">
-                              {evt.actor}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="whitespace-nowrap text-[11px] text-ink-mute">
-                          {new Date(evt.at).toLocaleString("vi-VN")}
-                        </div>
-                      </div>
-                      <TechnicalDetailsDisclosure>
-                        <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                          <div>
-                            <dt className="text-ink-mute">Mã sự kiện (event)</dt>
-                            <dd className="font-mono text-ink">{evt.event}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-ink-mute">Chuyển trạng thái (from_state → to_state)</dt>
-                            <dd className="font-mono text-ink">
-                              {evt.from_state} → {evt.to_state}
-                            </dd>
-                          </div>
-                          {evt.sha256 && (
-                            <div className="sm:col-span-2">
-                              <dt className="text-ink-mute">SHA-256</dt>
-                              <dd className="break-all font-mono text-ink">{evt.sha256}</dd>
+                <>
+                  <div className="divide-y divide-edgeHair">
+                    {auditEvents.map((evt) => (
+                      <div
+                        key={evt.event_id}
+                        className="space-y-1.5 p-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft">
+                                {getAuditEventLabel(evt.event)}
+                              </span>
+                              <span className="font-semibold text-ink">
+                                v{evt.version}
+                              </span>
+                              <span className="text-ink-mute">
+                                ({getDocumentStateLabel(evt.from_state)} → {getDocumentStateLabel(evt.to_state)})
+                              </span>
                             </div>
-                          )}
-                        </dl>
-                      </TechnicalDetailsDisclosure>
-                    </div>
-                  ))}
-                </div>
+                            <div className="text-[11px] text-ink-mute">
+                              Thực hiện bởi{" "}
+                              <span className="font-semibold text-ink">
+                                {evt.actor}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="whitespace-nowrap text-[11px] text-ink-mute">
+                            {new Date(evt.at).toLocaleString("vi-VN")}
+                          </div>
+                        </div>
+                        <TechnicalDetailsDisclosure>
+                          <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            <div>
+                              <dt className="text-ink-mute">Mã sự kiện (event)</dt>
+                              <dd className="font-mono text-ink">{evt.event}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink-mute">Chuyển trạng thái (from_state → to_state)</dt>
+                              <dd className="font-mono text-ink">
+                                {evt.from_state} → {evt.to_state}
+                              </dd>
+                            </div>
+                            {evt.sha256 && (
+                              <div className="sm:col-span-2">
+                                <dt className="text-ink-mute">SHA-256</dt>
+                                <dd className="break-all font-mono text-ink">{evt.sha256}</dd>
+                              </div>
+                            )}
+                          </dl>
+                        </TechnicalDetailsDisclosure>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-edgeHair bg-surface-subtle/60 px-3 py-2">
+                    <span className="text-[11px] text-ink-mute">
+                      {auditLimit >= MAX_AUDIT_LIMIT
+                        ? `Đã đạt giới hạn tối đa ${MAX_AUDIT_LIMIT} sự kiện.`
+                        : auditEvents.length < auditLimit
+                        ? `Đã hiển thị toàn bộ ${auditEvents.length} sự kiện.`
+                        : `Đang hiển thị ${auditEvents.length} sự kiện gần nhất.`}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleLoadMoreAuditEvents}
+                      disabled={!canLoadMoreAudit}
+                    >
+                      {auditLoadingMore
+                        ? "Đang tải thêm..."
+                        : auditLimit >= MAX_AUDIT_LIMIT
+                        ? `Đã đạt tối đa (${MAX_AUDIT_LIMIT})`
+                        : `Tải thêm nhật ký (tối đa ${Math.min(MAX_AUDIT_LIMIT, auditLimit + AUDIT_LIMIT_STEP)})`}
+                    </Button>
+                  </div>
+                </>
               )}
             </div>
             )}
