@@ -77,7 +77,8 @@ def e2e_portal_context(test_auth_service, monkeypatch, tmp_path):
             documents=entries,
         )
 
-    async def mock_list_versions(workspace_id: str, doc_id: str):
+    async def mock_list_versions(workspace_id: str, doc_id: str, *, manifest=None):
+        _ = manifest
         key = f"{workspace_id}::{doc_id}"
         if key not in doc_store:
             return []

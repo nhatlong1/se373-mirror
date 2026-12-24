@@ -76,6 +76,8 @@ export function DocumentDetailDrawer({
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [versionContent, setVersionContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(isOpen && docId));
+  const [versionsLoading, setVersionsLoading] = useState(Boolean(isOpen && docId));
+  const [auditLoading, setAuditLoading] = useState(Boolean(isOpen && docId));
   const [contentLoading, setContentLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
@@ -161,8 +163,10 @@ export function DocumentDetailDrawer({
       setError(null);
       setVersions([]);
       setVersionsError(null);
+      setVersionsLoading(true);
       setAuditEvents([]);
       setAuditError(null);
+      setAuditLoading(true);
       setVersionContent(null);
       setContentError(null);
       setSelectedVersion(null);
@@ -177,69 +181,73 @@ export function DocumentDetailDrawer({
     const versionsReqId = ++versionsReqRef.current;
     const auditReqId = ++auditReqRef.current;
 
-    return Promise.allSettled([
-      portalKbService.getDocument(workspaceId, docId),
-      portalKbService.listVersions(workspaceId, docId),
-      portalKbService.listAuditEvents(workspaceId, docId),
-    ]).then(([docResult, versionsResult, auditResult]) => {
-      if (docReqId !== docReqRef.current) return;
+    const docPromise = portalKbService.getDocument(workspaceId, docId).then(
+      (docManifest) => {
+        if (docReqId !== docReqRef.current) return;
 
-      if (docResult.status === "rejected") {
+        setError(null);
+        setManifest(docManifest);
+        setSourceUrlInput(docManifest.source_url ?? "");
+        setShowQuote(docManifest.show_quote ?? true);
+        setUrlError(null);
+        setUrlSavedMsg(null);
+
+        const v = docManifest.active_version || docManifest.latest_version || 1;
+        setSelectedVersion(v);
+        setLoading(false);
+        void loadVersionContent(v, docId);
+      },
+      (err: unknown) => {
+        if (docReqId !== docReqRef.current) return;
         setError(
-          docResult.reason instanceof Error
-            ? docResult.reason.message
-            : "Không thể tải chi tiết tài liệu"
+          err instanceof Error ? err.message : "Không thể tải chi tiết tài liệu"
         );
         setLoading(false);
-        return;
       }
+    );
 
-      const docManifest = docResult.value;
-      setError(null);
-      setManifest(docManifest);
-      setSourceUrlInput(docManifest.source_url ?? "");
-      setShowQuote(docManifest.show_quote ?? true);
-      setUrlError(null);
-      setUrlSavedMsg(null);
-
-      if (versionsReqId === versionsReqRef.current) {
-        if (versionsResult.status === "fulfilled") {
-          setVersions(versionsResult.value);
-          setVersionsError(null);
-        } else {
-          setVersions([]);
-          setVersionsError(
-            versionsResult.reason instanceof Error
-              ? versionsResult.reason.message
-              : "Không thể tải lịch sử phiên bản"
-          );
-        }
+    const versionsPromise = portalKbService.listVersions(workspaceId, docId).then(
+      (vers) => {
+        if (versionsReqId !== versionsReqRef.current) return;
+        setVersions(vers);
+        setVersionsError(null);
+        setVersionsLoading(false);
+      },
+      (err: unknown) => {
+        if (versionsReqId !== versionsReqRef.current) return;
+        setVersions([]);
+        setVersionsError(
+          err instanceof Error ? err.message : "Không thể tải lịch sử phiên bản"
+        );
+        setVersionsLoading(false);
       }
+    );
 
-      if (auditReqId === auditReqRef.current) {
-        if (auditResult.status === "fulfilled") {
-          setAuditEvents(auditResult.value);
-          setAuditError(null);
-        } else {
-          setAuditEvents([]);
-          setAuditError(
-            auditResult.reason instanceof Error
-              ? auditResult.reason.message
-              : "Không thể tải nhật ký kiểm toán"
-          );
-        }
+    const auditPromise = portalKbService.listAuditEvents(workspaceId, docId).then(
+      (audits) => {
+        if (auditReqId !== auditReqRef.current) return;
+        setAuditEvents(audits);
+        setAuditError(null);
+        setAuditLoading(false);
+      },
+      (err: unknown) => {
+        if (auditReqId !== auditReqRef.current) return;
+        setAuditEvents([]);
+        setAuditError(
+          err instanceof Error ? err.message : "Không thể tải nhật ký kiểm toán"
+        );
+        setAuditLoading(false);
       }
+    );
 
-      const v = docManifest.active_version || docManifest.latest_version || 1;
-      setSelectedVersion(v);
-      setLoading(false);
-      loadVersionContent(v, docId);
-    });
+    return Promise.all([docPromise, versionsPromise, auditPromise]).then(() => undefined);
   }, [isOpen, docId, workspaceId, loadVersionContent]);
 
   const loadDocument = useCallback(async () => {
     if (!isOpen || !docId) return;
     setLoading(true);
+    setVersionsLoading(true);
+    setAuditLoading(true);
     await fetchDocument();
   }, [isOpen, docId, fetchDocument]);
 
@@ -755,7 +763,7 @@ export function DocumentDetailDrawer({
           {/* Version History Table */}
           <div>
             <div className="mb-2 text-[13px] font-semibold text-ink">
-              Lịch sử phiên bản{versionsError ? "" : ` (${versions.length})`}
+              Lịch sử phiên bản{versionsError || versionsLoading ? "" : ` (${versions.length})`}
             </div>
             {versionsError ? (
               <ErrorRetryState
@@ -779,7 +787,16 @@ export function DocumentDetailDrawer({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-edgeHair ">
-                  {versions.length === 0 ? (
+                  {versionsLoading ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="py-4 text-center text-ink-mute"
+                      >
+                        Đang tải lịch sử phiên bản...
+                      </td>
+                    </tr>
+                  ) : versions.length === 0 ? (
                     <tr>
                       <td
                         colSpan={6}
@@ -922,7 +939,7 @@ export function DocumentDetailDrawer({
           {/* Append-only Audit Trail */}
           <div>
             <div className="mb-2 text-[13px] font-semibold text-ink">
-              Nhật ký hoạt động{auditError ? "" : ` (${auditEvents.length})`}
+              Nhật ký hoạt động{auditError || auditLoading ? "" : ` (${auditEvents.length})`}
             </div>
             {auditError ? (
               <ErrorRetryState
@@ -933,7 +950,11 @@ export function DocumentDetailDrawer({
               />
             ) : (
             <div className="overflow-hidden rounded-xl border border-edgeHair text-xs">
-              {auditEvents.length === 0 ? (
+              {auditLoading ? (
+                <div className="p-4 text-center text-ink-mute">
+                  Đang tải nhật ký hoạt động...
+                </div>
+              ) : auditEvents.length === 0 ? (
                 <div className="p-4 text-center text-ink-mute">
                   Chưa có hoạt động nào được ghi nhận.
                 </div>

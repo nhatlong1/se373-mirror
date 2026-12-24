@@ -368,4 +368,193 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
     });
     expect(screen.queryByRole("button", { name: /Chỉnh sửa nội dung/i })).not.toBeInTheDocument();
   });
+
+  it("calls readVersionContent immediately after getDocument resolves while listVersions and listAuditEvents remain pending", async () => {
+    let resolveVersions!: (value: unknown[]) => void;
+    let resolveAudit!: (value: unknown[]) => void;
+
+    vi.mocked(portalKbService.getDocument).mockResolvedValue({
+      ...sampleManifest,
+      state: "ACTIVE",
+      active_version: 3,
+      latest_version: 3,
+    });
+    vi.mocked(portalKbService.listVersions).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveVersions = resolve as (value: unknown[]) => void;
+        })
+    );
+    vi.mocked(portalKbService.listAuditEvents).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveAudit = resolve as (value: unknown[]) => void;
+        })
+    );
+    vi.mocked(portalKbService.readVersionContent).mockResolvedValue("# Immediate Preview Content");
+
+    render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    // Content preview is fetched and rendered immediately while versions & audit are still pending
+    expect(await screen.findByText("# Immediate Preview Content")).toBeInTheDocument();
+    expect(portalKbService.readVersionContent).toHaveBeenCalledTimes(1);
+    expect(portalKbService.readVersionContent).toHaveBeenCalledWith("ws-1", "faq.md", 3);
+    expect(screen.getByText("Đang tải lịch sử phiên bản...")).toBeInTheDocument();
+    expect(screen.getByText("Đang tải nhật ký hoạt động...")).toBeInTheDocument();
+
+    // Resolving versions and audit later populates each section independently
+    resolveVersions([
+      {
+        doc_id: "faq.md",
+        doc_key: "key-faq",
+        version: 3,
+        filename: "faq.md",
+        doc_type: "markdown",
+        title: "FAQ v3",
+        size_bytes: 256,
+        sha256: "abc123",
+        content_key: "ws-1/faq.md/v3",
+        created_by: "owner_demo",
+        created_at: "2026-01-03T00:00:00Z",
+      },
+    ]);
+    resolveAudit([
+      {
+        event_id: "evt-3",
+        event: "INGEST",
+        doc_id: "faq.md",
+        version: 3,
+        sha256: "abc123",
+        from_state: "NONE",
+        to_state: "ACTIVE",
+        actor: "owner_demo",
+        at: "2026-01-03T00:00:00Z",
+        detail: {},
+      },
+    ]);
+
+    expect(await screen.findByText("Lịch sử phiên bản (1)")).toBeInTheDocument();
+    expect(await screen.findByText("Nhật ký hoạt động (1)")).toBeInTheDocument();
+  });
+
+  it("ignores stale versions and audit responses after switching to another document", async () => {
+    let resolveOldVersions!: (value: unknown[]) => void;
+    let resolveOldAudit!: (value: unknown[]) => void;
+
+    vi.mocked(portalKbService.getDocument)
+      .mockResolvedValueOnce({ ...sampleManifest, doc_id: "old.md", active_version: 1, latest_version: 1 })
+      .mockResolvedValueOnce({ ...sampleManifest, doc_id: "new.md", active_version: 2, latest_version: 2 });
+
+    vi.mocked(portalKbService.listVersions)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOldVersions = resolve as (value: unknown[]) => void;
+          })
+      )
+      .mockResolvedValueOnce([
+        {
+          doc_id: "new.md",
+          doc_key: "key-new",
+          version: 2,
+          filename: "new.md",
+          doc_type: "markdown",
+          title: "New",
+          size_bytes: 512,
+          sha256: "newsha",
+          content_key: "ws-1/new.md/v2",
+          created_by: "new_author",
+          created_at: "2026-01-02T00:00:00Z",
+        },
+      ]);
+
+    vi.mocked(portalKbService.listAuditEvents)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOldAudit = resolve as (value: unknown[]) => void;
+          })
+      )
+      .mockResolvedValueOnce([]);
+
+    vi.mocked(portalKbService.readVersionContent)
+      .mockResolvedValueOnce("old content")
+      .mockResolvedValueOnce("new content");
+
+    const { rerender } = render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="old.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText("old content")).toBeInTheDocument();
+
+    rerender(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="new.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText("new content")).toBeInTheDocument();
+    expect((await screen.findAllByText("new_author")).length).toBeGreaterThanOrEqual(1);
+
+    // Late resolution of old.md requests must not overwrite new.md state
+    resolveOldVersions([
+      {
+        doc_id: "old.md",
+        doc_key: "key-old",
+        version: 1,
+        filename: "old.md",
+        doc_type: "markdown",
+        title: "Old",
+        size_bytes: 64,
+        sha256: "oldsha",
+        content_key: "ws-1/old.md/v1",
+        created_by: "stale_author",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    resolveOldAudit([
+      {
+        event_id: "stale-evt",
+        event: "DELETE",
+        doc_id: "old.md",
+        version: 1,
+        sha256: "oldsha",
+        from_state: "ACTIVE",
+        to_state: "DELETED",
+        actor: "stale_actor",
+        at: "2026-01-01T00:00:00Z",
+        detail: {},
+      },
+    ]);
+
+    await waitFor(() => {
+      expect(screen.queryByText("stale_author")).not.toBeInTheDocument();
+      expect(screen.queryByText("stale_actor")).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText("new_author").length).toBeGreaterThanOrEqual(1);
+  });
 });

@@ -792,37 +792,40 @@ class KnowledgeService:
 
         return await loop.run_in_executor(self._executor, _update)
 
-    async def list_versions(self, workspace_id: str, doc_id: str) -> list[DocumentMetadata]:
+    async def list_versions(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        *,
+        manifest: DocumentManifest | None = None,
+    ) -> list[DocumentMetadata]:
         """Fetch version history and metadata directly, bypassing admission gate.
 
         Args:
             workspace_id: Tenant workspace ID.
             doc_id: Relative document POSIX path.
+            manifest: Optional pre-fetched DocumentManifest to avoid a duplicate S3 read.
 
         Returns:
             Metadata for each stored version, ordered by version number.
         """
-        manifest = await self.get_document(workspace_id, doc_id)
+        if manifest is None:
+            manifest = await self.get_document(workspace_id, doc_id)
         if manifest is None or manifest.latest_version <= 0:
             return []
 
         doc_key = self.document_store.get_doc_key(doc_id)
         loop = asyncio.get_running_loop()
-
-        def _fetch() -> list[DocumentMetadata]:
-            """Fetch metadata for every stored version of the document.
-
-            Returns:
-                Metadata records for versions 1 through the latest version.
-            """
-            results = []
-            for v in range(1, manifest.latest_version + 1):
-                meta = self.document_store.get_version_metadata(workspace_id, doc_key, v)
-                if meta:
-                    results.append(meta)
-            return results
-
-        return await loop.run_in_executor(self._executor, _fetch)
+        return await loop.run_in_executor(
+            self._executor,
+            partial(
+                self.document_store.list_version_metadata,
+                workspace_id,
+                doc_key,
+                manifest.latest_version,
+                check_bucket=False,
+            ),
+        )
 
     async def read_version(
         self,

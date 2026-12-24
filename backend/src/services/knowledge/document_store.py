@@ -13,6 +13,7 @@ import json
 import logging
 import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
@@ -42,6 +43,7 @@ DEFAULT_AUDIT_EVENTS_LIMIT = 50
 MAX_AUDIT_EVENTS_LIMIT = 200
 MAX_DOCUMENT_ERRORS_BATCH_SIZE = 50
 DEFAULT_DOCUMENT_ERRORS_CONCURRENCY = 8
+DEFAULT_S3_READ_CONCURRENCY = 8
 _UNSET: Any = object()
 
 _INDEX_LOCKS_GUARD = threading.Lock()
@@ -474,23 +476,13 @@ class DocumentStore:
             return None
         return manifest.last_error
 
-    def get_version_metadata(self, workspace_id: str, doc_key: str, version: int) -> DocumentMetadata | None:
-        """Fetch and parse versions/{version:06d}/meta.json if it exists.
-
-        Args:
-            workspace_id: Tenant workspace identifier.
-            doc_key: SHA-256 document key.
-            version: Positive integer document version.
-
-        Returns:
-            Parsed DocumentMetadata, or None when the bucket or object is missing.
-
-        Raises:
-            ClientError: If S3 returns an error other than object-not-found.
-        """
-        if not self.is_bucket_exists(workspace_id):
-            return None
-        bucket = self.get_workspace_bucket(workspace_id)
+    def _get_version_metadata_from_bucket(
+        self,
+        bucket: str,
+        doc_key: str,
+        version: int,
+    ) -> DocumentMetadata | None:
+        """Fetch and parse versions/{version:06d}/meta.json from an already-verified bucket."""
         key = self.get_meta_key(doc_key, version)
         try:
             resp = self._s3.get_object(Bucket=bucket, Key=key)
@@ -498,9 +490,77 @@ class DocumentStore:
             return DocumentMetadata.model_validate_json(raw)
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in ("404", "NoSuchKey", "NotFound"):
+            if code in ("404", "NoSuchKey", "NotFound", "NoSuchBucket"):
                 return None
             raise
+
+    def get_version_metadata(
+        self,
+        workspace_id: str,
+        doc_key: str,
+        version: int,
+        *,
+        check_bucket: bool = True,
+    ) -> DocumentMetadata | None:
+        """Fetch and parse versions/{version:06d}/meta.json if it exists.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_key: SHA-256 document key.
+            version: Positive integer document version.
+            check_bucket: Whether to run an S3 head_bucket check first.
+
+        Returns:
+            Parsed DocumentMetadata, or None when the bucket or object is missing.
+
+        Raises:
+            ClientError: If S3 returns an error other than object-not-found.
+        """
+        if check_bucket and not self.is_bucket_exists(workspace_id):
+            return None
+        bucket = self.get_workspace_bucket(workspace_id)
+        return self._get_version_metadata_from_bucket(bucket, doc_key, version)
+
+    def list_version_metadata(
+        self,
+        workspace_id: str,
+        doc_key: str,
+        latest_version: int,
+        *,
+        check_bucket: bool = True,
+        max_workers: int = DEFAULT_S3_READ_CONCURRENCY,
+    ) -> list[DocumentMetadata]:
+        """Fetch metadata for versions 1..latest_version with bounded concurrency.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_key: SHA-256 document key.
+            latest_version: Highest version number to fetch (inclusive).
+            check_bucket: Whether to run a single head_bucket check before fetching.
+            max_workers: Maximum concurrent S3 get_object workers.
+
+        Returns:
+            Parsed DocumentMetadata records ordered by ascending version number.
+        """
+        if latest_version <= 0:
+            return []
+        if check_bucket and not self.is_bucket_exists(workspace_id):
+            return []
+
+        bucket = self.get_workspace_bucket(workspace_id)
+        versions = range(1, latest_version + 1)
+        worker_count = max(1, min(max_workers, latest_version))
+        if worker_count == 1:
+            fetched = [self._get_version_metadata_from_bucket(bucket, doc_key, v) for v in versions]
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                fetched = list(
+                    pool.map(
+                        lambda v: self._get_version_metadata_from_bucket(bucket, doc_key, v),
+                        versions,
+                    )
+                )
+        return [meta for meta in fetched if meta is not None]
 
     def get_index(self, workspace_id: str) -> DirectoryIndex:
         """Fetch and parse workspace index.json, returning an empty index if missing.
@@ -1428,6 +1488,7 @@ class DocumentStore:
         doc_id: str,
         *,
         limit: int = DEFAULT_AUDIT_EVENTS_LIMIT,
+        max_workers: int = DEFAULT_S3_READ_CONCURRENCY,
     ) -> list[AuditEvent]:
         """List recent append-only audit trail events for a document, sorted chronologically.
 
@@ -1435,6 +1496,7 @@ class DocumentStore:
             workspace_id: Tenant workspace ID.
             doc_id: Relative document POSIX path.
             limit: Maximum number of most recent audit events to fetch (1..MAX_AUDIT_EVENTS_LIMIT).
+            max_workers: Maximum concurrent S3 get_object workers.
 
         Returns:
             Chronologically sorted list of up to ``limit`` most recent AuditEvent records.
@@ -1472,11 +1534,20 @@ class DocumentStore:
 
         audit_keys.sort()
         selected_keys = audit_keys[-limit:]
-        events: list[AuditEvent] = []
-        for key in selected_keys:
+        if not selected_keys:
+            return []
+
+        def _fetch_audit_event(key: str) -> AuditEvent:
             obj_resp = self._s3.get_object(Bucket=bucket, Key=key)
             raw = obj_resp["Body"].read().decode("utf-8")
-            events.append(AuditEvent.model_validate_json(raw))
+            return AuditEvent.model_validate_json(raw)
+
+        worker_count = max(1, min(max_workers, len(selected_keys)))
+        if worker_count == 1:
+            events = [_fetch_audit_event(key) for key in selected_keys]
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                events = list(pool.map(_fetch_audit_event, selected_keys))
 
         events.sort(key=lambda e: (e.at, e.event_id))
         return events
