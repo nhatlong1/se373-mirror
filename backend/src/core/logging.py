@@ -10,9 +10,7 @@ import traceback
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any, TypeVar
-
-_T = TypeVar("_T")
+from typing import Any
 
 # Ambient correlation context bound per request / trace
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
@@ -20,15 +18,15 @@ workspace_id_var: ContextVar[str | None] = ContextVar("workspace_id", default=No
 trace_id_var: ContextVar[str | None] = ContextVar("trace_id", default=None)
 
 
-def with_current_context(
-    fn: Callable[..., _T],
+def with_current_context[T](
+    fn: Callable[..., T],
     *args: Any,
     **kwargs: Any,
-) -> Callable[[], _T]:
+) -> Callable[[], T]:
     """Capture the current contextvars.Context and return a zero-arg callable executing ``fn`` inside it."""
     ctx = contextvars.copy_context()
 
-    def _wrapped() -> _T:
+    def _wrapped() -> T:
         return ctx.run(fn, *args, **kwargs)
 
     return _wrapped
