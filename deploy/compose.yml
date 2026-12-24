@@ -7,7 +7,7 @@
 # Full walkthrough: deploy/README.md.
 #
 # Image variables:
-# - BIZCARE_IMAGE_REGISTRY (default: ghcr.io/se373agenticengineering/nhom-02)
+# - BIZCARE_IMAGE_REGISTRY (default: ghcr.io/nhatlong1/se373-mirror)
 # - BIZCARE_IMAGE_TAG      (required; immutable tag such as sha-<short-sha> or 1.0.0)
 #
 # Required stack variables:
@@ -27,7 +27,7 @@ name: bizcare-app
 
 services:
   api:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-api
     restart: unless-stopped
     stop_grace_period: 30s
@@ -142,7 +142,7 @@ services:
         max-file: 3
 
   mock-moc:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-mock-moc
     restart: unless-stopped
     stop_grace_period: 10s
@@ -178,7 +178,7 @@ services:
         max-file: 3
 
   mock-gym:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/api:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-mock-gym
     restart: unless-stopped
     stop_grace_period: 10s
@@ -214,7 +214,7 @@ services:
         max-file: 3
 
   web:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/web:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/web:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-web
     restart: unless-stopped
     stop_grace_period: 10s
@@ -238,7 +238,7 @@ services:
         max-file: 3
 
   demo:
-    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/se373agenticengineering/nhom-02}/demo:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
+    image: ${BIZCARE_IMAGE_REGISTRY:-ghcr.io/nhatlong1/se373-mirror}/demo:${BIZCARE_IMAGE_TAG:?set BIZCARE_IMAGE_TAG to an immutable release tag (e.g. sha-abc1234)}
     container_name: bizcare-demo
     restart: unless-stopped
     stop_grace_period: 5s

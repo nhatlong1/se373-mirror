@@ -70,7 +70,7 @@ stack environment; compose không tự nạp file env.
 
 ```dotenv
 # --- Image và port ---
-BIZCARE_IMAGE_REGISTRY=ghcr.io/se373agenticengineering/nhom-02
+BIZCARE_IMAGE_REGISTRY=ghcr.io/nhatlong1/se373-mirror
 # Bắt buộc: tag bất biến do .github/workflows/docker-release.yml publish (ví dụ sha-abc1234 hoặc 1.0.0)
 BIZCARE_IMAGE_TAG=sha-<short-sha>
 BIZCARE_BIND_ADDRESS=127.0.0.1
@@ -166,8 +166,8 @@ deploy/
 Xác minh SLSA build provenance trước khi deploy (tải artifact `release-digests-sha256` từ workflow **Docker Release** nếu muốn ghim theo digest):
 
 ```bash
-export REGISTRY=ghcr.io/se373agenticengineering/nhom-02
-export REPO=se373agenticengineering/nhom-02
+export REGISTRY=ghcr.io/nhatlong1/se373-mirror
+export REPO=nhatlong1/se373-mirror
 export TAG=sha-<short-sha>
 
 for image in api web demo; do

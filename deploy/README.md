@@ -70,9 +70,9 @@ supply them when running **Actions > Docker Release > Run workflow**:
 Published packages appear under the repository GHCR namespace:
 
 ```text
-ghcr.io/se373agenticengineering/nhom-02/api
-ghcr.io/se373agenticengineering/nhom-02/web
-ghcr.io/se373agenticengineering/nhom-02/demo
+ghcr.io/nhatlong1/se373-mirror/api
+ghcr.io/nhatlong1/se373-mirror/web
+ghcr.io/nhatlong1/se373-mirror/demo
 ```
 
 By default new GHCR packages are private. Either:
@@ -89,8 +89,8 @@ artifact from the workflow run (or inspect the run summary) and verify each
 image with the GitHub CLI (`gh`):
 
 ```bash
-export REGISTRY=ghcr.io/se373agenticengineering/nhom-02
-export REPO=se373agenticengineering/nhom-02
+export REGISTRY=ghcr.io/nhatlong1/se373-mirror
+export REPO=nhatlong1/se373-mirror
 export TAG=sha-<short-sha>
 
 for image in api web demo; do
@@ -122,7 +122,7 @@ uname -m
 Set build variables from the repository root:
 
 ```bash
-export REGISTRY=ghcr.io/se373agenticengineering/nhom-02
+export REGISTRY=ghcr.io/nhatlong1/se373-mirror
 export TAG="sha-$(git rev-parse --short HEAD)"
 export PLATFORM=linux/arm64
 export API_URL=https://oracle-vps-arm-1.li-pomano.ts.net:8000
@@ -239,7 +239,7 @@ and `restart` policies that a Swarm stack does not support.
 Minimum environment for an OpenAI-backed demo on `oracle-vps-arm-1.li-pomano.ts.net`:
 
 ```dotenv
-BIZCARE_IMAGE_REGISTRY=ghcr.io/se373agenticengineering/nhom-02
+BIZCARE_IMAGE_REGISTRY=ghcr.io/nhatlong1/se373-mirror
 BIZCARE_IMAGE_TAG=sha-<short-sha>
 BIZCARE_BIND_ADDRESS=127.0.0.1
 
