@@ -2,7 +2,7 @@
 import { X } from "lucide-react";
 
 import React, { useId, useState } from "react";
-import { User, WorkspaceInfo, UserRole } from "@/types/auth";
+import { User, WorkspaceInfo } from "@/types/auth";
 import { authService } from "@/services/authService";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 import { Button } from "@/components/ui/Button";
@@ -86,11 +86,10 @@ export function AuthModal({
   const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
 
-  // Register form state
+  // Register form state (Portal self-registration always creates an owner account)
   const [regUsername, setRegUsername] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
-  const [regRole, setRegRole] = useState<UserRole>("owner");
   const [regFullName, setRegFullName] = useState("");
   const [regWsName, setRegWsName] = useState("");
   const [regWsId, setRegWsId] = useState("");
@@ -155,7 +154,7 @@ export function AuthModal({
         regUsername,
         regEmail,
         regPassword,
-        regRole,
+        "owner",
         regFullName,
         regWsName || undefined,
         regWsId || undefined
@@ -394,36 +393,19 @@ export function AuthModal({
         {/* Tab 2: Register */}
         {tab === "register" && (
           <form onSubmit={handleRegister} className="space-y-3 text-sm">
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                  Tên đăng nhập
-                </label>
-                <input
-                  id="portal-reg-username"
-                  type="text"
-                  value={regUsername}
-                  onChange={(e) => setRegUsername(e.target.value)}
-                  placeholder="new_owner"
-                  className={`${FIELD} text-xs`}
-                  required
-                />
-              </div>
-              <div>
-                <label htmlFor="portal-reg-role" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                  Vai trò (RBAC)
-                </label>
-                <select
-                  id="portal-reg-role"
-                  value={regRole}
-                  onChange={(e) => setRegRole(e.target.value as UserRole)}
-                  className={`${FIELD} cursor-pointer px-2 py-1.5 text-xs`}
-                >
-                  <option value="owner">Chủ doanh nghiệp (Owner)</option>
-                  <option value="staff">Nhân viên CSKH (Staff)</option>
-                  <option value="customer">Khách hàng (Customer)</option>
-                </select>
-              </div>
+            <div>
+              <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                Tên đăng nhập
+              </label>
+              <input
+                id="portal-reg-username"
+                type="text"
+                value={regUsername}
+                onChange={(e) => setRegUsername(e.target.value)}
+                placeholder="new_owner"
+                className={`${FIELD} px-3 py-1.5 text-xs`}
+                required
+              />
             </div>
 
             <div>
@@ -470,47 +452,45 @@ export function AuthModal({
               />
             </div>
 
-            {regRole === "owner" && (
-              <div className="space-y-2 border-t border-edgeHair pt-1">
+            <div className="space-y-2 border-t border-edgeHair pt-1">
+              <div>
+                <label htmlFor="portal-reg-ws-name" className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                  Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
+                </label>
+                <input
+                  id="portal-reg-ws-name"
+                  type="text"
+                  value={regWsName}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRegWsName(val);
+                    if (!regWsIdEdited) {
+                      setRegWsId(slugifyWorkspaceName(val));
+                    }
+                  }}
+                  placeholder="VD: Tiệm Cà Phê Mùa Thu"
+                  className={`${FIELD} px-3 py-1.5 text-xs`}
+                />
+              </div>
+              {regWsName.trim().length > 0 && (
                 <div>
-                  <label htmlFor="portal-reg-ws-name" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                    Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
+                  <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                    Mã Workspace (Slug)
                   </label>
                   <input
-                    id="portal-reg-ws-name"
+                    id="portal-reg-ws-id"
                     type="text"
-                    value={regWsName}
+                    value={regWsId}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      setRegWsName(val);
-                      if (!regWsIdEdited) {
-                        setRegWsId(slugifyWorkspaceName(val));
-                      }
+                      setRegWsIdEdited(true);
+                      setRegWsId(e.target.value);
                     }}
-                    placeholder="VD: Tiệm Cà Phê Mùa Thu"
-                    className={`${FIELD} px-3 py-1.5 text-xs`}
+                    placeholder="tiem-ca-phe-mua-thu"
+                    className={`${FIELD} px-3 py-1.5 font-mono text-xs`}
                   />
                 </div>
-                {regWsName.trim().length > 0 && (
-                  <div>
-                    <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                      Mã Workspace (Slug)
-                    </label>
-                    <input
-                      id="portal-reg-ws-id"
-                      type="text"
-                      value={regWsId}
-                      onChange={(e) => {
-                        setRegWsIdEdited(true);
-                        setRegWsId(e.target.value);
-                      }}
-                      placeholder="tiem-ca-phe-mua-thu"
-                      className={`${FIELD} px-3 py-1.5 font-mono text-xs`}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
+              )}
+            </div>
 
             <div className="pt-2">
               <Button type="submit" className="w-full" disabled={loading}>

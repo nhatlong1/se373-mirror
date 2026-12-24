@@ -17,6 +17,7 @@ const mockGetCurrentUser = vi.fn();
 const mockGetWorkspaces = vi.fn();
 const mockGetActiveWorkspaceId = vi.fn();
 const mockSetActiveWorkspaceId = vi.fn();
+const mockLogin = vi.fn();
 const mockLogout = vi.fn();
 const mockClearSession = vi.fn();
 
@@ -26,6 +27,7 @@ vi.mock("@/services/authService", () => ({
     getWorkspaces: () => mockGetWorkspaces(),
     getActiveWorkspaceId: () => mockGetActiveWorkspaceId(),
     setActiveWorkspaceId: (...args: unknown[]) => mockSetActiveWorkspaceId(...args),
+    login: (...args: unknown[]) => mockLogin(...args),
     logout: () => mockLogout(),
     clearSession: () => mockClearSession(),
   },
@@ -272,5 +274,69 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+
+  it("links the Staff Console brand logo to /staff/inbox and hides console switcher for staff users", async () => {
+    setupMatchMedia(true);
+
+    render(<StaffInboxPage />);
+
+    const brandLink = await screen.findByRole("link", { name: "BizCare" });
+    expect(brandLink).toHaveAttribute("href", "/staff/inbox");
+    expect(
+      screen.queryByRole("navigation", { name: "Chuyển đổi không gian làm việc" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps owners on /staff/inbox after signing in via StaffAuthGate and displays the console switcher", async () => {
+    setupMatchMedia(true);
+    mockGetCurrentUser.mockReturnValue(null);
+    mockLogin.mockResolvedValue({
+      token: "owner-token",
+      user: {
+        user_id: "owner-1",
+        username: "owner_mocmien",
+        full_name: "Chủ tiệm Mộc Miên",
+        email: "owner@example.com",
+        role: "owner",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      workspaces: [
+        { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist", owner_id: "owner-1", created_at: "2026-01-01T00:00:00Z" },
+      ],
+    });
+
+    render(<StaffInboxPage />);
+
+    fireEvent.change(await screen.findByLabelText("Tên đăng nhập"), {
+      target: { value: "owner_mocmien" },
+    });
+    fireEvent.change(screen.getByLabelText("Mật khẩu"), {
+      target: { value: "secret123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+
+    expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    const switcher = screen.getByRole("navigation", { name: "Chuyển đổi không gian làm việc" });
+    expect(switcher.querySelector('a[href="/portal"]')).not.toBeNull();
+    expect(switcher.querySelector('a[href="/staff/inbox"]')).toHaveAttribute("aria-current", "page");
+  });
+
+  it("keeps staff on /staff/inbox with StaffAuthGate visible after signing out", async () => {
+    setupMatchMedia(true);
+    mockLogout.mockResolvedValue(undefined);
+
+    render(<StaffInboxPage />);
+
+    await screen.findByText("Hoa giao bị héo");
+
+    fireEvent.click(screen.getByRole("button", { name: /Nhân viên CSKH/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
+
+    expect(await screen.findByRole("heading", { name: "Đăng nhập Staff Inbox" })).toBeInTheDocument();
+    expect(mockLogout).toHaveBeenCalledTimes(1);
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 });
