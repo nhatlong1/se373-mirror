@@ -1,5 +1,6 @@
 import { ENV } from "@/config/env";
 import { authService, parseApiError } from "./authService";
+import { isTerminalOperationStatus } from "@/components/portal/portalStatus";
 import {
   AuditEvent,
   DirectoryIndex,
@@ -85,6 +86,94 @@ export interface SubscribeEventsOptions {
   signal?: AbortSignal;
   onOpen?: () => void;
   onError?: (err: unknown) => void;
+}
+
+export interface WaitForOperationOptions {
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  signal?: AbortSignal;
+  onEvent?: (event: OperationEvent) => void;
+}
+
+async function streamSseEvents(
+  url: string,
+  workspaceId: string,
+  onEvent: (event: OperationEvent) => void,
+  options: SubscribeEventsOptions = {}
+): Promise<void> {
+  const { signal, onOpen, onError } = options;
+
+  try {
+    const response = await fetch(url, {
+      method: "GET",
+      headers: getHeaders(workspaceId, {
+        Accept: "text/event-stream",
+      }),
+      signal,
+      cache: "no-store",
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await parseKbError(response, "Không thể kết nối luồng sự kiện index")
+      );
+    }
+
+    if (!response.body) {
+      return;
+    }
+
+    onOpen?.();
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const { payloads, remainder } = extractSseDataPayloads(buffer);
+      buffer = remainder;
+
+      for (const payload of payloads) {
+        try {
+          const parsed = JSON.parse(payload) as OperationEvent;
+          if (parsed && typeof parsed.op_id === "string") {
+            onEvent(parsed);
+          }
+        } catch {
+          // Skip malformed SSE payload chunk
+        }
+      }
+    }
+  } catch (err: unknown) {
+    if (signal?.aborted) {
+      return;
+    }
+    onError?.(err);
+  }
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export const portalKbService = {
@@ -404,60 +493,106 @@ export const portalKbService = {
     onEvent: (event: OperationEvent) => void,
     options: SubscribeEventsOptions = {}
   ): Promise<void> {
-    const { signal, onOpen, onError } = options;
     const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/events`;
+    await streamSseEvents(url, workspaceId, onEvent, options);
+  },
 
-    try {
-      const response = await fetch(url, {
-        method: "GET",
-        headers: getHeaders(workspaceId, {
-          Accept: "text/event-stream",
-        }),
-        signal,
-        cache: "no-store",
-      });
+  async subscribeOperationEvents(
+    workspaceId: string,
+    opId: string,
+    onEvent: (event: OperationEvent) => void,
+    options: SubscribeEventsOptions = {}
+  ): Promise<void> {
+    const url = `${ENV.API_BASE_URL}/api/v1/kb/operations/${encodeURIComponent(opId)}/events`;
+    await streamSseEvents(url, workspaceId, onEvent, options);
+  },
 
-      if (!response.ok) {
-        throw new Error(
-          await parseKbError(response, "Không thể kết nối luồng sự kiện index")
-        );
-      }
+  async waitForOperation(
+    workspaceId: string,
+    opId: string,
+    options: WaitForOperationOptions = {}
+  ): Promise<OperationEvent> {
+    const {
+      timeoutMs = 180000,
+      pollIntervalMs = 1000,
+      signal,
+      onEvent,
+    } = options;
+    const deadline = Date.now() + timeoutMs;
+    const timeoutSeconds = Math.max(1, Math.round(timeoutMs / 1000));
 
-      if (!response.body) {
-        return;
-      }
-
-      onOpen?.();
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        buffer += decoder.decode(value, { stream: true });
-        const { payloads, remainder } = extractSseDataPayloads(buffer);
-        buffer = remainder;
-
-        for (const payload of payloads) {
-          try {
-            const parsed = JSON.parse(payload) as OperationEvent;
-            if (parsed && typeof parsed.op_id === "string") {
-              onEvent(parsed);
-            }
-          } catch {
-            // Skip malformed SSE payload chunk
-          }
-        }
-      }
-    } catch (err: unknown) {
-      if (signal?.aborted) {
-        return;
-      }
-      onError?.(err);
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
     }
+
+    const sseController = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => sseController.abort();
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    const remainingBeforeSse = Math.max(0, deadline - Date.now());
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      sseController.abort();
+    }, remainingBeforeSse);
+
+    let terminalEvent: OperationEvent | null = null;
+    try {
+      await portalKbService.subscribeOperationEvents(
+        workspaceId,
+        opId,
+        (ev) => {
+          onEvent?.(ev);
+          if (isTerminalOperationStatus(ev.status)) {
+            terminalEvent = ev;
+            sseController.abort();
+          }
+        },
+        {
+          signal: sseController.signal,
+          onError: () => {
+            // Fall back to getOperation polling below
+          },
+        }
+      );
+    } finally {
+      clearTimeout(timeoutTimer);
+      signal?.removeEventListener("abort", onExternalAbort);
+    }
+
+    if (terminalEvent) {
+      return terminalEvent;
+    }
+
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    if (timedOut || Date.now() >= deadline) {
+      throw new Error(
+        `Tác vụ ${opId.slice(0, 8)} chưa hoàn tất sau ${timeoutSeconds} giây.`
+      );
+    }
+
+    // Fallback to getOperation polling when SSE failed or disconnected early
+    while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const ev = await portalKbService.getOperation(workspaceId, opId);
+      onEvent?.(ev);
+      if (isTerminalOperationStatus(ev.status)) {
+        return ev;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
+      await sleepWithSignal(Math.min(pollIntervalMs, remaining), signal);
+    }
+
+    throw new Error(
+      `Tác vụ ${opId.slice(0, 8)} chưa hoàn tất sau ${timeoutSeconds} giây.`
+    );
   },
 };

@@ -1,0 +1,115 @@
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DocumentDetailDrawer } from "./DocumentDetailDrawer";
+import { portalKbService } from "@/services/portalKbService";
+import { DocumentManifest, OperationEvent } from "@/types/portal";
+
+vi.mock("@/services/portalKbService", () => ({
+  portalKbService: {
+    getDocument: vi.fn(),
+    listVersions: vi.fn(),
+    listAuditEvents: vi.fn(),
+    readVersionContent: vi.fn(),
+    updateDocumentMetadata: vi.fn(),
+  },
+}));
+
+const sampleManifest: DocumentManifest = {
+  workspace_id: "ws-1",
+  doc_id: "faq.md",
+  doc_key: "key-faq",
+  doc_type: "markdown",
+  state: "STORED",
+  latest_version: 1,
+  latest_sha256: "abc123",
+  active_version: 0,
+  active_sha256: "",
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
+describe("DocumentDetailDrawer SSE progress and error code display", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(portalKbService.getDocument).mockResolvedValue(sampleManifest);
+    vi.mocked(portalKbService.listVersions).mockResolvedValue([]);
+    vi.mocked(portalKbService.listAuditEvents).mockResolvedValue([]);
+    vi.mocked(portalKbService.readVersionContent).mockResolvedValue("hello");
+  });
+
+  it("renders step progression and chunk progress bar while indexing", async () => {
+    const activeOp: OperationEvent = {
+      op_id: "op_1111",
+      kind: "ingest",
+      workspace_id: "ws-1",
+      doc_id: "faq.md",
+      seq: 3,
+      at: "2026-01-01T00:00:10Z",
+      status: "RUNNING",
+      stage: "EMBEDDED",
+      stage_index: 2,
+      stage_count: 5,
+      progress: [12, 40],
+    };
+
+    render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        latestOp={activeOp}
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Đang index · Bước 3\/5 · Tạo vector/)).toBeInTheDocument();
+    });
+    expect(screen.getByText("12/40 đoạn (30%)")).toBeInTheDocument();
+    const bar = screen.getByRole("progressbar", { name: /Tiến độ xử lý tài liệu/i });
+    expect(bar).toHaveAttribute("aria-valuenow", "30");
+  });
+
+  it("renders structured OperationErrorCode and Vietnamese description on failed op", async () => {
+    const failedOp: OperationEvent = {
+      op_id: "op_2222",
+      kind: "ingest",
+      workspace_id: "ws-1",
+      doc_id: "faq.md",
+      seq: 4,
+      at: "2026-01-01T00:00:15Z",
+      status: "FAILED",
+      stage: "EMBEDDED",
+      stage_index: 2,
+      stage_count: 5,
+      failed_stage: "EMBEDDED",
+      error: {
+        code: "EMBED_REJECTED",
+        message: "Embedding endpoint rejected payload",
+      },
+    };
+
+    render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        latestOp={failedOp}
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("EMBED_REJECTED")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Từ chối tạo vector/)).toBeInTheDocument();
+    expect(screen.getByText(/Embedding endpoint rejected payload/)).toBeInTheDocument();
+  });
+});

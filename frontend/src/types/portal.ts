@@ -117,8 +117,23 @@ export interface AuditEvent {
   detail: Record<string, unknown>;
 }
 
+export type OperationErrorCode =
+  | "INVALID_PATH"
+  | "INVALID_WORKSPACE"
+  | "UNSUPPORTED_TYPE"
+  | "PARSE_FAILED"
+  | "ZERO_CHUNKS"
+  | "EMBED_REJECTED"
+  | "EMBED_DIM_MISMATCH"
+  | "S3_WRITE_FAILED"
+  | "INDEX_FAILED"
+  | "QUEUE_FULL"
+  | "STATE_CONFLICT"
+  | "NOT_FOUND"
+  | "INTERNAL";
+
 export interface OperationErrorInfo {
-  code: string;
+  code: OperationErrorCode | string;
   message: string;
 }
 
@@ -207,6 +222,11 @@ export interface OperationEvent {
 export interface ResolvedPortalStatus {
   status: PortalIndexStatus;
   stage?: string | null;
+  stageIndex?: number | null;
+  stageCount?: number | null;
+  progress?: [number, number] | null;
+  operationKind?: OperationKind | string | null;
+  errorCode?: OperationErrorCode | string | null;
   errorReason?: string | null;
   errorStage?: string | null;
   errorAt?: string | null;
