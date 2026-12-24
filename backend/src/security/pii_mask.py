@@ -408,9 +408,18 @@ def mask_sensitive_payload(
         cleaned: dict[str, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower().strip()
-            # Verified business entity fields and machine metadata must NOT be scanned with remote PII model
-            if _is_allowlisted_structured_key(key_lower):
-                cleaned[k] = v
+            # Verified business entity fields and machine metadata must NOT be scanned with remote PII model.
+            # Container/message values must always recurse so nested PII/secrets are redacted.
+            if _is_allowlisted_structured_key(key_lower) and not isinstance(v, dict | list | tuple | set | BaseMessage):
+                cleaned[k] = (
+                    _mask_secrets_only(
+                        v,
+                        workspace_id=effective_ws,
+                        normalize_placeholders=normalize_placeholders,
+                    )
+                    if isinstance(v, str)
+                    else v
+                )
                 continue
             if key_lower in _DETERMINISTIC_SECRET_ONLY_KEYS and isinstance(v, str):
                 cleaned[k] = _mask_secrets_only(
@@ -430,8 +439,16 @@ def mask_sensitive_payload(
                         "customer",
                         "order_code",
                         "booking_code",
-                    ):
-                        cleaned_vi[vi_k] = vi_v
+                    ) and not isinstance(vi_v, dict | list | tuple | set | BaseMessage):
+                        cleaned_vi[vi_k] = (
+                            _mask_secrets_only(
+                                vi_v,
+                                workspace_id=effective_ws,
+                                normalize_placeholders=normalize_placeholders,
+                            )
+                            if isinstance(vi_v, str)
+                            else vi_v
+                        )
                     else:
                         cleaned_vi[vi_k] = mask_sensitive_payload(
                             vi_v,

@@ -404,15 +404,16 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
           {retrieval.no_info && <div className="text-xs mb-2"><StatusPill state="warn" label="Không có thông tin trong kho" /> {retrieval.reason}</div>}
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
+              <caption className="sr-only">Tài liệu được truy xuất</caption>
               <thead className="text-ink-mute text-left">
                 <tr>
-                  <th className="py-1 font-semibold">Tài liệu</th>
-                  <th className="py-1 font-semibold">Phiên bản</th>
-                  <th className="py-1 font-semibold">Mục</th>
-                  <th className="py-1 font-semibold text-right" title="Thứ hạng sau khi gộp tìm kiếm ngữ nghĩa và từ khóa">Hạng</th>
-                  <th className="py-1 font-semibold text-right" title="Độ tương đồng ngữ nghĩa (cosine)">Cosine</th>
-                  {hasSparse && <th className="py-1 font-semibold text-right">Từ khóa</th>}
-                  <th className="py-1 font-semibold">Trích nguyên văn</th>
+                  <th scope="col" className="py-1 font-semibold">Tài liệu</th>
+                  <th scope="col" className="py-1 font-semibold">Phiên bản</th>
+                  <th scope="col" className="py-1 font-semibold">Mục</th>
+                  <th scope="col" className="py-1 font-semibold text-right" title="Thứ hạng sau khi gộp tìm kiếm ngữ nghĩa và từ khóa">Hạng</th>
+                  <th scope="col" className="py-1 font-semibold text-right" title="Độ tương đồng ngữ nghĩa (cosine)">Cosine</th>
+                  {hasSparse && <th scope="col" className="py-1 font-semibold text-right">Từ khóa</th>}
+                  <th scope="col" className="py-1 font-semibold">Trích nguyên văn</th>
                 </tr>
               </thead>
               <tbody>
@@ -535,13 +536,14 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
 
       <Section title="Lượng xử lý & chi phí">
         <table className="w-full text-xs">
+          <caption className="sr-only">Lượng xử lý và chi phí theo nguồn</caption>
           <thead className="text-ink-mute text-left">
             <tr>
-              <th className="py-1 font-semibold">Nguồn xử lý</th>
-              <th className="py-1 font-semibold text-right">Đầu vào</th>
-              <th className="py-1 font-semibold text-right">Đầu ra</th>
-              <th className="py-1 font-semibold text-right">Tổng</th>
-              <th className="py-1 font-semibold text-right">Chi phí</th>
+              <th scope="col" className="py-1 font-semibold">Nguồn xử lý</th>
+              <th scope="col" className="py-1 font-semibold text-right">Đầu vào</th>
+              <th scope="col" className="py-1 font-semibold text-right">Đầu ra</th>
+              <th scope="col" className="py-1 font-semibold text-right">Tổng</th>
+              <th scope="col" className="py-1 font-semibold text-right">Chi phí</th>
             </tr>
           </thead>
           <tbody className="tabular-nums">

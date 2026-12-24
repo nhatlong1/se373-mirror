@@ -45,6 +45,7 @@ import {
   getSlidingTabId,
   getSlidingTabPanelId,
 } from "@/components/ui/SlidingTabs";
+import { SkipLink } from "@/components/ui/SkipLink";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -789,20 +790,26 @@ export default function PortalPage() {
   if (!isAuthReady) {
     return (
       <AuroraBackground className="grid place-items-center">
-        <div
-          role="status"
-          className="flex items-center gap-2.5 text-[13px] text-ink-soft"
-        >
-          <Spinner size="sm" decorative />
-          Đang kiểm tra phiên đăng nhập…
-        </div>
+        <main id="main-content" tabIndex={-1} className="focus:outline-none">
+          <h1 className="sr-only">Cổng doanh nghiệp BizCare</h1>
+          <div
+            role="status"
+            className="flex items-center gap-2.5 text-[13px] text-ink-soft"
+          >
+            <Spinner size="sm" decorative />
+            Đang kiểm tra phiên đăng nhập…
+          </div>
+        </main>
       </AuroraBackground>
     );
   }
 
+  const activeTabBlock = PORTAL_TABS.find((t) => t.id === activeTab)?.block;
+
   return (
     <AuroraBackground>
       <div className="flex min-h-screen flex-col">
+        <SkipLink />
         <ToastStack toasts={toasts} onDismiss={() => setOpBanner(null)} />
         {/* Top bar: a quiet botanical-pine mark, like the Staff Inbox header. */}
         <header className="sticky top-0 z-40 border-b border-edgeHair bg-surface">
@@ -885,7 +892,16 @@ export default function PortalPage() {
         )}
 
         {/* Main Content */}
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-12 pt-6 sm:px-6">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="mx-auto w-full max-w-7xl flex-1 px-4 pb-12 pt-6 focus:outline-none sm:px-6"
+        >
+          <h1 className="sr-only">
+            {currentUser && !isForbiddenRole && activeWorkspaceId && activeTabBlock
+              ? `Cổng doanh nghiệp BizCare — ${activeTabBlock}`
+              : "Cổng doanh nghiệp BizCare"}
+          </h1>
           {!currentUser ? (
             <EmptyState
               title="Đăng nhập để vào cổng doanh nghiệp"

@@ -113,3 +113,42 @@ def test_widget_config_rejects_unknown_workspace():
         },
     )
     assert res.status_code == 403
+
+
+def test_widget_config_rejects_missing_or_empty_domain():
+    import pytest
+
+    from core.exceptions import ForbiddenError
+    from services.widget_security import verify_widget_access
+
+    client = TestClient(app)
+    ws_id = "moc-mien-florist"
+    pub_key = "pk_live_moc_mien_florist_98f12"
+
+    # Missing domain query parameter must fail closed (never default to localhost)
+    res_missing = client.get(
+        "/api/chat/widget-config",
+        params={
+            "workspace_id": ws_id,
+            "public_key": pub_key,
+        },
+    )
+    assert res_missing.status_code == 403
+
+    # Empty or whitespace-only domain must fail closed
+    for raw_domain in ("", "   ", "https://", "http:///path"):
+        res = client.get(
+            "/api/chat/widget-config",
+            params={
+                "workspace_id": ws_id,
+                "public_key": pub_key,
+                "domain": raw_domain,
+            },
+        )
+        assert res.status_code == 403, f"Empty/malformed domain {raw_domain!r} should be blocked with 403"
+
+        with pytest.raises(ForbiddenError):
+            verify_widget_access(ws_id, pub_key, raw_domain)
+
+    with pytest.raises(ForbiddenError):
+        verify_widget_access(ws_id, pub_key, None)

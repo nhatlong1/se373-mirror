@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from core.config import (
-    DEFAULT_WIDGET_HOST_DOMAIN,
     DEFAULT_WIDGET_SESSION_REFRESH_GRACE_SECONDS,
     DEFAULT_WIDGET_SESSION_TTL_SECONDS,
     WIDGET_FILE,
@@ -159,9 +158,7 @@ def verify_widget_access(
     """
     config = get_workspace_security_config(workspace_id)
     if config is None:
-        raise ForbiddenError(
-            detail=f"Workspace '{workspace_id}' không tồn tại hoặc chưa được kích hoạt widget."
-        )
+        raise ForbiddenError(detail=f"Workspace '{workspace_id}' không tồn tại hoặc chưa được kích hoạt widget.")
 
     # 1. Verify public key (constant-time comparison)
     if not public_key or not hmac.compare_digest(public_key.strip(), config.public_key):
@@ -181,8 +178,15 @@ def verify_widget_access(
         domains_to_verify.append(header_domain)
         if query_domain and query_domain != header_domain:
             domains_to_verify.append(query_domain)
+    elif query_domain:
+        domains_to_verify.append(query_domain)
     else:
-        domains_to_verify.append(query_domain or DEFAULT_WIDGET_HOST_DOMAIN)
+        raise ForbiddenError(
+            detail=(
+                f"Thiếu tên miền nhúng (domain) hợp lệ cho workspace '{workspace_id}' "
+                "theo quy định an toàn BizCare §6 & de_tai_03 §1.5."
+            )
+        )
 
     for candidate in domains_to_verify:
         if not is_domain_allowed(candidate, config.allowed_domains):

@@ -161,4 +161,20 @@ describe("TraceRunDetail — chi tiết từng bước (Portal > Tiến trình)"
     expect(screen.getByText("Trước kiểm duyệt")).toBeInTheDocument();
     expect(screen.getByText("Câu sau kiểm duyệt")).toBeInTheDocument();
   });
+
+  it("exposes accessible captions and scope=\"col\" on every table header", () => {
+    const { container } = render(<TraceRunDetail detail={stepDetail} />);
+    const tables = container.querySelectorAll("table");
+    expect(tables).toHaveLength(2);
+    tables.forEach((table) => {
+      const caption = table.querySelector("caption");
+      expect(caption).toBeInTheDocument();
+      expect(caption?.textContent?.trim().length).toBeGreaterThan(0);
+      const headers = table.querySelectorAll("th");
+      expect(headers.length).toBeGreaterThan(0);
+      headers.forEach((th) => {
+        expect(th).toHaveAttribute("scope", "col");
+      });
+    });
+  });
 });

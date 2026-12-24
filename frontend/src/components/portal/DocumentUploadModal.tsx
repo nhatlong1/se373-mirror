@@ -234,7 +234,7 @@ export function DocumentUploadModal({
             <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
           </button>
 
-          <h3 id={titleId} className="mb-1 pr-8 text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
+          <h2 id={titleId} className="mb-1 pr-8 text-[15px] font-semibold tracking-tight text-ink">{title}</h2>
         <p className="mb-4 text-xs text-ink-soft">
           {isReplaceMode
             ? "Tải lên tệp mới cho tài liệu đã có. Hệ thống sẽ tạo phiên bản kế tiếp và index lại."
