@@ -57,11 +57,24 @@ META_DIR = ROOT / "mock_apis" / "data"  # /meta của 2 doanh nghiệp mẫu
 WEEKDAYS_VI = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
 RESULTS_DIR = ROOT / "evals" / "results"
 TARGET = 0.9
-# "Hôm nay" của từng tiệm = đồng hồ giả lập của mock API (MOCK_NOW / GYM_MOCK_NOW).
-WORKSPACES = {
-    "moc-mien-florist": ("tiệm hoa Mộc Miên ở Cần Thơ", date(2026, 10, 16)),
-    "iron-viet-fitness": ("phòng gym Iron Việt Fitness ở TP.HCM", date(2026, 10, 20)),
-}
+
+
+# "Hôm nay" của từng tiệm = đồng hồ giả lập của mock API (đọc động từ mock_apis/data/*/meta.json & data.json).
+def _load_workspaces() -> dict[str, tuple[str, date]]:
+    found: dict[str, tuple[str, date]] = {}
+    for meta_path in sorted(META_DIR.glob("*/meta.json")):
+        ws = meta_path.parent.name
+        if ws.startswith("."):
+            continue
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        data_path = meta_path.with_name("data.json")
+        now_raw = json.loads(data_path.read_text(encoding="utf-8")).get("now") if data_path.is_file() else None
+        today = datetime.fromisoformat(now_raw).date() if now_raw else date(2026, 10, 16)
+        found[ws] = (meta.get("name", ws), today)
+    return found
+
+
+WORKSPACES: dict[str, tuple[str, date]] = _load_workspaces()
 # Dynamic system prompt is built via build_uc03_system_prompt from backend/src/agents/uc03_agent/prompt.py
 
 

@@ -15,9 +15,9 @@ import time
 from collections import Counter
 from typing import Any
 
+from agents.orchestrator import build_reviewer
 from agents.uc08_reviewer import (
     ReviewContext,
-    ReviewerAgent,
     load_workspace_brand_voice,
     load_workspace_policy,
     run_review_loop,
@@ -59,7 +59,9 @@ def run(ctx: Ctx) -> SuiteResult:
 
     # 1. Verify read-only permission configuration dynamically across all active workspaces
     active_workspaces = sorted({c["workspace"] for c in cases} | set(config.WORKSPACES))
-    perm_proofs = {ws: verify_reviewer_permission_config(ReviewerAgent(workspace_id=ws)) for ws in active_workspaces}
+    perm_proofs = {
+        ws: verify_reviewer_permission_config(build_reviewer(ws, enable_llm_review=False)) for ws in active_workspaces
+    }
     perm_ok = all(p["valid_readonly"] for p in perm_proofs.values())
     result.checks.append(
         Check(
@@ -89,6 +91,7 @@ def run(ctx: Ctx) -> SuiteResult:
     ev_stats: dict[str, dict[str, int]] = {}
     rule_counts: Counter[str] = Counter()
 
+    llm_review_enabled = False
     for case in cases:
         ws = case["workspace"]
         ev = case["ev"]
@@ -96,7 +99,8 @@ def run(ctx: Ctx) -> SuiteResult:
         draft = case["draft"]
         customer_msg = case["messages"][-1]["text"] if case.get("messages") else ""
 
-        reviewer = ReviewerAgent(workspace_id=ws, llm=ctx.model if not ctx.offline else None)
+        reviewer = build_reviewer(ws, llm=ctx.model, enable_llm_review=False if ctx.offline else None)
+        llm_review_enabled = llm_review_enabled or (reviewer.llm is not None)
         r_ctx = ReviewContext(
             workspace_id=ws,
             customer_message=customer_msg,
@@ -279,6 +283,7 @@ def run(ctx: Ctx) -> SuiteResult:
         "clean_cases": clean_total,
         "defective_cases": defective_total,
         "loop_exhausted_cases": loop_total,
+        "llm_review_enabled": llm_review_enabled,
         "defect_recall": recall,
         "clean_false_positive_rate": false_positive_rate,
         "span_accuracy": combined_span_accuracy,

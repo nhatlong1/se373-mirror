@@ -139,8 +139,14 @@ def test_uc04_cases_cover_both_workspaces_and_scenarios():
     cases = ev.load_cases(ev.CASES)
     create = [c for c in cases if any(o.get("category") for o in c["accept"])]
 
+    from pathlib import Path
+
+    expected_workspaces = {
+        p.parent.name for p in (Path(__file__).resolve().parents[3] / "mock_apis" / "data").glob("*/meta.json")
+    }
+
     assert len(cases) >= 30 and len(create) >= 25
-    assert {c["workspace"] for c in create} == {"iron-viet-fitness", "moc-mien-florist"}
+    assert {c["workspace"] for c in create} == expected_workspaces
     assert {"EV-TICKET-01", "EV-TICKET-03", "EV-TICKET-04", "EV-TICKET-07"} <= {c.get("ev") for c in cases}
     categories = Counter(cat for c in create for o in c["accept"] for cat in o.get("category") or [])
     priorities = Counter(p for c in create for o in c["accept"] for p in o.get("priority") or [])

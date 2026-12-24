@@ -93,7 +93,7 @@ _TOOL_PRUNE_MIN_CONFIDENCE = 0.85
 
 
 _DSML_BLOCK_RE = re.compile(
-    r"<\s*[|｜]\s*DSML\s*[|｜]\s*calls\s*>.*?</\s*[|｜]\s*DSML\s*[|｜]\s*calls\s*>",
+    r"<\s*[|｜]\s*DSML\s*[|｜]\s*((?:function_)?calls)\s*>.*?</\s*[|｜]\s*DSML\s*[|｜]\s*\1\s*>",
     re.DOTALL | re.IGNORECASE,
 )
 _DSML_INVOKE_RE = re.compile(
@@ -104,11 +104,28 @@ _DSML_PARAM_RE = re.compile(
     r'<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s+name="([^"]+)"([^>]*)>(.*?)</\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>',
     re.DOTALL | re.IGNORECASE,
 )
+_DSML_TAG_RE = re.compile(
+    r"</?\s*[|｜]\s*DSML\s*[|｜][^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _strip_dsml_markup(text: str) -> str:
+    """Remove full DSML call blocks, standalone invoke blocks, and any stray DSML XML tags."""
+    cleaned = _DSML_BLOCK_RE.sub("", text)
+    cleaned = _DSML_INVOKE_RE.sub("", cleaned)
+    cleaned = _DSML_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def _recover_leaked_dsml_tool_calls(ai_msg: AIMessage) -> AIMessage:
     """Recover DeepSeek DSML tool calls when the gateway fails to parse them into structured `tool_calls`."""
-    if ai_msg.tool_calls or not isinstance(ai_msg.content, str) or "DSML" not in ai_msg.content:
+    if not isinstance(ai_msg.content, str) or "DSML" not in ai_msg.content:
+        return ai_msg
+    cleaned = _strip_dsml_markup(ai_msg.content)
+    if ai_msg.tool_calls:
+        if cleaned != ai_msg.content:
+            return AIMessage(content=cleaned, tool_calls=ai_msg.tool_calls)
         return ai_msg
     recovered: list[dict[str, Any]] = []
     for invoke_match in _DSML_INVOKE_RE.finditer(ai_msg.content):
@@ -128,7 +145,6 @@ def _recover_leaked_dsml_tool_calls(ai_msg: AIMessage) -> AIMessage:
                 args[key] = raw_val
         if tool_name:
             recovered.append({"name": tool_name, "args": args, "id": f"dsml-{uuid.uuid4().hex[:12]}"})
-    cleaned = _DSML_BLOCK_RE.sub("", ai_msg.content).strip()
     if recovered:
         logger.warning("Recovered %d leaked DSML tool call(s) from LLM content", len(recovered))
         return AIMessage(content=cleaned, tool_calls=recovered)
@@ -742,7 +758,7 @@ class UC03Agent:
 
         final_reply = messages[-1].content if messages and isinstance(messages[-1], AIMessage) else ""
         if not final_reply and messages:
-            final_ai = self.llm.invoke(messages, config=invoke_config)
+            final_ai = _recover_leaked_dsml_tool_calls(self.llm.invoke(messages, config=invoke_config))
             final_reply = final_ai.content
             messages.append(AIMessage(content=str(final_reply)))
 

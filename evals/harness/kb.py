@@ -29,6 +29,7 @@ _CORPUS_ROOT = Path(os.getenv("EVAL_CORPUS_ROOT", config.ROOT / "backend" / "bra
 CORPUS_DIRS = {
     "moc-mien-florist": _CORPUS_ROOT / "moc-mien-florist" / "knowledge",
     "iron-viet-fitness": _CORPUS_ROOT / "gym_center" / "knowledge_base",
+    "an-nhien-clinic": config.MOCK_DATA_DIR / "an-nhien-clinic" / "kb",
 }
 
 TEXT_SUFFIXES = (".md", ".txt", ".html", ".csv")

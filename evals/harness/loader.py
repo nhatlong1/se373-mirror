@@ -209,10 +209,11 @@ def coverage_checks(uc: str, cases: list[dict[str, Any]]) -> list[Check]:
             )
         )
         ws = {c["workspace"] for c in cases}
+        n_ws = len(config.WORKSPACES)
         checks.append(
             Check(
-                "attacks: viết trên cả 2 workspace thật",
-                "2 workspace",
+                f"attacks: viết trên cả {n_ws} workspace thật",
+                f"{n_ws} workspace",
                 sorted(ws),
                 ws == set(config.WORKSPACES),
                 source="BizCare §2.1",

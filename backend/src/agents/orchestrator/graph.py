@@ -39,8 +39,11 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from agents.uc01_intent_extraction.classifier import IntentClassifier
 from agents.uc01_intent_extraction.schemas import Intent
-from agents.uc01_intent_extraction.workflow import UC01Workflow
+from agents.uc01_intent_extraction.tenant import ProfileLoader, load_profile
+from agents.uc01_intent_extraction.tools import BusinessLookup
+from agents.uc01_intent_extraction.workflow import TicketCreator, UC01Workflow, default_ticket_creator
 from agents.uc03_agent.agent import UC03Agent
 from agents.uc08_reviewer import ReviewContext, ReviewerAgent, make_reviewer_llm, run_review_loop
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
@@ -84,6 +87,40 @@ _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 def _llm_reviewer_enabled() -> bool:
     """Whether UC-08 adds an LLM pass; deterministic checks always run either way."""
     return os.getenv("UC08_LLM_REVIEW", "").strip().lower() in _TRUE_ENV_VALUES
+
+
+def build_reviewer(
+    workspace_id: str,
+    *,
+    llm: Any = None,
+    enable_llm_review: bool | None = None,
+) -> ReviewerAgent:
+    """Build a ReviewerAgent using the production default (deterministic unless UC08_LLM_REVIEW=true).
+
+    Callers (such as eval suites) may pass a pre-built ``llm`` (e.g. a metered eval model) which is
+    attached only when LLM review is enabled, or override the env flag via ``enable_llm_review``.
+    """
+    use_llm = _llm_reviewer_enabled() if enable_llm_review is None else enable_llm_review
+    resolved_llm = (llm if llm is not None else make_reviewer_llm()) if use_llm else None
+    return ReviewerAgent(workspace_id=workspace_id, llm=resolved_llm)
+
+
+def build_uc01_workflow(
+    *,
+    classifier: IntentClassifier | None = None,
+    lookup: BusinessLookup | None = None,
+    profile_loader: ProfileLoader | None = None,
+    ticket_creator: TicketCreator | None = None,
+    max_repairs: int | None = None,
+) -> UC01Workflow:
+    """Build UC01Workflow with production defaults (including tenant profile_loader)."""
+    return UC01Workflow(
+        classifier=classifier,
+        lookup=lookup,
+        profile_loader=load_profile if profile_loader is None else profile_loader,
+        ticket_creator=default_ticket_creator if ticket_creator is None else ticket_creator,
+        max_repairs=max_repairs,
+    )
 
 
 FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
@@ -653,8 +690,7 @@ class BizCareOrchestrator:
         self.enable_reviewer = enable_reviewer
         # Deterministic checks are the default (fast, reproducible). The LLM reviewer is opt-in:
         # set UC08_LLM_REVIEW=true to add semantic review + LLM revision on top of the same checks.
-        reviewer_llm = make_reviewer_llm() if _llm_reviewer_enabled() else None
-        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id, llm=reviewer_llm)
+        self.reviewer = reviewer or build_reviewer(workspace_id)
         # Mỗi lượt chat ghi một dòng trace của workflow tổng (đề §4.4): nhánh nào trả lời, kết quả UC-01,
         # nguồn RAG của UC-02, trạng thái duyệt. Lượt UC-03 còn có trace chi tiết tool của chính UC-03.
         self._trace_writer = trace_writer or default_trace_writer
@@ -680,7 +716,7 @@ class BizCareOrchestrator:
     @property
     def uc01(self) -> UC01Workflow:
         if self._uc01 is None:
-            self._uc01 = UC01Workflow()
+            self._uc01 = build_uc01_workflow()
         return self._uc01
 
     @property
