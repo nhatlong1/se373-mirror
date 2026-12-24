@@ -1,5 +1,5 @@
 "use client";
-import { AlertTriangle, ChevronDown, RefreshCw, Search } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
 
 import React, { useMemo, useRef } from "react";
 import {
@@ -33,6 +33,10 @@ interface TicketQueueProps {
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   onRefresh?: () => void;
   errorMessage?: string | null;
+  totalCount?: number;
+  offset?: number;
+  pageSize?: number;
+  onPageChange?: (nextOffset: number) => void;
 }
 
 const STATUS_TABS: Array<{ id: TicketStatus | null; label: string }> = [
@@ -100,13 +104,22 @@ export function TicketQueue({
   searchInputRef,
   onRefresh,
   errorMessage,
+  totalCount,
+  offset = 0,
+  pageSize = 50,
+  onPageChange,
 }: TicketQueueProps) {
   const sortedTickets = useMemo(
     () => [...tickets].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
     [tickets]
   );
   const rowButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const totalCount = sortedTickets.length;
+  const effectiveTotalCount = totalCount ?? sortedTickets.length;
+  const showPagination = effectiveTotalCount > pageSize && Boolean(onPageChange);
+  const rangeStart = effectiveTotalCount === 0 ? 0 : Math.min(offset + 1, effectiveTotalCount);
+  const rangeEnd = Math.min(offset + pageSize, effectiveTotalCount);
+  const hasPrev = offset > 0;
+  const hasNext = offset + pageSize < effectiveTotalCount;
 
   const handleRowKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (sortedTickets.length === 0) return;
@@ -146,7 +159,7 @@ export function TicketQueue({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <h2 className="text-[13px] font-semibold tracking-tight text-ink">
-              Hàng đợi Ticket ({totalCount})
+              Hàng đợi Ticket ({effectiveTotalCount})
             </h2>
             {onRefresh && (
               <button
@@ -461,6 +474,39 @@ export function TicketQueue({
           </>
         )}
       </div>
+
+      {showPagination && onPageChange && (
+        <nav
+          aria-label="Phân trang hàng đợi ticket"
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-edgeHair bg-surface px-3.5 py-2 text-[11.5px] text-ink-soft"
+        >
+          <span className="tabular-nums">
+            {rangeStart}–{rangeEnd} / {effectiveTotalCount}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={isLoading || !hasPrev}
+              onClick={() => onPageChange(Math.max(0, offset - pageSize))}
+              aria-label="Trang trước"
+              className="inline-flex h-7 cursor-pointer items-center gap-0.5 rounded-md border border-edgeHair bg-surface px-2 text-[11.5px] font-medium text-ink motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-45 bizcare-focus"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+              <span>Trước</span>
+            </button>
+            <button
+              type="button"
+              disabled={isLoading || !hasNext}
+              onClick={() => onPageChange(offset + pageSize)}
+              aria-label="Trang sau"
+              className="inline-flex h-7 cursor-pointer items-center gap-0.5 rounded-md border border-edgeHair bg-surface px-2 text-[11.5px] font-medium text-ink motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-45 bizcare-focus"
+            >
+              <span>Sau</span>
+              <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          </div>
+        </nav>
+      )}
     </section>
   );
 }

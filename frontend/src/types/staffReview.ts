@@ -3,6 +3,16 @@
 export type ReviewStatus = "pending" | "approved" | "edited" | "rejected";
 export type ReviewDecision = "approve" | "edit" | "reject";
 
+export interface StaffReviewCitation {
+  index?: number;
+  doc_id?: string;
+  title?: string;
+  section?: string;
+  quote?: string;
+  source_url?: string | null;
+  show_quote?: boolean;
+}
+
 export interface StaffReview {
   review_id: string;
   session_id: string;
@@ -17,6 +27,7 @@ export interface StaffReview {
   created_at: string;
   decided_at: string;
   delivered: boolean;
+  citations?: StaffReviewCitation[];
 }
 
 export interface ReviewCountResponse {

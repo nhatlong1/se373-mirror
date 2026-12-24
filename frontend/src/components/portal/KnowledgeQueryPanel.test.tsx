@@ -82,4 +82,44 @@ describe("KnowledgeQueryPanel", () => {
     expect(screen.getByText(/0\.876/)).toBeInTheDocument();
     expect(screen.getByText("4/10")).toBeInTheDocument();
   });
+
+  it("exposes the six embedding task options and sends the selected task in queryKnowledge", async () => {
+    const querySpy = vi.spyOn(portalKbService, "queryKnowledge").mockResolvedValue({
+      status: "RETRIEVED",
+      workspace_id: "ws-1",
+      relevance_threshold: 0.45,
+      chunks: [],
+    });
+
+    render(<KnowledgeQueryPanel workspaceId="ws-1" />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Thử hỏi trợ lý/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Chi tiết kỹ thuật/i }));
+
+    const taskSelect = screen.getByLabelText(/Loại tác vụ embedding/i) as HTMLSelectElement;
+    expect(taskSelect.value).toBe("search");
+    expect(Array.from(taskSelect.options).map((opt) => opt.value)).toEqual([
+      "search",
+      "qa",
+      "factchecking",
+      "classification",
+      "clustering",
+      "similarity",
+    ]);
+
+    fireEvent.change(taskSelect, { target: { value: "factchecking" } });
+    fireEvent.change(screen.getByPlaceholderText(/VD:/i), {
+      target: { value: "Kiểm tra điều kiện bảo hành" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Kiểm tra tìm kiếm/i }));
+
+    expect(await screen.findByText(/Không có đoạn tài liệu nào đạt ngưỡng độ khớp/i)).toBeInTheDocument();
+    expect(querySpy).toHaveBeenCalledWith(
+      "ws-1",
+      expect.objectContaining({
+        query_text: "Kiểm tra điều kiện bảo hành",
+        task: "factchecking",
+      })
+    );
+  });
 });

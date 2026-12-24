@@ -167,13 +167,21 @@ export interface ReconcileResponse {
 
 export type KnowledgeQueryMethod = "hybrid" | "dense" | "sparse";
 
+export type KnowledgeQueryTask =
+  | "search"
+  | "qa"
+  | "factchecking"
+  | "classification"
+  | "clustering"
+  | "similarity";
+
 export interface KnowledgeQueryRequest {
   query_text: string;
   top_k?: number;
   relevance_threshold?: number | null;
   prefetch_limit?: number;
   method?: KnowledgeQueryMethod;
-  task?: string;
+  task?: KnowledgeQueryTask;
   coalesce?: boolean;
   max_chunks_per_doc?: number;
 }

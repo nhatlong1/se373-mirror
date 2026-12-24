@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { portalConfigService } from "@/services/portalConfigService";
+import { customerProfileService } from "@/services/customerProfileService";
 import { BusinessApiCheckResult, BusinessApiView, BusinessConfigView, GenericToolStatus } from "@/types/portalConfig";
 import { BusinessConfigPanel } from "./BusinessConfigPanel";
 import { StickySaveBar, UnsavedChangesProvider } from "./unsavedChanges";
@@ -375,5 +376,76 @@ describe("BusinessConfigPanel — review triggers", () => {
     expect(tokenInput).toHaveValue("");
     expect(brandInput).toHaveValue("Tiệm hoa Mộc Miên");
     expect(screen.queryByRole("region", { name: "Thao tác lưu cấu hình" })).not.toBeInTheDocument();
+  });
+});
+
+describe("BusinessConfigPanel — customer profile lookup", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue(business("Mộc Miên"));
+    vi.spyOn(portalConfigService, "getBusinessApi").mockResolvedValue(apiView());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("looks up a customer profile by customer_id, opens CustomerProfileDrawer, and erases after confirmation without marking business config dirty", async () => {
+    const getProfileSpy = vi.spyOn(customerProfileService, "getProfile").mockResolvedValue({
+      workspace_id: WS,
+      customer_id: "0912345678",
+      full_name: "Nguyễn Minh Anh",
+      salutation: "chị",
+      preferred_services: ["Giỏ hoa khai trương"],
+      ticket_history: ["TCK-MM-200"],
+      attributes: { preferred_florist: "Lan" },
+      created_at: "2026-01-01T08:00:00Z",
+      updated_at: "2026-01-02T08:00:00Z",
+      last_interaction_at: "2026-01-03T08:00:00Z",
+      retention_days: 30,
+    });
+    const deleteMessage = `Hồ sơ của khách hàng '0912345678' đã được xóa hoàn toàn khỏi workspace '${WS}'.`;
+    const deleteProfileSpy = vi.spyOn(customerProfileService, "deleteProfile").mockResolvedValue({
+      status: "deleted",
+      workspace_id: WS,
+      customer_id: "0912345678",
+      message: deleteMessage,
+    });
+
+    render(
+      <UnsavedChangesProvider>
+        <BusinessConfigPanel workspaceId={WS} />
+        <StickySaveBar />
+      </UnsavedChangesProvider>
+    );
+
+    const lookupInput = await screen.findByLabelText(/Mã khách hàng/);
+    const lookupBtn = screen.getByRole("button", { name: /Tra cứu hồ sơ/ });
+    expect(lookupBtn).toBeDisabled();
+
+    fireEvent.change(lookupInput, { target: { value: "  0912345678  " } });
+    expect(lookupBtn).toBeEnabled();
+    // Typing in profile lookup must not mark business settings form dirty
+    expect(screen.getByRole("button", { name: "Lưu cấu hình" })).toBeDisabled();
+    expect(screen.queryByRole("region", { name: "Thao tác lưu cấu hình" })).not.toBeInTheDocument();
+
+    fireEvent.click(lookupBtn);
+
+    await waitFor(() => {
+      expect(getProfileSpy).toHaveBeenCalledWith(WS, "0912345678");
+    });
+    expect(await screen.findByText("Nguyễn Minh Anh")).toBeInTheDocument();
+    expect(screen.getByText("Giỏ hoa khai trương")).toBeInTheDocument();
+    expect(screen.getByText("TCK-MM-200")).toBeInTheDocument();
+
+    // Two-step erasure confirmation
+    fireEvent.click(screen.getByRole("button", { name: "Xóa hồ sơ" }));
+    expect(deleteProfileSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận xóa hồ sơ" }));
+    await waitFor(() => {
+      expect(deleteProfileSpy).toHaveBeenCalledWith(WS, "0912345678");
+    });
+    expect(await screen.findAllByText(deleteMessage)).toHaveLength(2);
   });
 });

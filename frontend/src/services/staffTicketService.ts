@@ -51,16 +51,23 @@ export class StaffTicketService {
     params: ListTicketsParams = {}
   ): Promise<TicketListResult> {
     if (this.useMock) {
-      const tickets = getMockTickets(workspaceId, params);
-      return { tickets, total: tickets.length, counts: {} };
+      const allTickets = getMockTickets(workspaceId, params);
+      const offset = params.offset ?? 0;
+      const tickets =
+        params.limit !== undefined
+          ? allTickets.slice(offset, offset + params.limit)
+          : offset > 0
+          ? allTickets.slice(offset)
+          : allTickets;
+      return { tickets, total: allTickets.length, counts: {} };
     }
 
     const query = new URLSearchParams();
     if (params.status) query.append("status", params.status);
     if (params.priority) query.append("priority", params.priority);
     if (params.search) query.append("search", params.search);
-    if (params.limit) query.append("limit", String(params.limit));
-    if (params.offset) query.append("offset", String(params.offset));
+    if (params.limit !== undefined) query.append("limit", String(params.limit));
+    if (params.offset !== undefined) query.append("offset", String(params.offset));
 
     const url = `${ENV.API_BASE_URL}/api/v1/staff/tickets?${query.toString()}`;
 
@@ -76,7 +83,7 @@ export class StaffTicketService {
     const data = await res.json();
     return {
       tickets: data.tickets || [],
-      total: data.total || 0,
+      total: data.total ?? 0,
       counts: data.counts || {},
     };
   }

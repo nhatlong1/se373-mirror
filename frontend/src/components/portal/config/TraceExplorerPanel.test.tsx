@@ -293,4 +293,117 @@ describe("TraceExplorerPanel", () => {
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("filters by use_case with friendly Vietnamese labels and passes limit up to 1000", async () => {
+    const client: TraceExplorerClient = {
+      listTraces: vi.fn().mockResolvedValue({
+        workspace_id: "ws-1",
+        total: 450,
+        runs: [
+          {
+            run_id: "run-1",
+            conversation_id: "conv-1",
+            channel: "widget",
+            handler: "uc03",
+            use_cases: ["UC-03"],
+            intent: "order_status",
+            status: "success",
+            timestamp: "2026-01-12T10:00:00Z",
+            input_preview: "Kiểm tra đơn #123",
+            reply_preview: "Đơn đang giao.",
+            latency_ms: 420,
+            total_tokens: 180,
+            estimated_cost_usd: 0.0012,
+            tool_calls_count: 1,
+            uc08_verdict: "approve",
+            staff_review: null,
+            flags: [],
+          },
+        ],
+      }),
+      getTrace: vi.fn(),
+    };
+
+    render(<TraceExplorerPanel workspaceId="ws-1" client={client} />);
+
+    expect((await screen.findAllByText("Kiểm tra đơn #123")).length).toBeGreaterThan(0);
+    expect(client.listTraces).toHaveBeenCalledWith("ws-1", {
+      q: undefined,
+      conversationId: undefined,
+      useCase: undefined,
+      limit: 300,
+    });
+
+    // Truncation notice appears when total > runs.length and limit < 1000
+    expect(screen.getByText(/Đang hiển thị 1 \/ 450 lượt gần nhất/i)).toBeInTheDocument();
+
+    // Use case dropdown shows Vietnamese labels without raw UC-xx text
+    const useCaseSelect = screen.getByLabelText("Lọc theo chức năng");
+    expect(useCaseSelect).not.toHaveTextContent("UC-03");
+    expect(useCaseSelect).toHaveTextContent("Tra cứu đơn hàng / lịch hẹn");
+
+    fireEvent.change(useCaseSelect, { target: { value: "UC-03" } });
+    await waitFor(() => {
+      expect(client.listTraces).toHaveBeenLastCalledWith("ws-1", {
+        q: undefined,
+        conversationId: undefined,
+        useCase: "UC-03",
+        limit: 300,
+      });
+    });
+
+    // Raising limit to 1000 via the truncation notice button updates limit and hides the notice
+    fireEvent.click(screen.getByRole("button", { name: "Tải tối đa 1.000 lượt" }));
+    await waitFor(() => {
+      expect(client.listTraces).toHaveBeenLastCalledWith("ws-1", {
+        q: undefined,
+        conversationId: undefined,
+        useCase: "UC-03",
+        limit: 1000,
+      });
+    });
+    expect(screen.queryByText(/Tăng giới hạn tải để xem thêm lịch sử cũ hơn/i)).not.toBeInTheDocument();
+  });
+
+  it("resets use_case and limit cleanly when workspaceId changes", async () => {
+    const client: TraceExplorerClient = {
+      listTraces: vi.fn().mockResolvedValue({
+        workspace_id: "ws-1",
+        total: 0,
+        runs: [],
+      }),
+      getTrace: vi.fn(),
+    };
+
+    const { rerender } = render(<TraceExplorerPanel workspaceId="ws-1" client={client} />);
+    await screen.findByText("Chưa có hội thoại nào khớp.");
+
+    const useCaseSelect = screen.getByLabelText("Lọc theo chức năng");
+    const limitSelect = screen.getByLabelText("Giới hạn số lượt tải");
+
+    fireEvent.change(useCaseSelect, { target: { value: "UC-08" } });
+    fireEvent.change(limitSelect, { target: { value: "1000" } });
+
+    await waitFor(() => {
+      expect(client.listTraces).toHaveBeenLastCalledWith("ws-1", {
+        q: undefined,
+        conversationId: undefined,
+        useCase: "UC-08",
+        limit: 1000,
+      });
+    });
+
+    rerender(<TraceExplorerPanel workspaceId="ws-2" client={client} />);
+
+    await waitFor(() => {
+      expect(client.listTraces).toHaveBeenLastCalledWith("ws-2", {
+        q: undefined,
+        conversationId: undefined,
+        useCase: undefined,
+        limit: 300,
+      });
+    });
+    expect(useCaseSelect).toHaveValue("");
+    expect(limitSelect).toHaveValue("300");
+  });
 });

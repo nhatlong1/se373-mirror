@@ -327,4 +327,175 @@ describe("StaffReviewsPanel accessibility", () => {
     await screen.findByText("Tin nhắn khách #1");
     expect(screen.queryByText("Không có câu trả lời nào đang chờ duyệt.")).not.toBeInTheDocument();
   });
+
+  it("supports per-status filters and preserves the pending badge count on decided-only filters", async () => {
+    const onPendingCountChange = vi.fn();
+    const approvedReview = makeReview(2, "approved");
+    const editedReview = makeReview(3, "edited");
+    const rejectedReview = makeReview(4, "rejected");
+
+    const listSpy = vi
+      .spyOn(staffReviewService, "list")
+      .mockImplementation(async (_ws, status) => {
+        if (status === "approved") {
+          return listResult([approvedReview], { total: 1, pendingCount: 0 });
+        }
+        if (status === "edited") {
+          return listResult([editedReview], { total: 1, pendingCount: 0 });
+        }
+        if (status === "rejected") {
+          return listResult([rejectedReview], { total: 1, pendingCount: 0 });
+        }
+        if (status === "") {
+          return listResult([PENDING_REVIEW, approvedReview], { total: 2, pendingCount: 3 });
+        }
+        return listResult([PENDING_REVIEW], { total: 3, pendingCount: 3 });
+      });
+
+    render(
+      <StaffReviewsPanel workspaceId="ws-1" onPendingCountChange={onPendingCountChange} />
+    );
+
+    await screen.findByText("Đơn hoa giao trễ quá");
+    expect(onPendingCountChange).toHaveBeenCalledTimes(1);
+    expect(onPendingCountChange).toHaveBeenLastCalledWith(3);
+
+    const filterGroup = screen.getByRole("group", { name: "Lọc trạng thái duyệt" });
+    const getFilterBtn = (label: string) =>
+      Array.from(filterGroup.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.trim() === label
+      )!;
+
+    fireEvent.click(getFilterBtn("Đã duyệt"));
+    await screen.findByText("Tin nhắn khách #2");
+    expect(listSpy).toHaveBeenLastCalledWith("ws-1", "approved", {
+      limit: 10,
+      offset: 0,
+      ifNoneMatch: null,
+    });
+    expect(onPendingCountChange).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(getFilterBtn("Đã sửa"));
+    await screen.findByText("Tin nhắn khách #3");
+    expect(listSpy).toHaveBeenLastCalledWith("ws-1", "edited", {
+      limit: 10,
+      offset: 0,
+      ifNoneMatch: null,
+    });
+    expect(onPendingCountChange).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(getFilterBtn("Đã từ chối"));
+    await screen.findByText("Tin nhắn khách #4");
+    expect(listSpy).toHaveBeenLastCalledWith("ws-1", "rejected", {
+      limit: 10,
+      offset: 0,
+      ifNoneMatch: null,
+    });
+    expect(onPendingCountChange).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(getFilterBtn("Tất cả"));
+    await screen.findByText("Đơn hoa giao trễ quá");
+    expect(listSpy).toHaveBeenLastCalledWith("ws-1", "", {
+      limit: 10,
+      offset: 0,
+      ifNoneMatch: null,
+    });
+    expect(onPendingCountChange).toHaveBeenCalledTimes(2);
+    expect(onPendingCountChange).toHaveBeenLastCalledWith(3);
+  });
+
+  it("queries staffReviewService.list with the selected limit option (50, 100, 200)", async () => {
+    const listSpy = vi
+      .spyOn(staffReviewService, "list")
+      .mockResolvedValue(listResult([PENDING_REVIEW]));
+
+    render(<StaffReviewsPanel workspaceId="ws-1" />);
+    await screen.findByText("Đơn hoa giao trễ quá");
+
+    const limitSelect = screen.getByLabelText("Số mục mỗi trang");
+    expect(limitSelect).toHaveValue("10");
+
+    for (const nextLimit of [50, 100, 200] as const) {
+      fireEvent.change(limitSelect, { target: { value: String(nextLimit) } });
+      await waitFor(() => {
+        expect(listSpy).toHaveBeenLastCalledWith("ws-1", "pending", {
+          limit: nextLimit,
+          offset: 0,
+          ifNoneMatch: null,
+        });
+      });
+    }
+  });
+
+  it("renders grounded citations with safe external links, blocks unsafe URLs, and respects show_quote", async () => {
+    const reviewWithCitations: StaffReview = {
+      ...PENDING_REVIEW,
+      citations: [
+        {
+          index: 1,
+          doc_id: "doc-shipping",
+          title: "Chính sách giao hàng",
+          section: "Mục 2. Giao trễ",
+          quote: "Miễn phí giao lại nếu trễ quá 60 phút.",
+          source_url: "https://mocmien.example.com/shipping",
+          show_quote: true,
+        },
+        {
+          index: 2,
+          doc_id: "doc-internal",
+          title: "Quy trình nội bộ CSKH",
+          quote: "Không được hiển thị câu này",
+          source_url: "javascript:alert(1)",
+          show_quote: false,
+        },
+      ],
+    };
+
+    vi.spyOn(staffReviewService, "list").mockResolvedValue(listResult([reviewWithCitations]));
+
+    render(<StaffReviewsPanel workspaceId="ws-1" />);
+
+    expect(await screen.findByText("Nguồn tham khảo (2)")).toBeInTheDocument();
+
+    const safeLink = screen.getByRole("link", { name: "Chính sách giao hàng" });
+    expect(safeLink).toHaveAttribute("href", "https://mocmien.example.com/shipping");
+    expect(safeLink).toHaveAttribute("target", "_blank");
+    expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByText("Mục 2. Giao trễ")).toBeInTheDocument();
+    expect(screen.getByText("Miễn phí giao lại nếu trễ quá 60 phút.")).toBeInTheDocument();
+
+    // Unsafe javascript: URL must not render as a link
+    expect(screen.getByText("Quy trình nội bộ CSKH")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Quy trình nội bộ CSKH" })).not.toBeInTheDocument();
+    expect(screen.getByText("Tài liệu nội bộ")).toBeInTheDocument();
+    expect(screen.queryByText("Không được hiển thị câu này")).not.toBeInTheDocument();
+  });
+
+  it("clears draft notes on workspace change and guards against invalid timestamps", async () => {
+    const invalidTimestampReview: StaffReview = {
+      ...DECIDED_REVIEW,
+      review_id: "rev-invalid-ts",
+      created_at: "not-a-date",
+      decided_at: "invalid-date",
+      citations: undefined,
+    };
+
+    vi.spyOn(staffReviewService, "list").mockImplementation(async (ws) => {
+      if (ws === "ws-2") {
+        return listResult([PENDING_REVIEW, invalidTimestampReview]);
+      }
+      return listResult([PENDING_REVIEW]);
+    });
+
+    const { rerender } = render(<StaffReviewsPanel workspaceId="ws-1" />);
+    const noteInput = await screen.findByLabelText("Ghi chú nội bộ (tuỳ chọn)");
+    fireEvent.change(noteInput, { target: { value: "Ghi chú của ws-1" } });
+    expect(noteInput).toHaveValue("Ghi chú của ws-1");
+
+    rerender(<StaffReviewsPanel workspaceId="ws-2" />);
+
+    await screen.findByText("Chờ —");
+    expect(screen.getByLabelText("Ghi chú nội bộ (tuỳ chọn)")).toHaveValue("");
+    expect(screen.queryByText(/Duyệt lúc/)).not.toBeInTheDocument();
+  });
 });

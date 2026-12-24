@@ -128,11 +128,15 @@ export const portalConfigService = {
     request<DashboardData>(ws, `/dashboard?days=${days}`, "Không tải được thống kê"),
 
   // S11
-  listTraces: (ws: string, params: { conversationId?: string; useCase?: string; q?: string } = {}) => {
+  listTraces: (
+    ws: string,
+    params: { conversationId?: string; useCase?: string; q?: string; limit?: number } = {}
+  ) => {
     const query = new URLSearchParams();
     if (params.conversationId) query.set("conversation_id", params.conversationId);
     if (params.useCase) query.set("use_case", params.useCase);
     if (params.q) query.set("q", params.q);
+    if (params.limit !== undefined) query.set("limit", String(params.limit));
     const suffix = query.toString() ? `?${query.toString()}` : "";
     return request<TraceListResponse>(ws, `/traces${suffix}`, "Không tải được danh sách trace");
   },

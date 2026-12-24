@@ -557,4 +557,140 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
     });
     expect(screen.getAllByText("new_author").length).toBeGreaterThanOrEqual(1);
   });
+
+  it("loads more audit events up to 200 and disables load-more at 200 or when fewer than limit events return", async () => {
+    const makeAuditEvents = (count: number, docId = "faq.md") =>
+      Array.from({ length: count }, (_, idx) => ({
+        event_id: `${docId}-evt-${idx + 1}`,
+        event: "INGEST",
+        doc_id: docId,
+        version: idx + 1,
+        sha256: "abc123",
+        from_state: "NONE",
+        to_state: "ACTIVE",
+        actor: "owner_demo",
+        at: "2026-01-01T00:00:00Z",
+        detail: {},
+      }));
+
+    vi.mocked(portalKbService.listAuditEvents)
+      .mockResolvedValueOnce(makeAuditEvents(50))
+      .mockResolvedValueOnce(makeAuditEvents(100))
+      .mockResolvedValueOnce(makeAuditEvents(150))
+      .mockResolvedValueOnce(makeAuditEvents(200));
+
+    const { rerender } = render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText("Nhật ký hoạt động (50)")).toBeInTheDocument();
+    expect(portalKbService.listAuditEvents).toHaveBeenLastCalledWith("ws-1", "faq.md", 50);
+
+    fireEvent.click(screen.getByRole("button", { name: /Tải thêm nhật ký/i }));
+    expect(await screen.findByText("Nhật ký hoạt động (100)")).toBeInTheDocument();
+    expect(portalKbService.listAuditEvents).toHaveBeenLastCalledWith("ws-1", "faq.md", 100);
+
+    fireEvent.click(screen.getByRole("button", { name: /Tải thêm nhật ký/i }));
+    expect(await screen.findByText("Nhật ký hoạt động (150)")).toBeInTheDocument();
+    expect(portalKbService.listAuditEvents).toHaveBeenLastCalledWith("ws-1", "faq.md", 150);
+
+    fireEvent.click(screen.getByRole("button", { name: /Tải thêm nhật ký/i }));
+    expect(await screen.findByText("Nhật ký hoạt động (200)")).toBeInTheDocument();
+    expect(portalKbService.listAuditEvents).toHaveBeenLastCalledWith("ws-1", "faq.md", 200);
+
+    // At 200 events, load-more button must be disabled
+    expect(screen.getByRole("button", { name: /Đã đạt tối đa \(200\)/i })).toBeDisabled();
+
+    // Switching docId resets auditLimit back to 50; returning fewer than 50 disables load-more
+    vi.mocked(portalKbService.listAuditEvents).mockResolvedValueOnce(makeAuditEvents(12, "other.md"));
+    rerender(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="other.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText("Nhật ký hoạt động (12)")).toBeInTheDocument();
+    expect(portalKbService.listAuditEvents).toHaveBeenLastCalledWith("ws-1", "other.md", 50);
+    expect(screen.getByRole("button", { name: /Tải thêm nhật ký/i })).toBeDisabled();
+  });
+
+  it("ignores stale load-more audit responses when docId changes during refetch", async () => {
+    const makeAuditEvents = (count: number, docId: string, actor: string) =>
+      Array.from({ length: count }, (_, idx) => ({
+        event_id: `${docId}-evt-${idx + 1}`,
+        event: "INGEST",
+        doc_id: docId,
+        version: idx + 1,
+        sha256: "abc123",
+        from_state: "NONE",
+        to_state: "ACTIVE",
+        actor,
+        at: "2026-01-01T00:00:00Z",
+        detail: {},
+      }));
+
+    let resolveLoadMore!: (value: ReturnType<typeof makeAuditEvents>) => void;
+
+    vi.mocked(portalKbService.listAuditEvents)
+      .mockResolvedValueOnce(makeAuditEvents(50, "doc-a.md", "actor_a"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLoadMore = resolve;
+          })
+      )
+      .mockResolvedValueOnce(makeAuditEvents(2, "doc-b.md", "actor_b"));
+
+    const { rerender } = render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="doc-a.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText("Nhật ký hoạt động (50)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Tải thêm nhật ký/i }));
+
+    rerender(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="doc-b.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText("Nhật ký hoạt động (2)")).toBeInTheDocument();
+    expect(screen.getAllByText("actor_b").length).toBeGreaterThanOrEqual(1);
+
+    resolveLoadMore(makeAuditEvents(100, "doc-a.md", "stale_load_more_actor"));
+
+    await waitFor(() => {
+      expect(screen.queryByText("stale_load_more_actor")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Nhật ký hoạt động (2)")).toBeInTheDocument();
+  });
 });

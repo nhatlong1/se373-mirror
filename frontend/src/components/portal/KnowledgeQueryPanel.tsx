@@ -7,13 +7,23 @@ import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { Spinner } from "@/components/ui/Spinner";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
-import { RETRIEVAL_METHOD_LABELS } from "@/config/portalLabels";
+import { RETRIEVAL_METHOD_LABELS, RETRIEVAL_TASK_LABELS } from "@/config/portalLabels";
 import { portalKbService } from "@/services/portalKbService";
 import {
   KnowledgeQueryMethod,
   KnowledgeQueryResult,
+  KnowledgeQueryTask,
   RetrievedChunk,
 } from "@/types/portal";
+
+const KNOWLEDGE_QUERY_TASKS: KnowledgeQueryTask[] = [
+  "search",
+  "qa",
+  "factchecking",
+  "classification",
+  "clustering",
+  "similarity",
+];
 
 const FIELD =
   "w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus";
@@ -66,6 +76,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [method, setMethod] = useState<KnowledgeQueryMethod>("hybrid");
+  const [task, setTask] = useState<KnowledgeQueryTask>("search");
   const [topK, setTopK] = useState(5);
   const [useThreshold, setUseThreshold] = useState(false);
   const [threshold, setThreshold] = useState(0.65);
@@ -94,6 +105,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
         query_text: text,
         top_k: topK,
         method,
+        task,
         prefetch_limit: Math.max(prefetch, topK),
         coalesce,
         max_chunks_per_doc: maxChunks,
@@ -212,7 +224,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
                   Khi không bật ngưỡng tùy chỉnh, hệ thống dùng khóa cấu hình{" "}
                   <code className="font-mono text-ink">kb_relevance_threshold</code> của doanh nghiệp.
                 </p>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label htmlFor="kb-query-prefetch" className={LABEL}>
                       Prefetch limit
@@ -244,7 +256,24 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
                       className={FIELD}
                     />
                   </div>
-                  <label className="flex cursor-pointer items-start gap-2 pt-1 text-[11px] text-ink-soft">
+                  <div>
+                    <label htmlFor="kb-query-task" className={LABEL}>
+                      Loại tác vụ embedding (task)
+                    </label>
+                    <select
+                      id="kb-query-task"
+                      value={task}
+                      onChange={(e) => setTask(e.target.value as KnowledgeQueryTask)}
+                      className={FIELD}
+                    >
+                      {KNOWLEDGE_QUERY_TASKS.map((taskKey) => (
+                        <option key={taskKey} value={taskKey}>
+                          {RETRIEVAL_TASK_LABELS[taskKey]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="flex cursor-pointer items-start gap-2 pt-5 text-[11px] text-ink-soft">
                     <input
                       type="checkbox"
                       checked={coalesce}

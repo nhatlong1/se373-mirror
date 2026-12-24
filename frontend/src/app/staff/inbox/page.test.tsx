@@ -838,3 +838,182 @@ describe("StaffInboxPage startup profile hydration via authService.getMe()", () 
         ).toBeInTheDocument();
     });
 });
+
+describe("StaffInboxPage offset pagination", () => {
+    const PAGE_2_TICKET: StaffTicketSummary = {
+        ticket_id: "TK-201",
+        workspace_id: "moc-mien-florist",
+        category: "order_problem",
+        priority: "high",
+        priority_reason: "high",
+        summary: "Đơn hàng trang 2 bị thiếu thiệp",
+        status: "open",
+        status_label: "Mới tiếp nhận",
+        channel: "widget",
+        customer_ref: "0909111222",
+        customer_phone: "0909111222",
+        created_at: "2026-01-01T07:00:00+07:00",
+        updated_at: "2026-01-01T07:00:00+07:00",
+    };
+
+    beforeEach(() => {
+        vi.resetAllMocks();
+        window.history.replaceState(null, "", "/staff/inbox");
+        setupMatchMedia(true);
+        mockGetCurrentUser.mockReturnValue({
+            id: "staff-1",
+            username: "staff_hoa",
+            full_name: "Nhân viên CSKH",
+            email: "staff@example.com",
+            role: "staff",
+        });
+        mockGetToken.mockImplementation(() => (mockGetCurrentUser() ? "staff-token" : null));
+        mockGetMe.mockImplementation(async () => mockGetCurrentUser());
+        mockGetWorkspaces.mockResolvedValue([
+            { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+            { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
+        ]);
+        mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: null,
+        });
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
+        mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
+            const all = [...SAMPLE_TICKETS, PAGE_2_TICKET];
+            const found = all.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
+            return Promise.resolve(makeDetail(found));
+        });
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it("loads with limit=50 and offset=0, navigates to page 2 selecting its first ticket, and resets offset on filter changes", async () => {
+        mockListTickets.mockImplementation((_ws: string, params: { offset?: number }) => {
+            if (params.offset === 50) {
+                return Promise.resolve({
+                    tickets: [PAGE_2_TICKET],
+                    total: 51,
+                    counts: { open: 51 },
+                });
+            }
+            return Promise.resolve({
+                tickets: SAMPLE_TICKETS,
+                total: 51,
+                counts: { open: 51 },
+            });
+        });
+
+        render(<StaffInboxPage />);
+
+        expect(await screen.findByText("Hàng đợi Ticket (51)")).toBeInTheDocument();
+        expect(mockListTickets).toHaveBeenCalledWith("moc-mien-florist", {
+            status: null,
+            priority: null,
+            search: "",
+            limit: 50,
+            offset: 0,
+        });
+
+        const nav = screen.getByRole("navigation", { name: "Phân trang hàng đợi ticket" });
+        expect(within(nav).getByText("1–50 / 51")).toBeInTheDocument();
+
+        const callsBeforeNext = mockListTickets.mock.calls.length;
+        fireEvent.click(within(nav).getByRole("button", { name: "Trang sau" }));
+
+        expect(await screen.findByText("Chi tiết cho TK-201")).toBeInTheDocument();
+        expect(mockListTickets).toHaveBeenCalledTimes(callsBeforeNext + 1);
+        expect(mockListTickets).toHaveBeenLastCalledWith("moc-mien-florist", {
+            status: null,
+            priority: null,
+            search: "",
+            limit: 50,
+            offset: 50,
+        });
+        expect(within(nav).getByText("51–51 / 51")).toBeInTheDocument();
+
+        // Changing status filter resets offset to 0
+        const statusGroup = screen.getByRole("group", { name: "Lọc theo trạng thái" });
+        fireEvent.click(within(statusGroup).getByRole("button", { name: /^Mới/ }));
+
+        await waitFor(() => {
+            expect(mockListTickets).toHaveBeenLastCalledWith("moc-mien-florist", {
+                status: "open",
+                priority: null,
+                search: "",
+                limit: 50,
+                offset: 0,
+            });
+        });
+    });
+
+    it("clamps offset back to the previous page when a status transition removes the final item on page 2", async () => {
+        let transitioned = false;
+        mockListTickets.mockImplementation((_ws: string, params: { offset?: number }) => {
+            if (!transitioned) {
+                if (params.offset === 50) {
+                    return Promise.resolve({
+                        tickets: [PAGE_2_TICKET],
+                        total: 51,
+                        counts: { open: 51 },
+                    });
+                }
+                return Promise.resolve({
+                    tickets: SAMPLE_TICKETS,
+                    total: 51,
+                    counts: { open: 51 },
+                });
+            }
+            // After transitioning the 51st item, only 50 open items remain
+            if (params.offset === 50) {
+                return Promise.resolve({
+                    tickets: [],
+                    total: 50,
+                    counts: { open: 50 },
+                });
+            }
+            return Promise.resolve({
+                tickets: SAMPLE_TICKETS,
+                total: 50,
+                counts: { open: 50 },
+            });
+        });
+        mockTransitionTicket.mockImplementation(async () => {
+            transitioned = true;
+            return { ...PAGE_2_TICKET, status: "in_progress" };
+        });
+
+        render(<StaffInboxPage />);
+        await screen.findByText("Hàng đợi Ticket (51)");
+
+        // Go to page 2
+        const nav = screen.getByRole("navigation", { name: "Phân trang hàng đợi ticket" });
+        fireEvent.click(within(nav).getByRole("button", { name: "Trang sau" }));
+        await screen.findByText("Chi tiết cho TK-201");
+
+        // Transition the sole ticket on page 2
+        fireEvent.click(screen.getByRole("button", { name: /Tiếp nhận \/ Xử lý/ }));
+        fireEvent.click(screen.getByRole("button", { name: "Cập nhật tiến độ ticket" }));
+
+        // Offset clamps back to 0 and loads page 1
+        await waitFor(() => {
+            expect(mockListTickets).toHaveBeenLastCalledWith("moc-mien-florist", {
+                status: null,
+                priority: null,
+                search: "",
+                limit: 50,
+                offset: 0,
+            });
+            expect(screen.getByText("Hàng đợi Ticket (50)")).toBeInTheDocument();
+        });
+        expect(await screen.findByText("Chi tiết cho TK-101")).toBeInTheDocument();
+        expect(
+            screen.queryByRole("navigation", { name: "Phân trang hàng đợi ticket" })
+        ).not.toBeInTheDocument();
+    });
+});
