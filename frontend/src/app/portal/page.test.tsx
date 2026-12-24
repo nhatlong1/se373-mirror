@@ -262,6 +262,37 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     expect(portalKbService.getOperation).toHaveBeenCalledWith("ws-1", "op_poll1234");
   });
 
+  it("links the Portal brand logo to /portal and shows the console switcher for owners", async () => {
+    render(<PortalPage />);
+
+    const brandLink = await screen.findByRole("link", { name: "BizCare" });
+    expect(brandLink).toHaveAttribute("href", "/portal");
+
+    const switcher = screen.getByRole("navigation", { name: "Chuyển đổi không gian làm việc" });
+    const portalLink = switcher.querySelector('a[href="/portal"]');
+    const staffLink = switcher.querySelector('a[href="/staff/inbox"]');
+    expect(portalLink).toHaveAttribute("aria-current", "page");
+    expect(staffLink).not.toBeNull();
+  });
+
+  it("hides the /staff/inbox link in isForbiddenRole for customer users and hides the console switcher", async () => {
+    vi.mocked(authService.getCurrentUser).mockReturnValue({
+      user_id: "u-cust",
+      username: "customer_demo",
+      email: "cust@example.com",
+      full_name: "Customer Demo",
+      role: "customer",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<PortalPage />);
+    await screen.findByText("Bạn không có quyền truy cập trang này");
+    expect(screen.queryByRole("link", { name: /Hộp thư/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Chuyển đổi không gian làm việc" })
+    ).not.toBeInTheDocument();
+  });
+
   it("keeps FAILED SSE alerts visible and persistent even after subsequent RUNNING and SUCCEEDED events arrive", async () => {
     render(<PortalPage />);
 

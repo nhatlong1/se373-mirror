@@ -176,11 +176,13 @@ describe("WCAG 2.2 AA design tokens in globals.css", () => {
 });
 
 describe("Semantic token usage in NotFound and Button", () => {
-  it("renders NotFound with semantic muted-text token instead of text-zinc-500", () => {
+  it("renders NotFound with semantic muted-text token and recovery links instead of text-zinc-500", () => {
     render(<NotFound />);
-    const subtitle = screen.getByText(/Vui lòng kiểm tra mã nhúng widget/i);
+    const subtitle = screen.getByText(/Đường dẫn có thể đã thay đổi hoặc không tồn tại/i);
     expect(subtitle.className).toContain("text-ink-mute");
     expect(subtitle.className).not.toContain("text-zinc-500");
+    expect(screen.getByRole("link", { name: "Cổng doanh nghiệp" })).toHaveAttribute("href", "/portal");
+    expect(screen.getByRole("link", { name: "Hộp thư hỗ trợ" })).toHaveAttribute("href", "/staff/inbox");
   });
 
   it("renders Button with bizcare-focus and without focus-visible:outline-none", () => {

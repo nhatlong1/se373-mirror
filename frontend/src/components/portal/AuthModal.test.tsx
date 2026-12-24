@@ -199,6 +199,8 @@ describe("AuthModal demo accounts quick-select (#92 / #93)", () => {
     expect(screen.queryByLabelText(/Vai trò/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Staff/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Customer/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Khách hàng \(Customer\)/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Nhân viên CSKH \(Staff\)/i)).not.toBeInTheDocument();
 
     // Workspace name and identifier are both visible immediately
     expect(screen.getByLabelText(/Tên Doanh nghiệp \/ Cửa hàng ban đầu/i)).toBeInTheDocument();

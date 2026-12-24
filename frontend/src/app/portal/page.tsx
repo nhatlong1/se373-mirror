@@ -1,6 +1,7 @@
 "use client";
 import { BarChart3, BookOpen, ChevronDown, Code2, MessagesSquare, Search, Sparkles, Store, Users } from "lucide-react";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
+import { ConsoleSwitcher } from "@/components/ui/ConsoleSwitcher";
 
 import React, { useState, useEffect, useCallback, useId, useRef } from "react";
 import Link from "next/link";
@@ -962,16 +963,20 @@ function PortalPageContent() {
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
             <div className="flex min-w-0 items-center gap-3">
               <Link
-                href="/"
-                className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink bizcare-focus focus-visible:rounded"
+                href="/portal"
+                className="flex shrink-0 items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink bizcare-focus focus-visible:rounded"
               >
                 <BizCareIcon className="h-6 w-6 shrink-0" />
                 <span className="truncate">BizCare</span>
               </Link>
               <span className="hidden h-4 w-px bg-edgeHair sm:block" aria-hidden="true" />
-              <span className="hidden min-w-0 truncate text-[13px] text-ink-mute sm:inline">
-                Cổng doanh nghiệp · {PORTAL_TABS.find((t) => t.id === activeTab)?.block}
-              </span>
+              {currentUser?.role === "owner" ? (
+                <ConsoleSwitcher activeConsole="portal" userRole={currentUser.role} />
+              ) : (
+                <span className="hidden min-w-0 truncate text-[13px] text-ink-mute sm:inline">
+                  Cổng doanh nghiệp · {PORTAL_TABS.find((t) => t.id === activeTab)?.block}
+                </span>
+              )}
               {trackedOpIds.length > 0 && (
                 <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-accent/20 bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-ink">
                   <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse" />
@@ -1073,12 +1078,14 @@ function PortalPageContent() {
                   <Button onClick={() => openAuthModal("login")}>
                     Đăng nhập bằng tài khoản chủ doanh nghiệp
                   </Button>
-                  <Link
-                    href="/staff/inbox"
-                    className={buttonClasses({ variant: "outline" })}
-                  >
-                    Chuyển sang Hộp thư nhân viên
-                  </Link>
+                  {currentUser.role === "staff" && (
+                    <Link
+                      href="/staff/inbox"
+                      className={buttonClasses({ variant: "outline" })}
+                    >
+                      Chuyển sang Hộp thư nhân viên
+                    </Link>
+                  )}
                 </div>
               }
             />

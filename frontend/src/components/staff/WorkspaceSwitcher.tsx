@@ -1,6 +1,8 @@
 "use client";
 import { ChevronDown } from "lucide-react";
+import Link from "next/link";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
+import { ConsoleSwitcher } from "@/components/ui/ConsoleSwitcher";
 
 import React from "react";
 import { User, WorkspaceInfo } from "@/types/auth";
@@ -16,9 +18,9 @@ interface WorkspaceSwitcherProps {
 }
 
 /**
- * Top bar of the Staff Inbox: workspace context on the left, account on the
- * right. Height is locked to 56px (`h-14`) to match the Portal top bar, and
- * the bar is a solid opaque surface so nothing bleeds through on scroll.
+ * Top bar of the Staff Inbox: brand + console switcher + workspace context on the left,
+ * account on the right. Height is locked to 56px (`h-14`) to match the Portal top bar,
+ * and the bar is a solid opaque surface so nothing bleeds through on scroll.
  */
 export function WorkspaceSwitcher({
   currentWorkspace,
@@ -30,12 +32,21 @@ export function WorkspaceSwitcher({
 }: WorkspaceSwitcherProps) {
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-edgeHair bg-surface px-5 sm:px-6">
-      <div className="flex min-w-0 items-center gap-4">
-        <div className="flex min-w-0 shrink-0 items-center gap-2.5">
-          <BizCareIcon className="h-6 w-6 shrink-0" />
-          <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
+      <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5 sm:gap-3">
+          <Link
+            href="/staff/inbox"
+            className="flex shrink-0 items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink bizcare-focus focus-visible:rounded"
+          >
+            <BizCareIcon className="h-6 w-6 shrink-0" />
+            <span>BizCare</span>
+          </Link>
           <span className="h-4 w-px bg-edgeHair" aria-hidden="true" />
-          <span className="text-[13px] font-medium text-ink-soft">Hộp thư hỗ trợ</span>
+          {user.role === "owner" ? (
+            <ConsoleSwitcher activeConsole="staff" userRole={user.role} />
+          ) : (
+            <span className="text-[13px] font-medium text-ink-soft">Hộp thư hỗ trợ</span>
+          )}
         </div>
 
         <span className="hidden h-4 w-px bg-edgeHair md:block" aria-hidden="true" />
