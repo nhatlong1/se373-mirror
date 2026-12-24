@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Default to read-only token; future publishing jobs must request write scopes at the job level only.
+permissions:
+  contents: read
+
 jobs:
   lint-and-secrets:
     runs-on: ubuntu-latest
