@@ -426,13 +426,23 @@ export async function sendApiChatMessage(
       }
 
       if (frame.event === "error") {
+        const record =
+          typeof parsed === "object" && parsed !== null
+            ? (parsed as Record<string, unknown>)
+            : null;
         const detail =
-          typeof parsed === "object" &&
-          parsed !== null &&
-          typeof (parsed as Record<string, unknown>).detail === "string"
-            ? String((parsed as Record<string, unknown>).detail)
+          record && typeof record.detail === "string" && record.detail.trim()
+            ? record.detail
             : "Chat API stream error";
-        throw new Error(detail);
+        const err = new Error(detail) as Error & { status?: number };
+        if (
+          record &&
+          typeof record.status_code === "number" &&
+          Number.isFinite(record.status_code)
+        ) {
+          err.status = record.status_code;
+        }
+        throw err;
       }
 
       if (frame.event === "done") {

@@ -134,7 +134,7 @@ describe("sendApiChatMessage (SSE streaming)", () => {
     expect(result.reply).toBe("Fallback OK");
   });
 
-  it("rejects when stream emits an error event", async () => {
+  it("rejects when stream emits an error event without status_code and omits err.status", async () => {
     const sseChunks = ['event: error\ndata: {"detail":"Backend error"}\n\n'];
     vi.stubGlobal(
       "fetch",
@@ -146,9 +146,65 @@ describe("sendApiChatMessage (SSE streaming)", () => {
       )
     );
 
-    await expect(
-      sendApiChatMessage({ workspace_id: "moc-mien-florist", session_id: "s-3", message: "Hi" })
-    ).rejects.toThrow("Backend error");
+    let caught: (Error & { status?: number }) | undefined;
+    try {
+      await sendApiChatMessage({ workspace_id: "moc-mien-florist", session_id: "s-3", message: "Hi" });
+    } catch (err) {
+      caught = err as Error & { status?: number };
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("Backend error");
+    expect(caught?.status).toBeUndefined();
+  });
+
+  it("attaches err.status when SSE error frame includes a finite numeric status_code", async () => {
+    const sseChunks = [
+      'event: error\ndata: {"detail":"Bạn gửi tin nhắn quá nhanh.","status_code":429}\n\n',
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(makeSseStream(sseChunks), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+    );
+
+    let caught: (Error & { status?: number }) | undefined;
+    try {
+      await sendApiChatMessage({ workspace_id: "moc-mien-florist", session_id: "s-429", message: "Hi" });
+    } catch (err) {
+      caught = err as Error & { status?: number };
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("Bạn gửi tin nhắn quá nhanh.");
+    expect(caught?.status).toBe(429);
+  });
+
+  it("omits err.status when SSE error frame has a non-numeric status_code", async () => {
+    const sseChunks = [
+      'event: error\ndata: {"detail":"Invalid input","status_code":"422"}\n\n',
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(makeSseStream(sseChunks), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+    );
+
+    let caught: (Error & { status?: number }) | undefined;
+    try {
+      await sendApiChatMessage({ workspace_id: "moc-mien-florist", session_id: "s-str", message: "Hi" });
+    } catch (err) {
+      caught = err as Error & { status?: number };
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toBe("Invalid input");
+    expect(caught?.status).toBeUndefined();
   });
 
   it("aborts stalled requests after 60 seconds (CHAT_CONSTANTS.API_TIMEOUT_MS)", async () => {

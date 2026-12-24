@@ -158,13 +158,14 @@ describe("SupportTicketModal", () => {
     expect(createSpy).not.toHaveBeenCalled();
   });
 
-  it("allows health_safety selection and submits 10-digit and 11-digit phones starting with 0", async () => {
-    const createSpy = vi.spyOn(chatService, "createSupportTicket").mockResolvedValue({
+  it("allows health_safety and account_data selection, submits 10/11-digit phones, and passes full response to onTicketCreated", async () => {
+    const mockResponse = {
       ticket_id: "TCK-101",
-      message: "ok",
+      message: "Dạ, yêu cầu hỗ trợ của anh/chị đã được ghi nhận với mã #TCK-101.",
       status: "open",
       created_at: "2026-01-01T00:00:00Z",
-    });
+    };
+    const createSpy = vi.spyOn(chatService, "createSupportTicket").mockResolvedValue(mockResponse);
     const onTicketCreated = vi.fn();
     const onClose = vi.fn();
 
@@ -179,9 +180,25 @@ describe("SupportTicketModal", () => {
     );
 
     const phone = screen.getByLabelText("Số điện thoại liên hệ *");
-    const category = screen.getByLabelText("Vấn đề cần hỗ trợ");
+    const category = screen.getByLabelText("Vấn đề cần hỗ trợ") as HTMLSelectElement;
     const summary = screen.getByLabelText("Tóm tắt vấn đề *");
     const form = phone.closest("form")!;
+
+    // Verify all 8 backend Category enum values are present
+    const optionValues = Array.from(category.options).map((o) => o.value);
+    expect(optionValues).toEqual(
+      expect.arrayContaining([
+        "order_problem",
+        "service_problem",
+        "health_safety",
+        "refund_return",
+        "booking_change",
+        "billing",
+        "account_data",
+        "other",
+      ])
+    );
+    expect(optionValues).toHaveLength(8);
 
     // 11-digit landline / phone starting with 0 + health_safety category
     fireEvent.change(phone, { target: { value: "028 3812 3456" } });
@@ -200,22 +217,20 @@ describe("SupportTicketModal", () => {
         })
       );
     });
-    expect(onTicketCreated).toHaveBeenCalledWith(
-      "TCK-101",
-      "02838123456",
-      "Da bị kích ứng sau liệu trình"
-    );
+    expect(onTicketCreated).toHaveBeenCalledWith(mockResponse);
 
-    // 10-digit mobile phone starting with 0
+    // 10-digit mobile phone starting with 0 + account_data category
     fireEvent.change(phone, { target: { value: "0912 345 678" } });
-    fireEvent.change(summary, { target: { value: "Cần hỗ trợ đổi lịch" } });
+    fireEvent.change(category, { target: { value: "account_data" } });
+    fireEvent.change(summary, { target: { value: "Cần cập nhật thông tin tài khoản" } });
     fireEvent.submit(form);
 
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           phone: "0912345678",
-          summary: "Cần hỗ trợ đổi lịch",
+          category: "account_data",
+          summary: "Cần cập nhật thông tin tài khoản",
         })
       );
     });

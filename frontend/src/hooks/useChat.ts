@@ -7,6 +7,7 @@ import {
   ChatRequestPayload,
   ChatSessionEvent,
   ChatUpdate,
+  CreateSupportTicketResponse,
   MessageSender,
   QuickMenuItem,
   TicketNotificationPayload,
@@ -50,6 +51,9 @@ interface CreateMessageExtras {
   relatedMessageId?: string;
   awaiting_confirmation?: boolean;
   confirmation_actions?: string[];
+  ticket_id?: string;
+  ticket_status?: string;
+  review_status?: string;
 }
 
 function createMessage(
@@ -84,6 +88,15 @@ function createMessage(
       extras.confirmation_actions && extras.confirmation_actions.length > 0
         ? extras.confirmation_actions
         : DEFAULT_CONFIRMATION_ACTIONS;
+  }
+  if (extras?.ticket_id?.trim()) {
+    msg.ticket_id = extras.ticket_id.trim();
+  }
+  if (extras?.ticket_status?.trim()) {
+    msg.ticket_status = extras.ticket_status.trim();
+  }
+  if (extras?.review_status?.trim()) {
+    msg.review_status = extras.review_status.trim();
   }
   return msg;
 }
@@ -420,7 +433,11 @@ export function useChat({
     if (fresh.length === 0) return;
     setMessages((prev) => [
       ...prev,
-      ...fresh.map((n) => createMessage("agent", n.text, n.created_at)),
+      ...fresh.map((n) =>
+        createMessage("agent", n.text, n.created_at, undefined, {
+          ticket_id: n.ticket_id,
+        })
+      ),
     ]);
     if (!isOpenRef.current) {
       setUnreadCount((prev) => prev + fresh.length);
@@ -437,7 +454,11 @@ export function useChat({
     if (fresh.length === 0) return;
     setMessages((prev) => [
       ...prev,
-      ...fresh.map((u) => createMessage("agent", u.reply, u.timestamp, u.citations)),
+      ...fresh.map((u) =>
+        createMessage("agent", u.reply, u.timestamp, u.citations, {
+          review_status: u.status,
+        })
+      ),
     ]);
     const done = new Set(fresh.map((u) => u.review_id));
     setPendingReviews((prev) => prev.filter((id) => !done.has(id)));
@@ -808,14 +829,21 @@ export function useChat({
 
   // Xử lý sau khi tạo ticket thành công (W4)
   const handleSupportTicketCreated = useCallback(
-    (ticketId: string, phone: string, summary: string) => {
-      const maskedPhone =
-        phone.length >= 7
-          ? `${phone.slice(0, 4)} xxx ${phone.slice(-3)}`
-          : phone;
+    (res: CreateSupportTicketResponse) => {
+      const trimmedMessage = res.message?.trim();
+      const trimmedTicketId = res.ticket_id?.trim();
+      const fallbackMessage = trimmedTicketId
+        ? `Dạ, yêu cầu hỗ trợ của anh/chị đã được ghi nhận với mã #${trimmedTicketId}. Nhân viên CSKH sẽ liên hệ lại trong thời gian sớm nhất ạ.`
+        : "Dạ, yêu cầu hỗ trợ của anh/chị đã được ghi nhận. Nhân viên CSKH sẽ liên hệ lại trong thời gian sớm nhất ạ.";
       const confirmNotice = createMessage(
         "agent",
-        `Dạ, em đã chuyển yêu cầu của anh/chị thành phiếu hỗ trợ #${ticketId} ("${summary}"). Nhân viên CSKH sẽ liên hệ lại qua SĐT ${maskedPhone} trong thời gian sớm nhất ạ!`
+        trimmedMessage || fallbackMessage,
+        res.created_at,
+        undefined,
+        {
+          ticket_id: trimmedTicketId,
+          ticket_status: res.status,
+        }
       );
       setMessages((prev) => [...prev, confirmNotice]);
     },

@@ -10,6 +10,35 @@ import { cn, formatMessageTime } from "@/utils";
 
 const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
 
+const TICKET_STATUS_LABELS: Record<string, string> = {
+  open: "Mới tiếp nhận",
+  in_progress: "Đang xử lý",
+  waiting_customer: "Chờ khách phản hồi",
+  resolved: "Đã giải quyết",
+  closed: "Đã đóng",
+};
+
+const REVIEW_STATUS_LABELS: Record<string, string> = {
+  approved: "Nhân viên đã duyệt",
+  edited: "Nhân viên đã chỉnh sửa",
+  rejected: "Phản hồi từ nhân viên",
+  pending: "Đang chờ nhân viên duyệt",
+};
+
+function formatStatusBadgeLabel(
+  value: string | undefined,
+  labels: Record<string, string>
+): string | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return null;
+  if (Object.prototype.hasOwnProperty.call(labels, normalized)) {
+    return labels[normalized];
+  }
+  const readable = normalized.replace(/_/g, " ").trim();
+  return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : null;
+}
+
 /**
  * LLM hay trả lời bằng markdown nhẹ: hiển thị **đậm**, bỏ dấu `code`, tuyệt đối không render HTML thô.
  */
@@ -312,6 +341,17 @@ export function MessageBubble({
   const time = formatMessageTime(message.timestamp);
   const citations = !isUser && message.citations && message.citations.length > 0 ? message.citations : [];
   const bodyText = citations.length > 0 ? stripPlainCitationsFooter(message.text) : message.text;
+  const rawTicketId = !isUser && typeof message.ticket_id === "string" ? message.ticket_id.trim() : "";
+  const normalizedTicketId = rawTicketId.replace(/^#+/, "");
+  const ticketTag = normalizedTicketId ? `#${normalizedTicketId}` : "";
+  const showTicketIdBadge = Boolean(ticketTag) && !bodyText.includes(ticketTag);
+  const ticketStatusLabel = !isUser
+    ? formatStatusBadgeLabel(message.ticket_status, TICKET_STATUS_LABELS)
+    : null;
+  const reviewStatusLabel = !isUser
+    ? formatStatusBadgeLabel(message.review_status, REVIEW_STATUS_LABELS)
+    : null;
+  const hasMetadataBadges = showTicketIdBadge || Boolean(ticketStatusLabel) || Boolean(reviewStatusLabel);
   const showConfirmationActions =
     !isUser &&
     Boolean(message.awaiting_confirmation) &&
@@ -378,6 +418,25 @@ export function MessageBubble({
           isUser && message.status === "error" && "ring-1 ring-[var(--w-reject-hover-border)]"
         )}
       >
+        {hasMetadataBadges && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+            {showTicketIdBadge && (
+              <span className="inline-flex items-center rounded-full bg-[var(--w-badge-bg)] px-2 py-0.5 text-[10px] font-semibold tracking-tight text-[var(--w-ink-badge)]">
+                {ticketTag}
+              </span>
+            )}
+            {ticketStatusLabel && (
+              <span className="inline-flex items-center rounded-full border border-[var(--w-border)] bg-[var(--w-surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--w-ink-mid)]">
+                {ticketStatusLabel}
+              </span>
+            )}
+            {reviewStatusLabel && (
+              <span className="inline-flex items-center rounded-full bg-[var(--widget-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--w-accent-ink)]">
+                {reviewStatusLabel}
+              </span>
+            )}
+          </div>
+        )}
         <div>{isUser ? bodyText : renderFormattedText(bodyText)}</div>
 
         {showConfirmationActions && (

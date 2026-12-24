@@ -4,6 +4,7 @@ import { User, X } from "lucide-react";
 import React, { useId, useState } from "react";
 import { ModalDialog } from "@/components/ui/ModalDialog";
 import { chatService } from "@/services/chatService";
+import { CreateSupportTicketResponse } from "@/types";
 
 type InvalidField = "phone" | "summary" | null;
 
@@ -13,7 +14,7 @@ interface SupportTicketModalProps {
   workspaceId: string;
   sessionId: string;
   summaryPlaceholder?: string;
-  onTicketCreated: (ticketId: string, phone: string, summary: string) => void;
+  onTicketCreated: (ticket: CreateSupportTicketResponse) => void;
 }
 
 const DEFAULT_SUMMARY_PLACEHOLDER = "VD: Cần hỗ trợ về đơn hàng, lịch hẹn hoặc dịch vụ...";
@@ -27,6 +28,7 @@ const CATEGORIES = [
   { value: "refund_return", label: "Yêu cầu đổi trả / Hoàn tiền" },
   { value: "booking_change", label: "Đặt lịch / Thay đổi lịch hẹn" },
   { value: "billing", label: "Thanh toán / Hóa đơn" },
+  { value: "account_data", label: "Tài khoản & Dữ liệu cá nhân" },
   { value: "other", label: "Yêu cầu hỗ trợ khác" },
 ];
 
@@ -105,7 +107,7 @@ export function SupportTicketModal({
         category,
       });
 
-      onTicketCreated(res.ticket_id, cleanPhone, trimmedSummary);
+      onTicketCreated(res);
       onClose();
       setPhone("");
       setCustomerName("");
