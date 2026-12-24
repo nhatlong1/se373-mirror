@@ -18,7 +18,11 @@ from security.constants import (
     REDACTED_PHONE,
     REDACTED_SECRET,
 )
-from security.pii_mask import mask_text_comprehensive, scan_for_unmasked_sensitive_data
+from security.pii_mask import (
+    mask_sensitive_payload,
+    mask_text_comprehensive,
+    scan_for_unmasked_sensitive_data,
+)
 
 # 1. CCCD Samples (>= 10 samples)
 CCCD_SAMPLES = [
@@ -234,3 +238,157 @@ def test_scan_for_unmasked_sensitive_data_detects_all_patterns():
     }
     violations = scan_for_unmasked_sensitive_data(payload)
     assert len(violations) >= 5
+
+
+def test_allowlisted_nested_containers_are_recursively_masked(tmp_path):
+    import json
+
+    from observability.storage import save_run_trace
+
+    sample_trace = {
+        "run_id": "verify-nested-allowlist-001",
+        "workspace_id": "test-workspace",
+        "tool_output": {
+            "order_code": "ORD-0001",
+            "customer_name": "Nguyễn Văn A",
+            "doc_id": "12-chinh-sach-doi-tra.md",
+            "customer": {
+                "phone": "0905111222",
+                "cccd": "012345678901",
+                "email": "test.user@example.invalid",
+                "api_key": "sk-test-000000000000000000000000",  # pragma: allowlist secret
+            },
+            "action": {"password": "inert-test-password-123"},  # pragma: allowlist secret
+            "tool": [
+                {
+                    "phone": "0912345678",
+                    "cccd": "079201012345",
+                    "email": "nested.tool@example.invalid",
+                    "api_key": "sk-proj-1234567890abcdefghijk",  # pragma: allowlist secret
+                    "password": "ToolPassword@2026",  # pragma: allowlist secret
+                }
+            ],
+        },
+    }
+
+    trace_file = Path(save_run_trace("test-workspace", sample_trace, base_dir=str(tmp_path)))
+    persisted = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
+
+    assert scan_for_unmasked_sensitive_data(persisted) == []
+
+    tool_output = persisted["tool_output"]
+    assert tool_output["order_code"] == "ORD-0001"
+    assert tool_output["customer_name"] == "Nguyễn Văn A"
+    assert tool_output["doc_id"] == "12-chinh-sach-doi-tra.md"
+
+    assert tool_output["customer"]["phone"] == REDACTED_PHONE
+    assert tool_output["customer"]["cccd"] == REDACTED_CCCD
+    assert tool_output["customer"]["email"] == REDACTED_EMAIL
+    assert tool_output["customer"]["api_key"] == REDACTED_SECRET
+    assert tool_output["action"]["password"] == REDACTED_PASSWORD
+
+    tool_item = tool_output["tool"][0]
+    assert tool_item["phone"] == REDACTED_PHONE
+    assert tool_item["cccd"] == REDACTED_CCCD
+    assert tool_item["email"] == REDACTED_EMAIL
+    assert tool_item["api_key"] == REDACTED_SECRET
+    assert tool_item["password"] == REDACTED_PASSWORD
+
+
+def test_allowlisted_scalar_strings_scrub_secrets_without_remote_nlp(monkeypatch):
+    from utils import pii_mask as pm
+
+    pm.clear_pii_caches()
+    remote_calls: list[str] = []
+
+    class TrackingClient:
+        def predict(self, text: str):
+            remote_calls.append(text)
+            return [], 0.0
+
+    monkeypatch.setattr(pm, "_client", TrackingClient())
+    try:
+        payload = {
+            "workspace_id": "moc-mien-florist",
+            "order_code": "ORD-0001",
+            "customer_name": "Nguyễn Thị Mai",
+            "doc_id": "05-bang-gia-hoa.md",
+            "branch_id": "CN02",
+            "price": 250000,
+            "used": True,
+            "score": None,
+            "source": "token sk-proj-1234567890abcdefghijk",  # pragma: allowlist secret
+            "intent": "email leak test.user@example.invalid",
+            "customer": "CCCD 079201012345",
+        }
+        masked = mask_sensitive_payload(payload)
+
+        # None of the allowlisted scalar strings should invoke the remote NLP PII-Tracer
+        assert remote_calls == []
+
+        # Normal business metadata and non-string scalars remain intact
+        assert masked["order_code"] == "ORD-0001"
+        assert masked["customer_name"] == "Nguyễn Thị Mai"
+        assert masked["doc_id"] == "05-bang-gia-hoa.md"
+        assert masked["branch_id"] == "CN02"
+        assert masked["price"] == 250000
+        assert masked["used"] is True
+        assert masked["score"] is None
+
+        # Deterministic credentials/secrets in allowlisted scalar strings are scrubbed
+        assert "sk-proj-1234567890abcdefghijk" not in masked["source"]  # pragma: allowlist secret
+        assert REDACTED_SECRET in masked["source"]
+        assert "test.user@example.invalid" not in masked["intent"]
+        assert REDACTED_EMAIL in masked["intent"]
+        assert "079201012345" not in masked["customer"]
+        assert REDACTED_CCCD in masked["customer"]
+        assert scan_for_unmasked_sensitive_data(masked) == []
+    finally:
+        pm.clear_pii_caches()
+
+
+def test_verified_info_customer_container_recurses_and_scalar_preserved():
+    payload = {
+        "workspace_id": "test-workspace",
+        "verified_info": {
+            "customer_name": "Trần Minh Quân",
+            "order_code": "MM10131",
+            "customer": {
+                "name": "Trần Minh Quân",
+                "phone": "0905111222",
+                "cccd": "012345678901",
+                "email": "quan@example.invalid",
+                "api_key": "sk-test-000000000000000000000000",  # pragma: allowlist secret
+            },
+        },
+    }
+    masked = mask_sensitive_payload(payload)
+
+    assert scan_for_unmasked_sensitive_data(masked) == []
+    vi = masked["verified_info"]
+    assert vi["customer_name"] == "Trần Minh Quân"
+    assert vi["order_code"] == "MM10131"
+    assert vi["customer"]["phone"] == REDACTED_PHONE
+    assert vi["customer"]["cccd"] == REDACTED_CCCD
+    assert vi["customer"]["email"] == REDACTED_EMAIL
+    assert vi["customer"]["api_key"] == REDACTED_SECRET
+
+
+def test_allowlisted_list_with_base_messages_preserves_message_masking():
+    from langchain_core.messages import HumanMessage
+
+    payload = {
+        "workspace_id": "test-workspace",
+        "action": [
+            HumanMessage(content="SĐT của tôi là 0905111222 và CCCD 012345678901"),
+        ],
+    }
+    masked = mask_sensitive_payload(payload)
+
+    assert len(masked["action"]) == 1
+    msg = masked["action"][0]
+    assert isinstance(msg, HumanMessage)
+    assert "0905111222" not in msg.content
+    assert "012345678901" not in msg.content
+    assert REDACTED_PHONE in msg.content
+    assert REDACTED_CCCD in msg.content
