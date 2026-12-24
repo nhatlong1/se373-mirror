@@ -10,6 +10,7 @@ export interface WidgetSecurityCheckResult {
   sessionId?: string;
   sessionToken?: string;
   sessionExpiresAt?: string;
+  statusCode?: number;
   title?: string;
   detail?: string;
   icon?: string;
@@ -165,6 +166,7 @@ export async function validateWidgetSecurity(
   if (!cleanHost) {
     return {
       allowed: false,
+      statusCode: 403,
       icon: "🚫",
       title: "Nhúng Widget bị Từ chối (403)",
       detail: "Thiếu tên miền nhúng (domain) hợp lệ cho workspace này.",
@@ -181,6 +183,7 @@ export async function validateWidgetSecurity(
     if (!isDomainAllowed) {
       return {
         allowed: false,
+        statusCode: 403,
         icon: "🚫",
         title: "Nhúng Widget bị Từ chối",
         detail: `Tên miền '${cleanHost}' chưa được phép nhúng widget cho doanh nghiệp đã chọn.`,
@@ -189,6 +192,7 @@ export async function validateWidgetSecurity(
     if (!publicKey || !profile.publicKey || publicKey.trim() !== profile.publicKey) {
       return {
         allowed: false,
+        statusCode: 401,
         icon: "⚠️",
         title: "Public Key Không Hợp Lệ",
         detail: "Mã nhúng không đúng hoặc chưa được cấu hình cho doanh nghiệp này.",
@@ -227,6 +231,7 @@ export async function validateWidgetSecurity(
       "Public key hoặc tên miền không được cấp quyền nhúng widget cho workspace này.";
     return {
       allowed: false,
+      statusCode: response.status,
       icon: response.status === 401 ? "⚠️" : "🚫",
       title:
         response.status === 401
