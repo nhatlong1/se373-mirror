@@ -269,3 +269,64 @@ def test_default_writer_is_used_when_none_given(monkeypatch):
     orch = BizCareOrchestrator(WS, faq=FaqAnswerer(factory=None))
     orch._trace_writer(WS, {"run_id": "r"})
     assert seen == [{"run_id": "r"}]
+
+
+def test_handle_writes_error_workflow_trace_when_graph_invoke_raises():
+    import pytest
+
+    orch, _, _ = build(intent(["faq"]))
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("Graph crashed for customer 0901234567")
+
+    orch.graph.invoke = _boom  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="Graph crashed"):
+        orch.handle("Shop mở cửa mấy giờ?", "s-err", run_id="run-invoke-err")
+
+    assert len(orch.traces) == 1
+    err_trace = orch.traces[0]
+    assert err_trace["node"] == "workflow"
+    assert err_trace["run_id"] == "run-invoke-err"
+    assert err_trace["status"] == "error"
+    assert err_trace["error"] is not None
+    assert "0901234567" not in err_trace["error"]
+    assert err_trace["token_usage"]["total_tokens"] == 0
+
+
+def test_decide_records_token_usage_and_final_response_for_all_outcomes():
+    from agents.orchestrator.graph import REJECTED_REPLY
+
+    # 1. approve -> final_response is the original draft
+    orch, _, _ = build(complaint(), complaint(), complaint(), complaint(), uc03=FakeUC03(reply="Dạ em đã ghi nhận ạ."))
+    res_approve = orch.handle("Hoa bị dập hết, sđt 0393826437", "s-rev-approve")
+    orch.decide(res_approve.review_id, "approve")
+    d_approve = orch.traces[-1]
+    assert d_approve["node"] == "review_decision"
+    assert d_approve["final_response"] == "Dạ em đã ghi nhận ạ."
+    assert set(d_approve["token_usage"]) >= {
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "estimated_cost_usd",
+    }
+
+    # 2. edit -> final_response is staff's edited reply
+    res_edit = orch.handle("Hoa bị dập hết, sđt 0393826437", "s-rev-edit")
+    orch.decide(res_edit.review_id, "edit", reply="Dạ shop xin lỗi và gửi bù ngay ạ.")
+    d_edit = orch.traces[-1]
+    assert d_edit["final_response"] == "Dạ shop xin lỗi và gửi bù ngay ạ."
+    assert isinstance(d_edit["token_usage"], dict)
+
+    # 3. reject (without custom reply) -> final_response falls back to REJECTED_REPLY
+    res_reject = orch.handle("Hoa bị dập hết, sđt 0393826437", "s-rev-reject")
+    orch.decide(res_reject.review_id, "reject")
+    d_reject = orch.traces[-1]
+    assert d_reject["final_response"] == REJECTED_REPLY
+    assert isinstance(d_reject["token_usage"], dict)
+
+    # 4. reject (with custom reply) -> final_response uses staff's reply
+    res_reject_custom = orch.handle("Hoa bị dập hết, sđt 0393826437", "s-rev-reject-custom")
+    orch.decide(res_reject_custom.review_id, "reject", reply="Nhân viên sẽ liên hệ trực tiếp ạ.")
+    d_reject_custom = orch.traces[-1]
+    assert d_reject_custom["final_response"] == "Nhân viên sẽ liên hệ trực tiếp ạ."

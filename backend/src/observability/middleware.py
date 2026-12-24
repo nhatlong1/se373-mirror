@@ -91,6 +91,7 @@ def create_traced_config(
     extra_callbacks: list[Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     thread_id: str | None = None,
+    phase: str = "turn",
 ) -> RunnableConfig:
     """
     Construct a standardized RunnableConfig for LangGraph .invoke() or .stream().
@@ -112,6 +113,7 @@ def create_traced_config(
         conversation_id=resolved_conv,
         run_id=resolved_run_id,
         base_dir=base_dir,
+        phase=phase,
     )
 
     callbacks: list[Any] = [local_handler]
