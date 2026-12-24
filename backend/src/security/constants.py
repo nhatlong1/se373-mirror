@@ -111,7 +111,9 @@ STRICT_AUDIT_PATTERNS = [
     ),
     (
         "SECRET_KEY",
-        re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,})\b"),
+        re.compile(
+            r"\b(?:sk-lf-[a-zA-Z0-9_\-]{8,}|pk-lf-[a-zA-Z0-9_\-]{8,}|sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{15,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"
+        ),
     ),
     (
         "BEARER",

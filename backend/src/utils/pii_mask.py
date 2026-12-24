@@ -70,7 +70,7 @@ _PASSWORD_EXPLICIT_RE = re.compile(
 )
 _BEARER_EXPLICIT_RE = re.compile(r"(?i)(Bearer\s+)(?!\[)([a-zA-Z0-9_\-\.]{10,})")
 _API_KEY_EXPLICIT_RE = re.compile(
-    r"\b(?:sk-[a-zA-Z0-9_\-]{10,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{10,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"
+    r"\b(?:sk-lf-[a-zA-Z0-9_\-]{8,}|pk-lf-[a-zA-Z0-9_\-]{8,}|sk-[a-zA-Z0-9_\-]{10,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{10,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"
 )
 _SECRET_VALUE_STOPWORDS = frozenset(
     {

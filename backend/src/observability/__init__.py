@@ -6,9 +6,22 @@ from observability.storage import (
     get_workspace_traces,
     save_run_trace,
 )
+from observability.trace_writer import (
+    flush_external_trace_clients,
+    flush_trace_writer,
+    get_trace_writer,
+    register_external_trace_client,
+    set_trace_writer_sync_mode,
+    shutdown_trace_writer,
+    submit_trace_task,
+    sync_trace_writes,
+    unregister_external_trace_client,
+)
 from observability.tracer import (
     HelpdeskTraceCallbackHandler,
     create_langsmith_tracer,
+    make_external_trace_masker,
+    sanitize_trace_payload,
 )
 
 __all__ = [
@@ -18,7 +31,18 @@ __all__ = [
     "calculate_cost",
     "create_langsmith_tracer",
     "create_traced_config",
+    "flush_external_trace_clients",
+    "flush_trace_writer",
+    "get_trace_writer",
     "get_workspace_traces",
+    "make_external_trace_masker",
     "mask_sensitive_data",
+    "register_external_trace_client",
+    "sanitize_trace_payload",
     "save_run_trace",
+    "set_trace_writer_sync_mode",
+    "shutdown_trace_writer",
+    "submit_trace_task",
+    "sync_trace_writes",
+    "unregister_external_trace_client",
 ]
