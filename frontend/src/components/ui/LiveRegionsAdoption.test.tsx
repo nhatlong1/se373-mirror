@@ -105,8 +105,8 @@ describe("Feature panel live-region adoption", () => {
         detailResponse={detail}
         isLoading={false}
         isSubmitting={false}
-        onTransition={vi.fn(async () => {})}
-        onReply={vi.fn(async () => {})}
+        onTransition={vi.fn(async () => true)}
+        onReply={vi.fn(async () => true)}
       />
     );
 

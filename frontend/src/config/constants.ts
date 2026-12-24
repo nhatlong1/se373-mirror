@@ -60,6 +60,8 @@ export const STAFF_UI_TEXT = {
   NO_CONVERSATION: "Ticket này chưa có hội thoại để mở trace.",
   TRACE_CONVERSATION_FILTER: "Đang lọc theo hội thoại",
   CLEAR_FILTER: "Bỏ lọc",
+  QUEUE_ERROR_TITLE: "Không thể tải danh sách ticket",
+  QUEUE_RETRY: "Thử lại",
 } as const;
 
 /** Account popover + session management (Part 1) */
