@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Building2, Inbox } from "lucide-react";
@@ -10,6 +10,8 @@ import { SkipLink } from "@/components/ui/SkipLink";
 import { Spinner } from "@/components/ui/Spinner";
 import { authService } from "@/services/authService";
 
+const emptySubscribe = () => () => {};
+
 /**
  * Role-aware BizCare entry hub rendered at `/`.
  * Signed-in owners redirect to `/portal`, signed-in staff redirect to `/staff/inbox`,
@@ -17,22 +19,26 @@ import { authService } from "@/services/authService";
  */
 export function EntryHub() {
   const router = useRouter();
-  const [isReady, setIsReady] = useState(false);
+  const isHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const currentUser = isHydrated ? authService.getCurrentUser() : null;
+  const redirectTarget =
+    currentUser?.role === "owner"
+      ? "/portal"
+      : currentUser?.role === "staff"
+        ? "/staff/inbox"
+        : null;
 
   useEffect(() => {
-    const user = authService.getCurrentUser();
-    if (user?.role === "owner") {
-      router.replace("/portal");
-      return;
+    if (redirectTarget) {
+      router.replace(redirectTarget);
     }
-    if (user?.role === "staff") {
-      router.replace("/staff/inbox");
-      return;
-    }
-    setIsReady(true);
-  }, [router]);
+  }, [redirectTarget, router]);
 
-  if (!isReady) {
+  if (!isHydrated || redirectTarget) {
     return (
       <AuroraBackground className="grid place-items-center">
         <main id="main-content" tabIndex={-1} className="focus:outline-none">

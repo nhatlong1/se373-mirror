@@ -47,36 +47,50 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const reqSeqRef = useRef(0);
 
-  const loadAssistant = useCallback(async () => {
-    const reqId = ++reqSeqRef.current;
-    setLoading(true);
-    setNotice(null);
-    try {
-      const cfg = await portalConfigService.getAssistant(workspaceId);
-      if (reqId !== reqSeqRef.current) return;
-      setForm(cfg);
-      setSavedForm(cfg);
-      setHours(splitHours(cfg.staff_hours));
-      setLoadError(null);
-    } catch (e: unknown) {
-      if (reqId !== reqSeqRef.current) return;
-      setLoadError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (reqId === reqSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [workspaceId]);
-
-  useEffect(() => {
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (prevWorkspaceId !== workspaceId) {
+    setPrevWorkspaceId(workspaceId);
     setForm(null);
     setSavedForm(null);
     setLoadError(null);
-    loadAssistant();
+    setNotice(null);
+    setLoading(true);
+  }
+
+  const fetchAssistant = useCallback(() => {
+    const reqId = ++reqSeqRef.current;
+    return portalConfigService
+      .getAssistant(workspaceId)
+      .then((cfg) => {
+        if (reqId !== reqSeqRef.current) return;
+        setForm(cfg);
+        setSavedForm(cfg);
+        setHours(splitHours(cfg.staff_hours));
+        setLoadError(null);
+      })
+      .catch((e: unknown) => {
+        if (reqId !== reqSeqRef.current) return;
+        setLoadError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (reqId === reqSeqRef.current) {
+          setLoading(false);
+        }
+      });
+  }, [workspaceId]);
+
+  const loadAssistant = useCallback(async () => {
+    setLoading(true);
+    setNotice(null);
+    await fetchAssistant();
+  }, [fetchAssistant]);
+
+  useEffect(() => {
+    void fetchAssistant();
     return () => {
       reqSeqRef.current += 1;
     };
-  }, [loadAssistant]);
+  }, [fetchAssistant]);
 
   const errors = useMemo(() => {
     if (!form) return {};

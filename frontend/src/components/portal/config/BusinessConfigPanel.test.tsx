@@ -6,6 +6,10 @@ import { BusinessApiCheckResult, BusinessApiView, BusinessConfigView, GenericToo
 import { BusinessConfigPanel } from "./BusinessConfigPanel";
 import { StickySaveBar, UnsavedChangesProvider } from "./unsavedChanges";
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+}));
+
 const WS = "ws-test";
 
 const business = (name: string): BusinessConfigView => ({

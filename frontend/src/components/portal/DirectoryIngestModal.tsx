@@ -89,7 +89,12 @@ async function filesFromDrop(dataTransfer: DataTransfer): Promise<PickedFile[]> 
   return out;
 }
 
-export function DirectoryIngestModal({
+export function DirectoryIngestModal(props: DirectoryIngestModalProps) {
+  if (!props.isOpen) return null;
+  return <DirectoryIngestModalContent {...props} />;
+}
+
+function DirectoryIngestModalContent({
   isOpen,
   onClose,
   workspaceId,
@@ -107,36 +112,13 @@ export function DirectoryIngestModal({
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!isOpen) {
-      if (closeTimerRef.current !== null) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      setFiles([]);
-      setSkipped(0);
-      setIsDragging(false);
-      setLoading(false);
-      setCompleted(0);
-      setErrors([]);
-      setInfoMsg(null);
-      return;
-    }
-    setFiles([]);
-    setSkipped(0);
-    setIsDragging(false);
-    setCompleted(0);
-    setErrors([]);
-    setInfoMsg(null);
-  }, [isOpen]);
-
-  useEffect(() => {
     // React does not type the non-standard directory attributes.
     const el = folderInputRef.current;
     if (el) {
       el.setAttribute("webkitdirectory", "");
       el.setAttribute("directory", "");
     }
-  }, [isOpen]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -146,8 +128,6 @@ export function DirectoryIngestModal({
       }
     };
   }, []);
-
-  if (!isOpen) return null;
 
   const accept = (picked: PickedFile[]) => {
     const supported = picked.filter((p) => isSupported(p.file));

@@ -3,7 +3,7 @@ import { BarChart3, BookOpen, ChevronDown, Code2, MessagesSquare, Search, Sparkl
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 import { ConsoleSwitcher } from "@/components/ui/ConsoleSwitcher";
 
-import React, { useState, useEffect, useCallback, useId, useRef } from "react";
+import React, { useState, useEffect, useCallback, useId, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { User, WorkspaceInfo } from "@/types/auth";
@@ -147,6 +147,12 @@ const PORTAL_TAB_ITEMS: SlidingTabItem<PortalTab>[] = PORTAL_TABS.map((tab) => (
 }));
 
 const ACTIVE_OP_TOAST_ID = "portal-active-op";
+const emptySubscribe = () => () => {};
+
+function getUrlPortalTab(): PortalTab | null {
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  return isPortalTab(tab) ? tab : null;
+}
 
 function isPortalTab(value: string | null): value is PortalTab {
   return PORTAL_TABS.some((t) => t.id === value);
@@ -174,7 +180,10 @@ function PortalPageContent() {
   const router = useRouter();
   const tabsIdPrefix = useId();
   const { hasUnsavedChanges, canSave, isSaving, saveAll, resetAll } = useUnsavedChanges();
-  const [activeTab, setActiveTab] = useState<PortalTab>("kb");
+  const [selectedTab, setSelectedTab] = useState<PortalTab | null>(null);
+  const urlTab = useSyncExternalStore(emptySubscribe, getUrlPortalTab, () => null);
+  const activeTab: PortalTab = selectedTab ?? urlTab ?? "kb";
+  const isHydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
@@ -247,14 +256,8 @@ function PortalPageContent() {
   const notifiedTerminalOpsRef = useRef<Set<string>>(new Set());
   const latestEventsByOpIdRef = useRef<Map<string, OperationEvent>>(new Map());
 
-  // Tab from the URL (?tab=traces) so a section can be linked / reloaded directly
-  useEffect(() => {
-    const tab = new URLSearchParams(window.location.search).get("tab");
-    if (isPortalTab(tab)) setActiveTab(tab);
-  }, []);
-
   const applyTabChange = useCallback((tab: PortalTab) => {
-    setActiveTab(tab);
+    setSelectedTab(tab);
     const url = new URL(window.location.href);
     if (tab === "kb") url.searchParams.delete("tab");
     else url.searchParams.set("tab", tab);
@@ -270,97 +273,137 @@ function PortalPageContent() {
     applyTabChange(tab);
   };
 
-  // Initialize Auth from persisted session only (never auto-login hardcoded passwords)
-  useEffect(() => {
+  // Hydrate persisted auth session synchronously on client mount (without setState in useEffect)
+  const [authInitialized, setAuthInitialized] = useState(false);
+  const [shouldFetchInitialWorkspaces, setShouldFetchInitialWorkspaces] = useState(false);
+  const [staffRedirectPending, setStaffRedirectPending] = useState(false);
+  if (isHydrated && !authInitialized) {
+    setAuthInitialized(true);
     const user = authService.getCurrentUser();
     const token = authService.getToken();
-    const storedWs = authService.getActiveWorkspaceId();
-
     if (user && token) {
       if (user.role === "staff") {
-        router.replace("/staff/inbox");
-        return;
+        setStaffRedirectPending(true);
+      } else {
+        setCurrentUser(user);
+        setShouldFetchInitialWorkspaces(true);
       }
-      setCurrentUser(user);
-      authService
-        .getWorkspaces()
-        .then((wsList) => {
-          setWorkspaces(wsList);
-          if (wsList.length === 0) {
-            setActiveWorkspaceId("");
-          } else if (wsList.some((w) => w.workspace_id === storedWs)) {
-            setActiveWorkspaceId(storedWs);
-          } else {
-            setActiveWorkspaceId(wsList[0].workspace_id);
-            authService.setActiveWorkspaceId(wsList[0].workspace_id);
-          }
-        })
-        .catch(() => {
-          authService.clearSession();
-          setCurrentUser(null);
-          setWorkspaces([]);
-          setActiveWorkspaceId("");
-          openAuthModal("login");
-        })
-        .finally(() => setIsAuthReady(true));
     } else {
-      openAuthModal("login");
+      setAuthModalInitialTab("login");
+      setAuthModalOpen(true);
       setIsAuthReady(true);
     }
-  }, [openAuthModal, router]);
+  }
+
+  // Initialize Auth workspaces or redirect staff from persisted session
+  useEffect(() => {
+    if (staffRedirectPending) {
+      router.replace("/staff/inbox");
+      return;
+    }
+    if (!shouldFetchInitialWorkspaces) return;
+    const storedWs = authService.getActiveWorkspaceId();
+    authService
+      .getWorkspaces()
+      .then((wsList) => {
+        setWorkspaces(wsList);
+        if (wsList.length === 0) {
+          setActiveWorkspaceId("");
+        } else if (wsList.some((w) => w.workspace_id === storedWs)) {
+          setActiveWorkspaceId(storedWs);
+        } else {
+          setActiveWorkspaceId(wsList[0].workspace_id);
+          authService.setActiveWorkspaceId(wsList[0].workspace_id);
+        }
+      })
+      .catch(() => {
+        authService.clearSession();
+        setCurrentUser(null);
+        setWorkspaces([]);
+        setActiveWorkspaceId("");
+        openAuthModal("login");
+      })
+      .finally(() => setIsAuthReady(true));
+  }, [staffRedirectPending, shouldFetchInitialWorkspaces, openAuthModal, router]);
 
   // Fetch documents & hydrate persisted last_error for STORED documents
+  const fetchDocumentsAsync = useCallback(() => {
+    if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
+      return Promise.resolve();
+    }
+    const reqSeq = ++fetchSeqRef.current;
+    return portalKbService
+      .listDocuments(activeWorkspaceId)
+      .then((idx) => {
+        if (reqSeq !== fetchSeqRef.current) return;
+        setError(null);
+        setDocuments(idx.documents);
+
+        const storedDocs = idx.documents.filter(
+          (d) => (d.state || "").toUpperCase() === "STORED"
+        );
+        if (storedDocs.length === 0) {
+          setLastErrorsByDocId({});
+          return;
+        }
+
+        return Promise.all(
+          storedDocs.map((d) =>
+            portalKbService
+              .getDocument(activeWorkspaceId, d.doc_id)
+              .catch(() => null)
+          )
+        ).then((manifests) => {
+          if (reqSeq !== fetchSeqRef.current) return;
+
+          const nextErrors: Record<string, DocumentError> = {};
+          for (const manifest of manifests) {
+            if (manifest && manifest.last_error) {
+              nextErrors[manifest.doc_id] = manifest.last_error;
+            }
+          }
+          setLastErrorsByDocId(nextErrors);
+        });
+      })
+      .catch((err: unknown) => {
+        if (reqSeq !== fetchSeqRef.current) return;
+        setError(
+          err instanceof Error ? err.message : "Không thể tải danh sách tài liệu"
+        );
+      })
+      .finally(() => {
+        if (reqSeq === fetchSeqRef.current) {
+          setLoading(false);
+        }
+      });
+  }, [currentUser, activeWorkspaceId]);
+
   const fetchDocuments = useCallback(async () => {
     if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
       return;
     }
-    const reqSeq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
-    try {
-      const idx = await portalKbService.listDocuments(activeWorkspaceId);
-      if (reqSeq !== fetchSeqRef.current) return;
-      setDocuments(idx.documents);
+    await fetchDocumentsAsync();
+  }, [currentUser, activeWorkspaceId, fetchDocumentsAsync]);
 
-      const storedDocs = idx.documents.filter(
-        (d) => (d.state || "").toUpperCase() === "STORED"
-      );
-      if (storedDocs.length === 0) {
-        setLastErrorsByDocId({});
-        return;
-      }
-
-      const manifests = await Promise.all(
-        storedDocs.map((d) =>
-          portalKbService
-            .getDocument(activeWorkspaceId, d.doc_id)
-            .catch(() => null)
-        )
-      );
-      if (reqSeq !== fetchSeqRef.current) return;
-
-      const nextErrors: Record<string, DocumentError> = {};
-      for (const manifest of manifests) {
-        if (manifest && manifest.last_error) {
-          nextErrors[manifest.doc_id] = manifest.last_error;
-        }
-      }
-      setLastErrorsByDocId(nextErrors);
-    } catch (err: unknown) {
-      if (reqSeq !== fetchSeqRef.current) return;
-      setError(
-        err instanceof Error ? err.message : "Không thể tải danh sách tài liệu"
-      );
-    } finally {
-      if (reqSeq === fetchSeqRef.current) {
-        setLoading(false);
-      }
+  const docsFetchKey =
+    currentUser && currentUser.role === "owner" && activeWorkspaceId
+      ? `${currentUser.user_id}:${activeWorkspaceId}`
+      : "";
+  const [prevDocsFetchKey, setPrevDocsFetchKey] = useState(docsFetchKey);
+  if (prevDocsFetchKey !== docsFetchKey) {
+    setPrevDocsFetchKey(docsFetchKey);
+    if (docsFetchKey) {
+      setLoading(true);
+      setError(null);
     }
-  }, [currentUser, activeWorkspaceId]);
+  }
 
   useEffect(() => {
-    fetchDocuments();
-  }, [fetchDocuments]);
+    if (!docsFetchKey) return;
+    void fetchDocumentsAsync();
+  }, [docsFetchKey, fetchDocumentsAsync]);
 
   const getActiveSessionEvents = useCallback((): OperationEvent[] => {
     const active: OperationEvent[] = [];
@@ -475,19 +518,28 @@ function PortalPageContent() {
   // Real-time SSE subscription to workspace operation events
   const currentUserId = currentUser?.user_id || "";
   const currentUserRole = currentUser?.role || "";
+  const sseSessionKey =
+    currentUserId && currentUserRole === "owner" && activeWorkspaceId
+      ? `${currentUserId}:${activeWorkspaceId}`
+      : "";
+  const [prevSseSessionKey, setPrevSseSessionKey] = useState(sseSessionKey);
+  if (prevSseSessionKey !== sseSessionKey) {
+    setPrevSseSessionKey(sseSessionKey);
+    if (sseSessionKey) {
+      setLatestOpsByDocId({});
+      setLastErrorsByDocId({});
+      setTrackedOpIds([]);
+      setActiveOpBanner(null);
+      clearAlertToasts();
+      setSseConnected(false);
+    }
+  }
 
   useEffect(() => {
     if (!currentUserId || currentUserRole !== "owner" || !activeWorkspaceId) {
       return;
     }
 
-    // Reset per-workspace runtime caches cleanly
-    setLatestOpsByDocId({});
-    setLastErrorsByDocId({});
-    setTrackedOpIds([]);
-    setActiveOpBanner(null);
-    clearAlertToasts();
-    setSseConnected(false);
     sessionActiveOpsRef.current.clear();
     notifiedTerminalOpsRef.current.clear();
     latestEventsByOpIdRef.current.clear();
@@ -545,7 +597,7 @@ function PortalPageContent() {
       }
       controller.abort();
     };
-  }, [currentUserId, currentUserRole, activeWorkspaceId, clearAlertToasts]);
+  }, [currentUserId, currentUserRole, activeWorkspaceId]);
 
   // Fallback polling ONLY while there are actively tracked in-flight operations AND SSE is not healthy
   useEffect(() => {

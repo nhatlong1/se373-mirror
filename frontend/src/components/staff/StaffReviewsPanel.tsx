@@ -135,6 +135,18 @@ export function StaffReviewsPanel({
 
   const status: ReviewStatus | "" = tab === "pending" ? "pending" : "";
 
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (prevWorkspaceId !== workspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    setPage(1);
+    setItems([]);
+    setTotal(0);
+    setDrafts({});
+    setNotes({});
+    setError(null);
+    setIsLoading(true);
+  }
+
   const handleTabChange = (nextTab: ReviewFilter) => {
     if (nextTab === tab) return;
     reqSeqRef.current += 1;
@@ -156,75 +168,70 @@ export function StaffReviewsPanel({
     reqSeqRef.current += 1;
     etagRef.current = null;
     hasErrorRef.current = false;
-    setPage(1);
-    setItems([]);
-    setTotal(0);
-    setDrafts({});
-    setNotes({});
-    setError(null);
-    setIsLoading(true);
   }, [workspaceId]);
 
   const load = useCallback(
-    async (options?: { ignoreEtag?: boolean }) => {
+    (options?: { ignoreEtag?: boolean }) => {
       const seq = ++reqSeqRef.current;
       const offset = (page - 1) * PAGE_SIZE;
       const ifNoneMatch = options?.ignoreEtag ? null : etagRef.current;
-      try {
-        const result = await staffReviewService.list(workspaceId, status, {
+      return staffReviewService
+        .list(workspaceId, status, {
           limit: PAGE_SIZE,
           offset,
           ifNoneMatch,
-        });
-        if (seq !== reqSeqRef.current) return;
-        if (result.notModified) {
-          if (result.etag) {
-            etagRef.current = result.etag;
+        })
+        .then((result) => {
+          if (seq !== reqSeqRef.current) return;
+          if (result.notModified) {
+            if (result.etag) {
+              etagRef.current = result.etag;
+            }
+            if (hasErrorRef.current) {
+              hasErrorRef.current = false;
+              setError(null);
+            }
+            return;
+          }
+          etagRef.current = result.etag;
+          const serverTotalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+          if (page > serverTotalPages) {
+            etagRef.current = null;
+            setTotal(result.total);
+            onPendingCountChange?.(result.pendingCount);
+            setPage(serverTotalPages);
+            return;
           }
           if (hasErrorRef.current) {
             hasErrorRef.current = false;
             setError(null);
           }
-          return;
-        }
-        etagRef.current = result.etag;
-        const serverTotalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
-        if (page > serverTotalPages) {
-          etagRef.current = null;
+          setItems(result.items);
           setTotal(result.total);
-          onPendingCountChange?.(result.pendingCount);
-          setPage(serverTotalPages);
-          return;
-        }
-        if (hasErrorRef.current) {
-          hasErrorRef.current = false;
-          setError(null);
-        }
-        setItems(result.items);
-        setTotal(result.total);
-        setDrafts((prev) => {
-          let needsUpdate = false;
-          for (const r of result.items) {
-            if (prev[r.review_id] === undefined) {
-              needsUpdate = true;
-              break;
+          setDrafts((prev) => {
+            let needsUpdate = false;
+            for (const r of result.items) {
+              if (prev[r.review_id] === undefined) {
+                needsUpdate = true;
+                break;
+              }
             }
-          }
-          if (!needsUpdate) return prev;
-          const next = { ...prev };
-          for (const r of result.items) {
-            if (next[r.review_id] === undefined) next[r.review_id] = r.draft_reply;
-          }
-          return next;
+            if (!needsUpdate) return prev;
+            const next = { ...prev };
+            for (const r of result.items) {
+              if (next[r.review_id] === undefined) next[r.review_id] = r.draft_reply;
+            }
+            return next;
+          });
+          onPendingCountChange?.(result.pendingCount);
+          setIsLoading((prev) => (prev ? false : prev));
+        })
+        .catch((err: unknown) => {
+          if (seq !== reqSeqRef.current) return;
+          hasErrorRef.current = true;
+          setError(err instanceof Error ? err.message : String(err));
+          setIsLoading((prev) => (prev ? false : prev));
         });
-        onPendingCountChange?.(result.pendingCount);
-        setIsLoading((prev) => (prev ? false : prev));
-      } catch (err: unknown) {
-        if (seq !== reqSeqRef.current) return;
-        hasErrorRef.current = true;
-        setError(err instanceof Error ? err.message : String(err));
-        setIsLoading((prev) => (prev ? false : prev));
-      }
     },
     [workspaceId, status, page, onPendingCountChange]
   );
@@ -235,7 +242,10 @@ export function StaffReviewsPanel({
     etagRef.current = null;
     void load();
     const timer = setInterval(() => void load(), 5000);
-    return () => clearInterval(timer);
+    return () => {
+      reqSeqRef.current += 1;
+      clearInterval(timer);
+    };
   }, [load]);
 
   const filteredItems = useMemo(() => {

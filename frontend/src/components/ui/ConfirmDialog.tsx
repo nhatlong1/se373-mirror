@@ -39,8 +39,17 @@ export interface ConfirmDialogProps {
  * closes on `Escape` and backdrop click (unless `busy`), locks body scroll while
  * open, and renders an opaque `bg-surface` panel using semantic design tokens.
  */
-export function ConfirmDialog({
-  isOpen,
+export function ConfirmDialog(props: ConfirmDialogProps) {
+  if (!props.isOpen) return null;
+  return (
+    <ConfirmDialogContent
+      key={props.requireTypedMatch ?? "__default__"}
+      {...props}
+    />
+  );
+}
+
+function ConfirmDialogContent({
   title,
   description,
   impact,
@@ -66,29 +75,20 @@ export function ConfirmDialog({
   const descriptionId = useId();
   const inputId = useId();
 
-  useEffect(() => {
-    if (!isOpen) {
-      setTypedValue("");
-    }
-  }, [isOpen, requireTypedMatch]);
-
   // Lock body scroll while the dialog is open (matches SlideDrawer).
   useEffect(() => {
-    if (!isOpen) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = previous;
     };
-  }, [isOpen]);
+  }, []);
 
   useFocusTrap(dialogRef, {
-    isActive: isOpen,
+    isActive: true,
     initialFocusRef: requireTypedMatch ? inputRef : cancelButtonRef,
     onEscape: busy ? undefined : onCancel,
   });
-
-  if (!isOpen) return null;
 
   const isMatchValid =
     requireTypedMatch === undefined || typedValue.trim() === requireTypedMatch;

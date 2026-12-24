@@ -19,7 +19,20 @@ interface DocumentEditorModalProps {
   onSaveSuccess: (handle: OperationHandle) => void;
 }
 
-export function DocumentEditorModal({
+export function DocumentEditorModal(props: DocumentEditorModalProps) {
+  if (!props.isOpen || !props.docId) return null;
+  const baseVersion = props.activeVersion > 0 ? props.activeVersion : props.latestVersion || 1;
+  return (
+    <DocumentEditorModalContent
+      key={`${props.workspaceId}:${props.docId}:${baseVersion}`}
+      {...props}
+      docId={props.docId}
+      baseVersion={baseVersion}
+    />
+  );
+}
+
+function DocumentEditorModalContent({
   isOpen,
   onClose,
   workspaceId,
@@ -28,31 +41,19 @@ export function DocumentEditorModal({
   latestVersion,
   ownerUsername,
   onSaveSuccess,
-}: DocumentEditorModalProps) {
+  baseVersion,
+}: DocumentEditorModalProps & { docId: string; baseVersion: number }) {
   const textareaId = useId();
   const [content, setContent] = useState("");
   const [initialContent, setInitialContent] = useState("");
   const [loading, setLoading] = useState(false);
-  const [fetching, setFetching] = useState(false);
+  const [fetching, setFetching] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const baseVersion = activeVersion > 0 ? activeVersion : latestVersion || 1;
-
   useEffect(() => {
-    if (!isOpen || !docId) {
-      if (closeTimerRef.current !== null) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      return;
-    }
-
     let cancelled = false;
-    setError(null);
-    setInfoMsg(null);
-    setFetching(true);
     portalKbService
       .readVersionContent(workspaceId, docId, baseVersion)
       .then((text) => {
@@ -81,9 +82,7 @@ export function DocumentEditorModal({
         closeTimerRef.current = null;
       }
     };
-  }, [isOpen, docId, baseVersion, workspaceId]);
-
-  if (!isOpen || !docId) return null;
+  }, [docId, baseVersion, workspaceId]);
 
   const nextVersion = Math.max(activeVersion, latestVersion) + 1;
 

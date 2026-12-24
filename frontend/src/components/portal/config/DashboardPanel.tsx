@@ -515,15 +515,21 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
 
   const [drawerView, setDrawerView] = useState<DashboardDrawerView | null>(null);
   const [lastDrawerView, setLastDrawerView] = useState<DashboardDrawerView>("intents");
-  useEffect(() => {
-    if (drawerView) setLastDrawerView(drawerView);
-  }, [drawerView]);
+  if (drawerView && drawerView !== lastDrawerView) {
+    setLastDrawerView(drawerView);
+  }
   const displayView = drawerView ?? lastDrawerView;
+
+  const queryKey = `${workspaceId}:${days}:${reload}`;
+  const [prevQueryKey, setPrevQueryKey] = useState(queryKey);
+  if (prevQueryKey !== queryKey) {
+    setPrevQueryKey(queryKey);
+    setLoading(true);
+    setError(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     portalConfigService
       .getDashboard(workspaceId, days)
       .then((d) => !cancelled && setData(d))

@@ -59,34 +59,49 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
     setChecks(v.last_check_at ? { ok: Boolean(v.last_check_ok), at: v.last_check_at, list: v.last_checks } : null);
   }, []);
 
-  const loadFanpage = useCallback(async () => {
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (prevWorkspaceId !== workspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    setView(null);
+    setLoadError(null);
+    setNotice(null);
+    setSelfTest(null);
+    setLoading(true);
+  }
+
+  const fetchFanpage = useCallback(() => {
     const reqId = ++reqSeqRef.current;
+    return portalConfigService
+      .getFanpage(workspaceId)
+      .then((v) => {
+        if (reqId !== reqSeqRef.current) return;
+        apply(v);
+        setLoadError(null);
+      })
+      .catch((e: unknown) => {
+        if (reqId !== reqSeqRef.current) return;
+        setLoadError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (reqId === reqSeqRef.current) {
+          setLoading(false);
+        }
+      });
+  }, [workspaceId, apply]);
+
+  const loadFanpage = useCallback(async () => {
     setLoading(true);
     setNotice(null);
     setSelfTest(null);
-    try {
-      const v = await portalConfigService.getFanpage(workspaceId);
-      if (reqId !== reqSeqRef.current) return;
-      apply(v);
-      setLoadError(null);
-    } catch (e: unknown) {
-      if (reqId !== reqSeqRef.current) return;
-      setLoadError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (reqId === reqSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [workspaceId, apply]);
+    await fetchFanpage();
+  }, [fetchFanpage]);
 
   useEffect(() => {
-    setView(null);
-    setLoadError(null);
-    loadFanpage();
+    void fetchFanpage();
     return () => {
       reqSeqRef.current += 1;
     };
-  }, [loadFanpage]);
+  }, [fetchFanpage]);
 
   const run = useCallback(async (name: string, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(name);

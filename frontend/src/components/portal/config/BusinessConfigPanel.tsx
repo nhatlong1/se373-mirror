@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { authService } from "@/services/authService";
@@ -28,6 +29,7 @@ function phoneError(value: string | null): string | undefined {
 }
 
 export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
+  const router = useRouter();
   const [form, setForm] = useState<BusinessConfigView | null>(null);
   const [savedForm, setSavedForm] = useState<BusinessConfigView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,9 +41,22 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [apiView, setApiView] = useState<BusinessApiView | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
-  const [apiLoading, setApiLoading] = useState(false);
+  const [apiLoading, setApiLoading] = useState(true);
   const businessReqRef = useRef(0);
   const apiReqRef = useRef(0);
+
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (prevWorkspaceId !== workspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    setForm(null);
+    setSavedForm(null);
+    setLoadError(null);
+    setNotice(null);
+    setLoading(true);
+    setApiView(null);
+    setApiError(null);
+    setApiLoading(true);
+  }
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
   const reloadBusiness = useCallback(async () => {
@@ -50,59 +65,68 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     setSavedForm(cfg);
   }, [workspaceId]);
 
-  const loadBusiness = useCallback(async () => {
+  const fetchBusiness = useCallback(() => {
     const reqId = ++businessReqRef.current;
+    return portalConfigService
+      .getBusiness(workspaceId)
+      .then((cfg) => {
+        if (reqId !== businessReqRef.current) return;
+        setForm(cfg);
+        setSavedForm(cfg);
+        setLoadError(null);
+      })
+      .catch((e: unknown) => {
+        if (reqId !== businessReqRef.current) return;
+        setLoadError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (reqId === businessReqRef.current) {
+          setLoading(false);
+        }
+      });
+  }, [workspaceId]);
+
+  const loadBusiness = useCallback(async () => {
     setLoading(true);
     setNotice(null);
-    try {
-      const cfg = await portalConfigService.getBusiness(workspaceId);
-      if (reqId !== businessReqRef.current) return;
-      setForm(cfg);
-      setSavedForm(cfg);
-      setLoadError(null);
-    } catch (e: unknown) {
-      if (reqId !== businessReqRef.current) return;
-      setLoadError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (reqId === businessReqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [workspaceId]);
+    await fetchBusiness();
+  }, [fetchBusiness]);
 
   // The Business API block is independent: a failure or retry here must not block or clear the main form.
-  const loadBusinessApi = useCallback(async () => {
+  const fetchBusinessApi = useCallback(() => {
     const reqId = ++apiReqRef.current;
-    setApiLoading(true);
-    try {
-      const v = await portalConfigService.getBusinessApi(workspaceId);
-      if (reqId !== apiReqRef.current) return;
-      setApiView(v);
-      setApiError(null);
-    } catch (e: unknown) {
-      if (reqId !== apiReqRef.current) return;
-      setApiView(null);
-      setApiError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (reqId === apiReqRef.current) {
-        setApiLoading(false);
-      }
-    }
+    return portalConfigService
+      .getBusinessApi(workspaceId)
+      .then((v) => {
+        if (reqId !== apiReqRef.current) return;
+        setApiView(v);
+        setApiError(null);
+      })
+      .catch((e: unknown) => {
+        if (reqId !== apiReqRef.current) return;
+        setApiView(null);
+        setApiError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (reqId === apiReqRef.current) {
+          setApiLoading(false);
+        }
+      });
   }, [workspaceId]);
 
+  const loadBusinessApi = useCallback(async () => {
+    setApiLoading(true);
+    await fetchBusinessApi();
+  }, [fetchBusinessApi]);
+
   useEffect(() => {
-    setForm(null);
-    setSavedForm(null);
-    setLoadError(null);
-    setApiView(null);
-    setApiError(null);
-    loadBusiness();
-    loadBusinessApi();
+    void fetchBusiness();
+    void fetchBusinessApi();
     return () => {
       businessReqRef.current += 1;
       apiReqRef.current += 1;
     };
-  }, [loadBusiness, loadBusinessApi]);
+  }, [fetchBusiness, fetchBusinessApi]);
 
   const errors = useMemo(() => {
     if (!form) return {};
@@ -198,9 +222,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     setDeleteError(null);
     try {
       await authService.deleteWorkspace(workspaceId);
-      if (typeof window !== "undefined") {
-        window.location.href = "/portal";
-      }
+      router.push("/portal");
     } catch (e: unknown) {
       setDeleteError(e instanceof Error ? e.message : String(e));
       setDeleting(false);

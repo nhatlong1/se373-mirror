@@ -47,8 +47,24 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => authService.listSessions())
+      .then((list) => {
+        if (!cancelled) setSessions(list);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : SESSION_UI_TEXT.ERROR);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleRevoke = async () => {
     setRevoking(true);
