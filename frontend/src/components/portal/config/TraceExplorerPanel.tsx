@@ -10,7 +10,7 @@ import {
   TraceRunSummary,
 } from "@/types/portalConfig";
 import { TraceRunDetail, TraceFlagBadges } from "./TraceRunDetail";
-import { LoadingRow, Notice, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
+import { ErrorRetryState, LoadingRow, Panel, StatusPill, formatNumber, formatUsd, inputClass } from "./shared";
 import { cn } from "@/utils";
 
 function parseTs(iso: string): number {
@@ -132,6 +132,7 @@ export function TraceExplorerPanel({
 }: TraceExplorerPanelProps) {
   const [runs, setRuns] = useState<TraceRunSummary[] | null>(null);
   const [total, setTotal] = useState(0);
+  const [loadingList, setLoadingList] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
@@ -145,21 +146,38 @@ export function TraceExplorerPanel({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const listReqRef = useRef(0);
+  const detailReqRef = useRef(0);
 
   const load = useCallback(() => {
-    setError(null);
+    const reqId = ++listReqRef.current;
+    setLoadingList(true);
     client
       .listTraces(workspaceId, { q: query || undefined, conversationId: conversation || undefined })
       .then((res) => {
+        if (reqId !== listReqRef.current) return;
         setRuns(res.runs);
         setTotal(res.total);
+        setError(null);
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        if (reqId !== listReqRef.current) return;
+        setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (reqId === listReqRef.current) {
+          setLoadingList(false);
+        }
+      });
   }, [workspaceId, query, conversation, client]);
 
   useEffect(() => {
     setRuns(null);
+    setError(null);
     load();
+    return () => {
+      listReqRef.current += 1;
+    };
   }, [load]);
 
   useEffect(() => {
@@ -169,6 +187,7 @@ export function TraceExplorerPanel({
   useEffect(() => {
     setSelected(null);
     setDetail(null);
+    setDetailError(null);
     setConversation("");
     setDay("");
     setPage(1);
@@ -179,21 +198,37 @@ export function TraceExplorerPanel({
     setPage(1);
   }, [query, day, conversation, pageSize]);
 
-  useEffect(() => {
+  const loadDetail = useCallback(() => {
     if (!selected) return;
-    let cancelled = false;
+    const reqId = ++detailReqRef.current;
     setLoadingDetail(true);
-    setDetailError(null);
-    setDetail(null);
     client
       .getTrace(workspaceId, selected)
-      .then((d) => !cancelled && setDetail(d))
-      .catch((e: unknown) => !cancelled && setDetailError(e instanceof Error ? e.message : String(e)))
-      .finally(() => !cancelled && setLoadingDetail(false));
-    return () => {
-      cancelled = true;
-    };
+      .then((d) => {
+        if (reqId !== detailReqRef.current) return;
+        setDetail(d);
+        setDetailError(null);
+      })
+      .catch((e: unknown) => {
+        if (reqId !== detailReqRef.current) return;
+        setDetailError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (reqId === detailReqRef.current) {
+          setLoadingDetail(false);
+        }
+      });
   }, [workspaceId, selected, client]);
+
+  useEffect(() => {
+    if (!selected) return;
+    setDetail(null);
+    setDetailError(null);
+    loadDetail();
+    return () => {
+      detailReqRef.current += 1;
+    };
+  }, [selected, loadDetail]);
 
   const days = useMemo(() => [...new Set((runs ?? []).map((r) => localDate(r.timestamp)))], [runs]);
 
@@ -240,6 +275,14 @@ export function TraceExplorerPanel({
   const rangeStart = conversations.length === 0 ? 0 : startIdx + 1;
   const rangeEnd = Math.min(startIdx + pageSize, conversations.length);
   const selectedInList = selected && (runs ?? []).some((r) => r.run_id === selected);
+
+  const hasActiveFilters = Boolean(query || q.trim() || day || conversation);
+  const resetFilters = () => {
+    setQ("");
+    setQuery("");
+    setDay("");
+    setConversation("");
+  };
 
   const handleSelectRun = (runId: string) => {
     setSelected(runId);
@@ -297,13 +340,30 @@ export function TraceExplorerPanel({
         </div>
       )}
 
-      {error && <Notice kind="error">{error}</Notice>}
+      {error && (
+        <ErrorRetryState
+          title="Không thể tải danh sách tiến trình"
+          message={error}
+          onRetry={load}
+          retrying={loadingList}
+          className={runs !== null ? "mb-4" : undefined}
+        />
+      )}
 
-      {runs === null ? (
+      {!error && runs === null ? (
         <LoadingRow />
-      ) : conversations.length === 0 ? (
-        <div className="py-10 text-center text-xs text-ink-mute">Chưa có hội thoại nào khớp.</div>
-      ) : (
+      ) : runs !== null && conversations.length === 0 ? (
+        <div className="space-y-3 py-10 text-center text-xs text-ink-mute">
+          <div>Chưa có hội thoại nào khớp.</div>
+          {hasActiveFilters && (
+            <div>
+              <Button variant="outline" size="sm" onClick={resetFilters}>
+                Xóa bộ lọc
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : runs !== null ? (
         <>
           <div className="mb-2 text-[11px] text-ink-mute tabular-nums">
             {formatNumber(conversations.length)} hội thoại · {formatNumber(visibleRuns)} / {formatNumber(total)} lượt
@@ -482,7 +542,7 @@ export function TraceExplorerPanel({
             </div>
           </div>
         </>
-      )}
+      ) : null}
 
       {selected && (
         <div ref={detailRef} className="mt-4 min-w-0 rounded-xl border border-edgeHair bg-surface p-4">
@@ -496,10 +556,15 @@ export function TraceExplorerPanel({
               Đóng
             </button>
           </div>
-          {loadingDetail && !detail ? (
+          {detailError ? (
+            <ErrorRetryState
+              title="Không thể tải chi tiết lượt trả lời"
+              message={detailError}
+              onRetry={loadDetail}
+              retrying={loadingDetail}
+            />
+          ) : loadingDetail && !detail ? (
             <LoadingRow />
-          ) : detailError ? (
-            <Notice kind="error">{detailError}</Notice>
           ) : detail ? (
             <TraceRunDetail detail={detail} />
           ) : null}

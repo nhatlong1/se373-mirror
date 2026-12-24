@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { UI_TEXT } from "@/config/constants";
 import { portalConfigService } from "@/services/portalConfigService";
 import { AssistantConfig, WidgetThemeMode } from "@/types/portalConfig";
-import { Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { ErrorRetryState, Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const MAX_GREETING = 300;
@@ -42,27 +42,41 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [savedForm, setSavedForm] = useState<AssistantConfig | null>(null);
   const [hours, setHours] = useState(splitHours(null));
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const reqSeqRef = useRef(0);
 
-  useEffect(() => {
-    let cancelled = false;
+  const loadAssistant = useCallback(async () => {
+    const reqId = ++reqSeqRef.current;
     setLoading(true);
     setNotice(null);
-    portalConfigService
-      .getAssistant(workspaceId)
-      .then((cfg) => {
-        if (cancelled) return;
-        setForm(cfg);
-        setSavedForm(cfg);
-        setHours(splitHours(cfg.staff_hours));
-      })
-      .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const cfg = await portalConfigService.getAssistant(workspaceId);
+      if (reqId !== reqSeqRef.current) return;
+      setForm(cfg);
+      setSavedForm(cfg);
+      setHours(splitHours(cfg.staff_hours));
+      setLoadError(null);
+    } catch (e: unknown) {
+      if (reqId !== reqSeqRef.current) return;
+      setLoadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === reqSeqRef.current) {
+        setLoading(false);
+      }
+    }
   }, [workspaceId]);
+
+  useEffect(() => {
+    setForm(null);
+    setSavedForm(null);
+    setLoadError(null);
+    loadAssistant();
+    return () => {
+      reqSeqRef.current += 1;
+    };
+  }, [loadAssistant]);
 
   const errors = useMemo(() => {
     if (!form) return {};
@@ -133,8 +147,17 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
     reset,
   });
 
-  if (loading) return <LoadingRow />;
-  if (!form) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
+  if (loading && !form && !loadError) return <LoadingRow />;
+  if (!form) {
+    return loadError ? (
+      <ErrorRetryState
+        title="Không thể tải cấu hình trợ lý"
+        message={loadError}
+        onRetry={loadAssistant}
+        retrying={loading}
+      />
+    ) : null;
+  }
 
   const update = (patch: Partial<AssistantConfig>) => setForm({ ...form, ...patch });
 
