@@ -54,10 +54,16 @@ export function SlideDrawer({
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const titleId = useId();
 
-  // Mount / enter / exit state machine.
+  if (isOpen && !mounted) {
+    setMounted(true);
+  }
+  if (!isOpen && entered) {
+    setEntered(false);
+  }
+
+  // Mount / enter / exit state machine (async animation frames & exit timer only).
   useEffect(() => {
     if (isOpen) {
-      setMounted(true);
       let raf1 = 0;
       let raf2 = 0;
       raf1 = requestAnimationFrame(() => {
@@ -69,7 +75,6 @@ export function SlideDrawer({
       };
     }
 
-    setEntered(false);
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;

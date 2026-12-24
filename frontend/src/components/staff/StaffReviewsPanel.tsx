@@ -130,45 +130,60 @@ export function StaffReviewsPanel({
   const reqSeqRef = useRef(0);
 
   const status: ReviewStatus | "" = tab === "pending" ? "pending" : "";
-
-  const load = useCallback(async () => {
-    const seq = ++reqSeqRef.current;
-    setError(null);
-    try {
-      const list = await staffReviewService.list(workspaceId, status);
-      if (seq !== reqSeqRef.current) return;
-      setItems(list);
-      setDrafts((prev) => {
-        const next = { ...prev };
-        for (const r of list) if (next[r.review_id] === undefined) next[r.review_id] = r.draft_reply;
-        return next;
-      });
-      onPendingCountChange?.(
-        status === "pending"
-          ? list.length
-          : list.filter((r) => r.status === "pending").length
-      );
-    } catch (err: unknown) {
-      if (seq !== reqSeqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (seq === reqSeqRef.current) setIsLoading(false);
-    }
-  }, [workspaceId, status, onPendingCountChange]);
-
-  // Reset everything when the workspace or filter changes, then load + poll.
-  useEffect(() => {
-    reqSeqRef.current += 1;
+  const queryKey = `${workspaceId}:${status}`;
+  const [prevQueryKey, setPrevQueryKey] = useState(queryKey);
+  if (prevQueryKey !== queryKey) {
+    setPrevQueryKey(queryKey);
     setPage(1);
     setItems([]);
     setDrafts({});
     setNotes({});
     setError(null);
     setIsLoading(true);
-    void load();
-    const timer = setInterval(() => void load(), 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+  }
+
+  const fetchList = useCallback(() => {
+    const seq = ++reqSeqRef.current;
+    return staffReviewService
+      .list(workspaceId, status)
+      .then((list) => {
+        if (seq !== reqSeqRef.current) return;
+        setError(null);
+        setItems(list);
+        setDrafts((prev) => {
+          const next = { ...prev };
+          for (const r of list) if (next[r.review_id] === undefined) next[r.review_id] = r.draft_reply;
+          return next;
+        });
+        onPendingCountChange?.(
+          status === "pending"
+            ? list.length
+            : list.filter((r) => r.status === "pending").length
+        );
+      })
+      .catch((err: unknown) => {
+        if (seq !== reqSeqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (seq === reqSeqRef.current) setIsLoading(false);
+      });
+  }, [workspaceId, status, onPendingCountChange]);
+
+  const load = useCallback(async () => {
+    setError(null);
+    await fetchList();
+  }, [fetchList]);
+
+  // Load + poll whenever the workspace or filter changes.
+  useEffect(() => {
+    void fetchList();
+    const timer = setInterval(() => void fetchList(), 5000);
+    return () => {
+      reqSeqRef.current += 1;
+      clearInterval(timer);
+    };
+  }, [fetchList]);
 
   const filteredItems = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();

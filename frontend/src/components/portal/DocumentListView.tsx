@@ -381,14 +381,6 @@ export function DocumentListView({
   const startIndex = (safePage - 1) * pageSize;
   const pageDocs = filteredDocs.slice(startIndex, startIndex + pageSize);
 
-  useEffect(() => {
-    setPage(1);
-  }, [searchTerm, formatFilter, statusFilter, pageSize]);
-
-  useEffect(() => {
-    if (page > totalPages) setPage(totalPages);
-  }, [page, totalPages]);
-
   return (
     <div className="space-y-4">
       {/* Control bar */}
@@ -398,7 +390,10 @@ export function DocumentListView({
             <input
               type="text"
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setPage(1);
+              }}
               placeholder="Tìm kiếm tài liệu theo tên..."
               aria-label="Tìm kiếm tài liệu theo tên"
               className={`${PANE_FIELD} w-full cursor-text pl-8 pr-3`}
@@ -407,7 +402,10 @@ export function DocumentListView({
           </div>
           <select
             value={formatFilter}
-            onChange={(e) => setFormatFilter(e.target.value)}
+            onChange={(e) => {
+              setFormatFilter(e.target.value);
+              setPage(1);
+            }}
             aria-label="Lọc theo định dạng tài liệu"
             className={PANE_FIELD}
           >
@@ -418,7 +416,10 @@ export function DocumentListView({
           </select>
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
             aria-label="Lọc theo trạng thái tài liệu"
             className={PANE_FIELD}
           >
@@ -813,7 +814,10 @@ export function DocumentListView({
                   <span>Số dòng</span>
                   <select
                     value={pageSize}
-                    onChange={(e) => setPageSize(Number(e.target.value))}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setPage(1);
+                    }}
                     className={PANE_FIELD}
                   >
                     {[10, 25, 50, 100].map((n) => (

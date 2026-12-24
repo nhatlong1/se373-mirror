@@ -45,6 +45,14 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
     { type: "lock" | "remove"; member: StaffMember } | null
   >(null);
 
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (prevWorkspaceId !== workspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    setStaff([]);
+    setError(null);
+    setLoading(true);
+  }
+
   const loadStaff = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -59,8 +67,29 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
   }, [workspaceId]);
 
   useEffect(() => {
-    void loadStaff();
-  }, [loadStaff]);
+    let cancelled = false;
+    portalConfigService
+      .listStaff(workspaceId)
+      .then((res) => {
+        if (!cancelled) {
+          setStaff(res.staff || []);
+          setError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Không tải được danh sách nhân viên.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { ChatCitation, ChatMessage, ChatRequestPayload, MessageSender, QuickMenuItem } from "@/types";
 import { ENV } from "@/config/env";
 import {
@@ -31,6 +31,7 @@ export interface QueuedMessage {
 }
 
 const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
+const emptySubscribe = () => () => {};
 
 interface CreateMessageExtras {
   status?: ChatMessage["status"];
@@ -223,7 +224,59 @@ export function useChat({
     resetMutationStateRef.current = sendMessageMutation.reset;
   }, [sendMessageMutation.reset]);
 
-  // W3: Khôi phục phiên cũ khi tải lại (reload), hoặc tạo phiên mới kèm lời chào đầu.
+  const isHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const sessionBootstrapKey = isHydrated
+    ? JSON.stringify([
+        resolvedWorkspaceId,
+        initialSessionId ?? "",
+        initialSessionToken ?? "",
+        initialSessionExpiresAt ?? "",
+        publicKey ?? "",
+        hostDomain ?? "",
+        overrideKey,
+      ])
+    : "";
+  const [prevSessionBootstrapKey, setPrevSessionBootstrapKey] = useState("");
+  if (sessionBootstrapKey && prevSessionBootstrapKey !== sessionBootstrapKey) {
+    setPrevSessionBootstrapKey(sessionBootstrapKey);
+    const existingAuth = chatService.getWidgetSession(resolvedWorkspaceId);
+    const saved = loadChatSession(resolvedWorkspaceId);
+
+    if (saved && existingAuth && saved.sessionId === existingAuth.sessionId) {
+      setSessionId(saved.sessionId);
+      setMessages(saved.messages);
+      setIsOpen(saved.isOpen);
+      setPendingReviews(saved.pendingReviews ?? []);
+      setUnreadCount(saved.unreadCount ?? 0);
+      setIsRestoredSession(true);
+      setIsReady(true);
+    } else if (saved && (!initialSessionId || saved.sessionId === initialSessionId)) {
+      const resolvedSid = existingAuth?.sessionId || initialSessionId || saved.sessionId;
+      setSessionId(resolvedSid);
+      setMessages(saved.messages);
+      setIsOpen(saved.isOpen);
+      setPendingReviews(saved.pendingReviews ?? []);
+      setUnreadCount(saved.unreadCount ?? 0);
+      setIsRestoredSession(true);
+      setIsReady(true);
+    } else {
+      const newId = existingAuth?.sessionId || initialSessionId || createId();
+      const welcome = createMessage("agent", buildWelcomeMessage(workspace));
+      setSessionId(newId);
+      setMessages([welcome]);
+      setIsOpen(false);
+      setPendingReviews([]);
+      setUnreadCount(0);
+      setIsRestoredSession(Boolean(initialSessionId));
+      setIsReady(true);
+    }
+  }
+
+  // W3: Đăng ký bootstrap và đồng bộ token phiên widget từ host/embed.
   useEffect(() => {
     chatService.registerWidgetBootstrap(resolvedWorkspaceId, {
       publicKey: publicKey || workspace.publicKey,
@@ -234,14 +287,6 @@ export function useChat({
     const saved = loadChatSession(resolvedWorkspaceId);
 
     if (saved && existingAuth && saved.sessionId === existingAuth.sessionId) {
-      setSessionId(saved.sessionId);
-      setMessages(saved.messages);
-      isOpenRef.current = saved.isOpen;
-      setIsOpen(saved.isOpen);
-      setPendingReviews(saved.pendingReviews ?? []);
-      setUnreadCount(saved.unreadCount ?? 0);
-      setIsRestoredSession(true);
-      setIsReady(true);
       return;
     }
 
@@ -253,35 +298,6 @@ export function useChat({
         expiresAt: initialSessionExpiresAt,
       });
     }
-
-    if (saved && (!initialSessionId || saved.sessionId === initialSessionId)) {
-      const resolvedSid = existingAuth?.sessionId || initialSessionId || saved.sessionId;
-      setSessionId(resolvedSid);
-      setMessages(saved.messages);
-      isOpenRef.current = saved.isOpen;
-      setIsOpen(saved.isOpen);
-      setPendingReviews(saved.pendingReviews ?? []);
-      setUnreadCount(saved.unreadCount ?? 0);
-      setIsRestoredSession(true);
-    } else {
-      const newId = existingAuth?.sessionId || initialSessionId || createId();
-      setSessionId(newId);
-      const welcome = createMessage("agent", buildWelcomeMessage(workspace));
-      setMessages([welcome]);
-      isOpenRef.current = false;
-      setIsOpen(false);
-      setPendingReviews([]);
-      setUnreadCount(0);
-      setIsRestoredSession(Boolean(initialSessionId));
-      saveChatSession(resolvedWorkspaceId, {
-        sessionId: newId,
-        messages: [welcome],
-        isOpen: false,
-        pendingReviews: [],
-        unreadCount: 0,
-      });
-    }
-    setIsReady(true);
   }, [
     resolvedWorkspaceId,
     initialSessionId,

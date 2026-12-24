@@ -22,7 +22,17 @@ interface DocumentUploadModalProps {
   onUploadSuccess: (handle: OperationHandle) => void;
 }
 
-export function DocumentUploadModal({
+export function DocumentUploadModal(props: DocumentUploadModalProps) {
+  if (!props.isOpen) return null;
+  return (
+    <DocumentUploadModalContent
+      key={props.lockedDocId?.trim() || "__new__"}
+      {...props}
+    />
+  );
+}
+
+function DocumentUploadModalContent({
   isOpen,
   onClose,
   workspaceId,
@@ -31,7 +41,7 @@ export function DocumentUploadModal({
   onUploadSuccess,
 }: DocumentUploadModalProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [customDocId, setCustomDocId] = useState("");
+  const [customDocId, setCustomDocId] = useState(() => lockedDocId?.trim() ?? "");
   const [sourceUrl, setSourceUrl] = useState("");
   const [showQuote, setShowQuote] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
@@ -43,37 +53,6 @@ export function DocumentUploadModal({
 
   const isReplaceMode = Boolean(lockedDocId && lockedDocId.trim().length > 0);
 
-  useEffect(() => {
-    if (!isOpen) {
-      if (closeTimerRef.current !== null) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
-      setSelectedFile(null);
-      setCustomDocId("");
-      setSourceUrl("");
-      setShowQuote(true);
-      setError(null);
-      setInfoMsg(null);
-      setIsDragging(false);
-      return;
-    }
-    // Fresh cycle: seed the locked id in replace mode and clear any leftovers.
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-    setCustomDocId(lockedDocId?.trim() ?? "");
-    setSourceUrl("");
-    setShowQuote(true);
-    setSelectedFile(null);
-    setError(null);
-    setInfoMsg(null);
-    setIsDragging(false);
-  }, [isOpen, lockedDocId]);
-
   // Clean up the auto-close timer when the modal unmounts.
   useEffect(() => {
     return () => {
@@ -83,8 +62,6 @@ export function DocumentUploadModal({
       }
     };
   }, []);
-
-  if (!isOpen) return null;
 
   const validateAndSelectFile = (file: File | null) => {
     setError(null);

@@ -7,11 +7,21 @@ import { useEffect, useRef } from "react";
  */
 export function useAutoScroll<T extends HTMLElement = HTMLDivElement>(deps: unknown[] = []) {
   const ref = useRef<T>(null);
+  const prevDepsRef = useRef<unknown[] | null>(null);
 
   useEffect(() => {
+    const prev = prevDepsRef.current;
+    const unchanged =
+      prev !== null &&
+      prev.length === deps.length &&
+      deps.every((dep, index) => Object.is(dep, prev[index]));
+
+    if (unchanged) return;
+    prevDepsRef.current = [...deps];
+
     const el = ref.current;
     el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, deps);
+  });
 
   return ref;
 }

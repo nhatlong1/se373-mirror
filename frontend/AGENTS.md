@@ -29,7 +29,7 @@
 - **Styling**: Tailwind CSS 3, responsive; the widget uses a transparent canvas for iframe embedding.
 - **Package Manager**: pnpm 10.26.0 only (never npm/yarn for project dependencies).
 - Next.js 16 has breaking changes: read the matching guide in `node_modules/next/dist/docs/` before using an unfamiliar API.
-- **Linting**: `pnpm lint` runs ESLint directly (`eslint .`) using the Next.js 16 flat config in `eslint.config.mjs` (`next lint` was removed in Next.js 16).
+- **Linting**: `pnpm lint` runs ESLint directly (`eslint . --max-warnings 0`) using the Next.js 16 flat config in `eslint.config.mjs` (`next lint` was removed in Next.js 16); any warning or error fails the check, matching CI.
 - `next.config.mjs`: `agentRules: false` (stops `next dev` from appending text to this file), `devIndicators: false`.
 - Next.js 16 still renders its DevTools issues/insights toast even with `devIndicators: false`; `src/components/system/HideNextDevBadge.tsx` hides only that toast in development (the error overlay stays available).
 
@@ -89,7 +89,7 @@ Run these commands from `frontend/` before pushing to match the `frontend` job i
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm lint
+pnpm lint # runs `eslint . --max-warnings 0` (fails on any warning or error, matching CI)
 pnpm typecheck
 pnpm test
 NEXT_TELEMETRY_DISABLED=1 \

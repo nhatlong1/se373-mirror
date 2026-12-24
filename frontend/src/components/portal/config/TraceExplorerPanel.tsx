@@ -149,9 +149,56 @@ export function TraceExplorerPanel({
   const listReqRef = useRef(0);
   const detailReqRef = useRef(0);
 
-  const load = useCallback(() => {
-    const reqId = ++listReqRef.current;
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (prevWorkspaceId !== workspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    setSelected(null);
+    setDetail(null);
+    setDetailError(null);
+    setConversation("");
+    setDay("");
+    setPage(1);
+    setExpandedIds(new Set());
+  }
+
+  const [prevInitialConversation, setPrevInitialConversation] = useState(initialConversation);
+  if (prevInitialConversation !== initialConversation) {
+    setPrevInitialConversation(initialConversation);
+    setConversation(initialConversation ?? "");
+    if (initialConversation) {
+      setExpandedIds((prev) => (prev.has(initialConversation) ? prev : new Set(prev).add(initialConversation)));
+    }
+  }
+
+  const filterPageKey = `${query}\0${day}\0${conversation}\0${pageSize}`;
+  const [prevFilterPageKey, setPrevFilterPageKey] = useState(filterPageKey);
+  if (prevFilterPageKey !== filterPageKey) {
+    setPrevFilterPageKey(filterPageKey);
+    setPage(1);
+  }
+
+  const listQueryKey = `${workspaceId}\0${query}\0${conversation}`;
+  const [prevListQueryKey, setPrevListQueryKey] = useState(listQueryKey);
+  if (prevListQueryKey !== listQueryKey) {
+    setPrevListQueryKey(listQueryKey);
+    setRuns(null);
+    setError(null);
     setLoadingList(true);
+  }
+
+  const detailQueryKey = selected ? `${workspaceId}\0${selected}` : "";
+  const [prevDetailQueryKey, setPrevDetailQueryKey] = useState(detailQueryKey);
+  if (prevDetailQueryKey !== detailQueryKey) {
+    setPrevDetailQueryKey(detailQueryKey);
+    if (selected) {
+      setDetail(null);
+      setDetailError(null);
+      setLoadingDetail(true);
+    }
+  }
+
+  const fetchList = useCallback(() => {
+    const reqId = ++listReqRef.current;
     client
       .listTraces(workspaceId, { q: query || undefined, conversationId: conversation || undefined })
       .then((res) => {
@@ -159,6 +206,15 @@ export function TraceExplorerPanel({
         setRuns(res.runs);
         setTotal(res.total);
         setError(null);
+        const visible = res.runs.filter((r) => !day || localDate(r.timestamp) === day);
+        const convIds = [...new Set(visible.map((r) => r.conversation_id))];
+        if (convIds.length === 1) {
+          setExpandedIds(new Set([convIds[0]]));
+        } else if (initialConversation && convIds.includes(initialConversation)) {
+          setExpandedIds((prev) =>
+            prev.has(initialConversation) ? prev : new Set(prev).add(initialConversation)
+          );
+        }
       })
       .catch((e: unknown) => {
         if (reqId !== listReqRef.current) return;
@@ -169,39 +225,23 @@ export function TraceExplorerPanel({
           setLoadingList(false);
         }
       });
-  }, [workspaceId, query, conversation, client]);
+  }, [workspaceId, query, conversation, client, day, initialConversation]);
+
+  const load = useCallback(() => {
+    setLoadingList(true);
+    fetchList();
+  }, [fetchList]);
 
   useEffect(() => {
-    setRuns(null);
-    setError(null);
-    load();
+    fetchList();
     return () => {
       listReqRef.current += 1;
     };
-  }, [load]);
+  }, [fetchList]);
 
-  useEffect(() => {
-    setConversation(initialConversation ?? "");
-  }, [initialConversation]);
-
-  useEffect(() => {
-    setSelected(null);
-    setDetail(null);
-    setDetailError(null);
-    setConversation("");
-    setDay("");
-    setPage(1);
-    setExpandedIds(new Set());
-  }, [workspaceId]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [query, day, conversation, pageSize]);
-
-  const loadDetail = useCallback(() => {
+  const fetchDetail = useCallback(() => {
     if (!selected) return;
     const reqId = ++detailReqRef.current;
-    setLoadingDetail(true);
     client
       .getTrace(workspaceId, selected)
       .then((d) => {
@@ -220,15 +260,19 @@ export function TraceExplorerPanel({
       });
   }, [workspaceId, selected, client]);
 
+  const loadDetail = useCallback(() => {
+    if (!selected) return;
+    setLoadingDetail(true);
+    fetchDetail();
+  }, [selected, fetchDetail]);
+
   useEffect(() => {
     if (!selected) return;
-    setDetail(null);
-    setDetailError(null);
-    loadDetail();
+    fetchDetail();
     return () => {
       detailReqRef.current += 1;
     };
-  }, [selected, loadDetail]);
+  }, [selected, fetchDetail]);
 
   const days = useMemo(() => [...new Set((runs ?? []).map((r) => localDate(r.timestamp)))], [runs]);
 
@@ -243,20 +287,6 @@ export function TraceExplorerPanel({
       .map(([id, items]) => summarize(id, items))
       .sort((a, b) => parseTs(b.latestTimestamp) - parseTs(a.latestTimestamp));
   }, [runs, day]);
-
-  // Auto-expand the seeded conversation, or the single one on screen.
-  useEffect(() => {
-    if (runs === null) return;
-    if (conversations.length === 1) {
-      setExpandedIds(new Set([conversations[0].conversationId]));
-      return;
-    }
-    if (initialConversation && conversations.some((c) => c.conversationId === initialConversation)) {
-      setExpandedIds((prev) => (prev.has(initialConversation) ? prev : new Set(prev).add(initialConversation)));
-    }
-    // Only react to a freshly loaded set / new seed, not to every toggle.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runs, initialConversation]);
 
   const toggleConversation = (id: string) => {
     setExpandedIds((prev) => {

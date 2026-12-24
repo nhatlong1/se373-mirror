@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { StaffAuthGate } from "@/components/staff/StaffAuthGate";
 import { StaffReviewsPanel } from "@/components/staff/StaffReviewsPanel";
 import { TicketDetailView } from "@/components/staff/TicketDetailView";
@@ -34,27 +34,46 @@ import { cn } from "@/utils";
 
 type InboxTab = "tickets" | "reviews";
 const DESKTOP_BREAKPOINT_QUERY = "(min-width: 768px)";
+const emptySubscribe = () => () => {};
 
 function isInboxTab(value: string | null): value is InboxTab {
   return value === "tickets" || value === "reviews";
 }
 
+function getUrlInboxTab(): InboxTab | null {
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  return isInboxTab(tab) ? tab : null;
+}
+
 export default function StaffInboxPage() {
   const [auth, setAuth] = useState<{ user: User; workspaces: WorkspaceInfo[] } | null>(null);
-  const [isCheckingSession, setIsCheckingSession] = useState(true);
+  const isHydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
+  const storedUser = isHydrated ? authService.getCurrentUser() : null;
+  const hasStoredSession = Boolean(
+    storedUser && (storedUser.role === "staff" || storedUser.role === "owner")
+  );
+  const [sessionResolved, setSessionResolved] = useState(false);
 
   useEffect(() => {
-    const user = authService.getCurrentUser();
-    if (!user || (user.role !== "staff" && user.role !== "owner")) {
-      setIsCheckingSession(false);
-      return;
-    }
+    if (!hasStoredSession || !storedUser) return;
+    let cancelled = false;
     authService
       .getWorkspaces()
-      .then((workspaces) => setAuth({ user, workspaces }))
-      .catch(() => authService.clearSession())
-      .finally(() => setIsCheckingSession(false));
-  }, []);
+      .then((workspaces) => {
+        if (!cancelled) setAuth({ user: storedUser, workspaces });
+      })
+      .catch(() => {
+        if (!cancelled) authService.clearSession();
+      })
+      .finally(() => {
+        if (!cancelled) setSessionResolved(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasStoredSession, storedUser]);
+
+  const isCheckingSession = !isHydrated || (hasStoredSession && !sessionResolved);
 
   if (isCheckingSession) {
     return (
@@ -108,7 +127,9 @@ function StaffInboxContent({
 
   const tabsIdPrefix = useId();
   const [currentWorkspace, setCurrentWorkspace] = useState(initialWorkspace);
-  const [activeTab, setActiveTab] = useState<InboxTab>("tickets");
+  const [selectedTab, setSelectedTab] = useState<InboxTab | null>(null);
+  const urlTab = useSyncExternalStore(emptySubscribe, getUrlInboxTab, () => null);
+  const activeTab: InboxTab = selectedTab ?? urlTab ?? "tickets";
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
 
   // Filters
@@ -194,16 +215,8 @@ function StaffInboxContent({
     setPendingReviewCount(0);
   };
 
-  // Tab from the URL (?tab=reviews) so a section can be linked or
-  // reloaded directly. Read in an effect (not useSearchParams) to avoid the
-  // Suspense boundary Next.js requires for that hook.
-  useEffect(() => {
-    const tab = new URLSearchParams(window.location.search).get("tab");
-    if (isInboxTab(tab)) setActiveTab(tab);
-  }, []);
-
   const handleTabChange = (tab: InboxTab) => {
-    setActiveTab(tab);
+    setSelectedTab(tab);
     if (tab !== "tickets") {
       setMobileDetailOpen(false);
     }
@@ -264,85 +277,128 @@ function StaffInboxContent({
     [pendingReviewCount]
   );
 
-  // Load ticket list
-  const loadTickets = useCallback(
-    async (options?: { silent?: boolean }) => {
-      if (!currentWorkspace) return;
+  // Load ticket list (async-only core so effects never call setState synchronously)
+  const fetchTicketsAsync = useCallback(
+    (options?: { silent?: boolean }) => {
+      if (!currentWorkspace) return Promise.resolve<StaffTicketSummary[] | undefined>(undefined);
       const silent = options?.silent ?? false;
-      if (!silent) {
-        setIsLoadingList(true);
-        setErrorMessage(null);
-      }
-      try {
-        const res = await staffTicketService.listTickets(currentWorkspace, {
+      return staffTicketService
+        .listTickets(currentWorkspace, {
           status: statusFilter,
           priority: priorityFilter,
           search: searchTerm,
-        });
-        setListError(null);
-        setTickets(res.tickets);
-        setCounts(res.counts);
+        })
+        .then((res) => {
+          setListError(null);
+          setTickets(res.tickets);
+          setCounts(res.counts);
 
-        const currentSelected = selectedTicketIdRef.current;
-        const stillInList =
-          currentSelected !== null &&
-          res.tickets.some((ticket) => ticket.ticket_id === currentSelected);
-        if (!stillInList) {
-          setMobileDetailOpen(false);
-        }
-
-        // Keep the current selection when it is still in the filtered list; otherwise
-        // move to the first ticket. Using a functional update keeps `loadTickets`
-        // independent of `selectedTicketId`, so selecting a ticket does not refetch
-        // the whole queue (which caused the list to flash and re-animate).
-        setSelectedTicketId((previous) => {
-          if (previous && res.tickets.some((ticket) => ticket.ticket_id === previous)) {
-            return previous;
+          const currentSelected = selectedTicketIdRef.current;
+          const stillInList =
+            currentSelected !== null &&
+            res.tickets.some((ticket) => ticket.ticket_id === currentSelected);
+          if (!stillInList) {
+            setMobileDetailOpen(false);
           }
-          return res.tickets[0]?.ticket_id ?? null;
+
+          // Keep the current selection when it is still in the filtered list; otherwise
+          // move to the first ticket. Using a functional update keeps `loadTickets`
+          // independent of `selectedTicketId`, so selecting a ticket does not refetch
+          // the whole queue (which caused the list to flash and re-animate).
+          setSelectedTicketId((previous) => {
+            if (previous && res.tickets.some((ticket) => ticket.ticket_id === previous)) {
+              return previous;
+            }
+            return res.tickets[0]?.ticket_id ?? null;
+          });
+          if (res.tickets.length === 0) {
+            setDetailResponse(null);
+          }
+          return res.tickets;
+        })
+        .catch((err: unknown) => {
+          if (!silent) {
+            const message = err instanceof Error ? err.message : "Không thể tải danh sách ticket";
+            setListError(message);
+            setErrorMessage(message);
+          }
+          return [] as StaffTicketSummary[];
+        })
+        .finally(() => {
+          if (!silent) {
+            setIsLoadingList(false);
+          }
         });
-        if (res.tickets.length === 0) {
-          setDetailResponse(null);
-        }
-        return res.tickets;
-      } catch (err: unknown) {
-        if (!silent) {
-          const message = err instanceof Error ? err.message : "Không thể tải danh sách ticket";
-          setListError(message);
-          setErrorMessage(message);
-        }
-        return [];
-      } finally {
-        if (!silent) {
-          setIsLoadingList(false);
-        }
-      }
     },
     [currentWorkspace, statusFilter, priorityFilter, searchTerm]
   );
 
-  // Load selected ticket detail
-  const loadDetail = useCallback(
-    async (ticketId: string) => {
-      setIsLoadingDetail(true);
-      setErrorMessage(null);
-      try {
-        const data = await staffTicketService.getTicketDetail(currentWorkspace, ticketId);
-        setDetailResponse(data);
-      } catch (err: unknown) {
-        setErrorMessage(err instanceof Error ? err.message : "Không thể tải chi tiết ticket");
-        setDetailResponse(null);
-      } finally {
-        setIsLoadingDetail(false);
+  const loadTickets = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!currentWorkspace) return;
+      if (!options?.silent) {
+        setIsLoadingList(true);
+        setErrorMessage(null);
       }
+      return fetchTicketsAsync(options);
+    },
+    [currentWorkspace, fetchTicketsAsync]
+  );
+
+  const ticketListKey = currentWorkspace
+    ? `${currentWorkspace}\0${statusFilter ?? ""}\0${priorityFilter ?? ""}\0${searchTerm}`
+    : "";
+  const [prevTicketListKey, setPrevTicketListKey] = useState("");
+  if (ticketListKey && prevTicketListKey !== ticketListKey) {
+    setPrevTicketListKey(ticketListKey);
+    setIsLoadingList(true);
+    setErrorMessage(null);
+  }
+
+  // Load selected ticket detail (async-only core so effects never call setState synchronously)
+  const fetchDetailAsync = useCallback(
+    (ticketId: string) => {
+      return staffTicketService
+        .getTicketDetail(currentWorkspace, ticketId)
+        .then((data) => {
+          setDetailResponse(data);
+        })
+        .catch((err: unknown) => {
+          setErrorMessage(err instanceof Error ? err.message : "Không thể tải chi tiết ticket");
+          setDetailResponse(null);
+        })
+        .finally(() => {
+          setIsLoadingDetail(false);
+        });
     },
     [currentWorkspace]
   );
 
+  const loadDetail = useCallback(
+    async (ticketId: string) => {
+      setIsLoadingDetail(true);
+      setErrorMessage(null);
+      await fetchDetailAsync(ticketId);
+    },
+    [fetchDetailAsync]
+  );
+
+  const detailKey = selectedTicketId ? `${currentWorkspace}\0${selectedTicketId}` : "";
+  const [prevDetailKey, setPrevDetailKey] = useState("");
+  if (prevDetailKey !== detailKey) {
+    setPrevDetailKey(detailKey);
+    if (selectedTicketId) {
+      setIsLoadingDetail(true);
+      setErrorMessage(null);
+    } else {
+      setDetailResponse(null);
+    }
+  }
+
   // Initial load and filter change
   useEffect(() => {
-    loadTickets();
-  }, [loadTickets]);
+    void fetchTicketsAsync();
+  }, [fetchTicketsAsync]);
 
   // Silent background polling every 15s for the ticket list, paused while tab is hidden or submitting.
   useEffect(() => {
@@ -350,19 +406,17 @@ function StaffInboxContent({
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (isSubmittingRef.current) return;
-      void loadTickets({ silent: true });
+      void fetchTicketsAsync({ silent: true });
     }, 15000);
     return () => clearInterval(timer);
-  }, [currentWorkspace, activeTab, loadTickets]);
+  }, [currentWorkspace, activeTab, fetchTicketsAsync]);
 
   // When selected ticket changes
   useEffect(() => {
     if (selectedTicketId) {
-      loadDetail(selectedTicketId);
-    } else {
-      setDetailResponse(null);
+      void fetchDetailAsync(selectedTicketId);
     }
-  }, [selectedTicketId, loadDetail]);
+  }, [selectedTicketId, fetchDetailAsync]);
 
   const refreshQueue = async () => {
     const currentSelected = selectedTicketIdRef.current;

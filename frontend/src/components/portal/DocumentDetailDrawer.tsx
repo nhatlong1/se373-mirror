@@ -75,7 +75,7 @@ export function DocumentDetailDrawer({
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [versionContent, setVersionContent] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(isOpen && docId));
   const [contentLoading, setContentLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
@@ -98,9 +98,9 @@ export function DocumentDetailDrawer({
   // Keep the document id visible during the drawer's 240ms exit animation,
   // even after the parent clears `docId` to close.
   const [lastDocId, setLastDocId] = useState<string | null>(docId);
-  useEffect(() => {
-    if (docId) setLastDocId(docId);
-  }, [docId]);
+  if (docId && docId !== lastDocId) {
+    setLastDocId(docId);
+  }
   const displayDocId = docId ?? lastDocId;
 
   const loadVersionContent = useCallback(
@@ -152,87 +152,100 @@ export function DocumentDetailDrawer({
       ? `${latestOp.op_id}:${latestOp.status}:${latestOp.seq}`
       : "";
 
-  const loadDocument = useCallback(async () => {
-    if (!isOpen || !docId) return;
+  const fetchKey = isOpen && docId ? `${workspaceId}:${docId}:${terminalOpKey}` : "";
+  const [prevFetchKey, setPrevFetchKey] = useState(fetchKey);
+  if (prevFetchKey !== fetchKey) {
+    setPrevFetchKey(fetchKey);
+    if (fetchKey) {
+      setManifest(null);
+      setError(null);
+      setVersions([]);
+      setVersionsError(null);
+      setAuditEvents([]);
+      setAuditError(null);
+      setVersionContent(null);
+      setContentError(null);
+      setSelectedVersion(null);
+      setLoading(true);
+    }
+  }
+
+  const fetchDocument = useCallback(() => {
+    if (!isOpen || !docId) return Promise.resolve();
 
     const docReqId = ++docReqRef.current;
     const versionsReqId = ++versionsReqRef.current;
     const auditReqId = ++auditReqRef.current;
 
-    setLoading(true);
-
-    const [docResult, versionsResult, auditResult] = await Promise.allSettled([
+    return Promise.allSettled([
       portalKbService.getDocument(workspaceId, docId),
       portalKbService.listVersions(workspaceId, docId),
       portalKbService.listAuditEvents(workspaceId, docId),
-    ]);
+    ]).then(([docResult, versionsResult, auditResult]) => {
+      if (docReqId !== docReqRef.current) return;
 
-    if (docReqId !== docReqRef.current) return;
+      if (docResult.status === "rejected") {
+        setError(
+          docResult.reason instanceof Error
+            ? docResult.reason.message
+            : "Không thể tải chi tiết tài liệu"
+        );
+        setLoading(false);
+        return;
+      }
 
-    if (docResult.status === "rejected") {
-      setError(
-        docResult.reason instanceof Error
-          ? docResult.reason.message
-          : "Không thể tải chi tiết tài liệu"
-      );
+      const docManifest = docResult.value;
+      setError(null);
+      setManifest(docManifest);
+      setSourceUrlInput(docManifest.source_url ?? "");
+      setShowQuote(docManifest.show_quote ?? true);
+      setUrlError(null);
+      setUrlSavedMsg(null);
+
+      if (versionsReqId === versionsReqRef.current) {
+        if (versionsResult.status === "fulfilled") {
+          setVersions(versionsResult.value);
+          setVersionsError(null);
+        } else {
+          setVersions([]);
+          setVersionsError(
+            versionsResult.reason instanceof Error
+              ? versionsResult.reason.message
+              : "Không thể tải lịch sử phiên bản"
+          );
+        }
+      }
+
+      if (auditReqId === auditReqRef.current) {
+        if (auditResult.status === "fulfilled") {
+          setAuditEvents(auditResult.value);
+          setAuditError(null);
+        } else {
+          setAuditEvents([]);
+          setAuditError(
+            auditResult.reason instanceof Error
+              ? auditResult.reason.message
+              : "Không thể tải nhật ký kiểm toán"
+          );
+        }
+      }
+
+      const v = docManifest.active_version || docManifest.latest_version || 1;
+      setSelectedVersion(v);
       setLoading(false);
-      return;
-    }
-
-    const docManifest = docResult.value;
-    setError(null);
-    setManifest(docManifest);
-    setSourceUrlInput(docManifest.source_url ?? "");
-    setShowQuote(docManifest.show_quote ?? true);
-    setUrlError(null);
-    setUrlSavedMsg(null);
-
-    if (versionsReqId === versionsReqRef.current) {
-      if (versionsResult.status === "fulfilled") {
-        setVersions(versionsResult.value);
-        setVersionsError(null);
-      } else {
-        setVersions([]);
-        setVersionsError(
-          versionsResult.reason instanceof Error
-            ? versionsResult.reason.message
-            : "Không thể tải lịch sử phiên bản"
-        );
-      }
-    }
-
-    if (auditReqId === auditReqRef.current) {
-      if (auditResult.status === "fulfilled") {
-        setAuditEvents(auditResult.value);
-        setAuditError(null);
-      } else {
-        setAuditEvents([]);
-        setAuditError(
-          auditResult.reason instanceof Error
-            ? auditResult.reason.message
-            : "Không thể tải nhật ký kiểm toán"
-        );
-      }
-    }
-
-    const v = docManifest.active_version || docManifest.latest_version || 1;
-    setSelectedVersion(v);
-    setLoading(false);
-    loadVersionContent(v, docId);
+      loadVersionContent(v, docId);
+    });
   }, [isOpen, docId, workspaceId, loadVersionContent]);
+
+  const loadDocument = useCallback(async () => {
+    if (!isOpen || !docId) return;
+    setLoading(true);
+    await fetchDocument();
+  }, [isOpen, docId, fetchDocument]);
 
   useEffect(() => {
     if (!isOpen || !docId) return;
-    setManifest(null);
-    setError(null);
-    setVersions([]);
-    setVersionsError(null);
-    setAuditEvents([]);
-    setAuditError(null);
-    setVersionContent(null);
-    setContentError(null);
-    setSelectedVersion(null);
-    loadDocument();
+    void fetchDocument();
 
     return () => {
       docReqRef.current += 1;
@@ -240,7 +253,7 @@ export function DocumentDetailDrawer({
       auditReqRef.current += 1;
       contentReqRef.current += 1;
     };
-  }, [isOpen, docId, terminalOpKey, loadDocument]);
+  }, [isOpen, docId, terminalOpKey, fetchDocument]);
 
   const retryVersions = useCallback(async () => {
     if (!displayDocId) return;
