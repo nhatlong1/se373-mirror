@@ -226,8 +226,8 @@ def get_dashboard(
     tenant: Tenant,
     days: Annotated[int, Query(ge=1, le=DASHBOARD_MAX_DAYS)] = 14,
 ) -> dict[str, Any]:
-    tickets = default_ticket_service().store.list_for_workspace(tenant.workspace_id, limit=DASHBOARD_TICKET_LIMIT)
-    return trace_explorer.dashboard(tenant.workspace_id, days, tickets)
+    ticket_counts = default_ticket_service().store.count_by_status_and_priority(tenant.workspace_id)
+    return trace_explorer.dashboard(tenant.workspace_id, days, ticket_counts=ticket_counts)
 
 
 @router.get("/evals", summary="S10: danh sách lần chạy eval")

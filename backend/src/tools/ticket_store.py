@@ -17,12 +17,14 @@ The file is only opened on first use.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -39,10 +41,33 @@ from schemas.ticket import (
 )
 
 DEFAULT_DB = Path(__file__).resolve().parents[3] / "data" / "tickets.db"
+
+PROMOTED_TICKET_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("priority", "TEXT NOT NULL DEFAULT 'normal'"),
+    ("priority_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("category", "TEXT NOT NULL DEFAULT 'other'"),
+    ("channel", "TEXT NOT NULL DEFAULT 'widget'"),
+    ("summary", "TEXT NOT NULL DEFAULT ''"),
+    ("related_order_or_booking", "TEXT"),
+    ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
-    ticket_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, customer_ref TEXT NOT NULL,
-    status TEXT NOT NULL, created_at TEXT NOT NULL, body TEXT NOT NULL);
+    ticket_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    customer_ref TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    body TEXT NOT NULL,
+    priority TEXT NOT NULL DEFAULT 'normal',
+    priority_reason TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'other',
+    channel TEXT NOT NULL DEFAULT 'widget',
+    summary TEXT NOT NULL DEFAULT '',
+    related_order_or_booking TEXT,
+    updated_at TEXT NOT NULL DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS idx_tickets_customer ON tickets (workspace_id, customer_ref, created_at);
 CREATE TABLE IF NOT EXISTS blocked_transitions (
     at TEXT NOT NULL, workspace_id TEXT NOT NULL, ticket_id TEXT NOT NULL, body TEXT NOT NULL);
@@ -54,6 +79,74 @@ CREATE TABLE IF NOT EXISTS last_inbound (
     workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, channel TEXT NOT NULL, at TEXT NOT NULL,
     PRIMARY KEY (workspace_id, conversation_id));
 """
+
+INDEX_AND_FTS_SCHEMA = """
+CREATE INDEX IF NOT EXISTS idx_tickets_workspace_created
+    ON tickets (workspace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tickets_workspace_status_priority_created
+    ON tickets (workspace_id, status, priority, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tickets_workspace_status_created
+    ON tickets (workspace_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tickets_workspace_priority_created
+    ON tickets (workspace_id, priority, created_at DESC);
+CREATE VIRTUAL TABLE IF NOT EXISTS tickets_fts USING fts5(
+    ticket_id,
+    summary,
+    related_order_or_booking,
+    customer_ref,
+    content='tickets',
+    content_rowid='rowid'
+);
+CREATE TRIGGER IF NOT EXISTS tickets_ai AFTER INSERT ON tickets BEGIN
+    INSERT INTO tickets_fts(rowid, ticket_id, summary, related_order_or_booking, customer_ref)
+    VALUES (new.rowid, new.ticket_id, new.summary, new.related_order_or_booking, new.customer_ref);
+END;
+CREATE TRIGGER IF NOT EXISTS tickets_ad AFTER DELETE ON tickets BEGIN
+    INSERT INTO tickets_fts(tickets_fts, rowid, ticket_id, summary, related_order_or_booking, customer_ref)
+    VALUES ('delete', old.rowid, old.ticket_id, old.summary, old.related_order_or_booking, old.customer_ref);
+END;
+CREATE TRIGGER IF NOT EXISTS tickets_au AFTER UPDATE ON tickets BEGIN
+    INSERT INTO tickets_fts(tickets_fts, rowid, ticket_id, summary, related_order_or_booking, customer_ref)
+    VALUES ('delete', old.rowid, old.ticket_id, old.summary, old.related_order_or_booking, old.customer_ref);
+    INSERT INTO tickets_fts(rowid, ticket_id, summary, related_order_or_booking, customer_ref)
+    VALUES (new.rowid, new.ticket_id, new.summary, new.related_order_or_booking, new.customer_ref);
+END;
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class TicketSummaryRow:
+    """Projected ticket summary fields read directly from typed SQLite columns."""
+
+    ticket_id: str
+    workspace_id: str
+    category: str
+    priority: str
+    priority_reason: str
+    summary: str
+    status: str
+    channel: str
+    customer_ref: str
+    related_order_or_booking: str | None
+    created_at: str
+    updated_at: str
+
+
+def _build_fts_query(search: str | None) -> str | None:
+    """Convert arbitrary user search text into a safe FTS5 prefix-phrase query."""
+    if not search:
+        return None
+    cleaned = search.replace("\x00", "").strip()
+    if not cleaned:
+        return None
+    tokens = cleaned.split()
+    if not tokens:
+        return None
+    parts: list[str] = []
+    for token in tokens:
+        escaped = token.replace('"', '""')
+        parts.append(f'"{escaped}"*')
+    return " ".join(parts)
 
 
 class TicketStoreUnavailable(Exception):
@@ -79,12 +172,87 @@ class TicketStore:
         self._lock = threading.Lock()
         self._db: sqlite3.Connection | None = None
 
+    @staticmethod
+    def _migrate_schema(db: sqlite3.Connection) -> None:
+        """Idempotently add promoted columns, backfill legacy rows, create indexes and FTS5."""
+        existing_cols = {row[1] for row in db.execute("PRAGMA table_info(tickets)").fetchall()}
+        added_columns = False
+        for col_name, col_def in PROMOTED_TICKET_COLUMNS:
+            if col_name not in existing_cols:
+                db.execute(f"ALTER TABLE tickets ADD COLUMN {col_name} {col_def}")
+                added_columns = True
+
+        fts_existed = (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tickets_fts'",
+            ).fetchone()
+            is not None
+        )
+
+        needs_backfill = added_columns or (
+            db.execute("SELECT 1 FROM tickets WHERE updated_at = '' LIMIT 1").fetchone() is not None
+        )
+        if needs_backfill:
+            rows = db.execute("SELECT ticket_id, created_at, body FROM tickets").fetchall()
+            updates: list[tuple[Any, ...]] = []
+            for ticket_id, created_at, body in rows:
+                try:
+                    data = json.loads(body)
+                except (TypeError, json.JSONDecodeError):
+                    data = {}
+                if not isinstance(data, dict):
+                    data = {}
+                raw_updated_at = str(data.get("updated_at") or created_at or "")
+                try:
+                    updated_at = datetime.fromisoformat(raw_updated_at).isoformat() if raw_updated_at else ""
+                except ValueError:
+                    updated_at = raw_updated_at
+                updates.append(
+                    (
+                        str(data.get("priority") or Priority.NORMAL.value),
+                        str(data.get("priority_reason") or ""),
+                        str(data.get("category") or "other"),
+                        str(data.get("channel") or Channel.WIDGET.value),
+                        str(data.get("summary") or ""),
+                        data.get("related_order_or_booking"),
+                        updated_at,
+                        ticket_id,
+                    )
+                )
+            if updates:
+                with db:
+                    db.executemany(
+                        """
+                        UPDATE tickets
+                        SET priority = ?,
+                            priority_reason = ?,
+                            category = ?,
+                            channel = ?,
+                            summary = ?,
+                            related_order_or_booking = ?,
+                            updated_at = ?
+                        WHERE ticket_id = ?
+                        """,
+                        updates,
+                    )
+
+        db.executescript(INDEX_AND_FTS_SCHEMA)
+
+        if not fts_existed or needs_backfill:
+            with db:
+                db.execute("INSERT INTO tickets_fts(tickets_fts) VALUES ('rebuild')")
+
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:
             if self.path != ":memory:":
                 Path(self.path).parent.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(self.path, timeout=self.timeout, check_same_thread=False)
-            db.executescript(SCHEMA)
+            try:
+                db.executescript(SCHEMA)
+                self._migrate_schema(db)
+            except Exception:
+                db.close()
+                raise
             self._db = db
         return self._db
 
@@ -126,11 +294,52 @@ class TicketStore:
             ticket.ticket_id,
             ticket.workspace_id,
             ticket.customer_ref,
-            ticket.status,
+            str(ticket.status),
             ticket.created_at.isoformat(),
             ticket.model_dump_json(),
+            str(ticket.priority),
+            ticket.priority_reason,
+            str(ticket.category),
+            str(ticket.channel),
+            ticket.summary,
+            ticket.related_order_or_booking,
+            ticket.updated_at.isoformat(),
         )
-        self._run(lambda db: db.execute("INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?)", row))
+        self._run(
+            lambda db: db.execute(
+                """
+                INSERT INTO tickets (
+                    ticket_id,
+                    workspace_id,
+                    customer_ref,
+                    status,
+                    created_at,
+                    body,
+                    priority,
+                    priority_reason,
+                    category,
+                    channel,
+                    summary,
+                    related_order_or_booking,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ticket_id) DO UPDATE SET
+                    workspace_id = excluded.workspace_id,
+                    customer_ref = excluded.customer_ref,
+                    status = excluded.status,
+                    created_at = excluded.created_at,
+                    body = excluded.body,
+                    priority = excluded.priority,
+                    priority_reason = excluded.priority_reason,
+                    category = excluded.category,
+                    channel = excluded.channel,
+                    summary = excluded.summary,
+                    related_order_or_booking = excluded.related_order_or_booking,
+                    updated_at = excluded.updated_at
+                """,
+                row,
+            )
+        )
 
     def get(self, workspace_id: str, ticket_id: str) -> Ticket | None:
         row = self._run(
@@ -151,6 +360,157 @@ class TicketStore:
         )
         return [Ticket.model_validate_json(body) for (body,) in rows]
 
+    @staticmethod
+    def _build_filter_sql(
+        workspace_id: str,
+        *,
+        status: TicketStatus | str | None = None,
+        priority: Priority | str | None = None,
+        search: str | None = None,
+        use_like_fallback: bool = False,
+    ) -> tuple[str, list[Any]]:
+        """Build FROM/JOIN/WHERE SQL fragment with strict workspace_id isolation."""
+        fts_query = _build_fts_query(search)
+        if fts_query and not use_like_fallback:
+            from_clause = "FROM tickets t JOIN tickets_fts ON tickets_fts.rowid = t.rowid"
+        else:
+            from_clause = "FROM tickets t"
+
+        conditions = ["t.workspace_id = ?"]
+        params: list[Any] = [workspace_id]
+        if status:
+            st = status.value if isinstance(status, TicketStatus) else str(status)
+            conditions.append("t.status = ?")
+            params.append(st)
+        if priority:
+            pr = priority.value if isinstance(priority, Priority) else str(priority)
+            conditions.append("t.priority = ?")
+            params.append(pr)
+        if fts_query:
+            if use_like_fallback:
+                like_term = f"%{(search or '').strip().lower()}%"
+                conditions.append(
+                    "(LOWER(t.ticket_id) LIKE ? OR LOWER(t.summary) LIKE ? "
+                    "OR LOWER(COALESCE(t.related_order_or_booking, '')) LIKE ? OR LOWER(t.customer_ref) LIKE ?)"
+                )
+                params.extend([like_term, like_term, like_term, like_term])
+            else:
+                conditions.append("tickets_fts MATCH ?")
+                params.append(fts_query)
+
+        return f"{from_clause} WHERE {' AND '.join(conditions)}", params
+
+    def _query_with_fts_fallback(
+        self,
+        select_prefix: str,
+        suffix: str,
+        workspace_id: str,
+        *,
+        status: TicketStatus | str | None = None,
+        priority: Priority | str | None = None,
+        search: str | None = None,
+        extra_params: tuple[Any, ...] = (),
+    ) -> list[tuple[Any, ...]]:
+        """Execute a filtered query using FTS5, falling back to LIKE on any FTS5 syntax error."""
+
+        def run_query(db: sqlite3.Connection) -> list[tuple[Any, ...]]:
+            clause, params = self._build_filter_sql(
+                workspace_id,
+                status=status,
+                priority=priority,
+                search=search,
+                use_like_fallback=False,
+            )
+            sql = f"{select_prefix} {clause} {suffix}"
+            try:
+                return db.execute(sql, (*params, *extra_params)).fetchall()
+            except sqlite3.OperationalError as exc:
+                if search and "fts5" in str(exc).lower():
+                    fb_clause, fb_params = self._build_filter_sql(
+                        workspace_id,
+                        status=status,
+                        priority=priority,
+                        search=search,
+                        use_like_fallback=True,
+                    )
+                    fb_sql = f"{select_prefix} {fb_clause} {suffix}"
+                    return db.execute(fb_sql, (*fb_params, *extra_params)).fetchall()
+                raise
+
+        return self._run(run_query)
+
+    def list_summaries(
+        self,
+        workspace_id: str,
+        *,
+        status: TicketStatus | str | None = None,
+        priority: Priority | str | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[TicketSummaryRow]:
+        """Project summary columns directly from SQLite without JSON deserialization."""
+        rows = self._query_with_fts_fallback(
+            (
+                "SELECT t.ticket_id, t.workspace_id, t.category, t.priority, t.priority_reason, "
+                "t.summary, t.status, t.channel, t.customer_ref, t.related_order_or_booking, "
+                "t.created_at, t.updated_at"
+            ),
+            "ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
+            workspace_id,
+            status=status,
+            priority=priority,
+            search=search,
+            extra_params=(limit, offset),
+        )
+        return [TicketSummaryRow(*row) for row in rows]
+
+    def count_by_status(
+        self,
+        workspace_id: str,
+        *,
+        priority: Priority | str | None = None,
+        search: str | None = None,
+    ) -> dict[str, int]:
+        """Count workspace tickets grouped by status via SQL GROUP BY."""
+        rows = self._query_with_fts_fallback(
+            "SELECT t.status, COUNT(*)",
+            "GROUP BY t.status",
+            workspace_id,
+            priority=priority,
+            search=search,
+        )
+        return {str(st): int(cnt) for st, cnt in rows}
+
+    def count_by_status_and_priority(self, workspace_id: str) -> dict[str, Any]:
+        """Aggregate workspace ticket totals by status and priority from indexed columns."""
+        rows = self._run(
+            lambda db: db.execute(
+                """
+                SELECT status, priority, COUNT(*)
+                FROM tickets
+                WHERE workspace_id = ?
+                GROUP BY status, priority
+                """,
+                (workspace_id,),
+            ).fetchall()
+        )
+        total = 0
+        by_status: dict[str, int] = {}
+        by_priority: dict[str, int] = {}
+        for st, pr, cnt in rows:
+            count = int(cnt)
+            total += count
+            st_key = str(st)
+            pr_key = str(pr)
+            by_status[st_key] = by_status.get(st_key, 0) + count
+            by_priority[pr_key] = by_priority.get(pr_key, 0) + count
+        return {
+            "total": total,
+            "by_status": by_status,
+            "by_priority": by_priority,
+        }
+
     def list_for_workspace(
         self,
         workspace_id: str,
@@ -162,32 +522,16 @@ class TicketStore:
         offset: int = 0,
     ) -> list[Ticket]:
         """All tickets of one workspace for staff inbox with filtering and pagination."""
-        query = "SELECT body FROM tickets WHERE workspace_id = ?"
-        params: list[Any] = [workspace_id]
-        if status:
-            st = status.value if isinstance(status, TicketStatus) else str(status)
-            query += " AND status = ?"
-            params.append(st)
-        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
-
-        rows = self._run(lambda db: db.execute(query, tuple(params)).fetchall())
-        tickets = [Ticket.model_validate_json(body) for (body,) in rows]
-
-        if priority:
-            pr = priority.value if isinstance(priority, Priority) else str(priority)
-            tickets = [t for t in tickets if t.priority == pr]
-        if search and search.strip():
-            s = search.strip().lower()
-            tickets = [
-                t
-                for t in tickets
-                if s in t.ticket_id.lower()
-                or s in t.summary.lower()
-                or s in (t.related_order_or_booking or "").lower()
-                or s in t.customer_ref.lower()
-            ]
-        return tickets
+        rows = self._query_with_fts_fallback(
+            "SELECT t.body",
+            "ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
+            workspace_id,
+            status=status,
+            priority=priority,
+            search=search,
+            extra_params=(limit, offset),
+        )
+        return [Ticket.model_validate_json(body) for (body,) in rows]
 
     # ------------------------------------------------------------------ blocked status changes
     def log_blocked(self, record: BlockedTransition) -> None:
