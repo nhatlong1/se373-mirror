@@ -79,16 +79,16 @@ def test_order_lookup_uses_fast_path_and_calls_llm_once(moc_mien):
     assert "đang giao" in result["reply"].lower()
 
 
-def test_booking_lookup_uses_fast_path(moc_mien):
-    llm, bound = mock_llm_with_reply("Lịch TV2002 của anh/chị là ngày 27/09/2026 ạ.")
-    agent = make_agent(moc_mien, llm)
+def test_booking_lookup_uses_fast_path(gym):
+    llm, bound = mock_llm_with_reply("Lịch BKS001 của anh/chị là ngày 21/10/2026 ạ.")
+    agent = make_agent(gym, llm)
 
     result = agent.run(
-        "Lịch tư vấn TV2002 sđt 0905678123 là ngày nào?",
+        "Lịch tập BKS001 sđt 0900000001 là ngày nào?",
         session_id="fast-booking",
         intent_result=intent(
             primary="booking",
-            entities={"booking_id": "TV2002", "phone": "0905678123"},
+            entities={"booking_id": "BKS001", "phone": "0900000001"},
         ),
     )
 

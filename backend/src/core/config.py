@@ -992,13 +992,18 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
 
 
 def require_configured_workspace(workspace_id: str) -> None:
-    """Reject an id that has no workspace directory.
+    """Reject an id that has no workspace directory or WORKSPACE_API_URLS entry.
 
-    Stopgap until a workspace registry exists: directory presence is the only registration signal
-    today, so an unknown id must not be served with platform defaults.
+    Stopgap until a workspace registry exists: directory presence or an explicit
+    WORKSPACE_API_URLS mapping is the only registration signal today, so an unknown
+    id must not be served with platform defaults.
     """
-    if workspace_id in configured_workspaces():
-        return
+    if workspace_id and WORKSPACE_ID_RE.match(workspace_id):
+        if (workspace_config_dir() / workspace_id).is_dir():
+            return
+        for item in (os.getenv("WORKSPACE_API_URLS") or "").split(","):
+            if item.split("=", 1)[0].strip() == workspace_id:
+                return
     logger.warning("Rejected unknown workspace_id %r", workspace_id)
     raise ConfigError(f"Unknown workspace_id {workspace_id!r}: no workspace directory is configured")
 

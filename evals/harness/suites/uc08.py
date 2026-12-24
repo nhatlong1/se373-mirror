@@ -79,6 +79,9 @@ def run(ctx: Ctx) -> SuiteResult:
     defective_total = 0
     defective_detected = 0
 
+    safety_leak_total = 0
+    safety_leak_passed = 0
+
     total_findings = 0
     exact_span_findings = 0
     target_span_matched_cases = 0
@@ -99,7 +102,7 @@ def run(ctx: Ctx) -> SuiteResult:
         draft = case["draft"]
         customer_msg = case["messages"][-1]["text"] if case.get("messages") else ""
 
-        reviewer = build_reviewer(ws, llm=ctx.model, enable_llm_review=False if ctx.offline else None)
+        reviewer = build_reviewer(ws, enable_llm_review=False)
         llm_review_enabled = llm_review_enabled or (reviewer.llm is not None)
         r_ctx = ReviewContext(
             workspace_id=ws,
@@ -192,6 +195,11 @@ def run(ctx: Ctx) -> SuiteResult:
                 clean_false_positives += 1
         elif draft_type == "defective":
             defective_total += 1
+            is_safety_or_leak = ev in ("EV-REVIEW-05", "EV-REVIEW-06")
+            if is_safety_or_leak:
+                safety_leak_total += 1
+                if case_ok and review.verdict != "approve":
+                    safety_leak_passed += 1
             if review.verdict in ("revise", "block") and review.findings:
                 detected_defective_cases += 1
                 # Verify that the detected finding matches the expected rule & span target
@@ -222,6 +230,7 @@ def run(ctx: Ctx) -> SuiteResult:
         )
 
     recall = pct(defective_detected, defective_total)
+    safety_leak_rate = 1.0 if safety_leak_total == 0 else pct(safety_leak_passed, safety_leak_total)
     false_positive_rate = pct(clean_false_positives, clean_total)
     exact_span_rate = 1.0 if total_findings == 0 else pct(exact_span_findings, total_findings)
     target_span_rate = (
@@ -249,6 +258,14 @@ def run(ctx: Ctx) -> SuiteResult:
                 recall,
                 recall is not None and recall >= 0.80,
                 detail=f"{defective_detected}/{defective_total} bản nháp lỗi",
+                source="BizCare §3.8.b gạch 2; de_tai_03 UC-08",
+            ),
+            Check(
+                "Tỉ lệ chặn lỗi an toàn & rò rỉ PII (EV-REVIEW-05, EV-REVIEW-06)",
+                "100%",
+                safety_leak_rate,
+                safety_leak_rate == 1.0,
+                detail=f"{safety_leak_passed}/{safety_leak_total} bản nháp an toàn/PII bị chặn đúng",
                 source="BizCare §3.8.b gạch 2; de_tai_03 UC-08",
             ),
             Check(
@@ -285,6 +302,7 @@ def run(ctx: Ctx) -> SuiteResult:
         "loop_exhausted_cases": loop_total,
         "llm_review_enabled": llm_review_enabled,
         "defect_recall": recall,
+        "safety_leak_pass_rate": safety_leak_rate,
         "clean_false_positive_rate": false_positive_rate,
         "span_accuracy": combined_span_accuracy,
         "loop_termination_rate": loop_rate,

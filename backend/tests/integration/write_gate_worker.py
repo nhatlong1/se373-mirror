@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage
 import utils.pii_mask
 from agents.uc03_agent.agent import UC03Agent
 
-WS = "moc-mien-florist"
+WS = "iron-viet-fitness"
 DIED_AFTER_WRITE = 42
 
 

@@ -167,7 +167,8 @@ class CreateSupportTicketResponse(BaseSchema):
 
 
 _orchestrators: dict[str, BizCareOrchestrator] = {}
-_lock = threading.Lock()
+_registry_lock = threading.Lock()
+_workspace_locks: dict[str, threading.Lock] = {}
 
 
 def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
@@ -176,10 +177,20 @@ def get_orchestrator(workspace_id: str) -> BizCareOrchestrator:
         require_configured_workspace(workspace_id)
     except ConfigError as exc:
         raise ForbiddenError(detail=str(exc)) from exc
-    with _lock:
-        if workspace_id not in _orchestrators:
-            _orchestrators[workspace_id] = BizCareOrchestrator(workspace_id)
-        return _orchestrators[workspace_id]
+    with _registry_lock:
+        existing = _orchestrators.get(workspace_id)
+        if existing is not None:
+            return existing
+        ws_lock = _workspace_locks.setdefault(workspace_id, threading.Lock())
+    with ws_lock:
+        with _registry_lock:
+            existing = _orchestrators.get(workspace_id)
+            if existing is not None:
+                return existing
+        orchestrator = BizCareOrchestrator(workspace_id)
+        with _registry_lock:
+            _orchestrators[workspace_id] = orchestrator
+        return orchestrator
 
 
 def _to_chat_citations(raw: list[dict[str, Any]] | None) -> list[ChatCitation]:
@@ -271,7 +282,7 @@ async def stream_chat_message(
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     thread_id = build_thread_id(workspace_id, session_id)
     assert_tenant_access(thread_id, workspace_id)
-    orchestrator = get_orchestrator(workspace_id)
+    orchestrator = await asyncio.to_thread(get_orchestrator, workspace_id)
     logger.info("Chat stream ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
 
     loop = asyncio.get_running_loop()

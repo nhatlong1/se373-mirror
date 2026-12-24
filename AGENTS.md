@@ -29,13 +29,21 @@ Notes:
 
 ## Running Tests (CI Suite)
 
-Run backend type checking (`ty`, installed via `uv sync` from the `dev` dependency group in `backend/pyproject.toml`) and the unit/integration test suite from `backend/` with a mock OpenAI key (matching the `test` job in `.github/workflows/ci.yml`):
+Run backend type checking (`ty`, installed via `uv sync` from the `dev` dependency group in `backend/pyproject.toml`) and the fast unit and integration test suite from `backend/` with a mock OpenAI key (matching the `test` job in `.github/workflows/ci.yml`):
 
 ```bash
 cd backend
 uv run ty check --baseline ty-baseline.json --output-format github
 export OPENAI_API_KEY="mock-key-for-tests"  # pragma: allowlist secret
 uv run pytest -m "not external_service and not slow"
+```
+
+Run the slow offline integration and conformance suites (matching the parallel `backend-slow-tests` job in `.github/workflows/ci.yml`):
+
+```bash
+cd backend
+export OPENAI_API_KEY="mock-key-for-tests"  # pragma: allowlist secret
+uv run pytest -m "slow and not external_service"
 ```
 
 ## Running CI Lint, Audit, and Secret Checks

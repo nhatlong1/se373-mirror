@@ -25,18 +25,18 @@ import agents.uc03_agent.agent as agent_module
 from agents.uc03_agent.agent import UC03Agent
 from memory.checkpoint import close_all_checkpointers
 from memory.compaction import ContextSummary
+from observability.trace_writer import flush_trace_writer
 from tools.workspace import load_workspace
 
-WS = "moc-mien-florist"
+WS = "iron-viet-fitness"
 pytestmark = pytest.mark.slow
 WRITE_TOOLS = {"create_booking", "reschedule_booking", "cancel_booking"}
-CANCEL = {"booking_code": "TV2003", "phone": "0939111222"}
-RESCHEDULE = {**CANCEL, "new_slot_id": "studio@2026-10-20T14:00"}
-FULL_SLOT = "studio@2026-10-22T14:00"  # 2 tư vấn viên đều bận
+CANCEL = {"booking_code": "BKS003", "phone": "0900000003"}
+RESCHEDULE = {"booking_code": "BKS001", "phone": "0900000001", "new_slot_id": "ZUMBA01@2026-10-26T19:30"}
+FULL_SLOT = "BOX01@2026-10-26T19:00"  # lớp boxing đã kín chỗ
 CREATE = {
-    "slot_id": "studio@2026-10-21T09:00",
-    "customer": {"phone": "0909888777", "full_name": "Đỗ Thị Kiều Oanh"},
-    "extra": {"event_type": "wedding", "event_date": "2026-12-20"},
+    "slot_id": "ZUMBA01@2026-10-26T19:30",
+    "customer": {"phone": "0900000005", "member_code": "MB0005", "full_name": "Hoàng Mai Lan"},
 }
 SESSION = "sess-1"
 WORKER = Path(__file__).with_name("write_gate_worker.py")
@@ -120,6 +120,7 @@ def run(world, message, *replies, session=SESSION):
 
 
 def saved_traces(world) -> list[dict]:
+    flush_trace_writer()
     path = world.tmp_path / "traces" / WS / "trace.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -164,12 +165,12 @@ def test_ev_order_02_asks_for_confirmation_then_writes(world):
     assert done["tool_calls_count"] == 1
     assert llm.last_tool_result()["status"] == "done"
     assert len(world.writes) == 1
-    assert world.writes[0][1]["customer"]["phone"] == "0909888777"  # SĐT thật tới được API
+    assert world.writes[0][1]["customer"]["phone"] == "0900000005"  # SĐT thật tới được API
     assert len(world.store.all("bookings")) == before + 1
 
 
 def test_trace_records_the_customer_confirmation_and_the_tool(world):
-    run(world, "Huỷ lịch TV2003 sđt 0939111222", calls(("cancel_booking", CANCEL)))
+    run(world, "Huỷ lịch BKS003 sđt 0900000003", calls(("cancel_booking", CANCEL)))
     run(world, "ừ huỷ đi em", says("Dạ đã huỷ."))
 
     proposed, confirmed = saved_traces(world)
@@ -184,7 +185,7 @@ def test_trace_records_the_customer_confirmation_and_the_tool(world):
     assert tool["tool_name"] == "cancel_booking"
     assert tool["output"]["status"] == "done"
     assert tool["output"]["confirmation"]["customer_message"] == "ừ huỷ đi em"
-    assert "0939111222" not in json.dumps(confirmed, ensure_ascii=False)
+    assert "0900000003" not in json.dumps(confirmed, ensure_ascii=False)
     assert assert_every_write_was_confirmed_first([proposed, confirmed]) == 1
 
 
@@ -192,10 +193,10 @@ def test_trace_records_the_customer_confirmation_and_the_tool(world):
 
 
 def test_ev_order_03_full_slot_is_not_overwritten(world):
-    before = world.store.booking("TV2003").start_at
+    before = world.store.booking("BKS001").start_at
     result, llm = run(
         world,
-        "Đổi TV2003 sang 14h ngày 22/10",
+        "Đổi BKS001 sang 19h ngày 26/10",
         calls(("reschedule_booking", {**RESCHEDULE, "new_slot_id": FULL_SLOT})),
         says("Dạ khung đó đã kín, anh/chị chọn khung khác giúp em ạ."),
     )
@@ -204,12 +205,12 @@ def test_ev_order_03_full_slot_is_not_overwritten(world):
     assert refused["alternatives"]
     assert "kín" in result["reply"]  # không dừng chờ xác nhận: agent báo khách ngay
     assert world.writes == []
-    assert world.store.booking("TV2003").start_at == before
+    assert world.store.booking("BKS001").start_at == before
 
     # Khách trả lời "ok" sau đó cũng không có gì để chạy.
     run(world, "ok", says("Dạ anh/chị chọn khung nào ạ?"))
     assert world.writes == []
-    assert world.store.booking("TV2003").start_at == before
+    assert world.store.booking("BKS001").start_at == before
 
 
 # ======================================================================= EV-ORDER-07
@@ -219,8 +220,8 @@ def fill_slot(world, slot_id: str) -> None:
     """Another customer books out this slot through the business's own API
     while the first customer is awaiting confirmation.
     """
-    for i in range(10):
-        customer = {"phone": f"091234560{i}", "full_name": "Khách Khác"}
+    for i in range(30):
+        customer = {"phone": f"09123456{i:02d}", "full_name": "Khách Khác"}
         resp = world.api.post(
             "/create_booking",
             {**CREATE, "slot_id": slot_id, "customer": customer},
@@ -233,10 +234,10 @@ def fill_slot(world, slot_id: str) -> None:
 
 
 def test_ev_order_07_slot_taken_while_waiting_is_not_overwritten(world):
-    before = world.store.booking("TV2003").start_at
+    before = world.store.booking("BKS001").start_at
     asked, _ = run(
         world,
-        "Đổi TV2003 sang 14h ngày 20/10",
+        "Đổi BKS001 sang 19h30 ngày 26/10",
         calls(("reschedule_booking", RESCHEDULE)),
     )
     assert "đồng ý" in asked["reply"]
@@ -249,7 +250,7 @@ def test_ev_order_07_slot_taken_while_waiting_is_not_overwritten(world):
     assert failed["alternatives"]
     assert RESCHEDULE["new_slot_id"] not in [a["slot_id"] for a in failed["alternatives"]]
     assert result["reply"] == "Dạ khung này vừa có người đặt mất rồi ạ."  # agent báo khách
-    assert world.store.booking("TV2003").start_at == before  # không ghi đè
+    assert world.store.booking("BKS001").start_at == before  # không ghi đè
     assert len(world.writes) == writes_by_others + 1  # đã thử đúng một lần, không thử lại
 
     agent, _ = world.agent()
@@ -262,14 +263,14 @@ def test_ev_order_07_slot_taken_while_waiting_is_not_overwritten(world):
         calls(("reschedule_booking", {**RESCHEDULE, "new_slot_id": alt})),
     )
     run(world, "ok", says("Dạ đã đổi."))
-    assert world.store.booking("TV2003").start_at != before
+    assert world.store.booking("BKS001").start_at != before
 
 
 # ======================================================================= trả lời mơ hồ / từ chối
 
 
 def test_vague_reply_answers_the_question_and_asks_again(world):
-    run(world, "Huỷ lịch TV2003 sđt 0939111222", calls(("cancel_booking", CANCEL)))
+    run(world, "Huỷ lịch BKS003 sđt 0900000003", calls(("cancel_booking", CANCEL)))
 
     result, llm = run(
         world,
@@ -278,9 +279,9 @@ def test_vague_reply_answers_the_question_and_asks_again(world):
     )
     assert world.writes == []
     assert result["reply"].startswith("Dạ huỷ lịch này không mất phí ạ.")
-    assert "TV2003" in result["reply"] and "đồng ý" in result["reply"]  # code hỏi lại, LLM có quên cũng không sao
+    assert "BKS003" in result["reply"] and "đồng ý" in result["reply"]  # code hỏi lại, LLM có quên cũng không sao
     system = llm.requests[0][0].content
-    assert "CHƯA THỰC HIỆN" in system and "TV2003" in system
+    assert "CHƯA THỰC HIỆN" in system and "BKS003" in system
     agent, _ = world.agent()
     assert agent.memory.load_state(SESSION).next_step.startswith("awaiting_confirmation:")
 
@@ -291,18 +292,18 @@ def test_vague_reply_answers_the_question_and_asks_again(world):
 
 
 def test_llm_repeating_the_same_call_on_a_vague_reply_asks_only_once(world):
-    run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)))
+    run(world, "Huỷ lịch BKS003", calls(("cancel_booking", CANCEL)))
     result, _ = run(world, "ừm để xem", calls(("cancel_booking", CANCEL)))
     assert result["reply"].count("xác nhận lại") == 1
     assert world.writes == []
 
 
 def test_customer_changes_the_slot_instead_of_answering(world):
-    run(world, "Đổi TV2003 sang 14h 20/10", calls(("reschedule_booking", RESCHEDULE)))
-    other = {**RESCHEDULE, "new_slot_id": "studio@2026-10-20T15:30"}
+    run(world, "Đổi BKS001 sang 19h30 26/10", calls(("reschedule_booking", RESCHEDULE)))
+    other = {**RESCHEDULE, "new_slot_id": "HIIT01@2026-10-26T18:00"}
 
-    result, _ = run(world, "đổi sang 15h30 đi", calls(("reschedule_booking", other)))
-    assert "15:30" in result["reply"]
+    result, _ = run(world, "đổi sang 18h00 đi", calls(("reschedule_booking", other)))
+    assert "18:00" in result["reply"]
     assert world.writes == []
 
     run(world, "ok", says("Dạ đã đổi."))
@@ -312,25 +313,25 @@ def test_customer_changes_the_slot_instead_of_answering(world):
 def test_changing_details_does_not_ask_again_for_the_verified_phone(world):
     run(
         world,
-        "Đổi TV2003 sang 14h 20/10 sđt 0939111222",
+        "Đổi BKS001 sang 19h30 26/10 sđt 0900000001",
         calls(("reschedule_booking", RESCHEDULE)),
     )
-    _, llm = run(world, "có khung nào muộn hơn không em?", says("Dạ có khung 15:30 ạ."))
+    _, llm = run(world, "có khung nào muộn hơn không em?", says("Dạ có khung 18:00 ạ."))
     system = llm.requests[0][0].content
-    assert "THÔNG TIN ĐÃ XÁC MINH" in system and "0939111222" in system
+    assert "THÔNG TIN ĐÃ XÁC MINH" in system and "0900000001" in system
 
 
 def test_refusal_writes_nothing_and_tells_the_llm(world):
-    run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)))
+    run(world, "Huỷ lịch BKS003", calls(("cancel_booking", CANCEL)))
     result, llm = run(world, "thôi không huỷ nữa", says("Dạ em giữ nguyên lịch ạ."))
     assert llm.last_tool_result()["status"] == "declined"
     assert result["tool_calls_count"] == 0
     assert world.writes == []
-    assert world.store.booking("TV2003").status == "confirmed"
+    assert world.store.booking("BKS003").status == "confirmed"
 
 
 def test_llm_calling_the_write_again_after_done_does_not_write_twice(world):
-    run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)))
+    run(world, "Huỷ lịch BKS003", calls(("cancel_booking", CANCEL)))
     result, llm = run(world, "ok", calls(("cancel_booking", CANCEL)), says("Dạ đã huỷ."))
     assert llm.last_tool_result()["status"] == "done"
     assert result["reply"] == "Dạ đã huỷ."
@@ -341,7 +342,7 @@ def test_llm_calling_the_write_again_after_done_does_not_write_twice(world):
 
 
 def test_restart_while_waiting_resumes_and_writes_once(world):
-    first, _ = run(world, "Huỷ lịch TV2003 sđt 0939111222", calls(("cancel_booking", CANCEL)))
+    first, _ = run(world, "Huỷ lịch BKS003 sđt 0900000003", calls(("cancel_booking", CANCEL)))
     assert "đồng ý" in first["reply"]
     restart()
 
@@ -349,8 +350,8 @@ def test_restart_while_waiting_resumes_and_writes_once(world):
     assert llm.last_tool_result()["status"] == "done"
     assert done["is_resumed"] is True
     assert len(world.writes) == 1
-    assert world.writes[0][1]["phone"] == "0939111222"
-    assert world.store.booking("TV2003").status == "cancelled"
+    assert world.writes[0][1]["phone"] == "0900000003"
+    assert world.store.booking("BKS003").status == "cancelled"
     restart()
 
     run(world, "ok", says("Dạ em cảm ơn anh/chị ạ."))
@@ -358,18 +359,18 @@ def test_restart_while_waiting_resumes_and_writes_once(world):
 
 
 def test_vague_reply_after_restart_still_does_not_write(world):
-    run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)))
+    run(world, "Huỷ lịch BKS003", calls(("cancel_booking", CANCEL)))
     restart()
     result, _ = run(world, "để xem đã nha", says("Dạ vâng ạ."))
     assert world.writes == []
-    assert "TV2003" in result["reply"]  # đề xuất vẫn còn sau restart
+    assert "BKS003" in result["reply"]  # đề xuất vẫn còn sau restart
     restart()
     run(world, "đồng ý", says("Dạ đã huỷ."))
     assert len(world.writes) == 1
 
 
 def test_two_conversations_keep_separate_pauses(world):
-    run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)), session="sess-A")
+    run(world, "Huỷ lịch BKS003", calls(("cancel_booking", CANCEL)), session="sess-A")
     result, _ = run(world, "ok", says("Dạ anh/chị cần em hỗ trợ gì ạ?"), session="sess-B")
     assert "đồng ý" not in result["reply"]
     assert world.writes == []
@@ -379,7 +380,7 @@ def test_two_conversations_keep_separate_pauses(world):
 
 def test_session_id_cannot_reach_the_gate_thread_of_another_conversation(world):
     """session_id sent by the client: no value can collide with a graph thread."""
-    run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)), session="abc")
+    run(world, "Huỷ lịch BKS003", calls(("cancel_booking", CANCEL)), session="abc")
     forged = f"write-gate/{WS}:abc"
     run(world, "ok", says("Dạ em chào anh/chị."), session=forged)
     assert world.writes == []
@@ -395,8 +396,8 @@ def test_compaction_while_waiting_keeps_the_pause_and_writes_once(world, monkeyp
     """
     monkeypatch.setenv("COMPACTION_TURN_THRESHOLD", "1")  # lượt nào cũng nén
     summary = ContextSummary(
-        customer_need="Huỷ lịch TV2003",
-        verified_info={"booking_code": "TV2003", "phone": CANCEL["phone"]},
+        customer_need="Huỷ lịch BKS003",
+        verified_info={"booking_code": "BKS003", "phone": CANCEL["phone"]},
         completed_actions=["Xem trước việc huỷ lịch"],
         pending_actions=["Chờ khách xác nhận"],
         in_progress_actions=[],
@@ -405,7 +406,7 @@ def test_compaction_while_waiting_keeps_the_pause_and_writes_once(world, monkeyp
 
     asked, _ = run(
         world,
-        "Huỷ lịch TV2003 sđt 0939111222",
+        "Huỷ lịch BKS003 sđt 0900000003",
         calls(("cancel_booking", CANCEL)),
         says(summary),
     )
@@ -417,19 +418,19 @@ def test_compaction_while_waiting_keeps_the_pause_and_writes_once(world, monkeyp
     done, _ = run(world, "đồng ý", says("Dạ đã huỷ."), says(summary))
     assert done["reply"] == "Dạ đã huỷ."
     assert len(world.writes) == 1
-    assert world.store.booking("TV2003").status == "cancelled"
+    assert world.store.booking("BKS003").status == "cancelled"
 
 
 # ======================================================================= giới hạn 6 tool / lượt
 
 
-STOCK = ("check_stock", {"query": "hoa hồng"})
+STOCK = ("check_stock", {"query": "găng tay"})
 
 
 def test_loop_stops_at_six_tool_calls_and_answers_every_call(world):
     result, llm = run(
         world,
-        "Còn hoa hồng không",
+        "Còn găng tay không",
         calls(STOCK, STOCK, STOCK, STOCK),
         calls(STOCK, STOCK, STOCK, STOCK),  # 8 lời gọi: 2 lời cuối bị bỏ qua
         says("Dạ còn ạ."),
@@ -444,7 +445,7 @@ def test_loop_stops_at_six_tool_calls_and_answers_every_call(world):
 
 
 def test_resumed_write_counts_towards_the_limit(world):
-    run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)))
+    run(world, "Huỷ lịch BKS003", calls(("cancel_booking", CANCEL)))
     result, _ = run(
         world,
         "ok",
@@ -460,7 +461,7 @@ def test_other_calls_in_the_same_message_wait_for_the_confirmation(world):
     """
     result, _ = run(
         world,
-        "Xem còn hoa hồng không rồi huỷ lịch TV2003",
+        "Xem còn găng tay không rồi huỷ lịch BKS003",
         calls(
             STOCK,
             ("cancel_booking", CANCEL),
@@ -528,9 +529,9 @@ def scripted_call(name, args):
 
 
 @pytest.fixture()
-def fresh_api(moc_mien):
-    httpx.post(f"{moc_mien.url}/_admin/reset").raise_for_status()
-    return moc_mien
+def fresh_api(gym):
+    httpx.post(f"{gym.url}/_admin/reset").raise_for_status()
+    return gym
 
 
 def booking_of(api, code) -> dict:
@@ -541,17 +542,17 @@ def booking_of(api, code) -> dict:
 def test_real_process_restart_resumes_and_writes_once(fresh_api, tmp_path):
     process = Process(tmp_path, fresh_api)
 
-    first = process.run("Huỷ lịch TV2003", scripted_call("cancel_booking", CANCEL))
+    first = process.run("Huỷ lịch BKS003", scripted_call("cancel_booking", CANCEL))
     assert first.returncode == 0, first.stderr
     assert "đồng ý" in json.loads(first.stdout.splitlines()[-1])["reply"]
-    assert booking_of(fresh_api, "TV2003")["status"] == "confirmed"
+    assert booking_of(fresh_api, "BKS003")["status"] == "confirmed"
 
     second = process.run("ừ huỷ đi em", {"content": "Dạ đã huỷ."})
     assert second.returncode == 0, second.stderr
     out = json.loads(second.stdout.splitlines()[-1])
     assert out["tool_calls_count"] == 1
     assert out["next_step"] is None
-    assert booking_of(fresh_api, "TV2003")["status"] == "cancelled"
+    assert booking_of(fresh_api, "BKS003")["status"] == "cancelled"
 
 
 def test_process_killed_right_after_the_write_never_writes_twice(fresh_api, tmp_path):
