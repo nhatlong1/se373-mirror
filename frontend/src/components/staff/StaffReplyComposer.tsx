@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
+import { Button } from "@/components/ui/Button";
 import { STAFF_UI_TEXT } from "@/config/constants";
 import { TicketStatus } from "@/types/staffTicket";
-import { cn } from "@/utils";
 
 interface StaffReplyComposerProps {
   currentStatus: TicketStatus;
@@ -72,19 +72,14 @@ export function StaffReplyComposer({
               />
               {STAFF_UI_TEXT.REPLY_NOTIFY}
             </label>
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
               disabled={!canSend}
               onClick={handleSend}
-              className={cn(
-                "h-8 rounded-md px-3.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
-                canSend
-                  ? "cursor-pointer bg-accent text-[color:var(--on-accent)] hover:bg-accent-hover"
-                  : "cursor-not-allowed bg-surface-subtle text-ink-mute"
-              )}
             >
               {isSubmitting ? STAFF_UI_TEXT.REPLY_SENDING : STAFF_UI_TEXT.REPLY_BUTTON}
-            </button>
+            </Button>
           </div>
         </div>
       )}

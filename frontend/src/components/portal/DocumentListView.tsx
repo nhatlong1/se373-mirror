@@ -28,6 +28,7 @@ interface DocumentListViewProps {
   documents: IndexDocumentEntry[];
   latestOpsByDocId?: Record<string, OperationEvent>;
   lastErrorsByDocId?: Record<string, DocumentError>;
+  deletingDocIds?: Record<string, boolean>;
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
@@ -55,6 +56,7 @@ export interface DocumentRowAction {
   key: string;
   label: string;
   icon: React.ReactNode;
+  disabled?: boolean;
   onSelect: () => void;
 }
 
@@ -190,12 +192,14 @@ function DocumentRowActionsMenu({
                 }}
                 type="button"
                 role="menuitem"
+                disabled={action.disabled}
                 tabIndex={i === activeIndex ? 0 : -1}
                 onClick={() => {
+                  if (action.disabled) return;
                   setOpen(false);
                   action.onSelect();
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus-inset focus-visible:bg-surface-subtle focus-visible:text-ink"
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus-inset focus-visible:bg-surface-subtle focus-visible:text-ink disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <span aria-hidden="true" className="shrink-0 text-ink-mute">
                   {action.icon}
@@ -322,6 +326,7 @@ export function DocumentListView({
   documents,
   latestOpsByDocId,
   lastErrorsByDocId,
+  deletingDocIds,
   loading,
   error,
   onRefresh,
@@ -530,6 +535,7 @@ export function DocumentListView({
                 {pageDocs.map((doc, index) => {
                   const fmt = getFormatGroup(doc.doc_id);
                   const isDeleted = (doc.state || "").toUpperCase() === "DELETED";
+                  const isDeleting = Boolean(deletingDocIds?.[doc.doc_id]);
                   const resolved = resolveDocumentPortalStatus(
                     doc,
                     latestOpsByDocId?.[doc.doc_id],
@@ -618,7 +624,11 @@ export function DocumentListView({
                         )}
                       </td>
                       <td className="py-3 px-3">
-                        {resolved.status === "indexed" ? (
+                        {isDeleting ? (
+                          <Badge variant="danger" pulseDot>
+                            Đang xóa...
+                          </Badge>
+                        ) : resolved.status === "indexed" ? (
                           <Badge variant="success">
                             {getDocumentIndexStatusLabel("indexed")} (v{doc.active_version})
                           </Badge>
@@ -769,10 +779,11 @@ export function DocumentListView({
                               ? [
                                   {
                                     key: "delete",
-                                    label: "Xóa tài liệu",
+                                    label: isDeleting ? "Đang xóa..." : "Xóa tài liệu",
                                     icon: (
                                       <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                                     ),
+                                    disabled: isDeleting,
                                     onSelect: () => onDeleteDoc(doc.doc_id, doc.state),
                                   },
                                 ]

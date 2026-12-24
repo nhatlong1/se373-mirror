@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { portalConfigService } from "@/services/portalConfigService";
@@ -45,6 +46,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
   const [selfTest, setSelfTest] = useState<ConnectionCheck | null>(null);
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
@@ -149,13 +151,13 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
     ) : null;
   }
 
-  const disconnect = () => {
-    if (!window.confirm("Gỡ kết nối fanpage? Token đã lưu sẽ bị xoá.")) return;
-    run("disconnect", async () => {
+  const performDisconnect = async () => {
+    await run("disconnect", async () => {
       apply(await portalConfigService.disconnectFanpage(workspaceId));
       setToken("");
       setNotice({ kind: "info", text: "Đã gỡ kết nối fanpage." });
     });
+    setConfirmDisconnectOpen(false);
   };
 
   const check = () =>
@@ -258,7 +260,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
             {busy === "save" ? "Đang lưu..." : "Lưu fanpage"}
           </Button>
           {view.connected && (
-            <Button variant="ghost" onClick={disconnect} disabled={busy !== null}>
+            <Button variant="ghost" onClick={() => setConfirmDisconnectOpen(true)} disabled={busy !== null}>
               Gỡ kết nối
             </Button>
           )}
@@ -382,6 +384,18 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
           </LiveBanner>
         )}
       </Step>
+
+      <ConfirmDialog
+        isOpen={confirmDisconnectOpen}
+        title="Gỡ kết nối Fanpage?"
+        description="Ngắt kết nối trang Facebook Messenger khỏi doanh nghiệp này."
+        impact="Trợ lý sẽ ngừng nhận và trả lời tin nhắn Messenger tự động, đồng thời mã truy cập (token) đã lưu sẽ bị xoá."
+        confirmLabel="Gỡ kết nối"
+        busy={busy === "disconnect"}
+        busyLabel="Đang gỡ..."
+        onConfirm={performDisconnect}
+        onCancel={() => setConfirmDisconnectOpen(false)}
+      />
     </Panel>
   );
 }

@@ -320,4 +320,30 @@ describe("DocumentListView inline edit gating and secondary overflow menu", () =
     fireEvent.click(reconcileItem);
     expect(onReconcile).toHaveBeenCalledTimes(1);
   });
+
+  it("shows a per-row pending badge and disables repeat delete clicks while a document is deleting", () => {
+    const onDeleteDoc = vi.fn();
+    renderList({
+      documents: [
+        {
+          doc_key: "k1",
+          doc_id: "policy.md",
+          state: "ACTIVE",
+          active_version: 1,
+          latest_version: 1,
+          updated_at: "2026-01-10T08:30:00Z",
+        },
+      ],
+      deletingDocIds: { "policy.md": true },
+      onDeleteDoc,
+    });
+
+    expect(screen.getByText("Đang xóa...")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Thao tác cho policy.md" }));
+    const deleteItem = screen.getByRole("menuitem", { name: "Đang xóa..." });
+    expect(deleteItem).toBeDisabled();
+    fireEvent.click(deleteItem);
+    expect(onDeleteDoc).not.toHaveBeenCalled();
+  });
 });

@@ -175,4 +175,30 @@ describe("ToastStack", () => {
     expect(queue.filter((t) => t.tone === "error").map((t) => t.id)).toEqual(["e1", "e2"]);
     expect(queue.filter((t) => t.tone !== "error").map((t) => t.id)).toEqual(["s3", "s4", "s5"]);
   });
+
+  it("styles success toasts with status-success tokens and info toasts with accent tokens", () => {
+    render(
+      <ToastStack
+        toasts={[
+          { id: "t-ok", tone: "success", message: "Lưu thành công" },
+          { id: "t-info", tone: "info", message: "Thông tin hệ thống" },
+        ]}
+        onDismiss={vi.fn()}
+      />
+    );
+
+    const statusToasts = screen.getAllByRole("status");
+    const successToast = statusToasts.find((el) => el.textContent?.includes("Lưu thành công"));
+    const infoToast = statusToasts.find((el) => el.textContent?.includes("Thông tin hệ thống"));
+
+    expect(successToast).toBeDefined();
+    expect(successToast?.className).toContain("border-status-success/30");
+    expect(successToast?.className).toContain("bg-surface");
+    expect(successToast?.className).toContain("text-status-success");
+
+    expect(infoToast).toBeDefined();
+    expect(infoToast?.className).toContain("border-accent/30");
+    expect(infoToast?.className).toContain("bg-surface");
+    expect(infoToast?.className).toContain("text-accent-ink");
+  });
 });

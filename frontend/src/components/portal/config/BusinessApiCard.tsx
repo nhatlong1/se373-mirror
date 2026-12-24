@@ -2,6 +2,7 @@
 
 import React, { useCallback, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { getApiToolStateLabel } from "@/config/portalLabels";
@@ -201,6 +202,7 @@ export function BusinessApiCard({
   const [token, setToken] = useState("");
   const [clearToken, setClearToken] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
 
@@ -279,9 +281,8 @@ export function BusinessApiCard({
       }
     });
 
-  const disconnect = () => {
-    if (!window.confirm("Ngắt kết nối Business API? Địa chỉ và khoá đã lưu sẽ bị xoá.")) return;
-    run("disconnect", async () => {
+  const performDisconnect = async () => {
+    await run("disconnect", async () => {
       const saved = await portalConfigService.saveBusinessApi(workspaceId, {
         business_api_url: null,
         clear_token: true,
@@ -294,6 +295,7 @@ export function BusinessApiCard({
       await onSynced();
       setNotice({ kind: "info", text: "Đã ngắt kết nối Business API. Trợ lý vẫn trả lời FAQ và tạo Ticket bình thường." });
     });
+    setConfirmDisconnectOpen(false);
   };
 
   return (
@@ -407,7 +409,7 @@ export function BusinessApiCard({
           {busy === "check" ? "Đang kiểm tra..." : "Kiểm tra & Đồng bộ"}
         </Button>
         {view?.connected && (
-          <Button variant="danger" onClick={disconnect} disabled={busy !== null}>
+          <Button variant="danger" onClick={() => setConfirmDisconnectOpen(true)} disabled={busy !== null}>
             {busy === "disconnect" ? "Đang ngắt..." : "Ngắt kết nối"}
           </Button>
         )}
@@ -452,6 +454,18 @@ export function BusinessApiCard({
       </div>
         </>
       )}
+
+      <ConfirmDialog
+        isOpen={confirmDisconnectOpen}
+        title="Ngắt kết nối Business API?"
+        description="Gỡ cấu hình Business API khỏi doanh nghiệp này."
+        impact="Địa chỉ và khoá API đã lưu sẽ bị xoá. Trợ lý sẽ ngừng tra cứu đơn hàng, đặt lịch và tồn kho trực tiếp cho tới khi kết nối lại."
+        confirmLabel="Ngắt kết nối"
+        busy={busy === "disconnect"}
+        busyLabel="Đang ngắt..."
+        onConfirm={performDisconnect}
+        onCancel={() => setConfirmDisconnectOpen(false)}
+      />
     </Panel>
   );
 }

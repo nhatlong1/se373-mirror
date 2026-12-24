@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { portalConfigService } from "@/services/portalConfigService";
 import { WidgetConfigView } from "@/types/portalConfig";
 import { ErrorRetryState, Field, LoadingRow, Notice, Panel, copyText, inputClass } from "./shared";
@@ -31,6 +32,7 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
   const [origin, setOrigin] = useState("");
@@ -138,8 +140,7 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
     setDomainError(null);
   };
 
-  const rotate = async () => {
-    if (!window.confirm("Đổi mã công khai? Mã nhúng cũ trên mọi website sẽ ngừng hoạt động cho tới khi dán mã mới.")) return;
+  const performRotate = async () => {
     setBusy(true);
     setNotice(null);
     try {
@@ -150,6 +151,7 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
+      setConfirmRotateOpen(false);
     }
   };
 
@@ -200,7 +202,7 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
             >
               Copy mã nhúng
             </Button>
-            <Button variant="ghost" size="sm" onClick={rotate} disabled={busy}>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmRotateOpen(true)} disabled={busy}>
               Đổi mã công khai
             </Button>
           </>
@@ -297,6 +299,18 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
           </div>
         </div>
       </Panel>
+
+      <ConfirmDialog
+        isOpen={confirmRotateOpen}
+        title="Đổi mã công khai widget?"
+        description="Tạo mã công khai mới cho đoạn mã nhúng widget của doanh nghiệp."
+        impact="Mã nhúng cũ trên mọi website sẽ ngừng hoạt động ngay cho tới khi bạn dán đoạn mã mới."
+        confirmLabel="Đổi mã công khai"
+        busy={busy}
+        busyLabel="Đang đổi mã..."
+        onConfirm={performRotate}
+        onCancel={() => setConfirmRotateOpen(false)}
+      />
     </div>
   );
 }

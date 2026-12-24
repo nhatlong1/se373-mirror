@@ -27,6 +27,7 @@ export function Panel({
   title,
   description,
   actions,
+  tone = "default",
   children,
 }: {
   title: string;
@@ -34,20 +35,42 @@ export function Panel({
   code?: string;
   description?: React.ReactNode;
   actions?: React.ReactNode;
-  children: React.ReactNode;
+  tone?: "default" | "danger";
+  children?: React.ReactNode;
 }) {
+  const isDanger = tone === "danger";
   return (
-    <section className="rounded-xl border border-edgeHair bg-surface shadow-card [contain:layout_paint]">
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-b border-edgeHair px-5 py-4">
+    <section
+      className={cn(
+        "rounded-xl border bg-surface shadow-card [contain:layout_paint]",
+        isDanger ? "border-status-urgent/30" : "border-edgeHair"
+      )}
+    >
+      <div
+        className={cn(
+          "flex flex-wrap items-start justify-between gap-x-4 gap-y-3 px-5 py-4",
+          children !== undefined && "border-b",
+          isDanger
+            ? "border-status-urgent/20 bg-status-urgent/[0.04]"
+            : "border-edgeHair"
+        )}
+      >
         <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold tracking-tight text-ink">{title}</h2>
+          <h2
+            className={cn(
+              "text-[15px] font-semibold tracking-tight",
+              isDanger ? "text-status-urgent" : "text-ink"
+            )}
+          >
+            {title}
+          </h2>
           {description && (
             <p className="mt-1 max-w-3xl text-xs leading-relaxed text-ink-soft">{description}</p>
           )}
         </div>
         {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      <div className="p-5">{children}</div>
+      {children !== undefined && <div className="p-5">{children}</div>}
     </section>
   );
 }

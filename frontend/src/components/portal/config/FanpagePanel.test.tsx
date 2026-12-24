@@ -168,4 +168,22 @@ describe("FanpagePanel unsaved changes and secret handling", () => {
       expect(saveBtn).toBeDisabled();
     });
   });
+
+  it("opens ConfirmDialog before disconnecting Fanpage", async () => {
+    vi.spyOn(portalConfigService, "getFanpage").mockResolvedValue(baseFanpage());
+    const disconnectSpy = vi
+      .spyOn(portalConfigService, "disconnectFanpage")
+      .mockResolvedValue(baseFanpage({ connected: false, token_saved: false }));
+
+    render(<FanpagePanel workspaceId="ws-1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Gỡ kết nối" }));
+    expect(disconnectSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    const confirmButtons = screen.getAllByRole("button", { name: "Gỡ kết nối" });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+
+    await waitFor(() => expect(disconnectSpy).toHaveBeenCalledWith("ws-1"));
+  });
 });

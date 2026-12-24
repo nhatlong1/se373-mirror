@@ -290,23 +290,28 @@ describe("BusinessConfigPanel — review triggers", () => {
     expect(save.mock.calls[0][1].review_triggers).toEqual([]);
   });
 
-  it("keeps the delete workspace disclosure button mounted and updates aria-expanded", async () => {
+  it("opens ConfirmDialog in typed-slug mode for workspace deletion and dismisses on Escape", async () => {
     vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue(business("Mộc Miên"));
 
     render(<BusinessConfigPanel workspaceId={WS} />);
 
-    const deleteToggle = await screen.findByRole("button", { name: "Xóa doanh nghiệp" });
-    expect(deleteToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByLabelText("Xác nhận mã doanh nghiệp cần xóa")).not.toBeInTheDocument();
+    const deleteBtn = await screen.findByRole("button", { name: "Xóa doanh nghiệp" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
-    fireEvent.click(deleteToggle);
-    expect(deleteToggle).toBeInTheDocument();
-    expect(deleteToggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByLabelText("Xác nhận mã doanh nghiệp cần xóa")).toBeInTheDocument();
+    fireEvent.click(deleteBtn);
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    const slugInput = screen.getByLabelText("Xác nhận mã doanh nghiệp cần xóa");
+    const confirmDeleteBtn = screen.getByRole("button", { name: "Xác nhận xóa vĩnh viễn" });
+    expect(confirmDeleteBtn).toBeDisabled();
 
-    fireEvent.click(deleteToggle);
-    expect(deleteToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByLabelText("Xác nhận mã doanh nghiệp cần xóa")).not.toBeInTheDocument();
+    fireEvent.change(slugInput, { target: { value: "wrong-slug" } });
+    expect(confirmDeleteBtn).toBeDisabled();
+
+    fireEvent.change(slugInput, { target: { value: WS } });
+    expect(confirmDeleteBtn).toBeEnabled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   it("renders multi-control rows as FieldGroup fieldsets with zero nested labels and links Field errors", async () => {

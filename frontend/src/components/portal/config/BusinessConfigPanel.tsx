@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { authService } from "@/services/authService";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/portalConfig";
@@ -34,7 +35,6 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleteConfirmText, setDeleteConfirmText] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [apiView, setApiView] = useState<BusinessApiView | null>(null);
@@ -194,7 +194,6 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   };
 
   const handleDeleteWorkspace = async () => {
-    if (deleteConfirmText.trim().toLowerCase() !== workspaceId.toLowerCase()) return;
     setDeleting(true);
     setDeleteError(null);
     try {
@@ -352,68 +351,54 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
         </div>
       </Panel>
 
-      <div className="rounded-2xl border border-red-500/30 bg-red-500/5 p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-semibold text-red-400">Vùng nguy hiểm — Xóa doanh nghiệp</h3>
-            <p className="mt-1 text-xs text-ink-mute">
-              Xóa vĩnh viễn doanh nghiệp <code className="font-mono text-ink">{workspaceId}</code> khỏi tài khoản chủ sở hữu, gỡ cấu hình và dữ liệu cục bộ. Hành động này không thể hoàn tác.
-            </p>
-          </div>
-          <button
-            type="button"
-            aria-expanded={showDeleteConfirm}
+      <Panel
+        tone="danger"
+        title="Vùng nguy hiểm — Xóa doanh nghiệp"
+        description={
+          <>
+            Xóa vĩnh viễn doanh nghiệp <code className="font-mono text-ink">{workspaceId}</code> khỏi tài khoản chủ sở hữu, gỡ cấu hình và dữ liệu cục bộ. Hành động này không thể hoàn tác.
+          </>
+        }
+        actions={
+          <Button
+            variant="danger"
+            size="sm"
             onClick={() => {
-              setShowDeleteConfirm((prev) => !prev);
-              setDeleteConfirmText("");
               setDeleteError(null);
+              setShowDeleteConfirm(true);
             }}
-            className="shrink-0 cursor-pointer rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs font-semibold text-red-400 transition-colors hover:bg-red-500/20 bizcare-focus"
           >
             Xóa doanh nghiệp
-          </button>
-        </div>
+          </Button>
+        }
+      />
 
-        {showDeleteConfirm && (
-          <div className="mt-4 space-y-3 border-t border-red-500/20 pt-4">
-            {deleteError && <Notice kind="error" onClose={() => setDeleteError(null)}>{deleteError}</Notice>}
-            <p className="text-xs text-ink-soft">
-              Nhập chính xác mã doanh nghiệp <strong className="font-mono text-ink">{workspaceId}</strong> để xác nhận xóa:
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={deleteConfirmText}
-                onChange={(e) => setDeleteConfirmText(e.target.value)}
-                placeholder={workspaceId}
-                aria-label="Xác nhận mã doanh nghiệp cần xóa"
-                className={`${inputClass} sm:max-w-xs font-mono`}
-                disabled={deleting}
-              />
-              <button
-                type="button"
-                disabled={deleting || deleteConfirmText.trim().toLowerCase() !== workspaceId.toLowerCase()}
-                onClick={handleDeleteWorkspace}
-                className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {deleting ? "Đang xóa..." : "Xác nhận xóa vĩnh viễn"}
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => {
-                  setShowDeleteConfirm(false);
-                  setDeleteConfirmText("");
-                  setDeleteError(null);
-                }}
-                className="rounded-lg border border-edgeHair px-3.5 py-2 text-xs font-medium text-ink-soft hover:border-edgeStrong"
-              >
-                Hủy
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      <ConfirmDialog
+        isOpen={showDeleteConfirm}
+        title="Xóa vĩnh viễn doanh nghiệp?"
+        description={
+          <>
+            Xóa vĩnh viễn doanh nghiệp <strong className="font-mono text-ink">{workspaceId}</strong> khỏi tài khoản chủ sở hữu.
+          </>
+        }
+        impact="Toàn bộ cấu hình, kết nối và dữ liệu cục bộ của doanh nghiệp sẽ bị gỡ bỏ. Hành động này không thể hoàn tác."
+        requireTypedMatch={workspaceId}
+        typedMatchLabel="Xác nhận mã doanh nghiệp cần xóa"
+        typedMatchPrompt={
+          <>
+            Nhập chính xác mã doanh nghiệp <strong className="font-mono text-ink">{workspaceId}</strong> để xác nhận xóa:
+          </>
+        }
+        confirmLabel="Xác nhận xóa vĩnh viễn"
+        busy={deleting}
+        busyLabel="Đang xóa..."
+        error={deleteError}
+        onConfirm={handleDeleteWorkspace}
+        onCancel={() => {
+          setShowDeleteConfirm(false);
+          setDeleteError(null);
+        }}
+      />
     </div>
   );
 }

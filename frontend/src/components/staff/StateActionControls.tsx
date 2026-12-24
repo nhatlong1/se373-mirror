@@ -2,6 +2,7 @@
 import { Check } from "lucide-react";
 
 import React, { useState } from "react";
+import { Button } from "@/components/ui/Button";
 import {
   ALLOWED_STAFF_TRANSITIONS,
   STATUS_LABELS_VI,
@@ -101,9 +102,10 @@ export function StateActionControls({
               const isSelected = selectedTarget === action.status;
 
               return (
-                <button
+                <Button
                   key={action.status}
-                  type="button"
+                  variant="outline"
+                  size="sm"
                   disabled={!isAllowed || isSubmitting}
                   aria-pressed={isSelected}
                   onClick={() => setSelectedTarget(action.status)}
@@ -113,19 +115,15 @@ export function StateActionControls({
                       : `Không thể chuyển từ "${STATUS_LABELS_VI[currentStatus]}" sang "${STATUS_LABELS_VI[action.status]}"`
                   }
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
-                    !isAllowed
-                      ? "cursor-not-allowed border-transparent bg-surface-subtle/50 text-ink-mute/55"
-                      : isSelected
-                        ? "cursor-pointer border-accent bg-accent/10 text-accent-ink"
-                        : "cursor-pointer border-edgeHair bg-surface text-ink hover:border-edgeStrong hover:bg-surface-subtle/60"
+                    isSelected &&
+                      "border-accent bg-accent/10 text-accent-ink hover:border-accent hover:bg-accent/15"
                   )}
                 >
                   {isSelected && (
                     <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
                   )}
                   {action.label}
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -157,19 +155,14 @@ export function StateActionControls({
               Báo cho khách biết về thay đổi này
             </label>
 
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
               disabled={!selectedTarget || isSubmitting}
               onClick={handleExecute}
-              className={cn(
-                "h-8 rounded-md px-3.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
-                selectedTarget && !isSubmitting
-                  ? "cursor-pointer bg-accent text-[color:var(--on-accent)] hover:bg-accent-hover"
-                  : "cursor-not-allowed bg-surface-subtle text-ink-mute"
-              )}
             >
               {isSubmitting ? "Đang cập nhật…" : "Cập nhật tiến độ ticket"}
-            </button>
+            </Button>
           </div>
         </>
       )}
