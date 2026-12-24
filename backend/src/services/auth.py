@@ -308,10 +308,10 @@ class AuthService:
                 conn.commit()
 
         logger.info(
-            "Registered user %s (role=%s, email=%s)",
+            "Registered user %s (user_id=%s, role=%s)",
             cleaned_username,
+            user_id,
             role.value,
-            cleaned_email,
         )
         return User(
             user_id=user_id,
@@ -439,10 +439,10 @@ class AuthService:
         )
         workspaces = [created_workspace] if created_workspace is not None else []
         logger.info(
-            "Registered user %s (role=%s, email=%s, workspace=%s)",
+            "Registered user %s (user_id=%s, role=%s, workspace=%s)",
             cleaned_username,
+            user_id,
             role.value,
-            cleaned_email,
             ws_id or "none",
         )
         return token, user, workspaces, created_workspace

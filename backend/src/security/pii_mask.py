@@ -38,10 +38,13 @@ from utils.pii_mask import (
     _API_KEY_EXPLICIT_RE,
     _BEARER_EXPLICIT_RE,
     _FALLBACK_EMAIL_RE,
+    _FALLBACK_PHONE_RE,
     _OTP_EXPLICIT_RE,
     _mask_cccd_and_card,
     _mask_explicit_passwords,
+    _overlaps_business_code,
     is_internal_workflow_token,
+    is_workspace_public_entity,
     register_pii_cache_clearer,
 )
 from utils.pii_mask import mask_text as pii_tracer_mask_text
@@ -218,6 +221,96 @@ def _mask_secrets_only(text: str, *, workspace_id: str | None = None, normalize_
     if normalize_placeholders:
         sanitized = normalize_legacy_placeholders(sanitized)
     return sanitized
+
+
+def mask_text_local(text: str, *, workspace_id: str | None = None) -> str:
+    """Fast, local, deterministic PII redaction for logging (never calls remote PII-Tracer).
+
+    Masks Bearer tokens, API keys, OTPs, explicit passwords, emails, CCCD (12 digits),
+    bank cards/accounts (13-19 digits), and Vietnamese phone numbers (10 digits / +84).
+    """
+    if not isinstance(text, str) or not text:
+        return text if isinstance(text, str) else ""
+
+    sanitized = _apply_special_patterns(text)
+    sanitized = _mask_cccd_and_card(
+        sanitized,
+        workspace_id=workspace_id,
+        skip_business_codes=True,
+        cccd_placeholder=REDACTED_CCCD,
+        card_placeholder=REDACTED_CARD,
+    )
+
+    def _replace_phone(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if _overlaps_business_code(sanitized, match.start(), match.end()):
+            return raw
+        if workspace_id and is_workspace_public_entity(workspace_id, raw, label="private_phone"):
+            return raw
+        return REDACTED_PHONE
+
+    return _FALLBACK_PHONE_RE.sub(_replace_phone, sanitized)
+
+
+def mask_payload_local(data: Any, *, workspace_id: str | None = None) -> Any:
+    """Recursively mask sensitive keys and text values locally without remote network calls."""
+    if isinstance(data, str):
+        return mask_text_local(data, workspace_id=workspace_id)
+
+    if isinstance(data, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in data.items():
+            key_lower = str(k).lower().strip()
+            if key_lower in ("cccd", "so_cccd", "citizen_id"):
+                cleaned[k] = REDACTED_CCCD
+            elif key_lower in (
+                "card",
+                "card_number",
+                "so_the",
+                "bank_account",
+                "so_tai_khoan",
+            ):
+                cleaned[k] = REDACTED_CARD
+            elif "otp" in key_lower or key_lower in ("ma_otp", "verification_code"):
+                cleaned[k] = REDACTED_OTP
+            elif "password" in key_lower or key_lower in ("pass", "mat_khau"):
+                cleaned[k] = REDACTED_PASSWORD
+            elif (
+                key_lower in SENSITIVE_DICT_KEYS
+                or any(
+                    s in key_lower
+                    for s in (
+                        "access_token",
+                        "api_key",
+                        "client_secret",
+                        "app_secret",
+                        "private_key",
+                        "secret",
+                    )
+                )
+                or (key_lower == "key" and isinstance(v, str) and (v.startswith("sk-") or "secret" in v.lower()))
+            ):
+                cleaned[k] = REDACTED_SECRET
+            elif (
+                key_lower in ("phone", "phone_number", "sdt", "so_dien_thoai") or key_lower.endswith("_phone")
+            ) and key_lower != "phone_masked":
+                cleaned[k] = REDACTED_PHONE
+            elif key_lower in ("email", "mail"):
+                cleaned[k] = REDACTED_EMAIL
+            else:
+                cleaned[k] = mask_payload_local(v, workspace_id=workspace_id)
+        return cleaned
+
+    if isinstance(data, list):
+        return [mask_payload_local(item, workspace_id=workspace_id) for item in data]
+
+    if isinstance(data, tuple):
+        return tuple(mask_payload_local(item, workspace_id=workspace_id) for item in data)
+
+    if isinstance(data, set):
+        return {mask_payload_local(item, workspace_id=workspace_id) for item in data}
+
+    return data
 
 
 @functools.lru_cache(maxsize=2048)

@@ -40,7 +40,11 @@ logger = logging.getLogger("bizcare.main")
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage application startup and shutdown lifecycle events."""
     settings = get_settings()
-    setup_logging(debug=settings.debug)
+    setup_logging(
+        debug=settings.debug,
+        level=settings.log_level,
+        log_format=settings.log_format,
+    )
     logger.info(
         "Starting %s v%s in %s environment (debug=%s)",
         settings.app_name,
@@ -150,6 +154,7 @@ def main() -> None:
         port=settings.port,
         reload=settings.debug,
         proxy_headers=False,
+        access_log=False,
     )
 
 

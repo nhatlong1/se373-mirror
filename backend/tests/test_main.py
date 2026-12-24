@@ -102,8 +102,9 @@ def test_health_only_on_global_route():
 
 
 def test_main_disables_uvicorn_proxy_headers():
-    """Verify uvicorn.run is invoked with proxy_headers=False so RateLimitMiddleware owns proxy trust."""
+    """Verify uvicorn.run disables proxy_headers and access_log so middleware owns proxy trust and access logs."""
     with patch("main.uvicorn.run") as mock_run:
         main()
     mock_run.assert_called_once()
     assert mock_run.call_args.kwargs["proxy_headers"] is False
+    assert mock_run.call_args.kwargs["access_log"] is False
