@@ -997,3 +997,76 @@ def test_normalize_doc_id_valid_and_rejected_paths():
     for bad in invalid_doc_ids:
         with pytest.raises(InvalidDocIdError):
             normalize_doc_id(bad)
+
+
+def test_index_entry_has_error_tracks_manifest_last_error(doc_store: DocumentStore):
+    """IndexDocumentEntry.has_error is True iff manifest.last_error is present across transitions."""
+    ws = "ws-has-error"
+
+    # Initial store: last_error is None -> has_error is False
+    doc_store.store_document(ws, "a.md", 1, "a.md", b"# A", "actor", doc_type=DocType.MARKDOWN)
+    doc_store.store_document(ws, "b.md", 1, "b.md", b"# B", "actor", doc_type=DocType.MARKDOWN)
+    idx = doc_store.get_index(ws)
+    by_id = {e.doc_id: e for e in idx.documents}
+    assert by_id["a.md"].has_error is False
+    assert by_id["b.md"].has_error is False
+
+    # Index failure on a.md -> has_error becomes True while b.md stays False
+    doc_store.record_index_failed(ws, "a.md", 1, "embedding timeout", "actor")
+    idx = doc_store.get_index(ws)
+    by_id = {e.doc_id: e for e in idx.documents}
+    assert by_id["a.md"].has_error is True
+    assert by_id["b.md"].has_error is False
+
+    # Metadata update preserves has_error=True on a.md
+    doc_store.update_document_metadata(ws, "a.md", source_url="https://example.invalid/a", actor="actor")
+    idx = doc_store.get_index(ws)
+    by_id = {e.doc_id: e for e in idx.documents}
+    assert by_id["a.md"].has_error is True
+
+    # rebuild_index preserves has_error accurately from manifests
+    rebuilt = doc_store.rebuild_index(ws)
+    rebuilt_by_id = {e.doc_id: e for e in rebuilt.documents}
+    assert rebuilt_by_id["a.md"].has_error is True
+    assert rebuilt_by_id["b.md"].has_error is False
+
+    # Successful indexing clears last_error -> has_error becomes False
+    doc_store.record_indexed(ws, "a.md", 1, 3, "actor")
+    idx = doc_store.get_index(ws)
+    by_id = {e.doc_id: e for e in idx.documents}
+    assert by_id["a.md"].has_error is False
+
+    # Rollback and retract clear last_error -> has_error is False
+    doc_store.record_index_failed(ws, "b.md", 1, "parse failed", "actor")
+    assert {e.doc_id: e for e in doc_store.get_index(ws).documents}["b.md"].has_error is True
+    doc_store.retract(ws, "b.md", "actor")
+    assert {e.doc_id: e for e in doc_store.get_index(ws).documents}["b.md"].has_error is False
+
+
+def test_get_document_error_skips_head_bucket_when_check_bucket_false(doc_store: DocumentStore):
+    """get_document_error(check_bucket=False) fetches only last_error without calling head_bucket."""
+    ws = "ws-err-proj"
+    doc_store.store_document(ws, "fail.md", 1, "fail.md", b"# Fail", "actor", doc_type=DocType.MARKDOWN)
+    doc_store.store_document(ws, "ok.md", 1, "ok.md", b"# OK", "actor", doc_type=DocType.MARKDOWN)
+    doc_store.record_index_failed(ws, "fail.md", 1, "vector error", "actor")
+
+    head_bucket_calls = 0
+    orig_head_bucket = doc_store._s3.head_bucket
+
+    def _counting_head_bucket(*args, **kwargs):
+        nonlocal head_bucket_calls
+        head_bucket_calls += 1
+        return orig_head_bucket(*args, **kwargs)
+
+    doc_store._s3.head_bucket = _counting_head_bucket
+
+    err_fail = doc_store.get_document_error(ws, doc_store.get_doc_key("fail.md"), check_bucket=False)
+    err_ok = doc_store.get_document_error(ws, doc_store.get_doc_key("ok.md"), check_bucket=False)
+    err_missing = doc_store.get_document_error(ws, doc_store.get_doc_key("missing.md"), check_bucket=False)
+
+    assert head_bucket_calls == 0
+    assert err_fail is not None
+    assert err_fail.stage == "index"
+    assert err_fail.message == "vector error"
+    assert err_ok is None
+    assert err_missing is None

@@ -34,6 +34,8 @@ from schemas.auth import User
 from schemas.common import TenantContext
 from schemas.kb import (
     CancelOperationResponse,
+    DocumentErrorsBatchRequest,
+    DocumentErrorsBatchResponse,
     EditDocumentRequest,
     IngestDirectoryRequest,
     KnowledgeQueryRequest,
@@ -166,6 +168,21 @@ async def list_documents(
 ) -> DirectoryIndex:
     """Fetch workspace directory index from S3."""
     return await service.list_documents(tenant.workspace_id)
+
+
+@router.post(
+    "/documents/errors",
+    response_model=DocumentErrorsBatchResponse,
+    summary="Batch-fetch persisted last_error projections for documents",
+)
+async def get_document_errors(
+    payload: DocumentErrorsBatchRequest,
+    tenant: Annotated[TenantContext, Depends(get_tenant_context)],
+    service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
+) -> DocumentErrorsBatchResponse:
+    """Fetch persisted last_error projections for a bounded batch of documents."""
+    errors = await service.get_document_errors(tenant.workspace_id, payload.doc_ids)
+    return DocumentErrorsBatchResponse(errors=errors)
 
 
 @router.post(

@@ -141,6 +141,10 @@ class IndexDocumentEntry(BaseSchema):
         default=True,
         description="Whether verbatim excerpt (quote) from this document may be displayed in customer citations.",
     )
+    has_error: bool = Field(
+        default=False,
+        description="Whether the document manifest currently records a processing error.",
+    )
 
 
 class DirectoryIndex(BaseSchema):

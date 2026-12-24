@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_AUDIT_EVENTS_LIMIT = 50
 MAX_AUDIT_EVENTS_LIMIT = 200
+MAX_DOCUMENT_ERRORS_BATCH_SIZE = 50
+DEFAULT_DOCUMENT_ERRORS_CONCURRENCY = 8
 _UNSET: Any = object()
 
 _INDEX_LOCKS_GUARD = threading.Lock()
@@ -415,6 +417,19 @@ class DocumentStore:
                 return bucket
             raise
 
+    def _get_manifest_from_bucket(self, bucket: str, doc_key: str) -> DocumentManifest | None:
+        """Fetch and parse manifest.json from an already-verified workspace bucket."""
+        key = self.get_manifest_key(doc_key)
+        try:
+            resp = self._s3.get_object(Bucket=bucket, Key=key)
+            raw = resp["Body"].read().decode("utf-8")
+            return DocumentManifest.model_validate_json(raw)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+
     def get_manifest(self, workspace_id: str, doc_key: str) -> DocumentManifest | None:
         """Fetch and parse document manifest.json if it exists.
 
@@ -431,16 +446,33 @@ class DocumentStore:
         if not self.is_bucket_exists(workspace_id):
             return None
         bucket = self.get_workspace_bucket(workspace_id)
-        key = self.get_manifest_key(doc_key)
-        try:
-            resp = self._s3.get_object(Bucket=bucket, Key=key)
-            raw = resp["Body"].read().decode("utf-8")
-            return DocumentManifest.model_validate_json(raw)
-        except ClientError as exc:
-            code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in ("404", "NoSuchKey", "NotFound"):
-                return None
-            raise
+        return self._get_manifest_from_bucket(bucket, doc_key)
+
+    def get_document_error(
+        self,
+        workspace_id: str,
+        doc_key: str,
+        *,
+        check_bucket: bool = True,
+    ) -> DocumentError | None:
+        """Fetch only the persisted last_error field from a document manifest.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_key: SHA-256 document key.
+            check_bucket: Whether to run an S3 head_bucket check first. Batch callers
+                should verify bucket existence once and pass check_bucket=False.
+
+        Returns:
+            Persisted DocumentError if present on the manifest, otherwise None.
+        """
+        if check_bucket and not self.is_bucket_exists(workspace_id):
+            return None
+        bucket = self.get_workspace_bucket(workspace_id)
+        manifest = self._get_manifest_from_bucket(bucket, doc_key)
+        if manifest is None:
+            return None
+        return manifest.last_error
 
     def get_version_metadata(self, workspace_id: str, doc_key: str, version: int) -> DocumentMetadata | None:
         """Fetch and parse versions/{version:06d}/meta.json if it exists.
@@ -606,7 +638,8 @@ class DocumentStore:
             if manifest.state != DocumentState.DELETED:
                 index = self.get_index(workspace_id)
                 existing = next((e for e in index.documents if e.doc_key == doc_key), None)
-                if existing is None or existing.state != manifest.state:
+                manifest_has_error = manifest.last_error is not None
+                if existing is None or existing.state != manifest.state or existing.has_error != manifest_has_error:
                     bucket = self.ensure_bucket_exists(workspace_id)
                     entry = IndexDocumentEntry(
                         doc_id=manifest.doc_id,
@@ -617,6 +650,7 @@ class DocumentStore:
                         updated_at=manifest.updated_at,
                         source_url=manifest.source_url,
                         show_quote=manifest.show_quote,
+                        has_error=manifest_has_error,
                     )
                     self._upsert_index_entry(bucket, workspace_id, entry, manifest.updated_at)
             return manifest.active_version, True, manifest.state
@@ -689,6 +723,7 @@ class DocumentStore:
                 updated_at=existing_manifest.updated_at,
                 source_url=existing_manifest.source_url,
                 show_quote=existing_manifest.show_quote,
+                has_error=existing_manifest.last_error is not None,
             )
             self._upsert_index_entry(bucket, workspace_id, entry, existing_manifest.updated_at)
             return self.get_content_key(doc_key, version)
@@ -804,6 +839,7 @@ class DocumentStore:
             updated_at=now_iso,
             source_url=resolved_source_url,
             show_quote=resolved_show_quote,
+            has_error=manifest.last_error is not None,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -915,6 +951,7 @@ class DocumentStore:
             updated_at=now_iso,
             source_url=manifest.source_url,
             show_quote=manifest.show_quote,
+            has_error=manifest.last_error is not None,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1000,6 +1037,7 @@ class DocumentStore:
             updated_at=now_iso,
             source_url=manifest.source_url,
             show_quote=manifest.show_quote,
+            has_error=manifest.last_error is not None,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1101,6 +1139,7 @@ class DocumentStore:
             updated_at=now_iso,
             source_url=manifest.source_url,
             show_quote=manifest.show_quote,
+            has_error=manifest.last_error is not None,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1188,6 +1227,7 @@ class DocumentStore:
             updated_at=now_iso,
             source_url=manifest.source_url,
             show_quote=manifest.show_quote,
+            has_error=manifest.last_error is not None,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 
@@ -1481,6 +1521,7 @@ class DocumentStore:
                                 updated_at=manifest.updated_at,
                                 source_url=manifest.source_url,
                                 show_quote=manifest.show_quote,
+                                has_error=manifest.last_error is not None,
                             )
                         )
 
@@ -1563,6 +1604,7 @@ class DocumentStore:
             updated_at=now_iso,
             source_url=next_url,
             show_quote=next_show_quote,
+            has_error=manifest.last_error is not None,
         )
         self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
 

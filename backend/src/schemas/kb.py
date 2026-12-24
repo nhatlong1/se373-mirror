@@ -7,11 +7,12 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from core.base_schema import BaseSchema
+from services.knowledge.document_store import MAX_DOCUMENT_ERRORS_BATCH_SIZE
 from services.knowledge.retriever import (
     DEFAULT_MAX_CHUNKS_PER_DOC,
     DEFAULT_PREFETCH_LIMIT,
 )
-from services.knowledge.schemas import normalize_source_url
+from services.knowledge.schemas import DocumentError, normalize_source_url
 
 
 class KnowledgeQueryRequest(BaseSchema):
@@ -143,6 +144,25 @@ class UpdateDocumentMetadataRequest(BaseSchema):
     @classmethod
     def validate_source_url(cls, v: str | None) -> str | None:
         return normalize_source_url(v)
+
+
+class DocumentErrorsBatchRequest(BaseSchema):
+    """Payload for batch-fetching persisted last_error projections for documents."""
+
+    doc_ids: list[str] = Field(
+        ...,
+        max_length=MAX_DOCUMENT_ERRORS_BATCH_SIZE,
+        description=f"Bounded list of document identifiers (max {MAX_DOCUMENT_ERRORS_BATCH_SIZE}).",
+    )
+
+
+class DocumentErrorsBatchResponse(BaseSchema):
+    """Projection response mapping doc_id to its persisted DocumentError."""
+
+    errors: dict[str, DocumentError] = Field(
+        default_factory=dict,
+        description="Mapping from doc_id to persisted last_error for documents that have an error.",
+    )
 
 
 class CancelOperationResponse(BaseSchema):

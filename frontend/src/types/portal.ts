@@ -48,6 +48,7 @@ export interface IndexDocumentEntry {
   updated_at: string;
   source_url?: string | null;
   show_quote?: boolean;
+  has_error?: boolean;
 }
 
 export interface DirectoryIndex {
@@ -79,6 +80,10 @@ export interface DocumentError {
   stage: string;
   message: string;
   at: string;
+}
+
+export interface DocumentErrorsBatchResponse {
+  errors: Record<string, DocumentError>;
 }
 
 export interface DocumentManifest {

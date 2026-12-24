@@ -27,9 +27,11 @@ vi.mock("@/services/authService", () => ({
 }));
 
 vi.mock("@/services/portalKbService", () => ({
+  MAX_DOCUMENT_ERRORS_BATCH_SIZE: 50,
   portalKbService: {
     listDocuments: vi.fn(),
     getDocument: vi.fn(),
+    getDocumentErrors: vi.fn(),
     readVersionContent: vi.fn(),
     editDocument: vi.fn(),
     subscribeWorkspaceEvents: vi.fn(),
@@ -107,6 +109,7 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     });
+    vi.mocked(portalKbService.getDocumentErrors).mockResolvedValue({});
 
     vi.mocked(portalKbService.subscribeWorkspaceEvents).mockImplementation(
       (_wsId, onEvent, options) => {
@@ -456,6 +459,68 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     expect(
       screen.getByLabelText(/Tên Doanh nghiệp \/ Cửa hàng \*/i)
     ).toBeInTheDocument();
+  });
+
+  it("makes zero getDocument calls on fetchDocuments and fetches errors only for documents flagged with has_error", async () => {
+    vi.mocked(portalKbService.listDocuments).mockResolvedValueOnce({
+      workspace_id: "ws-1",
+      updated_at: "2026-01-01T00:00:00Z",
+      documents: [
+        {
+          doc_id: "pending-1.md",
+          doc_key: "key-p1",
+          state: "STORED",
+          active_version: 0,
+          latest_version: 1,
+          updated_at: "2026-01-01T00:00:00Z",
+          has_error: false,
+        },
+        {
+          doc_id: "failed-1.pdf",
+          doc_key: "key-f1",
+          state: "STORED",
+          active_version: 0,
+          latest_version: 1,
+          updated_at: "2026-01-01T00:00:00Z",
+          has_error: true,
+        },
+        {
+          doc_id: "active-1.md",
+          doc_key: "key-a1",
+          state: "ACTIVE",
+          active_version: 1,
+          latest_version: 1,
+          updated_at: "2026-01-01T00:00:00Z",
+          has_error: false,
+        },
+      ],
+    });
+    vi.mocked(portalKbService.getDocumentErrors).mockResolvedValueOnce({
+      "failed-1.pdf": {
+        stage: "index",
+        message: "Embedding quota exceeded",
+        at: "2026-01-01T00:00:05Z",
+      },
+    });
+
+    render(<PortalPage />);
+
+    await screen.findByText("failed-1.pdf");
+    await waitFor(() => {
+      expect(portalKbService.getDocumentErrors).toHaveBeenCalledTimes(1);
+    });
+    expect(portalKbService.getDocumentErrors).toHaveBeenCalledWith("ws-1", ["failed-1.pdf"]);
+    expect(portalKbService.getDocument).not.toHaveBeenCalled();
+    expect(await screen.findByText("(Embedding quota exceeded)")).toBeInTheDocument();
+  });
+
+  it("skips getDocumentErrors completely when no STORED documents have has_error", async () => {
+    render(<PortalPage />);
+
+    await screen.findByText("faq.md");
+    expect(portalKbService.listDocuments).toHaveBeenCalledTimes(1);
+    expect(portalKbService.getDocument).not.toHaveBeenCalled();
+    expect(portalKbService.getDocumentErrors).not.toHaveBeenCalled();
   });
 });
 
