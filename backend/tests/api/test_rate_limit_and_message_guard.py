@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from api.v1.endpoints.chat import CHAT_MESSAGE_MAX_CHARS, ChatRequest
 from core.rate_limit import (
@@ -15,6 +16,7 @@ from core.rate_limit import (
     RateLimitMiddleware,
     SlidingWindowRateLimiter,
     classify_bucket,
+    extract_client_ip,
 )
 from main import app
 
@@ -125,7 +127,7 @@ def test_rate_limit_middleware_returns_429_rfc9457_and_headers():
         clock=clock,
     )
     mini = FastAPI()
-    mini.add_middleware(RateLimitMiddleware, limiter=limiter)
+    mini.add_middleware(RateLimitMiddleware, limiter=limiter, trusted_proxies=["127.0.0.1"])
 
     @mini.get("/health")
     def health():
@@ -135,7 +137,7 @@ def test_rate_limit_middleware_returns_429_rfc9457_and_headers():
     def chat():
         return {"ok": True}
 
-    client = TestClient(mini)
+    client = TestClient(mini, client=("127.0.0.1", 50000))
 
     # /health is exempt even past limit
     for _ in range(10):
@@ -162,3 +164,164 @@ def test_rate_limit_middleware_returns_429_rfc9457_and_headers():
     # Different client IP still gets 200
     r_other = client.post("/api/chat/message", headers={"X-Forwarded-For": "10.0.0.2"})
     assert r_other.status_code == 200
+
+
+# ------------------------------------------------------------------ 4. Trusted proxy enforcement
+
+
+def _make_request(
+    peer_host: str | None,
+    headers: list[tuple[bytes, bytes]] | None = None,
+) -> Request:
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/auth/login",
+        "headers": headers or [],
+        "client": (peer_host, 50000) if peer_host is not None else None,
+    }
+    return Request(scope)
+
+
+def test_untrusted_peer_cannot_bypass_rate_limit_by_rotating_proxy_headers():
+    clock = FakeClock()
+    limiter = SlidingWindowRateLimiter(window_seconds=60, auth_limit=2, clock=clock)
+    mini = FastAPI()
+    # Default trusted_proxies=() -> direct peer IP is always used
+    mini.add_middleware(RateLimitMiddleware, limiter=limiter)
+
+    @mini.post("/api/v1/auth/login")
+    def login():
+        return {"ok": True}
+
+    client = TestClient(mini, client=("127.0.0.1", 50000))
+
+    r1 = client.post(
+        "/api/v1/auth/login",
+        headers={"X-Forwarded-For": "198.51.100.1", "X-Real-IP": "198.51.100.101"},
+    )
+    r2 = client.post(
+        "/api/v1/auth/login",
+        headers={"X-Forwarded-For": "198.51.100.2", "X-Real-IP": "198.51.100.102"},
+    )
+    r3 = client.post(
+        "/api/v1/auth/login",
+        headers={"X-Forwarded-For": "198.51.100.3", "X-Real-IP": "198.51.100.103"},
+    )
+    assert r1.status_code == 200 and r1.headers[HEADER_RATELIMIT_REMAINING] == "1"
+    assert r2.status_code == 200 and r2.headers[HEADER_RATELIMIT_REMAINING] == "0"
+    assert r3.status_code == 429
+
+
+def test_non_matching_trusted_proxy_ignores_spoofed_headers():
+    clock = FakeClock()
+    limiter = SlidingWindowRateLimiter(window_seconds=60, auth_limit=2, clock=clock)
+    mini = FastAPI()
+    mini.add_middleware(RateLimitMiddleware, limiter=limiter, trusted_proxies=["10.0.0.0/8"])
+
+    @mini.post("/api/v1/auth/login")
+    def login():
+        return {"ok": True}
+
+    # Peer is 203.0.113.9, not in 10.0.0.0/8
+    client = TestClient(mini, client=("203.0.113.9", 50000))
+    assert client.post("/api/v1/auth/login", headers={"X-Forwarded-For": "198.51.100.1"}).status_code == 200
+    assert client.post("/api/v1/auth/login", headers={"X-Real-IP": "198.51.100.2"}).status_code == 200
+    assert client.post("/api/v1/auth/login", headers={"X-Forwarded-For": "198.51.100.3"}).status_code == 429
+
+
+def test_multi_hop_xff_selects_rightmost_untrusted_client():
+    clock = FakeClock()
+    limiter = SlidingWindowRateLimiter(window_seconds=60, auth_limit=2, clock=clock)
+    mini = FastAPI()
+    mini.add_middleware(RateLimitMiddleware, limiter=limiter, trusted_proxies=["10.0.0.0/8"])
+
+    @mini.post("/api/v1/auth/login")
+    def login():
+        return {"ok": True}
+
+    # Proxy 10.0.0.1 forwards: spoofed_left, real_client, upstream_trusted_proxy
+    client = TestClient(mini, client=("10.0.0.1", 50000))
+    r1 = client.post("/api/v1/auth/login", headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.5, 10.0.0.2"})
+    r2 = client.post("/api/v1/auth/login", headers={"X-Forwarded-For": "198.51.100.2, 203.0.113.5, 10.0.0.3"})
+    r3 = client.post("/api/v1/auth/login", headers={"X-Forwarded-For": "198.51.100.3, 203.0.113.5, 10.0.0.4"})
+    assert r1.status_code == 200 and r1.headers[HEADER_RATELIMIT_REMAINING] == "1"
+    assert r2.status_code == 200 and r2.headers[HEADER_RATELIMIT_REMAINING] == "0"
+    assert r3.status_code == 429
+
+    # Different real_client behind the same proxy still succeeds
+    r_other = client.post("/api/v1/auth/login", headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.6, 10.0.0.2"})
+    assert r_other.status_code == 200
+
+
+def test_extract_client_ip_edge_cases():
+    trusted = ["10.0.0.0/8", "2001:db8::/32"]
+
+    # Malformed, empty, and overly long entries are ignored while walking right to left
+    req_malformed = _make_request(
+        "10.0.0.1",
+        headers=[(b"x-forwarded-for", f"198.51.100.1, 203.0.113.7, {'a' * 100}, , not-an-ip, 10.0.0.2".encode())],
+    )
+    assert extract_client_ip(req_malformed, trusted_proxies=trusted) == "203.0.113.7"
+
+    # All X-Forwarded-For entries belong to trusted proxies -> fall back to immediate peer IP
+    req_all_trusted = _make_request(
+        "10.0.0.1",
+        headers=[(b"x-forwarded-for", b"10.0.0.9, 10.0.0.2")],
+    )
+    assert extract_client_ip(req_all_trusted, trusted_proxies=trusted) == "10.0.0.1"
+
+    # Valid X-Real-IP fallback when X-Forwarded-For is absent or entirely malformed
+    req_real_ip = _make_request(
+        "10.0.0.1",
+        headers=[(b"x-forwarded-for", b"not-an-ip"), (b"x-real-ip", b"203.0.113.42")],
+    )
+    assert extract_client_ip(req_real_ip, trusted_proxies=trusted) == "203.0.113.42"
+
+    # Malformed X-Real-IP falls back to immediate peer IP
+    req_bad_real_ip = _make_request(
+        "10.0.0.1",
+        headers=[(b"x-real-ip", b"garbage-value")],
+    )
+    assert extract_client_ip(req_bad_real_ip, trusted_proxies=trusted) == "10.0.0.1"
+
+    # Multiple X-Forwarded-For header lines: rightmost header line wins
+    req_multi_header = _make_request(
+        "10.0.0.1",
+        headers=[
+            (b"x-forwarded-for", b"198.51.100.1"),
+            (b"x-forwarded-for", b"203.0.113.8, 10.0.0.2"),
+        ],
+    )
+    assert extract_client_ip(req_multi_header, trusted_proxies=trusted) == "203.0.113.8"
+
+    # IPv6 trusted proxy normalizes client IPv6 representation
+    req_ipv6 = _make_request(
+        "2001:db8::1",
+        headers=[(b"x-forwarded-for", b"2001:0db9:0000::0001")],
+    )
+    assert extract_client_ip(req_ipv6, trusted_proxies=trusted) == "2001:db9::1"
+
+    # Missing client host returns "unknown"
+    req_no_client = _make_request(None, headers=[(b"x-forwarded-for", b"203.0.113.1")])
+    assert extract_client_ip(req_no_client, trusted_proxies=trusted) == "unknown"
+
+
+def test_app_auth_login_blocks_rotating_xff_bypass():
+    """Verify the real FastAPI app blocks rotating X-Forwarded-For bypass on /api/v1/auth/login."""
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    auth_limit = app.state.rate_limiter.limits["auth"]
+    statuses = []
+    for idx in range(1, auth_limit + 4):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={
+                "username_or_email": "nonexistent@example.invalid",
+                "password": "test-password",  # pragma: allowlist secret
+            },
+            headers={"X-Forwarded-For": f"198.51.100.{idx}"},
+        )
+        statuses.append(resp.status_code)
+
+    assert all(code != 429 for code in statuses[:auth_limit]), statuses
+    assert all(code == 429 for code in statuses[auth_limit:]), statuses

@@ -15,6 +15,7 @@ Three layers:
 non-empty values pass through unmodified so Pydantic rejects invalid input.
 """
 
+import ipaddress
 import json
 import logging
 import os
@@ -161,6 +162,12 @@ class Settings(BaseSchema):
         default=120,
         ge=1,
         description="Maximum general API requests per window per client IP.",
+    )
+    rate_limit_trusted_proxies: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Trusted reverse-proxy IP addresses or CIDR ranges allowed to supply X-Forwarded-For / X-Real-IP headers."
+        ),
     )
 
     # OpenAPI and Swagger documentation endpoints
@@ -309,6 +316,32 @@ class Settings(BaseSchema):
                 raise ValueError("APP_CORS_ORIGINS must contain at least one origin")
             return origins
         return value
+
+    @field_validator("rate_limit_trusted_proxies", mode="before")
+    @classmethod
+    def _validate_rate_limit_trusted_proxies(cls, value: object) -> object:
+        """Parse and validate RATE_LIMIT_TRUSTED_PROXIES entries as IP addresses or CIDR ranges."""
+        if isinstance(value, str):
+            entries = [item.strip() for item in value.split(",") if item.strip()]
+            if not entries:
+                raise ValueError("RATE_LIMIT_TRUSTED_PROXIES must contain at least one valid IP or CIDR")
+        elif isinstance(value, list | tuple | set):
+            entries = []
+            for item in value:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("RATE_LIMIT_TRUSTED_PROXIES entries must be non-empty IP or CIDR strings")
+                entries.append(item.strip())
+        else:
+            return value
+
+        validated: list[str] = []
+        for entry in entries:
+            try:
+                ipaddress.ip_network(entry, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"RATE_LIMIT_TRUSTED_PROXIES contains invalid IP or CIDR {entry!r}: {exc}") from exc
+            validated.append(entry)
+        return validated
 
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
@@ -463,6 +496,7 @@ def load_settings() -> Settings:
         "rate_limit_chat_rpm": _env("RATE_LIMIT_CHAT_RPM", allow_empty=True),
         "rate_limit_auth_rpm": _env("RATE_LIMIT_AUTH_RPM", allow_empty=True),
         "rate_limit_default_rpm": _env("RATE_LIMIT_DEFAULT_RPM", allow_empty=True),
+        "rate_limit_trusted_proxies": _env("RATE_LIMIT_TRUSTED_PROXIES", allow_empty=True),
         "docs_url": os.getenv("DOCS_URL"),
         "redoc_url": os.getenv("REDOC_URL"),
         "openapi_url": os.getenv("OPENAPI_URL"),
