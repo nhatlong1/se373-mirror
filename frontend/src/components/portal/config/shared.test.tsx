@@ -1,7 +1,7 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { Field, FieldGroup } from "./shared";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ErrorRetryState, Field, FieldGroup } from "./shared";
 
 describe("portal config Field & FieldGroup", () => {
   it("pairs label htmlFor with control id and links hint via aria-describedby", () => {
@@ -74,5 +74,43 @@ describe("portal config Field & FieldGroup", () => {
     expect(alert).toHaveTextContent("Giờ mở phải trước giờ đóng");
     expect(timeInput).toHaveAttribute("aria-invalid", "true");
     expect(timeInput).toHaveAttribute("aria-describedby", alert.id);
+  });
+});
+
+describe("ErrorRetryState", () => {
+  it("renders role=alert with optional title, message, and calls onRetry when clicked", () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorRetryState
+        title="Lỗi tải cấu hình"
+        message="Mất kết nối máy chủ"
+        onRetry={onRetry}
+      />
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Lỗi tải cấu hình: Mất kết nối máy chủ");
+
+    const retryBtn = screen.getByRole("button", { name: "Thử lại" });
+    expect(retryBtn).not.toBeDisabled();
+    fireEvent.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables the retry button and shows busy feedback while retrying", () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorRetryState
+        message="Lỗi tạm thời"
+        onRetry={onRetry}
+        retrying={true}
+      />
+    );
+
+    const retryBtn = screen.getByRole("button", { name: "Đang thử lại..." });
+    expect(retryBtn).toBeDisabled();
+    expect(retryBtn).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(retryBtn);
+    expect(onRetry).not.toHaveBeenCalled();
   });
 });

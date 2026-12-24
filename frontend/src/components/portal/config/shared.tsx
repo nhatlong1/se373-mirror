@@ -1,5 +1,5 @@
 "use client";
-import { AlertTriangle, Check, CheckCircle2, Info, Minus, X, XCircle } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Info, Minus, RefreshCw, X, XCircle } from "lucide-react";
 
 import React, { useId } from "react";
 import { cn } from "@/utils";
@@ -187,6 +187,59 @@ export function Notice({ kind, children, onClose }: { kind: NoticeKind; children
           <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
         </button>
       )}
+    </div>
+  );
+}
+
+export interface ErrorRetryStateProps {
+  message: string;
+  onRetry: () => void;
+  retrying?: boolean;
+  title?: string;
+  className?: string;
+}
+
+export function ErrorRetryState({
+  message,
+  onRetry,
+  retrying = false,
+  title,
+  className,
+}: ErrorRetryStateProps) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex flex-wrap items-start justify-between gap-3 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent",
+        className
+      )}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+        <div className="min-w-0 flex-1 leading-relaxed">
+          {title ? (
+            <>
+              <span className="font-semibold">{title}:</span> {message}
+            </>
+          ) : (
+            message
+          )}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={retrying}
+        aria-busy={retrying || undefined}
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-status-urgent/35 bg-surface/80 px-2.5 py-1 text-xs font-semibold text-status-urgent motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60 bizcare-focus"
+      >
+        <RefreshCw
+          className={cn("h-3 w-3", retrying && "motion-safe:animate-spin")}
+          strokeWidth={2}
+          aria-hidden="true"
+        />
+        {retrying ? "Đang thử lại..." : "Thử lại"}
+      </button>
     </div>
   );
 }

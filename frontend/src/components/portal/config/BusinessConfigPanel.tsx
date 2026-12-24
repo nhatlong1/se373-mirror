@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { authService } from "@/services/authService";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/portalConfig";
 import { BusinessApiCard } from "./BusinessApiCard";
-import { Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { ErrorRetryState, Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 /** Same order as ReviewTrigger in the backend; all on for a new workspace. */
@@ -30,6 +30,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [form, setForm] = useState<BusinessConfigView | null>(null);
   const [savedForm, setSavedForm] = useState<BusinessConfigView | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -37,6 +38,10 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [apiView, setApiView] = useState<BusinessApiView | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [apiLoading, setApiLoading] = useState(false);
+  const businessReqRef = useRef(0);
+  const apiReqRef = useRef(0);
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
   const reloadBusiness = useCallback(async () => {
@@ -45,30 +50,59 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     setSavedForm(cfg);
   }, [workspaceId]);
 
-  useEffect(() => {
-    let cancelled = false;
+  const loadBusiness = useCallback(async () => {
+    const reqId = ++businessReqRef.current;
     setLoading(true);
     setNotice(null);
-    setApiView(null);
-    portalConfigService
-      .getBusiness(workspaceId)
-      .then((cfg) => {
-        if (cancelled) return;
-        setForm(cfg);
-        setSavedForm(cfg);
-      })
-      .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
-      .finally(() => !cancelled && setLoading(false));
-    // The Business API block is independent: a failure here must not block the main form.
-    portalConfigService
-      .getBusinessApi(workspaceId)
-      .then((v) => !cancelled && setApiView(v))
-      .catch(() => !cancelled && setApiView(null));
-
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const cfg = await portalConfigService.getBusiness(workspaceId);
+      if (reqId !== businessReqRef.current) return;
+      setForm(cfg);
+      setSavedForm(cfg);
+      setLoadError(null);
+    } catch (e: unknown) {
+      if (reqId !== businessReqRef.current) return;
+      setLoadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === businessReqRef.current) {
+        setLoading(false);
+      }
+    }
   }, [workspaceId]);
+
+  // The Business API block is independent: a failure or retry here must not block or clear the main form.
+  const loadBusinessApi = useCallback(async () => {
+    const reqId = ++apiReqRef.current;
+    setApiLoading(true);
+    try {
+      const v = await portalConfigService.getBusinessApi(workspaceId);
+      if (reqId !== apiReqRef.current) return;
+      setApiView(v);
+      setApiError(null);
+    } catch (e: unknown) {
+      if (reqId !== apiReqRef.current) return;
+      setApiView(null);
+      setApiError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === apiReqRef.current) {
+        setApiLoading(false);
+      }
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    setForm(null);
+    setSavedForm(null);
+    setLoadError(null);
+    setApiView(null);
+    setApiError(null);
+    loadBusiness();
+    loadBusinessApi();
+    return () => {
+      businessReqRef.current += 1;
+      apiReqRef.current += 1;
+    };
+  }, [loadBusiness, loadBusinessApi]);
 
   const errors = useMemo(() => {
     if (!form) return {};
@@ -139,8 +173,17 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     reset,
   });
 
-  if (loading) return <LoadingRow />;
-  if (!form) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
+  if (loading && !form && !loadError) return <LoadingRow />;
+  if (!form) {
+    return loadError ? (
+      <ErrorRetryState
+        title="Không thể tải cấu hình doanh nghiệp"
+        message={loadError}
+        onRetry={loadBusiness}
+        retrying={loading}
+      />
+    ) : null;
+  }
 
   const update = (patch: Partial<BusinessConfigView>) => setForm({ ...form, ...patch });
   const toggleTrigger = (value: ReviewTrigger, on: boolean) => {
@@ -167,7 +210,19 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <div className="space-y-6">
-      <BusinessApiCard key={workspaceId} workspaceId={workspaceId} view={apiView} onViewChange={setApiView} onSynced={reloadBusiness} />
+      <BusinessApiCard
+        key={workspaceId}
+        workspaceId={workspaceId}
+        view={apiView}
+        loadError={apiError}
+        retryingLoad={apiLoading}
+        onRetryLoad={loadBusinessApi}
+        onViewChange={(v) => {
+          setApiView(v);
+          setApiError(null);
+        }}
+        onSynced={reloadBusiness}
+      />
       <Panel
         title="Cấu hình doanh nghiệp & ngưỡng"
         description="Thông tin hiển thị cho khách (hotline, Zalo dùng trong mọi câu mời liên hệ nhân viên), độ liên quan của kho tri thức, hạn lưu hồ sơ khách và các trường hợp cần nhân viên duyệt câu trả lời."

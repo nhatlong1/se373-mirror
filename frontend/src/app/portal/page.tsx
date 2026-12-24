@@ -53,7 +53,7 @@ import {
   getSlidingTabPanelId,
 } from "@/components/ui/SlidingTabs";
 import { SkipLink } from "@/components/ui/SkipLink";
-import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
+import { ToastItem, ToastStack, ToastTone, useToasts } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AccountPopover } from "@/components/auth/AccountPopover";
@@ -144,6 +144,8 @@ const PORTAL_TAB_ITEMS: SlidingTabItem<PortalTab>[] = PORTAL_TABS.map((tab) => (
   ),
 }));
 
+const ACTIVE_OP_TOAST_ID = "portal-active-op";
+
 function isPortalTab(value: string | null): value is PortalTab {
   return PORTAL_TABS.some((t) => t.id === value);
 }
@@ -202,9 +204,33 @@ function PortalPageContent() {
   }, []);
 
   // Multi-operation tracking & notifications
-  const [opBanner, setOpBanner] = useState<OperationBannerState | null>(null);
+  const [activeOpBanner, setActiveOpBanner] = useState<OperationBannerState | null>(null);
+  const {
+    toasts: alertToasts,
+    push: pushAlertToast,
+    dismiss: dismissAlertToast,
+    clear: clearAlertToasts,
+  } = useToasts();
   const [trackedOpIds, setTrackedOpIds] = useState<string[]>([]);
   const [sseConnected, setSseConnected] = useState(false);
+
+  const pushPortalAlert = useCallback(
+    (tone: ToastTone, message: string) => {
+      pushAlertToast(tone, message, { persistent: tone === "error" });
+    },
+    [pushAlertToast]
+  );
+
+  const handleDismissToast = useCallback(
+    (id: string) => {
+      if (id === ACTIVE_OP_TOAST_ID) {
+        setActiveOpBanner(null);
+        return;
+      }
+      dismissAlertToast(id);
+    },
+    [dismissAlertToast]
+  );
 
   const fetchSeqRef = useRef<number>(0);
   const sessionActiveOpsRef = useRef<Set<string>>(new Set());
@@ -395,7 +421,7 @@ function PortalPageContent() {
             ev
           );
           if (nextBanner) {
-            setOpBanner(nextBanner);
+            setActiveOpBanner(nextBanner);
           }
         }
         return;
@@ -413,14 +439,22 @@ function PortalPageContent() {
         ) {
           notifiedTerminalOpsRef.current.add(ev.op_id);
           sessionActiveOpsRef.current.delete(ev.op_id);
-          setOpBanner(
-            formatTerminalOperationBanner(ev, sessionActiveOpsRef.current.size)
+          const terminalBanner = formatTerminalOperationBanner(
+            ev,
+            sessionActiveOpsRef.current.size
+          );
+          pushPortalAlert(terminalBanner.tone, terminalBanner.message);
+          const remainingActive = getActiveSessionEvents();
+          setActiveOpBanner(
+            remainingActive.length > 0
+              ? formatActiveOperationsBanner(remainingActive)
+              : null
           );
           fetchDocuments();
         }
       }
     },
-    [activeWorkspaceId, fetchDocuments, getActiveSessionEvents]
+    [activeWorkspaceId, fetchDocuments, getActiveSessionEvents, pushPortalAlert]
   );
 
   const handleOperationEventRef = useRef(handleOperationEvent);
@@ -441,7 +475,8 @@ function PortalPageContent() {
     setLatestOpsByDocId({});
     setLastErrorsByDocId({});
     setTrackedOpIds([]);
-    setOpBanner(null);
+    setActiveOpBanner(null);
+    clearAlertToasts();
     setSseConnected(false);
     sessionActiveOpsRef.current.clear();
     notifiedTerminalOpsRef.current.clear();
@@ -500,7 +535,7 @@ function PortalPageContent() {
       }
       controller.abort();
     };
-  }, [currentUserId, currentUserRole, activeWorkspaceId]);
+  }, [currentUserId, currentUserRole, activeWorkspaceId, clearAlertToasts]);
 
   // Fallback polling ONLY while there are actively tracked in-flight operations AND SSE is not healthy
   useEffect(() => {
@@ -544,12 +579,11 @@ function PortalPageContent() {
     if (alreadySeen && isTerminalOperationStatus(alreadySeen.status)) {
       if (!notifiedTerminalOpsRef.current.has(handle.op_id)) {
         notifiedTerminalOpsRef.current.add(handle.op_id);
-        setOpBanner(
-          formatTerminalOperationBanner(
-            alreadySeen,
-            sessionActiveOpsRef.current.size
-          )
+        const terminalBanner = formatTerminalOperationBanner(
+          alreadySeen,
+          sessionActiveOpsRef.current.size
         );
+        pushPortalAlert(terminalBanner.tone, terminalBanner.message);
         fetchDocuments();
       }
       return;
@@ -580,10 +614,10 @@ function PortalPageContent() {
         initialEvent
       );
       if (summaryBanner) {
-        setOpBanner(summaryBanner);
+        setActiveOpBanner(summaryBanner);
       }
     } else {
-      setOpBanner({
+      setActiveOpBanner({
         tone: "info",
         message: initialMessage,
       });
@@ -666,7 +700,8 @@ function PortalPageContent() {
     setLatestOpsByDocId({});
     setLastErrorsByDocId({});
     setTrackedOpIds([]);
-    setOpBanner(null);
+    setActiveOpBanner(null);
+    clearAlertToasts();
     setEditingDoc(null);
     setDetailDocId(null);
     sessionActiveOpsRef.current.clear();
@@ -815,12 +850,12 @@ function PortalPageContent() {
     setError(null);
     try {
       const result = await portalKbService.cancelOperation(activeWorkspaceId, opId);
-      setOpBanner({
-        tone: result.cancelled ? "warning" : "info",
-        message: result.cancelled
+      pushPortalAlert(
+        result.cancelled ? "warning" : "info",
+        result.cancelled
           ? `Đã gửi yêu cầu hủy tác vụ ${opId.slice(0, 8)}.`
-          : `Tác vụ ${opId.slice(0, 8)} không thể hủy (đã kết thúc hoặc không tìm thấy).`,
-      });
+          : `Tác vụ ${opId.slice(0, 8)} không thể hủy (đã kết thúc hoặc không tìm thấy).`
+      );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Hủy tác vụ thất bại");
     }
@@ -857,10 +892,10 @@ function PortalPageContent() {
       const wsDisplayName =
         workspaces.find((ws) => ws.workspace_id === activeWorkspaceId)?.name ||
         workspaceLabel(activeWorkspaceId);
-      setOpBanner({
-        tone: "success",
-        message: `Đã đồng bộ lại kho tri thức "${wsDisplayName}": ${parts.join(", ")}.`,
-      });
+      pushPortalAlert(
+        "success",
+        `Đã đồng bộ lại kho tri thức "${wsDisplayName}": ${parts.join(", ")}.`
+      );
       fetchDocuments();
     } catch (err: unknown) {
       setError(
@@ -886,15 +921,17 @@ function PortalPageContent() {
 
   const isForbiddenRole = currentUser && currentUser.role !== "owner";
 
-  const toasts: ToastItem[] = opBanner
+  const toasts: ToastItem[] = activeOpBanner
     ? [
+        ...alertToasts,
         {
-          id: `portal-op-${opBanner.tone}-${opBanner.message}`,
-          tone: opBanner.tone,
-          message: opBanner.message,
+          id: ACTIVE_OP_TOAST_ID,
+          tone: activeOpBanner.tone,
+          message: activeOpBanner.message,
+          persistent: true,
         },
       ]
-    : [];
+    : alertToasts;
 
   if (!isAuthReady) {
     return (
@@ -919,7 +956,7 @@ function PortalPageContent() {
     <AuroraBackground>
       <div className="flex min-h-screen flex-col">
         <SkipLink />
-        <ToastStack toasts={toasts} onDismiss={() => setOpBanner(null)} />
+        <ToastStack toasts={toasts} onDismiss={handleDismissToast} />
         {/* Top bar: a quiet botanical-pine mark, like the Staff Inbox header. */}
         <header className="sticky top-0 z-40 border-b border-edgeHair bg-surface">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
@@ -981,7 +1018,7 @@ function PortalPageContent() {
                 <AccountPopover
                   user={currentUser}
                   onLogout={handleLogout}
-                  onNotify={(tone, message) => setOpBanner({ tone, message })}
+                  onNotify={pushPortalAlert}
                 />
               ) : (
                 <Button size="sm" onClick={() => openAuthModal("login")}>

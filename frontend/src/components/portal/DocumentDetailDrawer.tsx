@@ -1,13 +1,14 @@
 "use client";
 import { ExternalLink, Link2, Pencil, RefreshCw, RotateCcw, Upload } from "lucide-react";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SlideDrawer } from "@/components/ui/SlideDrawer";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
+import { ErrorRetryState } from "@/components/portal/config/shared";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import {
   getAuditEventLabel,
@@ -77,12 +78,22 @@ export function DocumentDetailDrawer({
   const [loading, setLoading] = useState(false);
   const [contentLoading, setContentLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [versionsRetrying, setVersionsRetrying] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditRetrying, setAuditRetrying] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
   const [sourceUrlInput, setSourceUrlInput] = useState("");
   const [showQuote, setShowQuote] = useState(true);
   const [savingUrl, setSavingUrl] = useState(false);
   const [savingShowQuote, setSavingShowQuote] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [urlSavedMsg, setUrlSavedMsg] = useState<string | null>(null);
+
+  const docReqRef = useRef(0);
+  const versionsReqRef = useRef(0);
+  const auditReqRef = useRef(0);
+  const contentReqRef = useRef(0);
 
   // Keep the document id visible during the drawer's 240ms exit animation,
   // even after the parent clears `docId` to close.
@@ -93,27 +104,44 @@ export function DocumentDetailDrawer({
   const displayDocId = docId ?? lastDocId;
 
   const loadVersionContent = useCallback(
-    async (v: number, targetDocId: string) => {
+    async (
+      v: number,
+      targetDocId: string,
+      options?: { keepErrorWhileLoading?: boolean }
+    ) => {
+      const reqId = ++contentReqRef.current;
       if (!isTextPreviewable(targetDocId)) {
+        setContentError(null);
         setVersionContent(
           "(Tệp định dạng nhị phân PDF/XLSX — không hỗ trợ xem trước trực tiếp dạng văn bản thuần)"
         );
         return;
       }
       setContentLoading(true);
+      if (!options?.keepErrorWhileLoading) {
+        setContentError(null);
+      }
       try {
         const text = await portalKbService.readVersionContent(
           workspaceId,
           targetDocId,
           v
         );
+        if (reqId !== contentReqRef.current) return;
         setVersionContent(text);
-      } catch {
-        setVersionContent(
-          "(Không thể xem trước nội dung tệp hoặc đã xảy ra lỗi tải)"
+        setContentError(null);
+      } catch (err: unknown) {
+        if (reqId !== contentReqRef.current) return;
+        setVersionContent(null);
+        setContentError(
+          err instanceof Error
+            ? err.message
+            : "Không thể xem trước nội dung tệp hoặc đã xảy ra lỗi tải"
         );
       } finally {
-        setContentLoading(false);
+        if (reqId === contentReqRef.current) {
+          setContentLoading(false);
+        }
       }
     },
     [workspaceId]
@@ -124,50 +152,140 @@ export function DocumentDetailDrawer({
       ? `${latestOp.op_id}:${latestOp.status}:${latestOp.seq}`
       : "";
 
-  useEffect(() => {
+  const loadDocument = useCallback(async () => {
     if (!isOpen || !docId) return;
 
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setVersionContent(null);
-    setSelectedVersion(null);
-    setAuditEvents([]);
+    const docReqId = ++docReqRef.current;
+    const versionsReqId = ++versionsReqRef.current;
+    const auditReqId = ++auditReqRef.current;
 
-    Promise.all([
+    setLoading(true);
+
+    const [docResult, versionsResult, auditResult] = await Promise.allSettled([
       portalKbService.getDocument(workspaceId, docId),
-      portalKbService.listVersions(workspaceId, docId).catch(() => []),
-      portalKbService.listAuditEvents(workspaceId, docId).catch(() => []),
-    ])
-      .then(([docManifest, vers, audits]) => {
-        if (cancelled) return;
-        setManifest(docManifest);
-        setSourceUrlInput(docManifest.source_url ?? "");
-        setShowQuote(docManifest.show_quote ?? true);
-        setUrlError(null);
-        setUrlSavedMsg(null);
-        setVersions(vers);
-        setAuditEvents(audits);
-        const v = docManifest.active_version || docManifest.latest_version || 1;
-        setSelectedVersion(v);
-        loadVersionContent(v, docId);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(
-          err instanceof Error ? err.message : "Không thể tải chi tiết tài liệu"
+      portalKbService.listVersions(workspaceId, docId),
+      portalKbService.listAuditEvents(workspaceId, docId),
+    ]);
+
+    if (docReqId !== docReqRef.current) return;
+
+    if (docResult.status === "rejected") {
+      setError(
+        docResult.reason instanceof Error
+          ? docResult.reason.message
+          : "Không thể tải chi tiết tài liệu"
+      );
+      setLoading(false);
+      return;
+    }
+
+    const docManifest = docResult.value;
+    setError(null);
+    setManifest(docManifest);
+    setSourceUrlInput(docManifest.source_url ?? "");
+    setShowQuote(docManifest.show_quote ?? true);
+    setUrlError(null);
+    setUrlSavedMsg(null);
+
+    if (versionsReqId === versionsReqRef.current) {
+      if (versionsResult.status === "fulfilled") {
+        setVersions(versionsResult.value);
+        setVersionsError(null);
+      } else {
+        setVersions([]);
+        setVersionsError(
+          versionsResult.reason instanceof Error
+            ? versionsResult.reason.message
+            : "Không thể tải lịch sử phiên bản"
         );
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
+      }
+    }
+
+    if (auditReqId === auditReqRef.current) {
+      if (auditResult.status === "fulfilled") {
+        setAuditEvents(auditResult.value);
+        setAuditError(null);
+      } else {
+        setAuditEvents([]);
+        setAuditError(
+          auditResult.reason instanceof Error
+            ? auditResult.reason.message
+            : "Không thể tải nhật ký kiểm toán"
+        );
+      }
+    }
+
+    const v = docManifest.active_version || docManifest.latest_version || 1;
+    setSelectedVersion(v);
+    setLoading(false);
+    loadVersionContent(v, docId);
+  }, [isOpen, docId, workspaceId, loadVersionContent]);
+
+  useEffect(() => {
+    if (!isOpen || !docId) return;
+    setManifest(null);
+    setError(null);
+    setVersions([]);
+    setVersionsError(null);
+    setAuditEvents([]);
+    setAuditError(null);
+    setVersionContent(null);
+    setContentError(null);
+    setSelectedVersion(null);
+    loadDocument();
 
     return () => {
-      cancelled = true;
+      docReqRef.current += 1;
+      versionsReqRef.current += 1;
+      auditReqRef.current += 1;
+      contentReqRef.current += 1;
     };
-  }, [isOpen, docId, workspaceId, terminalOpKey, loadVersionContent]);
+  }, [isOpen, docId, terminalOpKey, loadDocument]);
+
+  const retryVersions = useCallback(async () => {
+    if (!displayDocId) return;
+    const reqId = ++versionsReqRef.current;
+    setVersionsRetrying(true);
+    try {
+      const vers = await portalKbService.listVersions(workspaceId, displayDocId);
+      if (reqId !== versionsReqRef.current) return;
+      setVersions(vers);
+      setVersionsError(null);
+    } catch (err: unknown) {
+      if (reqId !== versionsReqRef.current) return;
+      setVersionsError(
+        err instanceof Error ? err.message : "Không thể tải lịch sử phiên bản"
+      );
+    } finally {
+      if (reqId === versionsReqRef.current) {
+        setVersionsRetrying(false);
+      }
+    }
+  }, [workspaceId, displayDocId]);
+
+  const retryAuditEvents = useCallback(async () => {
+    if (!displayDocId) return;
+    const reqId = ++auditReqRef.current;
+    setAuditRetrying(true);
+    try {
+      const audits = await portalKbService.listAuditEvents(
+        workspaceId,
+        displayDocId
+      );
+      if (reqId !== auditReqRef.current) return;
+      setAuditEvents(audits);
+      setAuditError(null);
+    } catch (err: unknown) {
+      if (reqId !== auditReqRef.current) return;
+      setAuditError(
+        err instanceof Error ? err.message : "Không thể tải nhật ký kiểm toán"
+      );
+    } finally {
+      if (reqId === auditReqRef.current) {
+        setAuditRetrying(false);
+      }
+    }
+  }, [workspaceId, displayDocId]);
 
   const isDeleted = (manifest?.state || "").toUpperCase() === "DELETED";
 
@@ -278,13 +396,18 @@ export function DocumentDetailDrawer({
       bodyClassName="space-y-6"
     >
       <SrLiveRegion message={loading ? "Đang tải chi tiết tài liệu..." : ""} />
-      {loading ? (
+      {loading && !manifest && !error ? (
         <div className="space-y-4" aria-busy="true">
           <SkeletonCard />
           <SkeletonCard />
         </div>
       ) : error ? (
-        <LiveBanner tone="error">{error}</LiveBanner>
+        <ErrorRetryState
+          title="Không thể tải chi tiết tài liệu"
+          message={error}
+          onRetry={loadDocument}
+          retrying={loading}
+        />
       ) : manifest ? (
         <>
           {/* Quick Actions */}
@@ -619,8 +742,16 @@ export function DocumentDetailDrawer({
           {/* Version History Table */}
           <div>
             <div className="mb-2 text-[13px] font-semibold text-ink">
-              Lịch sử phiên bản ({versions.length})
+              Lịch sử phiên bản{versionsError ? "" : ` (${versions.length})`}
             </div>
+            {versionsError ? (
+              <ErrorRetryState
+                title="Không thể tải lịch sử phiên bản"
+                message={versionsError}
+                onRetry={retryVersions}
+                retrying={versionsRetrying}
+              />
+            ) : (
             <div className="overflow-hidden rounded-xl border border-edgeHair text-xs">
               <table className="w-full text-left">
                 <caption className="sr-only">Lịch sử phiên bản tài liệu</caption>
@@ -735,6 +866,7 @@ export function DocumentDetailDrawer({
                 </tbody>
               </table>
             </div>
+            )}
           </div>
 
           {/* Content Preview */}
@@ -746,22 +878,47 @@ export function DocumentDetailDrawer({
                   (manifest.active_version || manifest.latest_version || 1)}
                 )
               </span>
-              {contentLoading && (
+              {contentLoading && !contentError && (
                 <span className="text-[11px] text-ink-mute">
                   Đang tải nội dung...
                 </span>
               )}
             </div>
-            <div className="bizcare-scroll max-h-60 select-text overflow-y-auto whitespace-pre-wrap rounded-xl border border-edgeHair bg-surface-subtle p-4 font-mono text-xs leading-relaxed text-ink-soft">
-              {versionContent || "(Đang tải nội dung...)"}
-            </div>
+            {contentError ? (
+              <ErrorRetryState
+                title="Không thể xem trước nội dung"
+                message={contentError}
+                onRetry={() => {
+                  if (!displayDocId) return;
+                  const targetVersion =
+                    selectedVersion ??
+                    (manifest.active_version || manifest.latest_version || 1);
+                  loadVersionContent(targetVersion, displayDocId, {
+                    keepErrorWhileLoading: true,
+                  });
+                }}
+                retrying={contentLoading}
+              />
+            ) : (
+              <div className="bizcare-scroll max-h-60 select-text overflow-y-auto whitespace-pre-wrap rounded-xl border border-edgeHair bg-surface-subtle p-4 font-mono text-xs leading-relaxed text-ink-soft">
+                {versionContent || "(Đang tải nội dung...)"}
+              </div>
+            )}
           </div>
 
           {/* Append-only Audit Trail */}
           <div>
             <div className="mb-2 text-[13px] font-semibold text-ink">
-              Nhật ký hoạt động ({auditEvents.length})
+              Nhật ký hoạt động{auditError ? "" : ` (${auditEvents.length})`}
             </div>
+            {auditError ? (
+              <ErrorRetryState
+                title="Không thể tải nhật ký kiểm toán"
+                message={auditError}
+                onRetry={retryAuditEvents}
+                retrying={auditRetrying}
+              />
+            ) : (
             <div className="overflow-hidden rounded-xl border border-edgeHair text-xs">
               {auditEvents.length === 0 ? (
                 <div className="p-4 text-center text-ink-mute">
@@ -823,6 +980,7 @@ export function DocumentDetailDrawer({
                 </div>
               )}
             </div>
+            )}
           </div>
         </>
       ) : null}

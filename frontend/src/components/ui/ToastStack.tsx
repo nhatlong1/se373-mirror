@@ -12,6 +12,31 @@ export interface ToastItem {
   id: string;
   tone: ToastTone;
   message: string;
+  /** When true, the toast stays visible until explicitly dismissed by the user. */
+  persistent?: boolean;
+}
+
+export const MAX_NON_ERROR_TOASTS = 3;
+
+export function appendToastCapped(
+  prev: ToastItem[],
+  next: ToastItem,
+  maxNonError: number = MAX_NON_ERROR_TOASTS
+): ToastItem[] {
+  const combined = [...prev, next];
+  let nonErrorCount = combined.filter((t) => t.tone !== "error").length;
+  if (nonErrorCount <= maxNonError) {
+    return combined;
+  }
+  const result: ToastItem[] = [];
+  for (const item of combined) {
+    if (item.tone !== "error" && nonErrorCount > maxNonError) {
+      nonErrorCount -= 1;
+      continue;
+    }
+    result.push(item);
+  }
+  return result;
 }
 
 const TONE_STYLES: Record<ToastTone, string> = {
@@ -65,6 +90,7 @@ export function Toast({
     dismissRef.current = onDismiss;
   }, [onDismiss]);
 
+  const isPersistent = Boolean(toast.persistent);
   const durationMs = toast.tone === "error" ? 7000 : 5000;
   const remainingRef = useRef(durationMs);
   const startedAtRef = useRef<number | null>(null);
@@ -80,7 +106,7 @@ export function Toast({
   }, []);
 
   const startTimer = useCallback(() => {
-    if (timerRef.current !== null || isHoveredRef.current || isFocusedRef.current) {
+    if (isPersistent || timerRef.current !== null || isHoveredRef.current || isFocusedRef.current) {
       return;
     }
     const remaining = remainingRef.current;
@@ -95,28 +121,30 @@ export function Toast({
       remainingRef.current = 0;
       dismissRef.current(toast.id);
     }, remaining);
-  }, [toast.id]);
+  }, [isPersistent, toast.id]);
 
   const pauseTimer = useCallback(() => {
-    if (timerRef.current === null) return;
+    if (isPersistent || timerRef.current === null) return;
     clearTimer();
     if (startedAtRef.current !== null) {
       const elapsed = Date.now() - startedAtRef.current;
       remainingRef.current = Math.max(0, remainingRef.current - elapsed);
       startedAtRef.current = null;
     }
-  }, [clearTimer]);
+  }, [isPersistent, clearTimer]);
 
   useEffect(() => {
     remainingRef.current = durationMs;
     startedAtRef.current = null;
     isHoveredRef.current = false;
     isFocusedRef.current = false;
-    startTimer();
+    if (!isPersistent) {
+      startTimer();
+    }
     return () => {
       clearTimer();
     };
-  }, [toast.id, durationMs, startTimer, clearTimer]);
+  }, [toast.id, durationMs, isPersistent, startTimer, clearTimer]);
 
   const handleMouseEnter = () => {
     isHoveredRef.current = true;
@@ -205,12 +233,21 @@ export function useToasts() {
     setToasts((prev) => prev.filter((toast) => toast.id !== id));
   }, []);
 
-  const push = useCallback((tone: ToastTone, message: string) => {
-    toastSequence += 1;
-    const id = `toast-${toastSequence}`;
-    setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
-    return id;
-  }, []);
+  const push = useCallback(
+    (tone: ToastTone, message: string, options?: { persistent?: boolean }) => {
+      toastSequence += 1;
+      const id = `toast-${toastSequence}`;
+      const next: ToastItem = {
+        id,
+        tone,
+        message,
+        ...(options?.persistent ? { persistent: true } : {}),
+      };
+      setToasts((prev) => appendToastCapped(prev, next));
+      return id;
+    },
+    []
+  );
 
   const clear = useCallback(() => setToasts([]), []);
 

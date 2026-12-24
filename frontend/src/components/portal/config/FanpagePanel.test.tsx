@@ -69,6 +69,59 @@ describe("FanpagePanel unsaved changes and secret handling", () => {
     vi.restoreAllMocks();
   });
 
+  it("renders ErrorRetryState on initial getFanpage failure and reloads on retry", async () => {
+    const getFanpage = vi
+      .spyOn(portalConfigService, "getFanpage")
+      .mockRejectedValueOnce(new Error("Không tải được fanpage"))
+      .mockResolvedValueOnce(
+        baseFanpage({
+          page_name: "Tiệm Hoa Demo",
+          callback_url: "https://hook.example.com/webhook",
+          callback_path: "/webhook",
+          page_subscribed: true,
+        })
+      );
+
+    render(<FanpagePanel workspaceId="ws-1" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Không tải được fanpage");
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+
+    expect(await screen.findByDisplayValue("https://hook.example.com/webhook")).toBeInTheDocument();
+    expect(getFanpage).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows confirmation notice on successful callback URL copy and manual-copy error notice on clipboard failure", async () => {
+    vi.spyOn(portalConfigService, "getFanpage").mockResolvedValue(
+      baseFanpage({
+        page_name: "Tiệm Hoa Demo",
+        callback_url: "https://hook.example.com/webhook",
+        callback_path: "/webhook",
+        page_subscribed: true,
+      })
+    );
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Clipboard denied"));
+
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<FanpagePanel workspaceId="ws-1" />);
+
+    const copyBtn = await screen.findByRole("button", { name: "Sao chép" });
+    fireEvent.click(copyBtn);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Đã copy Callback URL.");
+    expect(writeText).toHaveBeenCalledWith("https://hook.example.com/webhook");
+
+    fireEvent.click(copyBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Trình duyệt chặn copy");
+  });
+
   it("disables save when clean, tracks dirty edits, and clears plain-text token on reset and save", async () => {
     vi.spyOn(portalConfigService, "getFanpage").mockResolvedValue(baseFanpage());
     const saveSpy = vi

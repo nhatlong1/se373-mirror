@@ -7,7 +7,7 @@ import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisc
 import { getApiToolStateLabel } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, ConnectionCheck, GenericToolStatus } from "@/types/portalConfig";
-import { Field, FieldGroup, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
+import { ErrorRetryState, Field, FieldGroup, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
 import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const STATUS: Record<string, { state: "ok" | "fail" | "warn"; label: string }> = {
@@ -176,11 +176,17 @@ function Capabilities({ view }: { view: BusinessApiView }) {
 export function BusinessApiCard({
   workspaceId,
   view,
+  loadError = null,
+  retryingLoad = false,
+  onRetryLoad,
   onViewChange,
   onSynced,
 }: {
   workspaceId: string;
   view: BusinessApiView | null;
+  loadError?: string | null;
+  retryingLoad?: boolean;
+  onRetryLoad?: () => void;
   onViewChange: (v: BusinessApiView) => void;
   /** Asks the parent to re-fetch the business config after a successful `/meta` sync. */
   onSynced: () => Promise<void>;
@@ -300,20 +306,31 @@ export function BusinessApiCard({
         </>
       }
       actions={
-        view?.connected ? (
+        loadError && !view ? (
+          <StatusPill state="fail" label="Lỗi tải kết nối" />
+        ) : view?.connected ? (
           <StatusPill state={view.meta_synced ? "ok" : "warn"} label={view.meta_synced ? "Đã kết nối" : "Chưa đồng bộ"} />
         ) : (
           <StatusPill state="na" label="Chưa kết nối" />
         )
       }
     >
-      {notice && (
-        <div className="mb-4">
-          <Notice kind={notice.kind} onClose={() => setNotice(null)}>
-            {notice.text}
-          </Notice>
-        </div>
-      )}
+      {loadError && !view ? (
+        <ErrorRetryState
+          title="Không thể tải cấu hình Business API"
+          message={loadError}
+          onRetry={onRetryLoad ?? (() => {})}
+          retrying={retryingLoad}
+        />
+      ) : (
+        <>
+          {notice && (
+            <div className="mb-4">
+              <Notice kind={notice.kind} onClose={() => setNotice(null)}>
+                {notice.text}
+              </Notice>
+            </div>
+          )}
 
       {!view?.connected && (
         <div className="mb-4">
@@ -433,6 +450,8 @@ export function BusinessApiCard({
           </aside>
         )}
       </div>
+        </>
+      )}
     </Panel>
   );
 }
