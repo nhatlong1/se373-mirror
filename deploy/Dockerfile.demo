@@ -1,6 +1,8 @@
-FROM nginx:alpine-slim
+FROM nginxinc/nginx-unprivileged:alpine-slim
 
 ARG DEMO_WIDGET_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:3000
+
+USER root
 
 RUN apk add --no-cache bind-tools nano
 
@@ -36,4 +38,5 @@ RUN set -eu; \
       exit 1; \
     fi
 
-EXPOSE 80
+USER nginx
+EXPOSE 8080

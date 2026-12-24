@@ -107,6 +107,22 @@ All persistent state lives in four Docker named volumes declared in `deploy/comp
 
 GitOps redeploys recreate containers while keeping these named volumes intact. Keep `PENDING_ACTION_KEY` unchanged across redeploys so sealed Meta tokens and pending actions remain readable.
 
+#### One-time volume ownership migration (upgrading existing root-owned volumes)
+The hardened backend image (`api`, `mock-moc`, `mock-gym`) runs as non-root `appuser` (`10001:10001`) with `cap_drop: [ALL]` and `no-new-privileges:true`. Fresh deployments automatically initialize the four named volumes with `10001:10001` ownership.
+
+If you are upgrading an **existing** stack whose named volumes were created when the containers ran as `root`, run this one-time ownership migration on the Docker host **after stopping the stack and before starting the hardened release**:
+
+```bash
+# Replace `bizcare-app_` if your Portainer stack uses a different project prefix
+# (check with `docker volume ls`).
+for vol in bizcare-data bizcare-workspaces bizcare-traces bizcare-mock-state; do
+  docker run --rm \
+    -v "bizcare-app_${vol}:/target" \
+    alpine:3.21 \
+    chown -R 10001:10001 /target
+done
+```
+
 ## 5. Validate Locally Before Merging to `main`
 
 CI runs this check automatically on pull requests targeting `main` (such as `staging` → `main`) and pushes to `main`, and you can run it locally before opening a release PR:

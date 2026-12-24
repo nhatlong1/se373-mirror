@@ -44,7 +44,7 @@ repos:
         entry: python deploy/validate_portainer_gitops.py
         language: python
         additional_dependencies: [pyyaml]
-        files: ^deploy/(compose\.yml|compose\.host-proxy\.yml|\.env\.example|validate_portainer_gitops\.py|PORTAINER_GITOPS\.md)$
+        files: ^deploy/(compose\.yml|compose\.host-proxy\.yml|\.env\.example|validate_portainer_gitops\.py|PORTAINER_GITOPS\.md|Dockerfile\.(backend|frontend|demo))$
         pass_filenames: false
       - id: frontend-lint
         name: Frontend ESLint
