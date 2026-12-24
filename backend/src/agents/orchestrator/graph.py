@@ -28,8 +28,6 @@ import os
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -86,7 +84,7 @@ from .review_store import (
     review_store_for,
 )
 from .trace_steps import route_reason, step_summary
-from .uc02 import NO_INFO_REPLY, FaqAnswer, FaqAnswerer
+from .uc02 import FaqAnswer, FaqAnswerer
 
 logger = logging.getLogger(__name__)
 
@@ -1566,8 +1564,9 @@ class BizCareOrchestrator:
         return "Dạ em chào anh/chị ạ!" if is_first else "Dạ rất vui được hỗ trợ anh/chị ạ!"
 
     def _multi_intent(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
-        """Run multi-group plans in plan order, running independent UC-02 and UC-03 branches concurrently."""
+        """Run multi-group plans sequentially in plan order, calling each group at most once."""
         inp = self._input(state)
+        child_config = propagate_config(config)
         intent = state.get("intent") or {}
         plan = state.get("plan") or []
         catalog = self._catalog(state)
@@ -1575,100 +1574,6 @@ class BizCareOrchestrator:
         has_uc02 = any(g == GROUP_UC02 for g, _ in groups)
         verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
 
-        # Phase 1: precompute UC-03 step classification and scoped intent/hint before any external calls.
-        uc03_skipped_steps: list[dict[str, Any]] = []
-        uc03_ready_steps: list[dict[str, Any]] = []
-        uc03_blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
-        uc03_moved: list[dict[str, Any]] = []
-        uc03_only_moved = False
-        uc03_scoped: dict[str, Any] | None = None
-        uc03_hint: str | None = None
-
-        for group, steps in groups:
-            if group != GROUP_UC03:
-                continue
-            uc03_skipped_steps = _skipped_steps(steps)
-            supported_steps = [s for s in steps if s.get("reason") not in SKIPPED_REASONS]
-            for s in supported_steps:
-                missing = _effective_missing(s, verified)
-                if missing:
-                    uc03_blocked_steps.append((s, missing))
-                else:
-                    uc03_ready_steps.append(s)
-            uc03_moved = [s for s in supported_steps if str(s.get("intent") or "") in catalog]
-            uc03_only_moved = bool(uc03_moved) and len(uc03_moved) == len(supported_steps)
-            if uc03_ready_steps:
-                first_blocked = uc03_blocked_steps[0] if uc03_blocked_steps else None
-                blocked_obj = first_blocked[0] if first_blocked is not None else None
-                active_steps = [s for s in supported_steps if any(s is r for r in uc03_ready_steps) or s is blocked_obj]
-                uc03_scoped = _scoped_uc03_intent(intent, active_steps, first_blocked=first_blocked)
-                uc03_hint = _multi_uc03_hint(
-                    uc03_scoped,
-                    has_uc02=has_uc02,
-                    has_ready=True,
-                    blocked_step=first_blocked,
-                    catalog=bool(uc03_moved) and not uc03_only_moved,
-                )
-                if uc03_skipped_steps:
-                    what = _request_names([str(s.get("intent") or "") for s in uc03_skipped_steps])
-                    uc03_hint = "; ".join(p for p in (uc03_hint, SKIPPED_HINT.format(what=what)) if p)
-            break
-
-        # Phase 2: execute external branches; run concurrently only when both UC-02 and ready UC-03 are present.
-        need_uc02 = has_uc02
-        need_uc03 = bool(uc03_ready_steps)
-
-        def _run_uc02() -> FaqAnswer:
-            uc02_config = propagate_config(config)
-            faq_kwargs: dict[str, Any] = {}
-            if uc02_config is not None and supports_kwarg(self.faq.answer, "config"):
-                faq_kwargs["config"] = uc02_config
-            try:
-                return self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
-            except Exception as exc:  # noqa: BLE001 - isolate UC-02 branch errors so UC-03 still completes
-                logger.warning("UC-02 branch failed for %s: %s", self.workspace_id, exc)
-                return FaqAnswer(
-                    NO_INFO_REPLY,
-                    available=getattr(self.faq, "available", True),
-                    meta={"no_info": True, "reason": "agent_error", "error": type(exc).__name__},
-                )
-
-        def _run_uc03() -> tuple[dict[str, Any] | None, WorkspaceUnavailable | None]:
-            uc03_config = propagate_config(config)
-            try:
-                agent = self._uc03_factory(self.workspace_id)
-                run_kwargs: dict[str, Any] = {}
-                if uc03_config is not None and supports_kwarg(agent.run, "config"):
-                    run_kwargs["config"] = uc03_config
-                out = agent.run(
-                    message=inp["message"],
-                    session_id=state["session_id"],
-                    run_id=state["run_id"],
-                    intent_hint=uc03_hint,
-                    intent_result=uc03_scoped,
-                    defer_confirmation_reminder=True,
-                    **run_kwargs,
-                )
-                return out, None
-            except WorkspaceUnavailable as exc:
-                return None, exc
-
-        uc02_ans: FaqAnswer | None = None
-        uc03_out: dict[str, Any] | None = None
-        uc03_err: WorkspaceUnavailable | None = None
-
-        if need_uc02 and need_uc03:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                uc02_future = pool.submit(copy_context().run, _run_uc02)
-                uc03_future = pool.submit(copy_context().run, _run_uc03)
-                uc02_ans = uc02_future.result()
-                uc03_out, uc03_err = uc03_future.result()
-        elif need_uc02:
-            uc02_ans = _run_uc02()
-        elif need_uc03:
-            uc03_out, uc03_err = _run_uc03()
-
-        # Phase 3: assemble outputs and mutate session memory strictly on the main thread in original plan order.
         parts: list[str] = []
         details: dict[str, Any] = {}
         groups_executed: list[str] = []
@@ -1679,29 +1584,73 @@ class BizCareOrchestrator:
         deferred_clarify: tuple[dict[str, Any], list[str]] | None = None
         skipped_all: list[dict[str, Any]] = []
 
-        for idx, (group, _steps) in enumerate(groups):
+        for idx, (group, steps) in enumerate(groups):
             if group == GROUP_CHITCHAT:
                 parts.append(self._short_chitchat(is_first=(idx == 0)))
                 groups_executed.append(GROUP_CHITCHAT)
                 continue
 
             if group == GROUP_UC02:
-                assert uc02_ans is not None
-                if uc02_ans.reply:
-                    parts.append(uc02_ans.reply)
-                details["citations"] = uc02_ans.citations
-                details["uc02_available"] = uc02_ans.available
-                details["rag"] = uc02_ans.meta
+                faq_kwargs: dict[str, Any] = {}
+                if child_config is not None and supports_kwarg(self.faq.answer, "config"):
+                    faq_kwargs["config"] = child_config
+                ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
+                if ans.reply:
+                    parts.append(ans.reply)
+                details["citations"] = ans.citations
+                details["uc02_available"] = ans.available
+                details["rag"] = ans.meta
                 uc02_ran = True
                 groups_executed.append(GROUP_UC02)
                 continue
 
-            skipped_all.extend(uc03_skipped_steps)
+            skipped_steps = _skipped_steps(steps)
+            supported_steps = [s for s in steps if s.get("reason") not in SKIPPED_REASONS]
+            skipped_all.extend(skipped_steps)
 
-            if uc03_ready_steps:
-                if uc03_err is not None:
-                    logger.warning("UC-03 degraded for %s: %s", self.workspace_id, uc03_err)
-                    unsupported = [s for s in uc03_skipped_steps if s.get("reason") == UNSUPPORTED]
+            ready_steps: list[dict[str, Any]] = []
+            blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
+            for s in supported_steps:
+                missing = _effective_missing(s, verified)
+                if missing:
+                    blocked_steps.append((s, missing))
+                else:
+                    ready_steps.append(s)
+            moved = [s for s in supported_steps if str(s.get("intent") or "") in catalog]
+            only_moved = bool(moved) and len(moved) == len(supported_steps)
+
+            if ready_steps:
+                first_blocked = blocked_steps[0] if blocked_steps else None
+                blocked_obj = first_blocked[0] if first_blocked is not None else None
+                active_steps = [s for s in supported_steps if any(s is r for r in ready_steps) or s is blocked_obj]
+                scoped = _scoped_uc03_intent(intent, active_steps, first_blocked=first_blocked)
+                hint = _multi_uc03_hint(
+                    scoped,
+                    has_uc02=has_uc02,
+                    has_ready=True,
+                    blocked_step=first_blocked,
+                    catalog=bool(moved) and not only_moved,
+                )
+                if skipped_steps:
+                    what = _request_names([str(s.get("intent") or "") for s in skipped_steps])
+                    hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
+                try:
+                    agent = self._uc03_factory(self.workspace_id)
+                    run_kwargs: dict[str, Any] = {}
+                    if child_config is not None and supports_kwarg(agent.run, "config"):
+                        run_kwargs["config"] = child_config
+                    out = agent.run(
+                        message=inp["message"],
+                        session_id=state["session_id"],
+                        run_id=state["run_id"],
+                        intent_hint=hint,
+                        intent_result=scoped,
+                        defer_confirmation_reminder=True,
+                        **run_kwargs,
+                    )
+                except WorkspaceUnavailable as exc:
+                    logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
+                    unsupported = [s for s in skipped_steps if s.get("reason") == UNSUPPORTED]
                     if unsupported:
                         parts.append(self._skipped_reply(unsupported))
                     parts.append(self._maintenance_reply())
@@ -1714,8 +1663,7 @@ class BizCareOrchestrator:
                     )
                     uc03_degraded = True
                 else:
-                    assert uc03_out is not None
-                    uc03_raw_reply = str(uc03_out.get("reply") or "")
+                    uc03_raw_reply = str(out.get("reply") or "")
                     if uc03_raw_reply:
                         parts.append(uc03_raw_reply)
                     awaiting = bool(
@@ -1725,37 +1673,37 @@ class BizCareOrchestrator:
                     )
                     details.update(
                         {
-                            "tool_calls_count": uc03_out.get("tool_calls_count", 0),
-                            "tool_outputs": uc03_out.get("tool_outputs") or [],
-                            "verified_info": uc03_out.get("verified_info") or {},
-                            "ungrounded_facts": uc03_out.get("ungrounded_facts") or [],
+                            "tool_calls_count": out.get("tool_calls_count", 0),
+                            "tool_outputs": out.get("tool_outputs") or [],
+                            "verified_info": out.get("verified_info") or {},
+                            "ungrounded_facts": out.get("ungrounded_facts") or [],
                             "awaiting_confirmation": awaiting,
-                            "fast_path": uc03_out.get("fast_path") or {},
-                            "compaction": uc03_out.get("compaction") or {},
+                            "fast_path": out.get("fast_path") or {},
+                            "compaction": out.get("compaction") or {},
                         }
                     )
-                    if uc03_out.get("pending_confirmation_reminder"):
+                    if out.get("pending_confirmation_reminder"):
                         details["append_confirmation_reminder"] = True
                     uc03_ran = True
                     groups_executed.append(GROUP_UC03)
-                    if uc03_moved and not awaiting and not _found_items(uc03_out.get("tool_outputs")):
-                        if uc03_only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
+                    if moved and not awaiting and not _found_items(out.get("tool_outputs")):
+                        if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
                             parts.pop()
                         if not has_uc02:
                             # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
-                            ans = self._catalog_answer(state, config=propagate_config(config))
+                            ans = self._catalog_answer(state, config=child_config)
                             if ans.reply:
                                 parts.append(ans.reply)
                             details.update(self._kb_details(ans))
                             uc02_ran = True
                             groups_executed.append(GROUP_UC02)
-                    if uc03_skipped_steps:  # after UC-03's answer, unless it already said so
-                        parts.append(self._after_uc03(uc03_raw_reply, uc03_skipped_steps))
+                    if skipped_steps:  # after UC-03's answer, unless it already said so
+                        parts.append(self._after_uc03(uc03_raw_reply, skipped_steps))
             else:
-                if uc03_skipped_steps:  # UC-03 does not run for this group: the fixed reply covers them
-                    parts.append(self._skipped_reply(uc03_skipped_steps))
-                if uc03_blocked_steps and deferred_clarify is None:
-                    deferred_clarify = uc03_blocked_steps[0]
+                if skipped_steps:  # UC-03 does not run for this group: the fixed reply covers them
+                    parts.append(self._skipped_reply(skipped_steps))
+                if blocked_steps and deferred_clarify is None:
+                    deferred_clarify = blocked_steps[0]
 
         if deferred_clarify is not None:
             step, missing = deferred_clarify
