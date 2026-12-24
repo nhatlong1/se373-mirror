@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import shutil
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -47,6 +48,7 @@ from services.knowledge.schemas import (
     DocumentMetadata,
     DocumentState,
     ErrorInfo,
+    IndexDocumentEntry,
     KnowledgeQueryResult,
     OperationErrorCode,
     OperationEvent,
@@ -480,50 +482,82 @@ class KnowledgeService:
                         )
                         return
 
-                    child_tasks = []
-                    for file in all_files:
-                        if session.is_cancelled:
-                            break
-                        rel = file.relative_to(path).as_posix()
-                        child_doc_id = normalize_doc_id(rel)
+                    entries_lock = threading.Lock()
+                    collected_entries: list[IndexDocumentEntry] = []
 
-                        async def _process_child(f: Path = file, c_id: str = child_doc_id) -> None:
-                            """Ingest one child document under the directory session.
+                    def _collect_index_entry(entry: IndexDocumentEntry) -> None:
+                        with entries_lock:
+                            collected_entries.append(entry)
 
-                            Args:
-                                f: Child file to ingest.
-                                c_id: Normalized document identifier for the child.
-                            """
-                            c_handle = self._operations.register(
-                                kind=OperationKind.INGEST,
-                                workspace_id=workspace_id,
-                                doc_id=c_id,
-                                parent_id=parent_handle.op_id,
+                    async def _flush_collected_entries() -> None:
+                        with entries_lock:
+                            if not collected_entries:
+                                return
+                            pending = list(collected_entries)
+                            collected_entries.clear()
+                        try:
+                            await asyncio.shield(
+                                loop.run_in_executor(
+                                    self._executor,
+                                    self._document_store.batch_upsert_index_entries,
+                                    workspace_id,
+                                    pending,
+                                )
                             )
-                            async with session.admit_child(c_id):
-                                c_reporter = ThreadSafeReporter(
-                                    op_id=c_handle.op_id,
+                        except (asyncio.CancelledError, RuntimeError):
+                            self._document_store.batch_upsert_index_entries(workspace_id, pending)
+
+                    child_tasks = []
+                    try:
+                        for file in all_files:
+                            if session.is_cancelled:
+                                break
+                            rel = file.relative_to(path).as_posix()
+                            child_doc_id = normalize_doc_id(rel)
+
+                            async def _process_child(f: Path = file, c_id: str = child_doc_id) -> None:
+                                """Ingest one child document under the directory session.
+
+                                Args:
+                                    f: Child file to ingest.
+                                    c_id: Normalized document identifier for the child.
+                                """
+                                c_handle = self._operations.register(
                                     kind=OperationKind.INGEST,
                                     workspace_id=workspace_id,
                                     doc_id=c_id,
-                                    loop=loop,
-                                    on_event=self._operations.record,
                                     parent_id=parent_handle.op_id,
                                 )
-                                await loop.run_in_executor(
-                                    self._executor,
-                                    self._pipeline.ingest,
-                                    f,
-                                    workspace_id,
-                                    actor,
-                                    path,
-                                    c_reporter,
-                                )
+                                async with session.admit_child(c_id):
+                                    c_reporter = ThreadSafeReporter(
+                                        op_id=c_handle.op_id,
+                                        kind=OperationKind.INGEST,
+                                        workspace_id=workspace_id,
+                                        doc_id=c_id,
+                                        loop=loop,
+                                        on_event=self._operations.record,
+                                        parent_id=parent_handle.op_id,
+                                    )
+                                    await loop.run_in_executor(
+                                        self._executor,
+                                        partial(
+                                            self._pipeline.ingest,
+                                            f,
+                                            workspace_id,
+                                            actor,
+                                            path,
+                                            c_reporter,
+                                            update_index=False,
+                                            index_entry_collector=_collect_index_entry,
+                                        ),
+                                    )
 
-                        child_tasks.append(asyncio.create_task(_process_child()))
+                            child_tasks.append(asyncio.create_task(_process_child()))
 
-                    if child_tasks:
-                        await asyncio.gather(*child_tasks, return_exceptions=True)
+                        if child_tasks:
+                            await asyncio.gather(*child_tasks, return_exceptions=True)
+                    finally:
+                        await _flush_collected_entries()
 
                     reporter.report_terminal(
                         OperationStatus.SUCCEEDED,

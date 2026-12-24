@@ -12,6 +12,7 @@ import hashlib
 import logging
 import tempfile
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from services.knowledge.schemas import (
     DocumentManifest,
     DocumentState,
     ErrorInfo,
+    IndexDocumentEntry,
     IngestionReport,
     IngestionStatus,
     OperationErrorCode,
@@ -500,6 +502,8 @@ class IngestionPipeline:
         *,
         stored_in_s3: bool = True,
         failure_doc_state: DocumentState | None = DocumentState.STORED,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> DocumentIngestionStatus:
         """Upsert chunks to Qdrant, purge stale points, transition manifest to ACTIVE, and report ACTIVE.
 
@@ -541,6 +545,8 @@ class IngestionPipeline:
                 version=target_version,
                 chunk_count=len(normalized_chunks),
                 actor=actor,
+                update_index=update_index,
+                index_entry_collector=index_entry_collector,
             )
         except Exception as index_exc:  # noqa: BLE001
             if stored_in_s3:
@@ -551,6 +557,8 @@ class IngestionPipeline:
                         version=target_version,
                         error_message=str(index_exc),
                         actor=actor,
+                        update_index=update_index,
+                        index_entry_collector=index_entry_collector,
                     )
                 except Exception as rec_exc:  # noqa: BLE001
                     logger.error(
@@ -598,6 +606,9 @@ class IngestionPipeline:
         reporter: Reporter | None = None,
         source_url: str | None = None,
         show_quote: bool | None = None,
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> DocumentIngestionStatus:
         """Process a single document through steps 1 to 6 (discrete ingest).
 
@@ -722,11 +733,19 @@ class IngestionPipeline:
 
             if not self.dry_run and self.document_store is not None:
                 alloc_ver, is_unchanged, cur_state = self.document_store.check_ingest_candidate(
-                    workspace_id, doc_id, raw_bytes
+                    workspace_id,
+                    doc_id,
+                    raw_bytes,
+                    update_index=update_index,
+                    index_entry_collector=index_entry_collector,
                 )
                 if is_unchanged:
                     if source_url is not None or show_quote is not None:
-                        meta_kwargs: dict[str, object] = {"actor": actor}
+                        meta_kwargs: dict[str, object] = {
+                            "actor": actor,
+                            "update_index": update_index,
+                            "index_entry_collector": index_entry_collector,
+                        }
                         if source_url is not None:
                             meta_kwargs["source_url"] = source_url
                         if show_quote is not None:
@@ -746,6 +765,8 @@ class IngestionPipeline:
                             doc_id=doc_id,
                             actor=actor,
                             reporter=reporter,
+                            update_index=update_index,
+                            index_entry_collector=index_entry_collector,
                         )
                     if reporter is not None:
                         reporter.report_terminal(
@@ -834,6 +855,8 @@ class IngestionPipeline:
                     show_quote=show_quote,
                     normalized_markdown=normalized_md,
                     tables_payload=tables_payload,
+                    update_index=update_index,
+                    index_entry_collector=index_entry_collector,
                 )
             except Exception as store_exc:  # noqa: BLE001
                 return self._fail(
@@ -863,6 +886,8 @@ class IngestionPipeline:
                 reporter=reporter,
                 stored_in_s3=True,
                 failure_doc_state=DocumentState.STORED,
+                update_index=update_index,
+                index_entry_collector=index_entry_collector,
             )
         except Exception as exc:  # noqa: BLE001
             return self._fail(
@@ -880,6 +905,9 @@ class IngestionPipeline:
         doc_id: str,
         actor: str,
         reporter: Reporter | None = None,
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> DocumentIngestionStatus:
         """Execute discrete re-indexing for an existing document.
 
@@ -982,6 +1010,8 @@ class IngestionPipeline:
                 reporter=reporter,
                 stored_in_s3=True,
                 failure_doc_state=manifest.state,
+                update_index=update_index,
+                index_entry_collector=index_entry_collector,
             )
         except Exception as exc:  # noqa: BLE001
             return self._fail(
@@ -1356,35 +1386,45 @@ class IngestionPipeline:
         candidate_files = iter_confined_files(dir_path, allowed_root, recursive=True)
 
         report.total_documents = len(candidate_files)
-        for f in candidate_files:
-            rel_posix = f.relative_to(dir_path).as_posix()
-            try:
-                doc_status = self.ingest(
-                    f,
-                    workspace_id,
-                    actor=actor,
-                    ingestion_root=dir_path,
-                )
-            except Exception as exc:  # noqa: BLE001
-                doc_status = DocumentIngestionStatus(
-                    doc_id=rel_posix,
-                    uri=rel_posix,
-                    chunks_count=0,
-                    status=IngestionStatus.FAILED,
-                    error=str(exc),
-                )
-            report.documents.append(doc_status)
-            if doc_status.status in (IngestionStatus.ACTIVE, IngestionStatus.STORED):
-                if doc_status.chunks_count > 0:
-                    report.succeeded_documents += 1
-                    report.total_chunks += doc_status.chunks_count
+        batch_index = not self.dry_run and self.document_store is not None
+        collected_entries: list[IndexDocumentEntry] = []
+        collector = collected_entries.append if batch_index else None
+
+        try:
+            for f in candidate_files:
+                rel_posix = f.relative_to(dir_path).as_posix()
+                try:
+                    doc_status = self.ingest(
+                        f,
+                        workspace_id,
+                        actor=actor,
+                        ingestion_root=dir_path,
+                        update_index=not batch_index,
+                        index_entry_collector=collector,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    doc_status = DocumentIngestionStatus(
+                        doc_id=rel_posix,
+                        uri=rel_posix,
+                        chunks_count=0,
+                        status=IngestionStatus.FAILED,
+                        error=str(exc),
+                    )
+                report.documents.append(doc_status)
+                if doc_status.status in (IngestionStatus.ACTIVE, IngestionStatus.STORED):
+                    if doc_status.chunks_count > 0:
+                        report.succeeded_documents += 1
+                        report.total_chunks += doc_status.chunks_count
+                    else:
+                        report.failed_documents += 1
+                elif doc_status.status == IngestionStatus.UNCHANGED:
+                    report.unchanged_documents += 1
+                elif doc_status.status == IngestionStatus.SKIPPED:
+                    report.skipped_documents += 1
                 else:
                     report.failed_documents += 1
-            elif doc_status.status == IngestionStatus.UNCHANGED:
-                report.unchanged_documents += 1
-            elif doc_status.status == IngestionStatus.SKIPPED:
-                report.skipped_documents += 1
-            else:
-                report.failed_documents += 1
+        finally:
+            if batch_index and collected_entries and self.document_store is not None:
+                self.document_store.batch_upsert_index_entries(workspace_id, collected_entries)
 
         return report
