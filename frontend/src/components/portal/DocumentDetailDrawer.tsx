@@ -12,10 +12,17 @@ import {
   DocumentManifest,
   DocumentMetadata,
   OperationEvent,
+  ResolvedPortalStatus,
 } from "@/types/portal";
 import {
+  formatChunkProgress,
+  formatOperationActionLabel,
+  formatOperationErrorCode,
+  formatOperationStep,
   formatPortalStageLabel,
   getFileExtension,
+  getOperationProgressPercent,
+  isActiveOperationStatus,
   isEditableTextDoc,
   isTerminalOperationStatus,
   resolveDocumentPortalStatus,
@@ -220,14 +227,31 @@ export function DocumentDetailDrawer({
     versions.find((v) => v.version === manifest?.active_version) ||
     (versions.length > 0 ? versions[versions.length - 1] : null);
 
-  const resolved = manifest
+  const resolved: ResolvedPortalStatus = manifest
     ? resolveDocumentPortalStatus(manifest, latestOp)
-    : { status: "pending" as const };
+    : { status: "pending" };
 
+  const errorCode = resolved.errorCode || null;
+  const errorCodeLabel = formatOperationErrorCode(errorCode);
   const errorMessage = resolved.errorReason || manifest?.last_error?.message || null;
   const errorStage = resolved.errorStage || manifest?.last_error?.stage || null;
+  const errorStageLabel = formatPortalStageLabel(errorStage) || errorStage;
   const errorAt = resolved.errorAt || manifest?.last_error?.at || null;
   const stageText = formatPortalStageLabel(resolved.stage);
+  const stepText = formatOperationStep(resolved.stageIndex, resolved.stageCount);
+  const chunkText = formatChunkProgress(resolved.progress);
+  const progressPercent = getOperationProgressPercent(
+    resolved.stageIndex,
+    resolved.stageCount,
+    resolved.progress
+  );
+  const isOpInProgress = Boolean(
+    latestOp &&
+      isActiveOperationStatus(latestOp.status) &&
+      (resolved.status === "indexing" || resolved.status === "pending")
+  );
+  const activeActionLabel = formatOperationActionLabel(resolved.operationKind);
+  const stepAndStageText = [stepText, stageText].filter(Boolean).join(" · ");
 
   return (
     <SlideDrawer
@@ -275,6 +299,42 @@ export function DocumentDetailDrawer({
             </div>
           )}
 
+          {/* Live Operation Progress Card */}
+          {isOpInProgress && (
+            <div className="space-y-2 rounded-xl border border-status-high/30 bg-status-high/[0.08] p-3.5 text-xs text-ink">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-status-high">
+                  {resolved.status === "pending"
+                    ? `Đang chờ ${activeActionLabel}`
+                    : `Đang ${activeActionLabel}`}
+                  {stepAndStageText ? ` · ${stepAndStageText}` : "..."}
+                </div>
+                <div className="text-[11px] font-medium tabular-nums text-ink-soft">
+                  {chunkText
+                    ? `${chunkText}${progressPercent !== null ? ` (${progressPercent}%)` : ""}`
+                    : progressPercent !== null
+                    ? `${progressPercent}%`
+                    : ""}
+                </div>
+              </div>
+              {progressPercent !== null && (
+                <div
+                  role="progressbar"
+                  aria-label="Tiến độ xử lý tài liệu"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPercent}
+                  className="h-2 w-full overflow-hidden rounded-full bg-surface"
+                >
+                  <div
+                    className="h-full rounded-full bg-status-high motion-safe:transition-[width] motion-safe:duration-200"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Error reason banner if index failed */}
           {resolved.status === "failed" && errorMessage && (
             <div className="space-y-1 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
@@ -282,10 +342,21 @@ export function DocumentDetailDrawer({
                 <span className="font-semibold">Lỗi index gần nhất:</span>{" "}
                 {errorMessage}
               </div>
-              {(errorStage || errorAt) && (
+              {errorCode && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold">Mã lỗi:</span>
+                  <code className="rounded border border-status-urgent/25 bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold">
+                    {errorCode}
+                  </code>
+                  {errorCodeLabel && errorCodeLabel !== errorCode && (
+                    <span className="opacity-90">— {errorCodeLabel}</span>
+                  )}
+                </div>
+              )}
+              {(errorStageLabel || errorAt) && (
                 <div className="text-[11px] opacity-90">
-                  {errorStage ? `Giai đoạn: ${errorStage}` : ""}
-                  {errorStage && errorAt ? " • " : ""}
+                  {errorStageLabel ? `Giai đoạn: ${errorStageLabel}` : ""}
+                  {errorStageLabel && errorAt ? " • " : ""}
                   {errorAt
                     ? `Thời điểm: ${new Date(errorAt).toLocaleString("vi-VN")}`
                     : ""}
@@ -315,8 +386,8 @@ export function DocumentDetailDrawer({
                   pulseDot={resolved.status === "indexing"}
                 >
                   {resolved.status.toUpperCase()}
-                  {resolved.status === "indexing" && stageText
-                    ? ` - ${stageText}`
+                  {(resolved.status === "indexing" || isOpInProgress) && stepAndStageText
+                    ? ` - ${stepAndStageText}`
                     : ` (${manifest.state})`}
                 </Badge>
               </div>

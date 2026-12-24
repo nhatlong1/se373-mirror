@@ -1,7 +1,10 @@
 import {
   DocumentError,
+  IndexDocumentEntry,
+  OperationErrorCode,
   OperationEvent,
   OperationHandle,
+  OperationKind,
   PortalIndexStatus,
   ResolvedPortalStatus,
 } from "@/types/portal";
@@ -95,6 +98,17 @@ export function isNewerOperationEvent(
   return true;
 }
 
+export function getStageCountForKind(kind?: OperationKind | string | null): number {
+  const upper = (kind || "").trim().toUpperCase();
+  if (upper === "RETRACT" || upper === "DELETE") {
+    return 2;
+  }
+  if (upper === "INGEST" || upper === "INDEX" || upper === "ROLLBACK") {
+    return 5;
+  }
+  return 2;
+}
+
 export function createInitialQueuedEvent(
   handle: OperationHandle
 ): OperationEvent {
@@ -109,7 +123,7 @@ export function createInitialQueuedEvent(
     status: "QUEUED",
     stage: "ACCEPTED",
     stage_index: 0,
-    stage_count: 5,
+    stage_count: getStageCountForKind(handle.kind),
     progress: null,
     failed_stage: null,
     error: null,
@@ -144,6 +158,10 @@ export function resolveDocumentPortalStatus(
     return {
       status: "pending",
       stage: latestOp.stage,
+      stageIndex: latestOp.stage_index,
+      stageCount: latestOp.stage_count,
+      progress: latestOp.progress ?? null,
+      operationKind: latestOp.kind,
     };
   }
 
@@ -151,6 +169,10 @@ export function resolveDocumentPortalStatus(
     return {
       status: "indexing",
       stage: latestOp.stage,
+      stageIndex: latestOp.stage_index,
+      stageCount: latestOp.stage_count,
+      progress: latestOp.progress ?? null,
+      operationKind: latestOp.kind,
     };
   }
 
@@ -163,6 +185,10 @@ export function resolveDocumentPortalStatus(
     return {
       status: "failed",
       stage: latestOp.failed_stage || latestOp.stage,
+      stageIndex: latestOp.stage_index,
+      stageCount: latestOp.stage_count,
+      operationKind: latestOp.kind,
+      errorCode: latestOp.error?.code ?? null,
       errorReason:
         latestOp.error?.message ||
         effectiveError?.message ||
@@ -213,4 +239,286 @@ export function formatPortalStatusLabel(status: PortalIndexStatus): string {
   if (status === "retracted") return "Đã thu hồi";
   if (status === "deleted") return "Đã xóa";
   return status;
+}
+
+export function formatOperationActionLabel(kind?: OperationKind | string | null): string {
+  const upper = (kind || "").trim().toUpperCase();
+  if (upper === "DELETE") return "xóa";
+  if (upper === "RETRACT") return "thu hồi";
+  if (upper === "ROLLBACK") return "khôi phục";
+  return "index";
+}
+
+export function formatOperationStep(
+  stageIndex?: number | null,
+  stageCount?: number | null
+): string | null {
+  if (
+    typeof stageIndex !== "number" ||
+    typeof stageCount !== "number" ||
+    !Number.isFinite(stageIndex) ||
+    !Number.isFinite(stageCount) ||
+    stageCount <= 0
+  ) {
+    return null;
+  }
+  const current = Math.min(Math.max(0, Math.floor(stageIndex)) + 1, Math.floor(stageCount));
+  return `Bước ${current}/${Math.floor(stageCount)}`;
+}
+
+export function formatChunkProgress(
+  progress?: [number, number] | null
+): string | null {
+  if (!progress || !Array.isArray(progress) || progress.length < 2) {
+    return null;
+  }
+  const [rawCurrent, rawTotal] = progress;
+  if (
+    typeof rawCurrent !== "number" ||
+    typeof rawTotal !== "number" ||
+    !Number.isFinite(rawCurrent) ||
+    !Number.isFinite(rawTotal) ||
+    rawTotal <= 0
+  ) {
+    return null;
+  }
+  const total = Math.floor(rawTotal);
+  const current = Math.min(Math.max(0, Math.floor(rawCurrent)), total);
+  return `${current}/${total} đoạn`;
+}
+
+export function getOperationProgressPercent(
+  stageIndex?: number | null,
+  stageCount?: number | null,
+  progress?: [number, number] | null
+): number | null {
+  if (
+    progress &&
+    Array.isArray(progress) &&
+    progress.length >= 2 &&
+    typeof progress[0] === "number" &&
+    typeof progress[1] === "number" &&
+    progress[1] > 0
+  ) {
+    return Math.round(Math.min(1, Math.max(0, progress[0] / progress[1])) * 100);
+  }
+  if (
+    typeof stageIndex === "number" &&
+    typeof stageCount === "number" &&
+    stageCount > 0
+  ) {
+    const step = Math.min(Math.max(0, Math.floor(stageIndex)) + 1, Math.floor(stageCount));
+    return Math.round((step / Math.floor(stageCount)) * 100);
+  }
+  return null;
+}
+
+const ERROR_CODE_LABELS: Record<OperationErrorCode, string> = {
+  INVALID_PATH: "Đường dẫn không hợp lệ",
+  INVALID_WORKSPACE: "Không gian không hợp lệ",
+  UNSUPPORTED_TYPE: "Định dạng không hỗ trợ",
+  PARSE_FAILED: "Lỗi đọc nội dung",
+  ZERO_CHUNKS: "Không tách được đoạn nội dung",
+  EMBED_REJECTED: "Từ chối tạo vector",
+  EMBED_DIM_MISMATCH: "Sai số chiều vector",
+  S3_WRITE_FAILED: "Lỗi ghi lưu trữ",
+  INDEX_FAILED: "Lỗi ghi chỉ mục tìm kiếm",
+  QUEUE_FULL: "Hàng đợi xử lý đang đầy",
+  STATE_CONFLICT: "Xung đột trạng thái tài liệu",
+  NOT_FOUND: "Không tìm thấy tài liệu",
+  INTERNAL: "Lỗi hệ thống nội bộ",
+};
+
+export function formatOperationErrorCode(code?: string | null): string | null {
+  if (!code || !code.trim()) return null;
+  const upper = code.trim().toUpperCase() as OperationErrorCode;
+  return ERROR_CODE_LABELS[upper] ?? code.trim();
+}
+
+export function formatOperationProgressSummary(info: {
+  stage?: string | null;
+  stageIndex?: number | null;
+  stageCount?: number | null;
+  progress?: [number, number] | null;
+}): string {
+  const parts: string[] = [];
+  const stepText = formatOperationStep(info.stageIndex, info.stageCount);
+  if (stepText) parts.push(stepText);
+  const stageLabel = formatPortalStageLabel(info.stage);
+  if (stageLabel) parts.push(stageLabel);
+  const chunkText = formatChunkProgress(info.progress);
+  if (chunkText) parts.push(chunkText);
+  return parts.join(" · ");
+}
+
+export type OperationBannerTone = "info" | "success" | "warning" | "error";
+
+export interface OperationBannerState {
+  tone: OperationBannerTone;
+  message: string;
+}
+
+export function formatActiveOperationsBanner(
+  activeEvents: OperationEvent[],
+  latestEvent?: OperationEvent | null
+): OperationBannerState | null {
+  const active = activeEvents.filter((ev) => isActiveOperationStatus(ev.status));
+  if (active.length === 0) return null;
+
+  if (active.length === 1) {
+    const ev = active[0];
+    const status = (ev.status || "").toUpperCase();
+    const actionLabel = formatOperationActionLabel(ev.kind);
+    const detail = formatOperationProgressSummary({
+      stage: ev.stage,
+      stageIndex: ev.stage_index,
+      stageCount: ev.stage_count,
+      progress: ev.progress,
+    });
+    const prefix = status === "QUEUED" ? `Đang chờ ${actionLabel}` : `Đang ${actionLabel}`;
+    return {
+      tone: "info",
+      message: `${prefix} '${ev.doc_id}'${detail ? ` (${detail})` : ""}...`,
+    };
+  }
+
+  const runningCount = active.filter(
+    (ev) => (ev.status || "").toUpperCase() === "RUNNING"
+  ).length;
+  const queuedCount = active.length - runningCount;
+
+  const breakdownParts: string[] = [];
+  if (runningCount > 0) breakdownParts.push(`${runningCount} đang chạy`);
+  if (queuedCount > 0) breakdownParts.push(`${queuedCount} đang chờ`);
+
+  const focusEv =
+    (latestEvent && isActiveOperationStatus(latestEvent.status) ? latestEvent : null) ??
+    active.find((ev) => (ev.status || "").toUpperCase() === "RUNNING") ??
+    active[0];
+
+  const focusDetail = formatOperationProgressSummary({
+    stage: focusEv.stage,
+    stageIndex: focusEv.stage_index,
+    stageCount: focusEv.stage_count,
+    progress: focusEv.progress,
+  });
+
+  const breakdownSuffix =
+    breakdownParts.length > 0 ? ` (${breakdownParts.join(", ")})` : "";
+  const focusSuffix = focusEv.doc_id
+    ? ` · gần nhất: '${focusEv.doc_id}'${focusDetail ? ` (${focusDetail})` : ""}`
+    : "";
+
+  return {
+    tone: "info",
+    message: `Đang xử lý ${active.length} tác vụ${breakdownSuffix}${focusSuffix}`,
+  };
+}
+
+export function formatTerminalOperationBanner(
+  ev: OperationEvent,
+  remainingActiveCount: number = 0
+): OperationBannerState {
+  const shortId = ev.op_id.slice(0, 8);
+  const status = (ev.status || "").toUpperCase();
+  const docLabel = ev.doc_id || shortId;
+  const actionLabel = formatOperationActionLabel(ev.kind);
+  const actionTitle = actionLabel.charAt(0).toUpperCase() + actionLabel.slice(1);
+  const remainingSuffix =
+    remainingActiveCount > 0
+      ? ` (còn ${remainingActiveCount} tác vụ đang xử lý)`
+      : "";
+
+  if (status === "SUCCEEDED") {
+    const versionSuffix = ev.version ? ` (v${ev.version})` : "";
+    return {
+      tone: "success",
+      message: `Hoàn tất tác vụ ${shortId}: tài liệu '${docLabel}' đã ${actionLabel} thành công${versionSuffix}.${remainingSuffix}`,
+    };
+  }
+
+  if (status === "UNCHANGED") {
+    const versionSuffix = ev.version ? ` (v${ev.version})` : "";
+    return {
+      tone: "warning",
+      message: `Tài liệu '${docLabel}' trùng nội dung với phiên bản hiện tại${versionSuffix} — hệ thống giữ nguyên và không index lại.${remainingSuffix}`,
+    };
+  }
+
+  if (status === "FAILED") {
+    const stageLabel = ev.failed_stage
+      ? formatPortalStageLabel(ev.failed_stage) || ev.failed_stage
+      : "";
+    const stagePart = stageLabel ? ` tại bước ${stageLabel}` : "";
+    const codePart = ev.error?.code ? ` [${ev.error.code}]` : "";
+    const reason =
+      ev.error?.message ||
+      formatOperationErrorCode(ev.error?.code) ||
+      "Không rõ nguyên nhân";
+    return {
+      tone: "error",
+      message: `${actionTitle} tài liệu '${docLabel}' thất bại${stagePart}${codePart}: ${reason}${remainingSuffix}`,
+    };
+  }
+
+  if (status === "SKIPPED") {
+    const reason = ev.error?.message || ev.stage;
+    return {
+      tone: "warning",
+      message: `Tác vụ ${shortId} cho '${docLabel}' đã được bỏ qua (${reason}).${remainingSuffix}`,
+    };
+  }
+
+  return {
+    tone: "warning",
+    message: `Tác vụ ${shortId} cho '${docLabel}' đã bị hủy.${remainingSuffix}`,
+  };
+}
+
+export function applyOperationEventToDocuments(
+  documents: IndexDocumentEntry[],
+  ev: OperationEvent
+): IndexDocumentEntry[] {
+  if (!ev.doc_id || (!ev.doc_state && ev.version == null)) {
+    return documents;
+  }
+
+  const idx = documents.findIndex((doc) => doc.doc_id === ev.doc_id);
+  if (idx < 0) {
+    return documents;
+  }
+
+  const existing = documents[idx];
+  const nextState = ev.doc_state ? ev.doc_state : existing.state;
+  const upperNextState = (nextState || "").toUpperCase();
+  const nextLatestVersion =
+    typeof ev.version === "number" && ev.version > 0
+      ? Math.max(existing.latest_version, ev.version)
+      : existing.latest_version;
+  let nextActiveVersion = existing.active_version;
+  if (upperNextState === "ACTIVE" && typeof ev.version === "number" && ev.version > 0) {
+    nextActiveVersion = ev.version;
+  } else if (upperNextState === "DELETED") {
+    nextActiveVersion = 0;
+  }
+  const nextUpdatedAt = ev.at || existing.updated_at;
+
+  if (
+    nextState === existing.state &&
+    nextLatestVersion === existing.latest_version &&
+    nextActiveVersion === existing.active_version &&
+    nextUpdatedAt === existing.updated_at
+  ) {
+    return documents;
+  }
+
+  const updated = [...documents];
+  updated[idx] = {
+    ...existing,
+    state: nextState,
+    latest_version: nextLatestVersion,
+    active_version: nextActiveVersion,
+    updated_at: nextUpdatedAt,
+  };
+  return updated;
 }
