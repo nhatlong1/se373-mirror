@@ -39,6 +39,23 @@ def profile_store_available() -> tuple[bool, str]:
     return False, "chưa có module hồ sơ khách (memory.profile) — get/update/delete_customer_profile chưa hiện thực"
 
 
+def profile_eval_wired() -> tuple[bool, str]:
+    """Whether live-LLM customer profile graders are wired in the eval harness.
+
+    Module presence (`profile_store_available()`) does not imply eval readiness:
+    UC-06 live-LLM runner still skips `profile_evs` (`setup.profiles` adapter not wired)
+    and multi-turn runner does not yet grade `expect_final.reuses_profile_any`.
+    """
+    has_store, detail = profile_store_available()
+    if not has_store:
+        return False, detail
+    return (
+        False,
+        f"module {detail} đã tồn tại nhưng eval harness chưa nối adapter/grader live-LLM cho hồ sơ khách "
+        "(setup.profiles và expect_final.reuses_profile_any chưa được chấm)",
+    )
+
+
 def messenger_webhook_route(path: str) -> bool:
     try:
         from main import app
