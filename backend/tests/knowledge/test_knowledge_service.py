@@ -87,7 +87,18 @@ def mock_pipeline(mock_document_store: MagicMock) -> MagicMock:
     pipeline.vector_store = MagicMock()
     pipeline.embedder = MagicMock()
 
-    def fake_ingest(file_path, workspace_id, actor, ingestion_root, reporter=None, source_url=None, show_quote=None):
+    def fake_ingest(
+        file_path,
+        workspace_id,
+        actor,
+        ingestion_root,
+        reporter=None,
+        source_url=None,
+        show_quote=None,
+        *,
+        update_index=True,
+        index_entry_collector=None,
+    ):
         if reporter:
             reporter.report_terminal(
                 OperationStatus.SUCCEEDED,
@@ -774,3 +785,256 @@ async def test_get_document_errors_single_bucket_check_and_bounded_concurrency(
                 "ws-test",
                 [f"doc_{i}.md" for i in range(MAX_DOCUMENT_ERRORS_BATCH_SIZE + 1)],
             )
+
+
+@pytest.mark.asyncio
+async def test_ingest_directory_batches_index_updates_and_matches_unbatched_index(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_s3,
+):
+    """ingest_directory never calls _upsert_index_entry per file and matches unbatched index.json."""
+    from unittest.mock import patch
+
+    from services.knowledge.document_store import DocumentStore
+
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+
+    def _make_store_and_s3():
+        s3 = type(fake_s3)()
+        store = DocumentStore(
+            endpoint_url="http://fake-s3:8333",
+            access_key="fake-key",
+            secret_key="fake-secret",  # pragma: allowlist secret
+            region_name="us-east-1",
+        )
+        store._s3 = s3  # type: ignore[assignment]
+        return store, s3
+
+    def _make_pipeline(store: DocumentStore) -> IngestionPipeline:
+        embedder = MagicMock()
+        embedder.model_name = "test-embed-model"
+        embedder.embed_texts.side_effect = lambda texts, titles=None: [[0.1] * 768 for _ in texts]
+        embedder.embed_sparse_texts.side_effect = lambda texts: [None for _ in texts]
+        embedder.slot_gate = MagicMock()
+        embedder.slot_gate.capacity = 4
+        vector_store = MagicMock()
+        return IngestionPipeline(
+            document_store=store,
+            vector_store=vector_store,
+            embedder=embedder,
+        )
+
+    # Prepare identical files in two workspace directories
+    ws_batched = "ws-batched"
+    ws_unbatched = "ws-unbatched"
+    dir_batched = tmp_path / ws_batched / "docs"
+    dir_unbatched = tmp_path / ws_unbatched / "docs"
+    for base_dir in (dir_batched, dir_unbatched):
+        (base_dir / "nested").mkdir(parents=True)
+        for i in range(8):
+            (base_dir / f"doc_{i:02d}.md").write_text(f"# Doc {i}\n\nBody content for doc {i}.\n", encoding="utf-8")
+        (base_dir / "nested" / "alpha.md").write_text("# Alpha\n\nNested alpha content.\n", encoding="utf-8")
+        (base_dir / "nested" / "zeta.md").write_text("# Zeta\n\nNested zeta content.\n", encoding="utf-8")
+
+    batched_store, batched_s3 = _make_store_and_s3()
+    index_gets = 0
+    index_puts = 0
+    orig_get = batched_s3.get_object
+    orig_put = batched_s3.put_object
+
+    def _counting_get(*args, **kwargs):
+        nonlocal index_gets
+        if kwargs.get("Key") == "index.json":
+            index_gets += 1
+        return orig_get(*args, **kwargs)
+
+    def _counting_put(*args, **kwargs):
+        nonlocal index_puts
+        if kwargs.get("Key") == "index.json":
+            index_puts += 1
+        return orig_put(*args, **kwargs)
+
+    batched_s3.get_object = _counting_get  # type: ignore[method-assign]
+    batched_s3.put_object = _counting_put  # type: ignore[method-assign]
+
+    batched_pipeline = _make_pipeline(batched_store)
+    gate = AdmissionGate(global_limit=8, ws_limit=8, embed_limit=4)
+
+    with patch.object(
+        batched_store,
+        "_upsert_index_entry",
+        wraps=batched_store._upsert_index_entry,
+    ) as spy_single_upsert:
+        async with KnowledgeService(pipeline=batched_pipeline, gate=gate) as service:
+            handle = await service.ingest_directory(ws_batched, dir_batched, actor="tester")
+            for _ in range(200):
+                ev = service.get_operation(handle.op_id)
+                if ev is not None and ev.status in (OperationStatus.SUCCEEDED, OperationStatus.FAILED):
+                    break
+                await asyncio.sleep(0.01)
+            ev = service.get_operation(handle.op_id)
+            assert ev is not None
+            assert ev.status == OperationStatus.SUCCEEDED
+
+        # Regression assertion: _upsert_index_entry must never be called per file
+        spy_single_upsert.assert_not_called()
+
+    # Single batched S3 GET + PUT for all 10 files
+    assert index_gets == 1
+    assert index_puts == 1
+
+    # Compare against unbatched per-file ingestion
+    unbatched_store, _ = _make_store_and_s3()
+    unbatched_pipeline = _make_pipeline(unbatched_store)
+    for file_path in sorted(dir_unbatched.rglob("*.md")):
+        unbatched_pipeline.ingest(
+            file_path,
+            ws_unbatched,
+            "tester",
+            dir_unbatched,
+            update_index=True,
+        )
+
+    batched_index = batched_store.get_index(ws_batched)
+    unbatched_index = unbatched_store.get_index(ws_unbatched)
+
+    assert len(batched_index.documents) == 10
+    assert [
+        (d.doc_id, d.doc_key, d.state, d.active_version, d.latest_version, d.source_url, d.show_quote, d.has_error)
+        for d in batched_index.documents
+    ] == [
+        (d.doc_id, d.doc_key, d.state, d.active_version, d.latest_version, d.source_url, d.show_quote, d.has_error)
+        for d in unbatched_index.documents
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ingest_directory_flushes_partial_batch_on_failure_and_cancellation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_s3,
+):
+    """ingest_directory flushes collected entries in finally even on child failures or mid-batch cancellation."""
+    import threading
+    from unittest.mock import patch
+
+    from services.knowledge.document_store import DocumentStore
+
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+
+    # 1. Partial failure: one document fails Qdrant upsert (STORED + has_error=True), others succeed (ACTIVE)
+    ws_fail = "ws-partial-fail"
+    dir_fail = tmp_path / ws_fail / "docs"
+    dir_fail.mkdir(parents=True)
+    (dir_fail / "a_ok.md").write_text("# OK A\n\nValid content A.\n", encoding="utf-8")
+    (dir_fail / "b_fail.md").write_text("# Fail B\n\nContent B fails indexing.\n", encoding="utf-8")
+    (dir_fail / "c_ok.md").write_text("# OK C\n\nValid content C.\n", encoding="utf-8")
+
+    s3_fail = type(fake_s3)()
+    store_fail = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+    )
+    store_fail._s3 = s3_fail  # type: ignore[assignment]
+
+    embedder = MagicMock()
+    embedder.model_name = "test-embed-model"
+    embedder.embed_texts.side_effect = lambda texts, titles=None: [[0.1] * 768 for _ in texts]
+    embedder.embed_sparse_texts.side_effect = lambda texts: [None for _ in texts]
+    embedder.slot_gate = MagicMock()
+    embedder.slot_gate.capacity = 4
+
+    vector_store = MagicMock()
+
+    def _fail_on_b(ws_id, chunks, staging=True):
+        if any(c.metadata.doc_id == "b_fail.md" for c in chunks):
+            raise RuntimeError("Simulated Qdrant failure")
+
+    vector_store.upsert_chunks.side_effect = _fail_on_b
+    pipeline_fail = IngestionPipeline(document_store=store_fail, vector_store=vector_store, embedder=embedder)
+
+    with patch.object(store_fail, "_upsert_index_entry") as spy_upsert:
+        async with KnowledgeService(pipeline=pipeline_fail) as service:
+            handle = await service.ingest_directory(ws_fail, dir_fail, actor="tester")
+            for _ in range(200):
+                ev = service.get_operation(handle.op_id)
+                if ev is not None and ev.status in (OperationStatus.SUCCEEDED, OperationStatus.FAILED):
+                    break
+                await asyncio.sleep(0.01)
+        spy_upsert.assert_not_called()
+
+    by_id = {d.doc_id: d for d in store_fail.get_index(ws_fail).documents}
+    assert set(by_id.keys()) == {"a_ok.md", "b_fail.md", "c_ok.md"}
+    assert by_id["a_ok.md"].state == DocumentState.ACTIVE
+    assert by_id["a_ok.md"].has_error is False
+    assert by_id["b_fail.md"].state == DocumentState.STORED
+    assert by_id["b_fail.md"].has_error is True
+    assert by_id["c_ok.md"].state == DocumentState.ACTIVE
+
+    # 2. Mid-batch cancellation: first file completes, then directory op is cancelled while second file blocks
+    ws_cancel = "ws-partial-cancel"
+    dir_cancel = tmp_path / ws_cancel / "docs"
+    dir_cancel.mkdir(parents=True)
+    (dir_cancel / "01_first.md").write_text("# First\n\nFirst doc content.\n", encoding="utf-8")
+    (dir_cancel / "02_second.md").write_text("# Second\n\nSecond doc content.\n", encoding="utf-8")
+
+    s3_cancel = type(fake_s3)()
+    store_cancel = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+    )
+    store_cancel._s3 = s3_cancel  # type: ignore[assignment]
+
+    first_done = threading.Event()
+    second_started = threading.Event()
+    release_second = threading.Event()
+
+    cancel_embedder = MagicMock()
+    cancel_embedder.model_name = "test-embed-model"
+
+    def _embed_with_gate(texts, titles=None):
+        if any("Second" in t for t in texts):
+            second_started.set()
+            release_second.wait(timeout=5.0)
+        return [[0.1] * 768 for _ in texts]
+
+    cancel_embedder.embed_texts.side_effect = _embed_with_gate
+    cancel_embedder.embed_sparse_texts.side_effect = lambda texts: [None for _ in texts]
+    cancel_embedder.slot_gate = MagicMock()
+    cancel_embedder.slot_gate.capacity = 2
+
+    cancel_vs = MagicMock()
+    orig_record_indexed = store_cancel.record_indexed
+
+    def _tracking_record_indexed(*args, **kwargs):
+        res = orig_record_indexed(*args, **kwargs)
+        if kwargs.get("doc_id") == "01_first.md":
+            first_done.set()
+        return res
+
+    store_cancel.record_indexed = _tracking_record_indexed  # type: ignore[method-assign]
+    pipeline_cancel = IngestionPipeline(
+        document_store=store_cancel,
+        vector_store=cancel_vs,
+        embedder=cancel_embedder,
+    )
+
+    gate_cancel = AdmissionGate(global_limit=2, ws_limit=2, embed_limit=2)
+    service_cancel = KnowledgeService(pipeline=pipeline_cancel, gate=gate_cancel, max_workers=2)
+    try:
+        await service_cancel.ingest_directory(ws_cancel, dir_cancel, actor="tester")
+        assert await asyncio.to_thread(first_done.wait, 5.0)
+        assert await asyncio.to_thread(second_started.wait, 5.0)
+        # Cancel background directory task mid-batch via service.close()
+        await service_cancel.close()
+    finally:
+        release_second.set()
+
+    # Even though cancelled mid-batch, 01_first.md was flushed to index.json in finally
+    flushed_ids = {d.doc_id: d.state for d in store_cancel.get_index(ws_cancel).documents}
+    assert flushed_ids.get("01_first.md") == DocumentState.ACTIVE

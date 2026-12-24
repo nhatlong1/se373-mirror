@@ -1189,3 +1189,211 @@ def test_list_audit_events_parallel_preserves_chronological_sort_order(
     assert len(events) == 20
     assert [(e.at, e.event_id) for e in events] == sorted((e.at, e.event_id) for e in events)
     assert 2 <= peak <= 4
+
+
+def test_batch_upsert_index_entries_single_s3_cycle_and_sorted_order(
+    doc_store: DocumentStore,
+    fake_s3: FakeS3Client,
+):
+    """batch_upsert_index_entries performs one S3 GET/PUT cycle, sorts by doc_id, and deduplicates by doc_key."""
+    ws = "ws-batch-sort"
+    index_gets = 0
+    index_puts = 0
+    orig_get = fake_s3.get_object
+    orig_put = fake_s3.put_object
+
+    def _counting_get(*args, **kwargs):
+        nonlocal index_gets
+        if kwargs.get("Key") == "index.json":
+            index_gets += 1
+        return orig_get(*args, **kwargs)
+
+    def _counting_put(*args, **kwargs):
+        nonlocal index_puts
+        if kwargs.get("Key") == "index.json":
+            index_puts += 1
+        return orig_put(*args, **kwargs)
+
+    fake_s3.get_object = _counting_get  # type: ignore[method-assign]
+    fake_s3.put_object = _counting_put  # type: ignore[method-assign]
+
+    # Empty batch must be a complete no-op
+    doc_store.batch_upsert_index_entries(ws, [])
+    assert index_gets == 0
+    assert index_puts == 0
+
+    key_a = doc_store.get_doc_key("a.md")
+    key_b = doc_store.get_doc_key("b.md")
+    key_c = doc_store.get_doc_key("c.md")
+
+    entries = [
+        # Reverse order + duplicate doc_key (ACTIVE then STORED for b.md, STORED then ACTIVE for a.md)
+        IndexDocumentEntry(
+            doc_id="c.md",
+            doc_key=key_c,
+            state=DocumentState.ACTIVE,
+            active_version=1,
+            latest_version=1,
+            updated_at="2026-01-01T00:00:03+00:00",
+        ),
+        IndexDocumentEntry(
+            doc_id="b.md",
+            doc_key=key_b,
+            state=DocumentState.ACTIVE,
+            active_version=1,
+            latest_version=1,
+            updated_at="2026-01-01T00:00:02+00:00",
+        ),
+        IndexDocumentEntry(
+            doc_id="b.md",
+            doc_key=key_b,
+            state=DocumentState.STORED,
+            active_version=1,
+            latest_version=1,
+            updated_at="2026-01-01T00:00:04+00:00",  # Newer ts, but same version ACTIVE->STORED must be blocked
+        ),
+        IndexDocumentEntry(
+            doc_id="a.md",
+            doc_key=key_a,
+            state=DocumentState.STORED,
+            active_version=1,
+            latest_version=1,
+            updated_at="2026-01-01T00:00:01+00:00",
+        ),
+        IndexDocumentEntry(
+            doc_id="a.md",
+            doc_key=key_a,
+            state=DocumentState.ACTIVE,
+            active_version=1,
+            latest_version=1,
+            updated_at="2026-01-01T00:00:02+00:00",
+        ),
+    ]
+
+    with patch.object(doc_store, "_upsert_index_entry") as mock_single_upsert:
+        doc_store.batch_upsert_index_entries(ws, entries, now_iso="2026-01-01T00:00:10+00:00")
+        mock_single_upsert.assert_not_called()
+
+    assert index_gets == 1
+    assert index_puts == 1
+
+    idx = doc_store.get_index(ws)
+    assert idx.updated_at == "2026-01-01T00:00:10+00:00"
+    assert [d.doc_id for d in idx.documents] == ["a.md", "b.md", "c.md"]
+    assert all(d.state == DocumentState.ACTIVE for d in idx.documents)
+
+
+def test_batch_upsert_index_entries_preserves_conflict_guards(
+    doc_store: DocumentStore,
+    fake_s3: FakeS3Client,
+):
+    """batch_upsert_index_entries enforces both ACTIVE->STORED and stale updated_at conflict guards."""
+    ws = "ws-batch-guards"
+    key_a = doc_store.get_doc_key("a.md")
+    key_b = doc_store.get_doc_key("b.md")
+
+    # Seed initial ACTIVE entries
+    doc_store.batch_upsert_index_entries(
+        ws,
+        [
+            IndexDocumentEntry(
+                doc_id="a.md",
+                doc_key=key_a,
+                state=DocumentState.ACTIVE,
+                active_version=1,
+                latest_version=1,
+                updated_at="2026-01-01T00:05:00+00:00",
+            ),
+            IndexDocumentEntry(
+                doc_id="b.md",
+                doc_key=key_b,
+                state=DocumentState.ACTIVE,
+                active_version=2,
+                latest_version=2,
+                updated_at="2026-01-01T00:05:00+00:00",
+            ),
+        ],
+    )
+
+    index_puts = 0
+    orig_put = fake_s3.put_object
+
+    def _counting_put(*args, **kwargs):
+        nonlocal index_puts
+        if kwargs.get("Key") == "index.json":
+            index_puts += 1
+        return orig_put(*args, **kwargs)
+
+    fake_s3.put_object = _counting_put  # type: ignore[method-assign]
+
+    # Attempt two invalid updates: downgrade ACTIVE->STORED same version, and older updated_at
+    doc_store.batch_upsert_index_entries(
+        ws,
+        [
+            IndexDocumentEntry(
+                doc_id="a.md",
+                doc_key=key_a,
+                state=DocumentState.STORED,
+                active_version=1,
+                latest_version=1,
+                updated_at="2026-01-01T00:06:00+00:00",
+            ),
+            IndexDocumentEntry(
+                doc_id="b.md",
+                doc_key=key_b,
+                state=DocumentState.RETRACTED,
+                active_version=2,
+                latest_version=2,
+                updated_at="2026-01-01T00:04:00+00:00",
+            ),
+        ],
+    )
+
+    # All entries rejected -> no unnecessary S3 PUT
+    assert index_puts == 0
+    by_id = {d.doc_id: d for d in doc_store.get_index(ws).documents}
+    assert by_id["a.md"].state == DocumentState.ACTIVE
+    assert by_id["b.md"].state == DocumentState.ACTIVE
+    assert by_id["b.md"].updated_at == "2026-01-01T00:05:00+00:00"
+
+
+def test_deferred_index_update_and_collector_on_store_and_record_indexed(
+    doc_store: DocumentStore,
+):
+    """update_index=False defers S3 index writes while forwarding entries to index_entry_collector."""
+    ws = "ws-deferred"
+    collected: list[IndexDocumentEntry] = []
+
+    with patch.object(doc_store, "_upsert_index_entry") as mock_upsert:
+        doc_store.store_document(
+            workspace_id=ws,
+            doc_id="guide.md",
+            version=1,
+            filename="guide.md",
+            content_bytes=b"# Guide",
+            actor="tester",
+            update_index=False,
+            index_entry_collector=collected.append,
+        )
+        doc_store.record_indexed(
+            workspace_id=ws,
+            doc_id="guide.md",
+            version=1,
+            chunk_count=3,
+            actor="tester",
+            update_index=False,
+            index_entry_collector=collected.append,
+        )
+        mock_upsert.assert_not_called()
+
+    # index.json not yet written
+    assert doc_store.get_index(ws).documents == []
+    assert [e.state for e in collected] == [DocumentState.STORED, DocumentState.ACTIVE]
+
+    # Flushing collected entries populates index.json with ACTIVE state
+    doc_store.batch_upsert_index_entries(ws, collected)
+    idx = doc_store.get_index(ws)
+    assert len(idx.documents) == 1
+    assert idx.documents[0].doc_id == "guide.md"
+    assert idx.documents[0].state == DocumentState.ACTIVE
+    assert idx.documents[0].active_version == 1
