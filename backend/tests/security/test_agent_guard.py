@@ -15,15 +15,15 @@ from agents.uc03_agent.agent import UC03Agent
 from memory.checkpoint import close_all_checkpointers
 from memory.manager import ConversationMemoryManager
 from security.agent_guard import (
-    detect_sensitive_numbers,
+    detect_sensitive_pii,
     enforce_sensitive_reply_guard,
 )
 from security.consent import ConsentDecision
 
 
-def test_detect_sensitive_numbers():
+def test_detect_sensitive_pii():
     text = "CCCD 079201012345 và thẻ 9704151234567890"
-    res = detect_sensitive_numbers(text)
+    res = detect_sensitive_pii(text)
     assert "079201012345" in res["cccd"]
     assert "9704151234567890" in res["cards"]
 
