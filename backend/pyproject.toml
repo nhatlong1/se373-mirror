@@ -39,7 +39,7 @@ dev = [
     "pytest-asyncio==1.4.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.1",
-    "ty>=0.0.90",
+    "ty>=1.5.0,<1.6.0",
 ]
 
 [tool.pytest.ini_options]
@@ -72,6 +72,9 @@ known-first-party = [
 
 [tool.ty.environment]
 extra-paths = ["vendored/pyvi"]
+
+[tool.ty.src]
+exclude = ["vendored"]
 
 [build-system]
 requires = ["setuptools>=61.0"]
