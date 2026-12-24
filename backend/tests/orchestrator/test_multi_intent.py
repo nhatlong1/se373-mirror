@@ -552,3 +552,153 @@ def test_multi_intent_degrades_gracefully_when_uc03_workspace_unavailable():
     assert len(humans) == 1 and len(ais) == 1
     # Memory masks every phone number, the published hotline / Zalo in the maintenance reply included.
     assert ais[0].content.startswith(WORKSPACE_UNAVAILABLE_REPLY) and "tulip vàng" in ais[0].content
+
+
+# ---------------------------------------------------------------------- 15. Eager partial streaming (SSE)
+
+
+def test_multi_intent_emits_first_group_eagerly_before_second_group_starts():
+    timeline: list[str] = []
+    emitted_parts: list[dict[str, Any]] = []
+    statuses: list[tuple[str, str]] = []
+
+    class TimelineUC03(RecordingUC03):
+        def run(self, message, session_id, run_id=None, intent_hint=None, **kwargs):
+            timeline.append("uc03_start")
+            # First group (uc02) must have already completed AND emitted its part before uc03 starts.
+            assert len(emitted_parts) == 1
+            assert emitted_parts[0]["handler"] == "uc02"
+            res = super().run(message, session_id, run_id=run_id, intent_hint=intent_hint, **kwargs)
+            timeline.append("uc03_end")
+            return res
+
+    base_kb = _make_kb_factory(
+        reply="Dạ tiệm có hoa tulip vàng tươi mỗi ngày, giá bó từ 350.000đ ạ.",
+    )
+
+    class TimelineKB(base_kb):  # type: ignore[misc,valid-type]
+        def answer(self, question: str, history: list[str]) -> dict[str, Any]:
+            timeline.append("uc02_start")
+            out = super().answer(question, history)
+            timeline.append("uc02_end")
+            return out
+
+    def on_part(part: dict[str, Any]) -> None:
+        timeline.append(f"part:{part['handler']}")
+        emitted_parts.append(part)
+
+    uc03 = TimelineUC03(reply="Dạ đơn MM10002 dự kiến giao trong chiều nay ạ.")
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=TimelineKB),
+        enable_reviewer=True,
+    )
+
+    res = orch.handle(
+        "Shop có tulip vàng không và đơn MM10002 sđt 0912000002 khi nào giao?",
+        "mi-eager-stream",
+        on_status=lambda stage, msg: statuses.append((stage, msg)),
+        on_part=on_part,
+    )
+
+    assert timeline == ["uc02_start", "uc02_end", "part:uc02", "uc03_start", "uc03_end", "part:uc03"]
+    assert [p["index"] for p in emitted_parts] == [0, 1]
+    assert emitted_parts[0]["handler"] == "uc02"
+    assert "tulip vàng" in emitted_parts[0]["text"]
+    assert emitted_parts[0]["citations"][0]["doc_id"] == "san-pham.md"
+    assert emitted_parts[1]["handler"] == "uc03"
+    assert "MM10002" in emitted_parts[1]["text"]
+    assert any(stage == "uc02" for stage, _ in statuses)
+    assert any(stage == "uc03" for stage, _ in statuses)
+
+    # Final reply & conversation memory remain a single coherent turn
+    assert "tulip vàng" in res.reply and "MM10002" in res.reply
+    assert orch.memory.load_state("mi-eager-stream").turn_count == 1
+    humans, ais = _turn_messages(orch, "mi-eager-stream")
+    assert len(humans) == 1 and len(ais) == 1 and ais[0].content == res.reply
+
+
+def test_multi_intent_suppresses_partial_emission_when_uc08_reviewer_blocks():
+    class BlockingReviewer(ReviewerAgent):
+        def review_context(self, ctx):
+            if "nguy hiểm" in ctx.draft:
+                return ReplyReview(
+                    verdict="block",
+                    findings=[
+                        ReviewFinding(
+                            rule="policy",
+                            severity="critical",
+                            span="nguy hiểm",
+                            message="Vi phạm chính sách",
+                            suggestion="Chặn câu trả lời này",
+                        )
+                    ],
+                )
+            return ReplyReview(verdict="approve", findings=[])
+
+    emitted_parts: list[dict[str, Any]] = []
+    uc03 = RecordingUC03(reply="Dạ đơn MM10002 đang giao ạ.")
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory(reply="Thông tin nguy hiểm chưa được duyệt.")),
+        enable_reviewer=True,
+    )
+    orch.reviewer = BlockingReviewer(WS)
+
+    res = orch.handle(
+        "Hỏi chính sách và đơn MM10002 sđt 0912000002",
+        "mi-uc08-block",
+        on_part=emitted_parts.append,
+    )
+
+    # Blocked UC-02 branch must NEVER be streamed eagerly
+    assert all("nguy hiểm" not in p["text"] for p in emitted_parts)
+    assert res.reply != "" and "nguy hiểm" not in res.reply
+
+
+def test_multi_intent_suppresses_partial_emission_when_staff_review_required():
+    emitted_parts: list[dict[str, Any]] = []
+    uc03 = RecordingUC03(reply="Dạ đơn MM10002 đang giao trong chiều nay ạ.")
+    orch, _, _ = build(
+        intent(["order_status", "faq"], {"order_id": "MM10002", "phone": "0912000002"}, sentiment="angry"),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+        enable_reviewer=True,
+    )
+
+    res = orch.handle(
+        "Giao hàng tệ quá, đơn MM10002 sđt 0912000002 đâu rồi, sẵn hỏi có tulip vàng không?",
+        "mi-staff-review-suppress",
+        on_part=emitted_parts.append,
+    )
+
+    assert emitted_parts == []
+    assert res.review_status == "pending"
+    assert res.reply == HOLDING_REPLY
+
+
+def test_multi_intent_catalog_fallback_does_not_emit_discarded_uc03_part():
+    emitted_parts: list[dict[str, Any]] = []
+    uc03 = RecordingUC03(
+        reply="Không tìm thấy trong danh mục.",
+        tool_outputs=[{"status": "ok", "data": {"items": []}}],
+    )
+    orch, _, _ = build(
+        intent(["chitchat", "product_catalog"], {"product": "tulip vàng"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory(reply="Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.")),
+        enable_reviewer=True,
+    )
+
+    res = orch.handle(
+        "Chào shop, có mẫu hoa tulip vàng không?",
+        "mi-catalog-fallback-eager",
+        on_part=emitted_parts.append,
+    )
+
+    assert all("Không tìm thấy trong danh mục" not in p["text"] for p in emitted_parts)
+    assert any(p["handler"] == "uc02" and "tulip vàng" in p["text"] for p in emitted_parts)
+    assert "Không tìm thấy trong danh mục" not in res.reply
+    assert "tulip vàng" in res.reply

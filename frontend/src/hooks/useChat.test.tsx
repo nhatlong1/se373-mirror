@@ -488,4 +488,165 @@ describe("useChat delivery status, retry, and confirmation recovery", () => {
     const restored = loadChatSession("moc-mien-florist");
     expect(restored?.messages[0].status).toBe("error");
   });
+
+  it("renders progressive multi-intent parts while still loading and reconciles cleanly on done without duplicating text", async () => {
+    let emitStatus: ((status: { stage: string; message: string }) => void) | undefined;
+    let emitPartial:
+      | ((part: {
+          index: number;
+          handler: string;
+          text: string;
+          citations?: { index: number; doc_id: string; title: string }[];
+        }) => void)
+      | undefined;
+    let resolveTurn: ((value: {
+      reply: string;
+      timestamp: string;
+      citations?: { index: number; doc_id: string; title: string }[];
+    }) => void) | undefined;
+
+    vi.spyOn(chatService, "sendMessage").mockImplementation(
+      (_payload, _signal, onStatus, onPartial) => {
+        emitStatus = onStatus;
+        emitPartial = onPartial;
+        return new Promise((resolve) => {
+          resolveTurn = resolve;
+        });
+      }
+    );
+
+    const { result } = renderHook(
+      () => useChat({ workspaceId: "moc-mien-florist" }),
+      { wrapper: createWrapper() }
+    );
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+    const initialCount = result.current.messages.length;
+
+    act(() => {
+      result.current.sendMessage("Có tulip vàng không và đơn MM10002 khi nào giao?");
+    });
+
+    await waitFor(() => expect(emitPartial).toBeDefined());
+
+    // First intent completes and streams eagerly while second intent is still running
+    act(() => {
+      emitPartial?.({
+        index: 0,
+        handler: "uc02",
+        text: "Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.",
+        citations: [{ index: 1, doc_id: "san-pham.md", title: "Danh mục hoa" }],
+      });
+      emitStatus?.({ stage: "uc03", message: "Đang kiểm tra thông tin trên hệ thống" });
+    });
+
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.typingStatus).toBe("Đang kiểm tra thông tin trên hệ thống");
+    expect(result.current.messages).toHaveLength(initialCount + 2);
+    const streamingMsg = result.current.messages[result.current.messages.length - 1];
+    expect(streamingMsg.sender).toBe("agent");
+    expect(streamingMsg.text).toBe("Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.");
+    expect(streamingMsg.citations?.[0].doc_id).toBe("san-pham.md");
+    const streamingId = streamingMsg.id;
+
+    // Second intent completes and appends to the same bubble
+    act(() => {
+      emitPartial?.({
+        index: 1,
+        handler: "uc03",
+        text: "Dạ đơn MM10002 đang giao trong chiều nay ạ.",
+        citations: [],
+      });
+    });
+
+    expect(result.current.messages).toHaveLength(initialCount + 2);
+    expect(result.current.messages[result.current.messages.length - 1].id).toBe(streamingId);
+    expect(result.current.messages[result.current.messages.length - 1].text).toBe(
+      "Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.\n\nDạ đơn MM10002 đang giao trong chiều nay ạ."
+    );
+
+    // Final `done` arrives and reconciles in-place without duplicating bubbles or paragraphs
+    act(() => {
+      resolveTurn?.({
+        reply: "Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.\n\nDạ đơn MM10002 đang giao trong chiều nay ạ.",
+        timestamp: "2026-12-24T10:00:00.000Z",
+        citations: [{ index: 1, doc_id: "san-pham.md", title: "Danh mục hoa" }],
+      });
+    });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.messages).toHaveLength(initialCount + 2);
+    const finalMsg = result.current.messages[result.current.messages.length - 1];
+    expect(finalMsg.id).toBe(streamingId);
+    expect(finalMsg.text).toBe(
+      "Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.\n\nDạ đơn MM10002 đang giao trong chiều nay ạ."
+    );
+    expect(finalMsg.citations).toHaveLength(1);
+    expect(result.current.typingStatus).toBeNull();
+  });
+
+  it("replaces streamed content and clears stale citations when final done returns a safe fallback or holding reply", async () => {
+    let emitPartial:
+      | ((part: {
+          index: number;
+          handler: string;
+          text: string;
+          citations?: { index: number; doc_id: string; title: string }[];
+        }) => void)
+      | undefined;
+    let resolveTurn: ((value: {
+      reply: string;
+      timestamp: string;
+      citations?: { index: number; doc_id: string; title: string }[];
+      review_status?: string;
+      review_id?: string;
+    }) => void) | undefined;
+
+    vi.spyOn(chatService, "sendMessage").mockImplementation(
+      (_payload, _signal, _onStatus, onPartial) => {
+        emitPartial = onPartial;
+        return new Promise((resolve) => {
+          resolveTurn = resolve;
+        });
+      }
+    );
+
+    const { result } = renderHook(
+      () => useChat({ workspaceId: "moc-mien-florist" }),
+      { wrapper: createWrapper() }
+    );
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+    const initialCount = result.current.messages.length;
+
+    act(() => {
+      result.current.sendMessage("Hỏi chính sách và kiểm tra đơn");
+    });
+
+    await waitFor(() => expect(emitPartial).toBeDefined());
+
+    act(() => {
+      emitPartial?.({
+        index: 0,
+        handler: "uc02",
+        text: "Phần trả lời ban đầu.",
+        citations: [{ index: 1, doc_id: "chinh-sach.md", title: "Chính sách" }],
+      });
+    });
+
+    act(() => {
+      resolveTurn?.({
+        reply: "Dạ em đã ghi nhận ạ. Yêu cầu này cần nhân viên xem lại.",
+        timestamp: "2026-12-24T10:01:00.000Z",
+        citations: [],
+        review_status: "pending",
+        review_id: "rev-reconcile-1",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.messages).toHaveLength(initialCount + 2);
+    const finalMsg = result.current.messages[result.current.messages.length - 1];
+    expect(finalMsg.text).toBe("Dạ em đã ghi nhận ạ. Yêu cầu này cần nhân viên xem lại.");
+    expect(finalMsg.citations).toBeUndefined();
+    expect(result.current.pendingReviews).toContain("rev-reconcile-1");
+  });
 });

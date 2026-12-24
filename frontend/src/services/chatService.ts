@@ -10,6 +10,7 @@ import {
 import { ENV } from "@/config/env";
 import { sendMockChatMessage } from "./mockChatClient";
 import {
+  ChatPartialCallback,
   ChatStatusCallback,
   WidgetBootstrapOptions,
   WidgetSessionAuth,
@@ -29,7 +30,8 @@ export interface IChatService {
   sendMessage(
     payload: ChatRequestPayload,
     signal?: AbortSignal,
-    onStatus?: ChatStatusCallback
+    onStatus?: ChatStatusCallback,
+    onPartial?: ChatPartialCallback
   ): Promise<ChatResponsePayload>;
   /** Cập nhật ticket do nhân viên đổi trạng thái (UC-04) */
   fetchNotifications(workspaceId: string, sessionId: string): Promise<TicketNotificationPayload[]>;
@@ -59,12 +61,13 @@ export const chatService: IChatService = {
   async sendMessage(
     payload: ChatRequestPayload,
     signal?: AbortSignal,
-    onStatus?: ChatStatusCallback
+    onStatus?: ChatStatusCallback,
+    onPartial?: ChatPartialCallback
   ): Promise<ChatResponsePayload> {
     if (ENV.USE_MOCK) {
       return sendMockChatMessage(payload, signal);
     }
-    return sendApiChatMessage(payload, signal, onStatus);
+    return sendApiChatMessage(payload, signal, onStatus, onPartial);
   },
   // Bản giả lập không có ticket thật nên không có cập nhật nào
   async fetchNotifications(workspaceId: string, sessionId: string) {

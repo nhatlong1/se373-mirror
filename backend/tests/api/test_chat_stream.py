@@ -285,3 +285,113 @@ def test_stream_chat_message_offloads_cold_start_without_stalling_event_loop(
     # If get_orchestrator ran synchronously on the event loop, max_stall_ms would be ~200 ms.
     assert max_stall_ms < 50.0, f"Event loop stalled for {max_stall_ms:.2f} ms during cold start"
     assert health_ok >= 5, f"Expected concurrent /health probes during cold start, got {health_ok}"
+
+
+def test_chat_message_stream_emits_part_events_incrementally_before_done() -> None:
+    release_second_group = threading.Event()
+
+    class MultiIntentStreamOrchestrator:
+        def handle(
+            self,
+            *,
+            message: str,
+            session_id: str,
+            run_id: str | None = None,
+            on_status: Any = None,
+            on_part: Any = None,
+        ) -> TurnResult:
+            assert on_part is not None
+            if on_status:
+                on_status("uc02", "Đang tra cứu tài liệu và chính sách")
+            on_part(
+                {
+                    "index": 0,
+                    "handler": "uc02",
+                    "text": "Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.",
+                    "citations": [
+                        {
+                            "index": 1,
+                            "doc_id": "san-pham.md",
+                            "title": "Danh mục hoa",
+                            "section": "Hoa theo loại",
+                            "quote": "Tulip vàng giá từ 350.000đ",
+                        }
+                    ],
+                }
+            )
+            if on_status:
+                on_status("uc03", "Đang kiểm tra thông tin trên hệ thống")
+            assert release_second_group.wait(timeout=5.0), "Timed out waiting for client to receive first part"
+            on_part(
+                {
+                    "index": 1,
+                    "handler": "uc03",
+                    "text": "Dạ đơn MM10002 đang trên đường giao ạ.",
+                    "citations": [],
+                }
+            )
+            return TurnResult(
+                reply="Dạ tiệm có hoa tulip vàng giá từ 350.000đ ạ.\n\nDạ đơn MM10002 đang trên đường giao ạ.",
+                run_id=run_id or "run-multi-sse",
+                handler="uc03",
+                intent={"primary_intent": "faq", "intents": ["faq", "order_status"]},
+                tool_calls_count=1,
+                citations=[
+                    {
+                        "index": 1,
+                        "doc_id": "san-pham.md",
+                        "title": "Danh mục hoa",
+                        "section": "Hoa theo loại",
+                        "quote": "Tulip vàng giá từ 350.000đ",
+                    }
+                ],
+            )
+
+    async def _run() -> list[tuple[str, dict[str, Any]]]:
+        from services.widget_security import WidgetSessionClaims
+
+        ws = "moc-mien-florist"
+        sid = "sess-sse-multi-part"
+        claims = WidgetSessionClaims(
+            workspace_id=ws,
+            session_id=sid,
+            public_key_hash="pk-test-hash",
+            issued_at=0,
+            expires_at=9999999999,
+        )
+        req = chat_ep.ChatRequest(
+            workspace_id=ws,
+            session_id=sid,
+            message="Có tulip vàng không và đơn MM10002?",
+        )
+        resp = await chat_ep.stream_chat_message(req, claims)
+        events: list[tuple[str, dict[str, Any]]] = []
+        buffer = ""
+
+        async for chunk in resp.body_iterator:
+            text = chunk.decode("utf-8") if isinstance(chunk, bytes) else str(chunk)
+            buffer += text
+            while "\n\n" in buffer:
+                frame, buffer = buffer.split("\n\n", 1)
+                parsed = _parse_sse(frame + "\n\n")
+                events.extend(parsed)
+                if any(name == "part" and data.get("index") == 0 for name, data in parsed):
+                    # Release the second group only AFTER the stream yielded part 0!
+                    release_second_group.set()
+        return events
+
+    with patch("api.v1.endpoints.chat.get_orchestrator", return_value=MultiIntentStreamOrchestrator()):
+        events = asyncio.run(_run())
+
+    event_names = [name for name, _ in events]
+    part_events = [data for name, data in events if name == "part"]
+    done_events = [data for name, data in events if name == "done"]
+
+    assert len(part_events) == 2
+    assert part_events[0]["handler"] == "uc02"
+    assert "tulip vàng" in part_events[0]["text"]
+    assert part_events[0]["citations"][0]["doc_id"] == "san-pham.md"
+    assert part_events[1]["handler"] == "uc03"
+    assert "MM10002" in part_events[1]["text"]
+    assert len(done_events) == 1
+    assert event_names.index("part") < event_names.index("done")

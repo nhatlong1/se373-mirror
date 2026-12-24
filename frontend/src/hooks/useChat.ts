@@ -10,6 +10,7 @@ import {
 } from "@/config/constants";
 import { PublicProfileOverride, getWorkspaceProfile, withPublicProfile } from "@/config/workspaces";
 import { chatService } from "@/services/chatService";
+import { ChatStreamPart } from "@/services/apiChatClient";
 import { loadChatSession, saveChatSession } from "@/services/chatStorage";
 import { createId } from "@/utils";
 import { useSendMessage } from "./useSendMessage";
@@ -100,6 +101,45 @@ function clearPendingConfirmations(prev: ChatMessage[]): ChatMessage[] {
   return changed ? next : prev;
 }
 
+/** Join streamed multi-intent parts, hoisting any trailing 'Nguồn:' block to the end. */
+function joinPartialParts(parts: ChatStreamPart[]): string {
+  const bodies: string[] = [];
+  const footers: string[] = [];
+  for (const part of parts) {
+    const text = (part.text || "").trim();
+    if (!text) continue;
+    let marker = "\n\nNguồn:\n";
+    let idx = text.lastIndexOf(marker);
+    if (idx === -1) {
+      marker = "\nNguồn:\n";
+      idx = text.lastIndexOf(marker);
+    }
+    if (idx !== -1) {
+      const body = text.slice(0, idx).trim();
+      const footer = text.slice(idx + marker.length - "Nguồn:\n".length).trim();
+      if (body) bodies.push(body);
+      if (footer && !footers.includes(footer)) footers.push(footer);
+    } else {
+      bodies.push(text);
+    }
+  }
+  return [...bodies, ...footers].join("\n\n");
+}
+
+function mergePartialCitations(parts: ChatStreamPart[]): ChatCitation[] {
+  const seen = new Set<string>();
+  const merged: ChatCitation[] = [];
+  for (const part of parts) {
+    for (const cite of part.citations ?? []) {
+      const key = `${cite.doc_id}:${cite.index}:${cite.title}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(cite);
+    }
+  }
+  return merged;
+}
+
 /**
  * Toàn bộ trạng thái của widget: phiên chat, tin nhắn, đóng/mở.
  * Trạng thái gửi tin nhắn (loading, success, error) được quản lý hoàn toàn
@@ -156,6 +196,9 @@ export function useChat({
   const abortControllerRef = useRef<AbortController | null>(null);
   // ID của tin nhắn người dùng đang gửi để cập nhật trạng thái sent / error khi hoàn tất.
   const activeUserMessageIdRef = useRef<string | null>(null);
+  // ID bong bóng trợ lý đang nhận các phần trả lời nối tiếp (SSE `event: part`) để ghép gọn khi `done` về.
+  const streamingAgentMessageIdRef = useRef<string | null>(null);
+  const streamingPartsRef = useRef<ChatStreamPart[]>([]);
 
   const setQueue = useCallback(
     (next: QueuedMessage[] | ((prev: QueuedMessage[]) => QueuedMessage[])) => {
@@ -171,15 +214,28 @@ export function useChat({
     onSuccess: (response) => {
       const activeId = activeUserMessageIdRef.current;
       activeUserMessageIdRef.current = null;
-      setMessages((prev) => [
-        ...clearPendingConfirmations(prev).map((m) =>
+      const streamingId = streamingAgentMessageIdRef.current;
+      streamingAgentMessageIdRef.current = null;
+      streamingPartsRef.current = [];
+      setMessages((prev) => {
+        const cleared = clearPendingConfirmations(prev).map((m) =>
           m.id === activeId ? { ...m, status: "sent" as const } : m
-        ),
-        createMessage("agent", response.reply, response.timestamp, response.citations, {
-          awaiting_confirmation: response.awaiting_confirmation,
-          confirmation_actions: response.confirmation_actions,
-        }),
-      ]);
+        );
+        const finalMsg = createMessage(
+          "agent",
+          response.reply,
+          response.timestamp,
+          response.citations,
+          {
+            awaiting_confirmation: response.awaiting_confirmation,
+            confirmation_actions: response.confirmation_actions,
+          }
+        );
+        if (streamingId && cleared.some((m) => m.id === streamingId)) {
+          return cleared.map((m) => (m.id === streamingId ? { ...finalMsg, id: streamingId } : m));
+        }
+        return [...cleared, finalMsg];
+      });
       const reviewId = response.review_id;
       if (response.review_status === "pending" && reviewId) {
         setPendingReviews((prev) => (prev.includes(reviewId) ? prev : [...prev, reviewId]));
@@ -188,6 +244,8 @@ export function useChat({
     onError: (error) => {
       const activeId = activeUserMessageIdRef.current;
       activeUserMessageIdRef.current = null;
+      streamingAgentMessageIdRef.current = null;
+      streamingPartsRef.current = [];
       // Khách chủ động dừng trả lời: interruptAnswer đã báo "Đã dừng trả lời." nên im lặng ở đây.
       if (error.name === "AbortError") {
         setMessages((prev) => clearSendingStatus(prev, activeId));
@@ -214,6 +272,8 @@ export function useChat({
       // để UI/input không bị kẹt sau một lần mạng trục trặc.
       inFlightRef.current = false;
       abortControllerRef.current = null;
+      streamingAgentMessageIdRef.current = null;
+      streamingPartsRef.current = [];
       setTypingStatus(null);
       resetMutationStateRef.current?.();
     },
@@ -447,11 +507,49 @@ export function useChat({
       // TanStack Query executes the service call and transitions states (loading -> success / error)
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      streamingAgentMessageIdRef.current = null;
+      streamingPartsRef.current = [];
       setTypingStatus(null);
       sendMessageMutation.mutate({
         payload,
         signal: controller.signal,
         onStatus: ({ message }) => setTypingStatus(message),
+        onPartial: (part) => {
+          if (abortControllerRef.current !== controller) return;
+          const prevParts = streamingPartsRef.current;
+          const nextParts = prevParts.some((p) => p.index === part.index)
+            ? prevParts.map((p) => (p.index === part.index ? part : p))
+            : [...prevParts, part];
+          streamingPartsRef.current = nextParts;
+
+          const combinedText = joinPartialParts(nextParts);
+          if (!combinedText) return;
+          const combinedCitations = mergePartialCitations(nextParts);
+
+          const activeUserId = activeUserMessageIdRef.current;
+          const existingAgentId = streamingAgentMessageIdRef.current;
+          if (!existingAgentId) {
+            const partialMsg = createMessage("agent", combinedText, undefined, combinedCitations);
+            streamingAgentMessageIdRef.current = partialMsg.id;
+            setMessages((prev) => [
+              ...clearPendingConfirmations(prev).map((m) =>
+                m.id === activeUserId ? { ...m, status: "sent" as const } : m
+              ),
+              partialMsg,
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== existingAgentId) return m;
+                const updated: ChatMessage = { ...m, text: combinedText };
+                if (combinedCitations.length > 0) {
+                  updated.citations = combinedCitations;
+                }
+                return updated;
+              })
+            );
+          }
+        },
       });
     },
     [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation, setQueue]
@@ -495,6 +593,8 @@ export function useChat({
   const interruptAnswer = useCallback(() => {
     const activeId = activeUserMessageIdRef.current;
     activeUserMessageIdRef.current = null;
+    streamingAgentMessageIdRef.current = null;
+    streamingPartsRef.current = [];
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
@@ -574,6 +674,8 @@ export function useChat({
   const startNewChat = useCallback(() => {
     // Abort any in-flight answer so a stale reply from the old chat never leaks in.
     activeUserMessageIdRef.current = null;
+    streamingAgentMessageIdRef.current = null;
+    streamingPartsRef.current = [];
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
