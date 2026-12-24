@@ -131,7 +131,7 @@ export const CHAT_TEXT = {
 };
 
 /** Vd "0292 3 868 186 (07:00–21:00)" */
-function formatHotline(ws: WorkspaceProfile): string {
+export function formatHotline(ws: Pick<WorkspaceProfile, "hotline" | "hotlineHours">): string {
   return ws.hotlineHours ? `${ws.hotline} (${ws.hotlineHours})` : `${ws.hotline}`;
 }
 
