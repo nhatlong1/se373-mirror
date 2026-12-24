@@ -81,7 +81,7 @@ def get_workspace_traces(
             f"Requester '{requester_workspace_id}' cannot access traces of '{target_workspace_id}'."
         )
 
-    root = Path(base_dir) if base_dir else Path(DEFAULT_TRACE_DIR)
+    root = get_trace_root(base_dir)
     trace_file = root / target_workspace_id / "trace.jsonl"
 
     if not trace_file.exists():

@@ -7,14 +7,32 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     # OpenAI Models
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
+    "gpt-4.1-nano": (0.10, 0.40),
+    "gpt-4.1-mini": (0.40, 1.60),
+    "gpt-4.1": (2.00, 8.00),
+    "gpt-5-nano": (0.05, 0.40),
+    "gpt-5-mini": (0.25, 2.00),
+    "gpt-5": (1.25, 10.00),
+    "o3-mini": (1.10, 4.40),
+    "o4-mini": (1.10, 4.40),
     "gpt-3.5-turbo": (0.50, 1.50),
     # Google Gemini Models
     "gemini-1.5-flash": (0.075, 0.30),
     "gemini-1.5-pro": (1.25, 5.00),
+    "gemini-2.0-flash-lite": (0.075, 0.30),
     "gemini-2.0-flash": (0.10, 0.40),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-pro": (1.25, 10.00),
     # Anthropic Claude Models
     "claude-3-5-sonnet": (3.00, 15.00),
+    "claude-3-5-haiku": (0.80, 4.00),
+    "claude-3-7-sonnet": (3.00, 15.00),
     "claude-3-haiku": (0.25, 1.25),
+    "claude-sonnet-4-5": (3.00, 15.00),
+    "claude-sonnet-4": (3.00, 15.00),
+    "claude-opus-4": (15.00, 75.00),
+    "claude-haiku-4-5": (1.00, 5.00),
     # Local Models / Mock
     "local-model": (0.0, 0.0),
     "mock-model": (0.15, 0.60),
@@ -34,11 +52,11 @@ def calculate_cost(
     """
     normalized_name = (model_name or load_agent_config().llm_model).lower().strip()
 
-    # Find matching pricing
+    # Find matching pricing (longest key first so specific variants match before prefixes)
     pricing = None
-    for key, price_tuple in MODEL_PRICING.items():
+    for key in sorted(MODEL_PRICING, key=len, reverse=True):
         if key in normalized_name:
-            pricing = price_tuple
+            pricing = MODEL_PRICING[key]
             break
 
     if pricing is None:

@@ -78,3 +78,32 @@ def test_cross_workspace_isolation_denial(temp_trace_dir):
         )
 
     assert "Access Denied: Cross-workspace trace access is strictly forbidden" in str(exc_info.value)
+
+
+def test_get_workspace_traces_matches_save_from_non_root_cwd(tmp_path, monkeypatch):
+    import observability.storage as storage_mod
+
+    fake_repo = tmp_path / "repo"
+    fake_storage_file = fake_repo / "backend" / "src" / "observability" / "storage.py"
+    fake_storage_file.parent.mkdir(parents=True)
+    fake_storage_file.write_text("", encoding="utf-8")
+    (fake_repo / "traces").mkdir(parents=True)
+
+    non_root_cwd = tmp_path / "other" / "workdir"
+    non_root_cwd.mkdir(parents=True)
+
+    monkeypatch.setattr(storage_mod, "__file__", str(fake_storage_file))
+    monkeypatch.delenv("LOCAL_TRACE_DIR", raising=False)
+    monkeypatch.chdir(non_root_cwd)
+
+    save_run_trace(
+        workspace_id="moc-mien-florist",
+        trace_data={"run_id": "non-root-001", "workspace_id": "moc-mien-florist"},
+    )
+
+    traces = get_workspace_traces(
+        requester_workspace_id="moc-mien-florist",
+        target_workspace_id="moc-mien-florist",
+    )
+    assert len(traces) == 1
+    assert traces[0]["run_id"] == "non-root-001"
