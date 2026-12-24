@@ -1,16 +1,30 @@
 import os
 import shutil
+import uuid
+from collections.abc import Mapping
 from typing import Any, TypedDict
 
 import pytest
 from langchain_core.documents import Document
+from langchain_core.outputs import LLMResult
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 
+from observability.cost_calculator import calculate_cost
 from observability.middleware import create_traced_config
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import get_workspace_traces
 from observability.trace_writer import sync_trace_writes
+from observability.tracer import HelpdeskTraceCallbackHandler
+
+
+def _get_tracer(config: Mapping[str, Any]) -> HelpdeskTraceCallbackHandler:
+    callbacks = config.get("callbacks")
+    assert isinstance(callbacks, list) and callbacks
+    tracer = callbacks[0]
+    assert isinstance(tracer, HelpdeskTraceCallbackHandler)
+    return tracer
+
 
 # ==============================================================================
 # MOCK IMPLEMENTATION OF THE 7 TOOLS (UC-03)
@@ -259,7 +273,7 @@ def test_dod_graph_and_tool_tracing(test_env):
 
 def test_dod_token_and_latency_reporting(test_env):
     """
-    Test 2 (DoD): report token usage completely and accurately,
+    Test 2 (DoD): report real LLM token usage completely and accurately,
     the latency of each step and an estimated cost in USD > 0.
     """
     app = build_mock_graph()
@@ -267,6 +281,29 @@ def test_dod_token_and_latency_reporting(test_env):
         workspace_id="iron-viet-fitness",
         conversation_id="conv-gym-101",
         base_dir=test_env,
+    )
+    tracer = _get_tracer(config)
+
+    llm_run_id = uuid.uuid4()
+    tracer.on_chat_model_start(
+        serialized={"name": "ChatOpenAI"},
+        messages=[[]],
+        run_id=llm_run_id,
+        metadata={"ls_model_name": "gpt-4o-mini"},
+    )
+    tracer.on_llm_end(
+        LLMResult(
+            generations=[],
+            llm_output={
+                "token_usage": {
+                    "prompt_tokens": 250,
+                    "completion_tokens": 80,
+                    "total_tokens": 330,
+                },
+                "model_name": "gpt-4o-mini",
+            },
+        ),
+        run_id=llm_run_id,
     )
 
     app.invoke(
@@ -288,10 +325,12 @@ def test_dod_token_and_latency_reporting(test_env):
 
     # Token & Cost verification
     token_usage = trace["token_usage"]
-    assert token_usage["prompt_tokens"] > 0
-    assert token_usage["completion_tokens"] > 0
-    assert token_usage["total_tokens"] == token_usage["prompt_tokens"] + token_usage["completion_tokens"]
+    assert token_usage["prompt_tokens"] == 250
+    assert token_usage["completion_tokens"] == 80
+    assert token_usage["total_tokens"] == 330
+    assert token_usage["estimated_cost_usd"] == calculate_cost("gpt-4o-mini", 250, 80)
     assert token_usage["estimated_cost_usd"] > 0.0
+    assert token_usage["token_usage_available"] is True
 
 
 # ==============================================================================
@@ -566,3 +605,163 @@ def test_dod_multi_agent_coordination_tracing(test_env):
     # Phat hien ro rang verdict o 2 vong
     assert coord["events"][1]["verdict"] == "revise"
     assert coord["events"][3]["verdict"] == "approve"
+
+
+def test_chat_model_start_model_extraction_precedence(test_env):
+    """on_chat_model_start extracts real model names instead of serialized class names."""
+    config = create_traced_config(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-model-extract",
+        base_dir=test_env,
+    )
+    tracer = _get_tracer(config)
+
+    # 1. metadata["ls_model_name"] wins over serialized["name"] = "ChatOpenAI"
+    run_1 = uuid.uuid4()
+    tracer.on_chat_model_start(
+        serialized={"name": "ChatOpenAI"},
+        messages=[[]],
+        run_id=run_1,
+        metadata={"ls_model_name": "gpt-4o"},
+    )
+    tracer.on_llm_end(
+        LLMResult(
+            generations=[],
+            llm_output={"token_usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}},
+        ),
+        run_id=run_1,
+    )
+
+    # 2. invocation_params["model_name"] and invocation_params["model"]
+    run_2 = uuid.uuid4()
+    tracer.on_chat_model_start(
+        serialized={"name": "ChatOpenAI"},
+        messages=[[]],
+        run_id=run_2,
+        invocation_params={"model_name": "gpt-4.1-mini"},
+    )
+    tracer.on_llm_end(
+        LLMResult(
+            generations=[],
+            llm_output={"token_usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}},
+        ),
+        run_id=run_2,
+    )
+
+    run_3 = uuid.uuid4()
+    tracer.on_chat_model_start(
+        serialized={"name": "ChatAnthropic"},
+        messages=[[]],
+        run_id=run_3,
+        invocation_params={"model": "claude-sonnet-4-5"},
+    )
+    tracer.on_llm_end(
+        LLMResult(
+            generations=[],
+            llm_output={"token_usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}},
+        ),
+        run_id=run_3,
+    )
+
+    # 3. Fallback to response.llm_output["model_name"] when start metadata has none
+    run_4 = uuid.uuid4()
+    tracer.on_chat_model_start(
+        serialized={"name": "ChatGoogleGenerativeAI"},
+        messages=[[]],
+        run_id=run_4,
+    )
+    tracer.on_llm_end(
+        LLMResult(
+            generations=[],
+            llm_output={
+                "model_name": "gemini-2.5-pro",
+                "token_usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500},
+            },
+        ),
+        run_id=run_4,
+    )
+
+    expected_cost = round(
+        calculate_cost("gpt-4o", 1000, 500)
+        + calculate_cost("gpt-4.1-mini", 1000, 500)
+        + calculate_cost("claude-sonnet-4-5", 1000, 500)
+        + calculate_cost("gemini-2.5-pro", 1000, 500),
+        6,
+    )
+    assert tracer.llm_timers == {}
+    assert tracer.token_usage["prompt_tokens"] == 4000
+    assert tracer.token_usage["completion_tokens"] == 2000
+    assert tracer.token_usage["total_tokens"] == 6000
+    assert tracer.token_usage["estimated_cost_usd"] == expected_cost
+    assert tracer.token_usage["token_usage_available"] is True
+
+
+def test_llm_error_cleans_up_timer_and_logs_masked_error(test_env):
+    """on_llm_error removes the run_id timer entry and stores a masked error in the trace."""
+    config = create_traced_config(
+        workspace_id="moc-mien-florist",
+        conversation_id="conv-llm-error",
+        base_dir=test_env,
+    )
+    tracer = _get_tracer(config)
+
+    llm_run_id = uuid.uuid4()
+    tracer.on_chat_model_start(
+        serialized={"name": "ChatOpenAI"},
+        messages=[[]],
+        run_id=llm_run_id,
+        metadata={"ls_model_name": "gpt-4o"},
+    )
+    assert str(llm_run_id) in tracer.llm_timers
+
+    tracer.on_llm_error(
+        RuntimeError("Provider rejected key sk-proj-12345678901234567890 for cccd 079206001234"),
+        run_id=llm_run_id,
+    )
+    assert str(llm_run_id) not in tracer.llm_timers
+
+    tracer._finalize_and_save(status="error", error_message="LLM invocation failed")
+
+    traces = get_workspace_traces("moc-mien-florist", "moc-mien-florist", base_dir=test_env)
+    assert len(traces) == 1
+    trace = traces[0]
+    assert "llm_errors" in trace
+    assert len(trace["llm_errors"]) == 1
+    err = trace["llm_errors"][0]
+    assert err["model_name"] == "gpt-4o"
+    assert err["status"] == "error"
+    assert err["latency_ms"] >= 0.0
+    assert "sk-proj-12345678901234567890" not in err["error"]
+    assert "079206001234" not in err["error"]
+
+
+def test_zero_usage_omits_synthetic_fabrication(test_env):
+    """Runs without LLM token usage record 0 tokens, None cost, and token_usage_available=False."""
+    app = build_mock_graph()
+    config = create_traced_config(
+        workspace_id="iron-viet-fitness",
+        conversation_id="conv-zero-usage",
+        base_dir=test_env,
+    )
+    tracer = _get_tracer(config)
+
+    # Also exercise an LLM call whose provider omits token usage
+    llm_run_id = uuid.uuid4()
+    tracer.on_chat_model_start(
+        serialized={"name": "ChatOpenAI"},
+        messages=[[]],
+        run_id=llm_run_id,
+        metadata={"ls_model_name": "gpt-4o-mini"},
+    )
+    tracer.on_llm_end(LLMResult(generations=[], llm_output={}), run_id=llm_run_id)
+
+    app.invoke({"message": "Kiểm tra lịch tập booking GYM-BK04 giúp tôi"}, config=config)
+
+    traces = get_workspace_traces("iron-viet-fitness", "iron-viet-fitness", base_dir=test_env)
+    assert len(traces) == 1
+    token_usage = traces[0]["token_usage"]
+    assert token_usage["prompt_tokens"] == 0
+    assert token_usage["completion_tokens"] == 0
+    assert token_usage["total_tokens"] == 0
+    assert token_usage["estimated_cost_usd"] is None
+    assert token_usage["token_usage_available"] is False

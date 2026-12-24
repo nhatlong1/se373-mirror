@@ -78,21 +78,25 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.node_timers: dict[str, dict[str, Any]] = {}
         self.tool_timers: dict[str, dict[str, Any]] = {}
         self.retriever_timers: dict[str, dict[str, Any]] = {}
+        self.llm_timers: dict[str, dict[str, Any]] = {}
 
         # Trace data payloads
         self.intent_classification: dict[str, Any] | None = None
         self.nodes_executed: list[dict[str, Any]] = []
         self.tool_calls: list[dict[str, Any]] = []
+        self.llm_errors: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
         self.coordination_trace: list[dict[str, Any]] = []
         self.confirmations: list[dict[str, Any]] = []
+        self._accumulated_cost_usd: float = 0.0
         self.token_usage: dict[str, Any] = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "total_tokens": 0,
-            "estimated_cost_usd": 0.0,
+            "estimated_cost_usd": None,
+            "token_usage_available": False,
         }
-        # Replaced by the real model name in on_llm_start; until then the configured model.
+        # Fallback model name when a call does not report its own model metadata.
         self.model_name: str = load_agent_config().llm_model
         self.has_finished: bool = False
         self.final_trace: dict[str, Any] | None = None
@@ -451,6 +455,36 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "error": self._sanitize_error(error),
         }
 
+    def _record_llm_start(
+        self,
+        run_id: uuid.UUID,
+        serialized: dict[str, Any] | None,
+        metadata: dict[str, Any] | None,
+        kwargs: dict[str, Any],
+    ) -> None:
+        meta = metadata or {}
+        params = kwargs.get("invocation_params") or {}
+        model_name = (
+            meta.get("ls_model_name") or meta.get("model_name") or params.get("model_name") or params.get("model")
+        )
+        self.llm_timers[str(run_id)] = {
+            "model_name": str(model_name) if model_name else None,
+            "start": time.perf_counter(),
+        }
+
+    def on_chat_model_start(
+        self,
+        serialized: dict[str, Any],
+        messages: list[list[Any]],
+        *,
+        run_id: uuid.UUID,
+        parent_run_id: uuid.UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._record_llm_start(run_id, serialized, metadata, kwargs)
+
     def on_llm_start(
         self,
         serialized: dict[str, Any] | None,
@@ -462,10 +496,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        if serialized and "name" in serialized:
-            self.model_name = serialized["name"]
-        elif metadata and "model_name" in metadata:
-            self.model_name = metadata["model_name"]
+        self._record_llm_start(run_id, serialized, metadata, kwargs)
 
     def on_llm_end(
         self,
@@ -475,11 +506,13 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         parent_run_id: uuid.UUID | None = None,
         **kwargs: Any,
     ) -> None:
+        llm_info = self.llm_timers.pop(str(run_id), None)
+
         # 1. Check llm_output token usage
-        usage = (response.llm_output or {}).get("token_usage", {})
-        prompt_tokens = usage.get("prompt_tokens", 0)
-        completion_tokens = usage.get("completion_tokens", 0)
-        total_tokens = usage.get("total_tokens", prompt_tokens + completion_tokens)
+        usage = (response.llm_output or {}).get("token_usage") or {}
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
 
         # 2. Check generation usage metadata if llm_output is empty
         if total_tokens == 0 and response.generations:
@@ -488,20 +521,49 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     gen_meta = getattr(gen, "message", None)
                     if gen_meta and hasattr(gen_meta, "usage_metadata") and gen_meta.usage_metadata:
                         u = gen_meta.usage_metadata
-                        prompt_tokens += u.get("input_tokens", 0)
-                        completion_tokens += u.get("output_tokens", 0)
-                        total_tokens += u.get("total_tokens", 0)
+                        in_tok = int(u.get("input_tokens") or 0)
+                        out_tok = int(u.get("output_tokens") or 0)
+                        prompt_tokens += in_tok
+                        completion_tokens += out_tok
+                        total_tokens += int(u.get("total_tokens") or (in_tok + out_tok))
 
-        self.token_usage["prompt_tokens"] += prompt_tokens
-        self.token_usage["completion_tokens"] += completion_tokens
-        self.token_usage["total_tokens"] += total_tokens
+        if total_tokens > 0:
+            model_name = (
+                (llm_info or {}).get("model_name") or (response.llm_output or {}).get("model_name") or self.model_name
+            )
+            self.token_usage["prompt_tokens"] += prompt_tokens
+            self.token_usage["completion_tokens"] += completion_tokens
+            self.token_usage["total_tokens"] += total_tokens
+            self._accumulated_cost_usd += calculate_cost(
+                model_name=str(model_name),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
+            self.token_usage["estimated_cost_usd"] = round(self._accumulated_cost_usd, 6)
+            self.token_usage["token_usage_available"] = True
 
-        cost = calculate_cost(
-            model_name=self.model_name,
-            prompt_tokens=self.token_usage["prompt_tokens"],
-            completion_tokens=self.token_usage["completion_tokens"],
+    def on_llm_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: uuid.UUID,
+        parent_run_id: uuid.UUID | None = None,
+        **kwargs: Any,
+    ) -> None:
+        llm_info = self.llm_timers.pop(str(run_id), None)
+        latency_ms = 0.0
+        model_name = self.model_name
+        if llm_info:
+            latency_ms = round((time.perf_counter() - llm_info["start"]) * 1000, 2)
+            model_name = llm_info.get("model_name") or self.model_name
+        self.llm_errors.append(
+            {
+                "model_name": model_name,
+                "latency_ms": latency_ms,
+                "status": "error",
+                "error": self._sanitize_error(error),
+            }
         )
-        self.token_usage["estimated_cost_usd"] = cost
 
     def record_ticket_event(self, event: str, info: dict[str, Any]) -> None:
         """One step of the ticket branch: created / deduplicated / looked_up / status_changed / blocked."""
@@ -530,28 +592,6 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "route": "answer",
         }
 
-        # Ensure realistic token measurement even if nodes run without direct LLM API invocation
-        if self.token_usage["total_tokens"] == 0:
-            input_len = len(str(self.user_input or ""))
-            tool_len = sum(len(str(t.get("arguments", ""))) + len(str(t.get("output", ""))) for t in self.tool_calls)
-            rag_len = len(str(self.rag_retrieval or ""))
-            coord_len = sum(
-                len(str(c.get("draft_message", "")))
-                + len(str(c.get("findings", "")))
-                + len(str(c.get("revised_message", "")))
-                for c in self.coordination_trace
-            )
-            prompt_est = max(120, (input_len + tool_len + rag_len + coord_len + 400) // 4)
-            comp_est = max(45, len(str(intent_data)) // 3)
-            self.token_usage["prompt_tokens"] = prompt_est
-            self.token_usage["completion_tokens"] = comp_est
-            self.token_usage["total_tokens"] = prompt_est + comp_est
-            self.token_usage["estimated_cost_usd"] = calculate_cost(
-                model_name=self.model_name,
-                prompt_tokens=prompt_est,
-                completion_tokens=comp_est,
-            )
-
         # Build comprehensive trace payload
         trace_record: dict[str, Any] = {
             "run_id": self.run_id,
@@ -565,6 +605,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "tool_calls": self.tool_calls,
             "token_usage": self.token_usage,
         }
+
+        if self.llm_errors:
+            trace_record["llm_errors"] = self.llm_errors
 
         if self.rag_retrieval is not None:
             trace_record["retrieval"] = self.rag_retrieval
