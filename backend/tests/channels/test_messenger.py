@@ -356,7 +356,7 @@ def test_long_reply_is_split_under_the_send_api_limit(client, connected, graph, 
 # ---------------------------------------------------------------------------------------------- M3 24-hour window
 def test_send_outside_the_24h_window_is_blocked_and_logged(connected, graph, caplog):
     _backdate(MM, PSID, hours=25)
-    with caplog.at_level(logging.WARNING, logger="bizcare.messenger"):
+    with caplog.at_level(logging.WARNING, logger="services.messenger"):
         outcome = messenger.send_text(MM, PSID, "Tin chủ động", kind=SendKind.MANUAL)
     assert outcome.status == SendStatus.BLOCKED and outcome.reason == SendReason.OUTSIDE_24H_WINDOW
     assert graph.requests == []  # Meta is not called at all

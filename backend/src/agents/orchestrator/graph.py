@@ -76,7 +76,7 @@ from .review_store import (
 from .trace_steps import route_reason, step_summary
 from .uc02 import FaqAnswer, FaqAnswerer
 
-logger = logging.getLogger("bizcare.orchestrator")
+logger = logging.getLogger(__name__)
 
 _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 

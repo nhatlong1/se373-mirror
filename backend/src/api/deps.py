@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 
 from fastapi import Depends, Header, Request
@@ -14,6 +15,8 @@ from schemas.common import TenantContext
 from schemas.ticket import Channel, conversation_channel
 from services.auth import AuthService, get_auth_service
 from services.widget_security import WidgetSessionClaims, verify_widget_session_token
+
+logger = logging.getLogger(__name__)
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
 HEADER_WIDGET_SESSION_TOKEN = "X-Widget-Session-Token"
@@ -219,6 +222,12 @@ def require_staff(
     - 403 for a staff/owner account that is not bound to the requested workspace.
     """
     if user.role not in (UserRole.STAFF, UserRole.OWNER):
+        logger.warning(
+            "RBAC denied for staff inbox: user_id=%s role=%s workspace_id=%s",
+            user.user_id,
+            user.role.value,
+            tenant.workspace_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Quyền truy cập bị từ chối: Tài khoản có vai trò '{user.role.value}'. "
@@ -227,6 +236,12 @@ def require_staff(
         )
 
     if not auth_service.check_workspace_access(user, tenant.workspace_id):
+        logger.warning(
+            "RBAC cross-workspace denied for staff inbox: user_id=%s role=%s workspace_id=%s",
+            user.user_id,
+            user.role.value,
+            tenant.workspace_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Truy cập chéo workspace bị từ chối: Tài khoản '{user.username}' "
@@ -252,6 +267,12 @@ def require_portal_owner(
       is checked per workspace (user_workspaces.role), not only the account's global role.
     """
     if user.role != UserRole.OWNER:
+        logger.warning(
+            "RBAC denied for portal: user_id=%s role=%s workspace_id=%s",
+            user.user_id,
+            user.role.value,
+            tenant.workspace_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Quyền truy cập bị từ chối: Tài khoản có vai trò '{user.role.value}'. "
@@ -261,6 +282,11 @@ def require_portal_owner(
 
     workspace_role = auth_service.workspace_role(user, tenant.workspace_id)
     if workspace_role is None:
+        logger.warning(
+            "RBAC cross-workspace denied for portal: user_id=%s workspace_id=%s",
+            user.user_id,
+            tenant.workspace_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Truy cập chéo workspace bị từ chối: Tài khoản '{user.username}' "
@@ -268,6 +294,12 @@ def require_portal_owner(
             )
         )
     if workspace_role != UserRole.OWNER.value:
+        logger.warning(
+            "RBAC insufficient workspace role for portal: user_id=%s workspace_role=%s workspace_id=%s",
+            user.user_id,
+            workspace_role,
+            tenant.workspace_id,
+        )
         raise ForbiddenError(
             detail=(
                 f"Quyền truy cập bị từ chối: Tài khoản '{user.username}' chỉ là '{workspace_role}' "
@@ -289,6 +321,11 @@ def require_platform_admin(
     """
     admins = platform_admin_usernames()
     if user.username.strip().lower() not in admins:
+        logger.warning(
+            "RBAC denied for platform admin: user_id=%s role=%s",
+            user.user_id,
+            user.role.value,
+        )
         raise ForbiddenError(
             detail=(
                 "Quyền truy cập bị từ chối: Chỉ quản trị viên nền tảng (platform admin) "

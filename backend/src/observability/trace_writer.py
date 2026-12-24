@@ -20,7 +20,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from typing import Any
 
-logger = logging.getLogger("bizcare.observability.trace_writer")
+logger = logging.getLogger(__name__)
 
 DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})

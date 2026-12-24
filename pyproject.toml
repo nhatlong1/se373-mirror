@@ -5,7 +5,17 @@ src = ["backend/src", "."]
 extend-exclude = ["vendor", "backend/vendored", "frontend", ".venv"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "BLE", "FAST"]
+select = ["E", "F", "I", "UP", "B", "BLE", "FAST", "T201"]
+
+[tool.ruff.lint.per-file-ignores]
+"assets/*.py" = ["T201"]
+"backend/scripts/*.py" = ["T201"]
+"backend/src/business_api/openapi.py" = ["T201"]
+"backend/tests/integration/write_gate_worker.py" = ["T201"]
+"deploy/*.py" = ["T201"]
+"evals/**/*.py" = ["T201"]
+"skills/**/scripts/*.py" = ["T201"]
+"tools/*.py" = ["T201"]
 
 [tool.ruff.lint.isort]
 known-first-party = [
