@@ -105,24 +105,6 @@ class AdmissionGate:
         """
         return self._global_limit
 
-    @property
-    def G(self) -> int:
-        """Deprecated alias for global_limit.
-
-        Returns:
-            Maximum active operations across the whole service.
-        """
-        return self._global_limit
-
-    @property
-    def E(self) -> asyncio.Semaphore:
-        """Deprecated alias for embed_semaphore.
-
-        Returns:
-            asyncio.Semaphore regulating concurrent embedding calls.
-        """
-        return self.embed_semaphore
-
     @staticmethod
     def _make_key(workspace_id: str, doc_id: str) -> str:
         """Derive canonical document key from workspace_id and doc_id.

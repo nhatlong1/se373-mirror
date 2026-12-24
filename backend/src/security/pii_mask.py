@@ -35,9 +35,13 @@ from security.constants import (
     STRICT_AUDIT_PATTERNS,
 )
 from utils.pii_mask import (
-    _SECRET_VALUE_STOPWORDS,
+    _API_KEY_EXPLICIT_RE,
+    _BEARER_EXPLICIT_RE,
+    _FALLBACK_EMAIL_RE,
+    _OTP_EXPLICIT_RE,
+    _mask_cccd_and_card,
+    _mask_explicit_passwords,
     is_internal_workflow_token,
-    is_workspace_public_entity,
     register_pii_cache_clearer,
 )
 from utils.pii_mask import mask_text as pii_tracer_mask_text
@@ -181,59 +185,13 @@ _STRUCTURED_ALLOWLIST_KEYS = frozenset(
 # still run strict deterministic credential/secret audit masking so leaked API keys/CCCDs never slip through.
 _DETERMINISTIC_SECRET_ONLY_KEYS = frozenset({"quote", "chunk_text", "suggestion"})
 
-_CCCD_HARD_RE = re.compile(r"(?<!\d)(?:0\d{2}[ .\-]?\d{3}[ .\-]?\d{3}[ .\-]?\d{3}|\d{12})(?!\d)")
-_CARD_HARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
-_PASSWORD_PATTERN = re.compile(
-    r'(?i)(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?'
-    r'(?P<sep>[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)[:\s="]*'
-    r'|\s*[:=]\s*["\']?|\s+)|\bpass(?P<psep>[:=]\s*))([^\s,;"\']+)'
-)
-
-# Additional regexes for developer secrets/tokens, OTPs, and emails that supplement the NLP entity model
-_SPECIAL_PATTERNS = [
-    # 1. Bearer Tokens & Secret Keys (sk-, ghp_, EAAG, lsv2)
-    (
-        re.compile(r"Bearer\s+(?!\[)[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
-        "Bearer " + REDACTED_SECRET,
-    ),
-    (
-        re.compile(
-            r"\b(?:sk-[a-zA-Z0-9_\-]{10,}|EAAG[a-zA-Z0-9]{10,}|ghp_[a-zA-Z0-9]{10,}|lsv2_pt_[a-zA-Z0-9_\-]{10,})\b"
-        ),
-        REDACTED_SECRET,
-    ),
-    # 2. OTP Codes (4 to 6 digits accompanied by keywords)
-    (
-        re.compile(
-            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?'
-            r'[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*)([0-9]{4,6})\b'
-        ),
-        r"\g<1>" + REDACTED_OTP,
-    ),
-    # 3. Email addresses
-    (
-        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),
-        REDACTED_EMAIL,
-    ),
-]
-
 
 def _apply_special_patterns(text: str) -> str:
-    sanitized = text
-    for pattern, rep in _SPECIAL_PATTERNS:
-        sanitized = pattern.sub(rep, sanitized)
-
-    def _replace_password(m: re.Match[str]) -> str:
-        val = m.group(4).strip()
-        if not val or val.startswith("["):
-            return m.group(0)
-        sep = m.group("sep") or m.group("psep") or ""
-        has_explicit_sep = (":" in sep) or ("=" in sep) or ("là" in sep.lower()) or ("la" in sep.lower())
-        if not has_explicit_sep and val.strip(".,;:!?()[]{}\"'").lower() in _SECRET_VALUE_STOPWORDS:
-            return m.group(0)
-        return f"{m.group(1)}{REDACTED_PASSWORD}"
-
-    return _PASSWORD_PATTERN.sub(_replace_password, sanitized)
+    sanitized = _BEARER_EXPLICIT_RE.sub(rf"\g<1>{REDACTED_SECRET}", text)
+    sanitized = _API_KEY_EXPLICIT_RE.sub(REDACTED_SECRET, sanitized)
+    sanitized = _OTP_EXPLICIT_RE.sub(rf"\g<1>{REDACTED_OTP}", sanitized)
+    sanitized = _FALLBACK_EMAIL_RE.sub(REDACTED_EMAIL, sanitized)
+    return _mask_explicit_passwords(sanitized, placeholder=REDACTED_PASSWORD)
 
 
 def normalize_legacy_placeholders(text: str) -> str:
@@ -250,17 +208,13 @@ def normalize_legacy_placeholders(text: str) -> str:
 def _mask_secrets_only(text: str, *, workspace_id: str | None = None, normalize_placeholders: bool = False) -> str:
     """Deterministic credential-only sanitizer for KB quotes & internal reviewer suggestions."""
     sanitized = _apply_special_patterns(text)
-
-    def _sub_cccd(m: re.Match[str]) -> str:
-        raw = m.group(0)
-        return raw if is_workspace_public_entity(workspace_id, raw, label="private_phone") else REDACTED_CCCD
-
-    def _sub_card(m: re.Match[str]) -> str:
-        raw = m.group(0)
-        return raw if is_workspace_public_entity(workspace_id, raw, label="account_number") else REDACTED_CARD
-
-    sanitized = _CCCD_HARD_RE.sub(_sub_cccd, sanitized)
-    sanitized = _CARD_HARD_RE.sub(_sub_card, sanitized)
+    sanitized = _mask_cccd_and_card(
+        sanitized,
+        workspace_id=workspace_id,
+        skip_business_codes=False,
+        cccd_placeholder=REDACTED_CCCD,
+        card_placeholder=REDACTED_CARD,
+    )
     if normalize_placeholders:
         sanitized = normalize_legacy_placeholders(sanitized)
     return sanitized

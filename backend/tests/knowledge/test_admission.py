@@ -12,13 +12,11 @@ from services.knowledge.admission import (
 
 
 def test_admission_gate_properties_and_aliases() -> None:
-    """Verify naming convention compliance and backwards-compatible aliases."""
+    """Verify AdmissionGate canonical property accessors."""
     gate = AdmissionGate(global_limit=12, ws_limit=6, queue_limit=3, embed_limit=4)
     assert gate.global_limit == 12
-    assert gate.G == 12
     assert gate.embed_limit == 4
     assert isinstance(gate.embed_semaphore, asyncio.Semaphore)
-    assert gate.E is gate.embed_semaphore
 
 
 @pytest.mark.asyncio

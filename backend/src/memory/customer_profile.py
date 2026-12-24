@@ -39,7 +39,6 @@ from schemas.customer_profile import (
 from schemas.db_schema import (
     CUSTOMER_PROFILES_SCHEMA,
     CUSTOMER_PROFILES_TABLE,
-    SCHEMA,
 )
 from security.consent import get_audit_dir
 from security.hook import mask_for_profile
@@ -452,7 +451,6 @@ __all__ = [
     "DEFAULT_PROFILE_RETENTION_DAYS",
     "FORBIDDEN_SENSITIVE_KEYS",
     "PROFILE_ALLOWLIST_KEYS",
-    "SCHEMA",
     "CustomerProfile",
     "CustomerProfileStore",
     "CustomerProfileStoreUnavailable",
