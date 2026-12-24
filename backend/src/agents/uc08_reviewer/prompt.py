@@ -192,6 +192,7 @@ promise money, so copy them exactly; a wrong number is worse than null.
 
 Fields:
 - cancel_free_hours: {service key: minimum hours of notice for free cancellation}; only keys with a value > 0.
+- reschedule_min_hours: {service key: minimum hours of notice required to reschedule}; only keys with a value > 0.
 - min_days_for_any_refund: smallest `min_days` of a deposit tier with refund_percent > 0, else null.
 - min_days_for_full_refund: `min_days` of the tier with refund_percent = 100, else null.
 - complaint_window_hours: hours after delivery to report a defect or ask for a return, else null.
@@ -215,13 +216,17 @@ Return only the JSON object: no code fence, no explanation."""
 def _extract_policy_from_dict(policy: dict[str, Any]) -> ExtractedPolicyRules:
     """Extract policy thresholds directly from parsed `policy.yaml` structure without any hardcoded fallback numbers."""
     cancel_free_hours: dict[str, int] = {}
+    reschedule_min_hours: dict[str, int] = {}
     booking_rules = policy.get("booking_rules")
     if isinstance(booking_rules, dict):
         for svc_key, svc_rules in booking_rules.items():
             if isinstance(svc_rules, dict):
                 val = svc_rules.get("cancel_free_hours")
-                if isinstance(val, int) and val > 0:
+                if isinstance(val, int) and not isinstance(val, bool) and val > 0:
                     cancel_free_hours[str(svc_key)] = val
+                resched = svc_rules.get("reschedule_min_hours")
+                if isinstance(resched, int) and not isinstance(resched, bool) and resched > 0:
+                    reschedule_min_hours[str(svc_key)] = resched
 
     min_days_any: int | None = None
     min_days_full: int | None = None
@@ -249,6 +254,7 @@ def _extract_policy_from_dict(policy: dict[str, Any]) -> ExtractedPolicyRules:
 
     return ExtractedPolicyRules(
         cancel_free_hours=cancel_free_hours,
+        reschedule_min_hours=reschedule_min_hours,
         min_days_for_any_refund=min_days_any,
         min_days_for_full_refund=min_days_full,
         complaint_window_hours=complaint_hours,
@@ -313,6 +319,10 @@ def extract_policy_rules(
                     cancel_free_hours={
                         **extracted.cancel_free_hours,
                         **base_rules.cancel_free_hours,
+                    },
+                    reschedule_min_hours={
+                        **extracted.reschedule_min_hours,
+                        **base_rules.reschedule_min_hours,
                     },
                     min_days_for_any_refund=(
                         base_rules.min_days_for_any_refund
