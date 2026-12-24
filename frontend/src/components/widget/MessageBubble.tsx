@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, X } from "lucide-react";
 import { ChatCitation, ChatMessage } from "@/types";
+import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { formatMessageTime } from "@/utils";
 
 const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
@@ -420,21 +421,24 @@ export function MessageBubble({
           </span>
         )}
         {bodyText.trim().length > 0 && (
-          <button
-            type="button"
-            onClick={handleCopy}
-            title={copied ? "Đã sao chép" : "Sao chép tin nhắn"}
-            aria-label={copied ? "Đã sao chép tin nhắn" : "Sao chép tin nhắn"}
-            className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-[var(--w-ink-mute)] motion-safe:transition-all hover:bg-[var(--w-surface-subtle)] hover:text-[var(--w-ink-strong)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/40 ${
-              copied ? "opacity-100 text-emerald-500" : "opacity-0 group-hover:opacity-100"
-            }`}
-          >
-            {copied ? (
-              <Check className="h-3 w-3" strokeWidth={2.4} aria-hidden="true" />
-            ) : (
-              <Copy className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
-            )}
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={handleCopy}
+              title={copied ? "Đã sao chép" : "Sao chép tin nhắn"}
+              aria-label={copied ? "Đã sao chép tin nhắn" : "Sao chép tin nhắn"}
+              className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-[var(--w-ink-mute)] motion-safe:transition-all hover:bg-[var(--w-surface-subtle)] hover:text-[var(--w-ink-strong)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/40 ${
+                copied ? "opacity-100 text-emerald-500" : "opacity-0 group-hover:opacity-100"
+              }`}
+            >
+              {copied ? (
+                <Check className="h-3 w-3" strokeWidth={2.4} aria-hidden="true" />
+              ) : (
+                <Copy className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+              )}
+            </button>
+            <SrLiveRegion message={copied ? "Đã sao chép tin nhắn" : ""} />
+          </>
         )}
       </div>
     </div>

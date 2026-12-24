@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SlideDrawer } from "@/components/ui/SlideDrawer";
+import { LiveBanner } from "@/components/ui/LiveBanner";
+import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { portalKbService } from "@/services/portalKbService";
 import {
   AuditEvent,
@@ -239,15 +241,14 @@ export function DocumentDetailDrawer({
       maxWidthClassName="max-w-2xl"
       bodyClassName="space-y-6"
     >
+      <SrLiveRegion message={loading ? "Đang tải chi tiết tài liệu..." : ""} />
       {loading ? (
         <div className="space-y-4" aria-busy="true">
           <SkeletonCard />
           <SkeletonCard />
         </div>
       ) : error ? (
-        <div className="rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
-          {error}
-        </div>
+        <LiveBanner tone="error">{error}</LiveBanner>
       ) : manifest ? (
         <>
           {/* Quick Actions */}
@@ -485,14 +486,14 @@ export function DocumentDetailDrawer({
                 />
               </div>
               {urlError && (
-                <div className="rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-2.5 py-1.5 text-[11px] text-status-urgent">
+                <LiveBanner tone="error" className="px-2.5 py-1.5 text-[11px]">
                   {urlError}
-                </div>
+                </LiveBanner>
               )}
               {urlSavedMsg && (
-                <div className="rounded-lg border border-status-success/30 bg-status-success/10 px-2.5 py-1.5 text-[11px] text-status-success">
+                <LiveBanner tone="success" className="px-2.5 py-1.5 text-[11px]">
                   {urlSavedMsg}
-                </div>
+                </LiveBanner>
               )}
             </form>
           )}

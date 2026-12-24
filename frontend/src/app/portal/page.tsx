@@ -768,7 +768,7 @@ export default function PortalPage() {
           role="status"
           className="flex items-center gap-2.5 text-[13px] text-ink-soft"
         >
-          <Spinner size="sm" />
+          <Spinner size="sm" decorative />
           Đang kiểm tra phiên đăng nhập…
         </div>
       </AuroraBackground>

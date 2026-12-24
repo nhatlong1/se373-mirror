@@ -62,16 +62,91 @@ export function Toast({
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
 
+  const durationMs = toast.tone === "error" ? 7000 : 5000;
+  const remainingRef = useRef(durationMs);
+  const startedAtRef = useRef<number | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const isHoveredRef = useRef(false);
+  const isFocusedRef = useRef(false);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const startTimer = useCallback(() => {
+    if (timerRef.current !== null || isHoveredRef.current || isFocusedRef.current) {
+      return;
+    }
+    const remaining = remainingRef.current;
+    if (remaining <= 0) {
+      dismissRef.current(toast.id);
+      return;
+    }
+    startedAtRef.current = Date.now();
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      startedAtRef.current = null;
+      remainingRef.current = 0;
+      dismissRef.current(toast.id);
+    }, remaining);
+  }, [toast.id]);
+
+  const pauseTimer = useCallback(() => {
+    if (timerRef.current === null) return;
+    clearTimer();
+    if (startedAtRef.current !== null) {
+      const elapsed = Date.now() - startedAtRef.current;
+      remainingRef.current = Math.max(0, remainingRef.current - elapsed);
+      startedAtRef.current = null;
+    }
+  }, [clearTimer]);
+
   useEffect(() => {
-    const timeout = window.setTimeout(
-      () => dismissRef.current(toast.id),
-      toast.tone === "error" ? 7000 : 5000
-    );
-    return () => window.clearTimeout(timeout);
-  }, [toast.id, toast.tone]);
+    remainingRef.current = durationMs;
+    startedAtRef.current = null;
+    isHoveredRef.current = false;
+    isFocusedRef.current = false;
+    startTimer();
+    return () => {
+      clearTimer();
+    };
+  }, [toast.id, durationMs, startTimer, clearTimer]);
+
+  const handleMouseEnter = () => {
+    isHoveredRef.current = true;
+    pauseTimer();
+  };
+
+  const handleMouseLeave = () => {
+    isHoveredRef.current = false;
+    startTimer();
+  };
+
+  const handleFocus = () => {
+    isFocusedRef.current = true;
+    pauseTimer();
+  };
+
+  const handleBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    isFocusedRef.current = false;
+    startTimer();
+  };
 
   return (
     <div
+      role={toast.tone === "error" ? "alert" : "status"}
+      aria-atomic="true"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onFocus={handleFocus}
+      onFocusCapture={handleFocus}
+      onBlur={handleBlur}
       className={cn(
         "pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs shadow-popover",
         "motion-safe:animate-enter",
@@ -103,8 +178,6 @@ export function ToastStack({
 }) {
   return (
     <div
-      aria-live="polite"
-      aria-atomic="false"
       className={cn(
         "pointer-events-none fixed bottom-4 right-4 z-[70] flex w-[min(92vw,22rem)] flex-col gap-2",
         className
