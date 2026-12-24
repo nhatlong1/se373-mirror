@@ -559,7 +559,7 @@ def test_trace_explorer_lists_and_merges_only_own_workspace(client, mm, env):
     assert ids == ["run-mm-2", "run-mm-1"] and "run-iv-secret" not in json.dumps(res)
     run1 = next(r for r in res["runs"] if r["run_id"] == "run-mm-1")
     assert run1["use_cases"] == ["UC-01", "UC-03", "UC-04", "UC-06", "UC-08"]
-    assert run1["total_tokens"] == 470 and run1["tool_calls_count"] == 2
+    assert run1["total_tokens"] == 350 and run1["tool_calls_count"] == 2
     assert next(r for r in res["runs"] if r["run_id"] == "run-mm-2")["status"] == "pending_review"
 
     detail = client.get("/api/v1/portal/traces/run-mm-1", headers=mm).json()

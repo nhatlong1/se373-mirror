@@ -71,8 +71,10 @@ describe("FanpagePanel unsaved changes and secret handling", () => {
     fireEvent.click(saveBtn);
 
     await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(tokenInput).toHaveValue(""));
-    expect(screen.queryByText("Có thay đổi chưa lưu.")).not.toBeInTheDocument();
-    expect(saveBtn).toBeDisabled();
+    await waitFor(() => {
+      expect(tokenInput).toHaveValue("");
+      expect(screen.queryByText("Có thay đổi chưa lưu.")).not.toBeInTheDocument();
+      expect(saveBtn).toBeDisabled();
+    });
   });
 });
