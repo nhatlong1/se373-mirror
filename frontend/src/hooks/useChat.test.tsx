@@ -832,3 +832,173 @@ describe("useChat SSE push stream and visibility-guarded fallback polling", () =
     expect(chatService.fetchNotifications).toHaveBeenCalledTimes(callsAfterReconnect);
   });
 });
+
+describe("useChat backend contract alignment (tickets, notifications, reviews, SSE status errors)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.spyOn(chatService, "registerWidgetBootstrap").mockImplementation(() => {});
+    vi.spyOn(chatService, "getWidgetSession").mockReturnValue({
+      workspaceId: WORKSPACE_ID,
+      sessionId: "sess-contract",
+      token: "tok-contract",
+    });
+    vi.spyOn(chatService, "onWidgetSessionChange").mockReturnValue(() => {});
+    vi.spyOn(chatService, "bootstrapWidgetSession").mockResolvedValue(null);
+    vi.spyOn(chatService, "fetchNotifications").mockResolvedValue([]);
+    vi.spyOn(chatService, "fetchUpdates").mockResolvedValue([]);
+    vi.spyOn(chatService, "subscribeEvents").mockImplementation(() => new Promise<void>(() => {}));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("preserves server message, created_at, ticket_id, and ticket_status in handleSupportTicketCreated and falls back safely when message is empty", async () => {
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(result.current.isReady).toBe(true);
+    });
+
+    act(() => {
+      result.current.handleSupportTicketCreated({
+        ticket_id: "TK-777",
+        message: "Dạ, yêu cầu bổ sung của anh/chị đã được cập nhật vào phiếu hỗ trợ #TK-777.",
+        status: "in_progress",
+        created_at: "2026-12-23T11:22:33.000Z",
+      });
+    });
+
+    const createdMsg = result.current.messages[result.current.messages.length - 1];
+    expect(createdMsg.sender).toBe("agent");
+    expect(createdMsg.text).toBe(
+      "Dạ, yêu cầu bổ sung của anh/chị đã được cập nhật vào phiếu hỗ trợ #TK-777."
+    );
+    expect(createdMsg.timestamp).toBe("2026-12-23T11:22:33.000Z");
+    expect(createdMsg.ticket_id).toBe("TK-777");
+    expect(createdMsg.ticket_status).toBe("in_progress");
+
+    // Fallback when res.message is empty
+    act(() => {
+      result.current.handleSupportTicketCreated({
+        ticket_id: "TK-778",
+        message: "   ",
+        status: "open",
+        created_at: "2026-12-23T11:25:00.000Z",
+      });
+    });
+
+    const fallbackMsg = result.current.messages[result.current.messages.length - 1];
+    expect(fallbackMsg.text).toContain("#TK-778");
+    expect(fallbackMsg.ticket_id).toBe("TK-778");
+    expect(fallbackMsg.ticket_status).toBe("open");
+    expect(fallbackMsg.timestamp).toBe("2026-12-23T11:25:00.000Z");
+  });
+
+  it("preserves ticket_id on notification messages and review_status on review updates", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        sessionId: "sess-contract",
+        messages: [
+          {
+            id: "m1",
+            sender: "agent",
+            text: "Xin chào",
+            timestamp: "2026-12-23T10:00:00.000Z",
+          },
+        ],
+        isOpen: true,
+        savedAt: Date.now(),
+        pendingReviews: ["rev-meta-1"],
+        unreadCount: 0,
+      })
+    );
+
+    vi.spyOn(chatService, "fetchNotifications").mockResolvedValueOnce([
+      {
+        notification_id: "note-meta-1",
+        ticket_id: "TK-901",
+        text: "Em đã đổi giờ giao hoa cho anh/chị rồi ạ.",
+        created_at: "2026-12-23T10:08:00.000Z",
+      },
+    ]);
+    vi.spyOn(chatService, "fetchUpdates").mockResolvedValueOnce([
+      {
+        review_id: "rev-meta-1",
+        status: "edited",
+        reply: "Nhân viên đã chỉnh sửa phản hồi cho anh/chị.",
+        timestamp: "2026-12-23T10:09:00.000Z",
+      },
+    ]);
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(result.current.messages).toHaveLength(3);
+    });
+
+    const reviewMsg = result.current.messages.find((m) =>
+      m.text.includes("Nhân viên đã chỉnh sửa")
+    );
+    const noteMsg = result.current.messages.find((m) =>
+      m.text.includes("Em đã đổi giờ giao hoa")
+    );
+    expect(reviewMsg?.review_status).toBe("edited");
+    expect(noteMsg?.ticket_id).toBe("TK-901");
+  });
+
+  it("renders status-aware error notices for 429 and 422 stream errors", async () => {
+    const rateLimitErr = new Error("Quá giới hạn tốc độ gửi tin.") as Error & { status?: number };
+    rateLimitErr.status = 429;
+    const validationErr = new Error("Unprocessable") as Error & { status?: number };
+    validationErr.status = 422;
+
+    const sendSpy = vi
+      .spyOn(chatService, "sendMessage")
+      .mockRejectedValueOnce(rateLimitErr)
+      .mockRejectedValueOnce(validationErr);
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(result.current.isReady).toBe(true);
+    });
+
+    act(() => {
+      result.current.sendMessage("Tin 1");
+    });
+
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(
+        result.current.messages.some(
+          (m) => m.sender === "system" && m.variant === "error" && m.text === "Quá giới hạn tốc độ gửi tin."
+        )
+      ).toBe(true);
+    });
+
+    act(() => {
+      result.current.sendMessage("Tin 2");
+    });
+
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+      expect(
+        result.current.messages.some(
+          (m) =>
+            m.sender === "system" &&
+            m.variant === "error" &&
+            m.text.includes("Tin nhắn vượt quá giới hạn tối đa")
+        )
+      ).toBe(true);
+    });
+  });
+});

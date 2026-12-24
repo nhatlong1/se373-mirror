@@ -106,6 +106,12 @@ export interface ChatMessage {
   awaiting_confirmation?: boolean;
   /** Nhãn các nút xác nhận hiển thị ngay dưới tin nhắn */
   confirmation_actions?: string[];
+  /** Mã phiếu hỗ trợ liên kết (từ POST /api/chat/tickets hoặc GET /api/chat/notifications) */
+  ticket_id?: string;
+  /** Trạng thái phiếu hỗ trợ do backend trả về */
+  ticket_status?: string;
+  /** Trạng thái duyệt câu trả lời của nhân viên (approved | edited | rejected) */
+  review_status?: string;
 }
 
 export interface ChatSessionState {

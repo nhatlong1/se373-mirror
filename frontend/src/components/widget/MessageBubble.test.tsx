@@ -470,3 +470,94 @@ describe("MessageBubble error styling and inline retry", () => {
     expect(onRetry).toHaveBeenCalledWith("user-err-1");
   });
 });
+
+describe("MessageBubble ticket and review metadata badges", () => {
+  it("renders ticket ID and ticket status badges when text does not already include #<ticket_id>", () => {
+    const message: ChatMessage = {
+      id: "agent-ticket-1",
+      sender: "agent",
+      timestamp: "2026-12-19T10:30:00Z",
+      text: "Nhân viên đã tiếp nhận yêu cầu và sẽ gọi lại cho anh/chị trong 15 phút.",
+      ticket_id: "TK-402",
+      ticket_status: "open",
+    };
+
+    render(<MessageBubble message={message} />);
+
+    expect(screen.getByText("#TK-402")).toBeInTheDocument();
+    expect(screen.getByText("Mới tiếp nhận")).toBeInTheDocument();
+  });
+
+  it("avoids duplicating #<ticket_id> badge when message text already includes #<ticket_id>", () => {
+    const message: ChatMessage = {
+      id: "agent-ticket-2",
+      sender: "agent",
+      timestamp: "2026-12-19T10:31:00Z",
+      text: "Dạ, yêu cầu bổ sung của anh/chị đã được cập nhật vào phiếu hỗ trợ #TK-402.",
+      ticket_id: "TK-402",
+      ticket_status: "in_progress",
+    };
+
+    render(<MessageBubble message={message} />);
+
+    expect(screen.queryByText("#TK-402")).not.toBeInTheDocument();
+    expect(screen.getByText("Đang xử lý")).toBeInTheDocument();
+  });
+
+  it("renders review status badges for approved, edited, and rejected review updates", () => {
+    const { rerender } = render(
+      <MessageBubble
+        message={{
+          id: "rev-1",
+          sender: "agent",
+          timestamp: "2026-12-19T10:32:00Z",
+          text: "Phản hồi đã được kiểm tra.",
+          review_status: "approved",
+        }}
+      />
+    );
+    expect(screen.getByText("Nhân viên đã duyệt")).toBeInTheDocument();
+
+    rerender(
+      <MessageBubble
+        message={{
+          id: "rev-2",
+          sender: "agent",
+          timestamp: "2026-12-19T10:33:00Z",
+          text: "Phản hồi đã được chỉnh sửa.",
+          review_status: "edited",
+        }}
+      />
+    );
+    expect(screen.getByText("Nhân viên đã chỉnh sửa")).toBeInTheDocument();
+
+    rerender(
+      <MessageBubble
+        message={{
+          id: "rev-3",
+          sender: "agent",
+          timestamp: "2026-12-19T10:34:00Z",
+          text: "Nhân viên phản hồi trực tiếp.",
+          review_status: "rejected",
+        }}
+      />
+    );
+    expect(screen.getByText("Phản hồi từ nhân viên")).toBeInTheDocument();
+  });
+
+  it("handles unknown ticket_status and review_status values gracefully without throwing", () => {
+    const message: ChatMessage = {
+      id: "agent-unknown-status",
+      sender: "agent",
+      timestamp: "2026-12-19T10:35:00Z",
+      text: "Cập nhật trạng thái mới.",
+      ticket_status: "escalated_tier2",
+      review_status: "auto_verified",
+    };
+
+    render(<MessageBubble message={message} />);
+
+    expect(screen.getByText("Escalated tier2")).toBeInTheDocument();
+    expect(screen.getByText("Auto verified")).toBeInTheDocument();
+  });
+});
