@@ -362,7 +362,7 @@ def test_knowledge_embedder_and_retriever_emit_masked_telemetry_and_work_standal
     embedder = KnowledgeEmbedder(
         endpoint_url="http://127.0.0.1:9999/v1",
         model_name="test-embed",
-        api_key="mock-key",
+        api_key="mock-key",  # pragma: allowlist secret
         sparse_model=MagicMock(),
     )
     embedder._client = fake_client
@@ -392,11 +392,13 @@ def test_knowledge_embedder_and_retriever_emit_masked_telemetry_and_work_standal
     # Callable hook + error masking
     hook_events: list[dict[str, Any]] = []
     failing_client = MagicMock()
-    failing_client.embed_query.side_effect = RuntimeError("Failed for phone 0901234567 key sk-1234567890abcdefghij")
+    failing_client.embed_query.side_effect = RuntimeError(
+        "Failed for phone 0901234567 key sk-1234567890abcdefghij"  # pragma: allowlist secret
+    )
     failing_embedder = KnowledgeEmbedder(
         endpoint_url="http://127.0.0.1:9999/v1",
         model_name="test-embed",
-        api_key="mock-key",
+        api_key="mock-key",  # pragma: allowlist secret
         sparse_model=MagicMock(),
         max_retries=0,
     )
@@ -406,7 +408,7 @@ def test_knowledge_embedder_and_retriever_emit_masked_telemetry_and_work_standal
     assert len(hook_events) == 1
     assert hook_events[0]["status"] == "error"
     assert "0901234567" not in hook_events[0]["error"]
-    assert "sk-1234567890abcdefghij" not in hook_events[0]["error"]
+    assert "sk-1234567890abcdefghij" not in hook_events[0]["error"]  # pragma: allowlist secret
 
     # KnowledgeRetriever.query forwards trace_callback to embedder and records masked retrieval
     vec = [1.0] + [0.0] * 767
