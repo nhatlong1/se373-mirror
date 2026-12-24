@@ -14,14 +14,12 @@ import logging
 import threading
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 
 from core.config import AgentConfig, load_agent_config
 from observability.pii_masker import mask_sensitive_data
 
 logger = logging.getLogger(__name__)
-
-_R = TypeVar("_R")
 
 ObservationType = Literal[
     "span",
@@ -385,7 +383,7 @@ def langfuse_observation(
                 logger.debug("Failed to close Langfuse observation '%s'", name, exc_info=True)
 
 
-def run_with_otel_context(fn: Callable[..., _R], *args: Any, **kwargs: Any) -> Callable[[], _R]:
+def run_with_otel_context[R](fn: Callable[..., R], *args: Any, **kwargs: Any) -> Callable[[], R]:
     """Capture the current OpenTelemetry context and return a callable that restores it in a worker thread."""
     try:
         from opentelemetry import context as otel_context
@@ -394,7 +392,7 @@ def run_with_otel_context(fn: Callable[..., _R], *args: Any, **kwargs: Any) -> C
     except Exception:  # noqa: BLE001 - fail open when OpenTelemetry context is unavailable
         captured = None
 
-    def _wrapped() -> _R:
+    def _wrapped() -> R:
         if captured is None:
             return fn(*args, **kwargs)
         token: Any | None = None
