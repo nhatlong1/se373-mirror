@@ -1,6 +1,6 @@
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # v0.17.6  # pragma: allowlist secret
     hooks:
       - id: ruff
         args: [--fix]
@@ -9,7 +9,7 @@ repos:
         exclude: ^(vendor|backend/vendored)/
 
   - repo: https://github.com/Yelp/detect-secrets
-    rev: v1.5.0
+    rev: 01886c8a910c64595c47f186ca1ffc0b77fa5458  # v1.5.0  # pragma: allowlist secret
     hooks:
       - id: detect-secrets
         args: ["--baseline", ".secrets.baseline"]
@@ -31,19 +31,19 @@ repos:
         name: Check logger names use __name__
         entry: python backend/scripts/check_logger_names.py
         language: python
-        files: ^backend/src/.*\.py$
+        files: ^(backend/src/.*\.py|backend/scripts/check_logger_names\.py)$
         pass_filenames: false
       - id: ty
         name: ty type check
         entry: uv run --directory backend ty check --baseline ty-baseline.json
         language: system
-        files: ^backend/.*\.py$
+        files: ^(backend/.*\.py|backend/pyproject\.toml|backend/ty-baseline\.json)$
         pass_filenames: false
       - id: validate-portainer-gitops
         name: Validate Portainer GitOps
         entry: python deploy/validate_portainer_gitops.py
         language: python
-        additional_dependencies: [pyyaml]
+        additional_dependencies: [pyyaml==6.0.5]
         files: ^deploy/(compose\.yml|compose\.host-proxy\.yml|\.env\.example|validate_portainer_gitops\.py|PORTAINER_GITOPS\.md)$
         pass_filenames: false
       - id: frontend-lint
