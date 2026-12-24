@@ -392,3 +392,70 @@ def test_allowlisted_list_with_base_messages_preserves_message_masking():
     assert "012345678901" not in msg.content
     assert REDACTED_PHONE in msg.content
     assert REDACTED_CCCD in msg.content
+
+
+def test_multispace_vietnamese_password_and_otp_mask_identically():
+    from security.pii_mask import _apply_special_patterns
+    from utils import pii_mask as pm
+
+    samples = [
+        ("mật   khẩu: SecretPass123", "SecretPass123"),
+        ("mat   khau   là   MySecret999", "MySecret999"),
+        ("mật  khẩu của quý  khách là Pass@2026", "Pass@2026"),
+        ("mã  xác  thực của quý  khách là 654321", "654321"),
+    ]
+    for raw, secret in samples:
+        sec_masked = _apply_special_patterns(raw)
+        util_masked = pm._regex_mask(raw)
+        assert sec_masked == util_masked
+        assert secret not in sec_masked
+        assert REDACTED_PASSWORD in sec_masked
+
+        spans = list(pm._iter_explicit_secret_spans(raw))
+        extracted = [raw[start:end] for start, end in spans]
+        assert secret in extracted
+
+
+def test_shared_password_stopword_guard_consistent_across_modules():
+    from security.pii_mask import _apply_special_patterns
+    from utils import pii_mask as pm
+
+    # Without explicit separator, Vietnamese stopwords after "mật khẩu" are not masked
+    benign = "Vui lòng không chia sẻ mật  khẩu trong đoạn chat nhé."
+    assert _apply_special_patterns(benign) == benign
+    assert pm._regex_mask(benign) == benign
+    assert list(pm._iter_explicit_secret_spans(benign)) == []
+
+    # With explicit separator (:, =, là), even a stopword value is masked consistently
+    for raw in ("mật  khẩu: trong", "mật  khẩu = trong", "mật  khẩu là trong"):
+        sec_masked = _apply_special_patterns(raw)
+        util_masked = pm._regex_mask(raw)
+        assert sec_masked == util_masked
+        assert REDACTED_PASSWORD in sec_masked
+
+
+def test_cccd_and_card_helper_respects_business_code_flag():
+    from security import pii_mask as sec_pm
+    from utils import pii_mask as util_pm
+
+    # Business code containing 12 digits: preserved in _regex_mask, masked in _mask_secrets_only
+    text = "Mã đơn MM-079201012345 và CCCD 079201012345"
+    util_masked = util_pm._regex_mask(text)
+    sec_masked = sec_pm._mask_secrets_only(text)
+
+    assert "MM-079201012345" in util_masked
+    assert util_masked.endswith(REDACTED_CCCD)
+    assert "079201012345" not in sec_masked
+    assert sec_masked.count(REDACTED_CCCD) == 2
+
+
+def test_security_pii_mask_has_no_duplicate_secret_regex_definitions():
+    from security import pii_mask as sec_pm
+
+    for removed_attr in (
+        "_CCCD_HARD_RE",
+        "_CARD_HARD_RE",
+        "_PASSWORD_PATTERN",
+        "_SPECIAL_PATTERNS",
+    ):
+        assert not hasattr(sec_pm, removed_attr)
