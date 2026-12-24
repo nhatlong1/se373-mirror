@@ -8,6 +8,7 @@ import {
   REVIEW_RULE_LABELS,
   REVIEW_STATUS_LABELS,
   REVIEW_VERDICT_LABELS,
+  SEND_REASON_LABELS,
   SEVERITY_LABELS,
   getReviewIntentLabel,
   getToolResultStatusLabel,
@@ -237,6 +238,21 @@ const DELIVERY_LABEL: Record<string, string> = {
   failed: "lỗi",
 };
 
+const DELIVERY_STATUS_META: Record<string, { state: "ok" | "warn" | "fail"; label: string }> = {
+  sent: { state: "ok", label: "Đã gửi" },
+  blocked: { state: "warn", label: "Bị chặn" },
+  failed: { state: "fail", label: "Gửi lỗi" },
+};
+
+const DELIVERY_KIND_LABELS: Record<string, string> = {
+  greeting: "Lời chào",
+  reply: "Trả lời tự động",
+  review_reply: "Trả lời sau duyệt",
+  ticket_update: "Cập nhật ticket",
+  notice: "Thông báo",
+  manual: "Nhân viên gửi",
+};
+
 export function JsonBlock({ value, max = 600 }: { value: unknown; max?: number }) {
   const [full, setFull] = useState(false);
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -332,6 +348,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
   const rounds = (detail.reviewer?.rounds ?? []) as Round[];
   const retrieval = detail.retrieval;
   const routing = detail.routing ?? [];
+  const deliveries = detail.deliveries ?? [];
   const flags = s.flags ?? [];
   const firstDraft = rounds[0]?.draft;
   const finalReply = detail.reviewer?.final_reply;
@@ -514,6 +531,56 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
               <ToolCallCard key={i} call={c} />
             ))}
           </div>
+        </Section>
+      )}
+
+      {deliveries.length > 0 && (
+        <Section title="Gửi qua Messenger" badge={`${deliveries.length}`}>
+          <ul className="space-y-2">
+            {deliveries.map((d, i) => {
+              const statusMeta = DELIVERY_STATUS_META[d.status] ?? { state: "na" as const, label: d.status };
+              const kindLabel = d.kind ? (DELIVERY_KIND_LABELS[d.kind] ?? d.kind) : "Tin nhắn";
+              const reasonLabel = d.reason ? (SEND_REASON_LABELS[d.reason] ?? d.reason) : null;
+              const messageIds = d.message_ids ?? [];
+              return (
+                <li
+                  key={i}
+                  className="rounded-lg border border-edgeHair bg-surface-subtle/50 px-3 py-2 text-xs space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill state={statusMeta.state} label={statusMeta.label} />
+                      <span className="font-semibold text-ink">{kindLabel}</span>
+                      {reasonLabel && (
+                        <span className="rounded border border-edgeHair bg-surface px-1.5 py-0.5 text-[11px] text-ink-soft">
+                          {reasonLabel}
+                        </span>
+                      )}
+                    </div>
+                    <span className="tabular-nums text-[11px] text-ink-mute">
+                      {formatDateTime(d.timestamp)}
+                    </span>
+                  </div>
+                  {d.detail && (
+                    <div className="text-ink-soft break-words">{d.detail}</div>
+                  )}
+                  {messageIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-mute">
+                      <span>Mã tin nhắn:</span>
+                      {messageIds.map((mid) => (
+                        <code
+                          key={mid}
+                          className="rounded border border-edgeHair bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink break-all"
+                        >
+                          {mid}
+                        </code>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </Section>
       )}
 
