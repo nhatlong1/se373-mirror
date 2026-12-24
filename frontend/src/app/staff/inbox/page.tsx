@@ -35,6 +35,7 @@ import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 
 type InboxTab = "tickets" | "reviews";
 const DESKTOP_BREAKPOINT_QUERY = "(min-width: 768px)";
+const TICKET_PAGE_SIZE = 50;
 const emptySubscribe = () => () => {};
 
 function isInboxTab(value: string | null): value is InboxTab {
@@ -144,7 +145,10 @@ function StaffInboxContent({
 
   // Data
   const [tickets, setTickets] = useState<StaffTicketSummary[]>([]);
+  const [offset, setOffset] = useState(0);
+  const [totalTickets, setTotalTickets] = useState(0);
   const [counts, setCounts] = useState<Partial<Record<TicketStatus, number>>>({});
+  const listReqSeqRef = useRef(0);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const selectedTicketIdRef = useRef<string | null>(null);
   const [detailResponse, setDetailResponse] = useState<StaffTicketDetailResponse | null>(null);
@@ -212,10 +216,31 @@ function StaffInboxContent({
   const handleWorkspaceChange = (ws: string) => {
     setCurrentWorkspace(ws);
     authService.setActiveWorkspaceId(ws);
+    setOffset(0);
+    setTotalTickets(0);
     setSelectedTicketId(null);
     setMobileDetailOpen(false);
     setDetailResponse(null);
     setPendingReviewCount(0);
+  };
+
+  const handleStatusFilterChange = (status: TicketStatus | null) => {
+    setStatusFilter(status);
+    setOffset(0);
+  };
+
+  const handlePriorityFilterChange = (priority: TicketPriority | null) => {
+    setPriorityFilter(priority);
+    setOffset(0);
+  };
+
+  const handleSearchChange = (search: string) => {
+    setSearchTerm(search);
+    setOffset(0);
+  };
+
+  const handlePageChange = (nextOffset: number) => {
+    setOffset(Math.max(0, nextOffset));
   };
 
   const handleTabChange = (tab: InboxTab) => {
@@ -352,15 +377,33 @@ function StaffInboxContent({
     (options?: { silent?: boolean }) => {
       if (!currentWorkspace) return Promise.resolve<StaffTicketSummary[] | undefined>(undefined);
       const silent = options?.silent ?? false;
+      const seq = ++listReqSeqRef.current;
       return staffTicketService
         .listTickets(currentWorkspace, {
           status: statusFilter,
           priority: priorityFilter,
           search: searchTerm,
+          limit: TICKET_PAGE_SIZE,
+          offset,
         })
         .then((res) => {
+          if (seq !== listReqSeqRef.current) return undefined;
+          const resolvedTotal = typeof res.total === "number" ? res.total : res.tickets.length;
+          const lastValidOffset =
+            resolvedTotal > 0
+              ? Math.floor((resolvedTotal - 1) / TICKET_PAGE_SIZE) * TICKET_PAGE_SIZE
+              : 0;
+          if (offset > lastValidOffset) {
+            setListError(null);
+            setTotalTickets(resolvedTotal);
+            setCounts(res.counts);
+            setOffset(lastValidOffset);
+            return res.tickets;
+          }
+
           setListError(null);
           setTickets(res.tickets);
+          setTotalTickets(resolvedTotal);
           setCounts(res.counts);
 
           const currentSelected = selectedTicketIdRef.current;
@@ -387,6 +430,7 @@ function StaffInboxContent({
           return res.tickets;
         })
         .catch((err: unknown) => {
+          if (seq !== listReqSeqRef.current) return undefined;
           if (!silent) {
             const message = err instanceof Error ? err.message : "Không thể tải danh sách ticket";
             setListError(message);
@@ -395,12 +439,12 @@ function StaffInboxContent({
           return [] as StaffTicketSummary[];
         })
         .finally(() => {
-          if (!silent) {
+          if (seq === listReqSeqRef.current && !silent) {
             setIsLoadingList(false);
           }
         });
     },
-    [currentWorkspace, statusFilter, priorityFilter, searchTerm]
+    [currentWorkspace, statusFilter, priorityFilter, searchTerm, offset]
   );
 
   const loadTickets = useCallback(
@@ -416,7 +460,7 @@ function StaffInboxContent({
   );
 
   const ticketListKey = currentWorkspace
-    ? `${currentWorkspace}\0${statusFilter ?? ""}\0${priorityFilter ?? ""}\0${searchTerm}`
+    ? `${currentWorkspace}\0${statusFilter ?? ""}\0${priorityFilter ?? ""}\0${searchTerm}\0${offset}`
     : "";
   const [prevTicketListKey, setPrevTicketListKey] = useState("");
   if (ticketListKey && prevTicketListKey !== ticketListKey) {
@@ -669,16 +713,20 @@ function StaffInboxContent({
                   selectedTicketId={selectedTicketId}
                   onSelectTicket={handleSelectTicket}
                   statusFilter={statusFilter}
-                  onStatusFilterChange={setStatusFilter}
+                  onStatusFilterChange={handleStatusFilterChange}
                   priorityFilter={priorityFilter}
-                  onPriorityFilterChange={setPriorityFilter}
+                  onPriorityFilterChange={handlePriorityFilterChange}
                   searchTerm={searchTerm}
-                  onSearchChange={setSearchTerm}
+                  onSearchChange={handleSearchChange}
                   isLoading={isLoadingList}
                   counts={counts}
                   searchInputRef={searchInputRef}
                   onRefresh={refreshQueue}
                   errorMessage={listError}
+                  totalCount={totalTickets}
+                  offset={offset}
+                  pageSize={TICKET_PAGE_SIZE}
+                  onPageChange={handlePageChange}
                 />
               </div>
 

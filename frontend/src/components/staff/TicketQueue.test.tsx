@@ -284,4 +284,138 @@ describe("TicketQueue", () => {
     fireEvent.click(retryButton);
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
+
+  it("displays backend totalCount in the header and hides pagination when totalCount <= pageSize", () => {
+    render(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+        totalCount={50}
+        offset={0}
+        pageSize={50}
+        onPageChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Hàng đợi Ticket (50)")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Phân trang hàng đợi ticket" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders pagination controls with active range, disables boundary buttons, and emits expected offsets", () => {
+    const onPageChange = vi.fn();
+    const { rerender } = render(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+        totalCount={120}
+        offset={0}
+        pageSize={50}
+        onPageChange={onPageChange}
+      />
+    );
+
+    expect(screen.getByText("Hàng đợi Ticket (120)")).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Phân trang hàng đợi ticket" });
+    expect(within(nav).getByText("1–50 / 120")).toBeInTheDocument();
+
+    const prevBtn = within(nav).getByRole("button", { name: "Trang trước" });
+    const nextBtn = within(nav).getByRole("button", { name: "Trang sau" });
+    expect(prevBtn).toBeDisabled();
+    expect(nextBtn).not.toBeDisabled();
+
+    fireEvent.click(nextBtn);
+    expect(onPageChange).toHaveBeenCalledWith(50);
+
+    // Middle page: both enabled
+    rerender(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+        totalCount={120}
+        offset={50}
+        pageSize={50}
+        onPageChange={onPageChange}
+      />
+    );
+    expect(within(nav).getByText("51–100 / 120")).toBeInTheDocument();
+    expect(prevBtn).not.toBeDisabled();
+    expect(nextBtn).not.toBeDisabled();
+
+    fireEvent.click(prevBtn);
+    expect(onPageChange).toHaveBeenLastCalledWith(0);
+
+    fireEvent.click(nextBtn);
+    expect(onPageChange).toHaveBeenLastCalledWith(100);
+
+    // Last page: Next disabled
+    rerender(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+        totalCount={120}
+        offset={100}
+        pageSize={50}
+        onPageChange={onPageChange}
+      />
+    );
+    expect(within(nav).getByText("101–120 / 120")).toBeInTheDocument();
+    expect(prevBtn).not.toBeDisabled();
+    expect(nextBtn).toBeDisabled();
+
+    // Loading state: both disabled
+    rerender(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={true}
+        totalCount={120}
+        offset={50}
+        pageSize={50}
+        onPageChange={onPageChange}
+      />
+    );
+    expect(prevBtn).toBeDisabled();
+    expect(nextBtn).toBeDisabled();
+  });
 });
