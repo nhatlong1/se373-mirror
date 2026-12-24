@@ -282,26 +282,19 @@ export function TicketQueue({
             }
           />
         ) : (
-          <ul role="listbox" aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
+          <ul aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
             {sortedTickets.map((t) => {
               const isSelected = selectedTicketId === t.ticket_id;
               const showPriorityDot = t.priority === "urgent" || t.priority === "high";
 
               return (
-                <li key={t.ticket_id} role="option" aria-selected={isSelected}>
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Ticket ${t.ticket_id}: ${t.summary}`}
+                <li key={t.ticket_id}>
+                  <button
+                    type="button"
+                    aria-current={isSelected ? "true" : undefined}
                     onClick={() => onSelectTicket(t.ticket_id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        onSelectTicket(t.ticket_id);
-                      }
-                    }}
                     className={cn(
-                      "group relative cursor-pointer px-4 py-3 bizcare-focus-inset motion-safe:transition-colors motion-safe:duration-150",
+                      "group relative block w-full cursor-pointer px-4 py-3 text-left bizcare-focus-inset motion-safe:transition-colors motion-safe:duration-150",
                       isSelected ? "bg-accent/10" : "bg-transparent hover:bg-surface-subtle/50"
                     )}
                   >
@@ -314,8 +307,8 @@ export function TicketQueue({
                       )}
                     />
 
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
                         {showPriorityDot && (
                           <>
                             <span
@@ -326,7 +319,7 @@ export function TicketQueue({
                                 t.priority === "urgent" ? "bg-status-urgent" : "bg-status-high"
                               )}
                             />
-                            <span className="sr-only">{PRIORITY_LABELS_VI[t.priority]}</span>
+                            <span className="sr-only">{PRIORITY_LABELS_VI[t.priority]} </span>
                           </>
                         )}
                         <span
@@ -337,22 +330,22 @@ export function TicketQueue({
                         >
                           {t.ticket_id}
                         </span>
-                      </div>
+                      </span>
                       <span className="shrink-0 text-[11px] tabular-nums text-ink-mute">
                         {formatQueueTime(t.updated_at)}
                       </span>
-                    </div>
+                    </span>
 
-                    <p
+                    <span
                       className={cn(
-                        "mt-1 line-clamp-2 text-[13px] leading-[1.4]",
+                        "mt-1 block line-clamp-2 text-[13px] leading-[1.4]",
                         isSelected ? "font-semibold text-ink" : "font-medium text-ink"
                       )}
                     >
                       {t.summary}
-                    </p>
+                    </span>
 
-                    <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-mute">
+                    <span className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-mute">
                       <span
                         className={cn(
                           "shrink-0 font-medium",
@@ -371,8 +364,8 @@ export function TicketQueue({
                           </span>
                         </>
                       )}
-                    </div>
-                  </div>
+                    </span>
+                  </button>
                 </li>
               );
             })}

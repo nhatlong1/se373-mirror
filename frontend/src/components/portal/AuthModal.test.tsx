@@ -56,4 +56,32 @@ describe("AuthModal demo accounts quick-select (#92 / #93)", () => {
     expect(screen.queryByText(/Chọn nhanh tài khoản mẫu/i)).not.toBeInTheDocument();
     expect(screen.queryByText("owner_mocmien")).not.toBeInTheDocument();
   });
+
+  it("wires SlidingTabs role=tab buttons to matching role=tabpanel containers", () => {
+    render(
+      <AuthModal
+        isOpen={true}
+        onClose={vi.fn()}
+        currentUser={null}
+        workspaces={[]}
+        activeWorkspaceId=""
+        onAuthSuccess={vi.fn()}
+        onWorkspaceChange={vi.fn()}
+        onLogout={vi.fn()}
+      />
+    );
+
+    const loginTab = screen.getByRole("tab", { name: "Đăng nhập" });
+    const registerTab = screen.getByRole("tab", { name: "Đăng ký Doanh nghiệp" });
+
+    const loginPanel = screen.getByRole("tabpanel", { name: "Đăng nhập" });
+    expect(loginPanel).toHaveAttribute("id", loginTab.getAttribute("aria-controls"));
+    expect(loginPanel).toHaveAttribute("aria-labelledby", loginTab.getAttribute("id"));
+    expect(loginPanel).toHaveAttribute("tabindex", "0");
+
+    fireEvent.click(registerTab);
+    const registerPanel = screen.getByRole("tabpanel", { name: "Đăng ký Doanh nghiệp" });
+    expect(registerPanel).toHaveAttribute("id", registerTab.getAttribute("aria-controls"));
+    expect(registerPanel).toHaveAttribute("aria-labelledby", registerTab.getAttribute("id"));
+  });
 });

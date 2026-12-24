@@ -1,7 +1,7 @@
 "use client";
 import { ChevronDown, Menu, X } from "lucide-react";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { QuickMenuItem } from "@/types";
 
 interface QuickRepliesProps {
@@ -28,12 +28,42 @@ export function QuickReplies({
 }: QuickRepliesProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [navStack, setNavStack] = useState<QuickMenuItem[]>([]);
-
-  const hasMenu = menuItems.length > 0;
-  if (!hasMenu) return null;
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const panelId = useId();
+  const headingId = useId();
 
   const currentParent = navStack.length > 0 ? navStack[navStack.length - 1] : null;
   const currentItems = currentParent?.children ?? menuItems;
+
+  const closeMenu = useCallback((returnFocus = false) => {
+    setMenuOpen(false);
+    setNavStack([]);
+    if (returnFocus) {
+      triggerRef.current?.focus();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu(true);
+      }
+    };
+    document.addEventListener("keydown", handleDocumentKeyDown);
+    return () => document.removeEventListener("keydown", handleDocumentKeyDown);
+  }, [menuOpen, closeMenu]);
+
+  useEffect(() => {
+    if (!menuOpen || disabled) return;
+    itemRefs.current = itemRefs.current.slice(0, currentItems.length);
+    itemRefs.current[0]?.focus();
+  }, [menuOpen, navStack.length, currentItems.length, disabled]);
+
+  const hasMenu = menuItems.length > 0;
+  if (!hasMenu) return null;
 
   const handleMenuItemClick = (item: QuickMenuItem) => {
     if (disabled) return;
@@ -41,8 +71,7 @@ export function QuickReplies({
       setNavStack((prev) => [...prev, item]);
       return;
     }
-    setMenuOpen(false);
-    setNavStack([]);
+    closeMenu(true);
     if (item.action === "open_support_ticket") {
       onOpenSupportTicket();
       return;
@@ -56,12 +85,47 @@ export function QuickReplies({
     }
   };
 
+  const handlePanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+
+    if (currentItems.length === 0) return;
+
+    const buttons = itemRefs.current.slice(0, currentItems.length);
+    const currentIndex = buttons.findIndex((btn) => btn === document.activeElement);
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % buttons.length;
+      buttons[nextIndex]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      const nextIndex =
+        currentIndex === -1
+          ? buttons.length - 1
+          : (currentIndex - 1 + buttons.length) % buttons.length;
+      buttons[nextIndex]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      buttons[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      buttons[buttons.length - 1]?.focus();
+    }
+  };
+
   return (
     <div className="relative select-none">
       {menuOpen && (
         <div
-          role="menu"
-          aria-label="Menu câu hỏi nhanh"
+          id={panelId}
+          role="region"
+          aria-labelledby={headingId}
+          onKeyDown={handlePanelKeyDown}
           className="absolute bottom-full left-3 right-3 z-30 mb-2 overflow-hidden rounded-2xl border border-[var(--w-border)] bg-[var(--w-surface-elevated)] shadow-[var(--w-menu-shadow)]"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[var(--w-border-subtle)] px-4 py-2.5">
@@ -75,16 +139,16 @@ export function QuickReplies({
                   ← Quay lại
                 </button>
               )}
-              <span className="truncate text-[12px] font-semibold text-[var(--w-ink-heading)]">
+              <span
+                id={headingId}
+                className="truncate text-[12px] font-semibold text-[var(--w-ink-heading)]"
+              >
                 {currentParent ? currentParent.label : "Menu câu hỏi nhanh"}
               </span>
             </div>
             <button
               type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                setNavStack([]);
-              }}
+              onClick={() => closeMenu(true)}
               aria-label="Đóng menu"
               className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--w-ink-mute)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
             >
@@ -92,37 +156,44 @@ export function QuickReplies({
             </button>
           </div>
 
-          <div className="max-h-60 overflow-y-auto">
-            {currentItems.map((item) => (
-              <button
+          <ul className="max-h-60 overflow-y-auto">
+            {currentItems.map((item, index) => (
+              <li
                 key={item.id}
-                type="button"
-                role="menuitem"
-                disabled={disabled}
-                onClick={() => handleMenuItemClick(item)}
-                className="flex w-full items-center justify-between gap-3 border-b border-[var(--w-border-menu-item)] px-4 py-2.5 text-left last:border-b-0 motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] bizcare-widget-focus-inset disabled:cursor-not-allowed disabled:opacity-50"
+                className="border-b border-[var(--w-border-menu-item)] last:border-b-0"
               >
-                <span className="min-w-0">
-                  <span className="block truncate text-[12.5px] font-semibold text-[var(--w-ink-item)]">
-                    {item.label}
-                  </span>
-                  {item.description && (
-                    <span className="mt-0.5 block truncate text-[10.5px] text-[var(--w-ink-mute)]">
-                      {item.description}
+                <button
+                  ref={(node) => {
+                    itemRefs.current[index] = node;
+                  }}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => handleMenuItemClick(item)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] bizcare-widget-focus-inset disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-[12.5px] font-semibold text-[var(--w-ink-item)]">
+                      {item.label}
                     </span>
-                  )}
-                </span>
-                <span className="shrink-0 text-[13px] text-[var(--w-ink-chevron)]">
-                  {item.children && item.children.length > 0 ? "›" : "↵"}
-                </span>
-              </button>
+                    {item.description && (
+                      <span className="mt-0.5 block truncate text-[10.5px] text-[var(--w-ink-mute)]">
+                        {item.description}
+                      </span>
+                    )}
+                  </span>
+                  <span aria-hidden="true" className="shrink-0 text-[13px] text-[var(--w-ink-chevron)]">
+                    {item.children && item.children.length > 0 ? "›" : "↵"}
+                  </span>
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       )}
 
       <div className="flex items-center bg-[var(--w-bg)] px-4 pb-1 pt-2">
         <button
+          ref={triggerRef}
           type="button"
           disabled={disabled}
           onClick={() => {
@@ -130,7 +201,7 @@ export function QuickReplies({
             setNavStack([]);
           }}
           aria-expanded={menuOpen}
-          aria-haspopup="menu"
+          aria-controls={panelId}
           className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-semibold motion-safe:transition-[background-color,border-color,color,box-shadow] motion-safe:duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
             menuOpen
               ? "border-[color:var(--widget-accent)] bg-[var(--widget-accent-soft)] text-[var(--w-accent-ink)]"

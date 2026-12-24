@@ -1,7 +1,7 @@
 "use client";
 import { Ban, ExternalLink, Eye, FolderInput, MoreHorizontal, Plus, RefreshCw, Search, Square, Trash2, Upload } from "lucide-react";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   DocumentError,
   IndexDocumentEntry,
@@ -60,10 +60,35 @@ export interface DocumentRowAction {
  * per-row actions. Closes on outside click, Escape and after a pick. Rows near
  * the bottom of the table open it upward so the table's overflow never clips it.
  */
-function DocumentRowActionsMenu({ actions, openUp = false }: { actions: DocumentRowAction[]; openUp?: boolean }) {
+function DocumentRowActionsMenu({
+  documentName,
+  actions,
+  openUp = false,
+}: {
+  documentName: string;
+  actions: DocumentRowAction[];
+  openUp?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const menuId = useId();
+  const menuLabel = `Thao tác cho ${documentName}`;
+
+  const openMenuAt = (index: number) => {
+    if (actions.length === 0) return;
+    const clamped = Math.max(0, Math.min(index, actions.length - 1));
+    setActiveIndex(clamped);
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current = itemRefs.current.slice(0, actions.length);
+    itemRefs.current[activeIndex]?.focus();
+  }, [open, activeIndex, actions.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -72,6 +97,7 @@ function DocumentRowActionsMenu({ actions, openUp = false }: { actions: Document
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -84,15 +110,57 @@ function DocumentRowActionsMenu({ actions, openUp = false }: { actions: Document
     };
   }, [open]);
 
+  const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      openMenuAt(0);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      openMenuAt(actions.length - 1);
+    }
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (actions.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % actions.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + actions.length) % actions.length);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setActiveIndex(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setActiveIndex(actions.length - 1);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    } else if (e.key === "Tab") {
+      setOpen(false);
+    }
+  };
+
   return (
     <div ref={rootRef} className="relative inline-block text-left">
       <button
         ref={triggerRef}
         type="button"
-        aria-label="Thao tác"
+        aria-label={menuLabel}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => {
+          if (open) {
+            setOpen(false);
+          } else {
+            openMenuAt(0);
+          }
+        }}
+        onKeyDown={handleTriggerKeyDown}
         className="cursor-pointer rounded-lg border border-transparent p-1.5 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeHair hover:bg-surface-subtle hover:text-ink bizcare-focus"
       >
         <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
@@ -100,8 +168,10 @@ function DocumentRowActionsMenu({ actions, openUp = false }: { actions: Document
 
       {open && (
         <div
+          id={menuId}
           role="menu"
-          aria-label="Thao tác"
+          aria-label={menuLabel}
+          onKeyDown={handleMenuKeyDown}
           className={`absolute right-0 z-30 min-w-[192px] rounded-lg border border-edgeHair bg-surface py-1 shadow-popover ${
             openUp ? "bottom-full mb-1" : "top-full mt-1"
           }`}
@@ -109,11 +179,15 @@ function DocumentRowActionsMenu({ actions, openUp = false }: { actions: Document
           {actions.map((action, i) => (
             <React.Fragment key={action.key}>
               {i === 1 && (
-                <div aria-hidden="true" className="my-1 border-t border-edgeHair" />
+                <div role="separator" className="my-1 border-t border-edgeHair" />
               )}
               <button
+                ref={(node) => {
+                  itemRefs.current[i] = node;
+                }}
                 type="button"
                 role="menuitem"
+                tabIndex={i === activeIndex ? 0 : -1}
                 onClick={() => {
                   setOpen(false);
                   action.onSelect();
@@ -513,6 +587,7 @@ export function DocumentListView({
                       </td>
                       <td className="py-2 px-4 text-right">
                         <DocumentRowActionsMenu
+                          documentName={doc.doc_id}
                           openUp={pageDocs.length > 2 && index >= pageDocs.length - 2}
                           actions={[
                             ...(canCancel

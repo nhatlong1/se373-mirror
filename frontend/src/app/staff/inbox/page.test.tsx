@@ -266,7 +266,7 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
       counts: { open: 0, in_progress: 1 },
     });
 
-    const inProgressTab = screen.getByRole("button", { name: /Đang xử lý/ });
+    const inProgressTab = screen.getByRole("button", { name: /^Đang xử lý/ });
     fireEvent.click(inProgressTab);
 
     await waitFor(() => {

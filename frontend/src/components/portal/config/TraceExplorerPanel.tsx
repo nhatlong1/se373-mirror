@@ -326,23 +326,25 @@ export function TraceExplorerPanel({
                   return (
                     <React.Fragment key={conv.conversationId}>
                       <tr
-                        tabIndex={0}
-                        role="button"
-                        aria-expanded={expanded}
                         onClick={() => toggleConversation(conv.conversationId)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            toggleConversation(conv.conversationId);
-                          }
-                        }}
                         className={cn(
-                          "cursor-pointer motion-safe:transition-colors motion-safe:duration-150 bizcare-focus-inset",
+                          "cursor-pointer motion-safe:transition-colors motion-safe:duration-150",
                           selectedHere ? "bg-accent-soft/60" : "hover:bg-surface-subtle/60"
                         )}
                       >
                         <td className="py-2.5 pl-3 pr-1 align-middle">
-                          <Chevron expanded={expanded} />
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-label={`${expanded ? "Thu gọn" : "Mở rộng"} hội thoại: ${conv.preview || conv.conversationId}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleConversation(conv.conversationId);
+                            }}
+                            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded bizcare-focus"
+                          >
+                            <Chevron expanded={expanded} />
+                          </button>
                         </td>
                         <td className="py-2.5 px-3">
                           <div

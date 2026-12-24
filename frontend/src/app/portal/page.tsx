@@ -2,7 +2,7 @@
 import { BarChart3, BookOpen, ChevronDown, Code2, MessagesSquare, Search, Sparkles, Store, Users } from "lucide-react";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useId, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { User, WorkspaceInfo } from "@/types/auth";
@@ -37,9 +37,14 @@ import {
   isNewerOperationEvent,
   isTerminalOperationStatus,
 } from "@/components/portal/portalStatus";
-import { Button } from "@/components/ui/Button";
+import { Button, buttonClasses } from "@/components/ui/Button";
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
-import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import {
+  SlidingTabs,
+  SlidingTabItem,
+  getSlidingTabId,
+  getSlidingTabPanelId,
+} from "@/components/ui/SlidingTabs";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -136,6 +141,7 @@ function isPortalTab(value: string | null): value is PortalTab {
 
 export default function PortalPage() {
   const router = useRouter();
+  const tabsIdPrefix = useId();
   const [activeTab, setActiveTab] = useState<PortalTab>("kb");
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
@@ -872,6 +878,7 @@ export default function PortalPage() {
                 activeId={activeTab}
                 onChange={handleTabChange}
                 ariaLabel="Các khối của Portal"
+                idPrefix={tabsIdPrefix}
               />
             </div>
           </nav>
@@ -896,8 +903,11 @@ export default function PortalPage() {
                   <Button onClick={() => setAuthModalOpen(true)}>
                     Đăng nhập bằng tài khoản chủ doanh nghiệp
                   </Button>
-                  <Link href="/staff/inbox">
-                    <Button variant="outline">Chuyển sang Hộp thư nhân viên</Button>
+                  <Link
+                    href="/staff/inbox"
+                    className={buttonClasses({ variant: "outline" })}
+                  >
+                    Chuyển sang Hộp thư nhân viên
                   </Link>
                 </div>
               }
@@ -910,7 +920,13 @@ export default function PortalPage() {
               action={<Button onClick={() => setAuthModalOpen(true)}>+ Tạo không gian mới</Button>}
             />
           ) : (
-            <>
+            <div
+              role="tabpanel"
+              id={getSlidingTabPanelId(tabsIdPrefix, activeTab)}
+              aria-labelledby={getSlidingTabId(tabsIdPrefix, activeTab)}
+              tabIndex={0}
+              className="focus-visible:outline-none"
+            >
               {activeTab === "assistant" && <AssistantConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "business" && <BusinessConfigPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
               {activeTab === "staff" && <StaffManagementPanel key={activeWorkspaceId} workspaceId={activeWorkspaceId} />}
@@ -946,7 +962,7 @@ export default function PortalPage() {
                   />
                 </div>
               )}
-            </>
+            </div>
           )}
         </main>
       </div>

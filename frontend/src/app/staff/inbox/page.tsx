@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { StaffAuthGate } from "@/components/staff/StaffAuthGate";
 import { StaffReviewsPanel } from "@/components/staff/StaffReviewsPanel";
@@ -22,7 +22,12 @@ import {
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
 import { Button } from "@/components/ui/Button";
 import { SlideDrawer } from "@/components/ui/SlideDrawer";
-import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import {
+  SlidingTabs,
+  SlidingTabItem,
+  getSlidingTabId,
+  getSlidingTabPanelId,
+} from "@/components/ui/SlidingTabs";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 
@@ -103,6 +108,7 @@ function StaffInboxContent({
     workspaces[0]?.workspace_id ||
     "";
 
+  const tabsIdPrefix = useId();
   const [currentWorkspace, setCurrentWorkspace] = useState(initialWorkspace);
   const [activeTab, setActiveTab] = useState<InboxTab>("tickets");
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
@@ -437,13 +443,20 @@ function StaffInboxContent({
             activeId={activeTab}
             onChange={handleTabChange}
             ariaLabel={STAFF_UI_TEXT.TAB_ARIA_LABEL}
+            idPrefix={tabsIdPrefix}
           />
         </div>
 
         <ToastStack toasts={toasts} onDismiss={handleToastDismiss} />
 
         {activeTab === "reviews" ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            role="tabpanel"
+            id={getSlidingTabPanelId(tabsIdPrefix, "reviews")}
+            aria-labelledby={getSlidingTabId(tabsIdPrefix, "reviews")}
+            tabIndex={0}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
+          >
             <StaffReviewsPanel
               key={currentWorkspace}
               workspaceId={currentWorkspace}
@@ -464,7 +477,13 @@ function StaffInboxContent({
           </div>
         ) : (
           /* Main Split-View Area */
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div
+            role="tabpanel"
+            id={getSlidingTabPanelId(tabsIdPrefix, "tickets")}
+            aria-labelledby={getSlidingTabId(tabsIdPrefix, "tickets")}
+            tabIndex={0}
+            className="flex min-h-0 flex-1 overflow-hidden focus-visible:outline-none"
+          >
             {/* Left column: Ticket Queue */}
             <div className="flex h-full min-h-0 w-full flex-shrink-0 flex-col md:w-[328px] lg:w-[344px]">
               <TicketQueue
