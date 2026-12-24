@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PortalPage from "./page";
 import { authService } from "@/services/authService";
@@ -257,5 +257,106 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
       await vi.advanceTimersByTimeAsync(2100);
     });
     expect(portalKbService.getOperation).toHaveBeenCalledWith("ws-1", "op_poll1234");
+  });
+
+  it("keeps FAILED SSE alerts visible and persistent even after subsequent RUNNING and SUCCEEDED events arrive", async () => {
+    render(<PortalPage />);
+
+    await waitFor(() => {
+      expect(portalKbService.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      capturedOptions?.onOpen?.();
+    });
+
+    // Two concurrent batch upload operations start running
+    act(() => {
+      capturedOnEvent?.({
+        op_id: "op_fail_1",
+        kind: "ingest",
+        workspace_id: "ws-1",
+        doc_id: "broken.pdf",
+        seq: 1,
+        at: "2026-01-01T00:00:01Z",
+        status: "RUNNING",
+        stage: "PARSED",
+        stage_index: 1,
+        stage_count: 5,
+      });
+      capturedOnEvent?.({
+        op_id: "op_ok_2",
+        kind: "ingest",
+        workspace_id: "ws-1",
+        doc_id: "policy.md",
+        seq: 1,
+        at: "2026-01-01T00:00:02Z",
+        status: "RUNNING",
+        stage: "PARSED",
+        stage_index: 1,
+        stage_count: 5,
+      });
+    });
+
+    // First operation FAILS
+    act(() => {
+      capturedOnEvent?.({
+        op_id: "op_fail_1",
+        kind: "ingest",
+        workspace_id: "ws-1",
+        doc_id: "broken.pdf",
+        seq: 2,
+        at: "2026-01-01T00:00:03Z",
+        status: "FAILED",
+        stage: "PARSED",
+        stage_index: 1,
+        stage_count: 5,
+        failed_stage: "PARSED",
+        error: { code: "PARSE_FAILED", message: "PDF bị hỏng" },
+      });
+    });
+
+    const failedAlert = await screen.findByRole("alert");
+    expect(failedAlert).toHaveTextContent(/broken\.pdf/);
+    expect(failedAlert).toHaveTextContent(/PDF bị hỏng/);
+
+    // Subsequent RUNNING and SUCCEEDED events arrive for op_ok_2
+    act(() => {
+      capturedOnEvent?.({
+        op_id: "op_ok_2",
+        kind: "ingest",
+        workspace_id: "ws-1",
+        doc_id: "policy.md",
+        seq: 2,
+        at: "2026-01-01T00:00:04Z",
+        status: "RUNNING",
+        stage: "EMBEDDED",
+        stage_index: 2,
+        stage_count: 5,
+      });
+      capturedOnEvent?.({
+        op_id: "op_ok_2",
+        kind: "ingest",
+        workspace_id: "ws-1",
+        doc_id: "policy.md",
+        seq: 3,
+        at: "2026-01-01T00:00:05Z",
+        status: "SUCCEEDED",
+        stage: "ACTIVE",
+        stage_index: 4,
+        stage_count: 5,
+        doc_state: "ACTIVE",
+        version: 1,
+      });
+    });
+
+    // Both the FAILED alert and the SUCCEEDED toast are visible; FAILED was NOT overwritten
+    expect(screen.getByRole("alert")).toHaveTextContent(/broken\.pdf/);
+    expect(screen.getByText(/Hoàn tất.*'policy\.md'/)).toBeInTheDocument();
+
+    // User explicitly dismisses the FAILED alert
+    const dismissButtons = screen.getAllByRole("button", { name: "Đóng thông báo" });
+    fireEvent.click(dismissButtons[0]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

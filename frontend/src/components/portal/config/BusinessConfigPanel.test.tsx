@@ -163,15 +163,45 @@ describe("BusinessConfigPanel — Business API", () => {
     expect(screen.getByText("/meta phản hồi")).toBeInTheDocument();
   });
 
-  it("keeps the business form usable when the Business API call fails", async () => {
+  it("keeps the business form usable and renders ErrorRetryState in BusinessApiCard when getBusinessApi fails", async () => {
     vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue(business("Mộc Miên"));
-    vi.spyOn(portalConfigService, "getBusinessApi").mockRejectedValue(new Error("boom"));
+    const getApi = vi
+      .spyOn(portalConfigService, "getBusinessApi")
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce(apiView({ business_api_url: "https://recovered.example.com" }));
 
     render(<BusinessConfigPanel workspaceId={WS} />);
 
+    const brandInput = await screen.findByDisplayValue("Tiệm hoa Mộc Miên");
+    expect(brandInput).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+    expect(screen.queryByText("Chưa kết nối")).not.toBeInTheDocument();
+    expect(screen.queryByText(/FAQ và Ticket đã hoạt động ngay/)).not.toBeInTheDocument();
+
+    // Edit unsaved form field before retrying getBusinessApi
+    fireEvent.change(brandInput, { target: { value: "Tiệm hoa chưa lưu" } });
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+
+    await waitFor(() => expect(getApi).toHaveBeenCalledTimes(2));
+    expect(await screen.findByDisplayValue("https://recovered.example.com")).toBeInTheDocument();
+    // Unsaved form input in BusinessConfigPanel must be preserved
+    expect(screen.getByDisplayValue("Tiệm hoa chưa lưu")).toBeInTheDocument();
+  });
+
+  it("renders ErrorRetryState when getBusiness fails and reloads on retry", async () => {
+    const getBiz = vi
+      .spyOn(portalConfigService, "getBusiness")
+      .mockRejectedValueOnce(new Error("Lỗi tải doanh nghiệp"))
+      .mockResolvedValueOnce(business("Mộc Miên"));
+    vi.spyOn(portalConfigService, "getBusinessApi").mockResolvedValue(apiView());
+
+    render(<BusinessConfigPanel workspaceId={WS} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Lỗi tải doanh nghiệp");
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+
     expect(await screen.findByDisplayValue("Tiệm hoa Mộc Miên")).toBeInTheDocument();
-    expect(await screen.findByText("Chưa kết nối")).toBeInTheDocument();
-    expect(screen.getByText(/FAQ và Ticket đã hoạt động ngay/)).toBeInTheDocument();
+    expect(getBiz).toHaveBeenCalledTimes(2);
   });
 
   it("populates the Base URL input when getBusinessApi resolves after getBusiness", async () => {

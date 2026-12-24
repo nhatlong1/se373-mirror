@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DocumentDetailDrawer } from "./DocumentDetailDrawer";
 import { portalKbService } from "@/services/portalKbService";
@@ -111,5 +111,109 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
     });
     expect(screen.getByText(/Từ chối tạo vector/)).toBeInTheDocument();
     expect(screen.getByText(/Embedding endpoint rejected payload/)).toBeInTheDocument();
+  });
+
+  it("renders ErrorRetryState when getDocument fails and retries loading on click", async () => {
+    vi.mocked(portalKbService.getDocument)
+      .mockRejectedValueOnce(new Error("Lỗi tải manifest"))
+      .mockResolvedValueOnce(sampleManifest);
+
+    render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Lỗi tải manifest");
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+
+    expect(await screen.findByText("Thông tin chung")).toBeInTheDocument();
+    expect(portalKbService.getDocument).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps metadata visible and renders targeted retryable errors when listVersions, listAuditEvents, or readVersionContent fail", async () => {
+    vi.mocked(portalKbService.listVersions)
+      .mockRejectedValueOnce(new Error("Lỗi tải phiên bản"))
+      .mockResolvedValueOnce([
+        {
+          doc_id: "faq.md",
+          doc_key: "key-faq",
+          version: 1,
+          filename: "faq.md",
+          doc_type: "markdown",
+          title: "FAQ",
+          size_bytes: 120,
+          sha256: "abc123",
+          content_key: "ws-1/faq.md/v1",
+          created_by: "owner_demo",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+    vi.mocked(portalKbService.listAuditEvents)
+      .mockRejectedValueOnce(new Error("Lỗi tải audit"))
+      .mockResolvedValueOnce([
+        {
+          event_id: "evt-1",
+          event: "UPLOAD",
+          doc_id: "faq.md",
+          version: 1,
+          sha256: "abc123",
+          from_state: "NONE",
+          to_state: "STORED",
+          actor: "owner_demo",
+          at: "2026-01-01T00:00:00Z",
+          detail: {},
+        },
+      ]);
+    vi.mocked(portalKbService.readVersionContent)
+      .mockRejectedValueOnce(new Error("Lỗi đọc nội dung"))
+      .mockResolvedValueOnce("# Nội dung FAQ đã khôi phục");
+
+    render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    // Metadata stays visible even though sub-fetches failed
+    expect(await screen.findByText("Thông tin chung")).toBeInTheDocument();
+    expect(await screen.findByText(/Lỗi tải phiên bản/)).toBeInTheDocument();
+    expect(screen.getByText(/Lỗi đọc nội dung/)).toBeInTheDocument();
+    expect(screen.getByText(/Lỗi tải audit/)).toBeInTheDocument();
+    expect(screen.queryByText("Chưa có bản ghi phiên bản")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chưa có sự kiện audit nào được ghi nhận.")).not.toBeInTheDocument();
+
+    const retryButtons = screen.getAllByRole("button", { name: "Thử lại" });
+    expect(retryButtons).toHaveLength(3);
+
+    // Retry versions only
+    fireEvent.click(retryButtons[0]);
+    expect(await screen.findByText("v1")).toBeInTheDocument();
+    expect(portalKbService.getDocument).toHaveBeenCalledTimes(1);
+    expect(portalKbService.listVersions).toHaveBeenCalledTimes(2);
+
+    // Retry content preview only
+    const remainingRetryAfterVersions = screen.getAllByRole("button", { name: "Thử lại" });
+    fireEvent.click(remainingRetryAfterVersions[0]);
+    expect(await screen.findByText("# Nội dung FAQ đã khôi phục")).toBeInTheDocument();
+    expect(portalKbService.readVersionContent).toHaveBeenCalledTimes(2);
+
+    // Retry audit events only
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(await screen.findByText("UPLOAD")).toBeInTheDocument();
+    expect(portalKbService.listAuditEvents).toHaveBeenCalledTimes(2);
+    expect(portalKbService.getDocument).toHaveBeenCalledTimes(1);
   });
 });

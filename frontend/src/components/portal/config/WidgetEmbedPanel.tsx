@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
 import { WidgetConfigView } from "@/types/portalConfig";
-import { Field, LoadingRow, Notice, Panel, copyText, inputClass } from "./shared";
+import { ErrorRetryState, Field, LoadingRow, Notice, Panel, copyText, inputClass } from "./shared";
 
 const DOMAIN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-";
 const MAX_DOMAINS = 20;
@@ -28,34 +28,48 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   const [newDomain, setNewDomain] = useState("");
   const [domainError, setDomainError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
   const [origin, setOrigin] = useState("");
   const [testDomain, setTestDomain] = useState("");
   const [testResult, setTestResult] = useState<{ allowed: boolean; detail: string } | null>(null);
   const domainInputId = useId();
   const domainErrorId = `${domainInputId}-error`;
+  const reqSeqRef = useRef(0);
 
   useEffect(() => setOrigin(window.location.origin), []);
 
-  useEffect(() => {
-    let cancelled = false;
+  const loadWidget = useCallback(async () => {
+    const reqId = ++reqSeqRef.current;
     setLoading(true);
     setNotice(null);
     setTestResult(null);
-    portalConfigService
-      .getWidget(workspaceId)
-      .then((w) => {
-        if (cancelled) return;
-        setCfg(w);
-        setDomains(w.allowed_domains);
-      })
-      .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const w = await portalConfigService.getWidget(workspaceId);
+      if (reqId !== reqSeqRef.current) return;
+      setCfg(w);
+      setDomains(w.allowed_domains);
+      setLoadError(null);
+    } catch (e: unknown) {
+      if (reqId !== reqSeqRef.current) return;
+      setLoadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === reqSeqRef.current) {
+        setLoading(false);
+      }
+    }
   }, [workspaceId]);
+
+  useEffect(() => {
+    setCfg(null);
+    setLoadError(null);
+    loadWidget();
+    return () => {
+      reqSeqRef.current += 1;
+    };
+  }, [loadWidget]);
 
   const snippet = useMemo(
     () =>
@@ -66,8 +80,17 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   );
   const dirty = cfg !== null && JSON.stringify(domains) !== JSON.stringify(cfg.allowed_domains);
 
-  if (loading) return <LoadingRow />;
-  if (!cfg) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
+  if (loading && !cfg && !loadError) return <LoadingRow />;
+  if (!cfg) {
+    return loadError ? (
+      <ErrorRetryState
+        title="Không thể tải cấu hình mã nhúng"
+        message={loadError}
+        onRetry={loadWidget}
+        retrying={loading}
+      />
+    ) : null;
+  }
 
   const addDomain = () => {
     const { domain, error } = normalizeDomain(newDomain);
@@ -111,9 +134,21 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   };
 
   const runTest = async () => {
+    if (testing) return;
     const { domain, error } = normalizeDomain(testDomain);
     if (error || !domain) return setTestResult({ allowed: false, detail: error ?? "Tên miền không hợp lệ" });
-    setTestResult(await portalConfigService.checkWidgetDomain(workspaceId, cfg.public_key, domain));
+    setTesting(true);
+    setTestResult(null);
+    try {
+      setTestResult(await portalConfigService.checkWidgetDomain(workspaceId, cfg.public_key, domain));
+    } catch (e: unknown) {
+      setTestResult({
+        allowed: false,
+        detail: e instanceof Error ? e.message : "Không thể kiểm tra tên miền. Vui lòng thử lại.",
+      });
+    } finally {
+      setTesting(false);
+    }
   };
 
   const previewUrl = `${origin}/widget?workspace_id=${encodeURIComponent(cfg.workspace_id)}&public_key=${encodeURIComponent(
@@ -228,8 +263,8 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
                     onChange={(e) => setTestDomain(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && runTest()}
                   />
-                  <Button variant="outline" onClick={runTest}>
-                    Kiểm tra
+                  <Button variant="outline" onClick={runTest} disabled={testing}>
+                    {testing ? "Đang kiểm tra..." : "Kiểm tra"}
                   </Button>
                 </div>
               )}

@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ToastItem, ToastStack } from "./ToastStack";
+import { ToastItem, ToastStack, appendToastCapped } from "./ToastStack";
 
 describe("ToastStack", () => {
   beforeEach(() => {
@@ -134,5 +134,45 @@ describe("ToastStack", () => {
     expect(icon).not.toBeNull();
     expect(icon?.getAttribute("class")).toContain("h-3.5");
     expect(icon?.getAttribute("class")).toContain("w-3.5");
+  });
+
+  it("keeps persistent error toasts visible until explicitly dismissed", () => {
+    const onDismiss = vi.fn();
+    render(
+      <ToastStack
+        toasts={[
+          {
+            id: "t-persist",
+            tone: "error",
+            message: "Tải tệp lỗi.pdf thất bại",
+            persistent: true,
+          },
+        ]}
+        onDismiss={onDismiss}
+      />
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(30000);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Tải tệp lỗi.pdf thất bại");
+
+    fireEvent.click(screen.getByRole("button", { name: "Đóng thông báo" }));
+    expect(onDismiss).toHaveBeenCalledWith("t-persist");
+  });
+
+  it("caps non-error toasts while keeping every error toast in the queue", () => {
+    let queue: ToastItem[] = [];
+    queue = appendToastCapped(queue, { id: "e1", tone: "error", message: "Lỗi 1", persistent: true });
+    queue = appendToastCapped(queue, { id: "s1", tone: "success", message: "OK 1" });
+    queue = appendToastCapped(queue, { id: "s2", tone: "success", message: "OK 2" });
+    queue = appendToastCapped(queue, { id: "e2", tone: "error", message: "Lỗi 2", persistent: true });
+    queue = appendToastCapped(queue, { id: "s3", tone: "success", message: "OK 3" });
+    queue = appendToastCapped(queue, { id: "s4", tone: "success", message: "OK 4" });
+    queue = appendToastCapped(queue, { id: "s5", tone: "info", message: "Info 5" });
+
+    expect(queue.filter((t) => t.tone === "error").map((t) => t.id)).toEqual(["e1", "e2"]);
+    expect(queue.filter((t) => t.tone !== "error").map((t) => t.id)).toEqual(["s3", "s4", "s5"]);
   });
 });

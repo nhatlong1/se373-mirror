@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalConfigService } from "@/services/portalConfigService";
 import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
-import { Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
+import { ErrorRetryState, Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
 
 function CheckList({ checks }: { checks: ConnectionCheck[] }) {
   return (
@@ -41,10 +41,12 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
   const [pageName, setPageName] = useState("");
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
   const [selfTest, setSelfTest] = useState<ConnectionCheck | null>(null);
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
+  const reqSeqRef = useRef(0);
 
   const apply = useCallback((v: FanpageView) => {
     setView(v);
@@ -53,23 +55,46 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
     setChecks(v.last_check_at ? { ok: Boolean(v.last_check_ok), at: v.last_check_at, list: v.last_checks } : null);
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
+  const loadFanpage = useCallback(async () => {
+    const reqId = ++reqSeqRef.current;
     setLoading(true);
     setNotice(null);
     setSelfTest(null);
-    portalConfigService
-      .getFanpage(workspaceId)
-      .then((v) => !cancelled && apply(v))
-      .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const v = await portalConfigService.getFanpage(workspaceId);
+      if (reqId !== reqSeqRef.current) return;
+      apply(v);
+      setLoadError(null);
+    } catch (e: unknown) {
+      if (reqId !== reqSeqRef.current) return;
+      setLoadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === reqSeqRef.current) {
+        setLoading(false);
+      }
+    }
   }, [workspaceId, apply]);
 
-  if (loading) return <LoadingRow />;
-  if (!view) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
+  useEffect(() => {
+    setView(null);
+    setLoadError(null);
+    loadFanpage();
+    return () => {
+      reqSeqRef.current += 1;
+    };
+  }, [loadFanpage]);
+
+  if (loading && !view && !loadError) return <LoadingRow />;
+  if (!view) {
+    return loadError ? (
+      <ErrorRetryState
+        title="Không thể tải cấu hình fanpage"
+        message={loadError}
+        onRetry={loadFanpage}
+        retrying={loading}
+      />
+    ) : null;
+  }
 
   const run = async (name: string, fn: () => Promise<void>) => {
     setBusy(name);
@@ -229,7 +254,14 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
                     variant="outline"
                     size="sm"
                     disabled={!view.callback_url}
-                    onClick={async () => view.callback_url && (await copyText(view.callback_url))}
+                    onClick={async () => {
+                      if (!view.callback_url) return;
+                      setNotice(
+                        (await copyText(view.callback_url))
+                          ? { kind: "success", text: "Đã copy Callback URL." }
+                          : { kind: "error", text: "Trình duyệt chặn copy, hãy bôi đen và copy thủ công." }
+                      );
+                    }}
                   >
                     Copy
                   </Button>
