@@ -11,9 +11,12 @@ import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { cn } from "@/utils";
 
+type RevokeMode = "others" | "all";
+
 interface SessionsPanelProps {
   onNotify?: (tone: "success" | "error", message: string) => void;
   onSessionRevoked?: () => void;
+  onCurrentSessionRevoked?: () => void | Promise<void>;
 }
 
 function formatSessionDate(value: string): string {
@@ -25,12 +28,16 @@ function formatSessionDate(value: string): string {
   });
 }
 
-/** Lists the account's active sessions and lets the user revoke the other devices. */
-export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps) {
+/** Lists the account's active sessions and lets the user revoke other or all devices. */
+export function SessionsPanel({
+  onNotify,
+  onSessionRevoked,
+  onCurrentSessionRevoked,
+}: SessionsPanelProps) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmMode, setConfirmMode] = useState<RevokeMode | null>(null);
   const [revoking, setRevoking] = useState(false);
 
   const load = useCallback(async () => {
@@ -67,15 +74,25 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
   }, []);
 
   const handleRevoke = async () => {
+    if (!confirmMode) return;
+    const keepCurrent = confirmMode === "others";
     setRevoking(true);
     try {
-      const result = await authService.revokeOtherSessions(true);
+      const result = await authService.revokeOtherSessions(keepCurrent);
+      if (!keepCurrent) {
+        authService.clearSession();
+        onNotify?.("success", SESSION_UI_TEXT.SUCCESS_ALL);
+        onSessionRevoked?.();
+        setConfirmMode(null);
+        await onCurrentSessionRevoked?.();
+        return;
+      }
       onNotify?.(
         "success",
         result.revoked_count > 0 ? SESSION_UI_TEXT.SUCCESS : SESSION_UI_TEXT.REVOKED_NONE
       );
       onSessionRevoked?.();
-      setConfirming(false);
+      setConfirmMode(null);
       await load();
     } catch (err: unknown) {
       onNotify?.(
@@ -190,10 +207,12 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
 
       {!loading && !error && sessions.length > 0 && (
         <div className="border-t border-edgeHair pt-3">
-          {confirming ? (
+          {confirmMode !== null ? (
             <div className="space-y-2.5 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.06] p-3">
               <p className="text-[11.5px] leading-relaxed text-ink">
-                {SESSION_UI_TEXT.CONFIRM_PROMPT}
+                {confirmMode === "all"
+                  ? SESSION_UI_TEXT.CONFIRM_ALL_PROMPT
+                  : SESSION_UI_TEXT.CONFIRM_PROMPT}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -209,7 +228,7 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => setConfirming(false)}
+                  onClick={() => setConfirmMode(null)}
                   disabled={revoking}
                 >
                   {SESSION_UI_TEXT.CANCEL}
@@ -217,15 +236,26 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
               </div>
             </div>
           ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="danger"
-              onClick={() => setConfirming(true)}
-              className="w-full"
-            >
-              {SESSION_UI_TEXT.REVOKE_OTHERS}
-            </Button>
+            <div className="flex flex-col gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setConfirmMode("others")}
+                className="w-full"
+              >
+                {SESSION_UI_TEXT.REVOKE_OTHERS}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="danger"
+                onClick={() => setConfirmMode("all")}
+                className="w-full"
+              >
+                {SESSION_UI_TEXT.REVOKE_ALL}
+              </Button>
+            </div>
           )}
         </div>
       )}

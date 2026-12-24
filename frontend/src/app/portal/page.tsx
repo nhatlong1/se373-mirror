@@ -286,11 +286,13 @@ function PortalPageContent() {
     setAuthInitialized(true);
     const user = authService.getCurrentUser();
     const token = authService.getToken();
-    if (user && token) {
-      if (user.role === "staff") {
+    if (token) {
+      if (user?.role === "staff") {
         setStaffRedirectPending(true);
       } else {
-        setCurrentUser(user);
+        if (user) {
+          setCurrentUser(user);
+        }
         setShouldFetchInitialWorkspaces(true);
       }
     } else {
@@ -300,17 +302,25 @@ function PortalPageContent() {
     }
   }
 
-  // Initialize Auth workspaces or redirect staff from persisted session
+  // Initialize live user profile + workspaces or redirect staff from persisted session
   useEffect(() => {
     if (staffRedirectPending) {
       router.replace("/staff/inbox");
       return;
     }
     if (!shouldFetchInitialWorkspaces) return;
+    let cancelled = false;
+    let redirected = false;
     const storedWs = authService.getActiveWorkspaceId();
-    authService
-      .getWorkspaces()
-      .then((wsList) => {
+    Promise.all([authService.getMe(), authService.getWorkspaces()])
+      .then(([liveUser, wsList]) => {
+        if (cancelled) return;
+        setCurrentUser(liveUser);
+        if (liveUser.role === "staff") {
+          redirected = true;
+          router.replace("/staff/inbox");
+          return;
+        }
         setWorkspaces(wsList);
         if (wsList.length === 0) {
           setActiveWorkspaceId("");
@@ -322,13 +332,21 @@ function PortalPageContent() {
         }
       })
       .catch(() => {
+        if (cancelled) return;
         authService.clearSession();
         setCurrentUser(null);
         setWorkspaces([]);
         setActiveWorkspaceId("");
         openAuthModal("login");
       })
-      .finally(() => setIsAuthReady(true));
+      .finally(() => {
+        if (!cancelled && !redirected) {
+          setIsAuthReady(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [staffRedirectPending, shouldFetchInitialWorkspaces, openAuthModal, router]);
 
   // Fetch documents & hydrate persisted last_error only for has_error STORED documents via bounded batch endpoint

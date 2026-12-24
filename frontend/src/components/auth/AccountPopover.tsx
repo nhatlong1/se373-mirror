@@ -151,7 +151,11 @@ export function AccountPopover({
 
           {/* Zone 2 — scrollable body */}
           <div className="bizcare-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
-            <SessionsPanel onNotify={onNotify} onSessionRevoked={onSessionRevoked} />
+            <SessionsPanel
+              onNotify={onNotify}
+              onSessionRevoked={onSessionRevoked}
+              onCurrentSessionRevoked={onLogout}
+            />
           </div>
 
           {/* Zone 3 — sticky footer */}

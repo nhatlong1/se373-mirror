@@ -7,11 +7,14 @@ import { portalConfigService } from "@/services/portalConfigService";
 import { portalKbService, SubscribeEventsOptions } from "@/services/portalKbService";
 import { OperationEvent } from "@/types/portal";
 
+const mockReplace = vi.fn();
+const mockRouter = {
+  replace: mockReplace,
+  push: vi.fn(),
+};
+
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({
-    replace: vi.fn(),
-    push: vi.fn(),
-  }),
+  useRouter: () => mockRouter,
 }));
 
 vi.mock("@/services/authService", () => ({
@@ -20,6 +23,7 @@ vi.mock("@/services/authService", () => ({
     getToken: vi.fn(),
     getActiveWorkspaceId: vi.fn(),
     setActiveWorkspaceId: vi.fn(),
+    getMe: vi.fn(),
     getWorkspaces: vi.fn(),
     clearSession: vi.fn(),
     logout: vi.fn(),
@@ -65,6 +69,7 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     });
     vi.mocked(authService.getToken).mockReturnValue("token-123");
     vi.mocked(authService.getActiveWorkspaceId).mockReturnValue("ws-1");
+    vi.mocked(authService.getMe).mockImplementation(async () => authService.getCurrentUser()!);
     vi.mocked(authService.getWorkspaces).mockResolvedValue([
       {
         workspace_id: "ws-1",
@@ -625,6 +630,7 @@ describe("PortalPage unsaved-changes guard and sticky save bar", () => {
     });
     vi.mocked(authService.getToken).mockReturnValue("token-123");
     vi.mocked(authService.getActiveWorkspaceId).mockReturnValue("ws-1");
+    vi.mocked(authService.getMe).mockImplementation(async () => authService.getCurrentUser()!);
     vi.mocked(authService.getWorkspaces).mockResolvedValue([
       {
         workspace_id: "ws-1",
@@ -764,5 +770,105 @@ describe("PortalPage unsaved-changes guard and sticky save bar", () => {
       expect(wsSelect).toHaveValue("ws-2");
     });
     expect(authService.setActiveWorkspaceId).toHaveBeenCalledWith("ws-2");
+  });
+});
+
+describe("PortalPage startup profile hydration via authService.getMe()", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.history.replaceState(null, "", "/portal");
+    vi.mocked(authService.getToken).mockReturnValue("token-123");
+    vi.mocked(authService.getActiveWorkspaceId).mockReturnValue("ws-1");
+    vi.mocked(authService.getCurrentUser).mockReturnValue({
+      user_id: "u-owner",
+      username: "owner_demo",
+      email: "owner@example.com",
+      full_name: "Stale Cached Owner",
+      role: "owner",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(authService.getWorkspaces).mockResolvedValue([
+      {
+        workspace_id: "ws-1",
+        name: "Workspace 1",
+        owner_id: "u-owner",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(portalKbService.listDocuments).mockResolvedValue({
+      workspace_id: "ws-1",
+      updated_at: "2026-01-01T00:00:00Z",
+      documents: [],
+    });
+    vi.mocked(portalKbService.subscribeWorkspaceEvents).mockImplementation(
+      () => new Promise<void>(() => {})
+    );
+  });
+
+  it("refreshes stale cached user profile with live getMe() response on mount", async () => {
+    vi.mocked(authService.getMe).mockResolvedValueOnce({
+      user_id: "u-owner",
+      username: "owner_demo",
+      email: "owner@example.com",
+      full_name: "Live Hydrated Owner",
+      role: "owner",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<PortalPage />);
+
+    expect(
+      await screen.findByRole("button", { name: /Live Hydrated Owner/i })
+    ).toBeInTheDocument();
+    expect(authService.getMe).toHaveBeenCalledTimes(1);
+  });
+
+  it("redirects to /staff/inbox when live getMe() returns a staff user", async () => {
+    vi.mocked(authService.getMe).mockResolvedValueOnce({
+      user_id: "u-staff",
+      username: "staff_lan",
+      email: "lan@example.com",
+      full_name: "Lan Staff",
+      role: "staff",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(<PortalPage />);
+
+    await waitFor(() => {
+      expect(mockReplace).toHaveBeenCalledWith("/staff/inbox");
+    });
+  });
+
+  it("clears stale session and opens login modal when getMe() rejects", async () => {
+    vi.mocked(authService.getMe).mockRejectedValueOnce(new Error("Unauthorized"));
+
+    render(<PortalPage />);
+
+    await waitFor(() => {
+      expect(authService.clearSession).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("ignores late getMe() rejection after unmount without clearing session", async () => {
+    let rejectMe: ((err: Error) => void) | undefined;
+    vi.mocked(authService.getMe).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectMe = reject;
+        })
+    );
+
+    const { unmount } = render(<PortalPage />);
+    unmount();
+
+    await act(async () => {
+      rejectMe?.(new Error("Late rejection"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(authService.clearSession).not.toHaveBeenCalled();
   });
 });
