@@ -16,6 +16,7 @@ import {
   getSlidingTabPanelId,
 } from "@/components/ui/SlidingTabs";
 import { UI_LABELS } from "@/config/constants";
+import { getUserRoleLabel } from "@/config/portalLabels";
 import {
   DEMO_ACCOUNTS,
   getDemoAccountPassword,
@@ -149,7 +150,7 @@ export function AuthModal({
         throw new Error("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.");
       }
       const res = await authService.login(loginUsername, loginPassword);
-      setSuccessMsg(`Đăng nhập thành công với vai trò: ${res.user.role.toUpperCase()}`);
+      setSuccessMsg(`Đăng nhập thành công với vai trò: ${getUserRoleLabel(res.user.role)}`);
       onAuthSuccess(res.user, res.workspaces);
       setTimeout(() => {
         onClose();
@@ -182,7 +183,7 @@ export function AuthModal({
         regWsName || undefined,
         regWsId || undefined
       );
-      setSuccessMsg(`Đăng ký tài khoản thành công! Quyền: ${res.user.role}`);
+      setSuccessMsg(`Đăng ký tài khoản thành công! Vai trò: ${getUserRoleLabel(res.user.role)}`);
       onAuthSuccess(res.user, res.workspaces);
       setTimeout(() => {
         onClose();
@@ -205,7 +206,7 @@ export function AuthModal({
         throw new Error("Tên workspace không được để trống.");
       }
       if (slug.length < 3 || slug.length > 60) {
-        throw new Error("Mã workspace (slug) phải dài 3-60 ký tự chữ thường, số hoặc dấu gạch ngang.");
+        throw new Error("Mã định danh doanh nghiệp phải dài 3-60 ký tự chữ thường, số hoặc dấu gạch ngang.");
       }
       const newWs = await authService.createWorkspace(
         slug,
@@ -311,8 +312,8 @@ export function AuthModal({
                 <p className="truncate font-semibold text-ink">
                   {currentUser.full_name || currentUser.username}
                 </p>
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-accent-ink">
-                  {currentUser.role}
+                <span className="text-[10px] font-semibold tracking-wide text-accent-ink">
+                  {getUserRoleLabel(currentUser.role)}
                 </span>
               </div>
             </div>
@@ -403,7 +404,7 @@ export function AuthModal({
                         </div>
                       </div>
                       <span className="shrink-0 rounded-full border border-edgeHair bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-soft">
-                        {acc.role === "owner" ? "Owner" : "Staff"}
+                        {getUserRoleLabel(acc.role)}
                       </span>
                     </button>
                   ))}
@@ -417,7 +418,7 @@ export function AuthModal({
         {tab === "register" && (
           <form onSubmit={handleRegister} className="space-y-3 text-sm">
             <p className="rounded-lg border border-edgeHair bg-surface-subtle px-3 py-2 text-[11px] leading-relaxed text-ink-soft">
-              Đăng ký tại đây tạo tài khoản <strong className="font-semibold text-ink">Chủ doanh nghiệp (Owner)</strong>. Tài khoản nhân viên CSKH được tạo trong mục <strong className="font-semibold text-ink">Nhân viên</strong> sau khi đăng nhập.
+              Đăng ký tại đây tạo tài khoản <strong className="font-semibold text-ink">Chủ doanh nghiệp</strong>. Tài khoản nhân viên CSKH được tạo trong mục <strong className="font-semibold text-ink">Nhân viên</strong> sau khi đăng nhập.
             </p>
 
             <div>
@@ -501,7 +502,7 @@ export function AuthModal({
               </div>
               <div>
                 <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                  Mã Workspace (Slug)
+                  Mã định danh doanh nghiệp
                 </label>
                 <input
                   id="portal-reg-ws-id"
@@ -550,7 +551,7 @@ export function AuthModal({
             </div>
             <div>
               <label htmlFor="portal-new-ws-id" className="mb-1 block text-xs font-semibold text-ink-soft">
-                Mã Workspace (Slug chữ thường &amp; gạch ngang) *
+                Mã định danh doanh nghiệp (chữ thường &amp; gạch ngang) *
               </label>
               <input
                 id="portal-new-ws-id"

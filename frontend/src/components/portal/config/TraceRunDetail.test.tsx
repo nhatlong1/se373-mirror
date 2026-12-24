@@ -141,19 +141,26 @@ describe("TraceRunDetail — chi tiết từng bước (Portal > Tiến trình)"
     expect(screen.getByText(/→ Rẽ sang: Tra cứu & tạo ticket/)).toBeInTheDocument();
   });
 
-  it("shows RAG query, rank, cosine, quote setting and source link", () => {
+  it("shows RAG query, rank, similarity, quote setting and source link", () => {
     render(<TraceRunDetail detail={stepDetail} />);
     expect(screen.getByText("giờ mở cửa")).toBeInTheDocument();
     expect(screen.getByText("#1")).toBeInTheDocument();
     expect(screen.getByText("0.81")).toBeInTheDocument();
+    expect(screen.getByText("Độ tương đồng")).toBeInTheDocument();
+    expect(screen.queryByText("Cosine")).not.toBeInTheDocument();
     expect(screen.getByText("ẩn")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Giờ mở cửa" })).toHaveAttribute("href", "https://example.com/gio");
   });
 
-  it("highlights a failing tool with its result status and retries", () => {
+  it("highlights a failing tool with Vietnamese status and folds raw status and JSON behind Chi tiết kỹ thuật", () => {
     render(<TraceRunDetail detail={stepDetail} />);
-    expect(screen.getByText("api_unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Hệ thống tạm gián đoạn")).toBeInTheDocument();
     expect(screen.getByText("gọi lại 2 lần")).toBeInTheDocument();
+    expect(screen.queryByText("api_unavailable")).not.toBeInTheDocument();
+
+    const techToggle = screen.getByRole("button", { name: /Chi tiết kỹ thuật/i });
+    fireEvent.click(techToggle);
+    expect(screen.getByText("api_unavailable")).toBeInTheDocument();
   });
 
   it("compares the draft before and after the reviewer", () => {

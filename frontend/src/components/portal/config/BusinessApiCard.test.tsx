@@ -50,7 +50,7 @@ describe("BusinessApiCard — generic tools", () => {
     vi.restoreAllMocks();
   });
 
-  it("lists every generic tool with its state, reason and the unsupported note", () => {
+  it("lists every generic tool with Vietnamese labels and folds endpoints into Chi tiết kỹ thuật", () => {
     const tools = [
       tool("get_order", "Tra cứu đơn"),
       tool("create_booking", "Đặt lịch", { capability: "booking", write: true }),
@@ -59,17 +59,41 @@ describe("BusinessApiCard — generic tools", () => {
         ...off("not_declared", "/meta chưa khai báo nhóm stock (tồn kho)"),
       }),
     ];
-    render(<BusinessApiCard workspaceId={WS} view={view(tools)} onViewChange={() => {}} onSynced={async () => {}} />);
+    render(
+      <BusinessApiCard
+        workspaceId={WS}
+        view={view(tools, {
+          capabilities: {
+            has_order: true,
+            has_booking: true,
+            has_stock: false,
+            request_types: [],
+            enabled_tools: ["get_order", "create_booking"],
+            booking_extra_fields: [{ name: "party_size", label: "Số người", type: "int", required: true }],
+          },
+        })}
+        onViewChange={() => {}}
+        onSynced={async () => {}}
+      />
+    );
 
-    expect(screen.getByText("Generic tools (Contract v1.0)")).toBeInTheDocument();
+    expect(screen.getByText("Tính năng nghiệp vụ hỗ trợ")).toBeInTheDocument();
+    expect(screen.queryByText("Generic tools (Contract v1.0)")).not.toBeInTheDocument();
+    expect(screen.queryByText(/127\.0\.0\.1:8010/)).not.toBeInTheDocument();
     expect(screen.getByText("2/3 đang bật")).toBeInTheDocument();
     expect(row("get_order").getByText("Tra cứu đơn")).toBeInTheDocument();
     expect(row("get_order").getByText("Đang bật")).toBeInTheDocument();
-    expect(row("get_order").getByText("POST /get_order")).toBeInTheDocument();
+    expect(row("get_order").queryByText("POST /get_order")).not.toBeInTheDocument();
     expect(row("create_booking").getByText(/chỉ chạy sau khi khách xác nhận/)).toBeInTheDocument();
-    expect(row("check_stock").getByText("Chưa implement")).toBeInTheDocument();
+    expect(row("check_stock").getByText("Chưa hỗ trợ")).toBeInTheDocument();
     expect(row("check_stock").getByText("/meta chưa khai báo nhóm stock (tồn kho)")).toBeInTheDocument();
     expect(screen.getByText(/gợi ý tạo ticket/)).toBeInTheDocument();
+    expect(screen.queryByText(/party_size · int/)).not.toBeInTheDocument();
+
+    // Expand Chi tiết kỹ thuật disclosures to reveal raw endpoints and schema types
+    screen.getAllByRole("button", { name: /Chi tiết kỹ thuật/i }).forEach((btn) => fireEvent.click(btn));
+    expect(screen.getByText("POST /get_order")).toBeInTheDocument();
+    expect(screen.getByText(/party_size · int/)).toBeInTheDocument();
   });
 
   it("hides the unsupported note when every tool is on", () => {
@@ -85,7 +109,7 @@ describe("BusinessApiCard — generic tools", () => {
     expect(screen.queryByText(/gợi ý tạo ticket/)).not.toBeInTheDocument();
   });
 
-  it("refreshes the list right after “Kiểm tra & Đồng bộ /meta”", async () => {
+  it("refreshes the list right after “Kiểm tra & Đồng bộ”", async () => {
     const pending = [
       tool("get_order", "Tra cứu đơn", off("not_synced", "Đã lưu địa chỉ nhưng chưa đồng bộ /meta")),
       tool("list_products", "Danh mục & giá sản phẩm", {
@@ -108,7 +132,7 @@ describe("BusinessApiCard — generic tools", () => {
 
     render(<Harness initial={view(pending, { meta_synced: false })} onSynced={onSynced} />);
     expect(screen.getByText("0/2 đang bật")).toBeInTheDocument();
-    expect(row("list_products").getByText("Chưa implement")).toBeInTheDocument();
+    expect(row("list_products").getByText("Chưa hỗ trợ")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Kiểm tra & Đồng bộ/ }));
 
@@ -120,6 +144,6 @@ describe("BusinessApiCard — generic tools", () => {
 
   it("falls back to FAQ & Ticket wording when the backend sends no tool list", () => {
     render(<BusinessApiCard workspaceId={WS} view={view([])} onViewChange={() => {}} onSynced={async () => {}} />);
-    expect(screen.getByText(/Chưa bật tool nghiệp vụ/)).toBeInTheDocument();
+    expect(screen.getByText(/Chưa bật tính năng nghiệp vụ/)).toBeInTheDocument();
   });
 });

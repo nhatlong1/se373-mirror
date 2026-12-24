@@ -5,6 +5,12 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { Button } from "@/components/ui/Button";
+import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
+import {
+  getReviewIntentLabel,
+  getReviewReasonLabel,
+  getReviewStatusLabel,
+} from "@/config/portalLabels";
 import { staffReviewService } from "@/services/staffReviewService";
 import { ReviewDecision, ReviewStatus, StaffReview } from "@/types/staffReview";
 import { cn } from "@/utils";
@@ -17,13 +23,6 @@ export interface StaffReviewsPanelProps {
 }
 
 type ReviewFilter = "pending" | "all";
-
-const STATUS_LABEL: Record<ReviewStatus, string> = {
-  pending: "Chờ duyệt",
-  approved: "Đã duyệt",
-  edited: "Đã sửa",
-  rejected: "Từ chối",
-};
 
 const STATUS_STYLE: Record<ReviewStatus, string> = {
   pending: "border-status-high/30 bg-status-high/10 text-status-high",
@@ -254,29 +253,31 @@ export function StaffReviewsPanel({
           />
         ) : (
           <section className="space-y-4">
-            {visibleItems.map((r) => {
+            {visibleItems.map((r, index) => {
               const pending = r.status === "pending";
               const safeReviewId = r.review_id.replace(/\s+/g, "-");
               const draftId = `${baseId}-draft-${safeReviewId}`;
               const hintId = `${baseId}-hint-${safeReviewId}`;
+              const reasonLabel = getReviewReasonLabel(r.reason);
+              const intentLabel = r.intent ? getReviewIntentLabel(r.intent) : null;
               return (
                 <article key={r.review_id} className={CARD}>
                   <div className="flex flex-wrap items-center gap-2 border-b border-edgeHair px-5 py-3">
-                    <span className="font-mono text-[11px] font-semibold text-ink-soft">
-                      {r.review_id}
+                    <span className="text-xs font-semibold text-ink">
+                      Yêu cầu duyệt #{pageStart + index + 1}
                     </span>
                     <span className="rounded-full border border-status-high/30 bg-status-high/10 px-2 py-0.5 text-[10px] font-semibold text-status-high">
-                      {r.reason}
+                      {reasonLabel}
                     </span>
-                    {r.intent && (
+                    {intentLabel && intentLabel !== reasonLabel && (
                       <span className="rounded-full border border-edgeHair bg-surface-subtle px-2 py-0.5 text-[10px] font-medium text-ink-soft">
-                        {r.intent}
+                        {intentLabel}
                       </span>
                     )}
                     <span
                       className={`ml-auto rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${STATUS_STYLE[r.status]}`}
                     >
-                      {STATUS_LABEL[r.status]}
+                      {getReviewStatusLabel(r.status)}
                     </span>
                   </div>
 
@@ -288,10 +289,32 @@ export function StaffReviewsPanel({
                       <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-ink">
                         {r.customer_message}
                       </p>
-                      <p className="mt-1.5 font-mono text-[10px] text-ink-mute">
-                        Phiên {r.session_id}
-                      </p>
                     </div>
+
+                    <TechnicalDetailsDisclosure>
+                      <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <dt className="text-ink-mute">Mã yêu cầu duyệt (review_id)</dt>
+                          <dd className="break-all font-mono text-ink">{r.review_id}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-ink-mute">Mã phiên hội thoại (session_id)</dt>
+                          <dd className="break-all font-mono text-ink">{r.session_id}</dd>
+                        </div>
+                        {r.run_id && (
+                          <div>
+                            <dt className="text-ink-mute">Mã lượt xử lý (run_id)</dt>
+                            <dd className="break-all font-mono text-ink">{r.run_id}</dd>
+                          </div>
+                        )}
+                        {r.intent && (
+                          <div>
+                            <dt className="text-ink-mute">Mã ý định (intent)</dt>
+                            <dd className="font-mono text-ink">{r.intent}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    </TechnicalDetailsDisclosure>
 
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-1">
