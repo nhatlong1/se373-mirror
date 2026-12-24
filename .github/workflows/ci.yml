@@ -5,6 +5,10 @@ on:
     branches: [staging, main]
   pull_request:
 
+# Default to read-only token; future publishing jobs must request write scopes at the job level only.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
