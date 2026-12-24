@@ -107,7 +107,7 @@ export function StateActionControls({
                       : `Không thể chuyển từ "${STATUS_LABELS_VI[currentStatus]}" sang "${STATUS_LABELS_VI[action.status]}"`
                   }
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
                     !isAllowed
                       ? "cursor-not-allowed border-transparent bg-surface-subtle/50 text-ink-mute/55"
                       : isSelected
@@ -133,7 +133,7 @@ export function StateActionControls({
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Ghi chú chuyển trạng thái (tuỳ chọn)…"
-            className="w-full resize-y rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/15"
+            className="w-full resize-y rounded-lg border border-edgeControl bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -146,7 +146,7 @@ export function StateActionControls({
                 type="checkbox"
                 checked={notifyCustomer}
                 onChange={(e) => setNotifyCustomer(e.target.checked)}
-                className="h-3.5 w-3.5 cursor-pointer rounded border-edgeStrong accent-accent focus-visible:ring-2 focus-visible:ring-accent/35"
+                className="h-3.5 w-3.5 cursor-pointer rounded border-edgeStrong accent-accent bizcare-focus"
               />
               Báo cho khách biết về thay đổi này
             </label>
@@ -156,7 +156,7 @@ export function StateActionControls({
               disabled={!selectedTarget || isSubmitting}
               onClick={handleExecute}
               className={cn(
-                "h-8 rounded-md px-3.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
+                "h-8 rounded-md px-3.5 text-[12.5px] font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
                 selectedTarget && !isSubmitting
                   ? "cursor-pointer bg-accent text-[color:var(--on-accent)] hover:bg-accent-hover"
                   : "cursor-not-allowed bg-surface-subtle text-ink-mute"

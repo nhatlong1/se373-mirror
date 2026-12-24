@@ -70,7 +70,7 @@ export function QuickReplies({
                 <button
                   type="button"
                   onClick={() => setNavStack((prev) => prev.slice(0, -1))}
-                  className="rounded-full border border-[var(--w-border-input)] px-2 py-0.5 text-[10px] font-semibold text-[var(--w-ink-mute)] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--w-accent-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+                  className="rounded-full border border-[var(--w-border-input)] px-2 py-0.5 text-[10px] font-semibold text-[var(--w-ink-mute)] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
                 >
                   ← Quay lại
                 </button>
@@ -86,7 +86,7 @@ export function QuickReplies({
                 setNavStack([]);
               }}
               aria-label="Đóng menu"
-              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--w-ink-mute)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--w-ink-mute)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
             >
               <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
             </button>
@@ -100,7 +100,7 @@ export function QuickReplies({
                 role="menuitem"
                 disabled={disabled}
                 onClick={() => handleMenuItemClick(item)}
-                className="flex w-full items-center justify-between gap-3 border-b border-[var(--w-border-menu-item)] px-4 py-2.5 text-left last:border-b-0 motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[color:var(--widget-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex w-full items-center justify-between gap-3 border-b border-[var(--w-border-menu-item)] px-4 py-2.5 text-left last:border-b-0 motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] bizcare-widget-focus-inset disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <span className="min-w-0">
                   <span className="block truncate text-[12.5px] font-semibold text-[var(--w-ink-item)]">

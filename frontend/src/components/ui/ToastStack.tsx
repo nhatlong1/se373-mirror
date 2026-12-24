@@ -15,12 +15,12 @@ export interface ToastItem {
 
 const TONE_STYLES: Record<ToastTone, string> = {
   success:
-    "border-accent/30 bg-surface text-accent",
+    "border-accent/30 bg-surface text-accent-ink",
   error:
     "border-status-urgent/30 bg-surface text-status-urgent",
   warning:
     "border-status-high/30 bg-surface text-status-high",
-  info: "border-accent/30 bg-surface text-accent",
+  info: "border-accent/30 bg-surface text-accent-ink",
 };
 
 function ToastIcon({ tone }: { tone: ToastTone }) {
@@ -159,7 +159,7 @@ export function Toast({
         type="button"
         onClick={() => onDismiss(toast.id)}
         aria-label={UI_LABELS.CLOSE_NOTICE}
-        className="cursor-pointer rounded-md p-0.5 opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+        className="cursor-pointer rounded-md p-0.5 opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 bizcare-focus"
       >
         <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
       </button>

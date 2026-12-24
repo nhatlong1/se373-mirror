@@ -116,7 +116,7 @@ export function ChatInput({
                   onClick={() => onRemoveQueued(item.id)}
                   aria-label={`Bỏ câu hỏi đang chờ: ${item.text}`}
                   title="Bỏ khỏi hàng đợi"
-                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--w-ink-faint)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--w-ink-faint)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
                 >
                   <X className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
                 </button>
@@ -142,10 +142,10 @@ export function ChatInput({
           style={{ height: `${MIN_TEXTAREA_HEIGHT_PX}px` }}
           className={cn(
             "min-w-0 max-h-[120px] flex-1 resize-none overflow-hidden whitespace-pre-wrap break-words",
-            "rounded-[22px] border border-[var(--w-border-input)] bg-[var(--w-surface)] px-4 py-2.5 text-[15px] leading-[1.35] text-[var(--w-ink)] outline-none",
+            "rounded-[22px] border border-[var(--w-border-input)] bg-[var(--w-surface)] px-4 py-2.5 text-[15px] leading-[1.35] text-[var(--w-ink)] bizcare-widget-focus",
             "placeholder:text-[var(--w-ink-placeholder)]",
             "motion-safe:transition-[border-color,box-shadow,background-color] motion-safe:duration-200",
-            "hover:border-[var(--w-border-input-hover)] focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]",
+            "hover:border-[var(--w-border-input-hover)] focus-visible:border-[color:var(--widget-accent)]",
             "disabled:cursor-not-allowed disabled:opacity-50"
           )}
         />
@@ -161,7 +161,7 @@ export function ChatInput({
               "border border-[var(--w-border-strong)] bg-[var(--w-surface-stop)] text-[var(--w-ink-soft)]",
               "motion-safe:transition-colors motion-safe:duration-200",
               "hover:bg-[var(--w-surface-stop-hover)] hover:text-[var(--w-ink)] active:scale-95",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+              "bizcare-widget-focus"
             )}
           >
             <span aria-hidden="true" className="text-[12px] leading-none">

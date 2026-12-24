@@ -179,7 +179,7 @@ function StepItem({
         type="button"
         onClick={() => hasBody && setOpen(!open)}
         aria-expanded={hasBody ? open : undefined}
-        className="grid w-full grid-cols-[1rem_1.5rem_minmax(0,1fr)_7rem_4.5rem] items-center gap-2 px-2 py-1.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+        className="grid w-full grid-cols-[1rem_1.5rem_minmax(0,1fr)_7rem_4.5rem] items-center gap-2 px-2 py-1.5 text-left text-xs bizcare-focus"
       >
         <span className="text-ink-mute">{hasBody ? (open ? "▾" : "▸") : ""}</span>
         <span className="text-ink-mute tabular-nums">{index}.</span>
@@ -240,7 +240,7 @@ export function JsonBlock({ value, max = 600 }: { value: unknown; max?: number }
       </pre>
       {long && (
         <button
-          className="mt-1 cursor-pointer rounded text-[11px] font-medium text-accent-ink hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="mt-1 cursor-pointer rounded text-[11px] font-medium text-accent-ink hover:text-accent-hover hover:underline bizcare-focus"
           onClick={() => setFull(!full)}
         >
           {full ? "Thu gọn" : "Xem đầy đủ"}
@@ -273,7 +273,7 @@ function ToolCallCard({ call }: { call: TraceToolCall }) {
   const [open, setOpen] = useState(failed);
   return (
     <div className="rounded-lg border border-edgeHair">
-      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" aria-expanded={open}>
+      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle bizcare-focus" aria-expanded={open}>
         <span className="text-ink-mute">{open ? "▾" : "▸"}</span>
         <span className="font-semibold text-ink" title={call.tool_name}>{toolLabel(call.tool_name)}</span>
         <StatusPill state={failed ? "fail" : "ok"} label={resultStatus ?? (failed ? "lỗi" : (call.status ?? "ok"))} />
@@ -594,7 +594,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
 
       <Section title="Dữ liệu gốc">
         <button
-          className="cursor-pointer rounded text-xs font-medium text-accent-ink hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="cursor-pointer rounded text-xs font-medium text-accent-ink hover:text-accent-hover hover:underline bizcare-focus"
           onClick={() => setShowRaw(!showRaw)}
         >
           {showRaw ? "Ẩn" : `Xem ${detail.raw.length} dòng dữ liệu gốc`}

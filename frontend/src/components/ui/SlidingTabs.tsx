@@ -108,7 +108,7 @@ export function SlidingTabs<T extends string>({
               className={cn(
                 "relative z-10 shrink-0 cursor-pointer whitespace-nowrap py-3 text-[13px] tracking-tight",
                 "motion-safe:transition-colors motion-safe:duration-150",
-                "focus-visible:outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-accent/40",
+                "bizcare-focus focus-visible:rounded-sm",
                 selected
                   ? "font-semibold text-ink"
                   : "font-medium text-ink-soft hover:text-ink"

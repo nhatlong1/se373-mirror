@@ -103,7 +103,7 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
           <button
             type="button"
             onClick={() => void load()}
-            className="mt-2 cursor-pointer rounded font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="mt-2 cursor-pointer rounded font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 bizcare-focus"
           >
             {SESSION_UI_TEXT.RETRY}
           </button>

@@ -167,7 +167,7 @@ export function StaffReviewsPanel({
                     aria-pressed={active}
                     onClick={() => setTab(filter.id)}
                     className={cn(
-                      "cursor-pointer rounded-md px-2.5 py-1 font-medium motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                      "cursor-pointer rounded-md px-2.5 py-1 font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
                       active ? "bg-surface text-ink shadow-lift" : "text-ink-mute hover:text-ink"
                     )}
                   >
@@ -307,7 +307,7 @@ export function StaffReviewsPanel({
                             setDrafts((prev) => ({ ...prev, [r.review_id]: e.target.value }))
                           }
                           rows={5}
-                          className="mt-1.5 w-full resize-y rounded-lg border border-edgeHair bg-surface p-3 text-sm leading-relaxed text-ink outline-none motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/25"
+                          className="mt-1.5 w-full resize-y rounded-lg border border-edgeControl bg-surface p-3 text-sm leading-relaxed text-ink motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-ink-soft focus-visible:border-accent bizcare-focus"
                         />
                       ) : (
                         <p className="mt-1.5 whitespace-pre-wrap rounded-lg border border-edgeHair bg-surface-subtle/60 p-3 text-sm leading-relaxed text-ink-soft">

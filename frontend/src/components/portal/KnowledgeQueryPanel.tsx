@@ -14,7 +14,7 @@ import {
 } from "@/types/portal";
 
 const FIELD =
-  "w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30";
+  "w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus";
 const LABEL = "mb-1 block text-[11px] font-semibold text-ink-soft";
 
 function formatScore(value: number): string {
@@ -99,7 +99,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-left transition-colors hover:bg-surface-subtle/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
+        className="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-left transition-colors hover:bg-surface-subtle/60 bizcare-focus-inset"
       >
         <Search className="h-4 w-4 shrink-0 text-accent-ink" strokeWidth={1.8} aria-hidden="true" />
         <span className="text-sm font-semibold text-ink">Kiểm thử truy xuất</span>
@@ -193,7 +193,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
             <button
               type="button"
               onClick={() => setAdvanced((v) => !v)}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-accent-ink hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-accent-ink hover:underline bizcare-focus"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
               Tuỳ chọn nâng cao

@@ -785,7 +785,7 @@ export default function PortalPage() {
             <div className="flex min-w-0 items-center gap-3">
               <Link
                 href="/"
-                className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
+                className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-ink bizcare-focus focus-visible:rounded"
               >
                 <BizCareIcon className="h-6 w-6 shrink-0" />
                 <span className="truncate">BizCare</span>
@@ -814,7 +814,7 @@ export default function PortalPage() {
                     <select
                       value={activeWorkspaceId}
                       onChange={(e) => handleWorkspaceChange(e.target.value)}
-                      className="h-8 max-w-[13rem] cursor-pointer appearance-none rounded-lg border border-edgeHair bg-surface-subtle/60 py-1 pl-2.5 pr-8 text-[13px] font-medium text-ink hover:border-edgeStrong hover:bg-surface-subtle focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                      className="h-8 max-w-[13rem] cursor-pointer appearance-none rounded-lg border border-edgeControl bg-surface-subtle/60 py-1 pl-2.5 pr-8 text-[13px] font-medium text-ink hover:border-edgeStrong hover:bg-surface-subtle focus-visible:border-accent bizcare-focus"
                     >
                       {workspaces.map((ws) => (
                         <option key={ws.workspace_id} value={ws.workspace_id}>

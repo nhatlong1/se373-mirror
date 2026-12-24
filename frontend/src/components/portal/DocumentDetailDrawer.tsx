@@ -414,7 +414,7 @@ export function DocumentDetailDrawer({
                     setUrlSavedMsg(null);
                   }}
                   placeholder="https://website-cua-ban.vn/chinh-sach-doi-tra"
-                  className="min-w-0 flex-1 rounded-lg border border-edgeHair bg-surface px-3 py-1.5 text-xs text-ink placeholder:text-ink-mute focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                  className="min-w-0 flex-1 rounded-lg border border-edgeControl bg-surface px-3 py-1.5 text-xs text-ink placeholder:text-ink-mute focus-visible:border-accent bizcare-focus"
                 />
                 <div className="flex items-center gap-1.5">
                   <Button
@@ -482,7 +482,7 @@ export function DocumentDetailDrawer({
                   checked={showQuote}
                   disabled={savingShowQuote || savingUrl}
                   onChange={(e) => handleToggleShowQuote(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-edgeHair accent-accent disabled:cursor-not-allowed disabled:opacity-60"
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-edgeControl accent-accent disabled:cursor-not-allowed disabled:opacity-60"
                 />
               </div>
               {urlError && (
@@ -586,7 +586,7 @@ export function DocumentDetailDrawer({
                                 }}
                                 title={`Khôi phục phiên bản v${ver.version}`}
                                 aria-label={`Khôi phục phiên bản v${ver.version}`}
-                                className="inline-flex cursor-pointer items-center justify-end rounded p-1 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                                className="inline-flex cursor-pointer items-center justify-end rounded p-1 text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-accent-ink bizcare-focus"
                               >
                                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                               </button>
@@ -602,7 +602,7 @@ export function DocumentDetailDrawer({
                                 setSelectedVersion(ver.version);
                                 loadVersionContent(ver.version, displayDocId);
                               }}
-                              className="cursor-pointer rounded text-xs font-semibold text-accent-ink motion-safe:transition-colors motion-safe:duration-150 hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                              className="cursor-pointer rounded text-xs font-semibold text-accent-ink motion-safe:transition-colors motion-safe:duration-150 hover:text-accent-hover bizcare-focus"
                             >
                               {selectedVersion === ver.version
                                 ? "● Đang xem"
