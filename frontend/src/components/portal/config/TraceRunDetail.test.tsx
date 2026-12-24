@@ -2,7 +2,7 @@ import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { TraceRunDetail as Detail } from "@/types/portalConfig";
-import { TraceRunDetail } from "./TraceRunDetail";
+import { JsonBlock, TraceRunDetail } from "./TraceRunDetail";
 
 const detail: Detail = {
   summary: {
@@ -176,5 +176,34 @@ describe("TraceRunDetail — chi tiết từng bước (Portal > Tiến trình)"
         expect(th).toHaveAttribute("scope", "col");
       });
     });
+  });
+
+  it("sets type='button' and toggles aria-expanded on raw trace data and JsonBlock disclosures", () => {
+    render(<TraceRunDetail detail={{ ...detail, raw: [{ event: "start" }] }} />);
+
+    const rawToggle = screen.getByRole("button", { name: /Xem 1 dòng dữ liệu gốc/i });
+    expect(rawToggle).toHaveAttribute("type", "button");
+    expect(rawToggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(rawToggle);
+    expect(rawToggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(rawToggle);
+    expect(rawToggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("sets type='button' and toggles aria-expanded in JsonBlock when content exceeds max", () => {
+    render(<JsonBlock value={"x".repeat(700)} max={100} />);
+
+    const toggle = screen.getByRole("button", { name: "Xem đầy đủ" });
+    expect(toggle).toHaveAttribute("type", "button");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent("Thu gọn");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 });

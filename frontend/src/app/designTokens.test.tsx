@@ -165,6 +165,14 @@ describe("WCAG 2.2 AA design tokens in globals.css", () => {
     expect(globalsCss).toMatch(/\.bizcare-focus:focus-visible\s*\{[\s\S]*?outline:\s*2px solid var\(--focus-ring\);/);
     expect(globalsCss).toMatch(/@media\s*\(forced-colors:\s*active\)[\s\S]*?outline:\s*2px solid Highlight;/);
   });
+
+  it("disables .bizcare-typing-dot animation under prefers-reduced-motion: reduce (SC 2.2.2 & 2.3.3)", () => {
+    const reducedMotionMatch = globalsCss.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/
+    );
+    expect(reducedMotionMatch?.[1]).toBeTruthy();
+    expect(reducedMotionMatch?.[1]).toMatch(/\.bizcare-typing-dot[\s\S]*?animation:\s*none\s*!important;/);
+  });
 });
 
 describe("Semantic token usage in NotFound and Button", () => {

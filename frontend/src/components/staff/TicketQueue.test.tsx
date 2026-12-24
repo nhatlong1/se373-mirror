@@ -101,4 +101,55 @@ describe("TicketQueue", () => {
     fireEvent.click(secondButton);
     expect(onSelectTicket).toHaveBeenCalledWith("TK-2");
   });
+
+  it("renders visible semantic Badge labels for urgent and high priority tickets (SC 1.4.1)", () => {
+    const withHigh: StaffTicketSummary[] = [
+      ...tickets,
+      {
+        ...tickets[1],
+        ticket_id: "TK-3-VERY-LONG-TICKET-IDENTIFIER-123456",
+        priority: "high",
+        summary: "Khách hỏi gấp",
+      },
+    ];
+
+    render(
+      <TicketQueue
+        tickets={withHigh}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+      />
+    );
+
+    const list = screen.getByRole("list", { name: "Danh sách ticket" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(3);
+
+    const urgentItem = screen.getByText("TK-1").closest("li") as HTMLElement;
+    const urgentBadge = within(urgentItem).getByText("Cấp thiết");
+    expect(urgentBadge).toBeVisible();
+    expect(urgentBadge.className).not.toContain("sr-only");
+    expect(urgentBadge.className).toContain("text-status-urgent");
+
+    const highItem = screen
+      .getByText("TK-3-VERY-LONG-TICKET-IDENTIFIER-123456")
+      .closest("li") as HTMLElement;
+    const highBadge = within(highItem).getByText("Cao");
+    expect(highBadge).toBeVisible();
+    expect(highBadge.className).not.toContain("sr-only");
+    expect(highBadge.className).toContain("text-status-high");
+
+    const longId = within(highItem).getByText("TK-3-VERY-LONG-TICKET-IDENTIFIER-123456");
+    expect(longId.className).toContain("truncate");
+
+    const normalItem = screen.getByText("TK-2").closest("li") as HTMLElement;
+    expect(within(normalItem).queryByText("Bình thường")).not.toBeInTheDocument();
+  });
 });

@@ -384,10 +384,13 @@ export function TraceExplorerPanel({
                                 <li key={r.run_id}>
                                   <button
                                     type="button"
+                                    aria-current={selected === r.run_id ? "true" : undefined}
                                     onClick={() => handleSelectRun(r.run_id)}
                                     className={cn(
-                                      "flex w-full items-center gap-3 px-4 py-2 pl-10 text-left motion-safe:transition-colors motion-safe:duration-150 bizcare-focus-inset",
-                                      selected === r.run_id ? "bg-accent-soft" : "hover:bg-surface-subtle"
+                                      "flex w-full items-center gap-3 border-l-2 px-4 py-2 pl-10 text-left motion-safe:transition-colors motion-safe:duration-150 bizcare-focus-inset",
+                                      selected === r.run_id
+                                        ? "border-accent bg-accent-soft"
+                                        : "border-transparent hover:bg-surface-subtle"
                                     )}
                                   >
                                     <span className="shrink-0 tabular-nums text-[11px] text-ink-mute">

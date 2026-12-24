@@ -329,7 +329,15 @@ export function DirectoryIngestModal({
                     {completed}/{files.length}
                   </span>
                 </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-surface">
+                <div
+                  role="progressbar"
+                  aria-valuenow={progressPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuetext={`${completed}/${files.length}`}
+                  aria-label="Tiến độ tải lên tài liệu"
+                  className="h-1.5 overflow-hidden rounded-full bg-surface"
+                >
                   <div
                     className="h-full rounded-full bg-accent motion-safe:transition-[width] motion-safe:duration-200"
                     style={{ width: `${progressPct}%` }}

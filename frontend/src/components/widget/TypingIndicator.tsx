@@ -17,7 +17,10 @@ export function TypingIndicator({ statusText }: TypingIndicatorProps) {
 
   return (
     <div className="flex items-center gap-2 py-1">
-      <div className="flex items-center gap-1.5 rounded-[18px] rounded-bl-[6px] border border-[var(--w-border)] bg-[var(--w-surface)] px-3.5 py-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+      <div
+        aria-hidden="true"
+        className="flex items-center gap-1.5 rounded-[18px] rounded-bl-[6px] border border-[var(--w-border)] bg-[var(--w-surface)] px-3.5 py-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+      >
         <span
           className="bizcare-typing-dot h-2 w-2 rounded-full bg-[var(--w-accent-ink)]"
           style={{ animationDelay: "0ms" }}
