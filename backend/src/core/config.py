@@ -652,6 +652,14 @@ def eval_results_dir() -> Path:
     return Path(raw.strip() if raw else DEFAULT_EVAL_RESULTS_DIR).resolve()
 
 
+def platform_admin_usernames() -> frozenset[str]:
+    """Server-configured allowlist of platform-admin usernames (fail-closed when unset/empty)."""
+    raw = _env("PLATFORM_ADMIN_USERNAMES", allow_empty=True)
+    if not raw:
+        return frozenset()
+    return frozenset(name.strip().lower() for name in raw.split(",") if name.strip())
+
+
 class GraphApiSettings(BaseSchema):
     """Where and how the backend calls the Meta Graph API (fanpage connection check, Send API)."""
 

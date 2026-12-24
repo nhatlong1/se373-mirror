@@ -61,6 +61,16 @@ async function errorMessage(response: Response, fallback: string): Promise<strin
   return `${fallback} (${response.status})`;
 }
 
+export class PortalApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "PortalApiError";
+    this.status = status;
+  }
+}
+
 async function request<T>(
   workspaceId: string,
   path: string,
@@ -73,7 +83,7 @@ async function request<T>(
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     cache: "no-store",
   });
-  if (!response.ok) throw new Error(await errorMessage(response, fallback));
+  if (!response.ok) throw new PortalApiError(await errorMessage(response, fallback), response.status);
   return (await response.json()) as T;
 }
 

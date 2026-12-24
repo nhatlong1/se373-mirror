@@ -2,10 +2,13 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { portalConfigService } from "@/services/portalConfigService";
+import { PortalApiError, portalConfigService } from "@/services/portalConfigService";
 import { EvalCheck, EvalRunDetail, EvalRunSummary } from "@/types/portalConfig";
 import { LoadingRow, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
 import { EVAL_STATUS_LABELS, useCaseLabel } from "@/config/labels";
+
+const FORBIDDEN_EVAL_MESSAGE =
+  "Bảng đánh giá chất lượng toàn hệ thống chỉ dành cho quản trị viên nền tảng (platform admin).";
 
 function checkState(c: EvalCheck): "ok" | "fail" | "na" {
   return c.passed === true ? "ok" : c.passed === false ? "fail" : "na";
@@ -42,10 +45,18 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
   const [detail, setDetail] = useState<EvalRunDetail | null>(null);
   const [baseline, setBaseline] = useState<EvalRunDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [forbidden, setForbidden] = useState<boolean>(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let cancelled = false;
+    setRuns(null);
+    setSelected("");
+    setCompare("");
+    setDetail(null);
+    setBaseline(null);
+    setError(null);
+    setForbidden(false);
     portalConfigService
       .listEvalRuns(workspaceId)
       .then((r) => {
@@ -54,7 +65,14 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
         if (r.length > 0) setSelected(runKey(r[0]));
         if (r.length > 1) setCompare(runKey(r[1]));
       })
-      .catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        if (e instanceof PortalApiError && e.status === 403) {
+          setForbidden(true);
+          return;
+        }
+        setError(e instanceof Error ? e.message : String(e));
+      });
     return () => {
       cancelled = true;
     };
@@ -62,14 +80,35 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
 
   useEffect(() => {
     if (!selected) return;
+    let cancelled = false;
     const [tag, stamp] = selected.split("/");
-    portalConfigService.getEvalRun(workspaceId, tag, stamp).then(setDetail).catch((e) => setError(String(e)));
+    portalConfigService
+      .getEvalRun(workspaceId, tag, stamp)
+      .then((d) => !cancelled && setDetail(d))
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        if (e instanceof PortalApiError && e.status === 403) {
+          setForbidden(true);
+          return;
+        }
+        setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [workspaceId, selected]);
 
   useEffect(() => {
     if (!compare) return setBaseline(null);
+    let cancelled = false;
     const [tag, stamp] = compare.split("/");
-    portalConfigService.getEvalRun(workspaceId, tag, stamp).then(setBaseline).catch(() => setBaseline(null));
+    portalConfigService
+      .getEvalRun(workspaceId, tag, stamp)
+      .then((d) => !cancelled && setBaseline(d))
+      .catch(() => !cancelled && setBaseline(null));
+    return () => {
+      cancelled = true;
+    };
   }, [workspaceId, compare]);
 
   const baselineValues = useMemo(() => {
@@ -85,10 +124,14 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
       title="Đánh giá chất lượng"
       description="Kết quả đánh giá chất lượng của các lần chạy gần đây. Chọn hai lần chạy để so sánh mức thay đổi. “Chưa đo” nghĩa là tiêu chí chưa có dữ liệu, không phải đã đạt."
     >
-      {error && <Notice kind="error">{error}</Notice>}
-      {runs === null ? (
-        <LoadingRow />
-      ) : runs.length === 0 ? (
+      {forbidden ? (
+        <Notice kind="info">{FORBIDDEN_EVAL_MESSAGE}</Notice>
+      ) : (
+        <>
+          {error && <Notice kind="error">{error}</Notice>}
+          {runs === null ? (
+            !error && <LoadingRow />
+          ) : runs.length === 0 ? (
         <Notice kind="info">
           Chưa có kết quả đánh giá. Hãy chạy đánh giá rồi tải lại trang.
         </Notice>
@@ -228,6 +271,8 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
             </div>
           )}
         </div>
+          )}
+        </>
       )}
     </Panel>
   );
