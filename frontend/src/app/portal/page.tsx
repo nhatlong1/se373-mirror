@@ -50,6 +50,7 @@ import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AccountPopover } from "@/components/auth/AccountPopover";
+import { workspaceLabel } from "@/config/portalLabels";
 
 /** Portal sections: knowledge base + configuration & connection block. */
 type PortalTab = "kb" | "assistant" | "business" | "staff" | "widget" | "fanpage" | "dashboard" | "traces";
@@ -741,16 +742,19 @@ export default function PortalPage() {
       const stats = result.stats || {};
       const parts = [
         `${stats.documents_checked ?? 0} tài liệu đã kiểm tra`,
-        `${stats.resumed_stored ?? 0} khôi phục index`,
-        `${stats.repaired_active ?? 0} sửa lệch vector`,
-        `${stats.purged_retracted ?? 0} dọn vector treo`,
+        `${stats.resumed_stored ?? 0} tiếp tục xử lý`,
+        `${stats.repaired_active ?? 0} đồng bộ lại nội dung`,
+        `${stats.purged_retracted ?? 0} dọn dữ liệu đã thu hồi`,
       ];
       if (stats.skipped_in_flight) {
         parts.push(`${stats.skipped_in_flight} bỏ qua do đang xử lý`);
       }
+      const wsDisplayName =
+        workspaces.find((ws) => ws.workspace_id === activeWorkspaceId)?.name ||
+        workspaceLabel(activeWorkspaceId);
       setOpBanner({
         tone: "success",
-        message: `Đã đồng bộ lại '${activeWorkspaceId}': ${parts.join(", ")}.`,
+        message: `Đã đồng bộ lại kho tri thức "${wsDisplayName}": ${parts.join(", ")}.`,
       });
       fetchDocuments();
     } catch (err: unknown) {

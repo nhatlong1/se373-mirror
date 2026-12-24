@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { IndexDocumentEntry, OperationEvent } from "@/types/portal";
 import { DocumentListView } from "./DocumentListView";
@@ -209,7 +209,7 @@ describe("DocumentListView SSE progress and error details", () => {
       />
     );
 
-    expect(screen.getByText("Lỗi index")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("Lỗi index")).toBeInTheDocument();
     expect(screen.getByText("PARSE_FAILED")).toBeInTheDocument();
     expect(screen.getByText(/Không thể giải mã PDF/)).toBeInTheDocument();
   });
@@ -219,6 +219,28 @@ describe("DocumentListView SSE progress and error details", () => {
 
     expect(screen.getByLabelText("Tìm kiếm tài liệu theo tên")).toBeInTheDocument();
     expect(screen.getByLabelText("Lọc theo định dạng tài liệu").tagName).toBe("SELECT");
-    expect(screen.getByLabelText("Lọc theo trạng thái tài liệu").tagName).toBe("SELECT");
+    const statusSelect = screen.getByLabelText("Lọc theo trạng thái tài liệu");
+    expect(statusSelect.tagName).toBe("SELECT");
+
+    const optionTexts = Array.from(statusSelect.querySelectorAll("option")).map((o) => o.textContent);
+    expect(optionTexts.join(" ")).not.toMatch(/\((ACTIVE|STORED|RUNNING|FAILED)\)/);
+  });
+
+  it("renders Chưa áp dụng instead of Chưa active for documents with no active version", () => {
+    renderList({
+      documents: [
+        {
+          doc_key: "key-pending",
+          doc_id: "nhap.md",
+          state: "STORED",
+          active_version: 0,
+          latest_version: 1,
+          updated_at: "2026-01-11T09:00:00Z",
+        },
+      ],
+    });
+
+    expect(screen.getByText("Chưa áp dụng")).toBeInTheDocument();
+    expect(screen.queryByText("Chưa active")).not.toBeInTheDocument();
   });
 });

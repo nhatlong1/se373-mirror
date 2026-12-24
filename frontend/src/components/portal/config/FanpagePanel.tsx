@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
+import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { portalConfigService } from "@/services/portalConfigService";
 import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
@@ -135,13 +136,13 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
       title="Kết nối Fanpage (Messenger)"
       description={
         <>
-          Chỉ dùng fanpage và tài khoản thử nghiệm của nhóm. Token của fanpage được mã hoá khi lưu và không hiển thị lại cho trình duyệt.
-          Hướng dẫn thiết lập Messenger có trong tài liệu kỹ thuật của hệ thống.
+          Kết nối trang Facebook của cửa hàng để trợ lý tự động tiếp nhận và trả lời tin nhắn Messenger. Mã truy cập của trang
+          được mã hoá khi lưu và không hiển thị lại trên trình duyệt.
         </>
       }
       actions={
         checks ? (
-          <StatusPill state={checks.ok ? "ok" : "fail"} label={checks.ok ? "Kết nối OK" : "Chưa kết nối được"} />
+          <StatusPill state={checks.ok ? "ok" : "fail"} label={checks.ok ? "Đã kết nối" : "Chưa kết nối được"} />
         ) : (
           <StatusPill state="na" label="Chưa kiểm tra" />
         )
@@ -155,9 +156,9 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
         </div>
       )}
 
-      <Step n={1} title="Thông tin fanpage thử nghiệm">
+      <Step n={1} title="Thông tin Fanpage">
         <div className="grid md:grid-cols-3 gap-4">
-          <Field label="Page ID" error={pageIdError} hint="Fanpage → Giới thiệu → Minh bạch trang, hoặc Graph API Explorer.">
+          <Field label="Mã trang (Page ID)" error={pageIdError} hint="Mở Fanpage → Giới thiệu → Minh bạch trang để xem mã trang.">
             {(controlProps) => (
               <input
                 {...controlProps}
@@ -180,11 +181,11 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
             )}
           </Field>
           <Field
-            label="Page access token"
+            label="Mã truy cập trang (Page token)"
             hint={
               view.token_saved
-                ? `🔒 Đã lưu token (mã hoá) lúc ${formatDateTime(view.token_updated_at)}. Để trống = giữ token cũ.`
-                : "Lấy ở Meta App → Messenger → Generate token, hoặc Graph API Explorer (Page token)."
+                ? `🔒 Đã lưu mã truy cập (mã hoá) lúc ${formatDateTime(view.token_updated_at)}. Để trống để giữ mã cũ.`
+                : "Lấy mã truy cập trang trong phần cài đặt ứng dụng Meta (Messenger)."
             }
           >
             {(controlProps) => (
@@ -194,7 +195,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder={view.token_saved ? "•••••••• (đã lưu)" : "EAAG..."}
+                placeholder={view.token_saved ? "•••••••• (đã lưu)" : "Dán mã truy cập trang"}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
               />
@@ -213,10 +214,10 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
         </div>
       </Step>
 
-      <Step n={2} title="Xác minh webhook">
+      <Step n={2} title="Xác minh kết nối nhận tin nhắn">
         <div className="grid md:grid-cols-2 gap-4 text-sm">
           <div className="space-y-3">
-            <Field label="Callback URL (dán vào Meta App → Messenger → Webhooks)">
+            <Field label="Địa chỉ nhận tin nhắn (dán vào cài đặt Webhook của ứng dụng Meta)">
               {(controlProps) => (
                 <div className="flex gap-2">
                   <input
@@ -231,33 +232,45 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
                     disabled={!view.callback_url}
                     onClick={async () => view.callback_url && (await copyText(view.callback_url))}
                   >
-                    Copy
+                    Sao chép
                   </Button>
                 </div>
               )}
             </Field>
             {!view.callback_url && (
               <Notice kind="info">
-                Backend chưa có địa chỉ công khai. Hãy mở tunnel tới backend, cập nhật địa chỉ công khai trong cấu hình backend rồi khởi động lại.
+                Hệ thống chưa có địa chỉ công khai để nhận tin nhắn từ Facebook. Vui lòng liên hệ quản trị viên kỹ thuật để hoàn tất cấu hình máy chủ.
               </Notice>
             )}
             <div className="text-xs text-ink-mute">
-              Mã xác minh webhook đã được cấu hình trong backend (không hiển thị ở đây).
+              Mã xác minh kết nối đã được cấu hình sẵn trên hệ thống (không hiển thị tại đây).
             </div>
+            <TechnicalDetailsDisclosure>
+              <dl className="space-y-1.5">
+                <div>
+                  <dt className="text-ink-mute">Đường dẫn webhook (callback_path)</dt>
+                  <dd className="break-all font-mono text-ink">{view.callback_path || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-mute">Biến môi trường xác minh</dt>
+                  <dd className="font-mono text-ink">MESSENGER_VERIFY_TOKEN, MESSENGER_APP_SECRET</dd>
+                </div>
+              </dl>
+            </TechnicalDetailsDisclosure>
           </div>
           <ul className="space-y-2">
             <li className="flex items-center gap-2">
               <StatusPill state={view.verify_token_configured ? "ok" : "fail"} label={view.verify_token_configured ? "Có" : "Thiếu"} />
-              <span title="MESSENGER_VERIFY_TOKEN">Mã xác minh webhook</span>
+              <span>Mã xác minh webhook</span>
             </li>
             <li className="flex items-center gap-2">
               <StatusPill state={view.app_secret_configured ? "ok" : "fail"} label={view.app_secret_configured ? "Có" : "Thiếu"} />
-              <span title="MESSENGER_APP_SECRET">Khoá bảo mật ứng dụng (xác minh chữ ký webhook)</span>
+              <span>Khoá bảo mật ứng dụng (xác minh chữ ký webhook)</span>
             </li>
             <li className="flex items-center gap-2">
               <StatusPill state={view.webhook_verified_at ? "ok" : "na"} label={view.webhook_verified_at ? "Đã xác minh" : "Chưa"} />
               <span>
-                Meta gọi xác minh webhook{view.webhook_verified_at ? ` lúc ${formatDateTime(view.webhook_verified_at)}` : ""}
+                Meta gọi xác minh kết nối{view.webhook_verified_at ? ` lúc ${formatDateTime(view.webhook_verified_at)}` : ""}
               </span>
             </li>
             <li className="flex items-center gap-2">
@@ -271,7 +284,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Button variant="outline" onClick={testWebhook} disabled={busy !== null}>
-            {busy === "selftest" ? "Đang thử..." : "Thử đường dẫn webhook"}
+            {busy === "selftest" ? "Đang thử..." : "Thử đường dẫn kết nối"}
           </Button>
           <Button variant="outline" onClick={subscribe} disabled={busy !== null || !view.token_saved}>
             {busy === "subscribe" ? "Đang đăng ký..." : "Đăng ký nhận tin nhắn"}
@@ -281,7 +294,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
           <div className="mt-3">
             <Notice kind={selfTest.ok ? "success" : "error"}>
               <b>{selfTest.label}:</b> {selfTest.detail}
-              {selfTest.ok && " (bước tự thử, chưa phải xác minh của Meta)"}
+              {selfTest.ok && " (bước tự kiểm tra, chưa phải xác minh từ Meta)"}
             </Notice>
           </div>
         )}
@@ -305,7 +318,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
             }`}
           >
             <div className="text-sm font-semibold mb-3 text-ink">
-              {checks.ok ? "✓ Kết nối hoạt động: tin nhắn từ fanpage sẽ tới backend" : "✕ Chưa kết nối được: xem mục không đạt bên dưới"}
+              {checks.ok ? "✓ Kết nối hoạt động: tin nhắn từ fanpage sẽ tới hệ thống" : "✕ Chưa kết nối được: xem mục không đạt bên dưới"}
             </div>
             <CheckList checks={checks.list} />
           </LiveBanner>

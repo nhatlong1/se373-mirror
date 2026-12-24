@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { TraceFlag, TraceNode, TraceRouting, TraceRunDetail as Detail, TraceToolCall } from "@/types/portalConfig";
 import { StatusPill, formatDateTime, formatNumber, formatUsd } from "./shared";
 import {
@@ -8,10 +9,12 @@ import {
   REVIEW_STATUS_LABELS,
   REVIEW_VERDICT_LABELS,
   SEVERITY_LABELS,
+  getReviewIntentLabel,
+  getToolResultStatusLabel,
   skillLabel,
   toolLabel,
   getUseCaseLabel,
-} from "@/config/labels";
+} from "@/config/portalLabels";
 
 const NODE_LABELS: Record<string, string> = {
   load_context: "Nạp ngữ cảnh hội thoại",
@@ -273,25 +276,36 @@ function ToolCallCard({ call }: { call: TraceToolCall }) {
   const failed = call.status === "error" || (resultStatus !== undefined && !OK_TOOL_STATUSES.has(resultStatus));
   const retries = typeof output.attempts === "number" && output.attempts > 1 ? output.attempts - 1 : 0;
   const [open, setOpen] = useState(failed);
+  const rawStatus = resultStatus ?? call.status ?? (failed ? "error" : "ok");
   return (
     <div className="rounded-lg border border-edgeHair">
-      <button onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle bizcare-focus" aria-expanded={open}>
+      <button type="button" onClick={() => setOpen(!open)} className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle bizcare-focus" aria-expanded={open}>
         <span className="text-ink-mute">{open ? "▾" : "▸"}</span>
         <span className="font-semibold text-ink" title={call.tool_name}>{toolLabel(call.tool_name)}</span>
-        <StatusPill state={failed ? "fail" : "ok"} label={resultStatus ?? (failed ? "lỗi" : (call.status ?? "ok"))} />
+        <StatusPill state={failed ? "fail" : "ok"} label={getToolResultStatusLabel(rawStatus, failed)} />
         {retries > 0 && <StatusPill state="warn" label={`gọi lại ${retries} lần`} />}
         <span className="ml-auto text-ink-mute tabular-nums">{call.latency_ms !== undefined ? `${call.latency_ms} ms` : ""}</span>
       </button>
       {open && (
-        <div className="px-3 pb-3 grid md:grid-cols-2 gap-2">
-          <div>
-            <div className="text-[10px] font-semibold text-ink-mute mb-1">Tham số</div>
-            <JsonBlock value={call.arguments} />
-          </div>
-          <div>
-            <div className="text-[10px] font-semibold text-ink-mute mb-1">Kết quả</div>
-            <JsonBlock value={call.error ?? call.output} />
-          </div>
+        <div className="px-3 pb-3">
+          <TechnicalDetailsDisclosure>
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-mute">
+                <span>Công cụ: <code className="font-mono text-ink">{call.tool_name}</code></span>
+                <span>Mã trạng thái: <code className="font-mono text-ink">{rawStatus}</code></span>
+              </div>
+              <div className="grid md:grid-cols-2 gap-2">
+                <div>
+                  <div className="text-[10px] font-semibold text-ink-mute mb-1">Tham số</div>
+                  <JsonBlock value={call.arguments} />
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold text-ink-mute mb-1">Kết quả</div>
+                  <JsonBlock value={call.error ?? call.output} />
+                </div>
+              </div>
+            </div>
+          </TechnicalDetailsDisclosure>
         </div>
       )}
     </div>
@@ -388,7 +402,20 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
       </Section>
 
       <Section title="Phân loại ý định">
-        {detail.classification ? <JsonBlock value={detail.classification} /> : <div className="text-xs text-ink-mute">Không có (lượt đang chờ xác nhận ghi bỏ qua bước phân loại).</div>}
+        {detail.classification ? (
+          <div className="space-y-2">
+            {typeof detail.classification.primary_intent === "string" && (
+              <div className="text-xs text-ink-soft">
+                <b className="text-ink">Ý định chính:</b> {getReviewIntentLabel(detail.classification.primary_intent)}
+              </div>
+            )}
+            <TechnicalDetailsDisclosure>
+              <JsonBlock value={detail.classification} />
+            </TechnicalDetailsDisclosure>
+          </div>
+        ) : (
+          <div className="text-xs text-ink-mute">Không có (lượt đang chờ xác nhận ghi bỏ qua bước phân loại).</div>
+        )}
       </Section>
 
       {retrieval && (
@@ -413,7 +440,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
                   <th scope="col" className="py-1 font-semibold">Phiên bản</th>
                   <th scope="col" className="py-1 font-semibold">Mục</th>
                   <th scope="col" className="py-1 font-semibold text-right" title="Thứ hạng sau khi gộp tìm kiếm ngữ nghĩa và từ khóa">Hạng</th>
-                  <th scope="col" className="py-1 font-semibold text-right" title="Độ tương đồng ngữ nghĩa (cosine)">Cosine</th>
+                  <th scope="col" className="py-1 font-semibold text-right" title="Độ tương đồng ngữ nghĩa">Độ tương đồng</th>
                   {hasSparse && <th scope="col" className="py-1 font-semibold text-right">Từ khóa</th>}
                   <th scope="col" className="py-1 font-semibold">Trích nguyên văn</th>
                 </tr>
@@ -574,16 +601,22 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
 
       {(detail.memory || detail.compaction || detail.ticket_branch.length > 0 || detail.money_guard || detail.confirmations.length > 0) && (
         <Section title="Bộ nhớ, ticket, xác nhận">
-          <div className="grid md:grid-cols-2 gap-2">
+          <div className="space-y-2">
             {detail.memory && (
               <div className="text-xs text-ink-soft">
                 <b className="text-ink">Bộ nhớ hội thoại:</b> nạp {detail.memory.history_turns ?? 0} tin nhắn trước
               </div>
             )}
-            {detail.compaction && <div><div className="text-[10px] font-semibold text-ink-mute">Tóm tắt ngữ cảnh</div><JsonBlock value={detail.compaction} /></div>}
-            {detail.ticket_branch.length > 0 && <div><div className="text-[10px] font-semibold text-ink-mute">Ticket</div><JsonBlock value={detail.ticket_branch} /></div>}
-            {detail.money_guard && <div><div className="text-[10px] font-semibold text-ink-mute">Chặn hứa tiền</div><JsonBlock value={detail.money_guard} /></div>}
-            {detail.confirmations.length > 0 && <div><div className="text-[10px] font-semibold text-ink-mute">Xác nhận ghi</div><JsonBlock value={detail.confirmations} /></div>}
+            {(detail.compaction || detail.ticket_branch.length > 0 || detail.money_guard || detail.confirmations.length > 0) && (
+              <TechnicalDetailsDisclosure>
+                <div className="grid md:grid-cols-2 gap-2">
+                  {detail.compaction && <div><div className="text-[10px] font-semibold text-ink-mute mb-1">Tóm tắt ngữ cảnh</div><JsonBlock value={detail.compaction} /></div>}
+                  {detail.ticket_branch.length > 0 && <div><div className="text-[10px] font-semibold text-ink-mute mb-1">Ticket</div><JsonBlock value={detail.ticket_branch} /></div>}
+                  {detail.money_guard && <div><div className="text-[10px] font-semibold text-ink-mute mb-1">Chặn hứa tiền</div><JsonBlock value={detail.money_guard} /></div>}
+                  {detail.confirmations.length > 0 && <div><div className="text-[10px] font-semibold text-ink-mute mb-1">Xác nhận ghi</div><JsonBlock value={detail.confirmations} /></div>}
+                </div>
+              </TechnicalDetailsDisclosure>
+            )}
           </div>
         </Section>
       )}
