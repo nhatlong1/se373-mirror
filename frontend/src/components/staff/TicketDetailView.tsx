@@ -14,6 +14,7 @@ import {
 } from "@/types/staffTicket";
 import { StateActionControls } from "./StateActionControls";
 import { StaffReplyComposer } from "./StaffReplyComposer";
+import { ConversationContextPanel } from "./ConversationContextPanel";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
@@ -302,6 +303,11 @@ export function TicketDetailView({
 
               <div className="px-5 pb-5 pt-4 sm:px-6">
                 <TicketNarrative details={ticket.details} />
+                <ConversationContextPanel
+                  workspaceId={ticket.workspace_id}
+                  sessionId={ticket.conversation_id}
+                  className="mt-4"
+                />
               </div>
             </div>
 

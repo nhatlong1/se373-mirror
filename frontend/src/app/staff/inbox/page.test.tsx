@@ -151,6 +151,7 @@ function setupMatchMedia(initialDesktop: boolean): MatchMediaController {
 describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.history.replaceState(null, "", "/staff/inbox");
     mockGetCurrentUser.mockReturnValue({
       id: "staff-1",
       username: "staff_hoa",
@@ -272,6 +273,66 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+
+  it("focuses the active tab search input on Cmd+K / Ctrl+K for both Ticket and Reviews tabs", async () => {
+    setupMatchMedia(true);
+
+    render(<StaffInboxPage />);
+
+    const ticketSearch = await screen.findByLabelText("Tìm kiếm ticket");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(document.activeElement).toBe(ticketSearch);
+
+    // Switch to Duyệt phản hồi tab
+    const reviewsTab = screen.getByRole("tab", { name: /Duyệt phản hồi/ });
+    fireEvent.click(reviewsTab);
+
+    const reviewSearch = await screen.findByLabelText("Tìm kiếm phản hồi chờ duyệt");
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(document.activeElement).toBe(reviewSearch);
+  });
+
+  it("polls tickets silently every 15s without flashing skeletons or resetting selection, and pauses when hidden", async () => {
+    setupMatchMedia(true);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+    try {
+      render(<StaffInboxPage />);
+
+      await screen.findByText("Chi tiết cho TK-101");
+      // Select TK-102 so we verify polling keeps selection
+      const secondTicketBtn = screen.getByRole("button", { name: /Đổi giờ giao hoa/ });
+      fireEvent.click(secondTicketBtn);
+      await screen.findByText("Chi tiết cho TK-102");
+
+      const callsBefore = mockListTickets.mock.calls.length;
+
+      // Advance 15 seconds while visible -> triggers silent poll
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+
+      expect(mockListTickets.mock.calls.length).toBe(callsBefore + 1);
+      // Selection is preserved and no loading skeleton replaces the list
+      expect(screen.getByText("Chi tiết cho TK-102")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Đang tải danh sách ticket...")).not.toBeInTheDocument();
+
+      // Hide tab -> polling pauses
+      const visibilitySpy = vi
+        .spyOn(document, "visibilityState", "get")
+        .mockReturnValue("hidden");
+      const callsWhileHidden = mockListTickets.mock.calls.length;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+
+      expect(mockListTickets.mock.calls.length).toBe(callsWhileHidden);
+      visibilitySpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
