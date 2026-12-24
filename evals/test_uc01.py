@@ -4,6 +4,7 @@ and that the scoring functions work correctly.
 (The model's actual accuracy is measured using `python -m evals.uc01.intent_classification`, which requires an API key.)
 """
 
+from evals.harness import config
 from evals.uc01.intent_classification import (
     EV_ALL,
     check_cases,
@@ -21,7 +22,7 @@ def test_cases_file_valid_and_meets_coverage():
     assert check_cases(cases) == []
     assert len(cases) >= 60
     assert {c["ev"] for c in cases} == set(EV_ALL)  # mỗi loại EV-INTENT-01…08 ≥ 1
-    assert {c["workspace"] for c in cases} == {"iron-viet-fitness", "moc-mien-florist"}
+    assert {c["workspace"] for c in cases} == set(config.WORKSPACES)
 
 
 def test_every_missing_info_case_has_expected_clarify():

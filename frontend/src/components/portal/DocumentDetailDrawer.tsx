@@ -1,5 +1,5 @@
 "use client";
-import { ExternalLink, Link2, RefreshCw, RotateCcw, Upload } from "lucide-react";
+import { ExternalLink, Link2, Pencil, RefreshCw, RotateCcw, Upload } from "lucide-react";
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/Button";
@@ -36,6 +36,10 @@ interface DocumentDetailDrawerProps {
   workspaceId: string;
   docId: string | null;
   latestOp?: OperationEvent | null;
+  onEditClick?: (
+    docId: string,
+    versions?: { activeVersion: number; latestVersion: number }
+  ) => void;
   onUploadNewVersionClick: (docId: string) => void;
   onReindexClick: (docId: string) => void;
   onRollbackClick: (docId: string, version: number) => void;
@@ -52,6 +56,7 @@ export function DocumentDetailDrawer({
   workspaceId,
   docId,
   latestOp,
+  onEditClick,
   onUploadNewVersionClick,
   onReindexClick,
   onRollbackClick,
@@ -278,8 +283,29 @@ export function DocumentDetailDrawer({
           {/* Quick Actions */}
           {!isDeleted && (
             <div className="flex flex-wrap items-center gap-2">
+              {displayDocId && isEditableTextDoc(displayDocId) && onEditClick && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    onEditClick(displayDocId, {
+                      activeVersion: manifest.active_version,
+                      latestVersion: manifest.latest_version,
+                    })
+                  }
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Pencil className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                    Chỉnh sửa nội dung
+                  </span>
+                </Button>
+              )}
               <Button
                 size="sm"
+                variant={
+                  displayDocId && isEditableTextDoc(displayDocId) && onEditClick
+                    ? "outline"
+                    : "primary"
+                }
                 onClick={() => displayDocId && onUploadNewVersionClick(displayDocId)}
               >
                 <span className="inline-flex items-center gap-1.5">

@@ -222,3 +222,80 @@ describe("DocumentListView SSE progress and error details", () => {
     expect(screen.getByLabelText("Lọc theo trạng thái tài liệu").tagName).toBe("SELECT");
   });
 });
+
+describe("DocumentListView inline edit gating and secondary overflow menu", () => {
+  it("shows 'Chỉnh sửa nội dung' only for non-deleted editable text docs (.txt, .md, .markdown, .html)", () => {
+    const onEditDoc = vi.fn();
+    const docs: IndexDocumentEntry[] = [
+      {
+        doc_key: "k1",
+        doc_id: "faq.md",
+        state: "ACTIVE",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-10T08:30:00Z",
+      },
+      {
+        doc_key: "k2",
+        doc_id: "deleted.txt",
+        state: "DELETED",
+        active_version: 0,
+        latest_version: 1,
+        updated_at: "2026-01-10T08:30:00Z",
+      },
+      {
+        doc_key: "k3",
+        doc_id: "prices.csv",
+        state: "ACTIVE",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-10T08:30:00Z",
+      },
+      {
+        doc_key: "k4",
+        doc_id: "brochure.pdf",
+        state: "ACTIVE",
+        active_version: 1,
+        latest_version: 1,
+        updated_at: "2026-01-10T08:30:00Z",
+      },
+    ];
+
+    renderList({ documents: docs, onEditDoc });
+
+    // Editable active markdown doc -> shows edit action and invokes callback
+    fireEvent.click(screen.getByRole("button", { name: "Thao tác cho faq.md" }));
+    const editItem = screen.getByRole("menuitem", { name: "Chỉnh sửa nội dung" });
+    fireEvent.click(editItem);
+    expect(onEditDoc).toHaveBeenCalledWith("faq.md");
+
+    // Deleted text doc -> hides edit action
+    fireEvent.click(screen.getByRole("button", { name: "Thao tác cho deleted.txt" }));
+    expect(screen.queryByRole("menuitem", { name: "Chỉnh sửa nội dung" })).not.toBeInTheDocument();
+
+    // CSV doc -> hides edit action
+    fireEvent.click(screen.getByRole("button", { name: "Thao tác cho prices.csv" }));
+    expect(screen.queryByRole("menuitem", { name: "Chỉnh sửa nội dung" })).not.toBeInTheDocument();
+
+    // PDF doc -> hides edit action
+    fireEvent.click(screen.getByRole("button", { name: "Thao tác cho brochure.pdf" }));
+    expect(screen.queryByRole("menuitem", { name: "Chỉnh sửa nội dung" })).not.toBeInTheDocument();
+  });
+
+  it("places 'Đồng bộ lại' inside the secondary toolbar overflow menu", () => {
+    const onReconcile = vi.fn();
+    renderList({ onReconcile });
+
+    // Not rendered directly as a top-level button
+    expect(screen.queryByRole("button", { name: /Đồng bộ lại/i })).not.toBeInTheDocument();
+
+    // Accessible inside secondary overflow menu
+    const overflowBtn = screen.getByRole("button", { name: "Thao tác khác" });
+    expect(overflowBtn).toHaveAttribute("aria-haspopup", "menu");
+    fireEvent.click(overflowBtn);
+
+    const reconcileItem = screen.getByRole("menuitem", { name: /Đồng bộ lại/i });
+    fireEvent.click(reconcileItem);
+    expect(onReconcile).toHaveBeenCalledTimes(1);
+  });
+});
