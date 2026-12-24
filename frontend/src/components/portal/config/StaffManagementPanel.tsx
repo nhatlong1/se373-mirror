@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { KeyRound, Lock, Trash2, Unlock, UserPlus, Users } from "lucide-react";
+import { KeyRound, Lock, Pencil, Trash2, Unlock, UserPlus, Users } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { portalConfigService } from "@/services/portalConfigService";
@@ -39,6 +39,8 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
 
   // Row action state
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
+  const [renameFullName, setRenameFullName] = useState("");
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [tempPassword, setTempPassword] = useState("");
   const [confirmAction, setConfirmAction] = useState<
@@ -51,6 +53,11 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
     setStaff([]);
     setError(null);
     setLoading(true);
+    setRenameTargetId(null);
+    setRenameFullName("");
+    setResetTargetId(null);
+    setTempPassword("");
+    setConfirmAction(null);
   }
 
   const loadStaff = useCallback(async () => {
@@ -143,6 +150,35 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
       setNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Cập nhật trạng thái thất bại.",
+      });
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleRename = async (member: StaffMember) => {
+    setNotice(null);
+    const trimmed = renameFullName.trim();
+    const currentName = (member.full_name || "").trim();
+    if (!trimmed || trimmed === currentName) {
+      return;
+    }
+    setBusyUserId(member.user_id);
+    try {
+      const updated = await portalConfigService.updateStaff(workspaceId, member.user_id, {
+        full_name: trimmed,
+      });
+      setStaff((prev) => prev.map((item) => (item.user_id === updated.user_id ? updated : item)));
+      setRenameTargetId(null);
+      setRenameFullName("");
+      setNotice({
+        kind: "success",
+        text: `Đã cập nhật tên hiển thị cho "${updated.username}" thành "${updated.full_name}".`,
+      });
+    } catch (err: unknown) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Cập nhật họ và tên thất bại.",
       });
     } finally {
       setBusyUserId(null);
@@ -307,7 +343,11 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
           <div className="divide-y divide-edgeHair rounded-lg border border-edgeHair">
             {staff.map((member) => {
               const isBusy = busyUserId === member.user_id;
+              const isRenameOpen = renameTargetId === member.user_id;
               const isResetOpen = resetTargetId === member.user_id;
+              const trimmedRename = renameFullName.trim();
+              const canSaveRename =
+                trimmedRename.length > 0 && trimmedRename !== (member.full_name || "").trim();
 
               return (
                 <div key={member.user_id} className="space-y-2.5 p-3.5">
@@ -338,7 +378,10 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                         disabled={isBusy}
                         onClick={() => {
                           if (member.is_active) {
+                            setRenameTargetId(null);
+                            setRenameFullName("");
                             setResetTargetId(null);
+                            setTempPassword("");
                             setConfirmAction({ type: "lock", member });
                           } else {
                             void handleToggleActive(member);
@@ -362,9 +405,35 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                         type="button"
                         size="sm"
                         variant="outline"
+                        aria-expanded={isRenameOpen}
+                        disabled={isBusy}
+                        onClick={() => {
+                          setResetTargetId(null);
+                          setTempPassword("");
+                          setConfirmAction(null);
+                          if (isRenameOpen) {
+                            setRenameTargetId(null);
+                            setRenameFullName("");
+                          } else {
+                            setRenameTargetId(member.user_id);
+                            setRenameFullName(member.full_name || "");
+                          }
+                        }}
+                      >
+                        <Pencil className="mr-1 h-3 w-3" aria-hidden="true" />
+                        Đổi tên
+                      </Button>
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
                         aria-expanded={isResetOpen}
                         disabled={isBusy}
                         onClick={() => {
+                          setRenameTargetId(null);
+                          setRenameFullName("");
+                          setConfirmAction(null);
                           setResetTargetId(isResetOpen ? null : member.user_id);
                           setTempPassword("");
                         }}
@@ -379,7 +448,10 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                         variant="danger"
                         disabled={isBusy}
                         onClick={() => {
+                          setRenameTargetId(null);
+                          setRenameFullName("");
                           setResetTargetId(null);
+                          setTempPassword("");
                           setConfirmAction({ type: "remove", member });
                         }}
                       >
@@ -388,6 +460,41 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
                       </Button>
                     </div>
                   </div>
+
+                  {isRenameOpen && (
+                    <div className="flex flex-col gap-2 rounded-lg border border-edgeHair bg-surface-subtle p-2.5 sm:flex-row sm:items-center">
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={renameFullName}
+                        onChange={(e) => setRenameFullName(e.target.value)}
+                        placeholder="Nhập họ và tên mới"
+                        className={inputClass}
+                        aria-label={`Họ và tên mới cho ${member.username}`}
+                      />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isBusy || !canSaveRename}
+                          onClick={() => void handleRename(member)}
+                        >
+                          Lưu tên
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setRenameTargetId(null);
+                            setRenameFullName("");
+                          }}
+                        >
+                          Hủy
+                        </Button>
+                      </div>
+                    </div>
+                  )}
 
                   {isResetOpen && (
                     <div className="flex flex-col gap-2 rounded-lg border border-edgeHair bg-surface-subtle p-2.5 sm:flex-row sm:items-center">

@@ -1,6 +1,8 @@
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { SESSION_UI_TEXT } from "@/config/constants";
+import { authService } from "@/services/authService";
 import { AccountPopover } from "./AccountPopover";
 import { User } from "@/types/auth";
 
@@ -8,6 +10,7 @@ vi.mock("@/services/authService", () => ({
   authService: {
     listSessions: vi.fn().mockResolvedValue([]),
     revokeOtherSessions: vi.fn().mockResolvedValue({ revoked_count: 0 }),
+    clearSession: vi.fn(),
   },
 }));
 
@@ -69,5 +72,30 @@ describe("AccountPopover", () => {
     fireEvent.click(screen.getByRole("button", { name: /Nguyễn Minh Anh/i }));
     expect(screen.getAllByText("Chủ doanh nghiệp").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/^owner$/i)).not.toBeInTheDocument();
+  });
+
+  it("wires SessionsPanel revoke-all to onLogout after clearing local session", async () => {
+    vi.mocked(authService.listSessions).mockResolvedValueOnce([
+      {
+        session_id: "sess-1",
+        created_at: "2026-01-10T08:00:00Z",
+        expires_at: "2026-01-17T08:00:00Z",
+        is_current: true,
+      },
+    ]);
+    vi.mocked(authService.revokeOtherSessions).mockResolvedValueOnce({ revoked_count: 1 });
+    const onLogout = vi.fn();
+
+    render(<AccountPopover user={MOCK_USER} onLogout={onLogout} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Nguyễn Minh Anh/i }));
+    fireEvent.click(await screen.findByRole("button", { name: SESSION_UI_TEXT.REVOKE_ALL }));
+    fireEvent.click(screen.getByRole("button", { name: SESSION_UI_TEXT.CONFIRM }));
+
+    await waitFor(() => {
+      expect(authService.revokeOtherSessions).toHaveBeenCalledWith(false);
+      expect(authService.clearSession).toHaveBeenCalled();
+      expect(onLogout).toHaveBeenCalledTimes(1);
+    });
   });
 });

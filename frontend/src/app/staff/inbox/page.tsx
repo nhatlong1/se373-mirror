@@ -50,19 +50,24 @@ function getUrlInboxTab(): InboxTab | null {
 export default function StaffInboxPage() {
   const [auth, setAuth] = useState<{ user: User; workspaces: WorkspaceInfo[] } | null>(null);
   const isHydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
+  const token = isHydrated ? authService.getToken() : null;
   const storedUser = isHydrated ? authService.getCurrentUser() : null;
   const hasStoredSession = Boolean(
-    storedUser && (storedUser.role === "staff" || storedUser.role === "owner")
+    token && (!storedUser || storedUser.role === "staff" || storedUser.role === "owner")
   );
   const [sessionResolved, setSessionResolved] = useState(false);
 
   useEffect(() => {
-    if (!hasStoredSession || !storedUser) return;
+    if (!hasStoredSession) return;
     let cancelled = false;
-    authService
-      .getWorkspaces()
-      .then((workspaces) => {
-        if (!cancelled) setAuth({ user: storedUser, workspaces });
+    Promise.all([authService.getMe(), authService.getWorkspaces()])
+      .then(([liveUser, workspaces]) => {
+        if (cancelled) return;
+        if (liveUser.role === "staff" || liveUser.role === "owner") {
+          setAuth({ user: liveUser, workspaces });
+        } else {
+          authService.clearSession();
+        }
       })
       .catch(() => {
         if (!cancelled) authService.clearSession();
@@ -73,7 +78,7 @@ export default function StaffInboxPage() {
     return () => {
       cancelled = true;
     };
-  }, [hasStoredSession, storedUser]);
+  }, [hasStoredSession]);
 
   const isCheckingSession = !isHydrated || (hasStoredSession && !sessionResolved);
 

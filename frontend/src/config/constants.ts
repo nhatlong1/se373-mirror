@@ -70,8 +70,11 @@ export const SESSION_UI_TEXT = {
   SUBTITLE: "Các thiết bị đang đăng nhập bằng tài khoản này.",
   CURRENT_BADGE: "Thiết bị này",
   REVOKE_OTHERS: "Đăng xuất thiết bị khác",
+  REVOKE_ALL: "Đăng xuất tất cả thiết bị",
   CONFIRM_PROMPT:
     "Đăng xuất tất cả các thiết bị khác? Thiết bị này vẫn được giữ đăng nhập.",
+  CONFIRM_ALL_PROMPT:
+    "Đăng xuất tất cả thiết bị, bao gồm cả thiết bị này? Bạn sẽ cần đăng nhập lại ngay sau đó.",
   CONFIRM: "Xác nhận",
   CANCEL: "Hủy",
   EMPTY: "Không tìm thấy phiên đăng nhập nào.",
@@ -79,6 +82,7 @@ export const SESSION_UI_TEXT = {
   ERROR: "Không thể tải danh sách phiên đăng nhập.",
   RETRY: "Thử lại",
   SUCCESS: "Đã đăng xuất các thiết bị khác.",
+  SUCCESS_ALL: "Đã đăng xuất khỏi tất cả thiết bị.",
   REVOKED_NONE: "Không có thiết bị nào khác cần đăng xuất.",
   REVOKING: "Đang đăng xuất...",
   CREATED_LABEL: "Đăng nhập lúc",

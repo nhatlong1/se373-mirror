@@ -14,6 +14,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 const mockGetCurrentUser = vi.fn();
+const mockGetToken = vi.fn();
+const mockGetMe = vi.fn();
 const mockGetWorkspaces = vi.fn();
 const mockGetActiveWorkspaceId = vi.fn();
 const mockSetActiveWorkspaceId = vi.fn();
@@ -24,6 +26,8 @@ const mockClearSession = vi.fn();
 vi.mock("@/services/authService", () => ({
     authService: {
         getCurrentUser: () => mockGetCurrentUser(),
+        getToken: () => mockGetToken(),
+        getMe: () => mockGetMe(),
         getWorkspaces: () => mockGetWorkspaces(),
         getActiveWorkspaceId: () => mockGetActiveWorkspaceId(),
         setActiveWorkspaceId: (...args: unknown[]) => mockSetActiveWorkspaceId(...args),
@@ -165,6 +169,8 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
             email: "staff@example.com",
             role: "staff",
         });
+        mockGetToken.mockImplementation(() => (mockGetCurrentUser() ? "staff-token" : null));
+        mockGetMe.mockImplementation(async () => mockGetCurrentUser());
         mockGetWorkspaces.mockResolvedValue([
             { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
             { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
@@ -441,6 +447,8 @@ describe("StaffInboxPage mutation outcomes and queue recovery", () => {
             email: "staff@example.com",
             role: "staff",
         });
+        mockGetToken.mockImplementation(() => (mockGetCurrentUser() ? "staff-token" : null));
+        mockGetMe.mockImplementation(async () => mockGetCurrentUser());
         mockGetWorkspaces.mockResolvedValue([
             { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
             { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
@@ -618,6 +626,8 @@ describe("StaffInboxPage shared workspace review SSE and fallback polling", () =
             email: "staff@example.com",
             role: "staff",
         });
+        mockGetToken.mockImplementation(() => (mockGetCurrentUser() ? "staff-token" : null));
+        mockGetMe.mockImplementation(async () => mockGetCurrentUser());
         mockGetWorkspaces.mockResolvedValue([
             { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
         ]);
@@ -765,6 +775,70 @@ describe("StaffInboxPage shared workspace review SSE and fallback polling", () =
     });
 });
 
+describe("StaffInboxPage startup profile hydration via authService.getMe()", () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        setupMatchMedia(true);
+        mockGetToken.mockReturnValue("staff-token");
+        mockGetCurrentUser.mockReturnValue({
+            user_id: "staff-1",
+            username: "staff_hoa",
+            full_name: "Tên Cũ Đã Lưu",
+            email: "staff@example.com",
+            role: "staff",
+            created_at: "2026-01-01T00:00:00Z",
+        });
+        mockGetWorkspaces.mockResolvedValue([
+            { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+        ]);
+        mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+        mockListTickets.mockResolvedValue({
+            tickets: SAMPLE_TICKETS,
+            counts: { open: 1, in_progress: 1 },
+        });
+        mockGetTicketDetail.mockResolvedValue(makeDetail(SAMPLE_TICKETS[0]));
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: null,
+        });
+    });
+
+    it("hydrates refreshed staff full_name from authService.getMe() on mount", async () => {
+        mockGetMe.mockResolvedValueOnce({
+            user_id: "staff-1",
+            username: "staff_hoa",
+            full_name: "Nguyễn Thị Hoa Mới",
+            email: "staff@example.com",
+            role: "staff",
+            created_at: "2026-01-01T00:00:00Z",
+        });
+
+        render(<StaffInboxPage />);
+
+        expect(
+            await screen.findByRole("button", { name: /Nguyễn Thị Hoa Mới/i })
+        ).toBeInTheDocument();
+        expect(mockGetMe).toHaveBeenCalledTimes(1);
+    });
+
+    it("clears stale cached session and renders StaffAuthGate when getMe() rejects", async () => {
+        mockGetMe.mockRejectedValueOnce(new Error("Session expired"));
+
+        render(<StaffInboxPage />);
+
+        await waitFor(() => {
+            expect(mockClearSession).toHaveBeenCalledTimes(1);
+        });
+        expect(
+            await screen.findByRole("heading", { name: "Đăng nhập Staff Inbox" })
+        ).toBeInTheDocument();
+    });
+});
+
 describe("StaffInboxPage offset pagination", () => {
     const PAGE_2_TICKET: StaffTicketSummary = {
         ticket_id: "TK-201",
@@ -793,6 +867,8 @@ describe("StaffInboxPage offset pagination", () => {
             email: "staff@example.com",
             role: "staff",
         });
+        mockGetToken.mockImplementation(() => (mockGetCurrentUser() ? "staff-token" : null));
+        mockGetMe.mockImplementation(async () => mockGetCurrentUser());
         mockGetWorkspaces.mockResolvedValue([
             { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
             { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },

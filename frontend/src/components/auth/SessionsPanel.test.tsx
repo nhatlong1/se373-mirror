@@ -9,6 +9,7 @@ vi.mock("@/services/authService", () => ({
   authService: {
     listSessions: vi.fn(),
     revokeOtherSessions: vi.fn(),
+    clearSession: vi.fn(),
   },
 }));
 
@@ -64,5 +65,107 @@ describe("SessionsPanel", () => {
     const disclosures = screen.getAllByRole("button", { name: /Chi tiết kỹ thuật/i });
     fireEvent.click(disclosures[0]);
     expect(screen.getByText(rawSessionId)).toBeInTheDocument();
+  });
+
+  it("revokes only other devices (keep_current=true) and reloads sessions without clearing current session", async () => {
+    const listSessionsMock = vi.mocked(authService.listSessions);
+    const revokeMock = vi.mocked(authService.revokeOtherSessions);
+    const clearSessionMock = vi.mocked(authService.clearSession);
+    const onNotify = vi.fn();
+    const onSessionRevoked = vi.fn();
+    const onCurrentSessionRevoked = vi.fn();
+
+    listSessionsMock.mockResolvedValue([
+      {
+        session_id: "sess-current",
+        created_at: "2026-01-10T08:00:00Z",
+        expires_at: "2026-01-17T08:00:00Z",
+        is_current: true,
+      },
+      {
+        session_id: "sess-other",
+        created_at: "2026-01-09T08:00:00Z",
+        expires_at: "2026-01-16T08:00:00Z",
+        is_current: false,
+      },
+    ]);
+    revokeMock.mockResolvedValue({ revoked_count: 1 });
+
+    render(
+      <SessionsPanel
+        onNotify={onNotify}
+        onSessionRevoked={onSessionRevoked}
+        onCurrentSessionRevoked={onCurrentSessionRevoked}
+      />
+    );
+
+    const revokeOthersBtn = await screen.findByRole("button", {
+      name: SESSION_UI_TEXT.REVOKE_OTHERS,
+    });
+    fireEvent.click(revokeOthersBtn);
+    expect(screen.getByText(SESSION_UI_TEXT.CONFIRM_PROMPT)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: SESSION_UI_TEXT.CONFIRM }));
+
+    await waitFor(() => {
+      expect(revokeMock).toHaveBeenCalledWith(true);
+      expect(listSessionsMock).toHaveBeenCalledTimes(2);
+    });
+    expect(onNotify).toHaveBeenCalledWith("success", SESSION_UI_TEXT.SUCCESS);
+    expect(onSessionRevoked).toHaveBeenCalledTimes(1);
+    expect(clearSessionMock).not.toHaveBeenCalled();
+    expect(onCurrentSessionRevoked).not.toHaveBeenCalled();
+  });
+
+  it("revokes all sessions (keep_current=false), clears local session before onCurrentSessionRevoked, and skips listSessions reload", async () => {
+    const callOrder: string[] = [];
+    const listSessionsMock = vi.mocked(authService.listSessions);
+    const revokeMock = vi.mocked(authService.revokeOtherSessions);
+    const clearSessionMock = vi.mocked(authService.clearSession);
+    const onNotify = vi.fn();
+    const onSessionRevoked = vi.fn();
+    const onCurrentSessionRevoked = vi.fn(() => {
+      callOrder.push("onCurrentSessionRevoked");
+    });
+
+    listSessionsMock.mockResolvedValue([
+      {
+        session_id: "sess-current",
+        created_at: "2026-01-10T08:00:00Z",
+        expires_at: "2026-01-17T08:00:00Z",
+        is_current: true,
+      },
+    ]);
+    revokeMock.mockResolvedValue({ revoked_count: 1 });
+    clearSessionMock.mockImplementation(() => {
+      callOrder.push("clearSession");
+    });
+
+    render(
+      <SessionsPanel
+        onNotify={onNotify}
+        onSessionRevoked={onSessionRevoked}
+        onCurrentSessionRevoked={onCurrentSessionRevoked}
+      />
+    );
+
+    const revokeAllBtn = await screen.findByRole("button", {
+      name: SESSION_UI_TEXT.REVOKE_ALL,
+    });
+    fireEvent.click(revokeAllBtn);
+    expect(screen.getByText(SESSION_UI_TEXT.CONFIRM_ALL_PROMPT)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: SESSION_UI_TEXT.CONFIRM }));
+
+    await waitFor(() => {
+      expect(revokeMock).toHaveBeenCalledWith(false);
+      expect(onCurrentSessionRevoked).toHaveBeenCalledTimes(1);
+    });
+    expect(clearSessionMock).toHaveBeenCalledTimes(1);
+    expect(callOrder).toEqual(["clearSession", "onCurrentSessionRevoked"]);
+    expect(onNotify).toHaveBeenCalledWith("success", SESSION_UI_TEXT.SUCCESS_ALL);
+    expect(onSessionRevoked).toHaveBeenCalledTimes(1);
+    // Only the initial mount load, no post-revoke reload that would 401
+    expect(listSessionsMock).toHaveBeenCalledTimes(1);
   });
 });
