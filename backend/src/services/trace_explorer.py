@@ -24,6 +24,7 @@ from typing import Any
 
 from observability.status import TraceStatus
 from observability.storage import get_trace_root
+from observability.trace_index import query_dashboard_aggregates, query_run_records, query_runs
 from schemas.ticket import conversation_channel
 
 logger = logging.getLogger(__name__)
@@ -33,8 +34,12 @@ TICKET_TOOLS = frozenset({"create_ticket", "update_ticket", "get_ticket", "list_
 PREVIEW_CHARS = 140
 
 
+def _workspace_dir(workspace_id: str) -> Path:
+    return get_trace_root() / workspace_id
+
+
 def _workspace_file(workspace_id: str) -> Path:
-    return get_trace_root() / workspace_id / TRACE_FILE
+    return _workspace_dir(workspace_id) / TRACE_FILE
 
 
 def load_records(workspace_id: str) -> list[dict[str, Any]]:
@@ -55,6 +60,9 @@ def load_records(workspace_id: str) -> list[dict[str, Any]]:
             if isinstance(rec, dict) and rec.get("run_id") and rec.get("workspace_id", workspace_id) == workspace_id:
                 records.append(rec)
     return records
+
+
+_DEFAULT_LOAD_RECORDS = load_records
 
 
 def group_runs(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -363,6 +371,15 @@ def list_runs(
     query: str | None = None,
     limit: int = 300,
 ) -> dict[str, Any]:
+    if load_records is _DEFAULT_LOAD_RECORDS:
+        return query_runs(
+            workspace_id,
+            _workspace_dir(workspace_id),
+            conversation_id=conversation_id,
+            use_case=use_case,
+            query=query,
+            limit=limit,
+        )
     runs = group_runs(load_records(workspace_id))
     summaries = [summarize(run_id, recs) for run_id, recs in runs.items()]
     summaries.sort(key=lambda s: s["timestamp"], reverse=True)
@@ -408,7 +425,10 @@ def _nodes(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def run_detail(workspace_id: str, run_id: str) -> dict[str, Any] | None:
-    records = group_runs(load_records(workspace_id)).get(run_id)
+    if load_records is _DEFAULT_LOAD_RECORDS:
+        records = query_run_records(workspace_id, _workspace_dir(workspace_id), run_id)
+    else:
+        records = group_runs(load_records(workspace_id)).get(run_id)
     if not records:
         return None
     kinds = _by_kind(records)
@@ -460,13 +480,48 @@ def dashboard(
     *,
     ticket_counts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    grouped = group_runs(load_records(workspace_id))
     since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    if ticket_counts is not None:
+        tickets_block = {
+            "total": int(ticket_counts.get("total", 0)),
+            "by_status": dict(ticket_counts.get("by_status", {})),
+            "by_priority": dict(ticket_counts.get("by_priority", {})),
+        }
+    else:
+        ticket_list = tickets or []
+        ticket_status = Counter(_enum_value(getattr(t, "status", "")) for t in ticket_list)
+        ticket_priority = Counter(_enum_value(getattr(t, "priority", "")) for t in ticket_list)
+        tickets_block = {
+            "total": len(ticket_list),
+            "by_status": dict(ticket_status),
+            "by_priority": dict(ticket_priority),
+        }
+
+    if load_records is _DEFAULT_LOAD_RECORDS:
+        agg = query_dashboard_aggregates(workspace_id, _workspace_dir(workspace_id), days=days, since=since)
+        return {
+            "workspace_id": workspace_id,
+            "days": days,
+            "totals": agg["totals"],
+            "by_status": agg["by_status"],
+            "by_flag": agg["by_flag"],
+            "by_handler": agg["by_handler"],
+            "by_use_case": agg["by_use_case"],
+            "by_intent": agg["by_intent"],
+            "by_channel": agg["by_channel"],
+            "uc08_verdicts": agg["uc08_verdicts"],
+            "staff_reviews": agg["staff_reviews"],
+            "tickets": tickets_block,
+            "series": agg["series"],
+        }
+
+    grouped = group_runs(load_records(workspace_id))
     recent_pairs = [(summarize(r, recs), recs) for r, recs in grouped.items()]
     recent_pairs = [(s, recs) for s, recs in recent_pairs if s["timestamp"] >= since]
     recent = [s for s, _ in recent_pairs]
 
     latencies = [float(s["latency_ms"]) for s in recent if isinstance(s["latency_ms"], int | float)]
+    p95_val = _p95(latencies)
     tokens = [s["total_tokens"] for s in recent]
     cost = sum(s["estimated_cost_usd"] for s in recent)
     api_unavailable_tool_calls = sum(
@@ -493,21 +548,6 @@ def dashboard(
             }
         )
 
-    if ticket_counts is not None:
-        tickets_block = {
-            "total": int(ticket_counts.get("total", 0)),
-            "by_status": dict(ticket_counts.get("by_status", {})),
-            "by_priority": dict(ticket_counts.get("by_priority", {})),
-        }
-    else:
-        ticket_list = tickets or []
-        ticket_status = Counter(_enum_value(getattr(t, "status", "")) for t in ticket_list)
-        ticket_priority = Counter(_enum_value(getattr(t, "priority", "")) for t in ticket_list)
-        tickets_block = {
-            "total": len(ticket_list),
-            "by_status": dict(ticket_status),
-            "by_priority": dict(ticket_priority),
-        }
     by_status = Counter(s["status"] for s in recent)
     by_flag = Counter(f for s in recent for f in s["flags"])
     return {
@@ -517,7 +557,7 @@ def dashboard(
             "runs": len(recent),
             "conversations": len({s["conversation_id"] for s in recent}),
             "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else None,
-            "p95_latency_ms": round(_p95(latencies)) if latencies else None,
+            "p95_latency_ms": round(p95_val) if p95_val is not None else None,
             "total_tokens": sum(tokens),
             "avg_tokens_per_run": round(sum(tokens) / len(tokens)) if tokens else None,
             "estimated_cost_usd": round(cost, 6),
