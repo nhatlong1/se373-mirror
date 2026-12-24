@@ -340,3 +340,164 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 });
+
+describe("StaffInboxPage mutation outcomes and queue recovery", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupMatchMedia(true);
+    mockGetCurrentUser.mockReturnValue({
+      id: "staff-1",
+      username: "staff_hoa",
+      full_name: "Nhân viên CSKH",
+      email: "staff@example.com",
+      role: "staff",
+    });
+    mockGetWorkspaces.mockResolvedValue([
+      { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+      { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
+    ]);
+    mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+    mockListReviews.mockResolvedValue([]);
+    mockListTickets.mockResolvedValue({
+      tickets: SAMPLE_TICKETS,
+      counts: { open: 1, in_progress: 1 },
+    });
+    mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
+      const found = SAMPLE_TICKETS.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
+      return Promise.resolve(makeDetail(found));
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps reply message and notifyCustomer on API failure, then clears message and shows success toast on retry", async () => {
+    mockReplyToTicket
+      .mockRejectedValueOnce(new Error("Mất kết nối mạng"))
+      .mockResolvedValueOnce(undefined);
+
+    render(<StaffInboxPage />);
+    await screen.findByText("Chi tiết cho TK-101");
+
+    const replyBox = screen.getByPlaceholderText(
+      "Nhập nội dung phản hồi gửi khách..."
+    ) as HTMLTextAreaElement;
+    const notifyCheckbox = screen.getByLabelText(
+      "Gửi ngay cho khách (widget/Messenger trong 24h)"
+    ) as HTMLInputElement;
+
+    fireEvent.change(replyBox, { target: { value: "Shop sẽ đổi bó hoa mới ngay chiều nay ạ." } });
+    fireEvent.click(notifyCheckbox);
+    expect(notifyCheckbox.checked).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+
+    expect(await screen.findByText("Mất kết nối mạng")).toBeInTheDocument();
+    expect(replyBox.value).toBe("Shop sẽ đổi bó hoa mới ngay chiều nay ạ.");
+    expect(notifyCheckbox.checked).toBe(false);
+
+    // Retry succeeds -> clears message and shows success toast
+    fireEvent.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+
+    await waitFor(() => {
+      expect(replyBox.value).toBe("");
+    });
+    expect(await screen.findByText("Đã gửi phản hồi cho khách.")).toBeInTheDocument();
+  });
+
+  it("keeps transition note, selectedTarget, and notifyCustomer on failure, then resets note and target on success", async () => {
+    mockTransitionTicket
+      .mockRejectedValueOnce(new Error("Lỗi máy chủ khi cập nhật"))
+      .mockResolvedValueOnce({ ...SAMPLE_TICKETS[0], status: "in_progress" });
+
+    render(<StaffInboxPage />);
+    await screen.findByText("Chi tiết cho TK-101");
+
+    const targetButton = screen.getByRole("button", { name: /Tiếp nhận \/ Xử lý/ });
+    const noteBox = screen.getByPlaceholderText(
+      "Ghi chú chuyển trạng thái (tuỳ chọn)…"
+    ) as HTMLTextAreaElement;
+    const notifyCheckbox = screen.getByLabelText(
+      "Báo cho khách biết về thay đổi này"
+    ) as HTMLInputElement;
+
+    fireEvent.click(targetButton);
+    fireEvent.change(noteBox, { target: { value: "Đã liên hệ shipper xác nhận" } });
+    fireEvent.click(notifyCheckbox);
+    expect(notifyCheckbox.checked).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cập nhật tiến độ ticket" }));
+
+    expect(await screen.findByText("Lỗi máy chủ khi cập nhật")).toBeInTheDocument();
+    expect(noteBox.value).toBe("Đã liên hệ shipper xác nhận");
+    expect(targetButton).toHaveAttribute("aria-pressed", "true");
+    expect(notifyCheckbox.checked).toBe(false);
+
+    // Retry succeeds -> resets note and selectedTarget
+    fireEvent.click(screen.getByRole("button", { name: "Cập nhật tiến độ ticket" }));
+
+    await waitFor(() => {
+      expect(noteBox.value).toBe("");
+      expect(targetButton).toHaveAttribute("aria-pressed", "false");
+    });
+  });
+
+  it("reloads ticket list from header Refresh button even when selectedTicketId is null", async () => {
+    mockListTickets
+      .mockResolvedValueOnce({ tickets: [], counts: {} })
+      .mockResolvedValueOnce({
+        tickets: SAMPLE_TICKETS,
+        counts: { open: 1, in_progress: 1 },
+      });
+
+    render(<StaffInboxPage />);
+
+    await screen.findByText("Không tìm thấy ticket nào phù hợp với bộ lọc.");
+    expect(mockListTickets).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Làm mới danh sách ticket" }));
+
+    expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
+    expect(mockListTickets).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps inline queue error and Retry visible after 7s error toast auto-dismisses, and recovers on Retry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockListTickets
+      .mockRejectedValueOnce(new Error("Máy chủ tạm thời gián đoạn"))
+      .mockResolvedValueOnce({
+        tickets: SAMPLE_TICKETS,
+        counts: { open: 1, in_progress: 1 },
+      });
+
+    render(<StaffInboxPage />);
+
+    // Both the toast and the inline queue alert appear initially
+    await waitFor(() => {
+      const queue = screen.getByRole("region", { name: "Hàng đợi ticket" });
+      expect(within(queue).getByRole("alert")).toHaveTextContent("Máy chủ tạm thời gián đoạn");
+    });
+    expect(
+      screen.queryByText("Không tìm thấy ticket nào phù hợp với bộ lọc.")
+    ).not.toBeInTheDocument();
+
+    // Advance past the 7000ms error toast auto-dismiss timeout
+    act(() => {
+      vi.advanceTimersByTime(7500);
+    });
+
+    // Inline error panel and Retry button remain visible inside TicketQueue
+    const queue = screen.getByRole("region", { name: "Hàng đợi ticket" });
+    const inlineAlert = within(queue).getByRole("alert");
+    expect(inlineAlert).toHaveTextContent("Máy chủ tạm thời gián đoạn");
+    const retryButton = within(inlineAlert).getByRole("button", { name: "Thử lại" });
+
+    fireEvent.click(retryButton);
+
+    expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
+    expect(within(queue).queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockListTickets).toHaveBeenCalledTimes(2);
+  });
+});

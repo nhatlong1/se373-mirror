@@ -26,7 +26,7 @@ from security.pii_mask import (
 
 PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile"]
 
-_logger = logging.getLogger("bizcare.security.hook")
+_logger = logging.getLogger(__name__)
 
 
 def mask_profile_value(value: Any) -> Any:

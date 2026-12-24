@@ -67,7 +67,7 @@ from tools.langchain_tools import UC03_TOOLS
 from tools.schemas import build_arg_models
 from tools.workspace import invalidate_workspace, resolve_workspace_url
 
-logger = logging.getLogger("bizcare.services.portal_settings")
+logger = logging.getLogger(__name__)
 
 _write_lock = threading.Lock()
 PUBLIC_KEY_PREFIX = "pk_live_"

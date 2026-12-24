@@ -69,7 +69,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
     except Exception:  # noqa: BLE001
         pass
 
-logger = logging.getLogger("bizcare.agents.uc03")
+logger = logging.getLogger(__name__)
 
 SKIPPED_WHILE_PAUSED = "Chưa chạy vì đang dừng chờ khách xác nhận thao tác ghi ở trên."
 SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi tool trong lượt này. Trả lời khách bằng thông tin đã có."
@@ -78,16 +78,17 @@ SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi t
 FAST_PATH_MIN_CONFIDENCE = 0.75
 
 
+_TICKET_TOOL_NAMES: frozenset[str] = frozenset({"create_ticket", "get_ticket", "list_tickets", "update_ticket"})
+
 # Guarded tool-pruning subsets for high-confidence single-intent turns (keeps prompt tokens lean).
 _INTENT_TOOL_ALLOWLIST: dict[str, frozenset[str]] = {
-    "product_catalog": frozenset({"list_products", "check_stock", "create_ticket"}),
-    "pricing": frozenset({"list_products", "check_stock", "create_ticket"}),
-    "faq": frozenset({"list_products", "check_stock", "create_ticket"}),
-    "order_status": frozenset({"get_order", "create_ticket"}),
-    "booking": frozenset({"list_available_slots", "create_booking", "get_booking", "create_ticket"}),
-    "reschedule_cancel": frozenset(
-        {"get_booking", "list_available_slots", "reschedule_booking", "cancel_booking", "create_ticket"}
-    ),
+    "product_catalog": frozenset({"list_products", "check_stock"}) | _TICKET_TOOL_NAMES,
+    "pricing": frozenset({"list_products", "check_stock"}) | _TICKET_TOOL_NAMES,
+    "faq": frozenset({"list_products", "check_stock"}) | _TICKET_TOOL_NAMES,
+    "order_status": frozenset({"get_order", "get_booking"}) | _TICKET_TOOL_NAMES,
+    "booking": frozenset({"list_available_slots", "create_booking", "get_booking"}) | _TICKET_TOOL_NAMES,
+    "reschedule_cancel": frozenset({"get_booking", "list_available_slots", "reschedule_booking", "cancel_booking"})
+    | _TICKET_TOOL_NAMES,
 }
 _TOOL_PRUNE_MIN_CONFIDENCE = 0.85
 
@@ -720,6 +721,12 @@ class UC03Agent:
                                 paused_question = confirmation_question(res["message"])
                         self._remember_verified(state, hydrated_args, res)
                     except Exception as err:  # noqa: BLE001
+                        logger.exception(
+                            "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
+                            tool_name,
+                            run_id,
+                            type(err).__name__,
+                        )
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},
                             ensure_ascii=False,

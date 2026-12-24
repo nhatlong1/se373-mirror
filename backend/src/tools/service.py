@@ -18,6 +18,7 @@ Every call has a timeout and bounded retries on 5xx errors / timeouts (api_clien
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -42,6 +43,8 @@ from tools.result import ToolResult, tool_result
 from tools.schemas import build_arg_models
 from tools.workspace import Workspace
 from utils.text import mask_phone
+
+logger = logging.getLogger(__name__)
 
 MAX_ALTERNATIVES = 5
 # Phần preview giữ trong sổ tra cứu: các con số đã báo khách, không có thông tin của khách.
@@ -90,6 +93,12 @@ class ToolService:
         self._check_workspace(ctx)
         spec = ENDPOINTS[endpoint]
         if spec.identity and self._attempts_left(ctx) == 0:
+            logger.warning(
+                "Identity verification already locked: workspace_id=%s conversation_id=%s endpoint=%s",
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+            )
             return self._locked()
         self._api_attempts = 0
         if spec.write:
@@ -125,7 +134,13 @@ class ToolService:
         """
         try:
             return ENDPOINTS[endpoint].response.model_validate(resp.data), None
-        except ValidationError:
+        except ValidationError as exc:
+            logger.error(
+                "Business API contract violation: workspace_id=%s endpoint=%s error_count=%d",
+                self.workspace.workspace_id,
+                endpoint,
+                exc.error_count(),
+            )
             return None, tool_result(
                 "api_unavailable",
                 "Hệ thống của doanh nghiệp trả dữ liệu không đúng chuẩn.",
@@ -287,7 +302,21 @@ class ToolService:
     def _not_verified(self, ctx: TurnContext, endpoint: Endpoint, args: BaseModel) -> ToolResult:
         left = self._record(ctx, endpoint, args, verified=False)
         if left == 0:
+            logger.warning(
+                "Identity verification locked after %d failed attempts: workspace_id=%s conversation_id=%s endpoint=%s",
+                self.meta.max_failed_verifications,
+                ctx.workspace_id,
+                ctx.conversation_id,
+                endpoint,
+            )
             return self._locked()
+        logger.warning(
+            "Identity verification mismatch: workspace_id=%s conversation_id=%s endpoint=%s attempts_left=%d",
+            ctx.workspace_id,
+            ctx.conversation_id,
+            endpoint,
+            left,
+        )
         return tool_result(
             "not_found",
             NOT_VERIFIED.format(left=left),
