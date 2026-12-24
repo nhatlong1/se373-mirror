@@ -506,3 +506,28 @@ def test_write_tools_keep_confirmation_fields_out_of_schema(env):
     assert set(schema["required"]) == {"booking_code", "phone"}
     for field in ("confirmed", "customer_confirmed", "dry_run"):
         assert field not in schema["properties"]
+
+
+def test_disarm_closes_paused_proposal_without_writing(env):
+    first = cancel(env, ctx(1, "Huỷ lịch BKS003"))
+    assert env.gate.pending(ctx(1, "Huỷ lịch BKS003")) is not None
+
+    disarmed = env.gate.disarm(ctx(2, "Phí ship bao nhiêu?"), reason="[system_disarmed:uc08_halt]")
+    assert disarmed is not None
+    assert disarmed.action_id == first.confirmation["action_id"]
+    assert disarmed.status == "superseded"
+    assert disarmed.decided_turn == 2
+    assert disarmed.decided_run_id == "run-2"
+    assert disarmed.decided_at is not None
+    assert disarmed.customer_message == "[system_disarmed:uc08_halt]"
+
+    assert env.gate.pending(ctx(3, "ok")) is None
+    assert reply(env, ctx(3, "ok")) is None
+    assert env.writes == []
+    assert [a.status for a in env.gate.history(WS, "conv-1")] == ["superseded"]
+
+
+def test_disarm_is_noop_when_nothing_is_pending(env):
+    assert env.gate.disarm(ctx(1, "xin chào"), reason="[system_disarmed:uc08_halt]") is None
+    assert env.writes == []
+    assert env.gate.history(WS, "conv-1") == []

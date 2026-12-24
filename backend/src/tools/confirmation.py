@@ -498,6 +498,7 @@ DECIDED_STATUS: dict[str, ActionStatus] = {
     "confirm": "confirmed",
     "reject": "rejected",
     "expired": "expired",
+    "superseded": "superseded",
 }
 
 
@@ -639,6 +640,28 @@ class ConfirmationGate:
             self._resume(ctx, "expired", callbacks=callbacks)
             return None
         return PendingWrite(action, request["args"], request["summary"])
+
+    def disarm(
+        self,
+        ctx: TurnContext,
+        *,
+        reason: str = "",
+        callbacks: Any = None,
+    ) -> PendingAction | None:
+        """Close any paused proposal without executing it, recording status='superseded' in the trace store."""
+        paused = self._paused(ctx)
+        if paused is None:
+            return None
+        action, _ = paused
+        resume_ctx = TurnContext(
+            workspace_id=ctx.workspace_id,
+            conversation_id=ctx.conversation_id,
+            turn_id=ctx.turn_id,
+            customer_message=reason or ctx.customer_message,
+            run_id=ctx.run_id,
+        )
+        self._resume(resume_ctx, "superseded", callbacks=callbacks)
+        return self.store.get(action.action_id)
 
     def propose(
         self,

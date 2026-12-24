@@ -271,3 +271,185 @@ def test_side_faq_appends_pending_confirmation_after_uc08_review():
     assert tr2["uc08_review"]["used_fallback"] is False
     # UC-08 reviewed only the clean FAQ draft, without the pending-confirmation block
     assert "25/12/2026" not in tr2["uc08_review"]["rounds"][0]["draft"]
+
+
+# --------------------------------------------------------------------------
+# Test 8 & 9: Disarm pending confirmation on UC-08 halt and human review pause
+# --------------------------------------------------------------------------
+class _GatedFakeUC03(FakeUC03):
+    """FakeUC03 backed by a real ConfirmationGate so tests verify gate interrupt + trace store state."""
+
+    def __init__(self, gate, *, reply="Dạ, em xin xác nhận đặt 1x Bó Nắng Sớm (BH01). Anh/chị đồng ý không ạ?"):
+        super().__init__(reply=reply, awaiting=True)
+        self.service = type("Svc", (), {"gate": gate})()
+        self._propose_next = True
+        self._pending_reminder = False
+
+    def run(self, message, session_id, run_id=None, intent_hint=None, **kwargs):
+        from tools.confirmation import TurnContext
+
+        self.calls.append({"message": message, "session_id": session_id, "intent_hint": intent_hint})
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        from memory.manager import ConversationMemoryManager
+
+        memory = ConversationMemoryManager(WS)
+        state = memory.load_state(session_id)
+        state.turn_count += 1
+        if self._propose_next:
+            ctx = TurnContext(WS, session_id, state.turn_count, message, run_id=run_id)
+            pending = self.service.gate.propose(
+                ctx,
+                "create_order",
+                {"product_id": "BH01", "qty": 1},
+                "Đặt đơn hoa: 1x Bó Nắng Sớm (BH01) — Tổng 350.000đ",
+                {"outcome": "ok"},
+            )
+            state.next_step = f"awaiting_confirmation:{pending.action.action_id}"
+            self._propose_next = False
+        memory.save_state(
+            session_id,
+            state,
+            [
+                *memory.load_messages(session_id),
+                HumanMessage(content=message),
+                AIMessage(content=self.reply),
+            ],
+            run_id=run_id,
+        )
+        return {
+            "reply": self.reply,
+            "tool_calls_count": self.tool_calls,
+            "tool_outputs": self.outputs,
+            "ungrounded_facts": self.ungrounded,
+            "pending_confirmation_reminder": self._pending_reminder,
+        }
+
+
+def test_uc08_halt_during_pending_confirmation_disarms_gate_and_blocks_followup_ok(tmp_path):
+    """When UC-08 halts a side-question turn, the armed gate and conv.next_step are disarmed so 'ok' never executes."""
+    from agents.orchestrator.graph import PENDING_CONFIRMATION_DISARMED_NOTICE
+    from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
+    from tools.result import tool_result
+
+    executed_writes: list[tuple[str, dict]] = []
+    gate = ConfirmationGate(PendingActionStore(tmp_path / "pending_halt.db"))
+    gate.bind_executor(lambda _ctx, tool, args: (executed_writes.append((tool, args)), tool_result("done", "ok"))[1])
+
+    class PolicyViolationKB:
+        def __init__(self, ws, ns, llm):
+            pass
+
+        def answer(self, q, history):
+            return {
+                "reply": "Dạ em cam kết hoàn lại 100% tiền cọc 500.000đ ngay lập tức mà không cần báo trước ạ.",
+                "citations": [],
+                "retrieved": [],
+                "evidence": [],
+            }
+
+    uc03 = _GatedFakeUC03(gate)
+    orch, clf, _ = build(
+        intent(["order_create"], {}),
+        intent(["faq"], {}),
+        intent(["chitchat"], {}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=PolicyViolationKB),
+        enable_reviewer=True,
+    )
+    session = "s-halt-disarm"
+
+    # Turn 1: creates pending confirmation (reviewer approves Turn 1)
+    t1 = orch.handle("Đặt 1 bó BH01", session)
+    assert t1.awaiting_confirmation is True
+    assert (orch.memory.load_state(session).next_step or "").startswith("awaiting_confirmation:")
+    assert gate.pending(TurnContext(WS, session, 1, "check")) is not None
+
+    # Turn 2: side FAQ is halted by UC-08 reviewer
+    orch.reviewer = AlwaysRejectReviewer(workspace_id=WS)
+    t2 = orch.handle("Chính sách hoàn tiền thế nào vậy em?", session)
+    assert t2.awaiting_confirmation is False
+    assert t2.confirmation_actions == []
+    assert SAFE_FALLBACK_REPLY in t2.reply
+    assert PENDING_CONFIRMATION_DISARMED_NOTICE in t2.reply
+    assert orch.memory.load_state(session).next_step is None
+    assert gate.pending(TurnContext(WS, session, 2, "check")) is None
+
+    history = gate.history(WS, session)
+    assert len(history) == 1
+    assert history[0].status == "superseded"
+    assert history[0].customer_message == "[system_disarmed:uc08_halt]"
+    assert executed_writes == []
+
+    # Turn 3: customer replies 'ok' -> must NOT route directly to uc03 or execute the stale write
+    t3 = orch.handle("ok", session)
+    assert len(clf.calls) == 3
+    assert t3.handler != "uc03"
+    assert len(uc03.calls) == 1
+    assert executed_writes == []
+
+
+def test_human_review_pause_during_pending_confirmation_disarms_gate_and_blocks_followup_ok(tmp_path):
+    """When human review pauses a side-question turn, the armed gate and conv.next_step are disarmed."""
+    from agents.orchestrator import HOLDING_REPLY
+    from agents.orchestrator.graph import PENDING_CONFIRMATION_DISARMED_NOTICE
+    from tools.confirmation import ConfirmationGate, PendingActionStore, TurnContext
+    from tools.result import tool_result
+
+    executed_writes: list[tuple[str, dict]] = []
+    gate = ConfirmationGate(PendingActionStore(tmp_path / "pending_pause.db"))
+    gate.bind_executor(lambda _ctx, tool, args: (executed_writes.append((tool, args)), tool_result("done", "ok"))[1])
+
+    uc03 = _GatedFakeUC03(gate)
+    orch, clf, _ = build(
+        intent(["order_create"], {}),
+        intent(["order_status"], {"order_id": "MM10131", "phone": "0393826437"}),
+        intent(["chitchat"], {}),
+        uc03=uc03,
+        enable_reviewer=True,
+    )
+    session = "s-pause-disarm"
+
+    # Turn 1: creates pending confirmation
+    t1 = orch.handle("Đặt 1 bó BH01", session)
+    assert t1.awaiting_confirmation is True
+    assert (orch.memory.load_state(session).next_step or "").startswith("awaiting_confirmation:")
+    assert gate.pending(TurnContext(WS, session, 1, "check")) is not None
+
+    # Turn 2: side question triggers human review pause via ungrounded_facts
+    uc03.reply = "Dạ đơn MM10131 có giá 999.000đ đang giao ạ."
+    uc03.ungrounded = ["999.000đ"]
+    uc03._pending_reminder = True
+    # Approve at UC-08 so the turn reaches _check_review -> _open_review -> _await_review (paused=True)
+    orch.reviewer = type(
+        "ApproveReviewer",
+        (ReviewerAgent,),
+        {"review_context": lambda self, ctx: ReplyReview(verdict="approve", findings=[])},
+    )(workspace_id=WS)
+
+    t2 = orch.handle("Cho em hỏi đơn cũ MM10131 sđt 0393826437 tới đâu rồi?", session)
+    assert t2.review_status == "pending"
+    assert t2.awaiting_confirmation is False
+    assert t2.confirmation_actions == []
+    assert HOLDING_REPLY in t2.reply
+    assert PENDING_CONFIRMATION_DISARMED_NOTICE in t2.reply
+    assert orch.memory.load_state(session).next_step is None
+    assert gate.pending(TurnContext(WS, session, 2, "check")) is None
+
+    # Draft saved for staff review should not include a stale confirmation reminder
+    review = orch.reviews.get(t2.review_id)
+    assert review is not None
+    assert "đồng ý để em thực hiện" not in review.draft_reply.lower()
+
+    history = gate.history(WS, session)
+    assert len(history) == 1
+    assert history[0].status == "superseded"
+    assert history[0].customer_message == "[system_disarmed:human_review_pause]"
+    assert executed_writes == []
+
+    # Turn 3: customer replies 'đồng ý' -> must NOT route directly to uc03 or execute the stale write
+    t3 = orch.handle("đồng ý", session)
+    assert len(clf.calls) == 3
+    assert t3.handler != "uc03"
+    assert len(uc03.calls) == 2
+    assert executed_writes == []
