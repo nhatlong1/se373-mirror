@@ -15,11 +15,11 @@ import { SkeletonLine } from "@/components/ui/Skeleton";
  */
 
 export const inputClass =
-  "w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-sm " +
+  "w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-sm " +
   "text-ink placeholder:text-ink-mute " +
   "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 " +
   "hover:border-edgeStrong " +
-  "focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 " +
+  "focus-visible:border-accent bizcare-focus " +
   "disabled:opacity-60";
 
 /** A quiet section card: hairline edge on a solid, opaque surface. */
@@ -109,7 +109,7 @@ export function Notice({ kind, children, onClose }: { kind: NoticeKind; children
         <button
           type="button"
           onClick={onClose}
-          className="cursor-pointer font-bold opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
+          className="cursor-pointer font-bold opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 bizcare-focus focus-visible:rounded"
           aria-label="Đóng thông báo"
         >
           <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
