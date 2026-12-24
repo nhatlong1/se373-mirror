@@ -7,9 +7,12 @@ image** page can build one image manually, but that build is outside the stack
 and still needs the repository context. This bundle therefore separates image
 build from stack deployment:
 
-1. Build three images on a machine with Docker.
-2. Push them to GHCR or to a local registry.
-3. Paste `deploy/compose.yml` into Portainer and let it pull the images by name.
+1. Let `.github/workflows/docker-release.yml` build, publish (`linux/arm64`), and
+   attest the three images to GHCR (or build locally for a private registry).
+2. Verify SLSA build provenance with `gh attestation verify` and pick an
+   immutable tag (`sha-<short-sha>` or semver).
+3. Paste `deploy/compose.yml` into Portainer, set `BIZCARE_IMAGE_TAG` and stack
+   variables, and deploy.
 
 `deploy/compose.yml` contains no `build:`, no `env_file:` path, and no relative
 bind mount. Everything Portainer needs is in the stack file and its environment
@@ -26,135 +29,50 @@ variables.
 The backend image is reused for the two mock business APIs; the command
 overrides in `compose.yml` select the workspace and port.
 
-## 2. Prerequisites
+## 2. Automated GHCR release workflow (recommended)
 
-- A Docker Engine host where your account can build images and push to the
-  registry. The commands below were not executed while preparing this guide;
-  run them on the host that will build the images.
-- A checkout with submodules:
+`.github/workflows/docker-release.yml` builds all three images for `linux/arm64`
+(matching ARM64 hosts such as Tailscale machine `oracle-vps-arm-1` /
+`oracle-vps-arm-1.li-pomano.ts.net`), checks out submodules recursively so
+`backend/vendored/pyvi` is included, and publishes attested images to GHCR using
+the built-in `GITHUB_TOKEN`:
 
-  ```bash
-  git submodule update --init --recursive
-  ```
+- **Pull requests**: verifies all three Dockerfiles (`api`, `web`, `demo`) in
+  parallel with read-only permissions (`contents: read`) and performs **no**
+  registry push.
+- **Pushes to `main`**: builds and pushes `linux/arm64` images tagged with an
+  immutable `sha-<short-sha>` tag (for example `sha-abc1234`), attaches SLSA
+  build provenance attestations (`actions/attest-build-provenance`), and uploads
+  per-image digest artifacts (`digest-api`, `digest-web`, `digest-demo`) plus a
+  combined SHA-256 manifest artifact (`release-digests-sha256`).
+- **Version tags (`v*`)**: publishes both `sha-<short-sha>` and semver tags
+  (`<major>.<minor>.<patch>` and `<major>.<minor>`).
+- **Manual release (`workflow_dispatch`)**: lets operators override build-time
+  URLs without editing repository files locally.
 
-- A registry reachable by the Docker Engine that Portainer manages.
-- The CPU architecture of that Docker Engine. On the target host:
+### Build-time configuration (repository variables or `workflow_dispatch`)
 
-  ```bash
-  uname -m
-  # x86_64  -> linux/amd64
-  # aarch64 -> linux/arm64
-  ```
+`NEXT_PUBLIC_*` values are baked into `web`, and `DEMO_WIDGET_BASE_URL` is baked
+into `demo` (rewriting `http://localhost:3000/embed.js` across all four demo
+HTML files: `demo/moc-mien/index.html`, `demo/iron-viet/index.html`,
+`demo/an-nhien/index.html`, and `demo/unauthorized/index.html`).
 
-The commands below use POSIX shell. On Windows, run them in Git Bash or WSL.
+Configure them in **Settings > Secrets and variables > Actions > Variables**, or
+supply them when running **Actions > Docker Release > Run workflow**:
 
-## 3. Set build variables
+| Variable / `workflow_dispatch` input | Default (Tailscale ARM64 host) | Used by |
+| --- | --- | --- |
+| `NEXT_PUBLIC_API_BASE_URL` / `next_public_api_base_url` | `https://oracle-vps-arm-1.li-pomano.ts.net:8000` | `web` |
+| `NEXT_PUBLIC_DEFAULT_WORKSPACE_ID` / `next_public_default_workspace_id` | `moc-mien-florist` | `web` |
+| `NEXT_PUBLIC_USE_MOCK` / `next_public_use_mock` | `false` | `web` |
+| `DEMO_WIDGET_BASE_URL` / `demo_widget_base_url` | `https://oracle-vps-arm-1.li-pomano.ts.net:3000` | `demo` |
 
-Run from the repository root:
-
-```bash
-export REGISTRY=ghcr.io/se373agenticengineering/nhom-02
-export TAG="$(git rev-parse --short HEAD)"
-export PLATFORM=linux/amd64
-export API_URL=https://api.example.com
-export DEFAULT_WORKSPACE=moc-mien-florist
-```
-
-- `REGISTRY` is the image path prefix. Do not add a trailing slash.
-- `TAG` should be immutable for a real deployment. A git SHA or a date is
-  better than `latest`.
-- `PLATFORM` must match the Docker Engine that runs the containers. Use
-  `linux/arm64` for an ARM host.
-- `API_URL` is the public backend origin, with no trailing slash.
-- `DEFAULT_WORKSPACE` is the workspace the web app opens by default.
-
-## 4. Build the images
-
-Run from the repository root. The backend context needs `backend/`, `vendor/`,
-and `mock_apis/`; the frontend context needs `frontend/`; the demo context
-needs `demo/`.
-
-Before building `demo`, edit the two sample sites so the widget points at the
-public web origin, not `http://localhost:3000`:
+Published packages appear under the repository GHCR namespace:
 
 ```text
-demo/moc-mien/index.html
-demo/iron-viet/index.html
-```
-
-Change the `embed.js` script URL to `https://app.example.com/embed.js` (or your
-actual web origin). The demo image copies those files as-is. The bundled
-`demo/unauthorized/index.html` test page also hardcodes
-`http://localhost:3000/embed.js`; update it or exclude it before publishing.
-The demo domain must also be in the workspace widget allowlist; see
-`docs/DEPLOY_CLOUD.md` section 7.
-
-Build the backend image:
-
-```bash
-docker build \
-  --platform "$PLATFORM" \
-  -f deploy/Dockerfile.backend \
-  -t "$REGISTRY/api:$TAG" \
-  .
-```
-
-Build the frontend image. `NEXT_PUBLIC_*` values are baked into the Next.js
-build, so they must be correct here:
-
-```bash
-docker build \
-  --platform "$PLATFORM" \
-  -f deploy/Dockerfile.frontend \
-  --build-arg NEXT_PUBLIC_USE_MOCK=false \
-  --build-arg NEXT_PUBLIC_API_BASE_URL="$API_URL" \
-  --build-arg NEXT_PUBLIC_DEFAULT_WORKSPACE_ID="$DEFAULT_WORKSPACE" \
-  -t "$REGISTRY/web:$TAG" \
-  .
-```
-
-Build the demo image:
-
-```bash
-docker build \
-  --platform "$PLATFORM" \
-  -f deploy/Dockerfile.demo \
-  -t "$REGISTRY/demo:$TAG" \
-  .
-```
-
-If the build host has a different architecture from the deployment host, use
-`docker buildx build --platform "$PLATFORM" --load` instead of `docker build`,
-or build on the deployment host. For a multi-architecture GHCR manifest, use
-`docker buildx build --platform linux/amd64,linux/arm64 --push`.
-
-## 5. Publish to GHCR (default)
-
-Create a GitHub token that can write packages:
-
-- Classic token: `write:packages` and `read:packages`, plus `repo` when the
-  repository is private.
-- Fine-grained token: repository access plus `Packages: Read and write`.
-
-Log in and push:
-
-```bash
-export GHCR_USER=<github-user>
-export GHCR_TOKEN=<token>
-
-echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-
-for image in api web demo; do
-  docker push "$REGISTRY/$image:$TAG"
-done
-```
-
-The first push creates three packages under the repository namespace:
-
-```text
-ghcr.io/se373agenticengineering/nhom-02/api
-ghcr.io/se373agenticengineering/nhom-02/web
-ghcr.io/se373agenticengineering/nhom-02/demo
+ghcr.io/nhatlong1/se373-mirror/api
+ghcr.io/nhatlong1/se373-mirror/web
+ghcr.io/nhatlong1/se373-mirror/demo
 ```
 
 By default new GHCR packages are private. Either:
@@ -163,16 +81,99 @@ By default new GHCR packages are private. Either:
 - add `ghcr.io` as a custom registry in Portainer with a GitHub username and a
   `read:packages` token, then select that registry when creating the stack.
 
-If you also want a moving `latest` tag:
+## 3. Verify image provenance before deploying
+
+Every published `api`, `web`, and `demo` image digest includes a SLSA build
+provenance attestation pushed to GHCR. Download the `release-digests-sha256`
+artifact from the workflow run (or inspect the run summary) and verify each
+image with the GitHub CLI (`gh`):
 
 ```bash
+export REGISTRY=ghcr.io/nhatlong1/se373-mirror
+export REPO=nhatlong1/se373-mirror
+export TAG=sha-<short-sha>
+
 for image in api web demo; do
-  docker tag "$REGISTRY/$image:$TAG" "$REGISTRY/$image:latest"
-  docker push "$REGISTRY/$image:latest"
+  gh attestation verify "oci://$REGISTRY/$image:$TAG" --repo "$REPO"
 done
 ```
 
-## 6. Publish to a local registry
+To verify by exact digest from `image-digests-sha256.txt`:
+
+```bash
+gh attestation verify \
+  "oci://$REGISTRY/api@sha256:<digest>" \
+  --repo "$REPO"
+```
+
+## 4. Manual build fallback (optional, for local builds or a local registry)
+
+Use this section only when building locally without GitHub Actions (for example,
+pushing to a private local registry). First initialize submodules and confirm the
+target architecture (`aarch64` -> `linux/arm64`):
+
+```bash
+git submodule update --init --recursive
+uname -m
+# x86_64  -> linux/amd64
+# aarch64 -> linux/arm64
+```
+
+Set build variables from the repository root:
+
+```bash
+export REGISTRY=ghcr.io/nhatlong1/se373-mirror
+export TAG="sha-$(git rev-parse --short HEAD)"
+export PLATFORM=linux/arm64
+export API_URL=https://oracle-vps-arm-1.li-pomano.ts.net:8000
+export WEB_URL=https://oracle-vps-arm-1.li-pomano.ts.net:3000
+export DEFAULT_WORKSPACE=moc-mien-florist
+```
+
+- `REGISTRY` is the image path prefix without a trailing slash.
+- `TAG` must be an immutable tag (`sha-<short-sha>` or semver). `compose.yml`
+  requires an explicit `BIZCARE_IMAGE_TAG` and does not fall back to `latest`.
+- `PLATFORM` must match the Docker Engine that runs the containers
+  (`linux/arm64` for `oracle-vps-arm-1.li-pomano.ts.net`).
+- `API_URL` is the public backend origin, with no trailing slash.
+- `WEB_URL` is the public web origin used by `deploy/Dockerfile.demo` to rewrite
+  `http://localhost:3000/embed.js` across all four demo HTML files
+  (`moc-mien`, `iron-viet`, `an-nhien`, and `unauthorized`) at build time — do
+  not edit those HTML files by hand.
+
+Build the three images from the repository root:
+
+```bash
+docker buildx build \
+  --platform "$PLATFORM" \
+  -f deploy/Dockerfile.backend \
+  -t "$REGISTRY/api:$TAG" \
+  --load \
+  .
+
+docker buildx build \
+  --platform "$PLATFORM" \
+  -f deploy/Dockerfile.frontend \
+  --build-arg NEXT_PUBLIC_USE_MOCK=false \
+  --build-arg NEXT_PUBLIC_API_BASE_URL="$API_URL" \
+  --build-arg NEXT_PUBLIC_DEFAULT_WORKSPACE_ID="$DEFAULT_WORKSPACE" \
+  -t "$REGISTRY/web:$TAG" \
+  --load \
+  .
+
+docker buildx build \
+  --platform "$PLATFORM" \
+  -f deploy/Dockerfile.demo \
+  --build-arg DEMO_WIDGET_BASE_URL="$WEB_URL" \
+  -t "$REGISTRY/demo:$TAG" \
+  --load \
+  .
+```
+
+The demo domain (`oracle-vps-arm-1.li-pomano.ts.net`) must also be in the
+workspace widget allowlist; see `docs/DEPLOY_CLOUD.md` section 7.
+
+## 5. Publish to a local registry (optional)
 
 Use this when Portainer cannot reach GHCR or when you want everything on the
 same private network.
@@ -196,8 +197,8 @@ export REGISTRY=localhost:5000/bizcare
 
 `localhost:5000` works only when the build and the Docker Engine that runs the
 containers are on the same host. For a remote Engine, use the host DNS name or
-Tailscale address, for example `registry.example.com:5000/bizcare`, and make
-port 5000 reachable on the private network.
+Tailscale address, for example `oracle-vps-arm-1.li-pomano.ts.net:5000/bizcare`,
+and make port 5000 reachable on the private network.
 
 If the registry uses plain HTTP, add it to the Docker Engine configuration on
 every engine that pushes or pulls the images. Merge this key into
@@ -205,7 +206,7 @@ every engine that pushes or pulls the images. Merge this key into
 
 ```json
 {
-  "insecure-registries": ["registry.example.com:5000"]
+  "insecure-registries": ["oracle-vps-arm-1.li-pomano.ts.net:5000"]
 }
 ```
 
@@ -217,11 +218,11 @@ The name is resolved by the Docker Engine, not by the Portainer browser. A
 registry at `localhost:5000` on your laptop is not reachable as
 `localhost:5000` from a remote Portainer agent.
 
-## 7. Deploy in Portainer
+## 6. Deploy in Portainer
 
-Target a Docker Standalone environment. The stack uses `container_name`,
-`depends_on` health conditions, and `restart` policies that a Swarm stack does
-not support.
+Target a Docker Standalone environment (such as `oracle-vps-arm-1.li-pomano.ts.net`,
+`linux/arm64`). The stack uses `container_name`, `depends_on` health conditions,
+and `restart` policies that a Swarm stack does not support.
 
 1. Open **Stacks > Add stack**.
 2. Choose **Web editor**.
@@ -229,16 +230,17 @@ not support.
 4. Paste `deploy/compose.yml`.
 5. Add stack environment variables. Use `deploy/.env.example` as the complete
    template (paste the keys, or use **Load variables from .env file**), or add
-   the minimum set below.
+   the minimum set below. `BIZCARE_IMAGE_TAG` is **required** (for example
+   `sha-abc1234` or `1.0.0`); the stack fails fast if it is unset.
 6. If GHCR packages are private, select the GHCR registry credentials in the
    stack creation form.
 7. Deploy the stack.
 
-Minimum environment for an OpenAI-backed demo:
+Minimum environment for an OpenAI-backed demo on `oracle-vps-arm-1.li-pomano.ts.net`:
 
 ```dotenv
-BIZCARE_IMAGE_REGISTRY=ghcr.io/se373agenticengineering/nhom-02
-BIZCARE_IMAGE_TAG=<the-tag-you-pushed>
+BIZCARE_IMAGE_REGISTRY=ghcr.io/nhatlong1/se373-mirror
+BIZCARE_IMAGE_TAG=sha-<short-sha>
 BIZCARE_BIND_ADDRESS=127.0.0.1
 
 QDRANT_URL=https://qdrant.example.com
@@ -255,8 +257,8 @@ OPENAI_API_KEY=replace-me
 OPENAI_BASE_URL=https://api.openai.com/v1
 
 APP_ENV=development
-APP_CORS_ORIGINS=https://app.example.com,https://demo.example.com
-PUBLIC_BASE_URL=https://api.example.com
+APP_CORS_ORIGINS=https://oracle-vps-arm-1.li-pomano.ts.net:3000,https://oracle-vps-arm-1.li-pomano.ts.net:8080
+PUBLIC_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:8000
 UC02_AGENT=agents.uc02_faq.agent:create
 ```
 
@@ -293,7 +295,7 @@ The web image already contains the public API URL. Changing
 `NEXT_PUBLIC_API_BASE_URL` in Portainer does nothing after the image is built;
 rebuild and push the `web` image instead.
 
-## 8. Local CLI with the same images
+## 7. Local CLI with the same images
 
 ```bash
 cp deploy/.env.example deploy/.env
@@ -319,17 +321,20 @@ docker compose \
 The mock admin endpoints are unauthenticated. Do not expose those ports on a
 public interface.
 
-## 9. Update a deployed stack
+## 8. Update a deployed stack
 
-1. Build and push a new immutable tag.
-2. In Portainer, change `BIZCARE_IMAGE_TAG` in the stack environment.
-3. Update the stack and let Portainer recreate the containers.
+1. Merge to `main` (or push a `v*` tag / trigger `workflow_dispatch`) so
+   `.github/workflows/docker-release.yml` publishes a new immutable tag.
+2. Verify provenance with `gh attestation verify` against the new tag or digest.
+3. In Portainer, update `BIZCARE_IMAGE_TAG` in the stack environment to the new
+   immutable tag (for example `sha-<new-short-sha>` or `1.0.1`).
+4. Update the stack and let Portainer pull and recreate the containers.
 
-A plain container restart does not re-pull an image. With `latest`, use the
-stack's re-pull image option (or recreate the stack) after every push. With an
-immutable tag, change `BIZCARE_IMAGE_TAG` and update the stack.
+A plain container restart does not re-pull an image. Because `compose.yml`
+requires an explicit immutable `BIZCARE_IMAGE_TAG`, changing the tag guarantees
+Portainer pulls the exact target release.
 
-## 10. Connect to the infrastructure stack
+## 9. Connect to the infrastructure stack
 
 `backend/compose.yml` is the separate Qdrant and SeaweedFS stack. The app stack
 does not join its network automatically.
@@ -362,23 +367,24 @@ Use one of these options:
 fail-closed bootstrap identity for SeaweedFS. Create a real S3 identity in the
 SeaweedFS admin console and use that access key and secret for the app.
 
-## 11. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
+| `set BIZCARE_IMAGE_TAG to an immutable release tag` | `BIZCARE_IMAGE_TAG` is unset or empty. Set it to a published `sha-<short-sha>` or semver tag from `.github/workflows/docker-release.yml`. |
 | `pull access denied` or `unauthorized` | GHCR package is private. Add `ghcr.io` registry credentials in Portainer or make the package public. |
 | `manifest unknown` | The tag was not pushed, or `BIZCARE_IMAGE_REGISTRY` points at the wrong path. |
-| `exec format error` | Image architecture does not match the Docker host. Rebuild with the correct `PLATFORM`. |
+| `exec format error` | Image architecture does not match the Docker host. The release workflow builds `linux/arm64` for ARM64 hosts (`oracle-vps-arm-1.li-pomano.ts.net`); for x86_64 hosts rebuild with `--platform linux/amd64`. |
 | `build` is not supported | The stack still contains a `build:` section. Use the prebuilt images and the new `compose.yml`. |
 | `env file not found` | The stack still references `backend.prod.env`. Remove it; set stack environment variables instead. |
 | `port is already allocated` | Another container uses 8000, 3000, or 8080. Change `API_PORT`, `WEB_PORT`, or `DEMO_PORT`. |
 | `connection refused` to a local registry | The registry address is not reachable by the Docker Engine, or plain HTTP is not in `insecure-registries`. |
-| Web calls `api.example.com` | The `web` image was built with the default API URL. Rebuild it with the correct `NEXT_PUBLIC_API_BASE_URL`. |
-| Demo widget loads `localhost:3000` | Edit `demo/moc-mien/index.html`, `demo/iron-viet/index.html`, and `demo/unauthorized/index.html` before building the demo image. |
+| Web calls wrong API origin | The `web` image was built with a different `NEXT_PUBLIC_API_BASE_URL`. Re-run **Docker Release** (`workflow_dispatch`) or update repository variable `NEXT_PUBLIC_API_BASE_URL`. |
+| Demo widget loads wrong origin | Re-run **Docker Release** with `demo_widget_base_url` (or build `deploy/Dockerfile.demo` with `--build-arg DEMO_WIDGET_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:3000`). |
 | API unhealthy after deploy | A required environment variable is missing, or the knowledge services are unreachable. Check `bizcare-api` logs. |
 | Chat stream stalls behind a proxy | Disable proxy buffering for the API route; the reference Caddyfile uses `flush_interval -1`. |
 
-## 12. Files
+## 11. Files
 
 | File | Purpose |
 | --- | --- |

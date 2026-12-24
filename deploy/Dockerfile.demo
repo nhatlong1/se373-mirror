@@ -1,3 +1,39 @@
-FROM nginx:alpine
-COPY demo/ /usr/share/nginx/html/
+FROM nginx:alpine-slim
+
+ARG DEMO_WIDGET_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:3000
+
+RUN apk add --no-cache bind-tools nano
+
+COPY demo/index.html /usr/share/nginx/html/index.html
+COPY demo/assets/ /usr/share/nginx/html/assets/
+COPY demo/an-nhien/ /usr/share/nginx/html/an-nhien/
+COPY demo/iron-viet/ /usr/share/nginx/html/iron-viet/
+COPY demo/moc-mien/ /usr/share/nginx/html/moc-mien/
+COPY demo/unauthorized/ /usr/share/nginx/html/unauthorized/
+
+RUN set -eu; \
+    base_url="${DEMO_WIDGET_BASE_URL%/}"; \
+    case "$base_url" in \
+      http://*|https://*) ;; \
+      *) echo "Invalid DEMO_WIDGET_BASE_URL: $DEMO_WIDGET_BASE_URL" >&2; exit 1 ;; \
+    esac; \
+    case "$base_url" in \
+      *[\|\&\[:space:]\'\"\\]*) echo "Unsafe characters in DEMO_WIDGET_BASE_URL: $DEMO_WIDGET_BASE_URL" >&2; exit 1 ;; \
+    esac; \
+    for html in \
+      /usr/share/nginx/html/moc-mien/index.html \
+      /usr/share/nginx/html/iron-viet/index.html \
+      /usr/share/nginx/html/an-nhien/index.html \
+      /usr/share/nginx/html/unauthorized/index.html; do \
+      sed -i "s|http://localhost:3000/embed\.js|${base_url}/embed.js|g" "$html"; \
+    done; \
+    if [ "$base_url" != "http://localhost:3000" ] && grep -rn "localhost:3000" \
+      /usr/share/nginx/html/moc-mien/index.html \
+      /usr/share/nginx/html/iron-viet/index.html \
+      /usr/share/nginx/html/an-nhien/index.html \
+      /usr/share/nginx/html/unauthorized/index.html; then \
+      echo "Remaining localhost:3000 references found in demo HTML files" >&2; \
+      exit 1; \
+    fi
+
 EXPOSE 80
