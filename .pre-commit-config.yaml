@@ -27,3 +27,9 @@ repos:
         entry: python backend/scripts/check_skills.py
         language: python
         pass_filenames: false
+      - id: ty
+        name: ty type check
+        entry: uv run --directory backend ty check --baseline ty-baseline.json
+        language: system
+        files: ^backend/.*\.py$
+        pass_filenames: false

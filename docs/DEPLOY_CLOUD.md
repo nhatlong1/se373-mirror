@@ -3,24 +3,29 @@
 > Dành cho trường hợp **Qdrant, SeaweedFS, embedding, PII-Tracer, LLM đã chạy sẵn trên server**.
 > Mục tiêu: deploy backend + frontend + 2 mock API + 2 website mẫu, chỉ đổi `.env` để trỏ về hạ tầng có sẵn.
 >
-> **Cập nhật Portainer:** `deploy/compose.yml` chỉ dùng image dựng sẵn, không còn
-> `build:`. Build và push image trước, sau đó làm theo [`deploy/README.md`](../deploy/README.md).
-> Các lệnh `--build` cũ trong tài liệu này không còn đúng. `compose.host-proxy.yml`
-> giờ chỉ là override debug cho 2 mock API, không dùng cho Portainer.
+> **Cập nhật Portainer & GHCR (`linux/arm64`):** `deploy/compose.yml` chỉ dùng
+> image dựng sẵn, không còn `build:`, và **bắt buộc** khai báo tag bất biến
+> `BIZCARE_IMAGE_TAG` (ví dụ `sha-<short-sha>` hoặc semver `1.0.0`, không tự
+> fallback về `latest`). Workflow `.github/workflows/docker-release.yml` tự động
+> build `linux/arm64` cho máy Tailscale `oracle-vps-arm-1.li-pomano.ts.net`, đẩy
+> lên GHCR và gắn SLSA build provenance (`gh attestation verify`). Xem hướng dẫn
+> chi tiết trong [`deploy/README.md`](../deploy/README.md). Các lệnh `--build`
+> cũ không còn đúng; `compose.host-proxy.yml` chỉ là override debug cho 2 mock API.
 
 ---
 
 ## 1. Kiến trúc app cần deploy
 
 ```text
-Internet
-  ├── app.example.com   -> frontend Next.js (Portal, Staff, Widget)
-  ├── api.example.com   -> backend FastAPI
-  └── demo.example.com  -> 2 website mẫu (/moc-mien/, /iron-viet/)
+Tailscale / Reverse proxy (oracle-vps-arm-1.li-pomano.ts.net, linux/arm64)
+  ├── https://oracle-vps-arm-1.li-pomano.ts.net:3000 -> frontend Next.js (Portal, Staff, Widget)
+  ├── https://oracle-vps-arm-1.li-pomano.ts.net:8000 -> backend FastAPI
+  └── https://oracle-vps-arm-1.li-pomano.ts.net:8080 -> các website mẫu (/moc-mien/, /iron-viet/, /an-nhien/)
 
 Nội bộ Docker:
   api       :8000  -> Qdrant / SeaweedFS / embedding / PII / LLM (bên ngoài)
   web       :3000
+  demo      :80
   mock-moc  :8010
   mock-gym  :8001
 ```
@@ -65,8 +70,9 @@ stack environment; compose không tự nạp file env.
 
 ```dotenv
 # --- Image và port ---
-BIZCARE_IMAGE_REGISTRY=ghcr.io/se373agenticengineering/nhom-02
-BIZCARE_IMAGE_TAG=latest
+BIZCARE_IMAGE_REGISTRY=ghcr.io/nhatlong1/se373-mirror
+# Bắt buộc: tag bất biến do .github/workflows/docker-release.yml publish (ví dụ sha-abc1234 hoặc 1.0.0)
+BIZCARE_IMAGE_TAG=sha-<short-sha>
 BIZCARE_BIND_ADDRESS=127.0.0.1
 API_PORT=8000
 WEB_PORT=3000
@@ -76,8 +82,8 @@ DEMO_PORT=8080
 APP_ENV=development            # demo: bật dev fixtures; production thật đổi thành production
 APP_DEBUG=false
 # Thêm mọi origin trình duyệt tải Portal hoặc widget.
-APP_CORS_ORIGINS=https://app.example.com,https://demo.example.com
-PUBLIC_BASE_URL=https://api.example.com
+APP_CORS_ORIGINS=https://oracle-vps-arm-1.li-pomano.ts.net:3000,https://oracle-vps-arm-1.li-pomano.ts.net:8080
+PUBLIC_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:8000
 DOCS_URL=/docs
 OPENAPI_URL=/openapi.json
 
@@ -152,10 +158,22 @@ deploy/
 ```
 
 - `Dockerfile.backend` copy `backend/`, `vendor/`, `mock_apis/` để giữ đúng đường dẫn `pii_tracer_client` và chạy được mock API.
-- `Dockerfile.frontend` build Next.js với các `NEXT_PUBLIC_*` truyền lúc build image (không phải lúc chạy stack).
-- `Dockerfile.demo` chỉ copy `demo/` vào Nginx.
-- `compose.yml` chạy api, web, mock-moc, mock-gym, demo từ image dựng sẵn; **không còn `build:`**; Caddy không nằm trong stack, dùng reverse proxy riêng. Qdrant/SeaweedFS/embedding/PII là dịch vụ ngoài.
+- `Dockerfile.frontend` build Next.js với các `NEXT_PUBLIC_*` truyền lúc build image qua repository variables hoặc `workflow_dispatch` (mặc định `NEXT_PUBLIC_API_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:8000`).
+- `Dockerfile.demo` copy `demo/` vào Nginx và tự động thay `http://localhost:3000/embed.js` bằng `${DEMO_WIDGET_BASE_URL}/embed.js` trên cả 4 file HTML (`moc-mien`, `iron-viet`, `an-nhien`, `unauthorized`; mặc định `https://oracle-vps-arm-1.li-pomano.ts.net:3000`).
+- `compose.yml` chạy api, web, mock-moc, mock-gym, demo từ image `linux/arm64` dựng sẵn trên GHCR với `BIZCARE_IMAGE_TAG` bắt buộc; **không còn `build:`**; Caddy không nằm trong stack, dùng reverse proxy hoặc `tailscale serve` riêng. Qdrant/SeaweedFS/embedding/PII là dịch vụ ngoài.
 - `.dockerignore` ở repo root loại `.venv`, `node_modules`, `.next`, tests, cached/state.
+
+Xác minh SLSA build provenance trước khi deploy (tải artifact `release-digests-sha256` từ workflow **Docker Release** nếu muốn ghim theo digest):
+
+```bash
+export REGISTRY=ghcr.io/nhatlong1/se373-mirror
+export REPO=nhatlong1/se373-mirror
+export TAG=sha-<short-sha>
+
+for image in api web demo; do
+  gh attestation verify "oci://$REGISTRY/$image:$TAG" --repo "$REPO"
+done
+```
 
 Chuẩn bị file env:
 
@@ -179,12 +197,12 @@ Image phải được build và push trước; compose không còn `build:`.
 docker compose --env-file .env -f compose.yml up -d
 ```
 
-`compose.yml` đã publish api/web/demo trên `127.0.0.1`. Trỏ reverse proxy hiện có:
+`compose.yml` đã publish api/web/demo trên `127.0.0.1`. Trỏ `tailscale serve` hoặc reverse proxy hiện có trên `oracle-vps-arm-1.li-pomano.ts.net`:
 
 ```text
-app.example.com  -> http://127.0.0.1:3000
-api.example.com  -> http://127.0.0.1:8000
-demo.example.com -> http://127.0.0.1:8080
+https://oracle-vps-arm-1.li-pomano.ts.net:3000 -> http://127.0.0.1:3000
+https://oracle-vps-arm-1.li-pomano.ts.net:8000 -> http://127.0.0.1:8000
+https://oracle-vps-arm-1.li-pomano.ts.net:8080 -> http://127.0.0.1:8080
 ```
 
 `compose.host-proxy.yml` chỉ còn là override debug local cho 2 mock API; nó
@@ -194,7 +212,7 @@ bind `127.0.0.1` và không cần cho Portainer.
 
 ```bash
 # Từ thư mục gốc repo
-curl https://api.example.com/health
+curl https://oracle-vps-arm-1.li-pomano.ts.net:8000/health
 docker compose --env-file deploy/.env -f deploy/compose.yml exec mock-moc curl -fsS http://127.0.0.1:8010/meta
 docker compose --env-file deploy/.env -f deploy/compose.yml exec mock-gym curl -fsS http://127.0.0.1:8001/meta
 ```
@@ -239,14 +257,18 @@ Portal -> Tri thức -> Kiểm thử truy xuất
 
 ---
 
-## 7. Sửa 2 website mẫu
+## 7. Website mẫu và widget allowlist
 
-Trong `demo/moc-mien/index.html` và `demo/iron-viet/index.html` (và
-`demo/unauthorized/index.html` nếu trang này còn được publish):
+Không cần sửa tay các file HTML demo trong repo. Khi build image `demo`,
+`deploy/Dockerfile.demo` nhận build-arg `DEMO_WIDGET_BASE_URL` (mặc định
+`https://oracle-vps-arm-1.li-pomano.ts.net:3000`, có thể đổi qua repository
+variable hoặc `workflow_dispatch`) và tự động thay `http://localhost:3000/embed.js`
+trên cả 4 file: `demo/moc-mien/index.html`, `demo/iron-viet/index.html`,
+`demo/an-nhien/index.html`, và `demo/unauthorized/index.html`:
 
 ```html
 <script
-  src="https://app.example.com/embed.js"
+  src="https://oracle-vps-arm-1.li-pomano.ts.net:3000/embed.js"
   data-workspace-id="moc-mien-florist"
   data-public-key="pk_live_..."
   async
@@ -258,14 +280,15 @@ Public key lấy từ `mock_apis/data/<workspace>/widget.json` (hoặc Portal �
 Thêm domain demo vào allowlist:
 
 ```json
-"allowed_domains": ["localhost", "demo.example.com"]
+"allowed_domains": ["localhost", "oracle-vps-arm-1.li-pomano.ts.net"]
 ```
 
 Sau đó mở:
 
 ```text
-https://demo.example.com/moc-mien/
-https://demo.example.com/iron-viet/
+https://oracle-vps-arm-1.li-pomano.ts.net:8080/moc-mien/
+https://oracle-vps-arm-1.li-pomano.ts.net:8080/iron-viet/
+https://oracle-vps-arm-1.li-pomano.ts.net:8080/an-nhien/
 ```
 
 Bấm widget → gửi thử “Tiệm mở cửa mấy giờ?”.
@@ -284,11 +307,11 @@ Bấm widget → gửi thử “Tiệm mở cửa mấy giờ?”.
    ```dotenv
    MESSENGER_APP_SECRET=...
    MESSENGER_VERIFY_TOKEN=...
-   PUBLIC_BASE_URL=https://api.example.com
+   PUBLIC_BASE_URL=https://oracle-vps-arm-1.li-pomano.ts.net:8000
    ```
 5. Meta App → Webhooks:
    ```text
-   Callback URL: https://api.example.com/api/v1/webhook/messenger
+   Callback URL: https://oracle-vps-arm-1.li-pomano.ts.net:8000/api/v1/webhook/messenger
    Verify token: MESSENGER_VERIFY_TOKEN
    Subscribe: messages, messaging_postbacks
    ```

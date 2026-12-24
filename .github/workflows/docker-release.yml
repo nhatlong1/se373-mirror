@@ -1,0 +1,360 @@
+name: Docker Release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      next_public_api_base_url:
+        description: "Public API base URL for web build (defaults to vars.NEXT_PUBLIC_API_BASE_URL or https://oracle-vps-arm-1.li-pomano.ts.net:8000)"
+        required: false
+        default: ""
+        type: string
+      next_public_default_workspace_id:
+        description: "Default workspace ID for web build (defaults to vars.NEXT_PUBLIC_DEFAULT_WORKSPACE_ID or moc-mien-florist)"
+        required: false
+        default: ""
+        type: string
+      next_public_use_mock:
+        description: "Whether web uses mock mode (false or true; defaults to vars.NEXT_PUBLIC_USE_MOCK or false)"
+        required: false
+        default: ""
+        type: string
+      demo_widget_base_url:
+        description: "Public web origin for demo embed.js (defaults to vars.DEMO_WIDGET_BASE_URL or https://oracle-vps-arm-1.li-pomano.ts.net:3000)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: deploy/Dockerfile.backend
+            cache_scope: api
+          - name: web
+            dockerfile: deploy/Dockerfile.frontend
+            cache_scope: web
+          - name: demo
+            dockerfile: deploy/Dockerfile.demo
+            cache_scope: demo
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve and validate build arguments
+        id: config
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          VAR_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE_URL }}
+          VAR_WORKSPACE_ID: ${{ vars.NEXT_PUBLIC_DEFAULT_WORKSPACE_ID }}
+          VAR_USE_MOCK: ${{ vars.NEXT_PUBLIC_USE_MOCK }}
+          VAR_DEMO_WIDGET_BASE_URL: ${{ vars.DEMO_WIDGET_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          api_url="${VAR_API_BASE_URL:-https://oracle-vps-arm-1.li-pomano.ts.net:8000}"
+          workspace_id="${VAR_WORKSPACE_ID:-moc-mien-florist}"
+          use_mock="${VAR_USE_MOCK:-false}"
+          demo_url="${VAR_DEMO_WIDGET_BASE_URL:-https://oracle-vps-arm-1.li-pomano.ts.net:3000}"
+
+          api_url="${api_url%/}"
+          demo_url="${demo_url%/}"
+
+          url_regex='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
+          if [[ ! "$api_url" =~ $url_regex ]]; then
+            echo "::error::Invalid NEXT_PUBLIC_API_BASE_URL value"
+            exit 1
+          fi
+          if [[ ! "$demo_url" =~ $url_regex ]]; then
+            echo "::error::Invalid DEMO_WIDGET_BASE_URL value"
+            exit 1
+          fi
+          if [[ ! "$workspace_id" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::Invalid NEXT_PUBLIC_DEFAULT_WORKSPACE_ID value"
+            exit 1
+          fi
+          if [[ "$use_mock" != "true" && "$use_mock" != "false" ]]; then
+            echo "::error::Invalid NEXT_PUBLIC_USE_MOCK value (must be true or false)"
+            exit 1
+          fi
+
+          {
+            echo "build_args<<EOF_BUILD_ARGS"
+            case "$MATRIX_NAME" in
+              web)
+                printf 'NEXT_PUBLIC_USE_MOCK=%s\n' "$use_mock"
+                printf 'NEXT_PUBLIC_API_BASE_URL=%s\n' "$api_url"
+                printf 'NEXT_PUBLIC_DEFAULT_WORKSPACE_ID=%s\n' "$workspace_id"
+                ;;
+              demo)
+                printf 'DEMO_WIDGET_BASE_URL=%s\n' "$demo_url"
+                ;;
+            esac
+            echo "EOF_BUILD_ARGS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU (arm64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build linux/arm64 image (verify only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          push: false
+          build-args: ${{ steps.config.outputs.build_args }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}-linux-arm64
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}-linux-arm64
+
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: deploy/Dockerfile.backend
+            cache_scope: api
+            artifact_name: digest-api
+          - name: web
+            dockerfile: deploy/Dockerfile.frontend
+            cache_scope: web
+            artifact_name: digest-web
+          - name: demo
+            dockerfile: deploy/Dockerfile.demo
+            cache_scope: demo
+            artifact_name: digest-demo
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve and validate release configuration
+        id: config
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          GITHUB_REPOSITORY_VALUE: ${{ github.repository }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
+          INPUT_API_BASE_URL: ${{ inputs.next_public_api_base_url }}
+          VAR_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE_URL }}
+          INPUT_WORKSPACE_ID: ${{ inputs.next_public_default_workspace_id }}
+          VAR_WORKSPACE_ID: ${{ vars.NEXT_PUBLIC_DEFAULT_WORKSPACE_ID }}
+          INPUT_USE_MOCK: ${{ inputs.next_public_use_mock }}
+          VAR_USE_MOCK: ${{ vars.NEXT_PUBLIC_USE_MOCK }}
+          INPUT_DEMO_WIDGET_BASE_URL: ${{ inputs.demo_widget_base_url }}
+          VAR_DEMO_WIDGET_BASE_URL: ${{ vars.DEMO_WIDGET_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          api_url="${INPUT_API_BASE_URL:-${VAR_API_BASE_URL:-https://oracle-vps-arm-1.li-pomano.ts.net:8000}}"
+          workspace_id="${INPUT_WORKSPACE_ID:-${VAR_WORKSPACE_ID:-moc-mien-florist}}"
+          use_mock="${INPUT_USE_MOCK:-${VAR_USE_MOCK:-false}}"
+          demo_url="${INPUT_DEMO_WIDGET_BASE_URL:-${VAR_DEMO_WIDGET_BASE_URL:-https://oracle-vps-arm-1.li-pomano.ts.net:3000}}"
+
+          api_url="${api_url%/}"
+          demo_url="${demo_url%/}"
+
+          url_regex='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
+          if [[ ! "$api_url" =~ $url_regex ]]; then
+            echo "::error::Invalid NEXT_PUBLIC_API_BASE_URL value"
+            exit 1
+          fi
+          if [[ ! "$demo_url" =~ $url_regex ]]; then
+            echo "::error::Invalid DEMO_WIDGET_BASE_URL value"
+            exit 1
+          fi
+          if [[ ! "$workspace_id" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::Invalid NEXT_PUBLIC_DEFAULT_WORKSPACE_ID value"
+            exit 1
+          fi
+          if [[ "$use_mock" != "true" && "$use_mock" != "false" ]]; then
+            echo "::error::Invalid NEXT_PUBLIC_USE_MOCK value (must be true or false)"
+            exit 1
+          fi
+
+          repo_lower="$(printf '%s' "$GITHUB_REPOSITORY_VALUE" | tr '[:upper:]' '[:lower:]')"
+          image_name="ghcr.io/${repo_lower}/${MATRIX_NAME}"
+          short_sha="${GITHUB_SHA_VALUE:0:7}"
+
+          {
+            printf 'image_name=%s\n' "$image_name"
+            printf 'short_sha=%s\n' "$short_sha"
+            echo "build_args<<EOF_BUILD_ARGS"
+            case "$MATRIX_NAME" in
+              web)
+                printf 'NEXT_PUBLIC_USE_MOCK=%s\n' "$use_mock"
+                printf 'NEXT_PUBLIC_API_BASE_URL=%s\n' "$api_url"
+                printf 'NEXT_PUBLIC_DEFAULT_WORKSPACE_ID=%s\n' "$workspace_id"
+                ;;
+              demo)
+                printf 'DEMO_WIDGET_BASE_URL=%s\n' "$demo_url"
+                ;;
+            esac
+            echo "EOF_BUILD_ARGS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU (arm64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.config.outputs.image_name }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push linux/arm64 image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ steps.config.outputs.build_args }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}-linux-arm64
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}-linux-arm64
+
+      - name: Generate SLSA build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.config.outputs.image_name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Write digest manifest entry
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact_name }}
+          IMAGE_NAME: ${{ steps.config.outputs.image_name }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          SHORT_SHA: ${{ steps.config.outputs.short_sha }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tags_csv="$(printf '%s' "$IMAGE_TAGS" | paste -sd ',' -)"
+          printf '%s\t%s\t%s\tlinux/arm64\t%s\n' \
+            "$IMAGE_DIGEST" \
+            "$IMAGE_NAME" \
+            "sha-${SHORT_SHA}" \
+            "$tags_csv" > "dist/${ARTIFACT_NAME}.txt"
+
+      - name: Upload image digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}.txt
+          retention-days: 30
+
+  release-summary:
+    needs: publish
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download per-image digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Build combined SHA-256 digest manifest and summary
+        env:
+          GITHUB_REPOSITORY_VALUE: ${{ github.repository }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
+          GITHUB_REF_NAME_VALUE: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          short_sha="${GITHUB_SHA_VALUE:0:7}"
+          : > image-digests-sha256.txt
+
+          {
+            echo "## BizCare Container Release (`linux/arm64`)"
+            echo ""
+            echo "- **Ref:** \`${GITHUB_REF_NAME_VALUE}\`"
+            echo "- **Commit:** \`${GITHUB_SHA_VALUE}\`"
+            echo "- **Immutable tag:** \`BIZCARE_IMAGE_TAG=sha-${short_sha}\`"
+            echo ""
+            echo "| Image | Platform | Digest | Tags |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for file in digests/digest-api.txt digests/digest-web.txt digests/digest-demo.txt; do
+            if [[ ! -f "$file" ]]; then
+              echo "::error::Missing expected digest file: $file"
+              exit 1
+            fi
+            IFS=$'\t' read -r digest image_name sha_tag tags_csv < "$file"
+            printf '%s  %s@%s\n' "$digest" "$image_name" "$digest" >> image-digests-sha256.txt
+            printf '| `%s` | `linux/arm64` | `%s` | `%s` |\n' "$image_name" "$digest" "$tags_csv" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          {
+            echo ""
+            echo "### Verify SLSA Build Provenance"
+            echo ""
+            echo '```bash'
+            while IFS=' ' read -r _digest image_ref; do
+              printf 'gh attestation verify oci://%s --repo %s\n' "$image_ref" "$GITHUB_REPOSITORY_VALUE"
+            done < image-digests-sha256.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload combined SHA-256 digest manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-digests-sha256
+          path: image-digests-sha256.txt
+          retention-days: 90

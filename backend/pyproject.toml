@@ -39,15 +39,23 @@ dev = [
     "pytest-asyncio==1.4.0",
     "pytest-cov>=7.1.0",
     "ruff==0.17.6",
-    "ty>=0.0.90",
+    "ty>=1.5.0,<1.6.0",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", ".."]
 testpaths = ["tests"]
+addopts = ["--strict-markers"]
+markers = [
+    "external_service: tests requiring external network services or model downloads (e.g. PII-Tracer, FastEmbed)",
+    "slow: slow tests spawning subprocesses or running heavy ingestion pipelines",
+]
 
 [tool.ty.environment]
 extra-paths = ["vendored/pyvi"]
+
+[tool.ty.src]
+exclude = ["vendored"]
 
 [build-system]
 requires = ["setuptools>=61.0"]

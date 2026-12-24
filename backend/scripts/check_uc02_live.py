@@ -124,10 +124,10 @@ def main() -> None:
     info = step("get_collection", lambda: vs._client.get_collection(col))
     if info is not None:
         vectors = list((info.config.params.vectors or {}).keys())
-        sparse = list((info.config.params.sparse_vectors or {}).keys())
+        sparse_vectors = list((info.config.params.sparse_vectors or {}).keys())
         print(
             f"     status={info.status} indexed_vectors={info.indexed_vectors_count}"
-            f" config.vectors={vectors} sparse={sparse}"
+            f" config.vectors={vectors} sparse={sparse_vectors}"
         )
     if dense is not None:
         print(f"     dense dim={len(dense)}")

@@ -32,6 +32,8 @@ EXTERNAL = os.getenv("BUSINESS_API_URL")
 TARGETS = ["external"] if EXTERNAL else ["moc_mien", "gym"]
 RANDOM_PHONE = "0999999999"
 
+pytestmark = pytest.mark.slow
+
 
 @pytest.fixture(params=TARGETS)
 def api(request):

@@ -5,6 +5,10 @@ on:
     branches: [staging, main]
   pull_request:
 
+# Default to read-only token; future publishing jobs must request write scopes at the job level only.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -87,9 +91,13 @@ jobs:
         working-directory: backend
         run: uv sync
 
+      - name: Type check (ty)
+        working-directory: backend
+        run: uv run ty check --baseline ty-baseline.json --output-format github
+
       - name: Run unit and integration tests
         working-directory: backend
         env:
           OPENAI_API_KEY: "mock-key-for-tests"  # pragma: allowlist secret
         run: |
-          uv run pytest tests/test_schemas.py tests/tools/test_eval_schemas.py tests/test_chat_endpoint.py tests/test_uc01_workflow.py tests/test_uc03_agent.py tests/tools/test_ticket_*.py tests/orchestrator tests/integration/test_orchestrator_e2e.py tests/uc02 tests/test_config_driven.py tests/widget tests/portal
+          uv run pytest -m "not external_service and not slow"

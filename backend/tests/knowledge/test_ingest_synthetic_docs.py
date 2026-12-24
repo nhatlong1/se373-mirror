@@ -26,6 +26,8 @@ from scripts.ingest_synthetic_docs import (  # noqa: E402
     main,
 )
 
+pytestmark = pytest.mark.slow
+
 
 def test_cli_parsing_and_concurrency_defaults(tmp_path: Path) -> None:
     """Verify that CLI defaults for admission bounds and concurrency are correctly populated."""

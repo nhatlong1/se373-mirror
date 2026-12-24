@@ -24,6 +24,8 @@ from services.knowledge.schemas import (
 if TYPE_CHECKING:
     from tests.conftest import FakeS3Client
 
+pytestmark = pytest.mark.slow
+
 
 def test_dry_run_ingestion_single_file(tmp_path: Path):
     """Verify that dry-run mode processes files without calling external services."""

@@ -255,8 +255,8 @@ def test_chunk_markdown_validates_mistletoe_line_numbers(sample_doc_meta):
     children = list(doc1.children)
     token1 = children[0]
     token2 = children[1]
-    token1.line_number = 5  # ty: ignore[unresolved-attribute]
-    token2.line_number = 2  # ty: ignore[unresolved-attribute]
+    token1.line_number = 5  # ty: ignore[missing-attribute]
+    token2.line_number = 2  # ty: ignore[missing-attribute]
 
     # Mock mistletoe Document with children having missing or decreasing line_number
     with patch("mistletoe.Document") as mock_doc_cls:

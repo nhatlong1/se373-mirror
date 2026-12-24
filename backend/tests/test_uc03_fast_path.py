@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock
 
+import pytest
 from langchain_core.messages import AIMessage
 
 from agents.uc03_agent.agent import UC03Agent
@@ -16,6 +17,7 @@ from tools import (
 from tools.api_client import BusinessApiClient
 
 WS = "moc-mien-florist"
+pytestmark = pytest.mark.slow
 
 
 def intent(

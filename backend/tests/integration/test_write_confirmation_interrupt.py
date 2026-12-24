@@ -28,6 +28,7 @@ from memory.compaction import ContextSummary
 from tools.workspace import load_workspace
 
 WS = "moc-mien-florist"
+pytestmark = pytest.mark.slow
 WRITE_TOOLS = {"create_booking", "reschedule_booking", "cancel_booking"}
 CANCEL = {"booking_code": "TV2003", "phone": "0939111222"}
 RESCHEDULE = {**CANCEL, "new_slot_id": "studio@2026-10-20T14:00"}
