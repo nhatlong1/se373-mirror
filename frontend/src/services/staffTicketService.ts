@@ -3,7 +3,7 @@
  */
 
 import { ENV } from "@/config/env";
-import { authService } from "./authService";
+import { buildAuthHeaders, parseApiError } from "./apiClient";
 import {
   StaffTicketDetail,
   StaffTicketDetailResponse,
@@ -29,14 +29,6 @@ export interface TicketListResult {
   tickets: StaffTicketSummary[];
   total: number;
   counts: Partial<Record<TicketStatus, number>>;
-}
-
-function headers(workspaceId: string, json = false): Record<string, string> {
-  const result: Record<string, string> = { "X-Workspace-ID": workspaceId };
-  if (json) result["Content-Type"] = "application/json";
-  const token = authService.getToken();
-  if (token) result["Authorization"] = `Bearer ${token}`;
-  return result;
 }
 
 export class StaffTicketService {
@@ -74,13 +66,11 @@ export class StaffTicketService {
 
     const res = await fetch(url, {
       method: "GET",
-      headers: headers(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      const detail = errJson?.error?.detail || errJson?.detail || "Lỗi khi tải danh sách ticket";
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      throw new Error(await parseApiError(res, "Lỗi khi tải danh sách ticket"));
     }
 
     const data = await res.json();
@@ -102,13 +92,11 @@ export class StaffTicketService {
     const url = `${ENV.API_BASE_URL}/api/v1/staff/tickets/${ticketId}`;
     const res = await fetch(url, {
       method: "GET",
-      headers: headers(workspaceId),
+      headers: buildAuthHeaders(workspaceId),
     });
 
     if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      const detail = errJson?.error?.detail || errJson?.detail || "Không tìm thấy ticket";
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      throw new Error(await parseApiError(res, "Không tìm thấy ticket"));
     }
 
     return await res.json();
@@ -134,7 +122,7 @@ export class StaffTicketService {
     const url = `${ENV.API_BASE_URL}/api/v1/staff/tickets/${ticketId}/transition`;
     const res = await fetch(url, {
       method: "POST",
-      headers: headers(workspaceId, true),
+      headers: buildAuthHeaders(workspaceId, { json: true }),
       body: JSON.stringify({
         target_status: targetStatus,
         note: note?.trim() || null,
@@ -143,13 +131,7 @@ export class StaffTicketService {
     });
 
     if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      const detail =
-        errJson?.error?.detail ||
-        errJson?.detail?.message ||
-        errJson?.detail ||
-        "Thao tác trạng thái không hợp lệ";
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      throw new Error(await parseApiError(res, "Thao tác trạng thái không hợp lệ"));
     }
 
     const data = await res.json();
@@ -176,7 +158,7 @@ export class StaffTicketService {
     const url = `${ENV.API_BASE_URL}/api/v1/staff/tickets/${ticketId}/reply`;
     const res = await fetch(url, {
       method: "POST",
-      headers: headers(workspaceId, true),
+      headers: buildAuthHeaders(workspaceId, { json: true }),
       body: JSON.stringify({
         message: message.trim(),
         notify_customer: notifyCustomer,
@@ -184,13 +166,7 @@ export class StaffTicketService {
     });
 
     if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      const detail =
-        errJson?.error?.detail ||
-        errJson?.detail?.message ||
-        errJson?.detail ||
-        "Không gửi được phản hồi cho khách";
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      throw new Error(await parseApiError(res, "Không gửi được phản hồi cho khách"));
     }
 
     return await res.json();

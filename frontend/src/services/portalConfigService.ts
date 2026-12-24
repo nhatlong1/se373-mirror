@@ -1,5 +1,5 @@
 import { ENV } from "@/config/env";
-import { authService } from "./authService";
+import { buildAuthHeaders, parseApiError } from "./apiClient";
 import {
   AssistantConfig,
   AssistantConfigView,
@@ -31,35 +31,10 @@ import {
  */
 const BASE = `${ENV.API_BASE_URL}/api/v1/portal`;
 
-function headers(workspaceId: string, json = false): Record<string, string> {
-  const h: Record<string, string> = { "X-Workspace-ID": workspaceId };
-  if (json) h["Content-Type"] = "application/json";
-  const token = authService.getToken();
-  if (token) h["Authorization"] = `Bearer ${token}`;
-  return h;
-}
-
-/** Error envelope RFC 9457: { error: { detail, invalid_params: [{ name, reason }] } } */
-async function errorMessage(response: Response, fallback: string): Promise<string> {
-  try {
-    const data = await response.json();
-    const err = data?.error ?? data;
-    const params = Array.isArray(err?.invalid_params) ? err.invalid_params : [];
-    if (params.length > 0) {
-      return params
-        .map((p: { name?: string; reason?: string }) => {
-          const field = String(p.name ?? "").split(".").pop();
-          const reason = String(p.reason ?? "").replace("Value error, ", "");
-          return field && field !== "body" ? `${field}: ${reason}` : reason;
-        })
-        .join(" · ");
-    }
-    if (typeof err?.detail === "string" && err.detail.trim()) return err.detail;
-  } catch {
-    // body không phải JSON
-  }
-  return `${fallback} (${response.status})`;
-}
+const PORTAL_ERROR_OPTIONS = {
+  includeFieldName: true,
+  separator: " · ",
+} as const;
 
 export class PortalApiError extends Error {
   readonly status: number;
@@ -79,11 +54,16 @@ async function request<T>(
 ): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
     method: init.method ?? "GET",
-    headers: headers(workspaceId, init.body !== undefined),
+    headers: buildAuthHeaders(workspaceId, { json: init.body !== undefined }),
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     cache: "no-store",
   });
-  if (!response.ok) throw new PortalApiError(await errorMessage(response, fallback), response.status);
+  if (!response.ok) {
+    throw new PortalApiError(
+      await parseApiError(response, fallback, PORTAL_ERROR_OPTIONS),
+      response.status
+    );
+  }
   return (await response.json()) as T;
 }
 
@@ -126,7 +106,10 @@ export const portalConfigService = {
     const query = new URLSearchParams({ workspace_id: ws, public_key: publicKey, domain });
     const response = await fetch(`${ENV.API_BASE_URL}/api/chat/widget-config?${query.toString()}`, { cache: "no-store" });
     if (response.ok) return { allowed: true, detail: "Widget được phép hiển thị trên tên miền này." };
-    return { allowed: false, detail: await errorMessage(response, "Bị từ chối") };
+    return {
+      allowed: false,
+      detail: await parseApiError(response, "Bị từ chối", PORTAL_ERROR_OPTIONS),
+    };
   },
 
   // S9
