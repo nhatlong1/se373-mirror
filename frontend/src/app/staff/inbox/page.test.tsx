@@ -1,0 +1,276 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import StaffInboxPage from "./page";
+import { StaffTicketDetailResponse, StaffTicketSummary } from "@/types/staffTicket";
+
+const mockReplace = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    replace: mockReplace,
+    push: vi.fn(),
+  }),
+}));
+
+const mockGetCurrentUser = vi.fn();
+const mockGetWorkspaces = vi.fn();
+const mockGetActiveWorkspaceId = vi.fn();
+const mockSetActiveWorkspaceId = vi.fn();
+const mockLogout = vi.fn();
+const mockClearSession = vi.fn();
+
+vi.mock("@/services/authService", () => ({
+  authService: {
+    getCurrentUser: () => mockGetCurrentUser(),
+    getWorkspaces: () => mockGetWorkspaces(),
+    getActiveWorkspaceId: () => mockGetActiveWorkspaceId(),
+    setActiveWorkspaceId: (...args: unknown[]) => mockSetActiveWorkspaceId(...args),
+    logout: () => mockLogout(),
+    clearSession: () => mockClearSession(),
+  },
+}));
+
+const mockListTickets = vi.fn();
+const mockGetTicketDetail = vi.fn();
+const mockTransitionTicket = vi.fn();
+const mockReplyToTicket = vi.fn();
+
+vi.mock("@/services/staffTicketService", () => ({
+  staffTicketService: {
+    listTickets: (...args: unknown[]) => mockListTickets(...args),
+    getTicketDetail: (...args: unknown[]) => mockGetTicketDetail(...args),
+    transitionTicket: (...args: unknown[]) => mockTransitionTicket(...args),
+    replyToTicket: (...args: unknown[]) => mockReplyToTicket(...args),
+  },
+}));
+
+const mockListReviews = vi.fn();
+
+vi.mock("@/services/staffReviewService", () => ({
+  staffReviewService: {
+    list: (...args: unknown[]) => mockListReviews(...args),
+  },
+}));
+
+const SAMPLE_TICKETS: StaffTicketSummary[] = [
+  {
+    ticket_id: "TK-101",
+    workspace_id: "moc-mien-florist",
+    category: "order_problem",
+    priority: "urgent",
+    priority_reason: "urgent",
+    summary: "Hoa giao bị héo",
+    status: "open",
+    status_label: "Mới tiếp nhận",
+    channel: "widget",
+    customer_ref: "0912345678",
+    customer_phone: "0912345678",
+    created_at: "2026-01-02T09:00:00+07:00",
+    updated_at: "2026-01-02T09:00:00+07:00",
+  },
+  {
+    ticket_id: "TK-102",
+    workspace_id: "moc-mien-florist",
+    category: "booking_change",
+    priority: "normal",
+    priority_reason: "normal",
+    summary: "Đổi giờ giao hoa",
+    status: "in_progress",
+    status_label: "Đang xử lý",
+    channel: "messenger",
+    customer_ref: "0987654321",
+    customer_phone: "0987654321",
+    created_at: "2026-01-01T08:00:00+07:00",
+    updated_at: "2026-01-01T08:00:00+07:00",
+  },
+];
+
+function makeDetail(ticket: StaffTicketSummary): StaffTicketDetailResponse {
+  return {
+    ticket: {
+      ...ticket,
+      details: `Chi tiết cho ${ticket.ticket_id}`,
+      verified_customer_info: {
+        customer_name: "Nguyễn Văn A",
+        customer_phone: ticket.customer_phone,
+      },
+      history: [],
+    },
+  };
+}
+
+interface MatchMediaController {
+  setDesktop: (matches: boolean) => void;
+}
+
+function setupMatchMedia(initialDesktop: boolean): MatchMediaController {
+  let desktopMatches = initialDesktop;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => {
+      const isDesktopQuery = query === "(min-width: 768px)";
+      const isReducedMotion = query === "(prefers-reduced-motion: reduce)";
+      return {
+        get matches() {
+          if (isDesktopQuery) return desktopMatches;
+          if (isReducedMotion) return true;
+          return false;
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+          if (isDesktopQuery) listeners.add(listener);
+        },
+        removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+          if (isDesktopQuery) listeners.delete(listener);
+        },
+        addListener: (listener: (event: MediaQueryListEvent) => void) => {
+          if (isDesktopQuery) listeners.add(listener);
+        },
+        removeListener: (listener: (event: MediaQueryListEvent) => void) => {
+          if (isDesktopQuery) listeners.delete(listener);
+        },
+        dispatchEvent: vi.fn(),
+      };
+    }),
+  });
+
+  return {
+    setDesktop(matches: boolean) {
+      desktopMatches = matches;
+      const event = { matches, media: "(min-width: 768px)" } as MediaQueryListEvent;
+      listeners.forEach((listener) => listener(event));
+    },
+  };
+}
+
+describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetCurrentUser.mockReturnValue({
+      id: "staff-1",
+      username: "staff_hoa",
+      full_name: "Nhân viên CSKH",
+      email: "staff@example.com",
+      role: "staff",
+    });
+    mockGetWorkspaces.mockResolvedValue([
+      { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+      { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
+    ]);
+    mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+    mockListReviews.mockResolvedValue([]);
+    mockListTickets.mockResolvedValue({
+      tickets: SAMPLE_TICKETS,
+      counts: { open: 1, in_progress: 1 },
+    });
+    mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
+      const found = SAMPLE_TICKETS.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
+      return Promise.resolve(makeDetail(found));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("opens SlideDrawer on explicit ticket selection below 768px, traps focus, and returns focus on Escape", async () => {
+    setupMatchMedia(false);
+
+    render(<StaffInboxPage />);
+
+    // Queue loads and auto-selects first ticket without auto-opening the drawer
+    const firstTicketButton = await screen.findByRole("button", { name: /Hoa giao bị héo/ });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Explicit selection opens SlideDrawer with TicketDetailView, StateActionControls, and StaffReplyComposer
+    firstTicketButton.focus();
+    fireEvent.click(firstTicketButton);
+
+    const dialog = await screen.findByRole("dialog", { name: "Chi tiết ticket TK-101" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(within(dialog).getByText("Chi tiết cho TK-101")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "Hoa giao bị héo" })).toBeInTheDocument();
+    expect(within(dialog).getByPlaceholderText("Nhập nội dung phản hồi gửi khách...")).toBeInTheDocument();
+    // Mounted only once (no duplicate desktop pane)
+    expect(screen.getAllByText("Chi tiết cho TK-101")).toHaveLength(1);
+
+    // Focus moved inside the open dialog
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Shift+Tab from first focusable wraps to the last focusable inside the dialog
+    const closeButton = within(dialog).getByRole("button", { name: "Đóng" });
+    expect(document.activeElement).toBe(closeButton);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(closeButton);
+
+    // Escape closes the drawer and returns focus to the trigger button in TicketQueue
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(firstTicketButton);
+  });
+
+  it("closes SlideDrawer and renders the desktop split pane when resizing across 768px", async () => {
+    const media = setupMatchMedia(false);
+
+    render(<StaffInboxPage />);
+
+    const ticketButton = await screen.findByRole("button", { name: /Đổi giờ giao hoa/ });
+    fireEvent.click(ticketButton);
+
+    const dialog = await screen.findByRole("dialog", { name: "Chi tiết ticket TK-102" });
+    expect(within(dialog).getByText("Chi tiết cho TK-102")).toBeInTheDocument();
+
+    // Resize to desktop (>= 768px)
+    act(() => {
+      media.setDesktop(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    // Same ticket detail is now shown once in the desktop split pane
+    expect(screen.getAllByText("Chi tiết cho TK-102")).toHaveLength(1);
+  });
+
+  it("renders TicketDetailView in the desktop split pane without SlideDrawer at 768px and above", async () => {
+    setupMatchMedia(true);
+
+    render(<StaffInboxPage />);
+
+    expect(await screen.findByText("Chi tiết cho TK-101")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("resets mobileDetailOpen when filtering removes the selected ticket", async () => {
+    setupMatchMedia(false);
+
+    render(<StaffInboxPage />);
+
+    const firstTicketButton = await screen.findByRole("button", { name: /Hoa giao bị héo/ });
+    fireEvent.click(firstTicketButton);
+
+    await screen.findByRole("dialog", { name: "Chi tiết ticket TK-101" });
+
+    // Next listTickets call returns only TK-102 (removing selected TK-101)
+    mockListTickets.mockResolvedValueOnce({
+      tickets: [SAMPLE_TICKETS[1]],
+      counts: { open: 0, in_progress: 1 },
+    });
+
+    const inProgressTab = screen.getByRole("button", { name: /Đang xử lý/ });
+    fireEvent.click(inProgressTab);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+});
