@@ -13,7 +13,7 @@ import re
 from utils.pii_mask import LABEL_VI
 
 
-class SensitiveDataType(str, enum.Enum):
+class SensitiveDataType(enum.StrEnum):
     """Enumeration of all sensitive data types recognized across BizCare and PII-Tracer."""
 
     CCCD = "cccd"
