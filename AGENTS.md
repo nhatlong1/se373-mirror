@@ -55,9 +55,9 @@ Run all checks from the repository root (matching the `lint-and-secrets` job in 
 
 ```bash
 # Install lint/audit tools (matches CI)
-pip install ruff==0.6.9 detect-secrets==1.5.0 pre-commit  # pragma: allowlist secret
+pip install ruff==0.17.6 detect-secrets==1.5.0 pre-commit  # pragma: allowlist secret
 
-# Ruff lint & format check
+# Ruff lint & format check (root pyproject.toml is the sole Ruff configuration)
 ruff check .
 ruff format --check .
 
@@ -74,6 +74,9 @@ git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
   --exclude-files 'package-lock\.json' \
   --exclude-files 'skills-lock\.json' \
   --exclude-files 'evals/DATASET_FREEZE\.json'
+
+# Or run all local hooks together via pre-commit
+pre-commit run --all-files
 ```
 
 ## Backend Container Build

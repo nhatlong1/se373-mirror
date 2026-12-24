@@ -1,12 +1,12 @@
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.6.9
+    rev: v0.17.6
     hooks:
       - id: ruff
         args: [--fix]
-        exclude: ^vendor/
+        exclude: ^(vendor|backend/vendored)/
       - id: ruff-format
-        exclude: ^vendor/
+        exclude: ^(vendor|backend/vendored)/
 
   - repo: https://github.com/Yelp/detect-secrets
     rev: v1.5.0
@@ -14,3 +14,16 @@ repos:
       - id: detect-secrets
         args: ["--baseline", ".secrets.baseline"]
         exclude: (package-lock\.json|skills-lock\.json|.*-lock\.yaml|.*\.lock$|evals/DATASET_FREEZE\.json)
+
+  - repo: local
+    hooks:
+      - id: check-hardcoded-config
+        name: Check hardcoded config
+        entry: python backend/scripts/check_hardcoded_config.py
+        language: python
+        pass_filenames: false
+      - id: check-skills
+        name: Check skills contract
+        entry: python backend/scripts/check_skills.py
+        language: python
+        pass_filenames: false

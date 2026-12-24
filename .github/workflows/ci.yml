@@ -22,7 +22,7 @@ jobs:
           cache-dependency-path: ".github/workflows/ci.yml"
 
       - name: Install tools
-        run: pip install ruff==0.6.9 detect-secrets==1.5.0 pre-commit  # pragma: allowlist secret
+        run: pip install ruff==0.17.6 detect-secrets==1.5.0 pre-commit  # pragma: allowlist secret
 
       - name: Ruff lint
         run: ruff check .
