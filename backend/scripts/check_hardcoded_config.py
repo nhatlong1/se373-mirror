@@ -65,10 +65,16 @@ def _fold(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) != "Mn").lower()
 
 
-def business_terms(data_dir: Path = BUSINESS_DATA) -> set[str]:
+def business_terms(data_dir: Path | None = None) -> set[str]:
     """Workspace ids and business names of every business that has a meta.json."""
+    resolved_dir = BUSINESS_DATA if data_dir is None else data_dir
+    if not resolved_dir.is_dir():
+        raise RuntimeError(f"Business metadata directory not found: {resolved_dir}")
+    meta_files = sorted(resolved_dir.glob("*/meta.json"))
+    if not meta_files:
+        raise RuntimeError(f"No business metadata files (*/meta.json) found in {resolved_dir}")
     terms: set[str] = set()
-    for meta_file in sorted(data_dir.glob("*/meta.json")):
+    for meta_file in meta_files:
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
         for value in (
             meta_file.parent.name,
@@ -78,7 +84,10 @@ def business_terms(data_dir: Path = BUSINESS_DATA) -> set[str]:
             if value:
                 terms.add(_fold(value))
                 terms.add(_fold(value).replace("-", " "))
-    return {t for t in terms if len(t) >= 4}
+    filtered = {t for t in terms if len(t) >= 4}
+    if not filtered:
+        raise RuntimeError(f"Business metadata in {resolved_dir} yielded no terms")
+    return filtered
 
 
 def _string_constants(tree: ast.AST):
@@ -114,8 +123,8 @@ def check_file(path: Path, terms: set[str], root: Path = SRC) -> list[Finding]:
     return findings
 
 
-def run(src: Path = SRC) -> list[Finding]:
-    terms = business_terms()
+def run(src: Path = SRC, data_dir: Path | None = None) -> list[Finding]:
+    terms = business_terms(data_dir)
     findings: list[Finding] = []
     for path in sorted(src.rglob("*.py")):
         if path.relative_to(src).as_posix() == CONFIG_RELATIVE:
@@ -127,7 +136,11 @@ def run(src: Path = SRC) -> list[Finding]:
 
 
 def main() -> int:
-    findings = run()
+    try:
+        findings = run()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     for finding in findings:
         print(finding)
     if findings:
