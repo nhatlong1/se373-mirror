@@ -89,6 +89,7 @@ Run these commands from `frontend/` before pushing to match the `frontend` job i
 
 ```bash
 pnpm install --frozen-lockfile
+pnpm lint
 pnpm typecheck
 pnpm test
 NEXT_TELEMETRY_DISABLED=1 \
@@ -97,5 +98,3 @@ NEXT_TELEMETRY_DISABLED=1 \
   NEXT_PUBLIC_DEFAULT_WORKSPACE_ID=moc-mien-florist \
   pnpm build
 ```
-
-You can also run `pnpm lint` to match the `frontend-lint` CI job.

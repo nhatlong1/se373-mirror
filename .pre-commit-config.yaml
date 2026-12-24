@@ -13,7 +13,7 @@ repos:
     hooks:
       - id: detect-secrets
         args: ["--baseline", ".secrets.baseline"]
-        exclude: (package-lock\.json|skills-lock\.json|.*-lock\.yaml|.*\.lock$|evals/DATASET_FREEZE\.json)
+        exclude: (package-lock\.json|skills-lock\.json|.*-lock\.yaml|.*\.lock$|evals/DATASET_FREEZE\.json|vendor/pii_tracer_client/assets/tokenizer\.json$|.*\.(jpg|jpeg|png|ico|woff2|pdf)$)
 
   - repo: local
     hooks:
