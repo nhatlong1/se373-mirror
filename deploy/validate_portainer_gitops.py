@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Validate deploy/compose.yml and deploy/.env.example for Portainer 2.45 LTS GitOps."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+COMPOSE_FILE = REPO_ROOT / "deploy" / "compose.yml"
+HOST_PROXY_FILE = REPO_ROOT / "deploy" / "compose.host-proxy.yml"
+ENV_EXAMPLE_FILE = REPO_ROOT / "deploy" / ".env.example"
+
+EXPECTED_REGISTRY_DEFAULT = "ghcr.io/nhatlong1/se373-mirror"
+EXPECTED_SERVICES = ("api", "mock-moc", "mock-gym", "web", "demo")
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def load_yaml(path: Path) -> dict[str, Any]:
+    """Load a YAML mapping using PyYAML."""
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise RuntimeError("PyYAML is required (install with `pip install pyyaml`).") from exc
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} did not parse to a YAML mapping")
+    return data
+
+
+def validate_raw_compose(compose_data: dict[str, Any], errors: list[str]) -> None:
+    """Enforce Portainer 2.45 LTS GitOps invariants on the raw Compose YAML."""
+    if "version" in compose_data:
+        errors.append("deploy/compose.yml must not declare deprecated top-level `version:`")
+
+    services = compose_data.get("services")
+    if not isinstance(services, dict) or not services:
+        errors.append("deploy/compose.yml must define a non-empty `services:` mapping")
+        return
+
+    declared_volumes = set((compose_data.get("volumes") or {}).keys())
+
+    for svc_name in EXPECTED_SERVICES:
+        if svc_name not in services:
+            errors.append(f"deploy/compose.yml is missing expected service `{svc_name}`")
+
+    for svc_name, svc in services.items():
+        if not isinstance(svc, dict):
+            errors.append(f"service `{svc_name}` must be a YAML mapping")
+            continue
+
+        if "build" in svc:
+            errors.append(f"service `{svc_name}` must not define `build:` (Portainer prebuilt-image rule)")
+        if "env_file" in svc:
+            errors.append(f"service `{svc_name}` must not define `env_file:` (Portainer stack env rule)")
+
+        image = svc.get("image")
+        if not isinstance(image, str) or not image.strip():
+            errors.append(f"service `{svc_name}` must define a non-empty `image:`")
+        else:
+            if f"BIZCARE_IMAGE_REGISTRY:-{EXPECTED_REGISTRY_DEFAULT}" not in image:
+                errors.append(
+                    f"service `{svc_name}` image must default BIZCARE_IMAGE_REGISTRY to `{EXPECTED_REGISTRY_DEFAULT}`"
+                )
+            if "${BIZCARE_IMAGE_TAG:?" not in image:
+                errors.append(
+                    f"service `{svc_name}` image must require explicit BIZCARE_IMAGE_TAG "
+                    "(`${BIZCARE_IMAGE_TAG:?...}`)"
+                )
+
+        if not svc.get("restart"):
+            errors.append(f"service `{svc_name}` must define a `restart:` policy")
+
+        if not isinstance(svc.get("healthcheck"), dict):
+            errors.append(f"service `{svc_name}` must define a `healthcheck:` block")
+
+        for vol in svc.get("volumes") or []:
+            if isinstance(vol, str):
+                source = vol.split(":", 1)[0]
+            elif isinstance(vol, dict):
+                source = str(vol.get("source", ""))
+                if vol.get("type") == "bind":
+                    errors.append(f"service `{svc_name}` uses a bind mount (`{source}`); use named volumes instead")
+                    continue
+            else:
+                errors.append(f"service `{svc_name}` has an unsupported volume entry: {vol!r}")
+                continue
+
+            if source.startswith(("/", ".", "~")) or source not in declared_volumes:
+                errors.append(
+                    f"service `{svc_name}` volume `{vol}` must reference a declared named volume "
+                    f"(declared: {sorted(declared_volumes)})"
+                )
+
+
+def validate_env_example(path: Path, errors: list[str]) -> None:
+    """Validate deploy/.env.example for Portainer's 'Load variables from .env file' importer."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    seen_keys: dict[str, int] = {}
+
+    for lineno, raw_line in enumerate(lines, start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in raw_line:
+            errors.append(f"{path.name}:{lineno}: expected KEY=VALUE format, got {raw_line!r}")
+            continue
+
+        key, value = raw_line.split("=", 1)
+        if not ENV_KEY_RE.match(key):
+            errors.append(f"{path.name}:{lineno}: invalid environment variable name {key!r}")
+            continue
+        if key in seen_keys:
+            errors.append(f"{path.name}:{lineno}: duplicate key `{key}` (first seen on line {seen_keys[key]})")
+        seen_keys[key] = lineno
+
+        if " #" in value:
+            errors.append(
+                f"{path.name}:{lineno}: inline `#` comment on active line `{key}` breaks Portainer .env loading"
+            )
+
+    if seen_keys.get("BIZCARE_IMAGE_REGISTRY") is None:
+        errors.append(f"{path.name}: missing `BIZCARE_IMAGE_REGISTRY`")
+    if seen_keys.get("BIZCARE_IMAGE_TAG") is None:
+        errors.append(f"{path.name}: missing `BIZCARE_IMAGE_TAG`")
+
+
+def validate_docker_compose(require_docker: bool, errors: list[str]) -> None:
+    """Run `docker compose config` checks if Docker Compose is available."""
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        if require_docker:
+            errors.append("`docker` executable not found in PATH (--require-docker set)")
+        else:
+            print("[skip] docker not installed; skipping `docker compose config` checks")
+        return
+
+    base_env = {k: v for k, v in os.environ.items() if k != "BIZCARE_IMAGE_TAG"}
+
+    # 1. Confirm fail-fast when BIZCARE_IMAGE_TAG is empty/unset.
+    fail_fast_cmd = [
+        docker_bin,
+        "compose",
+        "--env-file",
+        str(ENV_EXAMPLE_FILE),
+        "-f",
+        str(COMPOSE_FILE),
+        "config",
+        "-q",
+    ]
+    proc_unset = subprocess.run(fail_fast_cmd, capture_output=True, text=True, env=base_env, check=False)
+    if proc_unset.returncode == 0:
+        errors.append("`docker compose config` unexpectedly succeeded when BIZCARE_IMAGE_TAG was empty")
+    elif "BIZCARE_IMAGE_TAG" not in (proc_unset.stderr + proc_unset.stdout):
+        errors.append(f"unexpected error when BIZCARE_IMAGE_TAG is empty: {proc_unset.stderr.strip()}")
+
+    # 2. Confirm clean config rendering with an explicit immutable tag.
+    test_tag = "sha-0000000"
+    env_with_tag = {**base_env, "BIZCARE_IMAGE_TAG": test_tag}
+    render_cmd = [
+        docker_bin,
+        "compose",
+        "--env-file",
+        str(ENV_EXAMPLE_FILE),
+        "-f",
+        str(COMPOSE_FILE),
+        "config",
+        "--format",
+        "json",
+    ]
+    proc_render = subprocess.run(render_cmd, capture_output=True, text=True, env=env_with_tag, check=False)
+    if proc_render.returncode != 0:
+        errors.append(f"`docker compose config` failed with BIZCARE_IMAGE_TAG={test_tag}: {proc_render.stderr.strip()}")
+    else:
+        rendered = json.loads(proc_render.stdout)
+        rendered_services = rendered.get("services", {})
+        expected_images = {
+            "api": f"{EXPECTED_REGISTRY_DEFAULT}/api:{test_tag}",
+            "mock-moc": f"{EXPECTED_REGISTRY_DEFAULT}/api:{test_tag}",
+            "mock-gym": f"{EXPECTED_REGISTRY_DEFAULT}/api:{test_tag}",
+            "web": f"{EXPECTED_REGISTRY_DEFAULT}/web:{test_tag}",
+            "demo": f"{EXPECTED_REGISTRY_DEFAULT}/demo:{test_tag}",
+        }
+        for svc_name, expected_img in expected_images.items():
+            actual_img = rendered_services.get(svc_name, {}).get("image")
+            if actual_img != expected_img:
+                errors.append(f"service `{svc_name}` resolved to `{actual_img}`, expected `{expected_img}`")
+
+    # 3. Confirm optional local debug override still merges cleanly.
+    override_cmd = [
+        docker_bin,
+        "compose",
+        "--env-file",
+        str(ENV_EXAMPLE_FILE),
+        "-f",
+        str(COMPOSE_FILE),
+        "-f",
+        str(HOST_PROXY_FILE),
+        "config",
+        "-q",
+    ]
+    proc_override = subprocess.run(override_cmd, capture_output=True, text=True, env=env_with_tag, check=False)
+    if proc_override.returncode != 0:
+        errors.append(f"`docker compose` override check failed: {proc_override.stderr.strip()}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--require-docker",
+        action="store_true",
+        help="Fail if the `docker` CLI is unavailable.",
+    )
+    args = parser.parse_args()
+
+    errors: list[str] = []
+    compose_data = load_yaml(COMPOSE_FILE)
+    validate_raw_compose(compose_data, errors)
+    validate_env_example(ENV_EXAMPLE_FILE, errors)
+    validate_docker_compose(args.require_docker, errors)
+
+    if errors:
+        print("Portainer 2.45 LTS GitOps validation FAILED:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    print("Portainer 2.45 LTS GitOps validation PASSED.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

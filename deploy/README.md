@@ -18,6 +18,10 @@ build from stack deployment:
 bind mount. Everything Portainer needs is in the stack file and its environment
 variables.
 
+> **Portainer 2.45 LTS GitOps (`staging`):** To deploy directly from Git
+> (`refs/heads/staging`, Compose path `deploy/compose.yml`) with automatic
+> polling or webhook updates, see [`deploy/PORTAINER_GITOPS.md`](PORTAINER_GITOPS.md).
+
 ## 1. Images
 
 | Image | Dockerfile | Used by |
@@ -389,6 +393,8 @@ SeaweedFS admin console and use that access key and secret for the app.
 | File | Purpose |
 | --- | --- |
 | `README.md` | This build and deployment walkthrough. |
+| `PORTAINER_GITOPS.md` | Step-by-step Portainer 2.45 LTS GitOps guide for `refs/heads/staging`. |
+| `validate_portainer_gitops.py` | CI and local validator for Portainer GitOps Compose and `.env.example` rules. |
 | `compose.yml` | Portainer stack. Prebuilt images only. |
 | `Dockerfile.backend` | Backend and mock API image. |
 | `Dockerfile.frontend` | Next.js web image. |
