@@ -220,8 +220,12 @@ export function StaffReviewsPanel({
 
         {isLoading ? (
           <div className="flex items-center justify-center py-16">
-            <div className="flex items-center gap-2 rounded-xl border border-edgeHair bg-surface px-4 py-3 text-xs font-medium text-ink-soft shadow-card">
-              <Spinner size="sm" />
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2 rounded-xl border border-edgeHair bg-surface px-4 py-3 text-xs font-medium text-ink-soft shadow-card"
+            >
+              <Spinner size="sm" decorative />
               Đang tải hàng đợi duyệt...
             </div>
           </div>

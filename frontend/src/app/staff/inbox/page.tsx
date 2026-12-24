@@ -60,7 +60,7 @@ export default function StaffInboxPage() {
     return (
       <AuroraBackground className="grid place-items-center">
         <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
-          <Spinner size="sm" />
+          <Spinner size="sm" decorative />
           {STAFF_UI_TEXT.SESSION_CHECKING}
         </div>
       </AuroraBackground>
