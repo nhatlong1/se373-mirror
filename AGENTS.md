@@ -51,8 +51,11 @@ uv run pytest -m "slow and not external_service"
 Run all checks from the repository root (matching the `lint-and-secrets` job in `.github/workflows/ci.yml`):
 
 ```bash
-# Install lint/audit tools (matches CI)
+# Install lint/audit tools (matches CI, including pinned pre-commit==4.7.0)
 pip install -r .github/requirements-lint.txt
+
+# Validate pre-commit hook configuration
+pre-commit validate-config
 
 # Ruff lint & format check (root pyproject.toml is the sole Ruff configuration)
 ruff check .
@@ -77,7 +80,7 @@ git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
   --exclude-files 'vendor/pii_tracer_client/assets/tokenizer\.json$' \
   --exclude-files '.*\.(jpg|jpeg|png|ico|woff2|pdf)$'
 
-# Or install pre-commit (`pip install pre-commit`) and run all local hooks together
+# Or install pinned pre-commit (`pip install pre-commit==4.7.0`) and run all local hooks together
 pre-commit run --all-files
 ```
 
@@ -90,11 +93,22 @@ pip install -r .github/requirements-gitops.txt
 python3 deploy/validate_portainer_gitops.py --require-docker
 ```
 
-Note: If Docker is not installed locally, omit `--require-docker` (`python3 deploy/validate_portainer_gitops.py`) to skip `docker compose config` checks and run YAML, `deploy/.env.example`, and GitOps branch-reference validation only.
+For quick local checks without Docker (matching the `validate-portainer-gitops` pre-commit hook), omit `--require-docker` to skip `docker compose config` checks and run YAML, `deploy/.env.example`, and GitOps branch-reference validation only:
+
+```bash
+python3 deploy/validate_portainer_gitops.py
+```
 
 ## Frontend Verification (CI Suite)
 
-Run frontend lint, typecheck, tests, and production build from `frontend/` (matching the `frontend` job in `.github/workflows/ci.yml`):
+Quick local lint and typecheck commands from the repository root (matching the `frontend-lint` and `frontend-typecheck` pre-commit hooks):
+
+```bash
+pnpm --dir frontend lint
+pnpm --dir frontend typecheck
+```
+
+Run the full frontend lint, typecheck, tests, and production build from `frontend/` (matching the `frontend` job in `.github/workflows/ci.yml`):
 
 ```bash
 cd frontend
