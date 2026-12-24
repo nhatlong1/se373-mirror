@@ -354,17 +354,22 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
 
         render(<StaffInboxPage />);
 
-        const ticketSearch = await screen.findByLabelText("Tìm kiếm ticket");
-        fireEvent.keyDown(window, { key: "k", metaKey: true });
-        expect(document.activeElement).toBe(ticketSearch);
+        await screen.findByText("Hoa giao bị héo");
+        const ticketSearch = screen.getByLabelText("Tìm kiếm ticket");
+        await waitFor(() => {
+            fireEvent.keyDown(window, { key: "k", metaKey: true });
+            expect(document.activeElement).toBe(ticketSearch);
+        });
 
         // Switch to Duyệt phản hồi tab
         const reviewsTab = screen.getByRole("tab", { name: /Duyệt phản hồi/ });
         fireEvent.click(reviewsTab);
 
         const reviewSearch = await screen.findByLabelText("Tìm kiếm phản hồi chờ duyệt");
-        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-        expect(document.activeElement).toBe(reviewSearch);
+        await waitFor(() => {
+            fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+            expect(document.activeElement).toBe(reviewSearch);
+        });
     });
 
     it("polls tickets silently every 15s without flashing skeletons or resetting selection, and pauses when hidden", async () => {
