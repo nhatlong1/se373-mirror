@@ -305,14 +305,22 @@ def _serve(workspace: str, db: Path):
 @pytest.fixture(scope="module")
 def moc_mien(tmp_path_factory):
     proc, api = _serve("moc-mien-florist", tmp_path_factory.mktemp("mm") / "state.db")
-    yield api
-    proc.terminate()
-    proc.wait()
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("ALLOW_PRIVATE_BUSINESS_API_URLS", "true")
+            yield api
+    finally:
+        proc.terminate()
+        proc.wait()
 
 
 @pytest.fixture(scope="module")
 def gym(tmp_path_factory):
     proc, api = _serve("iron-viet-fitness", tmp_path_factory.mktemp("gym") / "state.db")
-    yield api
-    proc.terminate()
-    proc.wait()
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("ALLOW_PRIVATE_BUSINESS_API_URLS", "true")
+            yield api
+    finally:
+        proc.terminate()
+        proc.wait()

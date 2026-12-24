@@ -44,6 +44,7 @@ from core.config import (
     workspace_file,
 )
 from core.exceptions import BadRequestError, NotFoundError
+from core.url_validation import UnsafeUrlError, validate_outbound_url
 from schemas.portal_config import (
     AssistantConfig,
     AssistantConfigView,
@@ -401,6 +402,19 @@ def save_business_api_config(workspace_id: str, payload: BusinessApiUpdate) -> B
     return get_business_api_config(workspace_id)
 
 
+def _safe_unreachable_detail(error_code: str | None, status_code: int | None) -> str:
+    """Map failed /meta check results to safe messages without reflecting raw remote error bodies."""
+    if error_code == "API_URL_BLOCKED":
+        return "Địa chỉ Business API không được phép truy cập"
+    if error_code == "API_TIMEOUT":
+        return "Hệ thống của doanh nghiệp phản hồi quá lâu"
+    if error_code == "API_UNREACHABLE":
+        return "Không kết nối được hệ thống của doanh nghiệp"
+    if status_code is not None:
+        return f"Hệ thống của doanh nghiệp trả về mã lỗi HTTP {status_code}"
+    return "Không gọi được /meta"
+
+
 def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
     """Call the business's GET /meta; on full success save it as meta.json so the agent works from it offline."""
     checked_at = datetime.now(UTC).isoformat()
@@ -435,10 +449,41 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
             generic_tools=_generic_tools(meta, connected=False),
         )
 
+    try:
+        validated_url = validate_outbound_url(url, resolve_dns=False)
+    except UnsafeUrlError:
+        return BusinessApiCheckResult(
+            ok=False,
+            checked_at=checked_at,
+            checks=[
+                ConnectionCheck(
+                    key="url_configured",
+                    label="Đã cấu hình địa chỉ Business API",
+                    ok=False,
+                    detail="Địa chỉ Business API không được phép truy cập",
+                ),
+                ConnectionCheck(
+                    key="reachable",
+                    label="Gọi được /meta",
+                    ok=False,
+                    detail="Địa chỉ Business API không được phép truy cập",
+                ),
+                ConnectionCheck(
+                    key="contract_valid",
+                    label="/meta đúng chuẩn hợp đồng v1",
+                    ok=False,
+                    detail="Chưa gọi được /meta nên chưa kiểm tra",
+                ),
+            ],
+            capabilities=_capabilities_view(meta) if meta is not None else None,
+            api_profile=_api_profile(workspace_id) if meta is not None else {},
+            generic_tools=_generic_tools(meta, connected=True),
+        )
+
     # Never log or return the key: only the base address (without any query string) is reported.
-    base = url.split("?", 1)[0]
+    base = (validated_url or url).split("?", 1)[0]
     cfg = load_agent_config(workspace_id)
-    client = _business_api_client(url, timeout=cfg.tool_timeout_seconds, token=cfg.business_api_token)
+    client = _business_api_client(validated_url or url, timeout=cfg.tool_timeout_seconds, token=cfg.business_api_token)
     try:
         resp = client.get(f"/{Endpoint.META}")
     finally:
@@ -455,7 +500,7 @@ def check_and_sync_business_api(workspace_id: str) -> BusinessApiCheckResult:
         key="reachable",
         label="Gọi được /meta",
         ok=reachable,
-        detail=base if reachable else (resp.message or "Không gọi được /meta"),
+        detail=base if reachable else _safe_unreachable_detail(resp.error_code, resp.status_code),
     )
 
     checked_meta: BusinessMeta | None = None

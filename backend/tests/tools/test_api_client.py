@@ -122,3 +122,144 @@ def test_no_api_key_header_without_token():
         assert "authorization" not in sent[0].headers
     finally:
         api.close()
+
+
+def test_client_disables_redirects_by_default():
+    api = BusinessApiClient("https://api.example.invalid")
+    try:
+        assert api._http.follow_redirects is False
+    finally:
+        api.close()
+
+
+def test_client_blocks_loopback_before_opening_socket(monkeypatch):
+    import http.server
+    import threading
+
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+        api = BusinessApiClient(f"http://127.0.0.1:{port}", max_retries=2, backoff_seconds=0)
+        try:
+            resp = api.get("/meta")
+            assert resp.ok is False
+            assert resp.error_code == "API_URL_BLOCKED"
+            assert resp.attempts == 1
+            assert hits == []
+        finally:
+            api.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_client_blocks_dns_rebinding_at_connect_time(monkeypatch):
+    import socket
+
+    monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("169.254.169.254", port))
+        ],
+    )
+    connect_called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal connect_called
+        connect_called = True
+        raise AssertionError("socket.create_connection must not be called for blocked IP")
+
+    monkeypatch.setattr(socket, "create_connection", fail_if_called)
+
+    api = BusinessApiClient("http://rebind.example.com", max_retries=1, backoff_seconds=0)
+    try:
+        resp = api.get("/meta")
+        assert resp.ok is False
+        assert resp.error_code == "API_URL_BLOCKED"
+        assert resp.attempts == 1
+        assert connect_called is False
+    finally:
+        api.close()
+
+
+def test_client_pins_validated_public_ip_at_connect_time(monkeypatch):
+    import socket
+
+    import httpcore
+
+    monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port))
+        ],
+    )
+    seen_targets: list[tuple[str, int]] = []
+
+    def fake_connect_tcp(self, host, port, *args, **kwargs):
+        seen_targets.append((host, port))
+        raise httpcore.ConnectError("simulated connect failure after pinning")
+
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", fake_connect_tcp)
+
+    api = BusinessApiClient("https://public-api.example.com", max_retries=0, backoff_seconds=0)
+    try:
+        resp = api.get("/meta")
+        assert resp.ok is False
+        assert resp.error_code == "API_UNREACHABLE"
+        assert seen_targets == [("93.184.216.34", 443)]
+    finally:
+        api.close()
+
+
+def test_client_allows_loopback_when_opt_in_enabled(monkeypatch):
+    import http.server
+    import json
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            body = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("ALLOW_PRIVATE_BUSINESS_API_URLS", "true")
+        monkeypatch.setenv("APP_ENV", "development")
+        api = BusinessApiClient(f"http://127.0.0.1:{port}", max_retries=0, backoff_seconds=0)
+        try:
+            resp = api.get("/meta")
+            assert resp.ok is True
+            assert resp.data == {"ok": True}
+        finally:
+            api.close()
+    finally:
+        server.shutdown()
+        server.server_close()

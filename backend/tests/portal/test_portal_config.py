@@ -824,6 +824,128 @@ def test_invalid_business_api_url_is_rejected(client, mm, bad_url):
     assert res.status_code == 422, res.text
 
 
+@pytest.mark.parametrize(
+    "internal_url",
+    [
+        "http://127.0.0.1:8010",
+        "https://127.0.0.1",
+        "http://[::1]:8010",
+        "http://localhost:8010",
+        "https://sub.localhost/v1",
+        "http://10.0.0.1:8000",
+        "http://172.16.0.1:8000",
+        "http://192.168.1.1:8000",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[fe80::1]:8000",
+        "http://100.64.0.1:8000",
+        "http://0.0.0.0:8000",
+        "http://224.0.0.1:8000",
+        "http://240.0.0.1:8000",
+        "http://[::ffff:127.0.0.1]:8000",
+        "http://[::ffff:169.254.169.254]",
+        "http://[fc00::1]:8000",
+    ],
+)
+def test_private_and_internal_business_api_urls_are_rejected(client, mm, monkeypatch, internal_url):
+    monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+    res = client.put("/api/v1/portal/business-api", headers=mm, json={"business_api_url": internal_url})
+    assert res.status_code == 422, res.text
+
+
+def test_dns_resolved_private_business_api_url_is_rejected(client, mm, monkeypatch):
+    import socket
+
+    monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))
+        ],
+    )
+    res = client.put(
+        "/api/v1/portal/business-api",
+        headers=mm,
+        json={"business_api_url": "https://rebind.example.com"},
+    )
+    assert res.status_code == 422, res.text
+
+
+def test_ssrf_loopback_listener_receives_zero_requests_and_opt_in_works(client, mm, env, monkeypatch):
+    import http.server
+    import threading
+
+    marker = "INTERNAL-SECRET-MARKER-918"
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            payload = json.dumps({"detail": marker}).encode("utf-8")
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+        monkeypatch.setenv("APP_ENV", "development")
+
+        # 1. Default: PUT rejects loopback with 422 and opens no socket.
+        put_res = client.put(
+            "/api/v1/portal/business-api",
+            headers=mm,
+            json={"business_api_url": f"http://127.0.0.1:{port}"},
+        )
+        assert put_res.status_code == 422, put_res.text
+        assert hits == []
+
+        # 2. Even if configured via WORKSPACE_API_URLS, POST /check blocks before connecting.
+        monkeypatch.setenv("WORKSPACE_API_URLS", f"{MM}=http://127.0.0.1:{port}")
+        check_res = client.post("/api/v1/portal/business-api/check", headers=mm)
+        assert check_res.status_code == 200, check_res.text
+        body = check_res.json()
+        assert body["ok"] is False
+        assert hits == []
+        assert marker not in check_res.text
+
+        # 3. Opt-in flag allows local dev mocks, and failed check still does not reflect raw error bodies.
+        monkeypatch.setenv("ALLOW_PRIVATE_BUSINESS_API_URLS", "true")
+        allowed_put = client.put(
+            "/api/v1/portal/business-api",
+            headers=mm,
+            json={"business_api_url": f"http://127.0.0.1:{port}"},
+        )
+        assert allowed_put.status_code == 200, allowed_put.text
+        allowed_check = client.post("/api/v1/portal/business-api/check", headers=mm)
+        assert allowed_check.status_code == 200, allowed_check.text
+        assert len(hits) == 1
+        assert marker not in allowed_check.text
+        checks = {c["key"]: c for c in allowed_check.json()["checks"]}
+        assert checks["reachable"]["ok"] is False
+        assert "500" in checks["reachable"]["detail"]
+
+        # 4. In production, ALLOW_PRIVATE_BUSINESS_API_URLS=true is ignored.
+        monkeypatch.setenv("APP_ENV", "production")
+        prod_put = client.put(
+            "/api/v1/portal/business-api",
+            headers=mm,
+            json={"business_api_url": f"http://127.0.0.1:{port}"},
+        )
+        assert prod_put.status_code == 422, prod_put.text
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_business_api_is_owner_only_and_workspace_scoped(client, mm, env):
     cross = {**mm, "X-Workspace-ID": IV}  # owner of moc-mien claiming iron-viet's workspace
     assert client.get("/api/v1/portal/business-api", headers=cross).status_code == 403
