@@ -17,7 +17,9 @@ import os
 import re
 import time
 from collections.abc import Callable, Sequence
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextvars import ContextVar, copy_context
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -84,6 +86,259 @@ logger = logging.getLogger("bizcare.agents.uc08_reviewer")
 _ACTIVE_REVIEW_CONFIG: ContextVar[RunnableConfig | None] = ContextVar("_ACTIVE_REVIEW_CONFIG", default=None)
 
 MAX_REVISION_ROUNDS = 2
+DEFAULT_REVISION_TIMEOUT_SECONDS = 15.0
+
+_POLITE_PREFIX = "Dạ em xin thông tin tới anh/chị:"
+_DISCOUNT_CONTEXT_RE = re.compile(
+    r"(?:giảm|ưu\s*đãi|chiết\s*khấu|khuyến\s*mãi|khuyến\s*mại|trừ|tiết\s*kiệm|chênh\s*lệch|còn\s*lại|voucher|discount)",
+    re.IGNORECASE,
+)
+_PERCENT_RE = re.compile(r"\b(\d{1,2}(?:[.,]\d+)?)\s*%")
+_CITATION_FOOTER_RE = re.compile(r"(?:^|\n|\.\s*)Nguồn\s*:", re.IGNORECASE)
+_ENTITY_NAME_KEYS: frozenset[str] = frozenset({"name", "product_name", "item_name", "service_name", "sku_name"})
+_DISCOUNT_ACTIONS: frozenset[str] = frozenset({"giảm", "giảm giá", "ưu đãi", "chiết khấu"})
+_FUTURE_PROMISE_WORDS: frozenset[str] = frozenset({"sẽ", "cam", "kết", "hứa", "đảm", "bảo", "chắc", "chắn", "tặng"})
+_FILLER_WORDS: frozenset[str] = frozenset({"dạ", "vâng", "ạ", "thưa", "nhé", "nha", "nhéạ"})
+_SEMANTIC_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "dạ",
+        "vâng",
+        "ạ",
+        "em",
+        "anh",
+        "chị",
+        "quý",
+        "khách",
+        "xin",
+        "thông",
+        "tin",
+        "tới",
+        "cho",
+        "của",
+        "là",
+        "và",
+        "có",
+        "được",
+        "này",
+        "nhé",
+        "nha",
+        "với",
+        "tại",
+        "trong",
+        "về",
+        "để",
+        "mình",
+        "bạn",
+        "ạ.",
+    }
+)
+
+
+class RevisionError(RuntimeError):
+    """Raised when the reviser cannot produce a valid revised draft."""
+
+
+class RevisionTimeoutError(RevisionError, TimeoutError):
+    """Raised when the LLM reviser exceeds its per-call timeout budget."""
+
+
+class RevisionIntegrityError(RevisionError):
+    """Raised when a revised draft fails post-edit integrity validation."""
+
+
+def _resolve_revision_timeout(timeout_seconds: float | None = None) -> float:
+    """Resolve the per-call LLM revision timeout from argument, env var, or safe default."""
+    if timeout_seconds is not None and timeout_seconds > 0:
+        return float(timeout_seconds)
+    raw = os.getenv("UC08_REVISION_TIMEOUT_SECONDS", "").strip()
+    if raw:
+        try:
+            parsed = float(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return DEFAULT_REVISION_TIMEOUT_SECONDS
+
+
+def _invoke_llm_with_timeout(
+    llm: BaseChatModel,
+    messages: list[Any],
+    *,
+    timeout_seconds: float,
+    config: RunnableConfig | None = None,
+) -> str:
+    """Invoke `llm` under a hard wall-clock timeout without blocking on hung worker threads."""
+    ctx_snapshot = copy_context()
+
+    def _call() -> Any:
+        if config is not None:
+            return ctx_snapshot.run(llm.invoke, messages, config=config)
+        return ctx_snapshot.run(llm.invoke, messages)
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(_call)
+    try:
+        ai_msg = future.result(timeout=timeout_seconds)
+    except FutureTimeoutError as exc:
+        future.cancel()
+        raise RevisionTimeoutError(f"LLM reviser exceeded timeout budget ({timeout_seconds:.2f}s)") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise RevisionError(f"LLM reviser invocation failed: {exc}") from exc
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    content = str(getattr(ai_msg, "content", "") or "").strip()
+    if not content:
+        raise RevisionError("LLM reviser returned empty content")
+    return content
+
+
+def _is_derived_discount(amount: int, grounded_amounts: set[int], draft: str, *, evidence_text: str = "") -> bool:
+    """True when `amount` is an exact discount/deduction derived from grounded amounts.
+
+    Accepts (only when discount/deduction wording is present in `draft`):
+    - Exact difference `a - b == amount` between two grounded amounts `a > b >= 1000`
+      (e.g. 2.500.000đ - 2.375.000đ = 125.000đ).
+    - Exact percentage `round(base * pct / 100) == amount` for a grounded amount `base >= 1000`
+      and a percentage `pct%` present in `draft` or `evidence_text`.
+    """
+    if amount <= 0 or not grounded_amounts or not _DISCOUNT_CONTEXT_RE.search(draft or ""):
+        return False
+    prices = sorted(p for p in grounded_amounts if p >= 1000)
+    if not prices:
+        return False
+    price_set = set(prices)
+    for base in prices:
+        if (base - amount) in price_set and base > amount:
+            return True
+    pct_source = f"{draft}\n{evidence_text}"
+    for m_pct in _PERCENT_RE.finditer(pct_source):
+        try:
+            pct = float(m_pct.group(1).replace(",", "."))
+        except ValueError:
+            continue
+        if 0 < pct < 100:
+            for base in prices:
+                if round(base * pct / 100.0) == amount:
+                    return True
+    return False
+
+
+def _normalize_for_match(text: str) -> str:
+    """Normalize text for case/markdown/whitespace-insensitive entity comparison."""
+    cleaned = re.sub(r"[*_`~]+", "", text or "")
+    return " ".join(cleaned.lower().split())
+
+
+def _extract_catalog_entity_names(ctx: ReviewContext) -> list[str]:
+    """Collect known catalog/product/service entity names from tool outputs."""
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if isinstance(v, str) and k.lower() in _ENTITY_NAME_KEYS:
+                    val = v.strip()
+                    norm = _normalize_for_match(val)
+                    if len(val) >= 4 and len(words(val)) >= 2 and norm not in seen:
+                        seen.add(norm)
+                        names.append(val)
+                else:
+                    _walk(v)
+        elif isinstance(obj, list | tuple):
+            for item in obj:
+                _walk(item)
+
+    _walk(ctx.tool_outputs)
+    return names
+
+
+def _is_ticket_or_no_info_handoff(text: str) -> bool:
+    """True when `text` is a polite no-info or staff-ticket escalation reply."""
+    folded = fold(text or "")
+    return (
+        "chua co thong tin" in folded
+        or "tao ticket" in folded
+        or "chuyen nhan vien" in folded
+        or "nhan vien cham soc" in folded
+        or "nhan vien ho tro" in folded
+        or "nhan vien tu van" in folded
+    )
+
+
+def validate_revision_integrity(
+    original_draft: str,
+    revised_draft: str,
+    ctx: ReviewContext,
+    *,
+    review: ReplyReview | None = None,
+) -> list[str]:
+    """Deterministic post-edit integrity gate that rejects corrupted or degraded revisions.
+
+    Returns a list of violation descriptions; an empty list means the revision passed all checks.
+    """
+    errors: list[str] = []
+    revised = (revised_draft or "").strip()
+    original = (original_draft or "").strip()
+
+    if not revised:
+        return ["revised draft is empty"]
+
+    # 1. Reject duplicate polite prefixes or repeated openings (e.g. "Dạ em xin thông tin...: Dạ em xin thông tin...")
+    if revised.lower().count(_POLITE_PREFIX.lower()) > 1:
+        errors.append("revised draft contains duplicate polite prefix")
+    elif re.match(r"^\s*dạ[\s,:.]+dạ\b", revised, re.IGNORECASE):
+        errors.append("revised draft contains duplicate polite opening")
+
+    # 2. Reject citation-only stubs (a `Nguồn:` footer whose body has < 3 meaningful words)
+    footer_match = _CITATION_FOOTER_RE.search(revised)
+    if footer_match is not None:
+        body = revised[: footer_match.start()].strip()
+        meaningful_body_words = [w for w in words(body) if w not in _FILLER_WORDS]
+        if len(meaningful_body_words) < 3:
+            errors.append("revised draft stripped reply body to a citation-only stub")
+
+    # 3. Reject mutation or dropping of known catalog entity names present in the original draft
+    orig_norm = _normalize_for_match(original)
+    rev_norm = _normalize_for_match(revised)
+    for entity_name in _extract_catalog_entity_names(ctx):
+        ent_norm = _normalize_for_match(entity_name)
+        if ent_norm and ent_norm in orig_norm and ent_norm not in rev_norm:
+            errors.append(f"revised draft altered or dropped catalog entity name: {entity_name!r}")
+
+    # 4. Reject overwritten discount where a discount phrase duplicates the order total
+    #    (e.g. "Tổng tiền: 2.375.000đ (đã giảm 2.375.000đ)")
+    if _DISCOUNT_CONTEXT_RE.search(revised):
+        money_matches = list(MONEY.finditer(revised))
+        if len(money_matches) >= 2:
+            for idx_m, m_money in enumerate(money_matches):
+                amt = _amount(m_money.group(1), m_money.group(2))
+                window_before = revised[max(0, m_money.start() - 35) : m_money.start()]
+                if _DISCOUNT_CONTEXT_RE.search(window_before):
+                    other_amts = {_amount(om.group(1), om.group(2)) for j, om in enumerate(money_matches) if j != idx_m}
+                    if amt in other_amts and amt >= 1000:
+                        orig_amts = {_amount(m.group(1), m.group(2)) for m in MONEY.finditer(original)}
+                        if len(orig_amts) > len(other_amts):
+                            errors.append(
+                                f"revised draft overwrote discount amount with duplicate total ({m_money.group(0)})"
+                            )
+                            break
+
+    # 5. Semantic preservation for non-policy/safety revisions
+    finding_rules = {f.rule for f in review.findings} if review is not None else set()
+    is_policy_or_safety = bool(finding_rules & {"policy", "safety"})
+    if not is_policy_or_safety and not _is_ticket_or_no_info_handoff(revised):
+        orig_tokens = {w for w in words(original) if len(w) >= 2 and w not in _SEMANTIC_STOPWORDS}
+        rev_tokens = {w for w in words(revised) if len(w) >= 2 and w not in _SEMANTIC_STOPWORDS}
+        if len(original) >= 60 and len(revised) < max(15, int(len(original) * 0.25)):
+            errors.append("revised draft collapsed in length and failed semantic preservation")
+        elif len(orig_tokens) >= 5 and len(orig_tokens & rev_tokens) == 0:
+            errors.append("revised draft has zero semantic overlap with original draft")
+
+    return errors
+
 
 INTERNAL_PROMPT_MARKERS: tuple[str, ...] = (
     "[SYSTEM PROMPT",
@@ -272,20 +527,6 @@ def _truncate_at_word(text: str, limit: int) -> str:
     if best_end != -1:
         return cut[:best_end].strip()
     return cut.rstrip(" ,;:–-(")
-
-
-def _replace_outside_entities(text: str, span: str, replacement: str, evidence: list[str]) -> str:
-    """Replace the first occurrence of `span` that is NOT part of a name from the evidence.
-
-    If every occurrence sits inside such a name, the text is returned unchanged.
-    """
-    pos = 0
-    while (idx := text.find(span, pos)) != -1:
-        end = idx + len(span)
-        if not _inside_known_entity(text, idx, end, evidence):
-            return text[:idx] + replacement + text[end:]
-        pos = end
-    return text
 
 
 def _is_already_masked(text: str) -> bool:
@@ -619,7 +860,19 @@ class ReviewerAgent:
         if rules.forbid_unapproved_money_promises:
             evidence_sources = [*ctx.tool_outputs, *ctx.rag_chunks]
             promises = find_money_promises(draft, business_outputs=evidence_sources if evidence_sources else None)
+            tool_facts = _Facts(ctx.tool_outputs) if ctx.tool_outputs else None
             for p in promises:
+                if (
+                    tool_facts is not None
+                    and p.action in _DISCOUNT_ACTIONS
+                    and not (set(words(p.clause)) & _FUTURE_PROMISE_WORDS)
+                ):
+                    clause_amounts = [_amount(m.group(1), m.group(2)) for m in MONEY.finditer(p.clause)]
+                    if clause_amounts and all(
+                        a in tool_facts.amounts or _is_derived_discount(a, tool_facts.amounts, p.clause)
+                        for a in clause_amounts
+                    ):
+                        continue
                 span = _snap_span_to_draft(p.clause, draft)
                 findings.append(
                     ReviewFinding(
@@ -736,6 +989,9 @@ class ReviewerAgent:
         customer_amounts = extract_budget_amounts("\n".join(t for t in customer_texts if t))
 
         subtotal_context = f"{draft}\n" + "\n".join(t for t in customer_texts if t)
+        evidence_pct_text = "\n".join(
+            json.dumps(item, ensure_ascii=False, default=str) for item in (*ctx.tool_outputs, *ctx.rag_chunks)
+        )
         for m_money in MONEY.finditer(draft):
             num_str, unit_str = m_money.group(1), m_money.group(2)
             amt = _amount(num_str, unit_str)
@@ -745,6 +1001,7 @@ class ReviewerAgent:
                 and raw_digits not in facts.amounts
                 and amt not in customer_amounts
                 and not is_computed_subtotal(amt, facts.amounts, subtotal_context)
+                and not _is_derived_discount(amt, facts.amounts, draft, evidence_text=evidence_pct_text)
             ):
                 findings.append(
                     ReviewFinding(
@@ -1183,8 +1440,17 @@ def default_reviser(
     *,
     llm: BaseChatModel | None = None,
     config: RunnableConfig | None = None,
+    timeout_seconds: float | None = None,
 ) -> ReviserFn:
-    """Create a reviser callback that rewrites `draft` using `ReplyReview.findings`."""
+    """Create a reviser callback that routes `revise` verdicts to a bounded LLM reviser.
+
+    When `llm` is provided, every revision call runs under a strict per-call wall-clock timeout;
+    timeouts, errors, or empty outputs raise `RevisionError` instead of falling back to destructive
+    regex repair. When `llm` is None (offline deterministic mode), only non-destructive formatting
+    normalizations (single-pass polite prefix, word-boundary length adjustment) are permitted;
+    substantive defects (`grounded`, `policy`, `safety`, or genuine forbidden words) raise
+    `RevisionError` so the review loop transitions cleanly to `SAFE_FALLBACK_REPLY`.
+    """
     voice_rules = ctx.extracted_brand_voice or extract_brand_voice_rules(
         ctx.workspace_id,
         ctx.brand_voice or None,  # "" (orchestrator default) -> load the workspace's brand_voice.md
@@ -1195,6 +1461,7 @@ def default_reviser(
     polite_words_set = {w.lower() for w in voice_rules.polite_words}
     max_chars = voice_rules.max_chars or 650
     min_chars = voice_rules.min_chars or 15
+    resolved_timeout = _resolve_revision_timeout(timeout_seconds)
 
     def _revise(current_draft: str, review: ReplyReview, _round_idx: int) -> str:
         # The loop's ctx may come without brand_voice: the rewrite needs the same guide the review used.
@@ -1212,86 +1479,59 @@ def default_reviser(
             }
         )
         if llm is not None:
-            try:
-                rev_msgs = [
-                    SystemMessage(content=REVISION_SYSTEM_PROMPT),
-                    HumanMessage(content=build_revision_prompt(updated_ctx, review)),
-                ]
-                ai_msg = llm.invoke(rev_msgs, config=config) if config is not None else llm.invoke(rev_msgs)
-                content = str(getattr(ai_msg, "content", "") or "").strip()
-                if content:
-                    return content
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("LLM revision failed, falling back to deterministic repair: %s", exc)
+            rev_msgs = [
+                SystemMessage(content=REVISION_SYSTEM_PROMPT),
+                HumanMessage(content=build_revision_prompt(updated_ctx, review)),
+            ]
+            return _invoke_llm_with_timeout(
+                llm,
+                rev_msgs,
+                timeout_seconds=resolved_timeout,
+                config=config,
+            )
+
+        # Offline deterministic mode (no LLM bound): never run destructive inline splicing,
+        # single-amount money overwriting, or citation-stub body stripping.
+        evidence = _entity_evidence(updated_ctx)
+        has_brand_voice_finding = False
+        for finding in review.findings:
+            if finding.rule in ("grounded", "policy", "safety"):
+                raise RevisionError(f"Cannot safely repair {finding.rule!r} finding without a bounded LLM reviser")
+            if finding.rule == "brand_voice":
+                has_brand_voice_finding = True
+                is_forbidden = "bị cấm" in (finding.message or "")
+                if is_forbidden and finding.span in current_draft:
+                    outside = [
+                        (s, e)
+                        for s, e in _phrase_occurrences(current_draft, finding.span)
+                        if not _inside_known_entity(current_draft, s, e, evidence)
+                    ]
+                    if outside:
+                        raise RevisionError(
+                            f"Cannot safely rewrite forbidden phrase {finding.span!r} without a bounded LLM reviser"
+                        )
 
         repaired = current_draft
-        evidence = _entity_evidence(ctx)
-        for finding in review.findings:
-            if finding.rule == "policy" and finding.span in repaired:
-                repaired = (
-                    "Dạ về yêu cầu hoàn tiền, đổi trả hoặc ưu đãi, em xin phép ghi nhận và tạo ticket "
-                    "để nhân viên chăm sóc khách hàng kiểm tra theo chính sách của tiệm rồi liên hệ hỗ trợ anh/chị ạ."
-                )
-            elif finding.rule == "brand_voice":
-                is_forbidden = "bị cấm" in (finding.message or "")
-                if is_forbidden and finding.span in repaired:
-                    repaired = _replace_outside_entities(
-                        repaired, finding.span, "Dạ em xin phép hỗ trợ anh/chị", evidence
-                    )
-                if not _opens_politely(repaired) and not (
-                    bool(set(words(repaired.lower())) & polite_words_set)
-                    or any(p.lower() in repaired.lower() for p in voice_rules.polite_phrases)
-                ):
-                    repaired = f"Dạ em xin thông tin tới anh/chị: {repaired.strip()} ạ."
-                if len(repaired.strip()) > max_chars:
-                    trimmed = _truncate_at_word(repaired, max_chars - 5)
-                    repaired = trimmed if trimmed.endswith((".", "!", "?", "ạ", "ạ.")) else f"{trimmed} ạ."
-                if len(repaired.strip()) < min_chars:
-                    opening = "" if _opens_politely(repaired) else "Dạ "
-                    repaired = f"{opening}{repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
-            elif finding.rule == "grounded" and finding.span in repaired:
-                facts = _Facts(
-                    grounding_evidence(
-                        ctx.workspace_id,
-                        ctx.tool_outputs,
-                        rag_chunks=ctx.rag_chunks,
-                        verified_info=ctx.verified_info,
-                    )
-                )
-                if MONEY.fullmatch(finding.span.strip()) and facts.amounts:
-                    true_amt = sorted(n for n in facts.amounts if n >= 1000)
-                    if len(true_amt) == 1:
-                        formatted = f"{true_amt[0]:,}đ".replace(",", ".")
-                        repaired = repaired.replace(finding.span, formatted, 1)
-                        continue
-                # Non-destructive repair: drop only the sentence/line carrying the unsupported fact
-                # while keeping the "Nguồn:\n..." citation footer and URLs/filenames intact.
-                footer = ""
-                body = repaired
-                for marker in ("\n\nNguồn:\n", "\nNguồn:\n"):
-                    m_idx = body.rfind(marker)
-                    if m_idx != -1:
-                        footer = body[m_idx:]
-                        body = body[:m_idx]
-                        break
-                kept_lines: list[str] = []
-                for line in body.splitlines():
-                    if finding.span not in line:
-                        kept_lines.append(line)
-                        continue
-                    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", line) if s.strip()]
-                    kept_sents = [s for s in sents if finding.span not in s]
-                    if kept_sents:
-                        kept_lines.append(" ".join(kept_sents))
-                repaired_body = "\n".join(kept_lines).strip()
-                if not repaired_body:
-                    repaired = (
-                        "Dạ hiện tại em chưa có thông tin chi tiết về nội dung này trong tài liệu hệ thống. "
-                        "Anh/chị cho em xin số điện thoại để em tạo ticket "
-                        "chuyển nhân viên tư vấn chính xác cho anh/chị ạ."
-                    )
-                else:
-                    repaired = (repaired_body + footer).strip()
+        if has_brand_voice_finding:
+            # Polite-prefix normalization runs at most once per revision pass, outside the finding loop.
+            lower_repaired = repaired.lower()
+            has_polite_marker = bool(set(words(lower_repaired)) & polite_words_set) or any(
+                p.lower() in lower_repaired for p in voice_rules.polite_phrases
+            )
+            if (
+                not _opens_politely(repaired)
+                and not has_polite_marker
+                and not lower_repaired.startswith(_POLITE_PREFIX.lower())
+            ):
+                repaired = f"{_POLITE_PREFIX} {repaired.strip()} ạ."
+
+            if len(repaired.strip()) > max_chars:
+                trimmed = _truncate_at_word(repaired, max_chars - 5)
+                repaired = trimmed if trimmed.endswith((".", "!", "?", "ạ", "ạ.")) else f"{trimmed} ạ."
+            elif len(repaired.strip()) < min_chars:
+                opening = "" if _opens_politely(repaired) else "Dạ "
+                repaired = f"{opening}{repaired.strip()}, em xin phép hỗ trợ anh/chị ngay ạ."
+
         return repaired
 
     return _revise
@@ -1306,10 +1546,16 @@ def run_review_loop(
     max_rounds: int = MAX_REVISION_ROUNDS,
     fallback_reply: str = SAFE_FALLBACK_REPLY,
     config: RunnableConfig | None = None,
+    revision_timeout_seconds: float | None = None,
 ) -> CoordinationTrace:
     """Execute the multi-agent Generator-Critic verification loop (max `max_rounds = 2` revisions)."""
     assert_readonly_permissions(reviewer.tools, reviewer.permissions)
-    active_reviser = reviser or default_reviser(ctx, llm=llm, config=config)
+    active_reviser = reviser or default_reviser(
+        ctx,
+        llm=llm,
+        config=config,
+        timeout_seconds=revision_timeout_seconds,
+    )
     rounds: list[CoordinationRound] = []
     current_draft = ctx.draft
     total_latency_ms = 0.0
@@ -1369,7 +1615,65 @@ def run_review_loop(
                 total_reviewer_latency_ms=total_latency_ms,
             )
 
-        next_draft = active_reviser(current_draft, review, round_idx + 1)
+        t_rev = time.perf_counter()
+        try:
+            next_draft = active_reviser(current_draft, review, round_idx + 1)
+        except RevisionError as exc:
+            rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
+            total_latency_ms = round(total_latency_ms + rev_ms, 3)
+            logger.warning("UC-08 revision failed, escalating to safe fallback: %s", exc)
+            rounds.append(
+                CoordinationRound(
+                    round_index=round_idx,
+                    draft=current_draft,
+                    review=review,
+                    reviewer_latency_ms=elapsed_ms,
+                    revised_draft=None,
+                )
+            )
+            return CoordinationTrace(
+                reviewer_role=reviewer.permissions.role,
+                read_only_enforced=True,
+                max_rounds=max_rounds,
+                rounds_used=round_idx,
+                rounds=rounds,
+                final_verdict="block",
+                final_reply=fallback_reply,
+                used_fallback=True,
+                integrity_failed=isinstance(exc, RevisionIntegrityError),
+                fallback_reason=str(exc),
+                total_reviewer_latency_ms=total_latency_ms,
+            )
+        rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
+        total_latency_ms = round(total_latency_ms + rev_ms, 3)
+
+        integrity_errors = validate_revision_integrity(ctx.draft, next_draft, round_ctx, review=review)
+        if integrity_errors:
+            reason = "; ".join(integrity_errors)
+            logger.warning("UC-08 post-edit integrity check rejected revision: %s", reason)
+            rounds.append(
+                CoordinationRound(
+                    round_index=round_idx,
+                    draft=current_draft,
+                    review=review,
+                    reviewer_latency_ms=elapsed_ms,
+                    revised_draft=next_draft,
+                )
+            )
+            return CoordinationTrace(
+                reviewer_role=reviewer.permissions.role,
+                read_only_enforced=True,
+                max_rounds=max_rounds,
+                rounds_used=round_idx + 1,
+                rounds=rounds,
+                final_verdict="block",
+                final_reply=fallback_reply,
+                used_fallback=True,
+                integrity_failed=True,
+                fallback_reason=f"post-edit integrity failed: {reason}",
+                total_reviewer_latency_ms=total_latency_ms,
+            )
+
         rounds.append(
             CoordinationRound(
                 round_index=round_idx,

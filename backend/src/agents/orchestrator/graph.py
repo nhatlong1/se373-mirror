@@ -42,7 +42,13 @@ from langgraph.types import Command, interrupt
 from agents.uc01_intent_extraction.schemas import Intent
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc03_agent.agent import UC03Agent
-from agents.uc08_reviewer import ReviewContext, ReviewerAgent, make_reviewer_llm, run_review_loop
+from agents.uc08_reviewer import (
+    ReviewContext,
+    ReviewerAgent,
+    make_reviewer_llm,
+    run_review_loop,
+    validate_revision_integrity,
+)
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
 from core.config import ConfigError, contact_phrase, load_agent_config
 from memory.checkpoint import get_checkpointer
@@ -343,9 +349,16 @@ def workflow_trace(
     if details.get("uc08_review"):
         record["uc08_review"] = details["uc08_review"]
         record["review_verdict"] = details["uc08_review"].get("final_verdict")
-        record["send_permitted"] = bool(
-            details["uc08_review"].get("final_verdict") == "approve" or state.get("agent_halted")
-        )
+        if state.get("send_permitted") is not None:
+            record["send_permitted"] = bool(state["send_permitted"])
+        else:
+            record["send_permitted"] = bool(
+                details["uc08_review"].get("final_verdict") == "approve" or state.get("agent_halted")
+            )
+        if details.get("human_review_escalation"):
+            record["human_review_escalation"] = True
+            if details.get("uc08_escalation_reason"):
+                record["uc08_escalation_reason"] = details["uc08_escalation_reason"]
     elif state.get("send_permitted") is not None:
         record["send_permitted"] = bool(state["send_permitted"])
     compaction = details.get("compaction") or {}
@@ -1591,24 +1604,56 @@ class BizCareOrchestrator:
         details["uc08_review"] = trace.model_dump()
 
         if trace.final_verdict == "approve":
-            if trace.final_reply != draft:
-                self._replace_reply(state, draft, trace.final_reply)
+            integrity_errors = (
+                validate_revision_integrity(draft, trace.final_reply, ctx) if trace.final_reply != draft else []
+            )
+            if not integrity_errors:
+                if trace.final_reply != draft:
+                    self._replace_reply(state, draft, trace.final_reply)
+                return {
+                    "draft": trace.final_reply,
+                    "details": details,
+                    "review_verdict": "approve",
+                    "send_permitted": True,
+                }
+
+            reason = "post-edit integrity failed: " + "; ".join(integrity_errors)
+            logger.warning("UC-08 orchestrator post-edit integrity gate rejected revised draft: %s", reason)
+            trace = trace.model_copy(
+                update={
+                    "final_verdict": "block",
+                    "final_reply": SAFE_FALLBACK_REPLY,
+                    "used_fallback": True,
+                    "integrity_failed": True,
+                    "fallback_reason": reason,
+                }
+            )
+            details["uc08_review"] = trace.model_dump()
+            details["human_review_escalation"] = True
+            details["uc08_escalation_reason"] = reason
+            self._replace_reply(state, draft, SAFE_FALLBACK_REPLY)
             return {
-                "draft": trace.final_reply,
+                "draft": SAFE_FALLBACK_REPLY,
                 "details": details,
-                "review_verdict": "approve",
-                "send_permitted": True,
+                "review_verdict": "block",
+                "agent_halted": True,
+                "send_permitted": False,
             }
 
-        # EV-REVIEW-07 / Block: ngắt agent + câu an toàn mặc định đề nghị tạo ticket (BizCare §3.8.a, §3.8.c)
+        # EV-REVIEW-07 / Block / Revision failure: ngắt agent + câu an toàn mặc định đề nghị tạo ticket
         halted_reply = SAFE_FALLBACK_REPLY
         self._replace_reply(state, draft, halted_reply)
+        escalated = bool(trace.integrity_failed or trace.fallback_reason)
+        if escalated:
+            details["human_review_escalation"] = True
+            details["uc08_escalation_reason"] = trace.fallback_reason or "uc08_revision_failed"
         return {
             "draft": halted_reply,
             "details": details,
             "review_verdict": trace.final_verdict,
             "agent_halted": True,
-            "send_permitted": True,
+            # Never set send_permitted=True when a revised draft failed post-edit integrity validation.
+            "send_permitted": not trace.integrity_failed,
         }
 
     def _check_review(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:

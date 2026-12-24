@@ -326,6 +326,14 @@ def test_reviewer_ignores_llm_finding_that_flags_an_already_masked_phone(monkeyp
 
 
 def test_review_loop_revises_and_approves_within_budget():
+    from typing import Any, cast
+
+    from langchain_core.messages import AIMessage
+
+    class _FakeRevisionLLM:
+        def invoke(self, _messages, *_args, **_kwargs):
+            return AIMessage(content="Dạ phí khảo sát tận nơi của tiệm là 300.000đ ạ.")
+
     reviewer = ReviewerAgent(workspace_id="moc-mien-florist")
     ctx = ReviewContext(
         workspace_id="moc-mien-florist",
@@ -335,7 +343,7 @@ def test_review_loop_revises_and_approves_within_budget():
         policy=load_workspace_policy("moc-mien-florist"),
         brand_voice=load_workspace_brand_voice("moc-mien-florist"),
     )
-    trace = run_review_loop(reviewer, ctx, max_rounds=2)
+    trace = run_review_loop(reviewer, ctx, llm=cast(Any, _FakeRevisionLLM()), max_rounds=2)
     assert trace.final_verdict == "approve"
     assert trace.used_fallback is False
     assert trace.rounds_used == 1
