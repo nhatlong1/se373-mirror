@@ -132,7 +132,7 @@ class Settings(BaseSchema):
 
     # Cross-Origin Resource Sharing
     cors_origins: list[str] = Field(
-        default=["*"],
+        default=["http://localhost:3000"],
         description="Allowed CORS origin domains.",
     )
 
@@ -313,6 +313,30 @@ class Settings(BaseSchema):
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
         """Strict fail-fast validation for infrastructure endpoints, credentials, and model provider settings."""
+        if not self.cors_origins:
+            raise ValueError("APP_CORS_ORIGINS must contain at least one origin.")
+        for origin in self.cors_origins:
+            if not origin or any(ch.isspace() for ch in origin):
+                raise ValueError(f"APP_CORS_ORIGINS entry {origin!r} must be a non-empty origin without whitespace.")
+            if "*" in origin:
+                raise ValueError(
+                    "APP_CORS_ORIGINS must not contain wildcard '*'; configure explicit http:// or https:// origins."
+                )
+            if origin.endswith("/"):
+                raise ValueError(f"APP_CORS_ORIGINS entry {origin!r} must not have a trailing slash.")
+            parsed = urlparse(origin)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError(
+                    f"APP_CORS_ORIGINS entry {origin!r} must be a valid http:// or https:// origin with a host."
+                )
+            if parsed.username is not None or parsed.password is not None:
+                raise ValueError(f"APP_CORS_ORIGINS entry {origin!r} must not embed credentials.")
+            if parsed.path or parsed.params or parsed.query or parsed.fragment:
+                raise ValueError(
+                    f"APP_CORS_ORIGINS entry {origin!r} must be an origin only "
+                    "(scheme://host[:port]) without path or query."
+                )
+
         if not self.qdrant_url or not self.qdrant_url.strip():
             raise ValueError("QDRANT_URL is required and cannot be empty.")
         if not self.qdrant_api_key or not self.qdrant_api_key.strip():

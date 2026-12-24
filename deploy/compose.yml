@@ -42,7 +42,7 @@ services:
       APP_HOST: 0.0.0.0
       APP_PORT: 8000
       APP_DEBUG: ${APP_DEBUG:-false}
-      APP_CORS_ORIGINS: "${APP_CORS_ORIGINS:-*}"
+      APP_CORS_ORIGINS: "${APP_CORS_ORIGINS:-http://localhost:3000}"
       DOCS_URL: ${DOCS_URL:-/docs}
       OPENAPI_URL: ${OPENAPI_URL:-/openapi.json}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}

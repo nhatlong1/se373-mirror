@@ -34,7 +34,7 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 4 | APP_DEBUG | boolean string (true/1/yes or false/0/no) | false | false | Controls verbose logging and stack trace generation. |
 | 5 | APP_HOST | IPv4 / IPv6 / hostname | 0.0.0.0 | false | Network interface bound by Uvicorn server. |
 | 6 | APP_PORT | integer [1-65535] | 8000 | false | Port number bound by Uvicorn server. |
-| 7 | APP_CORS_ORIGINS | comma-separated strings or all origins (*) | * | false | Permitted CORS origin domains. |
+| 7 | APP_CORS_ORIGINS | comma-separated http(s) origins (no wildcards or trailing slashes) | http://localhost:3000 | false | Permitted CORS origin domains. |
 | 8 | DOCS_URL | relative path string or empty | /docs | false | Route serving Swagger UI documentation. |
 | 9 | REDOC_URL | relative path string or empty | /redoc | false | Route serving ReDoc UI documentation. |
 | 10 | OPENAPI_URL | relative path string or empty | /openapi.json | false | Route serving OpenAPI JSON specification schema. |
