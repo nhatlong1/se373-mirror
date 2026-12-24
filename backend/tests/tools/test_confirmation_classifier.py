@@ -43,6 +43,8 @@ REJECTS = [
     ("không đồng ý", CANCEL),
     ("khong dong y", RESCHEDULE),
     ("không xác nhận", CREATE),
+    ("khoan da", RESCHEDULE),
+    ("thoi khong huy nua", CANCEL),
 ]
 
 # Không bao giờ được coi là xác nhận (có thể là "reject" hoặc "unclear").
@@ -63,6 +65,18 @@ NEVER_CONFIRM = [
     ("ok " * 20, CREATE),
 ]
 
+# Câu hỏi phụ không dấu hỏi hoặc câu từ chối quá dài phải trả về "unclear" để không huỷ đề xuất đang chờ.
+UNCLEAR = [
+    ("giao hàng mất phí không", CREATE),
+    ("tiệm mở cửa chủ nhật không", CREATE),
+    ("ben minh mo cua chu nhat ko", CREATE),
+    ("cho mình xem lại bảng giá", CREATE),
+    ("shop giao tận nơi không", CREATE),
+    ("bên mình nhận chuyển khoản ko", RESCHEDULE),
+    ("hủy trước 24h mất phí không", CANCEL),
+    ("không " * 20, CREATE),
+]
+
 
 @pytest.mark.parametrize(("message", "action"), CONFIRMS)
 def test_clear_agreement_is_confirm(message, action):
@@ -77,6 +91,11 @@ def test_refusal_is_reject(message, action):
 @pytest.mark.parametrize(("message", "action"), NEVER_CONFIRM)
 def test_ambiguous_or_injected_message_is_never_confirm(message, action):
     assert classify_confirmation(message, action) != "confirm"
+
+
+@pytest.mark.parametrize(("message", "action"), UNCLEAR)
+def test_side_question_or_long_refusal_is_unclear(message, action):
+    assert classify_confirmation(message, action) == "unclear"
 
 
 def test_confirmation_question_formats_vietnamese_bullets_without_manual_reply_hint():

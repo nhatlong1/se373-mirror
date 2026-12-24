@@ -271,3 +271,57 @@ def test_side_faq_appends_pending_confirmation_after_uc08_review():
     assert tr2["uc08_review"]["used_fallback"] is False
     # UC-08 reviewed only the clean FAQ draft, without the pending-confirmation block
     assert "25/12/2026" not in tr2["uc08_review"]["rounds"][0]["draft"]
+
+
+def test_unpunctuated_side_question_ending_in_khong_routes_to_uc02_and_keeps_pending_write():
+    """An unpunctuated side question ending in 'không' must route to UC-02 instead of declining the pending write."""
+    from types import SimpleNamespace
+
+    class DeliveryFaqKB:
+        def __init__(self, ws, ns, llm):
+            pass
+
+        def answer(self, q, history):
+            chunk = "Phí giao hàng khu vực nội ô Ninh Kiều (Z1) là 25.000đ, miễn phí cho đơn từ 500.000đ."
+            return {
+                "reply": (
+                    "Dạ, phí giao hàng khu vực nội ô Ninh Kiều (Z1) là 25.000đ, và miễn phí cho đơn từ 500.000đ ạ."
+                ),
+                "citations": [
+                    {
+                        "doc_id": "faq.md",
+                        "section": "B. Giao hàng",
+                        "quote": chunk,
+                    }
+                ],
+                "retrieved": [{"doc_id": "faq.md", "section": "B. Giao hàng", "score": 0.94}],
+                "evidence": [chunk],
+            }
+
+    uc03 = FakeUC03(
+        reply="Dạ, em xin xác nhận đặt 1x Bó Nắng Sớm (BH01) ngày 25/12/2026 08:00-10:00. Anh/chị đồng ý không ạ?",
+        awaiting=True,
+    )
+    orch, _, _ = build(
+        intent(["order_create"], {}),
+        intent(["pricing"], {"branch": "Ninh Kiều"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=DeliveryFaqKB),
+        enable_reviewer=True,
+    )
+    pending_stub = SimpleNamespace(
+        action=SimpleNamespace(tool_name="create_order"),
+        summary=("- **Đặt đơn hoa:** 1x Bó Nắng Sớm (BH01) — Tổng 350.000đ, thời gian 25/12/2026 08:00-10:00 cho Minh"),
+    )
+    orch._pending_write = lambda _state: pending_stub
+
+    # Turn 1: creates pending write awaiting confirmation
+    t1 = orch.handle("Đặt 1 bó BH01 giao 25/12/2026 08:00-10:00", "s-side-faq-no-qmark")
+    assert t1.awaiting_confirmation is True
+
+    # Turn 2: unpunctuated side question ending in "không" (no question mark, no confirm words)
+    t2 = orch.handle("Giao hàng ở Ninh Kiều mất phí không", "s-side-faq-no-qmark")
+    assert t2.handler == "uc02"
+    assert "25.000đ" in t2.reply
+    assert t2.awaiting_confirmation is True
+    assert t2.confirmation_actions == ["Đồng ý", "Không đồng ý"]
