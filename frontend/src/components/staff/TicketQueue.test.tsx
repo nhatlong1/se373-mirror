@@ -180,6 +180,51 @@ describe("TicketQueue", () => {
     expect(onSearchChange).toHaveBeenCalledWith("");
   });
 
+  it("supports ArrowDown, ArrowUp, Home, and End keyboard navigation across ticket rows", () => {
+    const onSelectTicket = vi.fn();
+    const threeTickets: StaffTicketSummary[] = [
+      { ...tickets[0], ticket_id: "TK-1", created_at: "2026-01-03T00:00:00+00:00" },
+      { ...tickets[1], ticket_id: "TK-2", created_at: "2026-01-02T00:00:00+00:00" },
+      { ...tickets[1], ticket_id: "TK-3", summary: "Hỏi hoá đơn", created_at: "2026-01-01T00:00:00+00:00" },
+    ];
+
+    render(
+      <TicketQueue
+        tickets={threeTickets}
+        selectedTicketId="TK-1"
+        onSelectTicket={onSelectTicket}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+      />
+    );
+
+    const list = screen.getByRole("list", { name: "Danh sách ticket" });
+    const buttons = within(list).getAllByRole("button");
+    expect(buttons).toHaveLength(3);
+
+    buttons[0].focus();
+    fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(buttons[1]);
+    expect(onSelectTicket).toHaveBeenLastCalledWith("TK-2");
+
+    fireEvent.keyDown(buttons[1], { key: "End" });
+    expect(document.activeElement).toBe(buttons[2]);
+    expect(onSelectTicket).toHaveBeenLastCalledWith("TK-3");
+
+    fireEvent.keyDown(buttons[2], { key: "ArrowUp" });
+    expect(document.activeElement).toBe(buttons[1]);
+    expect(onSelectTicket).toHaveBeenLastCalledWith("TK-2");
+
+    fireEvent.keyDown(buttons[1], { key: "Home" });
+    expect(document.activeElement).toBe(buttons[0]);
+    expect(onSelectTicket).toHaveBeenLastCalledWith("TK-1");
+  });
+
   it("renders a persistent inline error panel with Retry instead of EmptyState when empty and errorMessage is set", () => {
     const onRefresh = vi.fn();
     render(
