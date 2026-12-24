@@ -87,14 +87,12 @@ class OrchestratorHarness:
         self.restart()
 
     def restart(self) -> None:
-        from agents.orchestrator import BizCareOrchestrator, FaqAnswerer
+        from agents.orchestrator import BizCareOrchestrator, FaqAnswerer, build_reviewer, build_uc01_workflow
         from agents.orchestrator.review_store import ReviewStore
         from agents.orchestrator.uc02 import load_uc02_factory
         from agents.uc01_intent_extraction.classifier import IntentClassifier
         from agents.uc01_intent_extraction.tenant import TenantProfile
-        from agents.uc01_intent_extraction.workflow import UC01Workflow
         from agents.uc03_agent.agent import UC03Agent
-        from agents.uc08_reviewer import ReviewerAgent
         from memory.customer_profile import CustomerProfileStore
         from memory.manager import ConversationMemoryManager
 
@@ -102,7 +100,7 @@ class OrchestratorHarness:
         mgr = ConversationMemoryManager(self.world.workspace, db_path=self.world.memory_db())
         profile_store = CustomerProfileStore(self.world.tmp / "customer_profiles.db")
         profile = TenantProfile.from_meta(self.world.service.workspace.meta)
-        uc01 = UC01Workflow(
+        uc01 = build_uc01_workflow(
             classifier=IntentClassifier(client=self.model),
             profile_loader=lambda _ws: profile,
         )
@@ -114,7 +112,7 @@ class OrchestratorHarness:
         self.orch = BizCareOrchestrator(
             self.world.workspace,
             enable_reviewer=True,
-            reviewer=ReviewerAgent(workspace_id=self.world.workspace, llm=None),
+            reviewer=build_reviewer(self.world.workspace, llm=self.model),
             uc01=uc01,
             uc03_factory=lambda _ws: UC03Agent(
                 self.world.workspace,

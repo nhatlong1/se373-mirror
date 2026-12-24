@@ -37,6 +37,54 @@ def test_manifest_covers_all_datasets():
         assert path.relative_to(config.ROOT).as_posix() in files
 
 
+def test_dynamic_workspace_discovery_and_schema_validation():
+    import pytest
+    from pydantic import ValidationError
+
+    from evals.schemas import BaseEvalCase
+
+    discovered = config.discover_workspaces()
+    assert {"an-nhien-clinic", "iron-viet-fitness", "moc-mien-florist"}.issubset(set(discovered))
+    assert config.WORKSPACES == discovered
+
+    valid = BaseEvalCase.model_validate(
+        {
+            "id": "ws-test-an",
+            "workspace": "an-nhien-clinic",
+            "messages": [{"role": "customer", "text": "Xin chào"}],
+        }
+    )
+    assert valid.workspace == "an-nhien-clinic"
+
+    with pytest.raises(ValidationError):
+        BaseEvalCase.model_validate(
+            {
+                "id": "ws-test-bad",
+                "workspace": "unknown-workspace",
+                "messages": [{"role": "customer", "text": "Xin chào"}],
+            }
+        )
+
+
+def test_v2_freeze_metadata_and_report_boundary_notice():
+    from evals.harness.freeze import load_freeze, verify
+    from evals.harness.report import render_markdown, run_metadata
+
+    frozen = load_freeze()
+    assert frozen is not None
+    assert frozen["freeze_version"] == "v2"
+    assert frozen["schema_version"] == "2.0"
+    assert "an-nhien-clinic" in frozen.get("workspaces", [])
+    assert verify() == []
+
+    meta = run_metadata("v2-test", "offline", None, ["uc08"])
+    assert meta["dataset_freeze_version"] == "v2"
+    assert meta["dataset_schema_version"] == "2.0"
+    md = render_markdown(meta, [], [])
+    assert "`v2`" in md
+    assert "v1 → v2" in md
+
+
 def test_graders02_citations_valid_require_non_empty():
     from evals.harness import graders02 as g2
 

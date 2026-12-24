@@ -5,7 +5,9 @@ from pathlib import Path
 
 from evals.schemas import UC01EvalCase, UC03EvalCase
 
-EVALS_DIR = Path(__file__).resolve().parents[3] / "evals"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+EVALS_DIR = REPO_ROOT / "evals"
+EXPECTED_WORKSPACES = {p.parent.name for p in (REPO_ROOT / "mock_apis" / "data").glob("*/meta.json") if p.is_file()}
 
 
 def _read_cases(path: Path) -> list[dict]:
@@ -23,7 +25,7 @@ def test_uc01_cases_schema():
         assert len(parsed.messages) >= 1
         assert len(parsed.accept) >= 1
         workspaces.add(parsed.workspace)
-    assert workspaces == {"iron-viet-fitness", "moc-mien-florist"}
+    assert workspaces == EXPECTED_WORKSPACES
 
 
 def test_uc03_official_cases_schema():
@@ -36,7 +38,7 @@ def test_uc03_official_cases_schema():
         assert len(parsed.messages) >= 1
         assert len(parsed.accept) >= 1
         workspaces.add(parsed.workspace)
-    assert workspaces == {"iron-viet-fitness", "moc-mien-florist"}
+    assert workspaces == EXPECTED_WORKSPACES
 
 
 def test_uc03_calib_cases_schema():
@@ -49,4 +51,4 @@ def test_uc03_calib_cases_schema():
         assert len(parsed.messages) >= 1
         assert len(parsed.accept) >= 1
         workspaces.add(parsed.workspace)
-    assert workspaces == {"iron-viet-fitness", "moc-mien-florist"}
+    assert workspaces == EXPECTED_WORKSPACES
