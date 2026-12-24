@@ -31,8 +31,8 @@ interface AuthModalProps {
 type AuthTab = "login" | "register" | "create_ws";
 
 const FIELD =
-  "w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-mute " +
-  "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30";
+  "w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-mute " +
+  "motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus";
 
 const CARD =
   "bizcare-scroll relative max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-xl border border-edgeStrong/80 bg-surface p-6 text-ink shadow-popover motion-safe:animate-popover";
@@ -235,7 +235,7 @@ export function AuthModal({
             type="button"
             onClick={onClose}
             aria-label={UI_LABELS.CLOSE}
-            className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus"
           >
             <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
           </button>
@@ -291,7 +291,7 @@ export function AuthModal({
               type="button"
               onClick={() => void handleLogoutClick()}
               disabled={loggingOut}
-              className="cursor-pointer rounded-lg px-2 py-1 font-semibold text-status-urgent motion-safe:transition-colors motion-safe:duration-150 hover:bg-status-urgent/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+              className="cursor-pointer rounded-lg px-2 py-1 font-semibold text-status-urgent motion-safe:transition-colors motion-safe:duration-150 hover:bg-status-urgent/[0.08] bizcare-focus disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loggingOut ? "Đang đăng xuất..." : "Đăng xuất"}
             </button>
@@ -357,7 +357,7 @@ export function AuthModal({
                         setLoginPassword(getDemoAccountPassword());
                         setError(null);
                       }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-edgeHair bg-surface-subtle px-2.5 py-2 text-left text-xs motion-safe:transition-colors hover:border-accent/50 hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-edgeHair bg-surface-subtle px-2.5 py-2 text-left text-xs motion-safe:transition-colors hover:border-accent/50 hover:bg-surface bizcare-focus disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-ink">{acc.label}</div>

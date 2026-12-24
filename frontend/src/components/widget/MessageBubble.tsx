@@ -223,7 +223,7 @@ function CitationCard({ citation }: { citation: ChatCitation }) {
                 type="button"
                 onClick={() => setExpanded((prev) => !prev)}
                 aria-expanded={expanded}
-                className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-border-card-hover)] hover:bg-[var(--w-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/30"
+                className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-border-card-hover)] hover:bg-[var(--w-surface-hover)] bizcare-widget-focus/30"
               >
                 <span>{expanded ? "Ẩn trích dẫn" : "Trích dẫn"}</span>
                 {expanded ? (
@@ -377,8 +377,8 @@ export function MessageBubble({
                   onClick={() => handleConfirmClick(label)}
                   className={
                     isReject
-                      ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--w-border-strong)] bg-[var(--w-surface)] px-3 py-1.5 text-[12px] font-semibold text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-reject-hover-border)] hover:bg-[var(--w-reject-hover-bg)] hover:text-[var(--w-reject-hover-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/30 disabled:cursor-not-allowed disabled:opacity-50"
-                      : "inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--widget-accent)] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-xs transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)] focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+                      ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--w-border-input)] bg-[var(--w-surface)] px-3 py-1.5 text-[12px] font-semibold text-[var(--w-ink-mid)] transition-colors hover:border-[var(--w-reject-hover-border)] hover:bg-[var(--w-reject-hover-bg)] hover:text-[var(--w-reject-hover-ink)] bizcare-widget-focus disabled:cursor-not-allowed disabled:opacity-50"
+                      : "inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--widget-accent)] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-xs transition-opacity hover:opacity-90 bizcare-widget-focus disabled:cursor-not-allowed disabled:opacity-50"
                   }
                 >
                   {isReject ? (
@@ -425,7 +425,7 @@ export function MessageBubble({
             onClick={handleCopy}
             title={copied ? "Đã sao chép" : "Sao chép tin nhắn"}
             aria-label={copied ? "Đã sao chép tin nhắn" : "Sao chép tin nhắn"}
-            className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-[var(--w-ink-mute)] motion-safe:transition-all hover:bg-[var(--w-surface-subtle)] hover:text-[var(--w-ink-strong)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]/40 ${
+            className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-[var(--w-ink-mute)] motion-safe:transition-all hover:bg-[var(--w-surface-subtle)] hover:text-[var(--w-ink-strong)] focus-visible:opacity-100 bizcare-widget-focus/40 ${
               copied ? "opacity-100 text-emerald-500" : "opacity-0 group-hover:opacity-100"
             }`}
           >

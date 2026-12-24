@@ -23,7 +23,7 @@ const CATEGORIES = [
 ];
 
 const FIELD_CLASS =
-  "w-full rounded-xl border border-[var(--w-border-input)] bg-[var(--w-surface)] px-3 py-2 text-[13px] text-[var(--w-ink)] placeholder:text-[var(--w-ink-placeholder)] outline-none motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus:border-[color:var(--widget-accent)] focus:ring-4 focus:ring-[var(--widget-accent-soft)]";
+  "w-full rounded-xl border border-[var(--w-border-input)] bg-[var(--w-surface)] px-3 py-2 text-[13px] text-[var(--w-ink)] placeholder:text-[var(--w-ink-placeholder)] motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 focus-visible:border-[color:var(--widget-accent)] bizcare-widget-focus";
 
 const LABEL_CLASS = "mb-1 block text-[11px] font-semibold text-[var(--w-ink-soft)]";
 
@@ -119,7 +119,7 @@ export function SupportTicketModal({
             onClick={onClose}
             type="button"
             aria-label="Đóng biểu mẫu"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--w-ink-mute)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)]"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--w-ink-mute)] motion-safe:transition-colors hover:bg-[var(--widget-accent-soft)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
           >
             <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
           </button>

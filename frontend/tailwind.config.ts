@@ -33,6 +33,8 @@ const config: Config = {
         edge: "rgb(var(--border-strong-rgb) / <alpha-value>)",
         edgeHair: "rgb(var(--border-hairline-rgb) / <alpha-value>)",
         edgeStrong: "rgb(var(--border-strong-rgb) / <alpha-value>)",
+        edgeControl: "rgb(var(--border-control-rgb) / <alpha-value>)",
+        focusRing: "rgb(var(--focus-ring-rgb) / <alpha-value>)",
         ink: {
           DEFAULT: "rgb(var(--text-primary-rgb) / <alpha-value>)",
           soft: "rgb(var(--text-secondary-rgb) / <alpha-value>)",
@@ -82,8 +84,9 @@ const config: Config = {
         },
       },
       ringColor: {
-        DEFAULT: "var(--accent-ring)",
-        accent: "rgb(var(--accent-rgb) / <alpha-value>)",
+        DEFAULT: "var(--focus-ring)",
+        accent: "rgb(var(--focus-ring-rgb) / <alpha-value>)",
+        focus: "rgb(var(--focus-ring-rgb) / <alpha-value>)",
       },
       ringOffsetColor: {
         surface: "var(--surface)",

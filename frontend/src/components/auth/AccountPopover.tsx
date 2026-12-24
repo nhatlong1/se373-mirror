@@ -108,7 +108,7 @@ export function AccountPopover({
         className={cn(
           "flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-edgeHair bg-surface px-2.5 text-xs font-medium text-ink",
           "motion-safe:transition-[background-color,border-color] motion-safe:duration-150 hover:border-edgeStrong hover:bg-surface-subtle",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+          "bizcare-focus"
         )}
       >
         <Avatar name={user.full_name || user.username} size="sm" />
@@ -165,7 +165,7 @@ export function AccountPopover({
                 "flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] px-3 py-2 text-xs font-semibold text-status-urgent",
                 "motion-safe:transition-[background-color] motion-safe:duration-150 hover:bg-status-urgent/[0.15]",
                 "disabled:cursor-not-allowed disabled:opacity-50",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                "bizcare-focus"
               )}
             >
               <LogOut className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
