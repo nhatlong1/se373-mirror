@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Search } from "lucide-react";
+import { CustomerProfileDrawer } from "@/components/customer/CustomerProfileDrawer";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { authService } from "@/services/authService";
@@ -42,6 +44,10 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [apiView, setApiView] = useState<BusinessApiView | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [apiLoading, setApiLoading] = useState(true);
+  const [lookupInput, setLookupInput] = useState("");
+  const [activeLookupId, setActiveLookupId] = useState<string | null>(null);
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [profileDeleteNotice, setProfileDeleteNotice] = useState<string | null>(null);
   const businessReqRef = useRef(0);
   const apiReqRef = useRef(0);
 
@@ -56,6 +62,10 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     setApiView(null);
     setApiError(null);
     setApiLoading(true);
+    setLookupInput("");
+    setActiveLookupId(null);
+    setProfileDrawerOpen(false);
+    setProfileDeleteNotice(null);
   }
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
@@ -229,6 +239,15 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     }
   };
 
+  const handleLookupSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = lookupInput.trim();
+    if (!trimmed) return;
+    setProfileDeleteNotice(null);
+    setActiveLookupId(trimmed);
+    setProfileDrawerOpen(true);
+  };
+
   return (
     <div className="space-y-6">
       <BusinessApiCard
@@ -374,6 +393,45 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
       </Panel>
 
       <Panel
+        title="Tra cứu & xóa hồ sơ khách hàng"
+        description="Tra cứu bộ nhớ dài hạn của khách hàng theo số điện thoại hoặc mã định danh để kiểm tra dữ liệu đang lưu và xóa vĩnh viễn khi có yêu cầu quyền riêng tư."
+      >
+        <div className="space-y-4">
+          {profileDeleteNotice && (
+            <Notice kind="success" onClose={() => setProfileDeleteNotice(null)}>
+              {profileDeleteNotice}
+            </Notice>
+          )}
+          <form onSubmit={handleLookupSubmit} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1">
+              <Field label="Mã khách hàng (SĐT hoặc Visitor ID)">
+                {(controlProps) => (
+                  <input
+                    {...controlProps}
+                    type="text"
+                    className={inputClass}
+                    value={lookupInput}
+                    onChange={(e) => setLookupInput(e.target.value)}
+                    placeholder="Ví dụ: 0912345678 hoặc visitor-001"
+                    autoComplete="off"
+                  />
+                )}
+              </Field>
+            </div>
+            <Button type="submit" variant="outline" disabled={!lookupInput.trim()}>
+              <Search className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+              Tra cứu hồ sơ
+            </Button>
+          </form>
+          <Notice kind="info">
+            Hồ sơ tự động hết hạn sau{" "}
+            <strong className="font-semibold text-ink">{form.profile_retention_days} ngày</strong>{" "}
+            không tương tác. Mọi thao tác xem và xóa hồ sơ đều được ghi nhật ký kiểm toán.
+          </Notice>
+        </div>
+      </Panel>
+
+      <Panel
         tone="danger"
         title="Vùng nguy hiểm — Xóa doanh nghiệp"
         description={
@@ -420,6 +478,14 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
           setShowDeleteConfirm(false);
           setDeleteError(null);
         }}
+      />
+
+      <CustomerProfileDrawer
+        isOpen={profileDrawerOpen}
+        workspaceId={workspaceId}
+        customerId={activeLookupId}
+        onClose={() => setProfileDrawerOpen(false)}
+        onDeleted={(res) => setProfileDeleteNotice(res.message)}
       />
     </div>
   );

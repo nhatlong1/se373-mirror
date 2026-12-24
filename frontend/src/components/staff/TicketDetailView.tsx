@@ -1,11 +1,12 @@
 "use client";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, UserRound } from "lucide-react";
 
 import React, { useState } from "react";
 import {
   CHANNEL_LABELS_VI,
   PRIORITY_LABELS_VI,
   STATUS_LABELS_VI,
+  StaffTicketDetail,
   StaffTicketDetailResponse,
   TicketPriority,
   TicketStatus,
@@ -15,7 +16,9 @@ import {
 import { StateActionControls } from "./StateActionControls";
 import { StaffReplyComposer } from "./StaffReplyComposer";
 import { ConversationContextPanel } from "./ConversationContextPanel";
+import { CustomerProfileDrawer } from "@/components/customer/CustomerProfileDrawer";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
@@ -192,6 +195,33 @@ function PropertyRow({
   );
 }
 
+function isUnmaskedPhone(value?: string | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return Boolean(trimmed && trimmed !== "—" && !/x/i.test(trimmed));
+}
+
+function isValidCustomerRef(value?: string | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "—") return false;
+  if (/^[\d\s.+()-]*x[\d\s.+()-]*$/i.test(trimmed)) return false;
+  return true;
+}
+
+export function resolveCustomerProfileId(ticket: StaffTicketDetail): string | null {
+  if (isUnmaskedPhone(ticket.customer_phone)) {
+    return ticket.customer_phone.trim();
+  }
+  if (isUnmaskedPhone(ticket.verified_customer_info?.customer_phone)) {
+    return ticket.verified_customer_info.customer_phone.trim();
+  }
+  if (isValidCustomerRef(ticket.customer_ref)) {
+    return ticket.customer_ref.trim();
+  }
+  return null;
+}
+
 export function TicketDetailView({
   detailResponse,
   isLoading,
@@ -200,6 +230,14 @@ export function TicketDetailView({
   onReply,
 }: TicketDetailViewProps) {
   const [phoneCopied, setPhoneCopied] = useState(false);
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const currentTicketId = detailResponse?.ticket.ticket_id ?? null;
+  const [prevTicketId, setPrevTicketId] = useState<string | null>(currentTicketId);
+
+  if (prevTicketId !== currentTicketId) {
+    setPrevTicketId(currentTicketId);
+    setProfileDrawerOpen(false);
+  }
 
   if (isLoading && !detailResponse) {
     return (
@@ -239,7 +277,8 @@ export function TicketDetailView({
   const channel = channelLabel(ticket.channel);
   const categoryLabel = formatCategoryLabel(ticket.category);
   const phone = ticket.customer_phone || ticket.verified_customer_info?.customer_phone || "—";
-  const hasCallablePhone = Boolean(phone && phone !== "—" && !phone.includes("x"));
+  const hasCallablePhone = Boolean(phone && phone !== "—" && !/x/i.test(phone));
+  const profileCustomerId = resolveCustomerProfileId(ticket);
   const order = ticket.related_order_or_booking || ticket.verified_customer_info?.order_or_booking || null;
   const customerName = ticket.verified_customer_info?.customer_name ?? "—";
   const customerEmail =
@@ -465,6 +504,23 @@ export function TicketDetailView({
                 <PropertyRow label="Tên khách hàng" value={customerName} />
                 {customerEmail && <PropertyRow label="Email" value={customerEmail} />}
               </dl>
+              <div className="pt-1">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full justify-center"
+                  disabled={!profileCustomerId}
+                  onClick={() => setProfileDrawerOpen(true)}
+                  title={
+                    profileCustomerId
+                      ? `Xem hồ sơ khách hàng ${profileCustomerId}`
+                      : "Chưa có số điện thoại hợp lệ hoặc mã khách hàng để tra cứu hồ sơ"
+                  }
+                >
+                  <UserRound className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                  Xem hồ sơ khách hàng
+                </Button>
+              </div>
               <p className="pt-0.5 text-[11px] leading-relaxed text-ink-mute">
                 Thông tin liên hệ chỉ hiển thị cho nhân viên đã đăng nhập.
               </p>
@@ -494,6 +550,13 @@ export function TicketDetailView({
           </div>
         </aside>
       </div>
+
+      <CustomerProfileDrawer
+        isOpen={profileDrawerOpen}
+        workspaceId={ticket.workspace_id}
+        customerId={profileCustomerId}
+        onClose={() => setProfileDrawerOpen(false)}
+      />
     </div>
   );
 }
