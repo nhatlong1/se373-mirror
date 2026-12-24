@@ -74,7 +74,7 @@ jobs:
         working-directory: backend
         run: |
           pip install uv
-          uv sync --frozen
+          uv sync
 
       - name: Run unit and integration tests
         working-directory: backend

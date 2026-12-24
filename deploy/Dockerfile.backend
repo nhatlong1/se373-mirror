@@ -14,7 +14,7 @@ COPY backend ./backend
 COPY vendor ./vendor
 COPY mock_apis ./mock_apis
 WORKDIR /app/backend
-RUN uv sync --frozen --no-dev
+RUN uv sync --no-dev
 
 EXPOSE 8000
 CMD ["uv", "run", "python", "src/main.py"]
