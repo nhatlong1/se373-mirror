@@ -1,7 +1,7 @@
 "use client";
 import { AlertTriangle, ChevronDown, RefreshCw, Search } from "lucide-react";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useRef } from "react";
 import {
   PRIORITY_LABELS_VI,
   STATUS_LABELS_VI,
@@ -105,7 +105,28 @@ export function TicketQueue({
     () => [...tickets].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
     [tickets]
   );
+  const rowButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const totalCount = sortedTickets.length;
+
+  const handleRowKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (sortedTickets.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowDown") {
+      nextIndex = Math.min(index + 1, sortedTickets.length - 1);
+    } else if (event.key === "ArrowUp") {
+      nextIndex = Math.max(index - 1, 0);
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = sortedTickets.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const targetButton = rowButtonRefs.current[nextIndex];
+    targetButton?.focus();
+    targetButton?.scrollIntoView?.({ block: "nearest" });
+    onSelectTicket(sortedTickets[nextIndex].ticket_id);
+  };
   const totalInCounts = Object.values(counts).reduce((sum, n) => sum + (n ?? 0), 0);
 
   const filtersActive = statusFilter !== null || priorityFilter !== null || searchTerm.trim() !== "";
@@ -354,16 +375,20 @@ export function TicketQueue({
               </div>
             )}
             <ul aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
-            {sortedTickets.map((t) => {
+            {sortedTickets.map((t, index) => {
               const isSelected = selectedTicketId === t.ticket_id;
               const showPriorityBadge = t.priority === "urgent" || t.priority === "high";
 
               return (
                 <li key={t.ticket_id}>
                   <button
+                    ref={(el) => {
+                      rowButtonRefs.current[index] = el;
+                    }}
                     type="button"
                     aria-current={isSelected ? "true" : undefined}
                     onClick={() => onSelectTicket(t.ticket_id)}
+                    onKeyDown={(e) => handleRowKeyDown(e, index)}
                     className={cn(
                       "group relative block w-full cursor-pointer px-4 py-3 text-left bizcare-focus-inset motion-safe:transition-colors motion-safe:duration-150",
                       isSelected ? "bg-accent/10" : "bg-transparent hover:bg-surface-subtle/50"

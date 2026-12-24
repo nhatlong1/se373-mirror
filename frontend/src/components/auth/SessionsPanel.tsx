@@ -8,6 +8,7 @@ import { SkeletonLine } from "@/components/ui/Skeleton";
 import { Button, MIN_TARGET_SIZE_CLASSES } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
+import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
 import { cn } from "@/utils";
 
 interface SessionsPanelProps {
@@ -117,7 +118,7 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
         </p>
       ) : (
         <ul className="bizcare-scroll max-h-52 space-y-2 overflow-y-auto pr-1">
-          {sessions.map((session) => (
+          {sessions.map((session, index) => (
             <li
               key={session.session_id}
               className={cn(
@@ -128,12 +129,11 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
               )}
             >
               <div className="flex items-center justify-between gap-2">
-                <code
-                  className="truncate font-mono text-[11.5px] font-semibold text-ink"
-                  title={session.session_id}
-                >
-                  {session.session_id}
-                </code>
+                <span className="truncate text-[11.5px] font-semibold text-ink">
+                  {session.is_current
+                    ? "Phiên đang dùng trên thiết bị này"
+                    : `Phiên đăng nhập #${index + 1}`}
+                </span>
                 {session.is_current && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/30 bg-surface px-2 py-0.5 text-[10px] font-semibold text-accent-ink">
                     <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent" />
@@ -159,6 +159,14 @@ export function SessionsPanel({ onNotify, onSessionRevoked }: SessionsPanelProps
                   </dd>
                 </div>
               </dl>
+              <TechnicalDetailsDisclosure className="mt-2 border-t border-edgeHair/60 pt-1.5">
+                <div>
+                  <div className="text-[10px] text-ink-mute">Mã phiên (session_id)</div>
+                  <code className="mt-0.5 block break-all font-mono text-[10.5px] text-ink">
+                    {session.session_id}
+                  </code>
+                </div>
+              </TechnicalDetailsDisclosure>
             </li>
           ))}
         </ul>

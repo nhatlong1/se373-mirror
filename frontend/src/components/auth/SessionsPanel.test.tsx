@@ -37,4 +37,32 @@ describe("SessionsPanel", () => {
     });
     expect(await screen.findByText(SESSION_UI_TEXT.EMPTY)).toBeInTheDocument();
   });
+
+  it("shows readable Vietnamese session labels and folds raw session_id UUID into Chi tiết kỹ thuật", async () => {
+    const rawSessionId = "123e4567-e89b-12d3-a456-426614174000";
+    vi.mocked(authService.listSessions).mockResolvedValue([
+      {
+        session_id: rawSessionId,
+        created_at: "2026-01-10T08:00:00Z",
+        expires_at: "2026-01-17T08:00:00Z",
+        is_current: true,
+      },
+      {
+        session_id: "999e4567-e89b-12d3-a456-426614174999",
+        created_at: "2026-01-09T08:00:00Z",
+        expires_at: "2026-01-16T08:00:00Z",
+        is_current: false,
+      },
+    ]);
+
+    render(<SessionsPanel />);
+
+    expect(await screen.findByText("Phiên đang dùng trên thiết bị này")).toBeInTheDocument();
+    expect(screen.getByText("Phiên đăng nhập #2")).toBeInTheDocument();
+    expect(screen.queryByText(rawSessionId)).not.toBeInTheDocument();
+
+    const disclosures = screen.getAllByRole("button", { name: /Chi tiết kỹ thuật/i });
+    fireEvent.click(disclosures[0]);
+    expect(screen.getByText(rawSessionId)).toBeInTheDocument();
+  });
 });

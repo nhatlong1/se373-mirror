@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button, buttonClasses } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
+import { getDocumentIndexStatusLabel } from "@/config/portalLabels";
 import {
   formatChunkProgress,
   formatOperationErrorCode,
@@ -406,7 +407,7 @@ export function DocumentListView({
             className={PANE_FIELD}
           >
             <option value="all">Tất cả định dạng</option>
-            <option value="plaintext">Plaintext (.txt, .md, .markdown, .html)</option>
+            <option value="plaintext">Văn bản thuần (.txt, .md, .markdown, .html)</option>
             <option value="pdf">PDF (.pdf)</option>
             <option value="table">Bảng (.csv, .xlsx)</option>
           </select>
@@ -417,12 +418,12 @@ export function DocumentListView({
             className={PANE_FIELD}
           >
             <option value="all">Tất cả trạng thái</option>
-            <option value="indexed">Đã index (indexed)</option>
-            <option value="indexing">Đang xử lý (indexing)</option>
-            <option value="pending">Chờ xử lý (pending)</option>
-            <option value="failed">Lỗi (failed)</option>
-            <option value="retracted">Đã thu hồi (retracted)</option>
-            <option value="deleted">Đã xóa (deleted)</option>
+            <option value="indexed">{getDocumentIndexStatusLabel("indexed")}</option>
+            <option value="indexing">{getDocumentIndexStatusLabel("indexing")}</option>
+            <option value="pending">{getDocumentIndexStatusLabel("pending")}</option>
+            <option value="failed">{getDocumentIndexStatusLabel("failed")}</option>
+            <option value="retracted">{getDocumentIndexStatusLabel("retracted")}</option>
+            <option value="deleted">{getDocumentIndexStatusLabel("deleted")}</option>
           </select>
         </div>
 
@@ -607,7 +608,7 @@ export function DocumentListView({
                           </>
                         ) : (
                           <span className="text-ink-soft">
-                            Chưa active
+                            Chưa áp dụng
                             {doc.latest_version > 0 && (
                               <span className="ml-1 text-[10px] text-ink-mute">
                                 (v{doc.latest_version})
@@ -619,12 +620,12 @@ export function DocumentListView({
                       <td className="py-3 px-3">
                         {resolved.status === "indexed" ? (
                           <Badge variant="success">
-                            Đã index (v{doc.active_version})
+                            {getDocumentIndexStatusLabel("indexed")} (v{doc.active_version})
                           </Badge>
                         ) : resolved.status === "indexing" ? (
                           <div className="space-y-1">
                             <Badge variant="warning" pulseDot>
-                              Đang index{indexingDetail ? ` (${indexingDetail})` : "..."}
+                              {getDocumentIndexStatusLabel("indexing")}{indexingDetail ? ` (${indexingDetail})` : "..."}
                             </Badge>
                             {(chunkText || progressPercent !== null) && (
                               <div className="flex items-center gap-2">
@@ -651,7 +652,7 @@ export function DocumentListView({
                           </div>
                         ) : resolved.status === "failed" ? (
                           <div className="inline-flex flex-wrap items-center gap-1.5">
-                            <Badge variant="danger">Lỗi index</Badge>
+                            <Badge variant="danger">{getDocumentIndexStatusLabel("failed")}</Badge>
                             {resolved.errorCode && (
                               <span
                                 title={errorCodeLabel ?? resolved.errorCode}
@@ -675,14 +676,14 @@ export function DocumentListView({
                           </div>
                         ) : resolved.status === "pending" ? (
                           <Badge variant="warning">
-                            Chờ index{indexingDetail ? ` (${indexingDetail})` : " (pending)"}
+                            {getDocumentIndexStatusLabel("pending")}{indexingDetail ? ` (${indexingDetail})` : ""}
                           </Badge>
                         ) : resolved.status === "retracted" ? (
-                          <Badge variant="warning">Đã thu hồi</Badge>
+                          <Badge variant="warning">{getDocumentIndexStatusLabel("retracted")}</Badge>
                         ) : resolved.status === "deleted" ? (
-                          <Badge variant="info">Đã xóa</Badge>
+                          <Badge variant="info">{getDocumentIndexStatusLabel("deleted")}</Badge>
                         ) : (
-                          <Badge variant="info">{resolved.status}</Badge>
+                          <Badge variant="info">{getDocumentIndexStatusLabel(resolved.status)}</Badge>
                         )}
                       </td>
                       <td className="py-3 px-3 text-ink-soft tabular-nums">

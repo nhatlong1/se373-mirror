@@ -182,4 +182,12 @@ class CoordinationTrace(BaseModel):
         default=False,
         description="True nếu bị block hoặc quá số vòng sửa tối đa phải trả câu an toàn mặc định",
     )
+    integrity_failed: bool = Field(
+        default=False,
+        description="True nếu bản sửa bị từ chối bởi cổng kiểm tra toàn vẹn sau chỉnh sửa",
+    )
+    fallback_reason: str | None = Field(
+        default=None,
+        description="Lý do chuyển sang câu an toàn mặc định (timeout, lỗi reviser, hoặc lỗi toàn vẹn)",
+    )
     total_reviewer_latency_ms: float = Field(default=0.0, ge=0.0)

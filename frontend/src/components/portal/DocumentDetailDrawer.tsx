@@ -9,6 +9,13 @@ import { SlideDrawer } from "@/components/ui/SlideDrawer";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { ErrorRetryState } from "@/components/portal/config/shared";
+import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
+import {
+  getAuditEventLabel,
+  getDocumentIndexStatusLabel,
+  getDocumentStateLabel,
+  getVersionStatusLabel,
+} from "@/config/portalLabels";
 import { portalKbService } from "@/services/portalKbService";
 import {
   AuditEvent,
@@ -522,7 +529,7 @@ export function DocumentDetailDrawer({
             </div>
             <div className="grid grid-cols-2 gap-x-4 gap-y-2">
               <div>
-                <span className="text-ink-mute">Trạng thái Index:</span>{" "}
+                <span className="text-ink-mute">Trạng thái:</span>{" "}
                 <Badge
                   variant={
                     resolved.status === "indexed"
@@ -535,10 +542,10 @@ export function DocumentDetailDrawer({
                   }
                   pulseDot={resolved.status === "indexing"}
                 >
-                  {resolved.status.toUpperCase()}
+                  {getDocumentIndexStatusLabel(resolved.status)}
                   {(resolved.status === "indexing" || isOpInProgress) && stepAndStageText
                     ? ` - ${stepAndStageText}`
-                    : ` (${manifest.state})`}
+                    : ` (${getDocumentStateLabel(manifest.state)})`}
                 </Badge>
               </div>
               <div>
@@ -550,7 +557,7 @@ export function DocumentDetailDrawer({
                   </>
                 ) : (
                   <span>
-                    Chưa active (mới nhất:{" "}
+                    Chưa áp dụng (mới nhất:{" "}
                     <span className="font-bold">v{manifest.latest_version}</span>)
                   </span>
                 )}
@@ -572,7 +579,7 @@ export function DocumentDetailDrawer({
               <div>
                 <span className="text-ink-mute">Người khởi tạo / tải:</span>{" "}
                 <span className="font-semibold">
-                  {activeMeta?.created_by || "system"}
+                  {activeMeta?.created_by || "Hệ thống"}
                 </span>
               </div>
               <div>
@@ -582,12 +589,26 @@ export function DocumentDetailDrawer({
                 </span>
               </div>
             </div>
-            <div className="border-t border-edgeHair pt-2 text-[11px]">
-              <span className="text-ink-mute">Mã kiểm tra nội dung:</span>{" "}
-              <code className="select-all break-all text-ink-mute">
-                {activeMeta?.sha256 || manifest.active_sha256 || manifest.latest_sha256}
-              </code>
-            </div>
+            <TechnicalDetailsDisclosure className="border-t border-edgeHair pt-2">
+              <dl className="space-y-1.5">
+                <div>
+                  <dt className="text-ink-mute">Mã kiểm tra nội dung (SHA-256)</dt>
+                  <dd className="select-all break-all font-mono text-ink">
+                    {activeMeta?.sha256 || manifest.active_sha256 || manifest.latest_sha256 || "—"}
+                  </dd>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-ink-mute">Trạng thái hệ thống (state)</dt>
+                    <dd className="font-mono text-ink">{manifest.state}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-mute">Mã khóa tài liệu (doc_key)</dt>
+                    <dd className="break-all font-mono text-ink">{manifest.doc_key}</dd>
+                  </div>
+                </div>
+              </dl>
+            </TechnicalDetailsDisclosure>
           </div>
 
           {/* Public Source URL Configuration */}
@@ -802,7 +823,7 @@ export function DocumentDetailDrawer({
                                   : "bg-surface-subtle text-ink-soft"
                               }`}
                             >
-                              {verStatus}
+                              {getVersionStatusLabel(verStatus)}
                             </span>
                           </td>
                           <td className="py-2 px-3 text-right">
@@ -888,7 +909,7 @@ export function DocumentDetailDrawer({
           {/* Append-only Audit Trail */}
           <div>
             <div className="mb-2 text-[13px] font-semibold text-ink">
-              Nhật ký kiểm toán / Audit Log{auditError ? "" : ` (${auditEvents.length})`}
+              Nhật ký hoạt động{auditError ? "" : ` (${auditEvents.length})`}
             </div>
             {auditError ? (
               <ErrorRetryState
@@ -901,37 +922,59 @@ export function DocumentDetailDrawer({
             <div className="overflow-hidden rounded-xl border border-edgeHair text-xs">
               {auditEvents.length === 0 ? (
                 <div className="p-4 text-center text-ink-mute">
-                  Chưa có sự kiện audit nào được ghi nhận.
+                  Chưa có hoạt động nào được ghi nhận.
                 </div>
               ) : (
                 <div className="divide-y divide-edgeHair">
                   {auditEvents.map((evt) => (
                     <div
                       key={evt.event_id}
-                      className="flex items-start justify-between gap-3 p-3"
+                      className="space-y-1.5 p-3"
                     >
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-ink-soft">
-                            {evt.event}
-                          </span>
-                          <span className="font-semibold text-ink">
-                            v{evt.version}
-                          </span>
-                          <span className="text-ink-mute">
-                            ({evt.from_state} → {evt.to_state})
-                          </span>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft">
+                              {getAuditEventLabel(evt.event)}
+                            </span>
+                            <span className="font-semibold text-ink">
+                              v{evt.version}
+                            </span>
+                            <span className="text-ink-mute">
+                              ({getDocumentStateLabel(evt.from_state)} → {getDocumentStateLabel(evt.to_state)})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-ink-mute">
+                            Thực hiện bởi{" "}
+                            <span className="font-semibold text-ink">
+                              {evt.actor}
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-ink-mute">
-                          Thực hiện bởi{" "}
-                          <span className="font-semibold text-ink">
-                            {evt.actor}
-                          </span>
+                        <div className="whitespace-nowrap text-[11px] text-ink-mute">
+                          {new Date(evt.at).toLocaleString("vi-VN")}
                         </div>
                       </div>
-                      <div className="whitespace-nowrap text-[11px] text-ink-mute">
-                        {new Date(evt.at).toLocaleString("vi-VN")}
-                      </div>
+                      <TechnicalDetailsDisclosure>
+                        <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          <div>
+                            <dt className="text-ink-mute">Mã sự kiện (event)</dt>
+                            <dd className="font-mono text-ink">{evt.event}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-ink-mute">Chuyển trạng thái (from_state → to_state)</dt>
+                            <dd className="font-mono text-ink">
+                              {evt.from_state} → {evt.to_state}
+                            </dd>
+                          </div>
+                          {evt.sha256 && (
+                            <div className="sm:col-span-2">
+                              <dt className="text-ink-mute">SHA-256</dt>
+                              <dd className="break-all font-mono text-ink">{evt.sha256}</dd>
+                            </div>
+                          )}
+                        </dl>
+                      </TechnicalDetailsDisclosure>
                     </div>
                   ))}
                 </div>

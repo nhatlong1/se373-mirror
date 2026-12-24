@@ -115,6 +115,8 @@ function ChatCount({ count }: { count: number }) {
 function RunStatusPill({ status }: { status: TraceRunSummary["status"] }) {
   if (status === "success") return <StatusPill state="ok" label="đạt" />;
   if (status === "error") return <StatusPill state="fail" label="lỗi" />;
+  if (status === "flagged") return <StatusPill state="warn" label="cần kiểm tra" />;
+  if (status === "degraded") return <StatusPill state="warn" label="suy giảm" />;
   return <StatusPill state="warn" label="chờ duyệt" />;
 }
 

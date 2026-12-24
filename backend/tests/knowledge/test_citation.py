@@ -138,3 +138,41 @@ def test_csv_commas_are_field_separators_for_numeric_grounding():
     )
     res = CitationVerifier().verify_draft(draft, {1: (hit, src)}, question="Giá vé ngày?")
     assert res.is_valid is True, res.errors
+
+
+def test_verify_draft_rejects_mixed_valid_and_nonexistent_source():
+    src = "BH01,Bó Nắng Sớm,350000"
+    hit = _hit("25-bang-gia-san-pham.csv", "Bảng giá sản phẩm", "Bảng giá sản phẩm", src)
+    draft = CitedAnswerDraft(
+        answerable=True,
+        answer="Dạ bó Nắng Sớm giá 350000đ ạ.",
+        citations=[
+            DraftCitation(source=1, quote="BH01,Bó Nắng Sớm,350000"),
+            DraftCitation(source=99, quote="nguồn không tồn tại"),
+        ],
+    )
+    res = CitationVerifier().verify_draft(draft, {1: (hit, src)}, question="Bó Nắng Sớm giá bao nhiêu?")
+    assert res.is_valid is False
+    assert any("[99]" in err for err in res.errors)
+
+
+def test_verify_draft_rejects_mixed_valid_and_non_verbatim_quote():
+    src_policy = "Huỷ trước 30 ngày: hoàn 100% cọc."
+    src_other = "Cửa hàng mở cửa vào sáng thứ hai."
+    hit_policy = _hit("policy.md", "Chính sách huỷ", "Hoàn cọc", src_policy)
+    hit_other = _hit("hours.md", "Giờ mở cửa", "Giờ mở cửa", src_other)
+    draft = CitedAnswerDraft(
+        answerable=True,
+        answer="Dạ huỷ trước 30 ngày hoàn 100% cọc ạ.",
+        citations=[
+            DraftCitation(source=1, quote="Huỷ trước 30 ngày: hoàn 100% cọc."),
+            DraftCitation(source=2, quote="hoàn tiền không giới hạn"),
+        ],
+    )
+    res = CitationVerifier().verify_draft(
+        draft,
+        {1: (hit_policy, src_policy), 2: (hit_other, src_other)},
+        question="Chính sách huỷ?",
+    )
+    assert res.is_valid is False
+    assert any("nguyên văn" in err for err in res.errors)

@@ -129,7 +129,9 @@ def test_no_prefix_when_reply_already_opens_politely(draft: str):
     assert PREFIX not in repaired
 
 
-def test_forbidden_word_outside_any_name_is_still_replaced():
+def test_forbidden_word_outside_any_name_escalates_instead_of_inline_splicing():
+    from agents.uc08_reviewer import RevisionError
+
     draft = "Phần phí giao hàng anh/chị cứ kệ đi, Bó Nắng Sớm giá 350.000đ."
     product = "Bó Nắng Sớm"
     ctx = ReviewContext(
@@ -139,11 +141,8 @@ def test_forbidden_word_outside_any_name_is_still_replaced():
         tool_outputs=[{"tool": "search_products", "data": {"products": [{"name": product, "price": 350000}]}}],
     )
 
-    repaired = _revise(ctx, [_forbidden_finding("kệ")])
-
-    assert "kệ" not in repaired
-    assert FORBIDDEN_REPLACEMENT in repaired
-    assert product in repaired
+    with pytest.raises(RevisionError):
+        _revise(ctx, [_forbidden_finding("kệ")])
 
 
 def test_impolite_opening_still_gets_prefix():
