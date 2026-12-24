@@ -280,4 +280,34 @@ describe("MessageBubble confirmation action buttons (#98)", () => {
     expect(screen.queryByRole("button", { name: "Đồng ý" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Không đồng ý" })).not.toBeInTheDocument();
   });
+
+  it("enforces 24x24px minimum target classes on citation toggle and copy buttons (SC 2.5.8)", () => {
+    const message: ChatMessage = {
+      id: "msg-targets",
+      sender: "agent",
+      timestamp: "2026-12-19T10:15:00Z",
+      text: "Chính sách bảo hành 12 tháng.",
+      citations: [
+        {
+          index: 1,
+          doc_id: "warranty.md",
+          title: "Bảo hành",
+          quote: "Bảo hành 12 tháng cho mọi sản phẩm.",
+          source_url: null,
+        },
+      ],
+    };
+
+    render(<MessageBubble message={message} />);
+
+    const quoteBtn = screen.getByRole("button", { name: /Trích dẫn/i });
+    expect(quoteBtn.className).toContain("min-h-6");
+    expect(quoteBtn.className).toContain("min-w-6");
+
+    const copyBtn = screen.getByRole("button", { name: "Sao chép tin nhắn" });
+    expect(copyBtn.className).toContain("min-h-6");
+    expect(copyBtn.className).toContain("min-w-6");
+    expect(copyBtn.className).not.toContain("h-5");
+    expect(copyBtn.className).not.toContain("w-5");
+  });
 });

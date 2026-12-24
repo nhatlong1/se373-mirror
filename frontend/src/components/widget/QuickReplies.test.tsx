@@ -109,7 +109,10 @@ describe("QuickReplies", () => {
     expect(subItem1).toHaveFocus();
 
     // Back button returns to parent level and focuses first item
-    fireEvent.click(screen.getByRole("button", { name: /Quay lại/i }));
+    const backBtn = screen.getByRole("button", { name: /Quay lại/i });
+    expect(backBtn.className).toContain("min-h-6");
+    expect(backBtn.className).toContain("min-w-6");
+    fireEvent.click(backBtn);
     expect(screen.getByRole("region", { name: "Menu câu hỏi nhanh" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Chính sách đổi trả/i })).toHaveFocus();
 

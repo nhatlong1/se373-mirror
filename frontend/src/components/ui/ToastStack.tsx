@@ -2,6 +2,7 @@
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { iconTargetClasses } from "@/components/ui/Button";
 import { UI_LABELS } from "@/config/constants";
 import { cn } from "@/utils";
 
@@ -161,7 +162,9 @@ export function Toast({
         type="button"
         onClick={() => onDismiss(toast.id)}
         aria-label={UI_LABELS.CLOSE_NOTICE}
-        className="cursor-pointer rounded-md p-0.5 opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 bizcare-focus"
+        className={iconTargetClasses(
+          "-mr-1 -mt-0.5 shrink-0 cursor-pointer rounded-md p-1 opacity-70 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-100 bizcare-focus"
+        )}
       >
         <X className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
       </button>
