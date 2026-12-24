@@ -7,7 +7,7 @@ export const CHAT_CONSTANTS = {
   /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
   WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
-  API_TIMEOUT_MS: 1200000,
+  API_TIMEOUT_MS: 60000,
   /** Số ký tự tối đa của một tin khách gửi (khớp backend CHAT_MESSAGE_MAX_CHARS) */
   MAX_MESSAGE_LENGTH: 2000,
   /** Maximum number of messages kept in localStorage */
@@ -119,6 +119,8 @@ export const UI_TEXT = {
   INPUT_LABEL: "Nội dung tin nhắn",
   SEND: "Gửi tin nhắn",
   STOP: "Dừng trả lời",
+  RETRY: "Thử lại",
+  RETRY_MESSAGE_LABEL: "Gửi lại tin nhắn",
   GENERIC_TITLE: "Hỗ trợ khách hàng",
 };
 

@@ -44,6 +44,7 @@ function setupMockChat({ initialOpen = false, isReady = true } = {}) {
       openChat: () => setIsOpen(true),
       closeChat: () => setIsOpen(false),
       sendMessage: vi.fn(),
+      retryMessage: vi.fn(),
       interruptAnswer: vi.fn(),
       selectQuickMenuItem: vi.fn(),
       requestHumanEscalation: vi.fn(),

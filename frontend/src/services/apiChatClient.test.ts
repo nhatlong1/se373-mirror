@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CHAT_CONSTANTS } from "@/config/constants";
 import {
   WIDGET_SESSION_HEADER,
   clearWidgetSession,
@@ -103,6 +104,36 @@ describe("sendApiChatMessage (SSE streaming)", () => {
     await expect(
       sendApiChatMessage({ workspace_id: "moc-mien-florist", session_id: "s-3", message: "Hi" })
     ).rejects.toThrow("Backend error");
+  });
+
+  it("aborts stalled requests after 60 seconds (CHAT_CONSTANTS.API_TIMEOUT_MS)", async () => {
+    expect(CHAT_CONSTANTS.API_TIMEOUT_MS).toBe(60000);
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn().mockImplementation(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          })
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const promise = sendApiChatMessage({
+        workspace_id: "moc-mien-florist",
+        session_id: "s-timeout",
+        message: "Stalled request",
+      });
+      // Attach rejection handler before advancing timers to avoid unhandled rejection warnings
+      const assertion = expect(promise).rejects.toThrow("Chat API timeout: quá 60 giây chưa có phản hồi");
+      await vi.advanceTimersByTimeAsync(60000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

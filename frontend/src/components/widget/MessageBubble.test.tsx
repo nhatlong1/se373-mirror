@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MessageBubble } from "./MessageBubble";
+import { MessageList } from "./MessageList";
 import { ChatMessage } from "@/types";
 
 describe("MessageBubble citations UX", () => {
@@ -221,7 +222,7 @@ describe("MessageBubble rich text formatting & XSS safety (#98)", () => {
 });
 
 describe("MessageBubble confirmation action buttons (#98)", () => {
-  it("shows Đồng ý and Không đồng ý on latest agent message when awaiting_confirmation is true, and hides after click", () => {
+  it("shows Đồng ý and Không đồng ý on latest agent message, disables while submitting, and hides when awaiting_confirmation becomes false", () => {
     const onConfirm = vi.fn();
     const message: ChatMessage = {
       id: "msg-confirm-1",
@@ -231,23 +232,57 @@ describe("MessageBubble confirmation action buttons (#98)", () => {
       awaiting_confirmation: true,
     };
 
-    render(<MessageBubble message={message} isLatest={true} onConfirmAction={onConfirm} />);
+    const { rerender } = render(
+      <MessageBubble
+        message={message}
+        isLatest={true}
+        isSubmitting={false}
+        onConfirmAction={onConfirm}
+      />
+    );
 
     const agreeBtn = screen.getByRole("button", { name: "Đồng ý" });
     const rejectBtn = screen.getByRole("button", { name: "Không đồng ý" });
-    expect(agreeBtn).toBeInTheDocument();
-    expect(rejectBtn).toBeInTheDocument();
+    expect(agreeBtn).toBeEnabled();
+    expect(rejectBtn).toBeEnabled();
 
     fireEvent.click(agreeBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm).toHaveBeenCalledWith("Đồng ý");
 
-    // Buttons disappear immediately after selection so the customer cannot double-submit
+    // Buttons stay visible so a failed send can recover, and disable while submitting
+    expect(screen.getByRole("button", { name: "Đồng ý" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Không đồng ý" })).toBeInTheDocument();
+
+    rerender(
+      <MessageBubble
+        message={message}
+        isLatest={true}
+        isSubmitting={true}
+        onConfirmAction={onConfirm}
+      />
+    );
+    expect(screen.getByRole("button", { name: "Đồng ý" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Không đồng ý" })).toBeDisabled();
+
+    // Clicking while submitting does not re-trigger onConfirm
+    fireEvent.click(screen.getByRole("button", { name: "Đồng ý" }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    // Once awaiting_confirmation becomes false after delivery succeeds, buttons hide
+    rerender(
+      <MessageBubble
+        message={{ ...message, awaiting_confirmation: false }}
+        isLatest={true}
+        isSubmitting={false}
+        onConfirmAction={onConfirm}
+      />
+    );
     expect(screen.queryByRole("button", { name: "Đồng ý" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Không đồng ý" })).not.toBeInTheDocument();
   });
 
-  it("sends Không đồng ý when the customer clicks reject", () => {
+  it("sends Không đồng ý when the customer clicks reject and stays visible until awaiting_confirmation clears", () => {
     const onConfirm = vi.fn();
     const message: ChatMessage = {
       id: "msg-confirm-2",
@@ -258,12 +293,19 @@ describe("MessageBubble confirmation action buttons (#98)", () => {
       confirmation_actions: ["Đồng ý", "Không đồng ý"],
     };
 
-    render(<MessageBubble message={message} isLatest={true} onConfirmAction={onConfirm} />);
+    render(
+      <MessageBubble
+        message={message}
+        isLatest={true}
+        isSubmitting={false}
+        onConfirmAction={onConfirm}
+      />
+    );
     fireEvent.click(screen.getByRole("button", { name: "Không đồng ý" }));
 
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm).toHaveBeenCalledWith("Không đồng ý");
-    expect(screen.queryByRole("button", { name: "Không đồng ý" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Không đồng ý" })).toBeInTheDocument();
   });
 
   it("does not show confirmation buttons on older messages or when awaiting_confirmation is false", () => {
@@ -309,5 +351,122 @@ describe("MessageBubble confirmation action buttons (#98)", () => {
     expect(copyBtn.className).toContain("min-w-6");
     expect(copyBtn.className).not.toContain("h-5");
     expect(copyBtn.className).not.toContain("w-5");
+  });
+});
+
+describe("MessageBubble error styling and inline retry", () => {
+  it("renders system error notices with role=alert and error tokens", () => {
+    const errorNotice: ChatMessage = {
+      id: "sys-err-1",
+      sender: "system",
+      variant: "error",
+      timestamp: "2026-12-19T10:20:00Z",
+      text: "Chưa gửi được tin nhắn. Vui lòng thử lại sau ít phút.",
+    };
+
+    render(<MessageBubble message={errorNotice} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Chưa gửi được tin nhắn. Vui lòng thử lại sau ít phút.");
+    expect(alert.className).toContain("text-[var(--w-error-ink)]");
+    expect(alert.className).toContain("bg-[var(--w-reject-hover-bg)]");
+    expect(alert.className).toContain("border-[var(--w-reject-hover-border)]");
+  });
+
+  it("renders neutral system notices without role=alert using accent tokens", () => {
+    const infoNotice: ChatMessage = {
+      id: "sys-info-1",
+      sender: "system",
+      variant: "info",
+      timestamp: "2026-12-19T10:21:00Z",
+      text: "Đã dừng trả lời.",
+    };
+
+    render(<MessageBubble message={infoNotice} />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const pill = screen.getByText("Đã dừng trả lời.");
+    expect(pill.className).toContain("bg-[var(--widget-accent-soft)]");
+    expect(pill.className).toContain("text-[var(--w-accent-ink)]");
+  });
+
+  it("renders an inline Retry button on failed user messages and calls onRetryMessage with message id", () => {
+    const onRetry = vi.fn();
+    const failedUserMsg: ChatMessage = {
+      id: "user-failed-1",
+      sender: "user",
+      status: "error",
+      timestamp: "2026-12-19T10:22:00Z",
+      text: "Kiểm tra đơn hàng DH001 giúp mình",
+    };
+
+    render(<MessageBubble message={failedUserMsg} onRetryMessage={onRetry} />);
+
+    const retryBtn = screen.getByRole("button", { name: "Gửi lại tin nhắn" });
+    expect(retryBtn).toHaveTextContent("Thử lại");
+    expect(retryBtn.className).toContain("min-h-6");
+    expect(retryBtn.className).toContain("min-w-6");
+
+    fireEvent.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledWith("user-failed-1");
+  });
+
+  it("does not render Retry button on sent user messages", () => {
+    const sentUserMsg: ChatMessage = {
+      id: "user-sent-1",
+      sender: "user",
+      status: "sent",
+      timestamp: "2026-12-19T10:23:00Z",
+      text: "Xin chào",
+    };
+
+    render(<MessageBubble message={sentUserMsg} onRetryMessage={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Gửi lại tin nhắn" })).not.toBeInTheDocument();
+  });
+
+  it("keeps confirmation buttons visible on the latest agent message in MessageList even after a failed user send", () => {
+    if (!Element.prototype.scrollTo) {
+      Element.prototype.scrollTo = vi.fn();
+    }
+    const onConfirm = vi.fn();
+    const onRetry = vi.fn();
+    const messages: ChatMessage[] = [
+      {
+        id: "agent-1",
+        sender: "agent",
+        timestamp: "2026-12-19T10:24:00Z",
+        text: "Anh/chị xác nhận đặt lịch nhé?",
+        awaiting_confirmation: true,
+      },
+      {
+        id: "user-err-1",
+        sender: "user",
+        status: "error",
+        timestamp: "2026-12-19T10:24:10Z",
+        text: "Đồng ý",
+      },
+      {
+        id: "sys-err-1",
+        sender: "system",
+        variant: "error",
+        relatedMessageId: "user-err-1",
+        timestamp: "2026-12-19T10:24:11Z",
+        text: "Chưa gửi được tin nhắn. Vui lòng thử lại sau ít phút.",
+      },
+    ];
+
+    render(
+      <MessageList
+        messages={messages}
+        isLoading={false}
+        onConfirmAction={onConfirm}
+        onRetryMessage={onRetry}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "Đồng ý" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Không đồng ý" })).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Chưa gửi được tin nhắn");
+    fireEvent.click(screen.getByRole("button", { name: "Gửi lại tin nhắn" }));
+    expect(onRetry).toHaveBeenCalledWith("user-err-1");
   });
 });
