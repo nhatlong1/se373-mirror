@@ -1,6 +1,9 @@
+import copy
+import logging
 import os
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +15,40 @@ from core.config import load_agent_config
 from observability.cost_calculator import calculate_cost
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import save_run_trace
+from observability.trace_writer import (
+    register_external_trace_client,
+    submit_trace_task,
+)
+from security.hook import mask_for_trace
+
+logger = logging.getLogger("bizcare.observability.tracer")
+
+
+def sanitize_trace_payload(payload: Any, *, workspace_id: str | None = None) -> Any:
+    """Sanitize trace payloads through the unified security hook with a safe regex fallback.
+
+    Routes through ``security.hook.mask_for_trace`` (NLP PII-Tracer + canonical Vietnamese tags)
+    and falls back to regex ``mask_sensitive_data`` if the hook raises unexpectedly so external
+    trace export never fails open or crashes chat turns.
+    """
+    try:
+        return mask_for_trace(payload, workspace_id=workspace_id)
+    except Exception as exc:  # noqa: BLE001 - never fail open or crash tracing
+        logger.warning("security.hook.mask_for_trace failed; falling back to regex masker: %s", exc)
+        return mask_sensitive_data(payload)
+
+
+def make_external_trace_masker(workspace_id: str | None = None) -> Callable[[Any], Any]:
+    """Build a reusable masking callback for external trace clients (LangSmith / Langfuse)."""
+
+    def _mask(payload: Any) -> Any:
+        return sanitize_trace_payload(payload, workspace_id=workspace_id)
+
+    return _mask
+
+
+def _persist_run_trace(workspace_id: str, trace_data: dict[str, Any], base_dir: str | None) -> None:
+    save_run_trace(workspace_id=workspace_id, trace_data=trace_data, base_dir=base_dir)
 
 
 class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
@@ -21,12 +58,14 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         conversation_id: str,
         run_id: str | None = None,
         base_dir: str | None = None,
+        async_save: bool = True,
     ):
         super().__init__()
         self.workspace_id = workspace_id or "default"
         self.conversation_id = conversation_id or "default"
         self.run_id = run_id or str(uuid.uuid4())
         self.base_dir = base_dir
+        self.async_save = async_save
 
         # Runtime metrics
         self.start_time: float = time.perf_counter()
@@ -61,6 +100,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.ticket_events: list[dict[str, Any]] = []
         self.money_guard: dict[str, Any] | None = None
         self.fast_path: dict[str, Any] | None = None
+
+    def _sanitize_error(self, error: BaseException | str) -> str:
+        """Sanitize an exception or error message via the unified trace security hook."""
+        raw = str(error)
+        masked = sanitize_trace_payload(raw, workspace_id=self.workspace_id)
+        return masked if isinstance(masked, str) else str(masked)
 
     def record_retrieval(
         self,
@@ -264,6 +309,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     ) -> None:
         run_id_str = str(run_id)
         node_info = self.node_timers.pop(run_id_str, None)
+        masked_error = self._sanitize_error(error)
         if node_info:
             latency_ms = round((time.perf_counter() - node_info["start"]) * 1000, 2)
             self.nodes_executed.append(
@@ -271,12 +317,12 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     "node": node_info["node"],
                     "latency_ms": latency_ms,
                     "status": "error",
-                    "error": str(error),
+                    "error": masked_error,
                 }
             )
 
         if parent_run_id is None or run_id_str == self.root_run_id:
-            self._finalize_and_save(status="error", error_message=str(error))
+            self._finalize_and_save(status="error", error_message=masked_error)
 
     def on_tool_start(
         self,
@@ -340,7 +386,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     "output": None,
                     "latency_ms": latency_ms,
                     "status": "error",
-                    "error": str(error),
+                    "error": self._sanitize_error(error),
                 }
             )
 
@@ -402,7 +448,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             "documents": [],
             "latency_ms": latency_ms,
             "status": "error",
-            "error": str(error),
+            "error": self._sanitize_error(error),
         }
 
     def on_llm_start(
@@ -540,7 +586,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
             trace_record["input_message"] = mask_sensitive_data(self.user_input)
 
         if error_message:
-            trace_record["error"] = error_message
+            trace_record["error"] = self._sanitize_error(error_message)
 
         if self.ticket_events:
             trace_record["ticket_branch"] = self.ticket_events
@@ -549,26 +595,35 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         if self.fast_path is not None:
             trace_record["fast_path"] = self.fast_path
 
-        # Persist to workspace-isolated storage
+        # Persist to workspace-isolated storage via the managed background trace writer
+        trace_snapshot = copy.deepcopy(trace_record)
         try:
-            save_run_trace(
-                workspace_id=self.workspace_id,
-                trace_data=trace_record,
-                base_dir=self.base_dir,
+            submitted = submit_trace_task(
+                _persist_run_trace,
+                self.workspace_id,
+                trace_snapshot,
+                self.base_dir,
+                sync=not self.async_save,
             )
+            if not submitted:
+                _persist_run_trace(
+                    workspace_id=self.workspace_id,
+                    trace_data=trace_snapshot,
+                    base_dir=self.base_dir,
+                )
         except Exception as e:  # noqa: BLE001
-            trace_record["storage_error"] = str(e)
+            trace_record["storage_error"] = self._sanitize_error(e)
 
         self.has_finished = True
         self.final_trace = trace_record
         return trace_record
 
 
-def create_langsmith_tracer() -> Any | None:
+def create_langsmith_tracer(workspace_id: str | None = None) -> Any | None:
     """
-    Instantiate LangChainTracer with client-side PII masking.
-    Critical Point 1: Uses Client(hide_inputs=..., hide_outputs=...)
-    to prevent raw sensitive data leakage.
+    Instantiate LangChainTracer with client-side PII masking via security.hook.mask_for_trace.
+    Critical Point 1: Uses Client(hide_inputs=..., hide_outputs=...) routed through the unified
+    security hook (with safe regex fallback) to prevent raw sensitive data leakage.
     Returns None if LangSmith is disabled or unconfigured (graceful offline fallback).
     """
     tracing_v2 = os.getenv("LANGCHAIN_TRACING_V2", "false").lower() == "true"
@@ -581,13 +636,16 @@ def create_langsmith_tracer() -> Any | None:
         from langchain_core.tracers import LangChainTracer
         from langsmith import Client
 
-        # Configure Client with local PII masking functions
+        masker = make_external_trace_masker(workspace_id=workspace_id)
+
+        # Configure Client with unified security-hook PII masking functions
         client = Client(
             api_key=api_key,
             api_url=load_agent_config().langsmith_endpoint,
-            hide_inputs=mask_sensitive_data,
-            hide_outputs=mask_sensitive_data,
+            hide_inputs=masker,
+            hide_outputs=masker,
         )
+        register_external_trace_client(client)
 
         project_name = load_agent_config().langsmith_project
         return LangChainTracer(project_name=project_name, client=client)

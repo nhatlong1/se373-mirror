@@ -23,6 +23,8 @@ PATTERNS = [
         re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]{10,}", re.IGNORECASE),
         "Bearer [REDACTED_SECRET]",
     ),
+    (re.compile(r"\b(sk-lf-[a-zA-Z0-9_\-]{8,})\b"), "[REDACTED_SECRET]"),
+    (re.compile(r"\b(pk-lf-[a-zA-Z0-9_\-]{8,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(sk-[a-zA-Z0-9_\-]{15,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(ghp_[a-zA-Z0-9]{15,})\b"), "[REDACTED_SECRET]"),
     (re.compile(r"\b(EAAG[a-zA-Z0-9]{10,})\b"), "[REDACTED_SECRET]"),

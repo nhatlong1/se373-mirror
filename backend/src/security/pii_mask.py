@@ -438,7 +438,11 @@ def mask_sensitive_payload(
                         "secret",
                     )
                 )
-                or (key_lower == "key" and isinstance(v, str) and (v.startswith("sk-") or "secret" in v.lower()))
+                or (
+                    key_lower == "key"
+                    and isinstance(v, str)
+                    and (v.startswith(("sk-", "pk-lf-")) or "secret" in v.lower())
+                )
             ):
                 cleaned[k] = REDACTED_SECRET
             elif (

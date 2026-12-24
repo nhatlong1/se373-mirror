@@ -41,7 +41,7 @@ def create_traced_config(
     callbacks: list[Any] = [local_handler]
 
     # Optional LangSmith Tracer (Dual-Tracing)
-    langsmith_tracer = create_langsmith_tracer()
+    langsmith_tracer = create_langsmith_tracer(workspace_id=resolved_ws)
     if langsmith_tracer:
         callbacks.append(langsmith_tracer)
 
