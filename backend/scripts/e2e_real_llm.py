@@ -112,7 +112,7 @@ def main() -> int:
 
         login = client.post(
             "/api/v1/auth/login",
-            json={"username_or_email": "staff_mocmien", "password": "password123"},
+            json={"username_or_email": "staff_mocmien", "password": "password123"},  # pragma: allowlist secret
         )
         check("login staff fixture", login.status_code == 200, login.text[:300])
         headers = {

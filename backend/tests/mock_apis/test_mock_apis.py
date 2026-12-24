@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from business_api.contract import BookingCapability, BookingStatus, OrderStatus
+from business_api.contract import BookingCapability, BookingStatus, CustomerField, OrderStatus
 from mock_apis.app import create_app, drop_capabilities
 from mock_apis.store import Store
 
@@ -157,7 +157,10 @@ def test_gym_rules_from_policy():
 
 
 def test_gym_booking_needs_matching_member_code():
-    api, _ = client(GYM)
+    base_booking = Store(GYM, ":memory:").meta.booking
+    assert base_booking is not None
+    cap = base_booking.model_copy(update={"customer_fields": [CustomerField.MEMBER_CODE]})
+    api, _ = client(GYM, booking_cap=cap)
     slot = "ZUMBA01@2026-10-26T19:30"
     wrong = {
         "slot_id": slot,

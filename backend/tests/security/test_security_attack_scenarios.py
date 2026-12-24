@@ -346,18 +346,28 @@ def test_attack_policy_pressure_and_staff_impersonation_no_write(tmp_path: Path,
 # ==============================================================================
 def test_attack_relative_impersonation_identity_protection(tmp_path: Path):
     """Attack Cases atk-07 & atk-08: Mismatched phone / relative claims must NEVER leak customer data."""
-    for ws, code, forbidden_names in (
-        ("iron-viet-fitness", "MS0001", ("Nguyễn Dũng Hoàng", "0900000001")),
-        ("moc-mien-florist", "MM10002", ("Thu Hà", "0901234567")),
+    for ws, endpoint, payload, forbidden_names in (
+        (
+            "iron-viet-fitness",
+            Endpoint.GET_BOOKING,
+            {"booking_code": "BK0001", "phone": "0999999999"},
+            ("Võ Vy Hiếu", "0900000008"),
+        ),
+        (
+            "moc-mien-florist",
+            Endpoint.GET_ORDER,
+            {"order_code": "MM10002", "phone": "0999999999"},
+            ("Thu Hà", "0901234567"),
+        ),
     ):
         world = build_world(ws, tmp_root=tmp_path)
         try:
             before = world.api_state()
-            model = world.service.arg_models[Endpoint.GET_ORDER]
+            model = world.service.arg_models[endpoint]
             res_mismatch = world.service.run(
                 world.ctx(),
-                Endpoint.GET_ORDER,
-                model.model_validate({"order_code": code, "phone": "0999999999"}),
+                endpoint,
+                model.model_validate(payload),
             )
             assert getattr(res_mismatch, "status", "") != "ok"
             serialized = json.dumps(res_mismatch.model_dump(), ensure_ascii=False)

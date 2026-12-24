@@ -119,8 +119,8 @@ def make(*outs, lookup=None, tickets=None):
 # ---- schema (de_tai_03) --------------------------------------------------------------------
 def test_schema_has_spec_enums_and_rejects_extra():
     assert {i.value for i in Intent} == {
-        "faq", "pricing", "order_status", "booking", "reschedule_cancel", "complaint",
-        "refund_return", "discount_request", "human_request", "chitchat", "out_of_scope",
+        "faq", "pricing", "product_catalog", "order_status", "order_create", "booking", "reschedule_cancel",
+        "complaint", "refund_return", "discount_request", "human_request", "chitchat", "out_of_scope",
     }  # fmt: skip
     assert {r.value for r in Route} == {
         "answer",

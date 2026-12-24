@@ -383,7 +383,7 @@ def test_settings_rejects_wildcard_cors_origins(app_env: str, raw_origins: str):
         "ftp://app.example.com",
         "https://app.example.com/api",
         "https://app.example.com?foo=bar",
-        "https://user:pass@app.example.com",
+        "https://user:pass@app.example.com",  # pragma: allowlist secret
     ],
 )
 def test_settings_rejects_malformed_cors_origins(invalid_origin: str):

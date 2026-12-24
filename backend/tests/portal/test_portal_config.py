@@ -618,7 +618,7 @@ def _write_sample_eval_run(env: Path, tag: str = "baseline", stamp: str = "20261
                     "suites": ["uc03"],
                     "python": "3.12.16",
                     "platform": "Linux-6.8.0-internal-host-x86_64",
-                    "dataset_combined_sha256": "abcdef0123456789fedcba9876543210",
+                    "dataset_combined_sha256": "abcdef0123456789fedcba9876543210",  # pragma: allowlist secret
                     "dataset_frozen_at": "2026-11-01T00:00:00+07:00",
                     "dataset_drift": ["/srv/internal/evals/datasets/uc03.json changed"],
                     "extra_internal_field": "should-not-leak",

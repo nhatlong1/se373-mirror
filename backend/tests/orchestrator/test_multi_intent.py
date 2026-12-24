@@ -376,7 +376,7 @@ def test_multi_intent_passes_through_uc08_reviewer_with_both_evidences():
                             rule="brand_voice",
                             severity="low",
                             span="anh/chị tự chịu đi",
-                            message="Cụm từ thiếu lịch sự.",
+                            message="Cụm từ bị cấm, thiếu lịch sự.",
                             suggestion="Thay bằng lời xin lỗi lịch sự.",
                         )
                     ],

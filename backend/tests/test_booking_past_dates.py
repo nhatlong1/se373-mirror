@@ -21,6 +21,7 @@ from agents.uc01_intent_extraction.schemas import Entities
 from agents.uc01_intent_extraction.tenant import TenantProfile
 from agents.uc01_intent_extraction.validators import clean_entities, next_occurrence
 from agents.uc03_agent.prompt import build_uc03_system_prompt
+from business_api.contract import BookingCapability
 from mock_apis.app import create_app
 from mock_apis.store import Store
 from tools.workspace import load_workspace
@@ -108,8 +109,33 @@ def test_uc03_prompt_has_current_time_and_past_and_year_rules():
 
 
 # ---------------------------------------------------------------- Business API (mock): chặn ngày/giờ đã qua
+MM_BOOKING_CAP = BookingCapability.model_validate(
+    {
+        "label": "lịch tư vấn hoa cưới / sự kiện",
+        "code_example": "TV2001",
+        "services": [
+            {"id": "studio", "label": "Tư vấn tại studio Ninh Kiều"},
+            {"id": "online", "label": "Tư vấn online qua Zalo / Google Meet"},
+            {"id": "onsite", "label": "Khảo sát tận nơi"},
+        ],
+        "customer_fields": ["full_name"],
+        "extra_fields": [
+            {
+                "name": "event_type",
+                "label": "Loại sự kiện",
+                "type": "choice",
+                "required": True,
+                "choices": ["wedding", "opening", "conference", "party"],
+            },
+            {"name": "event_date", "label": "Ngày diễn ra sự kiện", "type": "date", "required": True},
+        ],
+    }
+)
+
+
 def _api(now: str) -> TestClient:
     store = Store(MM, ":memory:")
+    store.meta = store.meta.model_copy(update={"booking": MM_BOOKING_CAP})
     api = TestClient(create_app(MM, store))
     api.post("/_admin/load", json={"now": now})
     return api
