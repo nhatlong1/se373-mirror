@@ -23,11 +23,14 @@ Clauses are found by punctuation; words are compared with Vietnamese marks kept 
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from utils.text import fold, words
+
+logger = logging.getLogger(__name__)
 
 # Money actions, as word sequences. Bare "hoàn" counts unless it is "hoàn tất / thành / toàn...".
 MONEY_ACTIONS = (
@@ -197,4 +200,13 @@ def guard_money_reply(
 ) -> tuple[str, list[MoneyPromise]]:
     """(reply to send, what was found). A reply with a promise is replaced as a whole."""
     found = find_money_promises(reply, business_outputs)
-    return (safe_money_reply(ticket_id), found) if found else (reply, [])
+    if found:
+        actions = sorted({p.action for p in found})
+        logger.warning(
+            "Money guard replaced reply with ungrounded promise(s) (count=%d, actions=%s, has_ticket=%s)",
+            len(found),
+            ",".join(actions),
+            bool(ticket_id),
+        )
+        return safe_money_reply(ticket_id), found
+    return reply, []

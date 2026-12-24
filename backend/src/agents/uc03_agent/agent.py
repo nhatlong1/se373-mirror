@@ -61,15 +61,15 @@ from tools.service import ToolService
 from tools.ticket_service import TicketService, default_ticket_service
 from tools.workspace import WorkspaceUnavailable, load_workspace, offline_workspace
 
+logger = logging.getLogger(__name__)
+
 if "PYTEST_CURRENT_TEST" not in os.environ:
     try:
         import dotenv
 
         dotenv.load_dotenv()
     except Exception:  # noqa: BLE001
-        pass
-
-logger = logging.getLogger(__name__)
+        logger.debug("Optional dotenv.load_dotenv() failed during uc03_agent import", exc_info=True)
 
 SKIPPED_WHILE_PAUSED = "Chưa chạy vì đang dừng chờ khách xác nhận thao tác ghi ở trên."
 SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi tool trong lượt này. Trả lời khách bằng thông tin đã có."
@@ -386,6 +386,11 @@ class UC03Agent:
         try:
             tool.args_schema.model_validate(args)
         except Exception:  # noqa: BLE001 - invalid args must fall back to the LLM
+            logger.debug(
+                "Deterministic fast-path args validation failed for tool=%s; falling back to LLM",
+                tool_name,
+                exc_info=True,
+            )
             return None
         return tool_name, args
 

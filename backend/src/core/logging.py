@@ -86,8 +86,11 @@ class PiiRedactionFilter(logging.Filter):
                 if isinstance(masked_extra, dict):
                     for k, v in masked_extra.items():
                         record.__dict__[k] = v
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                sys.stderr.write(f"PiiRedactionFilter failed: {type(exc).__name__}\n")
+            except Exception:  # noqa: BLE001, S110 - stderr fallback must never recurse or crash logging
+                pass
         finally:
             _in_pii_redaction.reset(token)
 
