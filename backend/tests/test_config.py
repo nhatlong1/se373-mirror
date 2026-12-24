@@ -396,3 +396,23 @@ def test_settings_rejects_malformed_cors_origins(invalid_origin: str):
     ):
         load_settings()
     assert "APP_CORS_ORIGINS" in str(exc_info.value)
+
+
+def test_settings_valkey_defaults_and_overrides():
+    """Verify Valkey auth session cache settings default cleanly and accept valid overrides."""
+    with patch.dict(os.environ, BASE_VALID_OPENAI_ENV, clear=True):
+        settings = load_settings()
+        assert settings.valkey_url is None
+        assert settings.auth_session_cache_ttl_seconds == 300
+        assert settings.valkey_socket_timeout_seconds == 0.5
+
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env["VALKEY_URL"] = "valkey://127.0.0.1:6379/0"
+    env["AUTH_SESSION_CACHE_TTL_SECONDS"] = "120"
+    env["VALKEY_SOCKET_TIMEOUT_SECONDS"] = "1.25"
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.valkey_url == "valkey://127.0.0.1:6379/0"
+        assert settings.auth_session_cache_ttl_seconds == 120
+        assert settings.valkey_socket_timeout_seconds == 1.25
+        assert "valkey://127.0.0.1:6379/0" not in repr(settings)
