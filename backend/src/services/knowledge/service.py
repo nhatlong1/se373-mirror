@@ -15,6 +15,8 @@ from core.config import get_settings
 from services.knowledge.admission import AdmissionGate, QueueFullError
 from services.knowledge.document_store import (
     DEFAULT_AUDIT_EVENTS_LIMIT,
+    DEFAULT_DOCUMENT_ERRORS_CONCURRENCY,
+    MAX_DOCUMENT_ERRORS_BATCH_SIZE,
     DocumentStore,
     normalize_doc_id,
 )
@@ -39,6 +41,7 @@ from services.knowledge.retriever import (
 from services.knowledge.schemas import (
     AuditEvent,
     DirectoryIndex,
+    DocumentError,
     DocumentManifest,
     DocumentMetadata,
     DocumentState,
@@ -690,6 +693,67 @@ class KnowledgeService:
             workspace_id,
             doc_key,
         )
+
+    async def get_document_errors(
+        self,
+        workspace_id: str,
+        doc_ids: list[str],
+        *,
+        max_concurrency: int = DEFAULT_DOCUMENT_ERRORS_CONCURRENCY,
+    ) -> dict[str, DocumentError]:
+        """Batch-fetch persisted last_error records for a bounded list of documents.
+
+        Performs at most one S3 bucket existence check per batch and bounds concurrent
+        manifest reads with an asyncio.Semaphore.
+
+        Args:
+            workspace_id: Tenant workspace ID.
+            doc_ids: Bounded list of relative document POSIX paths.
+            max_concurrency: Maximum concurrent S3 manifest reads per batch.
+
+        Returns:
+            Mapping from normalized doc_id to its persisted DocumentError (omitting
+            documents without an error or not found).
+
+        Raises:
+            ValueError: If doc_ids exceeds MAX_DOCUMENT_ERRORS_BATCH_SIZE.
+            InvalidDocIdError: If any doc_id fails path normalization.
+        """
+        if len(doc_ids) > MAX_DOCUMENT_ERRORS_BATCH_SIZE:
+            raise ValueError(
+                f"Too many doc_ids ({len(doc_ids)}); maximum batch size is {MAX_DOCUMENT_ERRORS_BATCH_SIZE}."
+            )
+        normalized_ids = list(dict.fromkeys(normalize_doc_id(doc_id) for doc_id in doc_ids))
+        if not normalized_ids:
+            return {}
+
+        loop = asyncio.get_running_loop()
+        bucket_exists = await loop.run_in_executor(
+            self._executor,
+            self.document_store.is_bucket_exists,
+            workspace_id,
+        )
+        if not bucket_exists:
+            return {}
+
+        semaphore = asyncio.Semaphore(max(1, max_concurrency))
+
+        async def _fetch_one(norm_doc_id: str) -> tuple[str, DocumentError | None]:
+            doc_key = self.document_store.get_doc_key(norm_doc_id)
+            async with semaphore:
+                err = await loop.run_in_executor(
+                    self._executor,
+                    partial(
+                        self.document_store.get_document_error,
+                        workspace_id,
+                        doc_key,
+                        check_bucket=False,
+                    ),
+                )
+                return norm_doc_id, err
+
+        results = await asyncio.gather(*(_fetch_one(doc_id) for doc_id in normalized_ids))
+        return {doc_id: err for doc_id, err in results if err is not None}
 
     async def update_document_metadata(
         self,

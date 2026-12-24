@@ -1,14 +1,18 @@
-"""Offline unit tests for multi-intent sequential execution in BizCareOrchestrator."""
+"""Offline unit tests for multi-intent execution in BizCareOrchestrator."""
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
+from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage
 from orch_fakes import WS, FakeClassifier, FakeUC03, build, intent, last_ai
 
 from agents.orchestrator import HOLDING_REPLY, BizCareOrchestrator, FaqAnswerer
 from agents.orchestrator.graph import WORKSPACE_UNAVAILABLE_REPLY
+from agents.orchestrator.uc02 import NO_INFO_REPLY, FaqAnswer
 from agents.uc01_intent_extraction.tenant import TenantProfile
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from agents.uc08_reviewer import ReviewerAgent
@@ -162,7 +166,7 @@ def test_order_status_plus_faq_runs_sequentially_and_saves_one_turn():
     msg = "Đơn MM10002 khi nào giao, sđt 0912000002, tiện hỏi có tulip vàng không?"
     res = orch.handle(msg, "mi-order-faq")
 
-    assert order_log == ["uc03", "uc02"]
+    assert sorted(order_log) == ["uc02", "uc03"]
     assert len(uc03.calls) == 1 and len(kb_calls) == 1
     assert res.handler == "uc03"
     assert res.tool_calls_count == 1
@@ -208,7 +212,7 @@ def test_faq_primary_plus_order_status_runs_uc02_then_uc03():
 
     res = orch.handle("Tiệm có tulip vàng không, với xem giúp đơn MM10002 sđt 0912000002", "mi-faq-order")
 
-    assert order_log == ["uc02", "uc03"]
+    assert sorted(order_log) == ["uc02", "uc03"]
     assert res.reply.index("tulip vàng") < res.reply.index("MM10002")
     assert orch.memory.load_state("mi-faq-order").turn_count == 1
     humans, ais = _turn_messages(orch, "mi-faq-order")
@@ -240,7 +244,7 @@ def test_three_intents_in_two_groups_call_each_group_once():
         "mi-3in2",
     )
 
-    assert order_log == ["uc03", "uc02"]
+    assert sorted(order_log) == ["uc02", "uc03"]
     assert len(uc03.calls) == 1
     assert len(kb_calls) == 1
     assert uc03.calls[0]["intent_result"]["intents"] == ["order_status", "complaint"]
@@ -261,7 +265,7 @@ def test_three_groups_greeting_order_faq_and_closing_chitchat():
     )
 
     res = orch.handle("Chào shop, kiểm tra đơn MM10002 sđt 0912000002 và hỏi có tulip vàng không", "mi-3grp")
-    assert order_log == ["uc03", "uc02"]
+    assert sorted(order_log) == ["uc02", "uc03"]
     idx_hi = res.reply.index("chào anh/chị")
     idx_order = res.reply.index("MM10002")
     idx_faq = res.reply.index("tulip vàng")
@@ -554,20 +558,325 @@ def test_multi_intent_degrades_gracefully_when_uc03_workspace_unavailable():
     assert ais[0].content.startswith(WORKSPACE_UNAVAILABLE_REPLY) and "tulip vàng" in ais[0].content
 
 
-# ---------------------------------------------------------------------- 15. Eager partial streaming (SSE)
+# ---------------------------------------------------------------------- 15. Concurrency & equivalence tests
 
 
-def test_multi_intent_emits_first_group_eagerly_before_second_group_starts():
+def _multi_intent_state(
+    orch: BizCareOrchestrator,
+    *,
+    session_id: str,
+    run_id: str,
+    message: str,
+    intent_dict: dict[str, Any],
+    plan: list[dict[str, Any]],
+) -> dict[str, Any]:
+    orch._inputs[run_id] = {"message": message, "history": []}
+    return {
+        "workspace_id": orch.workspace_id,
+        "session_id": session_id,
+        "run_id": run_id,
+        "message_masked": message,
+        "intent": intent_dict,
+        "plan": plan,
+    }
+
+
+def test_multi_intent_runs_uc02_and_uc03_concurrently_with_overlap_under_240ms():
+    delay_s = 0.15
+    barrier = threading.Barrier(2, timeout=1.0)
+    intervals: dict[str, tuple[float, float]] = {}
+    thread_ids: dict[str, int] = {}
+
+    class SlowUC03(RecordingUC03):
+        def run(self, message, session_id, run_id=None, intent_hint=None, **kwargs):
+            t0 = time.perf_counter()
+            thread_ids["uc03"] = threading.get_ident()
+            barrier.wait()
+            time.sleep(delay_s)
+            res = super().run(message, session_id, run_id=run_id, intent_hint=intent_hint, **kwargs)
+            intervals["uc03"] = (t0, time.perf_counter())
+            return res
+
+    class SlowFaqAnswerer(FaqAnswerer):
+        def answer(self, question, workspace_id, history, *, config=None):
+            t0 = time.perf_counter()
+            thread_ids["uc02"] = threading.get_ident()
+            barrier.wait()
+            time.sleep(delay_s)
+            intervals["uc02"] = (t0, time.perf_counter())
+            return FaqAnswer(
+                reply="Dạ tiệm có hoa tulip vàng ạ.",
+                citations=[{"doc_id": "san-pham.md", "section": "Hoa theo loại"}],
+                available=True,
+                meta={"no_info": False},
+            )
+
+    uc03 = SlowUC03(reply="Dạ đơn MM10002 đang giao ạ.")
+    orch, _, _ = build(
+        intent(["order_status", "faq"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=SlowFaqAnswerer(factory=None),
+    )
+    # Warm up memory sanitizer once before timing the concurrent turn.
+    orch.memory.load_state("mi-conc-warmup")
+
+    state = _multi_intent_state(
+        orch,
+        session_id="mi-conc",
+        run_id="run-conc",
+        message="Đơn MM10002 khi nào giao, tiện hỏi có tulip vàng không?",
+        intent_dict=intent(["order_status", "faq"], {"order_id": "MM10002", "phone": "0912000002"}),
+        plan=[
+            {"intent": "order_status", "route": "action", "missing_fields": []},
+            {"intent": "faq", "route": "faq", "missing_fields": []},
+        ],
+    )
+
+    started = time.perf_counter()
+    out = orch._multi_intent(state)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+
+    assert elapsed_ms < 240.0, f"Expected concurrent execution < 240ms, got {elapsed_ms:.1f}ms"
+    assert thread_ids["uc02"] != thread_ids["uc03"]
+    # Intervals must overlap: max(start_a, start_b) < min(end_a, end_b)
+    assert max(intervals["uc02"][0], intervals["uc03"][0]) < min(intervals["uc02"][1], intervals["uc03"][1])
+    assert out["handler"] == "uc03"
+    assert out["draft"].index("MM10002") < out["draft"].index("tulip vàng")
+    assert out["details"]["groups_executed"] == ["uc03", "uc02"]
+
+
+def test_multi_intent_exact_output_equivalence_across_group_orders_and_chitchat_or_skipped():
+    from concurrent.futures import ThreadPoolExecutor as RealThreadPoolExecutor
+
+    cases = [
+        (
+            "uc02-before-uc03",
+            ["faq", "order_status"],
+            [
+                {"intent": "faq", "route": "faq", "missing_fields": []},
+                {"intent": "order_status", "route": "action", "missing_fields": []},
+            ],
+            ["uc02", "uc03"],
+        ),
+        (
+            "uc03-before-uc02",
+            ["order_status", "faq"],
+            [
+                {"intent": "order_status", "route": "action", "missing_fields": []},
+                {"intent": "faq", "route": "faq", "missing_fields": []},
+            ],
+            ["uc03", "uc02"],
+        ),
+        (
+            "chitchat-uc02-uc03",
+            ["chitchat", "faq", "order_status"],
+            [
+                {"intent": "chitchat", "route": "chitchat", "missing_fields": []},
+                {"intent": "faq", "route": "faq", "missing_fields": []},
+                {"intent": "order_status", "route": "action", "missing_fields": []},
+            ],
+            ["chitchat", "uc02", "uc03"],
+        ),
+        (
+            "uc02-uc03-with-skipped",
+            ["faq", "order_status", "booking"],
+            [
+                {"intent": "faq", "route": "faq", "missing_fields": []},
+                {"intent": "order_status", "route": "action", "missing_fields": []},
+                {"intent": "booking", "route": "skip", "reason": "unsupported_by_tenant", "missing_fields": []},
+            ],
+            ["uc02", "uc03"],
+        ),
+    ]
+
+    for name, intents_list, plan, expected_groups in cases:
+        intent_dict = intent(intents_list, {"order_id": "MM10002", "phone": "0912000002"})
+        msg = "Kiểm tra đơn MM10002 và hỏi có tulip vàng không?"
+
+        # Concurrent run (default max_workers=2)
+        orch_conc, _, _ = build(
+            intent_dict,
+            uc03=RecordingUC03(reply="Dạ đơn MM10002 đang giao trong chiều nay ạ."),
+            faq=FaqAnswerer(factory=_make_kb_factory()),
+        )
+        state_conc = _multi_intent_state(
+            orch_conc,
+            session_id=f"mi-eq-conc-{name}",
+            run_id=f"run-eq-conc-{name}",
+            message=msg,
+            intent_dict=intent_dict,
+            plan=plan,
+        )
+        conc_out = orch_conc._multi_intent(state_conc)
+
+        # Sequential reference run (max_workers=1)
+        orch_seq, _, _ = build(
+            intent_dict,
+            uc03=RecordingUC03(reply="Dạ đơn MM10002 đang giao trong chiều nay ạ."),
+            faq=FaqAnswerer(factory=_make_kb_factory()),
+        )
+        state_seq = _multi_intent_state(
+            orch_seq,
+            session_id=f"mi-eq-seq-{name}",
+            run_id=f"run-eq-seq-{name}",
+            message=msg,
+            intent_dict=intent_dict,
+            plan=plan,
+        )
+        with patch(
+            "agents.orchestrator.graph.ThreadPoolExecutor",
+            side_effect=lambda max_workers=2: RealThreadPoolExecutor(max_workers=1),
+        ):
+            seq_out = orch_seq._multi_intent(state_seq)
+
+        assert conc_out == seq_out
+        assert conc_out["handler"] == "uc03"
+        assert conc_out["details"]["groups_executed"] == expected_groups
+        assert conc_out["details"]["uc02_available"] is True
+        assert conc_out["details"]["tool_calls_count"] == 1
+        assert conc_out["details"]["citations"][0]["doc_id"] == "san-pham.md"
+        if expected_groups.index("uc02") < expected_groups.index("uc03"):
+            assert conc_out["draft"].index("tulip vàng") < conc_out["draft"].index("MM10002")
+        else:
+            assert conc_out["draft"].index("MM10002") < conc_out["draft"].index("tulip vàng")
+        if name == "uc02-uc03-with-skipped":
+            assert "chưa hỗ trợ" in conc_out["draft"]
+            assert conc_out["details"]["unsupported"] == {"requests": ["booking"], "ticket_offer": True}
+
+
+def test_multi_intent_does_not_spawn_thread_pool_for_single_external_branch():
+    with patch("agents.orchestrator.graph.ThreadPoolExecutor") as mock_pool:
+        # 1) chitchat + faq -> only UC-02 runs
+        orch_a, _, _ = build(
+            intent(["chitchat", "faq"]),
+            faq=FaqAnswerer(factory=_make_kb_factory()),
+        )
+        res_a = orch_a.handle("Chào shop, có tulip vàng không?", "mi-nopool-1")
+        assert res_a.handler == "uc02"
+        mock_pool.assert_not_called()
+
+        # 2) blocked UC-03 + faq -> only UC-02 runs
+        orch_b, _, _ = build(
+            intent(["order_status", "faq"]),
+            faq=FaqAnswerer(factory=_make_kb_factory()),
+        )
+        res_b = orch_b.handle("Kiểm tra đơn và hỏi có tulip vàng không?", "mi-nopool-2")
+        assert res_b.handler == "uc02"
+        mock_pool.assert_not_called()
+
+        # 3) chitchat + ready UC-03 -> only UC-03 runs
+        orch_c, _, _ = build(
+            intent(["chitchat", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+            uc03=RecordingUC03(reply="Đơn MM10002 đang giao ạ."),
+        )
+        res_c = orch_c.handle("Chào shop, đơn MM10002 sđt 0912000002 tới đâu rồi?", "mi-nopool-3")
+        assert res_c.handler == "uc03"
+        mock_pool.assert_not_called()
+
+
+def test_multi_intent_isolates_uc02_failure_without_aborting_uc03():
+    # Case A: inner UC-02 agent raises
+    class FailingKB:
+        def __init__(self, workspace_id, kb_namespace, llm) -> None:
+            pass
+
+        def answer(self, question: str, history: list[str]) -> dict[str, Any]:
+            raise RuntimeError("Qdrant connection reset")
+
+    uc03_a = RecordingUC03(reply="Dạ đơn MM10002 đang giao trong chiều nay ạ.")
+    orch_a, _, _ = build(
+        intent(["order_status", "faq"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03_a,
+        faq=FaqAnswerer(factory=FailingKB),
+    )
+    res_a = orch_a.handle("Đơn MM10002 sđt 0912000002 giao chưa, có tulip vàng không?", "mi-uc02-err-a")
+    assert res_a.handler == "uc03"
+    assert len(uc03_a.calls) == 1
+    assert "MM10002" in res_a.reply
+    assert NO_INFO_REPLY in res_a.reply
+    assert res_a.reply.index("MM10002") < res_a.reply.index(NO_INFO_REPLY)
+
+    # Case B: self.faq.answer itself raises directly
+    class RaisingFaqAnswerer(FaqAnswerer):
+        def answer(self, question, workspace_id, history, *, config=None):
+            raise RuntimeError("Unexpected FAQ failure")
+
+    uc03_b = RecordingUC03(reply="Dạ đơn MM10002 đang giao trong chiều nay ạ.")
+    orch_b, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03_b,
+        faq=RaisingFaqAnswerer(factory=None),
+    )
+    res_b = orch_b.handle("Có tulip vàng không, và kiểm tra đơn MM10002 sđt 0912000002", "mi-uc02-err-b")
+    assert res_b.handler == "uc03"
+    assert len(uc03_b.calls) == 1
+    assert NO_INFO_REPLY in res_b.reply
+    assert "MM10002" in res_b.reply
+    assert res_b.reply.index(NO_INFO_REPLY) < res_b.reply.index("MM10002")
+
+
+def test_multi_intent_uc02_before_uc03_workspace_unavailable_preserves_plan_order():
+    def _broken_uc03(_ws: str):
+        raise WorkspaceUnavailable("Business API offline")
+
+    orch, _, _ = build(
+        intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=_broken_uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+    )
+    res = orch.handle("Có tulip vàng không, và đơn MM10002 sđt 0912000002 khi nào giao?", "mi-faq-unavail")
+    assert res.handler == "uc03"
+    assert "tulip vàng" in res.reply
+    assert WORKSPACE_UNAVAILABLE_REPLY in res.reply
+    assert res.reply.index("tulip vàng") < res.reply.index("tạm bảo trì")
+
+
+def test_multi_intent_memory_mutations_run_strictly_on_main_thread():
+    main_tid = threading.get_ident()
+    mutation_threads: list[tuple[str, int]] = []
+
+    uc03 = RecordingUC03(reply="Dạ đơn MM10002 đang giao ạ.")
+    orch, _, _ = build(
+        intent(["order_status", "faq"], {"order_id": "MM10002", "phone": "0912000002"}),
+        uc03=uc03,
+        faq=FaqAnswerer(factory=_make_kb_factory()),
+    )
+
+    orig_replace = orch._replace_reply
+    orig_remember = orch._remember_turn
+    orig_offer = orch._offer_ticket
+    orig_mark = orch._mark_pending_confirmation
+
+    def wrap(name, fn):
+        def _wrapped(*args, **kwargs):
+            mutation_threads.append((name, threading.get_ident()))
+            return fn(*args, **kwargs)
+
+        return _wrapped
+
+    orch._replace_reply = wrap("_replace_reply", orig_replace)  # type: ignore[method-assign]
+    orch._remember_turn = wrap("_remember_turn", orig_remember)  # type: ignore[method-assign]
+    orch._offer_ticket = wrap("_offer_ticket", orig_offer)  # type: ignore[method-assign]
+    orch._mark_pending_confirmation = wrap("_mark_pending_confirmation", orig_mark)  # type: ignore[method-assign]
+
+    orch.handle("Đơn MM10002 sđt 0912000002 khi nào giao, có tulip vàng không?", "mi-main-tid")
+    assert mutation_threads
+    assert all(tid == main_tid for _, tid in mutation_threads)
+
+
+# ---------------------------------------------------------------------- 16. Eager partial streaming (SSE)
+
+
+def test_multi_intent_emits_first_completed_branch_eagerly_while_other_branch_runs():
     timeline: list[str] = []
     emitted_parts: list[dict[str, Any]] = []
     statuses: list[tuple[str, str]] = []
+    release_uc03 = threading.Event()
 
-    class TimelineUC03(RecordingUC03):
+    class SlowUC03(RecordingUC03):
         def run(self, message, session_id, run_id=None, intent_hint=None, **kwargs):
-            timeline.append("uc03_start")
-            # First group (uc02) must have already completed AND emitted its part before uc03 starts.
-            assert len(emitted_parts) == 1
-            assert emitted_parts[0]["handler"] == "uc02"
+            # Wait until UC-02 has already completed AND emitted its partial part eagerly.
+            assert release_uc03.wait(timeout=5.0), "Timed out waiting for UC-02 eager partial emission"
             res = super().run(message, session_id, run_id=run_id, intent_hint=intent_hint, **kwargs)
             timeline.append("uc03_end")
             return res
@@ -578,7 +887,6 @@ def test_multi_intent_emits_first_group_eagerly_before_second_group_starts():
 
     class TimelineKB(base_kb):  # type: ignore[misc,valid-type]
         def answer(self, question: str, history: list[str]) -> dict[str, Any]:
-            timeline.append("uc02_start")
             out = super().answer(question, history)
             timeline.append("uc02_end")
             return out
@@ -586,8 +894,10 @@ def test_multi_intent_emits_first_group_eagerly_before_second_group_starts():
     def on_part(part: dict[str, Any]) -> None:
         timeline.append(f"part:{part['handler']}")
         emitted_parts.append(part)
+        if part["handler"] == "uc02":
+            release_uc03.set()
 
-    uc03 = TimelineUC03(reply="Dạ đơn MM10002 dự kiến giao trong chiều nay ạ.")
+    uc03 = SlowUC03(reply="Dạ đơn MM10002 dự kiến giao trong chiều nay ạ.")
     orch, _, _ = build(
         intent(["faq", "order_status"], {"order_id": "MM10002", "phone": "0912000002"}),
         uc03=uc03,
@@ -602,7 +912,7 @@ def test_multi_intent_emits_first_group_eagerly_before_second_group_starts():
         on_part=on_part,
     )
 
-    assert timeline == ["uc02_start", "uc02_end", "part:uc02", "uc03_start", "uc03_end", "part:uc03"]
+    assert timeline == ["uc02_end", "part:uc02", "uc03_end", "part:uc03"]
     assert [p["index"] for p in emitted_parts] == [0, 1]
     assert emitted_parts[0]["handler"] == "uc02"
     assert "tulip vàng" in emitted_parts[0]["text"]

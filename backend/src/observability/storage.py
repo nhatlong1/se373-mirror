@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from observability.trace_index import index_appended_record
 from security.hook import mask_for_trace
 
 logger = logging.getLogger(__name__)
@@ -55,9 +56,28 @@ def save_run_trace(
     trace_file = ws_dir / "trace.jsonl"
 
     json_line = json.dumps(sanitized_trace, ensure_ascii=False)
+    payload = (json_line + "\n").encode("utf-8")
 
-    with _file_write_lock, open(trace_file, "a", encoding="utf-8") as f:
-        f.write(json_line + "\n")
+    with _file_write_lock, open(trace_file, "ab") as f:
+        f.write(payload)
+        f.flush()
+        end_offset = f.tell()
+    start_offset = max(0, end_offset - len(payload))
+
+    try:
+        index_appended_record(
+            workspace_id=workspace_id,
+            ws_dir=ws_dir,
+            json_line=json_line,
+            start_offset=start_offset,
+            end_offset=end_offset,
+        )
+    except Exception as exc:  # noqa: BLE001 - trace.jsonl append is canonical; next read catches up
+        logger.error(
+            "Failed to update SQLite trace index for workspace_id=%s: %s",
+            workspace_id,
+            exc,
+        )
 
     return str(trace_file)
 

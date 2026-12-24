@@ -13,6 +13,8 @@ from core.config import (
     BRAND_VOICE_FILE,
     DEFAULT_BRAND_VOICE,
     META_FILE_NAME,
+    POLICY_FILE,
+    WIDGET_FILE,
     ConfigError,
     load_policy,
     workspace_config_dir,
@@ -24,6 +26,7 @@ from schemas.reply_review import (
     ReplyReview,
     ReviewContext,
 )
+from tools.workspace import _file_stat_key, register_workspace_invalidation_hook
 from utils.text import fold
 
 SAFE_FALLBACK_REPLY = (
@@ -126,37 +129,90 @@ def load_workspace_meta_summary(workspace_id: str) -> dict[str, Any]:
     return {"workspace_id": workspace_id}
 
 
+_OFFLINE_META_CACHE: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+_POLICY_FILE_CACHE: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+
+
+def invalidate_workspace_prompt_cache(workspace_id: str) -> None:
+    """Clear cached offline metadata and policy entries for one workspace."""
+    _OFFLINE_META_CACHE.pop(workspace_id, None)
+    _POLICY_FILE_CACHE.pop(workspace_id, None)
+
+
+register_workspace_invalidation_hook(invalidate_workspace_prompt_cache)
+
+
 def load_workspace_meta_summary_offline(workspace_id: str) -> dict[str, Any]:
     """Read another workspace's metadata without making any network HTTP call.
 
-    Uses the in-memory `tools.workspace._loaded` cache first, then local `meta.json`, then
-    `minimal_meta` (same offline-friendly pattern as `tools.workspace.known_workspace_names`).
-    Prevents one unreachable tenant's Business API from stalling every other tenant's reviews.
+    Uses the in-memory `tools.workspace._loaded` cache first, then mtime+size-cached local
+    `meta.json` / `widget.json` (`minimal_meta`). Prevents one unreachable tenant's Business API
+    from stalling every other tenant's reviews and avoids redundant disk reads when files are unchanged.
     """
     try:
         from tools.workspace import _loaded, _local_meta_or_minimal
 
         if workspace_id in _loaded:
-            return _loaded[workspace_id].meta.model_dump(mode="json")
-        meta = _local_meta_or_minimal(workspace_id)
-        if meta is not None:
-            return meta.model_dump(mode="json")
+            loaded_meta = _loaded[workspace_id].meta
+            cached = _OFFLINE_META_CACHE.get(workspace_id)
+            if cached is not None and cached[0][0] == "loaded" and cached[0][1] is loaded_meta:
+                return dict(cached[1])
+            dumped = loaded_meta.model_dump(mode="json")
+            _OFFLINE_META_CACHE[workspace_id] = (("loaded", loaded_meta), dumped)
+            return dict(dumped)
+    except Exception:  # noqa: BLE001
+        _local_meta_or_minimal = None  # type: ignore[assignment]
+
+    disk_key: tuple[Any, ...] | None = None
+    meta_path = None
+    try:
+        meta_path = workspace_file(workspace_id, META_FILE_NAME)
+        widget_path = workspace_file(workspace_id, WIDGET_FILE)
+        disk_key = (
+            "disk",
+            str(meta_path.resolve()),
+            _file_stat_key(meta_path),
+            str(widget_path.resolve()),
+            _file_stat_key(widget_path),
+            meta_path.parent.is_dir(),
+        )
+    except ConfigError:
+        disk_key = None
+
+    if disk_key is not None:
+        cached = _OFFLINE_META_CACHE.get(workspace_id)
+        if cached is not None and cached[0] == disk_key:
+            return dict(cached[1])
+
+    result: dict[str, Any] | None = None
+    try:
+        if _local_meta_or_minimal is not None:
+            meta = _local_meta_or_minimal(workspace_id)
+            if meta is not None:
+                result = meta.model_dump(mode="json")
     except Exception:  # noqa: BLE001
         pass
-    try:
-        path = workspace_file(workspace_id, META_FILE_NAME)
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except (ConfigError, OSError, ValueError):
-        pass
-    return {"workspace_id": workspace_id}
+    if result is None and meta_path is not None:
+        try:
+            if meta_path.is_file():
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    result = data
+        except (ConfigError, OSError, ValueError):
+            pass
+    if result is None:
+        result = {"workspace_id": workspace_id}
+
+    if disk_key is not None:
+        _OFFLINE_META_CACHE[workspace_id] = (disk_key, result)
+    return dict(result)
 
 
 def load_workspace_policy(workspace_id: str, *, include_meta: bool = True) -> dict[str, Any]:
     """Load `policy.yaml` (with `/meta` attached when `include_meta=True`) in read-only mode for any `workspace_id`.
 
+    Policy file reads (`policy.json` and `policy.yaml`) are cached in-process by resolved path,
+    `st_mtime_ns`, and `st_size`, so unchanged files incur zero disk reads after warm-up.
     Unknown / not-yet-provisioned ids (e.g. a test id) give `{}` instead of raising.
     """
     data: dict[str, Any] = {}
@@ -164,23 +220,48 @@ def load_workspace_policy(workspace_id: str, *, include_meta: bool = True) -> di
         meta_summary = load_workspace_meta_summary(workspace_id)
         if meta_summary:
             data["workspace_meta"] = meta_summary
+
     json_path = None
+    yaml_path = None
+    cache_key: tuple[Any, ...] | None = None
     try:
         json_path = workspace_file(workspace_id, "policy.json")
+        yaml_path = workspace_file(workspace_id, POLICY_FILE)
+        json_stat = _file_stat_key(json_path)
+        yaml_stat = _file_stat_key(yaml_path)
+        cache_key = (
+            str(json_path.resolve()),
+            json_stat,
+            str(yaml_path.resolve()),
+            yaml_stat,
+        )
     except ConfigError:
-        json_path = None
-    if json_path is not None and json_path.is_file():
+        cache_key = None
+
+    if cache_key is not None:
+        cached = _POLICY_FILE_CACHE.get(workspace_id)
+        if cached is not None and cached[0] == cache_key:
+            data.update(cached[1])
+            return data
+
+    policy_data: dict[str, Any] = {}
+    if json_path is not None and cache_key is not None and cache_key[1] is not None:
         try:
             loaded = json.loads(json_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
-                data.update(loaded)
+                policy_data.update(loaded)
         except (OSError, ValueError):
             pass
-    try:
-        policy = load_policy(workspace_id)
-    except ConfigError:
-        policy = {}
-    data.update(policy)
+    if cache_key is not None and cache_key[3] is not None:
+        try:
+            policy = load_policy(workspace_id)
+        except ConfigError:
+            policy = {}
+        policy_data.update(policy)
+
+    if cache_key is not None:
+        _POLICY_FILE_CACHE[workspace_id] = (cache_key, policy_data)
+    data.update(policy_data)
     return data
 
 

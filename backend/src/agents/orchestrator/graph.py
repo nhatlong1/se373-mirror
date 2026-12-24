@@ -28,6 +28,8 @@ import os
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -84,7 +86,7 @@ from .review_store import (
     review_store_for,
 )
 from .trace_steps import route_reason, step_summary
-from .uc02 import FaqAnswer, FaqAnswerer
+from .uc02 import NO_INFO_REPLY, FaqAnswer, FaqAnswerer
 
 logger = logging.getLogger(__name__)
 
@@ -1647,15 +1649,16 @@ class BizCareOrchestrator:
         return review.verdict == "approve"
 
     def _multi_intent(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
-        """Run multi-group plans sequentially in plan order, calling each group at most once."""
+        """Run multi-group plans in plan order, running independent UC-02 and UC-03 branches concurrently."""
         inp = self._input(state)
-        child_config = propagate_config(config)
         intent = state.get("intent") or {}
         plan = state.get("plan") or []
         catalog = self._catalog(state)
         groups = _group_plan(plan, catalog)
         has_uc02 = any(g == GROUP_UC02 for g, _ in groups)
         verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
+
+        child_config = propagate_config(config)
 
         part_cb = self._part_callbacks.get(state["run_id"])
         review_triggers = self._review_triggers() if part_cb is not None else None
@@ -1704,6 +1707,172 @@ class BizCareOrchestrator:
             except Exception:  # noqa: BLE001 - partial emission must never fail a turn
                 logger.debug("Partial callback failed for handler %s", handler_label, exc_info=True)
 
+        # Phase 1: precompute UC-03 step classification and scoped intent/hint before any external calls.
+        uc03_skipped_steps: list[dict[str, Any]] = []
+        uc03_ready_steps: list[dict[str, Any]] = []
+        uc03_blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
+        uc03_moved: list[dict[str, Any]] = []
+        uc03_only_moved = False
+        uc03_scoped: dict[str, Any] | None = None
+        uc03_hint: str | None = None
+
+        for group, steps in groups:
+            if group != GROUP_UC03:
+                continue
+            uc03_skipped_steps = _skipped_steps(steps)
+            supported_steps = [s for s in steps if s.get("reason") not in SKIPPED_REASONS]
+            for s in supported_steps:
+                missing = _effective_missing(s, verified)
+                if missing:
+                    uc03_blocked_steps.append((s, missing))
+                else:
+                    uc03_ready_steps.append(s)
+            uc03_moved = [s for s in supported_steps if str(s.get("intent") or "") in catalog]
+            uc03_only_moved = bool(uc03_moved) and len(uc03_moved) == len(supported_steps)
+            if uc03_ready_steps:
+                first_blocked = uc03_blocked_steps[0] if uc03_blocked_steps else None
+                blocked_obj = first_blocked[0] if first_blocked is not None else None
+                active_steps = [s for s in supported_steps if any(s is r for r in uc03_ready_steps) or s is blocked_obj]
+                uc03_scoped = _scoped_uc03_intent(intent, active_steps, first_blocked=first_blocked)
+                uc03_hint = _multi_uc03_hint(
+                    uc03_scoped,
+                    has_uc02=has_uc02,
+                    has_ready=True,
+                    blocked_step=first_blocked,
+                    catalog=bool(uc03_moved) and not uc03_only_moved,
+                )
+                if uc03_skipped_steps:
+                    what = _request_names([str(s.get("intent") or "") for s in uc03_skipped_steps])
+                    uc03_hint = "; ".join(p for p in (uc03_hint, SKIPPED_HINT.format(what=what)) if p)
+            break
+
+        def _emit_uc02_part(ans: FaqAnswer) -> None:
+            if ans.reply:
+                emit_part(
+                    ans.reply,
+                    handler_label="uc02",
+                    citations=ans.citations,
+                    rag_chunks=_rag_evidence({"rag": ans.meta, "citations": ans.citations}),
+                    no_info=bool((ans.meta or {}).get("no_info", False)),
+                )
+
+        def _emit_uc03_degraded_part() -> None:
+            degraded_parts: list[str] = []
+            unsupported = [s for s in uc03_skipped_steps if s.get("reason") == UNSUPPORTED]
+            if unsupported:
+                degraded_parts.append(self._skipped_reply(unsupported))
+            degraded_parts.append(self._maintenance_reply())
+            emit_part(_join_multi_parts(degraded_parts), handler_label="uc03")
+
+        def _emit_uc03_ready_part(out: dict[str, Any], awaiting: bool) -> None:
+            raw_reply = str(out.get("reply") or "")
+            kept_reply = bool(raw_reply)
+            if uc03_moved and not awaiting and not _found_items(out.get("tool_outputs")):
+                if uc03_only_moved and raw_reply:
+                    kept_reply = False
+            after_text = self._after_uc03(raw_reply, uc03_skipped_steps) if uc03_skipped_steps else ""
+            if kept_reply:
+                uc03_part_text = _join_multi_parts([p for p in (raw_reply, after_text) if p])
+                emit_part(
+                    uc03_part_text,
+                    handler_label="uc03",
+                    tool_outputs=out.get("tool_outputs") or [],
+                    verified_info=out.get("verified_info") or {},
+                    ungrounded_facts=out.get("ungrounded_facts") or [],
+                    awaiting_confirmation=awaiting,
+                )
+            elif after_text:
+                emit_part(after_text, handler_label="uc01")
+
+        # Phase 2: execute external branches; run concurrently only when both UC-02 and ready UC-03 are present.
+        need_uc02 = has_uc02
+        need_uc03 = bool(uc03_ready_steps)
+
+        def _run_uc02() -> FaqAnswer:
+            uc02_config = propagate_config(config)
+            faq_kwargs: dict[str, Any] = {}
+            if uc02_config is not None and supports_kwarg(self.faq.answer, "config"):
+                faq_kwargs["config"] = uc02_config
+            try:
+                return self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
+            except Exception as exc:  # noqa: BLE001 - isolate UC-02 branch errors so UC-03 still completes
+                logger.warning("UC-02 branch failed for %s: %s", self.workspace_id, exc)
+                return FaqAnswer(
+                    NO_INFO_REPLY,
+                    available=getattr(self.faq, "available", True),
+                    meta={"no_info": True, "reason": "agent_error", "error": type(exc).__name__},
+                )
+
+        def _run_uc03() -> tuple[dict[str, Any] | None, WorkspaceUnavailable | None]:
+            uc03_config = propagate_config(config)
+            try:
+                agent = self._uc03_factory(self.workspace_id)
+                run_kwargs: dict[str, Any] = {}
+                if uc03_config is not None and supports_kwarg(agent.run, "config"):
+                    run_kwargs["config"] = uc03_config
+                out = agent.run(
+                    message=inp["message"],
+                    session_id=state["session_id"],
+                    run_id=state["run_id"],
+                    intent_hint=uc03_hint,
+                    intent_result=uc03_scoped,
+                    defer_confirmation_reminder=True,
+                    **run_kwargs,
+                )
+                return out, None
+            except WorkspaceUnavailable as exc:
+                return None, exc
+
+        uc02_ans: FaqAnswer | None = None
+        uc03_out: dict[str, Any] | None = None
+        uc03_err: WorkspaceUnavailable | None = None
+        chitchat_emitted = False
+        uc02_emitted = False
+        uc03_emitted = False
+
+        if groups and groups[0][0] == GROUP_CHITCHAT and part_cb is not None:
+            emit_part(self._short_chitchat(is_first=True), handler_label="uc01")
+            chitchat_emitted = True
+
+        if need_uc02 and need_uc03:
+            first_external = next(g for g, _ in groups if g in (GROUP_UC02, GROUP_UC03))
+            self._emit_progress(state["run_id"], "uc02" if first_external == GROUP_UC02 else "uc03")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                uc02_future = pool.submit(copy_context().run, _run_uc02)
+                uc03_future = pool.submit(copy_context().run, _run_uc03)
+                if part_cb is not None:
+                    for fut in as_completed((uc02_future, uc03_future)):
+                        if fut is uc02_future:
+                            uc02_ans = uc02_future.result()
+                            _emit_uc02_part(uc02_ans)
+                            uc02_emitted = True
+                            if not uc03_emitted:
+                                self._emit_progress(state["run_id"], "uc03")
+                        else:
+                            uc03_out, uc03_err = uc03_future.result()
+                            if uc03_err is not None:
+                                _emit_uc03_degraded_part()
+                            elif uc03_out is not None:
+                                uc03_awaiting = bool(
+                                    (self.memory.load_state(state["session_id"]).next_step or "").startswith(
+                                        "awaiting_confirmation"
+                                    )
+                                )
+                                _emit_uc03_ready_part(uc03_out, uc03_awaiting)
+                            uc03_emitted = True
+                            if not uc02_emitted:
+                                self._emit_progress(state["run_id"], "uc02")
+                else:
+                    uc02_ans = uc02_future.result()
+                    uc03_out, uc03_err = uc03_future.result()
+        elif need_uc02:
+            self._emit_progress(state["run_id"], "uc02")
+            uc02_ans = _run_uc02()
+        elif need_uc03:
+            self._emit_progress(state["run_id"], "uc03")
+            uc03_out, uc03_err = _run_uc03()
+
+        # Phase 3: assemble outputs and mutate session memory strictly on the main thread in original plan order.
         parts: list[str] = []
         details: dict[str, Any] = {}
         groups_executed: list[str] = []
@@ -1714,93 +1883,37 @@ class BizCareOrchestrator:
         deferred_clarify: tuple[dict[str, Any], list[str]] | None = None
         skipped_all: list[dict[str, Any]] = []
 
-        for idx, (group, steps) in enumerate(groups):
+        for idx, (group, _steps) in enumerate(groups):
             if group == GROUP_CHITCHAT:
                 chitchat_reply = self._short_chitchat(is_first=(idx == 0))
                 parts.append(chitchat_reply)
                 groups_executed.append(GROUP_CHITCHAT)
-                emit_part(chitchat_reply, handler_label="uc01")
+                if not (chitchat_emitted and idx == 0):
+                    emit_part(chitchat_reply, handler_label="uc01")
                 continue
 
             if group == GROUP_UC02:
-                self._emit_progress(state["run_id"], "uc02")
-                faq_kwargs: dict[str, Any] = {}
-                if child_config is not None and supports_kwarg(self.faq.answer, "config"):
-                    faq_kwargs["config"] = child_config
-                ans = self.faq.answer(inp["message"], self.workspace_id, inp["history"], **faq_kwargs)
-                if ans.reply:
-                    parts.append(ans.reply)
-                details["citations"] = ans.citations
-                details["uc02_available"] = ans.available
-                details["rag"] = ans.meta
+                assert uc02_ans is not None
+                if uc02_ans.reply:
+                    parts.append(uc02_ans.reply)
+                details["citations"] = uc02_ans.citations
+                details["uc02_available"] = uc02_ans.available
+                details["rag"] = uc02_ans.meta
                 uc02_ran = True
                 groups_executed.append(GROUP_UC02)
-                if ans.reply:
-                    emit_part(
-                        ans.reply,
-                        handler_label="uc02",
-                        citations=ans.citations,
-                        rag_chunks=_rag_evidence({"rag": ans.meta, "citations": ans.citations}),
-                        no_info=bool((ans.meta or {}).get("no_info", False)),
-                    )
+                if not uc02_emitted:
+                    _emit_uc02_part(uc02_ans)
                 continue
 
-            skipped_steps = _skipped_steps(steps)
-            supported_steps = [s for s in steps if s.get("reason") not in SKIPPED_REASONS]
-            skipped_all.extend(skipped_steps)
+            skipped_all.extend(uc03_skipped_steps)
 
-            ready_steps: list[dict[str, Any]] = []
-            blocked_steps: list[tuple[dict[str, Any], list[str]]] = []
-            for s in supported_steps:
-                missing = _effective_missing(s, verified)
-                if missing:
-                    blocked_steps.append((s, missing))
-                else:
-                    ready_steps.append(s)
-            moved = [s for s in supported_steps if str(s.get("intent") or "") in catalog]
-            only_moved = bool(moved) and len(moved) == len(supported_steps)
-
-            if ready_steps:
-                self._emit_progress(state["run_id"], "uc03")
-                first_blocked = blocked_steps[0] if blocked_steps else None
-                blocked_obj = first_blocked[0] if first_blocked is not None else None
-                active_steps = [s for s in supported_steps if any(s is r for r in ready_steps) or s is blocked_obj]
-                scoped = _scoped_uc03_intent(intent, active_steps, first_blocked=first_blocked)
-                hint = _multi_uc03_hint(
-                    scoped,
-                    has_uc02=has_uc02,
-                    has_ready=True,
-                    blocked_step=first_blocked,
-                    catalog=bool(moved) and not only_moved,
-                )
-                if skipped_steps:
-                    what = _request_names([str(s.get("intent") or "") for s in skipped_steps])
-                    hint = "; ".join(p for p in (hint, SKIPPED_HINT.format(what=what)) if p)
-                try:
-                    agent = self._uc03_factory(self.workspace_id)
-                    run_kwargs: dict[str, Any] = {}
-                    if child_config is not None and supports_kwarg(agent.run, "config"):
-                        run_kwargs["config"] = child_config
-                    out = agent.run(
-                        message=inp["message"],
-                        session_id=state["session_id"],
-                        run_id=state["run_id"],
-                        intent_hint=hint,
-                        intent_result=scoped,
-                        defer_confirmation_reminder=True,
-                        **run_kwargs,
-                    )
-                except WorkspaceUnavailable as exc:
-                    logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
-                    degraded_parts: list[str] = []
-                    unsupported = [s for s in skipped_steps if s.get("reason") == UNSUPPORTED]
+            if uc03_ready_steps:
+                if uc03_err is not None:
+                    logger.warning("UC-03 degraded for %s: %s", self.workspace_id, uc03_err)
+                    unsupported = [s for s in uc03_skipped_steps if s.get("reason") == UNSUPPORTED]
                     if unsupported:
-                        skipped_text = self._skipped_reply(unsupported)
-                        parts.append(skipped_text)
-                        degraded_parts.append(skipped_text)
-                    maintenance_text = self._maintenance_reply()
-                    parts.append(maintenance_text)
-                    degraded_parts.append(maintenance_text)
+                        parts.append(self._skipped_reply(unsupported))
+                    parts.append(self._maintenance_reply())
                     details.update(
                         {
                             "tool_calls_count": 0,
@@ -1809,9 +1922,11 @@ class BizCareOrchestrator:
                         }
                     )
                     uc03_degraded = True
-                    emit_part(_join_multi_parts(degraded_parts), handler_label="uc03")
+                    if not uc03_emitted:
+                        _emit_uc03_degraded_part()
                 else:
-                    uc03_raw_reply = str(out.get("reply") or "")
+                    assert uc03_out is not None
+                    uc03_raw_reply = str(uc03_out.get("reply") or "")
                     kept_uc03_reply = bool(uc03_raw_reply)
                     if uc03_raw_reply:
                         parts.append(uc03_raw_reply)
@@ -1822,69 +1937,74 @@ class BizCareOrchestrator:
                     )
                     details.update(
                         {
-                            "tool_calls_count": out.get("tool_calls_count", 0),
-                            "tool_outputs": out.get("tool_outputs") or [],
-                            "verified_info": out.get("verified_info") or {},
-                            "ungrounded_facts": out.get("ungrounded_facts") or [],
+                            "tool_calls_count": uc03_out.get("tool_calls_count", 0),
+                            "tool_outputs": uc03_out.get("tool_outputs") or [],
+                            "verified_info": uc03_out.get("verified_info") or {},
+                            "ungrounded_facts": uc03_out.get("ungrounded_facts") or [],
                             "awaiting_confirmation": awaiting,
-                            "fast_path": out.get("fast_path") or {},
-                            "compaction": out.get("compaction") or {},
+                            "fast_path": uc03_out.get("fast_path") or {},
+                            "compaction": uc03_out.get("compaction") or {},
                         }
                     )
-                    if out.get("pending_confirmation_reminder"):
+                    if uc03_out.get("pending_confirmation_reminder"):
                         details["append_confirmation_reminder"] = True
                     uc03_ran = True
                     groups_executed.append(GROUP_UC03)
                     fallback_ans: FaqAnswer | None = None
-                    if moved and not awaiting and not _found_items(out.get("tool_outputs")):
-                        if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
+                    if uc03_moved and not awaiting and not _found_items(uc03_out.get("tool_outputs")):
+                        if uc03_only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
                             parts.pop()
                             kept_uc03_reply = False
                         if not has_uc02:
                             # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
                             self._emit_progress(state["run_id"], "uc02")
-                            fallback_ans = self._catalog_answer(state, config=child_config)
+                            fallback_ans = self._catalog_answer(state, config=propagate_config(config))
                             if fallback_ans.reply:
                                 parts.append(fallback_ans.reply)
                             details.update(self._kb_details(fallback_ans))
                             uc02_ran = True
                             groups_executed.append(GROUP_UC02)
                     after_uc03_text = ""
-                    if skipped_steps:  # after UC-03's answer, unless it already said so
-                        after_uc03_text = self._after_uc03(uc03_raw_reply, skipped_steps)
+                    if uc03_skipped_steps:  # after UC-03's answer, unless it already said so
+                        after_uc03_text = self._after_uc03(uc03_raw_reply, uc03_skipped_steps)
                         parts.append(after_uc03_text)
 
                     # Emit completed branch part(s) only after catalog fallback has resolved.
-                    if kept_uc03_reply:
-                        uc03_part_text = _join_multi_parts(
-                            [p for p in (uc03_raw_reply, after_uc03_text if fallback_ans is None else "") if p]
-                        )
-                        emit_part(
-                            uc03_part_text,
-                            handler_label="uc03",
-                            tool_outputs=details.get("tool_outputs") or [],
-                            verified_info=details.get("verified_info") or {},
-                            ungrounded_facts=details.get("ungrounded_facts") or [],
-                            awaiting_confirmation=awaiting,
-                        )
-                    if fallback_ans is not None and fallback_ans.reply:
-                        fallback_part_text = _join_multi_parts([p for p in (fallback_ans.reply, after_uc03_text) if p])
-                        emit_part(
-                            fallback_part_text,
-                            handler_label="uc02",
-                            citations=fallback_ans.citations,
-                            rag_chunks=_rag_evidence({"rag": fallback_ans.meta, "citations": fallback_ans.citations}),
-                            no_info=bool((fallback_ans.meta or {}).get("no_info", False)),
-                        )
-                    elif not kept_uc03_reply and after_uc03_text:
-                        emit_part(after_uc03_text, handler_label="uc01")
+                    if not uc03_emitted:
+                        if kept_uc03_reply:
+                            uc03_part_text = _join_multi_parts(
+                                [p for p in (uc03_raw_reply, after_uc03_text if fallback_ans is None else "") if p]
+                            )
+                            emit_part(
+                                uc03_part_text,
+                                handler_label="uc03",
+                                tool_outputs=details.get("tool_outputs") or [],
+                                verified_info=details.get("verified_info") or {},
+                                ungrounded_facts=details.get("ungrounded_facts") or [],
+                                awaiting_confirmation=awaiting,
+                            )
+                        if fallback_ans is not None and fallback_ans.reply:
+                            fallback_part_text = _join_multi_parts(
+                                [p for p in (fallback_ans.reply, after_uc03_text) if p]
+                            )
+                            emit_part(
+                                fallback_part_text,
+                                handler_label="uc02",
+                                citations=fallback_ans.citations,
+                                rag_chunks=_rag_evidence(
+                                    {"rag": fallback_ans.meta, "citations": fallback_ans.citations}
+                                ),
+                                no_info=bool((fallback_ans.meta or {}).get("no_info", False)),
+                            )
+                        elif not kept_uc03_reply and after_uc03_text:
+                            emit_part(after_uc03_text, handler_label="uc01")
             else:
-                if skipped_steps:  # UC-03 does not run for this group: the fixed reply covers them
-                    skipped_text = self._skipped_reply(skipped_steps)
+                if uc03_skipped_steps:  # UC-03 does not run for this group: the fixed reply covers them
+                    skipped_text = self._skipped_reply(uc03_skipped_steps)
                     parts.append(skipped_text)
                     emit_part(skipped_text, handler_label="uc01")
-                if blocked_steps and deferred_clarify is None:
-                    deferred_clarify = blocked_steps[0]
+                if uc03_blocked_steps and deferred_clarify is None:
+                    deferred_clarify = uc03_blocked_steps[0]
 
         if deferred_clarify is not None:
             step, missing = deferred_clarify

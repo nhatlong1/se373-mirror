@@ -14,7 +14,10 @@ import {
   OperationHandle,
 } from "@/types/portal";
 import { authService } from "@/services/authService";
-import { portalKbService } from "@/services/portalKbService";
+import {
+  MAX_DOCUMENT_ERRORS_BATCH_SIZE,
+  portalKbService,
+} from "@/services/portalKbService";
 import { AuthModal, AuthTab } from "@/components/portal/AuthModal";
 import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
 import { DocumentListView } from "@/components/portal/DocumentListView";
@@ -252,6 +255,7 @@ function PortalPageContent() {
   );
 
   const fetchSeqRef = useRef<number>(0);
+  const requestedErrorDocIdsRef = useRef<Set<string>>(new Set());
   const sessionActiveOpsRef = useRef<Set<string>>(new Set());
   const notifiedTerminalOpsRef = useRef<Set<string>>(new Set());
   const latestEventsByOpIdRef = useRef<Map<string, OperationEvent>>(new Map());
@@ -326,7 +330,7 @@ function PortalPageContent() {
       .finally(() => setIsAuthReady(true));
   }, [staffRedirectPending, shouldFetchInitialWorkspaces, openAuthModal, router]);
 
-  // Fetch documents & hydrate persisted last_error for STORED documents
+  // Fetch documents & hydrate persisted last_error only for has_error STORED documents via bounded batch endpoint
   const fetchDocumentsAsync = useCallback(() => {
     if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
       return Promise.resolve();
@@ -339,31 +343,32 @@ function PortalPageContent() {
         setError(null);
         setDocuments(idx.documents);
 
-        const storedDocs = idx.documents.filter(
-          (d) => (d.state || "").toUpperCase() === "STORED"
-        );
-        if (storedDocs.length === 0) {
+        const erroredDocIds = idx.documents
+          .filter(
+            (d) =>
+              d.has_error === true &&
+              (d.state || "").toUpperCase() === "STORED"
+          )
+          .map((d) => d.doc_id);
+        requestedErrorDocIdsRef.current = new Set();
+
+        if (erroredDocIds.length === 0) {
           setLastErrorsByDocId({});
           return;
         }
 
-        return Promise.all(
-          storedDocs.map((d) =>
-            portalKbService
-              .getDocument(activeWorkspaceId, d.doc_id)
-              .catch(() => null)
-          )
-        ).then((manifests) => {
-          if (reqSeq !== fetchSeqRef.current) return;
+        const batchIds = erroredDocIds.slice(0, MAX_DOCUMENT_ERRORS_BATCH_SIZE);
+        for (const id of batchIds) {
+          requestedErrorDocIdsRef.current.add(id);
+        }
 
-          const nextErrors: Record<string, DocumentError> = {};
-          for (const manifest of manifests) {
-            if (manifest && manifest.last_error) {
-              nextErrors[manifest.doc_id] = manifest.last_error;
-            }
-          }
-          setLastErrorsByDocId(nextErrors);
-        });
+        return portalKbService
+          .getDocumentErrors(activeWorkspaceId, batchIds)
+          .catch(() => ({} as Record<string, DocumentError>))
+          .then((nextErrors) => {
+            if (reqSeq !== fetchSeqRef.current) return;
+            setLastErrorsByDocId(nextErrors);
+          });
       })
       .catch((err: unknown) => {
         if (reqSeq !== fetchSeqRef.current) return;
@@ -377,6 +382,33 @@ function PortalPageContent() {
         }
       });
   }, [currentUser, activeWorkspaceId]);
+
+  const handleVisibleErroredDocIdsChange = useCallback(
+    (visibleDocIds: string[]) => {
+      if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
+        return;
+      }
+      const pendingIds = visibleDocIds
+        .filter((id) => !requestedErrorDocIdsRef.current.has(id))
+        .slice(0, MAX_DOCUMENT_ERRORS_BATCH_SIZE);
+      if (pendingIds.length === 0) {
+        return;
+      }
+      for (const id of pendingIds) {
+        requestedErrorDocIdsRef.current.add(id);
+      }
+      const reqSeq = fetchSeqRef.current;
+      void portalKbService
+        .getDocumentErrors(activeWorkspaceId, pendingIds)
+        .catch(() => ({} as Record<string, DocumentError>))
+        .then((errors) => {
+          if (reqSeq !== fetchSeqRef.current) return;
+          if (Object.keys(errors).length === 0) return;
+          setLastErrorsByDocId((prev) => ({ ...prev, ...errors }));
+        });
+    },
+    [currentUser, activeWorkspaceId]
+  );
 
   const fetchDocuments = useCallback(async () => {
     if (!currentUser || currentUser.role !== "owner" || !activeWorkspaceId) {
@@ -1217,6 +1249,7 @@ function PortalPageContent() {
                     onRetractDoc={handleRetract}
                     onDeleteDoc={handleDeleteDoc}
                     onCancelOperation={handleCancelOperation}
+                    onVisibleErroredDocIdsChange={handleVisibleErroredDocIdsChange}
                   />
                   <KnowledgeQueryPanel
                     key={`query-${activeWorkspaceId}`}

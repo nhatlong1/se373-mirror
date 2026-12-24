@@ -146,6 +146,7 @@ export function resolveDocumentPortalStatus(
     state: string;
     updated_at?: string;
     last_error?: DocumentError | null;
+    has_error?: boolean;
   },
   latestOp?: OperationEvent | null,
   fallbackError?: DocumentError | null
@@ -209,6 +210,17 @@ export function resolveDocumentPortalStatus(
       errorReason: effectiveError.message,
       errorStage: effectiveError.stage,
       errorAt: effectiveError.at,
+    };
+  }
+
+  if (
+    doc.has_error &&
+    docState !== "ACTIVE" &&
+    docState !== "DELETED" &&
+    docState !== "RETRACTED"
+  ) {
+    return {
+      status: "failed",
     };
   }
 
@@ -502,12 +514,23 @@ export function applyOperationEventToDocuments(
     nextActiveVersion = 0;
   }
   const nextUpdatedAt = ev.at || existing.updated_at;
+  const upperOpStatus = (ev.status || "").toUpperCase();
+  let nextHasError = existing.has_error;
+  if (upperOpStatus === "FAILED") {
+    nextHasError = true;
+  } else if (
+    upperOpStatus === "SUCCEEDED" &&
+    (upperNextState === "ACTIVE" || upperNextState === "RETRACTED" || upperNextState === "DELETED")
+  ) {
+    nextHasError = false;
+  }
 
   if (
     nextState === existing.state &&
     nextLatestVersion === existing.latest_version &&
     nextActiveVersion === existing.active_version &&
-    nextUpdatedAt === existing.updated_at
+    nextUpdatedAt === existing.updated_at &&
+    nextHasError === existing.has_error
   ) {
     return documents;
   }
@@ -519,6 +542,7 @@ export function applyOperationEventToDocuments(
     latest_version: nextLatestVersion,
     active_version: nextActiveVersion,
     updated_at: nextUpdatedAt,
+    has_error: nextHasError,
   };
   return updated;
 }

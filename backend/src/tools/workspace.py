@@ -15,7 +15,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 from pydantic import ValidationError
@@ -24,6 +27,7 @@ from business_api.contract import BusinessMeta, Endpoint
 from core.config import (
     WIDGET_FILE,
     ConfigError,
+    configured_workspaces,
     load_agent_config,
     workspace_config_dir,
     workspace_file,
@@ -50,10 +54,34 @@ class Workspace:
     api_header_signature: tuple[str | None, str | None] | None = None
 
 
+_FileStatKey = tuple[str, int, int]
+_MissingFileKey = tuple[str, None]
+
 _loaded: dict[str, Workspace] = {}
 # Fingerprint of the config a cached Workspace was built with: (url, short token hash). A portal change of the
 # URL or the key makes the next load_workspace() read /meta again instead of serving the stale client.
 _fingerprints: dict[str, tuple[str | None, str | None]] = {}
+_local_meta_cache: dict[str, tuple[_FileStatKey, BusinessMeta | None]] = {}
+_minimal_meta_cache: dict[str, tuple[_FileStatKey | _MissingFileKey, BusinessMeta]] = {}
+_invalidation_hooks: list[Callable[[str], None]] = []
+
+
+def _file_stat_key(path: Path) -> _FileStatKey | None:
+    """Return `(resolved_path, st_mtime_ns, st_size)` for a regular file, or None when absent/unreadable."""
+    try:
+        resolved = path.resolve()
+        st = resolved.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (str(resolved), st.st_mtime_ns, st.st_size)
+
+
+def register_workspace_invalidation_hook(hook: Callable[[str], None]) -> None:
+    """Register a callback invoked by `invalidate_workspace(workspace_id)` to clear downstream caches."""
+    if hook not in _invalidation_hooks:
+        _invalidation_hooks.append(hook)
 
 
 def _env_workspace_urls() -> dict[str, str]:
@@ -108,23 +136,26 @@ def _config_fingerprint(workspace_id: str, url: str | None) -> tuple[str | None,
 
 
 def invalidate_workspace(workspace_id: str) -> None:
-    """Forget the cached Workspace of one workspace (portal saved a new URL / key, or /meta was re-synced)."""
+    """Forget the cached Workspace and offline metadata/policy entries of one workspace."""
     _loaded.pop(workspace_id, None)
     _fingerprints.pop(workspace_id, None)
+    _local_meta_cache.pop(workspace_id, None)
+    _minimal_meta_cache.pop(workspace_id, None)
+    for hook in _invalidation_hooks:
+        hook(workspace_id)
 
 
 def known_workspace_names(exclude: str | None = None) -> dict[str, str]:
     """Display names of every registered workspace except `exclude` (workspace_id -> name).
 
-    Discovery is offline-friendly: configured API addresses, already-loaded workspaces, and the
-    workspace config directories. Names come from cached /meta or the local meta.json, so this never
-    needs the network. Used to recognise a question about another business (BizCare §3.4.b#6).
+    Discovery is offline-friendly: configured workspace directories, WORKSPACE_API_URLS, and
+    already-loaded workspaces (never parsing agent.yaml or unsealing tokens). Names come from
+    cached /meta or mtime-cached local meta.json / widget.json, so this never needs the network.
+    Used to recognise a question about another business (BizCare §3.4.b#6).
     """
-    ids = set(workspace_urls()) | set(_loaded)
+    ids: set[str] = set(_env_workspace_urls()) | set(_loaded)
     try:
-        root = workspace_config_dir()
-        if root.is_dir():
-            ids |= {p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")}
+        ids.update(configured_workspaces())
     except Exception:  # noqa: BLE001 - discovery must not break classification
         pass
     names: dict[str, str] = {}
@@ -170,12 +201,19 @@ def _local_meta(workspace_id: str) -> BusinessMeta | None:
         path = workspace_file(workspace_id, META_FILE)
     except ConfigError:
         return None
-    if not path.is_file():
+    stat_key = _file_stat_key(path)
+    if stat_key is None:
+        _local_meta_cache.pop(workspace_id, None)
         return None
+    cached = _local_meta_cache.get(workspace_id)
+    if cached is not None and cached[0] == stat_key:
+        return cached[1]
     try:
-        return BusinessMeta.model_validate_json(path.read_text(encoding="utf-8"))
+        meta = BusinessMeta.model_validate_json(path.read_text(encoding="utf-8"))
     except (ValidationError, OSError, ValueError):
-        return None
+        meta = None
+    _local_meta_cache[workspace_id] = (stat_key, meta)
+    return meta
 
 
 def _local_meta_or_minimal(workspace_id: str) -> BusinessMeta | None:
@@ -203,16 +241,30 @@ def minimal_meta(workspace_id: str) -> BusinessMeta:
     with order / booking / stock all None, build_arg_models() gives no UC-03 tools, so the agent keeps the 4
     UC-04 ticket tools and answers policy questions from the knowledge base instead.
     """
-    name = workspace_id
+    cache_key: _FileStatKey | _MissingFileKey | None = None
+    path = None
+    stat_key: _FileStatKey | None = None
     try:
         path = workspace_file(workspace_id, WIDGET_FILE)
-        if path.is_file():
+        stat_key = _file_stat_key(path)
+        cache_key = stat_key if stat_key is not None else (str(path.resolve()), None)
+    except ConfigError:
+        cache_key = None
+
+    if cache_key is not None:
+        cached = _minimal_meta_cache.get(workspace_id)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+
+    name = workspace_id
+    if path is not None and stat_key is not None:
+        try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and str(data.get("brand_name") or "").strip():
                 name = str(data["brand_name"]).strip()
-    except (ConfigError, OSError, ValueError):
-        pass
-    return BusinessMeta(
+        except (ConfigError, OSError, ValueError):
+            pass
+    meta = BusinessMeta(
         workspace_id=workspace_id,
         name=name,
         industry=DEFAULT_MINIMAL_INDUSTRY,
@@ -221,6 +273,9 @@ def minimal_meta(workspace_id: str) -> BusinessMeta:
         stock=None,
         request_types=[],
     )
+    if cache_key is not None:
+        _minimal_meta_cache[workspace_id] = (cache_key, meta)
+    return meta
 
 
 _minimal_meta = minimal_meta

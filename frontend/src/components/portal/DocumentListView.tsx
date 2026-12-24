@@ -43,6 +43,7 @@ interface DocumentListViewProps {
   onRetractDoc: (docId: string) => void;
   onDeleteDoc: (docId: string, state?: string) => void;
   onCancelOperation: (opId: string) => void;
+  onVisibleErroredDocIdsChange?: (docIds: string[]) => void;
 }
 
 const CARD =
@@ -341,6 +342,7 @@ export function DocumentListView({
   onRetractDoc,
   onDeleteDoc,
   onCancelOperation,
+  onVisibleErroredDocIdsChange,
 }: DocumentListViewProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [formatFilter, setFormatFilter] = useState<string>("all");
@@ -380,6 +382,21 @@ export function DocumentListView({
   const safePage = Math.min(page, totalPages);
   const startIndex = (safePage - 1) * pageSize;
   const pageDocs = filteredDocs.slice(startIndex, startIndex + pageSize);
+
+  const visibleMissingErrorKey = pageDocs
+    .filter(
+      (doc) =>
+        doc.has_error === true &&
+        (doc.state || "").toUpperCase() === "STORED" &&
+        !lastErrorsByDocId?.[doc.doc_id]
+    )
+    .map((doc) => doc.doc_id)
+    .join("\0");
+
+  useEffect(() => {
+    if (!onVisibleErroredDocIdsChange || !visibleMissingErrorKey) return;
+    onVisibleErroredDocIdsChange(visibleMissingErrorKey.split("\0"));
+  }, [onVisibleErroredDocIdsChange, visibleMissingErrorKey]);
 
   return (
     <div className="space-y-4">

@@ -10,6 +10,7 @@ from services.knowledge.document_store import DEFAULT_AUDIT_EVENTS_LIMIT
 from services.knowledge.schemas import (
     AuditEvent,
     DirectoryIndex,
+    DocumentError,
     DocumentManifest,
     DocumentMetadata,
     KnowledgeQueryResult,
@@ -29,6 +30,10 @@ class KnowledgeServiceProtocol(Protocol):
 
     async def get_document(self, workspace_id: str, doc_id: str) -> DocumentManifest | None:
         """Fetch raw S3 document manifest directly."""
+        ...
+
+    async def get_document_errors(self, workspace_id: str, doc_ids: list[str]) -> dict[str, DocumentError]:
+        """Batch-fetch persisted last_error records for a bounded list of documents."""
         ...
 
     async def update_document_metadata(

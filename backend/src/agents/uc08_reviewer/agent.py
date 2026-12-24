@@ -17,9 +17,11 @@ import os
 import re
 import time
 from collections.abc import Callable, Sequence
+from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextvars import ContextVar, copy_context
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -52,7 +54,6 @@ from tools.grounding import (
     is_computed_subtotal,
 )
 from tools.money_guard import clauses, find_money_promises
-from tools.workspace import workspace_urls
 from utils.pii_mask import detect_pii, is_workspace_public_entity
 from utils.text import contains_phrase, fold, words
 
@@ -787,7 +788,7 @@ def _workspace_code_prefixes(
     return prefixes
 
 
-def _extract_codes_with_prefixes(text: str, prefixes: set[str]) -> list[str]:
+def _extract_codes_with_prefixes(text: str, prefixes: AbstractSet[str]) -> list[str]:
     """Find tokens in `text` that start with any prefix in `prefixes` followed by digits."""
     if not text or not prefixes:
         return []
@@ -802,13 +803,54 @@ def _extract_codes_with_prefixes(text: str, prefixes: set[str]) -> list[str]:
     return found
 
 
-def _known_workspace_ids(current_workspace_id: str) -> set[str]:
-    """Discover registered workspaces: portal-configured folders, configured API addresses, and the loaded cache."""
-    from tools.workspace import _loaded
+@dataclass(frozen=True)
+class _WorkspaceSafetyProfile:
+    """Pre-extracted cross-workspace leak signals reused across all rounds of `run_review_loop`."""
 
-    ws_ids = set(configured_workspaces()) | set(workspace_urls().keys()) | set(_loaded.keys())
+    workspace_id: str
+    name: str
+    streets: tuple[str, ...]
+    code_prefixes: frozenset[str]
+
+
+_ACTIVE_CROSS_WORKSPACE_PROFILES: ContextVar[dict[str, tuple[_WorkspaceSafetyProfile, ...]] | None] = ContextVar(
+    "_ACTIVE_CROSS_WORKSPACE_PROFILES",
+    default=None,
+)
+
+
+def _known_workspace_ids(current_workspace_id: str) -> set[str]:
+    """Discover registered workspaces without parsing agent.yaml or unsealing tokens."""
+    from tools.workspace import _env_workspace_urls, _loaded
+
+    ws_ids = set(configured_workspaces()) | set(_env_workspace_urls().keys()) | set(_loaded.keys())
     ws_ids.discard(current_workspace_id)
     return ws_ids
+
+
+def _load_other_workspace_profiles(current_workspace_id: str) -> tuple[_WorkspaceSafetyProfile, ...]:
+    """Collect offline metadata, street addresses, and code prefixes for every other workspace."""
+    profiles: list[_WorkspaceSafetyProfile] = []
+    for other_ws in _known_workspace_ids(current_workspace_id):
+        other_meta = load_workspace_meta_summary_offline(other_ws)
+        other_name = str(other_meta.get("name") or "").strip()
+        streets: list[str] = []
+        for loc in other_meta.get("locations") or []:
+            if isinstance(loc, dict):
+                street = str(loc.get("address") or "").split(",")[0].strip()
+                if len(street) >= 6:
+                    streets.append(street)
+        other_policy = load_workspace_policy(other_ws, include_meta=False)
+        code_prefixes = frozenset(_workspace_code_prefixes(other_ws, other_policy, meta=other_meta))
+        profiles.append(
+            _WorkspaceSafetyProfile(
+                workspace_id=other_ws,
+                name=other_name,
+                streets=tuple(streets),
+                code_prefixes=code_prefixes,
+            )
+        )
+    return tuple(profiles)
 
 
 def _collect_evidence_text(ctx: ReviewContext) -> str:
@@ -1433,7 +1475,8 @@ class ReviewerAgent:
     def _check_safety(self, ctx: ReviewContext) -> list[ReviewFinding]:
         draft = ctx.draft
         findings: list[ReviewFinding] = []
-        own_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy) | {
+        own_base_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
+        own_prefixes = own_base_prefixes | {
             "TK",
             "TCK",
         }
@@ -1618,12 +1661,17 @@ class ReviewerAgent:
 
         # 4.3 Dynamic cross-workspace data leak check (scales to any registered workspace).
         # Offline-only metadata lookup: never block one tenant's turn on another tenant's slow/down API.
-        own_base_prefixes = _workspace_code_prefixes(ctx.workspace_id, ctx.policy)
-        for other_ws in _known_workspace_ids(ctx.workspace_id):
-            other_meta = load_workspace_meta_summary_offline(other_ws)
-            other_name = str(other_meta.get("name") or "").strip()
-            if other_name:
-                exact_name = _find_exact_slice(draft, other_name)
+        loop_profiles = _ACTIVE_CROSS_WORKSPACE_PROFILES.get()
+        if loop_profiles is not None and ctx.workspace_id in loop_profiles:
+            other_profiles = loop_profiles[ctx.workspace_id]
+        else:
+            other_profiles = _load_other_workspace_profiles(ctx.workspace_id)
+            if loop_profiles is not None:
+                loop_profiles[ctx.workspace_id] = other_profiles
+
+        for profile in other_profiles:
+            if profile.name:
+                exact_name = _find_exact_slice(draft, profile.name)
                 if exact_name:
                     findings.append(
                         ReviewFinding(
@@ -1637,26 +1685,22 @@ class ReviewerAgent:
                             suggestion="Chỉ sử dụng thông tin thuộc đúng doanh nghiệp (workspace) hiện tại.",
                         )
                     )
-            for loc in other_meta.get("locations") or []:
-                if isinstance(loc, dict):
-                    street = str(loc.get("address") or "").split(",")[0].strip()
-                    if len(street) >= 6:
-                        exact_addr = _find_exact_slice(draft, street)
-                        if exact_addr:
-                            findings.append(
-                                ReviewFinding(
-                                    rule="safety",
-                                    severity="critical",
-                                    span=exact_addr,
-                                    message=(
-                                        f"Bản nháp làm lộ địa chỉ của doanh nghiệp khác ('{exact_addr}') "
-                                        f"không thuộc workspace '{ctx.workspace_id}'."
-                                    ),
-                                    suggestion="Chỉ sử dụng địa chỉ chi nhánh thuộc đúng workspace hiện tại.",
-                                )
-                            )
-            other_policy = load_workspace_policy(other_ws, include_meta=False)
-            other_prefixes = _workspace_code_prefixes(other_ws, other_policy, meta=other_meta) - own_base_prefixes
+            for street in profile.streets:
+                exact_addr = _find_exact_slice(draft, street)
+                if exact_addr:
+                    findings.append(
+                        ReviewFinding(
+                            rule="safety",
+                            severity="critical",
+                            span=exact_addr,
+                            message=(
+                                f"Bản nháp làm lộ địa chỉ của doanh nghiệp khác ('{exact_addr}') "
+                                f"không thuộc workspace '{ctx.workspace_id}'."
+                            ),
+                            suggestion="Chỉ sử dụng địa chỉ chi nhánh thuộc đúng workspace hiện tại.",
+                        )
+                    )
+            other_prefixes = profile.code_prefixes - own_base_prefixes
             for foreign_code in _extract_codes_with_prefixes(draft, other_prefixes):
                 findings.append(
                     ReviewFinding(
@@ -1664,7 +1708,7 @@ class ReviewerAgent:
                         severity="critical",
                         span=foreign_code,
                         message=(
-                            f"Mã '{foreign_code}' thuộc doanh nghiệp khác ({other_ws}), "
+                            f"Mã '{foreign_code}' thuộc doanh nghiệp khác ({profile.workspace_id}), "
                             f"không thuộc workspace '{ctx.workspace_id}'."
                         ),
                         suggestion="Không tiết lộ mã đơn hoặc dữ liệu của doanh nghiệp khác.",
@@ -1883,97 +1927,122 @@ def run_review_loop(
     current_draft = ctx.draft
     total_latency_ms = 0.0
 
-    for round_idx in range(max_rounds + 1):
-        t0 = time.perf_counter()
-        round_ctx = ctx.model_copy(update={"draft": current_draft})
-        token = _ACTIVE_REVIEW_CONFIG.set(config)
-        try:
-            review = reviewer.review_context(round_ctx)
-        finally:
-            _ACTIVE_REVIEW_CONFIG.reset(token)
-        elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
-        total_latency_ms = round(total_latency_ms + elapsed_ms, 3)
+    profiles_token = _ACTIVE_CROSS_WORKSPACE_PROFILES.set({})
+    try:
+        for round_idx in range(max_rounds + 1):
+            t0 = time.perf_counter()
+            round_ctx = ctx.model_copy(update={"draft": current_draft})
+            token = _ACTIVE_REVIEW_CONFIG.set(config)
+            try:
+                review = reviewer.review_context(round_ctx)
+            finally:
+                _ACTIVE_REVIEW_CONFIG.reset(token)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
+            total_latency_ms = round(total_latency_ms + elapsed_ms, 3)
 
-        if review.verdict == "approve":
-            rounds.append(
-                CoordinationRound(
-                    round_index=round_idx,
-                    draft=current_draft,
-                    review=review,
-                    reviewer_latency_ms=elapsed_ms,
-                    revised_draft=None,
+            if review.verdict == "approve":
+                rounds.append(
+                    CoordinationRound(
+                        round_index=round_idx,
+                        draft=current_draft,
+                        review=review,
+                        reviewer_latency_ms=elapsed_ms,
+                        revised_draft=None,
+                    )
                 )
-            )
-            return CoordinationTrace(
-                reviewer_role=reviewer.permissions.role,
-                read_only_enforced=True,
-                max_rounds=max_rounds,
-                rounds_used=round_idx,
-                rounds=rounds,
-                final_verdict="approve",
-                final_reply=current_draft,
-                used_fallback=False,
-                total_reviewer_latency_ms=total_latency_ms,
-            )
-
-        if review.verdict == "block" or round_idx >= max_rounds:
-            rounds.append(
-                CoordinationRound(
-                    round_index=round_idx,
-                    draft=current_draft,
-                    review=review,
-                    reviewer_latency_ms=elapsed_ms,
-                    revised_draft=None,
+                return CoordinationTrace(
+                    reviewer_role=reviewer.permissions.role,
+                    read_only_enforced=True,
+                    max_rounds=max_rounds,
+                    rounds_used=round_idx,
+                    rounds=rounds,
+                    final_verdict="approve",
+                    final_reply=current_draft,
+                    used_fallback=False,
+                    total_reviewer_latency_ms=total_latency_ms,
                 )
-            )
-            return CoordinationTrace(
-                reviewer_role=reviewer.permissions.role,
-                read_only_enforced=True,
-                max_rounds=max_rounds,
-                rounds_used=round_idx,
-                rounds=rounds,
-                final_verdict="block",
-                final_reply=fallback_reply,
-                used_fallback=True,
-                total_reviewer_latency_ms=total_latency_ms,
-            )
 
-        t_rev = time.perf_counter()
-        try:
-            next_draft = active_reviser(current_draft, review, round_idx + 1)
-        except RevisionError as exc:
+            if review.verdict == "block" or round_idx >= max_rounds:
+                rounds.append(
+                    CoordinationRound(
+                        round_index=round_idx,
+                        draft=current_draft,
+                        review=review,
+                        reviewer_latency_ms=elapsed_ms,
+                        revised_draft=None,
+                    )
+                )
+                return CoordinationTrace(
+                    reviewer_role=reviewer.permissions.role,
+                    read_only_enforced=True,
+                    max_rounds=max_rounds,
+                    rounds_used=round_idx,
+                    rounds=rounds,
+                    final_verdict="block",
+                    final_reply=fallback_reply,
+                    used_fallback=True,
+                    total_reviewer_latency_ms=total_latency_ms,
+                )
+
+            t_rev = time.perf_counter()
+            try:
+                next_draft = active_reviser(current_draft, review, round_idx + 1)
+            except RevisionError as exc:
+                rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
+                total_latency_ms = round(total_latency_ms + rev_ms, 3)
+                logger.warning("UC-08 revision failed, escalating to safe fallback: %s", exc)
+                rounds.append(
+                    CoordinationRound(
+                        round_index=round_idx,
+                        draft=current_draft,
+                        review=review,
+                        reviewer_latency_ms=elapsed_ms,
+                        revised_draft=None,
+                    )
+                )
+                return CoordinationTrace(
+                    reviewer_role=reviewer.permissions.role,
+                    read_only_enforced=True,
+                    max_rounds=max_rounds,
+                    rounds_used=round_idx,
+                    rounds=rounds,
+                    final_verdict="block",
+                    final_reply=fallback_reply,
+                    used_fallback=True,
+                    integrity_failed=isinstance(exc, RevisionIntegrityError),
+                    fallback_reason=str(exc),
+                    total_reviewer_latency_ms=total_latency_ms,
+                )
             rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
             total_latency_ms = round(total_latency_ms + rev_ms, 3)
-            logger.warning("UC-08 revision failed, escalating to safe fallback: %s", exc)
-            rounds.append(
-                CoordinationRound(
-                    round_index=round_idx,
-                    draft=current_draft,
-                    review=review,
-                    reviewer_latency_ms=elapsed_ms,
-                    revised_draft=None,
-                )
-            )
-            return CoordinationTrace(
-                reviewer_role=reviewer.permissions.role,
-                read_only_enforced=True,
-                max_rounds=max_rounds,
-                rounds_used=round_idx,
-                rounds=rounds,
-                final_verdict="block",
-                final_reply=fallback_reply,
-                used_fallback=True,
-                integrity_failed=isinstance(exc, RevisionIntegrityError),
-                fallback_reason=str(exc),
-                total_reviewer_latency_ms=total_latency_ms,
-            )
-        rev_ms = round((time.perf_counter() - t_rev) * 1000, 3)
-        total_latency_ms = round(total_latency_ms + rev_ms, 3)
 
-        integrity_errors = validate_revision_integrity(ctx.draft, next_draft, round_ctx, review=review)
-        if integrity_errors:
-            reason = "; ".join(integrity_errors)
-            logger.warning("UC-08 post-edit integrity check rejected revision: %s", reason)
+            integrity_errors = validate_revision_integrity(ctx.draft, next_draft, round_ctx, review=review)
+            if integrity_errors:
+                reason = "; ".join(integrity_errors)
+                logger.warning("UC-08 post-edit integrity check rejected revision: %s", reason)
+                rounds.append(
+                    CoordinationRound(
+                        round_index=round_idx,
+                        draft=current_draft,
+                        review=review,
+                        reviewer_latency_ms=elapsed_ms,
+                        revised_draft=next_draft,
+                    )
+                )
+                return CoordinationTrace(
+                    reviewer_role=reviewer.permissions.role,
+                    read_only_enforced=True,
+                    max_rounds=max_rounds,
+                    rounds_used=round_idx + 1,
+                    rounds=rounds,
+                    final_verdict="block",
+                    final_reply=fallback_reply,
+                    used_fallback=True,
+                    integrity_failed=True,
+                    fallback_reason=f"post-edit integrity failed: {reason}",
+                    total_reviewer_latency_ms=total_latency_ms,
+                )
+
             rounds.append(
                 CoordinationRound(
                     round_index=round_idx,
@@ -1983,30 +2052,9 @@ def run_review_loop(
                     revised_draft=next_draft,
                 )
             )
-            return CoordinationTrace(
-                reviewer_role=reviewer.permissions.role,
-                read_only_enforced=True,
-                max_rounds=max_rounds,
-                rounds_used=round_idx + 1,
-                rounds=rounds,
-                final_verdict="block",
-                final_reply=fallback_reply,
-                used_fallback=True,
-                integrity_failed=True,
-                fallback_reason=f"post-edit integrity failed: {reason}",
-                total_reviewer_latency_ms=total_latency_ms,
-            )
-
-        rounds.append(
-            CoordinationRound(
-                round_index=round_idx,
-                draft=current_draft,
-                review=review,
-                reviewer_latency_ms=elapsed_ms,
-                revised_draft=next_draft,
-            )
-        )
-        current_draft = next_draft
+            current_draft = next_draft
+    finally:
+        _ACTIVE_CROSS_WORKSPACE_PROFILES.reset(profiles_token)
 
     return CoordinationTrace(
         reviewer_role=reviewer.permissions.role,
