@@ -5,6 +5,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
+from observability.langfuse_client import create_langfuse_handler
 from observability.tracer import (
     HelpdeskTraceCallbackHandler,
     create_langsmith_tracer,
@@ -95,9 +96,10 @@ def create_traced_config(
     Construct a standardized RunnableConfig for LangGraph .invoke() or .stream().
 
     Enables:
-    - Unique run_id (UUIDv4) linked to conversation_id and workspace_id.
+    - Deterministic run UUID linked to conversation_id, workspace_id, and raw run_id.
     - Local JSONL Trace logging partitioned by workspace_id.
-    - LangSmith Cloud Tracing with client-side PII masking (if configured).
+    - Langfuse SDK v3 tracing with client-side PII masking (when LANGFUSE_ENABLED=true).
+    - Legacy LangSmith tracing fallback (deprecated, when LANGCHAIN_TRACING_V2=true).
     """
     resolved_run_id = run_id or str(uuid.uuid4())
     resolved_ws = workspace_id or "default"
@@ -114,7 +116,15 @@ def create_traced_config(
 
     callbacks: list[Any] = [local_handler]
 
-    # Optional LangSmith Tracer (Dual-Tracing) — must remain offline-safe
+    # Native Langfuse SDK v3 CallbackHandler (Dual-Tracing) — must remain offline-safe
+    try:
+        langfuse_handler = create_langfuse_handler()
+    except Exception:  # noqa: BLE001 - external tracer errors must never break local execution
+        langfuse_handler = None
+    if langfuse_handler is not None:
+        callbacks.append(langfuse_handler)
+
+    # Deprecated LangSmith Tracer fallback — must remain offline-safe
     try:
         langsmith_tracer = create_langsmith_tracer(workspace_id=resolved_ws)
     except Exception:  # noqa: BLE001 - external tracer errors must never break local execution
@@ -125,14 +135,19 @@ def create_traced_config(
     if extra_callbacks:
         callbacks.extend(extra_callbacks)
 
-    # Standard LangGraph metadata & configuration
+    tags = [f"ws:{resolved_ws}", f"conv:{resolved_conv}"]
+
+    # Standard LangGraph metadata & Langfuse SDK v3 trace attributes
     metadata: dict[str, Any] = {
         "workspace_id": resolved_ws,
         "conversation_id": resolved_conv,
         "run_id": resolved_run_id,
+        "langfuse_session_id": resolved_conv,
+        "langfuse_tags": list(tags),
     }
     if user_id:
         metadata["user_id"] = user_id
+        metadata["langfuse_user_id"] = user_id
     if extra_metadata:
         metadata.update(extra_metadata)
 
@@ -143,7 +158,7 @@ def create_traced_config(
             "workspace_id": resolved_ws,
         },
         "metadata": metadata,
-        "tags": [f"ws:{resolved_ws}", f"conv:{resolved_conv}"],
+        "tags": tags,
         "callbacks": callbacks,
     }
 

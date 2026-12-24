@@ -112,13 +112,14 @@ services:
       CUSTOMER_PROFILE_RETENTION_DAYS: ${CUSTOMER_PROFILE_RETENTION_DAYS:-}
       STAFF_HOURS: ${STAFF_HOURS:-}
 
-      # --- PII and tracing (optional) ---
+      # --- PII and tracing (optional, Langfuse SDK v3) ---
       PII_TRACER_URL: ${PII_TRACER_URL:-}
       PII_TRACER_TIMEOUT: ${PII_TRACER_TIMEOUT:-15}
-      LANGCHAIN_TRACING_V2: ${LANGCHAIN_TRACING_V2:-false}
-      LANGCHAIN_API_KEY: ${LANGCHAIN_API_KEY:-}
-      LANGCHAIN_PROJECT: ${LANGCHAIN_PROJECT:-helpdesk-agent-se373}
-      LANGCHAIN_ENDPOINT: ${LANGCHAIN_ENDPOINT:-https://api.smith.langchain.com}
+      LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      # Deprecated LangSmith variables removed in favor of Langfuse.
 
     volumes:
       - bizcare-data:/app/data

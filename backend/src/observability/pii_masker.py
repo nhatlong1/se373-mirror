@@ -70,10 +70,10 @@ def mask_string(text: str) -> str:
     return sanitized
 
 
-def mask_sensitive_data(data: Any) -> Any:
+def mask_sensitive_data(data: Any, **_: Any) -> Any:
     """
     Recursively sanitize dict, list, tuple, or string data.
-    Designed for use standalone or as hide_inputs/hide_outputs in LangSmith Client.
+    Designed for use standalone, as Langfuse SDK v3 ``mask`` callback, or as hide_inputs/hide_outputs.
     """
     if isinstance(data, str):
         return mask_string(data)

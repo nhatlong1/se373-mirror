@@ -28,6 +28,12 @@ from core.rate_limit import (
     RateLimitMiddleware,
     SlidingWindowRateLimiter,
 )
+from observability.langfuse_client import (
+    flush_and_shutdown as flush_and_shutdown_langfuse,
+)
+from observability.langfuse_client import (
+    verify_langfuse_auth,
+)
 from observability.trace_writer import (
     flush_external_trace_clients,
     shutdown_trace_writer,
@@ -64,6 +70,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await knowledge_service.startup()
     try:
+        await asyncio.wait_for(asyncio.to_thread(verify_langfuse_auth), timeout=3.0)
+    except Exception as exc:  # noqa: BLE001 - telemetry startup check must never block app boot
+        logger.warning("Langfuse startup verification skipped: %s", type(exc).__name__)
+    try:
         yield
     finally:
         logger.info("Shutting down %s gracefully", settings.app_name)
@@ -71,6 +81,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(shutdown_trace_writer)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Error shutting down trace writer: %s", exc)
+        try:
+            await asyncio.to_thread(flush_and_shutdown_langfuse)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error shutting down Langfuse client: %s", exc)
         try:
             await asyncio.to_thread(flush_external_trace_clients)
         except Exception as exc:  # noqa: BLE001

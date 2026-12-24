@@ -3,6 +3,7 @@ import logging
 import os
 import time
 import uuid
+import warnings
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -708,9 +709,11 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
 def create_langsmith_tracer(workspace_id: str | None = None) -> Any | None:
     """
+    .. deprecated::
+        LangSmith tracing is deprecated in favor of native Langfuse SDK v3 tracing
+        (``observability.langfuse_client.create_langfuse_handler`` with ``LANGFUSE_ENABLED=true``).
+
     Instantiate LangChainTracer with client-side PII masking via security.hook.mask_for_trace.
-    Critical Point 1: Uses Client(hide_inputs=..., hide_outputs=...) routed through the unified
-    security hook (with safe regex fallback) to prevent raw sensitive data leakage.
     Returns None if LangSmith is disabled or unconfigured (graceful offline fallback).
     """
     tracing_v2 = os.getenv("LANGCHAIN_TRACING_V2", "false").lower() == "true"
@@ -718,6 +721,13 @@ def create_langsmith_tracer(workspace_id: str | None = None) -> Any | None:
 
     if not tracing_v2 or not api_key:
         return None
+
+    warnings.warn(
+        "create_langsmith_tracer is deprecated; migrate to Langfuse SDK v3 tracing "
+        "(LANGFUSE_ENABLED=true, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_HOST).",
+        DeprecationWarning,
+        stacklevel=2,
+    )
 
     try:
         from langchain_core.tracers import LangChainTracer
