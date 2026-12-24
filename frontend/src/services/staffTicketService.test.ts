@@ -63,4 +63,64 @@ describe("StaffTicketService", () => {
       service.listTickets("iron-viet-fitness", {})
     ).rejects.toThrow("Truy cập bị từ chối");
   });
+
+  it("forwards limit and offset query parameters (including offset=0) and returns total", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        tickets: [
+          {
+            ticket_id: "TK-51",
+            workspace_id: "moc-mien-florist",
+            category: "order_problem",
+            priority: "normal",
+            priority_reason: "normal",
+            summary: "Ticket 51",
+            status: "open",
+            status_label: "open",
+            customer_ref: "0912345678",
+            customer_phone: "0912345678",
+            created_at: "2026-01-01T00:00:00+00:00",
+            updated_at: "2026-01-01T00:00:00+00:00",
+          },
+        ],
+        total: 120,
+        limit: 50,
+        offset: 0,
+        counts: { open: 120 },
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const service = new StaffTicketService(false);
+    const firstPage = await service.listTickets("moc-mien-florist", {
+      status: "open",
+      priority: "normal",
+      search: "hoa",
+      limit: 50,
+      offset: 0,
+    });
+
+    expect(firstPage.total).toBe(120);
+    expect(firstPage.tickets).toHaveLength(1);
+    expect(firstPage.counts).toEqual({ open: 120 });
+
+    const [firstUrl] = fetchMock.mock.calls[0];
+    const firstParams = new URL(String(firstUrl), "http://localhost").searchParams;
+    expect(firstParams.get("status")).toBe("open");
+    expect(firstParams.get("priority")).toBe("normal");
+    expect(firstParams.get("search")).toBe("hoa");
+    expect(firstParams.get("limit")).toBe("50");
+    expect(firstParams.get("offset")).toBe("0");
+
+    await service.listTickets("moc-mien-florist", {
+      limit: 50,
+      offset: 50,
+    });
+
+    const [secondUrl] = fetchMock.mock.calls[1];
+    const secondParams = new URL(String(secondUrl), "http://localhost").searchParams;
+    expect(secondParams.get("limit")).toBe("50");
+    expect(secondParams.get("offset")).toBe("50");
+  });
 });
