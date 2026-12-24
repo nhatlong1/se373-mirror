@@ -17,13 +17,16 @@ import os
 import re
 import time
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 
 from core.config import configured_workspaces, load_agent_config, workspace_contacts
 from core.llm import build_chat_model
+from observability.middleware import supports_kwarg
 from schemas.reply_review import (
     CoordinationRound,
     CoordinationTrace,
@@ -78,6 +81,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
         pass
 
 logger = logging.getLogger("bizcare.agents.uc08_reviewer")
+_ACTIVE_REVIEW_CONFIG: ContextVar[RunnableConfig | None] = ContextVar("_ACTIVE_REVIEW_CONFIG", default=None)
 
 MAX_REVISION_ROUNDS = 2
 
@@ -464,6 +468,7 @@ class ReviewerAgent:
         brand_voice: str | None = None,
         verified_info: dict[str, Any] | None = None,
         no_info: bool = False,
+        config: RunnableConfig | None = None,
     ) -> ReplyReview:
         """Inspect `draft` in read-only mode across the 4 check groups and return a `ReplyReview`."""
         assert_readonly_permissions(self.tools, self.permissions)
@@ -478,25 +483,34 @@ class ReviewerAgent:
             rag_chunks=list(rag_chunks or []),
             tool_outputs=list(tool_outputs or []),
             policy=loaded_policy,
-            extracted_policy=extract_policy_rules(ws, loaded_policy, llm=self._llm, session_id=session_id),
+            extracted_policy=extract_policy_rules(
+                ws, loaded_policy, llm=self._llm, session_id=session_id, config=config
+            ),
             brand_voice=loaded_voice,
-            extracted_brand_voice=extract_brand_voice_rules(ws, loaded_voice, llm=self._llm, session_id=session_id),
+            extracted_brand_voice=extract_brand_voice_rules(
+                ws, loaded_voice, llm=self._llm, session_id=session_id, config=config
+            ),
             verified_info=dict(verified_info or {}),
             no_info=no_info,
         )
-        return self.review_context(ctx)
+        token = _ACTIVE_REVIEW_CONFIG.set(config)
+        try:
+            return self.review_context(ctx)
+        finally:
+            _ACTIVE_REVIEW_CONFIG.reset(token)
 
     def review_context(self, ctx: ReviewContext) -> ReplyReview:
         """Run all 4 inspection groups on `ReviewContext` and build a validated `ReplyReview`."""
+        config = _ACTIVE_REVIEW_CONFIG.get()
         assert_readonly_permissions(self.tools, self.permissions)
         ws = ctx.workspace_id or self.workspace_id
         loaded_policy = ctx.policy if ctx.policy else load_workspace_policy(ws)
         loaded_voice = ctx.brand_voice if ctx.brand_voice else load_workspace_brand_voice(ws)
         extracted_pol = ctx.extracted_policy or extract_policy_rules(
-            ws, loaded_policy, llm=self._llm, session_id=ctx.session_id
+            ws, loaded_policy, llm=self._llm, session_id=ctx.session_id, config=config
         )
         extracted_voice = ctx.extracted_brand_voice or extract_brand_voice_rules(
-            ws, loaded_voice, llm=self._llm, session_id=ctx.session_id
+            ws, loaded_voice, llm=self._llm, session_id=ctx.session_id, config=config
         )
         ctx = ctx.model_copy(
             update={
@@ -524,12 +538,16 @@ class ReviewerAgent:
 
         findings: list[ReviewFinding] = []
         findings.extend(self._check_safety(ctx))
-        findings.extend(self._check_policy(ctx))
+        findings.extend(self._check_policy(ctx, config=config))
         findings.extend(self._check_grounded(ctx))
         findings.extend(self._check_brand_voice(ctx))
 
         if self._llm is not None:
-            llm_findings = self._run_llm_review(ctx)
+            llm_findings = (
+                self._run_llm_review(ctx, config=config)
+                if config is not None and supports_kwarg(self._run_llm_review, "config")
+                else self._run_llm_review(ctx)
+            )
             existing_rules_spans = {(f.rule, f.span) for f in findings}
             for lf in llm_findings:
                 if lf.rule == "safety" and _is_already_masked(lf.span):
@@ -581,7 +599,12 @@ class ReviewerAgent:
     # ------------------------------------------------------------------
     # Group 1: Policy Compliance (`rule = "policy"`)
     # ------------------------------------------------------------------
-    def _check_policy(self, ctx: ReviewContext) -> list[ReviewFinding]:
+    def _check_policy(
+        self,
+        ctx: ReviewContext,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> list[ReviewFinding]:
         draft = ctx.draft
         findings: list[ReviewFinding] = []
         rules: ExtractedPolicyRules = ctx.extracted_policy or extract_policy_rules(
@@ -589,6 +612,7 @@ class ReviewerAgent:
             ctx.policy,
             llm=self._llm,
             session_id=ctx.session_id,
+            config=config,
         )
 
         # 1.1 Reuse platform `find_money_promises` for unauthorized refund/discount/perk promises
@@ -1123,16 +1147,23 @@ class ReviewerAgent:
     # ------------------------------------------------------------------
     # Optional LLM structured review (`.env` ChatOpenAI)
     # ------------------------------------------------------------------
-    def _run_llm_review(self, ctx: ReviewContext) -> list[ReviewFinding]:
+    def _run_llm_review(
+        self,
+        ctx: ReviewContext,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> list[ReviewFinding]:
         if self._llm is None:
             return []
         try:
             structured_llm = self._llm.with_structured_output(ReplyReview)
+            invoke_kwargs = {"config": config} if config is not None else {}
             res = structured_llm.invoke(
                 [
                     SystemMessage(content=REVIEWER_SYSTEM_PROMPT),
                     HumanMessage(content=build_reviewer_user_prompt(ctx)),
-                ]
+                ],
+                **invoke_kwargs,
             )
             if isinstance(res, ReplyReview):
                 return res.findings
@@ -1151,6 +1182,7 @@ def default_reviser(
     ctx: ReviewContext,
     *,
     llm: BaseChatModel | None = None,
+    config: RunnableConfig | None = None,
 ) -> ReviserFn:
     """Create a reviser callback that rewrites `draft` using `ReplyReview.findings`."""
     voice_rules = ctx.extracted_brand_voice or extract_brand_voice_rules(
@@ -1158,6 +1190,7 @@ def default_reviser(
         ctx.brand_voice or None,  # "" (orchestrator default) -> load the workspace's brand_voice.md
         llm=llm,
         session_id=ctx.session_id,
+        config=config,
     )
     polite_words_set = {w.lower() for w in voice_rules.polite_words}
     max_chars = voice_rules.max_chars or 650
@@ -1169,7 +1202,7 @@ def default_reviser(
         prompt_voice = (
             voice_rules
             if voice_rules.polite_words or voice_rules.forbidden_phrases
-            else extract_brand_voice_rules(ctx.workspace_id, voice_md)
+            else extract_brand_voice_rules(ctx.workspace_id, voice_md, config=config)
         )
         updated_ctx = ctx.model_copy(
             update={
@@ -1180,12 +1213,11 @@ def default_reviser(
         )
         if llm is not None:
             try:
-                ai_msg = llm.invoke(
-                    [
-                        SystemMessage(content=REVISION_SYSTEM_PROMPT),
-                        HumanMessage(content=build_revision_prompt(updated_ctx, review)),
-                    ]
-                )
+                rev_msgs = [
+                    SystemMessage(content=REVISION_SYSTEM_PROMPT),
+                    HumanMessage(content=build_revision_prompt(updated_ctx, review)),
+                ]
+                ai_msg = llm.invoke(rev_msgs, config=config) if config is not None else llm.invoke(rev_msgs)
                 content = str(getattr(ai_msg, "content", "") or "").strip()
                 if content:
                     return content
@@ -1273,10 +1305,11 @@ def run_review_loop(
     llm: BaseChatModel | None = None,
     max_rounds: int = MAX_REVISION_ROUNDS,
     fallback_reply: str = SAFE_FALLBACK_REPLY,
+    config: RunnableConfig | None = None,
 ) -> CoordinationTrace:
     """Execute the multi-agent Generator-Critic verification loop (max `max_rounds = 2` revisions)."""
     assert_readonly_permissions(reviewer.tools, reviewer.permissions)
-    active_reviser = reviser or default_reviser(ctx, llm=llm)
+    active_reviser = reviser or default_reviser(ctx, llm=llm, config=config)
     rounds: list[CoordinationRound] = []
     current_draft = ctx.draft
     total_latency_ms = 0.0
@@ -1284,7 +1317,11 @@ def run_review_loop(
     for round_idx in range(max_rounds + 1):
         t0 = time.perf_counter()
         round_ctx = ctx.model_copy(update={"draft": current_draft})
-        review = reviewer.review_context(round_ctx)
+        token = _ACTIVE_REVIEW_CONFIG.set(config)
+        try:
+            review = reviewer.review_context(round_ctx)
+        finally:
+            _ACTIVE_REVIEW_CONFIG.reset(token)
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
         total_latency_ms = round(total_latency_ms + elapsed_ms, 3)
 

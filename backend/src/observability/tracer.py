@@ -3,7 +3,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -85,6 +85,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.nodes_executed: list[dict[str, Any]] = []
         self.tool_calls: list[dict[str, Any]] = []
         self.llm_errors: list[dict[str, Any]] = []
+        self.embedding_calls: list[dict[str, Any]] = []
         self.rag_retrieval: dict[str, Any] | None = None
         self.coordination_trace: list[dict[str, Any]] = []
         self.confirmations: list[dict[str, Any]] = []
@@ -114,8 +115,11 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
     def record_retrieval(
         self,
         query: str,
-        documents: list[dict[str, Any] | Document],
+        documents: Sequence[dict[str, Any] | Document],
         latency_ms: float | None = None,
+        *,
+        status: str = "success",
+        error: BaseException | str | None = None,
     ) -> None:
         """
         Explicit helper for recording knowledge retrieval / RAG citations (UC-02 / K3).
@@ -154,6 +158,36 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         }
         if latency_ms is not None:
             self.rag_retrieval["latency_ms"] = round(latency_ms, 2)
+        if status != "success":
+            self.rag_retrieval["status"] = status
+        if error is not None:
+            self.rag_retrieval["error"] = self._sanitize_error(error)
+
+    def record_embedding(
+        self,
+        operation: str,
+        *,
+        batch_size: int,
+        latency_ms: float,
+        status: str = "success",
+        model_name: str | None = None,
+        error: BaseException | str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a non-LangChain embedding operation with masked metadata and sanitized errors."""
+        event: dict[str, Any] = {
+            "operation": operation,
+            "batch_size": batch_size,
+            "latency_ms": round(latency_ms, 2),
+            "status": status,
+        }
+        if model_name:
+            event["model_name"] = model_name
+        if error is not None:
+            event["error"] = self._sanitize_error(error)
+        if metadata:
+            event["metadata"] = mask_sensitive_data(metadata)
+        self.embedding_calls.append(event)
 
     def record_agent_coordination(
         self,
@@ -223,7 +257,7 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         run_id_str = str(run_id)
-        if parent_run_id is None:
+        if parent_run_id is None and self.root_run_id is None:
             self.root_run_id = run_id_str
             # Capture initial user input from graph inputs
             if isinstance(inputs, dict):
@@ -300,7 +334,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     self.intent_classification = mask_sensitive_data(outputs["intent_result"])
 
         # Finalize trace when root graph concludes
-        if parent_run_id is None or run_id_str == self.root_run_id:
+        if (self.root_run_id is not None and run_id_str == self.root_run_id) or (
+            self.root_run_id is None and parent_run_id is None
+        ):
             self._finalize_and_save(status="success")
 
     def on_chain_error(
@@ -325,7 +361,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                 }
             )
 
-        if parent_run_id is None or run_id_str == self.root_run_id:
+        if (self.root_run_id is not None and run_id_str == self.root_run_id) or (
+            self.root_run_id is None and parent_run_id is None
+        ):
             self._finalize_and_save(status="error", error_message=masked_error)
 
     def on_tool_start(
@@ -608,6 +646,9 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
 
         if self.llm_errors:
             trace_record["llm_errors"] = self.llm_errors
+
+        if self.embedding_calls:
+            trace_record["embedding_calls"] = self.embedding_calls
 
         if self.rag_retrieval is not None:
             trace_record["retrieval"] = self.rag_retrieval

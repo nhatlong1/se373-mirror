@@ -23,10 +23,12 @@ import time
 from functools import lru_cache
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import ValidationError
 
 from core.config import load_agent_config, load_brand_voice
 from core.llm import build_chat_model
+from observability.middleware import get_trace_handler, propagate_config, supports_kwarg
 from services.knowledge.citation import (
     CitationVerifier,
     CitedAnswerDraft,
@@ -197,6 +199,8 @@ class FaqAgent:
         history: list[str],
         sources: list[tuple[int, str, str, str]],
         problems: str,
+        *,
+        config: RunnableConfig | None = None,
     ) -> CitedAnswerDraft | None:
         messages = [
             (
@@ -214,12 +218,19 @@ class FaqAgent:
             ),
         ]
         try:
-            out = self.structured.invoke(messages)
+            if config is not None and supports_kwarg(self.structured.invoke, "config"):
+                out = self.structured.invoke(messages, config=config)
+            else:
+                out = self.structured.invoke(messages)
         except ValidationError as exc:
             # The proxy/model wrapped the JSON in a markdown fence. Retry once without the
             # structured-output response_format so we can strip the fence ourselves.
             logger.warning("UC-02 structured draft unparseable (%s); retrying with raw JSON", exc)
-            raw = self._llm.invoke([*messages, ("human", RAW_JSON_INSTRUCTION)])
+            raw_msgs = [*messages, ("human", RAW_JSON_INSTRUCTION)]
+            if config is not None and supports_kwarg(self._llm.invoke, "config"):
+                raw = self._llm.invoke(raw_msgs, config=config)
+            else:
+                raw = self._llm.invoke(raw_msgs)
             content = getattr(raw, "content", raw)
             if not isinstance(content, str):
                 raise exc
@@ -228,14 +239,22 @@ class FaqAgent:
             out = CitedAnswerDraft.model_validate(out)
         return out
 
-    def _draft_with_retry(self, question, history, sources, problems) -> CitedAnswerDraft | None:
+    def _draft_with_retry(
+        self,
+        question,
+        history,
+        sources,
+        problems,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> CitedAnswerDraft | None:
         """Transient errors (network, proxy, slow library loading) are retried exactly once;
         only a second failure returns 'no information yet'."""
         try:
-            return self._draft(question, history, sources, problems)
+            return self._draft(question, history, sources, problems, config=config)
         except Exception as exc:  # noqa: BLE001
             logger.warning("UC-02 LLM call failed (%s), retrying once", exc)
-            return self._draft(question, history, sources, problems)
+            return self._draft(question, history, sources, problems, config=config)
 
     def _result(self, reply: str, retrieved: list[dict[str, Any]], **meta: Any) -> dict[str, Any]:
         return {
@@ -247,12 +266,23 @@ class FaqAgent:
         }
 
     # ------------------------------------------------------------------ main
-    def answer(self, question: str, history: list[str] | None = None) -> dict[str, Any]:
+    def answer(
+        self,
+        question: str,
+        history: list[str] | None = None,
+        *,
+        config: RunnableConfig | None = None,
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
         history = list(history or [])
+        child_config = propagate_config(config)
+        trace_handler = get_trace_handler(config)
         query_text = self.build_query(question, history)
         self._last_query = query_text
         if query_text:
+            retriever_kwargs: dict[str, Any] = {}
+            if trace_handler is not None and supports_kwarg(self.retriever.query, "trace_callback"):
+                retriever_kwargs["trace_callback"] = trace_handler
             query_result = self.retriever.query(
                 workspace_id=self.namespace,
                 query_text=query_text,
@@ -260,6 +290,7 @@ class FaqAgent:
                 relevance_threshold=self.relevance_threshold,
                 coalesce=self.coalesce,
                 max_chunks_per_doc=self.max_chunks_per_doc,
+                **retriever_kwargs,
             )
             hits = query_result.chunks
         else:
@@ -298,7 +329,7 @@ class FaqAgent:
         problems = ""
         for attempt in range(1, self.max_attempts + 1):
             try:
-                draft = self._draft_with_retry(question, history, sources, problems)
+                draft = self._draft_with_retry(question, history, sources, problems, config=child_config)
             except Exception as exc:  # noqa: BLE001 - do not fabricate an answer when the LLM fails
                 logger.warning("UC-02 LLM failed: %s", exc)
                 return no_info("llm_error", flagged=flagged, attempts=attempt)

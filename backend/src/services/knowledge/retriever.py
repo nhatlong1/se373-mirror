@@ -9,6 +9,8 @@ import numpy as np
 from pydantic import ValidationError
 
 from core.config import load_agent_config
+from observability.middleware import get_trace_handler, supports_kwarg
+from observability.pii_masker import mask_sensitive_data
 from security import mask_for_log
 from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.embedder import KnowledgeEmbedder
@@ -23,6 +25,55 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PREFETCH_LIMIT: int = 50
 DEFAULT_MAX_CHUNKS_PER_DOC: int = 2
+
+
+def _emit_retrieval_trace(
+    trace_callback: Any,
+    *,
+    query: str,
+    chunks: Sequence[RetrievedChunk],
+    latency_ms: float,
+    status: str = "success",
+    error: BaseException | str | None = None,
+) -> None:
+    """Emit structured retrieval telemetry to a HelpdeskTraceCallbackHandler, RunnableConfig, or callable hook."""
+    if trace_callback is None:
+        return
+    docs = [
+        {
+            "doc_id": chunk.chunk_metadata.doc_id,
+            "title": chunk.chunk_metadata.title,
+            "source_url": "",
+            "section": chunk.chunk_metadata.location,
+            "chunk_text": chunk.chunk_metadata.page_content,
+            "score": round(chunk.similarity, 4),
+        }
+        for chunk in chunks
+    ]
+    try:
+        handler = get_trace_handler(trace_callback)
+        if handler is not None:
+            handler.record_retrieval(
+                query=query,
+                documents=docs,
+                latency_ms=latency_ms,
+                status=status,
+                error=error,
+            )
+            return
+        if callable(trace_callback):
+            payload: dict[str, Any] = {
+                "query": mask_sensitive_data(query),
+                "documents_count": len(docs),
+                "documents": mask_sensitive_data(docs),
+                "latency_ms": round(latency_ms, 2),
+                "status": status,
+            }
+            if error is not None:
+                payload["error"] = mask_sensitive_data(str(error))
+            trace_callback(payload)
+    except Exception:  # noqa: BLE001 - trace hooks must never break retrieval calls
+        logger.debug("Retrieval trace callback failed", exc_info=True)
 
 
 def _chunk_version_identity(chunk: RetrievedChunk) -> tuple[str, str | None]:
@@ -275,6 +326,7 @@ class KnowledgeRetriever:
         task: str = "search",
         coalesce: bool = True,
         max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
+        trace_callback: Any = None,
     ) -> KnowledgeQueryResult:
         """Execute a knowledge query using hybrid, dense-only, or sparse-only search.
 
@@ -332,9 +384,12 @@ class KnowledgeRetriever:
         t0 = time.perf_counter()
         try:
             needs_dense_query = method in ("hybrid", "dense") or relevance_threshold > 0.0
-            dense_query_vec: list[float] | None = (
-                self.embedder.embed_query(query_text, task=task) if needs_dense_query else None
-            )
+            dense_query_vec: list[float] | None = None
+            if needs_dense_query:
+                if trace_callback is not None and supports_kwarg(self.embedder.embed_query, "trace_callback"):
+                    dense_query_vec = self.embedder.embed_query(query_text, task=task, trace_callback=trace_callback)
+                else:
+                    dense_query_vec = self.embedder.embed_query(query_text, task=task)
 
             if method == "dense":
                 # dense_query_vec cannot be None when method == "dense" (needs_dense_query is True).
@@ -363,7 +418,16 @@ class KnowledgeRetriever:
                     sparse_vector=sparse_query_vec,
                     prefetch_limit=prefetch_limit,
                 )
-        except Exception:
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_retrieval_trace(
+                trace_callback,
+                query=query_text,
+                chunks=(),
+                latency_ms=elapsed_ms,
+                status="error",
+                error=exc,
+            )
             logger.error(
                 "Knowledge query failed for workspace '%s' (method='%s')",
                 valid_ws,
@@ -409,6 +473,13 @@ class KnowledgeRetriever:
 
         status = QueryStatus.RETRIEVED if final_chunks else QueryStatus.INSUFFICIENT_KNOWLEDGE
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        _emit_retrieval_trace(
+            trace_callback,
+            query=query_text,
+            chunks=final_chunks,
+            latency_ms=elapsed_ms,
+            status="success",
+        )
         logger.debug(
             "Completed knowledge query for workspace '%s' (status=%s, candidates=%d, returned=%d, elapsed_ms=%.1f)",
             valid_ws,

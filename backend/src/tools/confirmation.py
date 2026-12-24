@@ -595,11 +595,14 @@ class ConfirmationGate:
         }
         self.store.save(action)
 
-    def _config(self, ctx: TurnContext) -> dict[str, Any]:
+    def _config(self, ctx: TurnContext, callbacks: Any = None) -> dict[str, Any]:
         thread_id = build_write_gate_thread_id(ctx.workspace_id, ctx.conversation_id)
-        return {"configurable": {"thread_id": thread_id}}
+        cfg: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+        if callbacks:
+            cfg["callbacks"] = callbacks
+        return cfg
 
-    def _resume(self, ctx: TurnContext, verdict: str) -> dict[str, Any]:
+    def _resume(self, ctx: TurnContext, verdict: str, *, callbacks: Any = None) -> dict[str, Any]:
         # Giá trị resume được LangGraph lưu vào checkpoint nên tin nhắn phải che trước.
         decision = {
             "verdict": verdict,
@@ -607,7 +610,7 @@ class ConfirmationGate:
             "run_id": ctx.run_id,
             "customer_message": _mask_message(ctx.customer_message),
         }
-        return self._graph.invoke(Command(resume=decision), self._config(ctx), durability="sync")
+        return self._graph.invoke(Command(resume=decision), self._config(ctx, callbacks=callbacks), durability="sync")
 
     def _paused(self, ctx: TurnContext) -> tuple[PendingAction, dict | None] | None:
         """The proposal paused waiting for the customer + its raw part (None if the sealed data cannot be opened)."""
@@ -626,14 +629,14 @@ class ConfirmationGate:
         return request is None or self._clock() - action.proposed_at > self.ttl
 
     # ------------------------------------------------------------------ dùng từ ToolService
-    def pending(self, ctx: TurnContext) -> PendingWrite | None:
+    def pending(self, ctx: TurnContext, *, callbacks: Any = None) -> PendingWrite | None:
         """The conversation's pending write. If it has expired it is closed and treated as absent."""
         paused = self._paused(ctx)
         if paused is None:
             return None
         action, request = paused
         if self._is_stale(action, request):
-            self._resume(ctx, "expired")
+            self._resume(ctx, "expired", callbacks=callbacks)
             return None
         return PendingWrite(action, request["args"], request["summary"])
 
@@ -644,6 +647,8 @@ class ConfirmationGate:
         args: dict[str, Any],
         summary: str,
         preview: Any,
+        *,
+        callbacks: Any = None,
     ) -> PendingWrite:
         """Store the proposal, then let the graph run to the stop point. A new proposal replaces the pending one."""
         paused = self._paused(ctx)
@@ -670,14 +675,14 @@ class ConfirmationGate:
                 "decision": None,
                 "sealed_result": None,
             },
-            self._config(ctx),
+            self._config(ctx, callbacks=callbacks),
             durability="sync",
         )
         return PendingWrite(action, args, summary)
 
-    def answer(self, ctx: TurnContext) -> ReplyOutcome | None:
+    def answer(self, ctx: TurnContext, *, callbacks: Any = None) -> ReplyOutcome | None:
         """Handle the customer's message before the LLM runs. None: no write is pending."""
-        recovered = self._recover(ctx)
+        recovered = self._recover(ctx, callbacks=callbacks)
         if recovered is not None:
             return recovered
         paused = self._paused(ctx)
@@ -685,12 +690,12 @@ class ConfirmationGate:
             return None
         action, request = paused
         if self._is_stale(action, request):
-            self._resume(ctx, "expired")
+            self._resume(ctx, "expired", callbacks=callbacks)
             return self._closed("expired", action, "expired", PROPOSAL_EXPIRED)
         verdict = classify_confirmation(ctx.customer_message, action.tool_name)
         if verdict == "unclear":  # không resume: graph vẫn dừng đúng chỗ, sẽ hỏi lại khách
             return ReplyOutcome("unclear", action, summary=request["summary"])
-        values = self._resume(ctx, verdict)
+        values = self._resume(ctx, verdict, callbacks=callbacks)
         if verdict == "reject":
             return self._closed("reject", action, "declined", PROPOSAL_DECLINED)
         return self._finished("confirm", action.action_id, values, request["args"])
@@ -701,9 +706,9 @@ class ConfirmationGate:
         result = tool_result(status, message, confirmation=closed.trace_info())
         return ReplyOutcome(verdict, closed, result=result)
 
-    def _recover(self, ctx: TurnContext) -> ReplyOutcome | None:
+    def _recover(self, ctx: TurnContext, *, callbacks: Any = None) -> ReplyOutcome | None:
         """The previous turn died inside execute_write: let the graph finish; lock 2 prevents a second write."""
-        config = self._config(ctx)
+        config = self._config(ctx, callbacks=callbacks)
         if "execute_write" not in self._graph.get_state(config).next:
             return None
         values = self._graph.invoke(None, config, durability="sync")

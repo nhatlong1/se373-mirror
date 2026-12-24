@@ -1,4 +1,6 @@
+import inspect
 import uuid
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
@@ -9,6 +11,76 @@ from observability.tracer import (
 )
 
 
+def _to_run_uuid(run_id: str) -> uuid.UUID:
+    """Convert any string run_id to a deterministic UUID for LangChain RunnableConfig."""
+    try:
+        return uuid.UUID(run_id)
+    except ValueError:
+        return uuid.uuid5(uuid.NAMESPACE_URL, f"bizcare:{run_id}")
+
+
+def extract_callbacks(config: Mapping[str, Any] | Any | None) -> list[Any]:
+    """Return a flat list of callback handlers from a RunnableConfig, CallbackManager, or list."""
+    if config is None:
+        return []
+    raw = config.get("callbacks") if isinstance(config, Mapping) else config
+    if raw is None:
+        return []
+    if isinstance(raw, list | tuple):
+        return list(raw)
+    handlers = getattr(raw, "handlers", None)
+    if isinstance(handlers, list | tuple):
+        return list(handlers)
+    return [raw]
+
+
+def get_trace_handler(config: Mapping[str, Any] | Any | None) -> HelpdeskTraceCallbackHandler | None:
+    """Find the active HelpdeskTraceCallbackHandler in a RunnableConfig or callback collection."""
+    if isinstance(config, HelpdeskTraceCallbackHandler):
+        return config
+    for cb in extract_callbacks(config):
+        if isinstance(cb, HelpdeskTraceCallbackHandler):
+            return cb
+    return None
+
+
+def propagate_config(
+    config: RunnableConfig | Mapping[str, Any] | None,
+    *,
+    configurable: dict[str, Any] | None = None,
+) -> RunnableConfig | None:
+    """Create a child RunnableConfig carrying callbacks, tags, and metadata without colliding on run_id/thread_id."""
+    if config is None:
+        return None
+    child: RunnableConfig = {}
+    if config.get("callbacks") is not None:
+        child["callbacks"] = config["callbacks"]
+    if config.get("tags") is not None:
+        child["tags"] = list(config["tags"])
+    if config.get("metadata") is not None:
+        child["metadata"] = dict(config["metadata"])
+    if configurable is not None:
+        child["configurable"] = dict(configurable)
+    return child
+
+
+def supports_kwarg(fn: Callable[..., Any], kwarg_name: str, *, allow_var_keyword: bool = False) -> bool:
+    """Return True if `fn` explicitly accepts `kwarg_name` as a keyword argument."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if allow_var_keyword and param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == kwarg_name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
 def create_traced_config(
     workspace_id: str,
     conversation_id: str,
@@ -17,6 +89,7 @@ def create_traced_config(
     base_dir: str | None = None,
     extra_callbacks: list[Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
+    thread_id: str | None = None,
 ) -> RunnableConfig:
     """
     Construct a standardized RunnableConfig for LangGraph .invoke() or .stream().
@@ -29,6 +102,7 @@ def create_traced_config(
     resolved_run_id = run_id or str(uuid.uuid4())
     resolved_ws = workspace_id or "default"
     resolved_conv = conversation_id or "default"
+    resolved_thread = thread_id or resolved_conv
 
     # Local JSONL Tracing Callback Handler (Always enabled)
     local_handler = HelpdeskTraceCallbackHandler(
@@ -40,8 +114,11 @@ def create_traced_config(
 
     callbacks: list[Any] = [local_handler]
 
-    # Optional LangSmith Tracer (Dual-Tracing)
-    langsmith_tracer = create_langsmith_tracer(workspace_id=resolved_ws)
+    # Optional LangSmith Tracer (Dual-Tracing) — must remain offline-safe
+    try:
+        langsmith_tracer = create_langsmith_tracer(workspace_id=resolved_ws)
+    except Exception:  # noqa: BLE001 - external tracer errors must never break local execution
+        langsmith_tracer = None
     if langsmith_tracer:
         callbacks.append(langsmith_tracer)
 
@@ -60,9 +137,9 @@ def create_traced_config(
         metadata.update(extra_metadata)
 
     config: RunnableConfig = {
-        "run_id": uuid.UUID(resolved_run_id),
+        "run_id": _to_run_uuid(resolved_run_id),
         "configurable": {
-            "thread_id": resolved_conv,
+            "thread_id": resolved_thread,
             "workspace_id": resolved_ws,
         },
         "metadata": metadata,

@@ -10,6 +10,8 @@ so it can fix them or ask the customer.
 
 from __future__ import annotations
 
+from typing import Any
+
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel
 
@@ -42,8 +44,17 @@ UC03_TOOLS = (
 )
 
 
-def _tool(ctx: TurnContext, service: ToolService, endpoint: Endpoint, schema: type[BaseModel]) -> BaseTool:
+def _tool(
+    ctx: TurnContext,
+    service: ToolService,
+    endpoint: Endpoint,
+    schema: type[BaseModel],
+    *,
+    callbacks: Any = None,
+) -> BaseTool:
     def run(**kwargs) -> dict:
+        if callbacks is not None:
+            return service.run(ctx, endpoint, schema.model_validate(kwargs), callbacks=callbacks).dump()
         return service.run(ctx, endpoint, schema.model_validate(kwargs)).dump()
 
     return StructuredTool.from_function(
@@ -55,9 +66,9 @@ def _tool(ctx: TurnContext, service: ToolService, endpoint: Endpoint, schema: ty
     )
 
 
-def build_tools(ctx: TurnContext, service: ToolService) -> list[BaseTool]:
+def build_tools(ctx: TurnContext, service: ToolService, *, callbacks: Any = None) -> list[BaseTool]:
     return [
-        _tool(ctx, service, endpoint, service.arg_models[endpoint])
+        _tool(ctx, service, endpoint, service.arg_models[endpoint], callbacks=callbacks)
         for endpoint in UC03_TOOLS
         if endpoint in service.arg_models
     ]

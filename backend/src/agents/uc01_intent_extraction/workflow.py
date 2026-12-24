@@ -20,9 +20,11 @@ import uuid
 from collections.abc import Callable
 from typing import Any, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from core.config import configured_workspaces, load_agent_config
+from observability.middleware import propagate_config, supports_kwarg
 from schemas.ticket import Category, Priority, TicketDraft
 from tools.ticket_rules import SUMMARY_MAX_CHARS
 from tools.workspace import WorkspaceUnavailable, minimal_meta
@@ -178,9 +180,11 @@ class UC01Workflow:
         *,
         history: list[str] | None = None,
         conversation_id: str | None = None,
+        config: RunnableConfig | None = None,
     ) -> dict[str, Any]:
         """Run the whole of UC-01 (classification + execution). `workspace` is required; there is no default."""
-        return self.graph.invoke(self._initial_state(message, workspace, history, conversation_id))
+        invoke_kwargs = {"config": config} if config is not None else {}
+        return self.graph.invoke(self._initial_state(message, workspace, history, conversation_id), **invoke_kwargs)
 
     def classify(
         self,
@@ -189,12 +193,16 @@ class UC01Workflow:
         *,
         history: list[str] | None = None,
         conversation_id: str | None = None,
+        config: RunnableConfig | None = None,
     ) -> dict[str, Any]:
         """Classify only: return `result` (IntentResult as a dict, None on failure), `route`, `plan`.
 
         The `blocked_input` / `failure` branches still return a ready-made `response` to send to the customer.
         """
-        return self.classify_graph.invoke(self._initial_state(message, workspace, history, conversation_id))
+        invoke_kwargs = {"config": config} if config is not None else {}
+        return self.classify_graph.invoke(
+            self._initial_state(message, workspace, history, conversation_id), **invoke_kwargs
+        )
 
     def _initial_state(
         self,
@@ -322,9 +330,13 @@ class UC01Workflow:
             "trace": trace,
         }
 
-    def _classify(self, state: UC01State):
+    def _classify(self, state: UC01State, config: RunnableConfig):
         attempts = state.get("attempts", 0)
         trace = list(state["trace"])
+        child_config = propagate_config(config)
+        clf_kwargs: dict[str, Any] = {}
+        if child_config is not None and supports_kwarg(self.classifier.classify, "config"):
+            clf_kwargs["config"] = child_config
         try:
             out = self.classifier.classify(
                 state["safe_message"],
@@ -332,6 +344,7 @@ class UC01Workflow:
                 history=state.get("history"),
                 previous=state.get("previous_output"),
                 errors=[state["last_error"]] if attempts and state.get("last_error") else None,
+                **clf_kwargs,
             )
         except ClassificationFailure as exc:
             trace_event(

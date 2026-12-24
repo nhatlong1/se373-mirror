@@ -9,6 +9,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import ValidationError
 
 from core.config import load_agent_config
@@ -63,6 +64,7 @@ class IntentClassifier:
         history: list[str] | None = None,
         previous: Any = None,
         errors: list[str] | None = None,
+        config: RunnableConfig | None = None,
     ) -> LLMIntentOutput:
         system = build_system_prompt(profile, self._now)
         user = build_user_message(message, history)
@@ -72,8 +74,9 @@ class IntentClassifier:
                 previous=json.dumps(previous, ensure_ascii=False, default=str),
             )
             user = repair + "\n" + user
+        invoke_kwargs = {"config": config} if config is not None else {}
         try:
-            raw = self.structured.invoke([("system", system), ("human", user)])
+            raw = self.structured.invoke([("system", system), ("human", user)], **invoke_kwargs)
         except (ValidationError, ValueError, TypeError) as exc:
             raise ClassificationFailure(f"model output rejected: {exc}") from exc
         try:

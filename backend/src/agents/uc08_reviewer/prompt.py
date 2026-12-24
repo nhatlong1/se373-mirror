@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import yaml
+from langchain_core.runnables import RunnableConfig
 
 from core.config import (
     BRAND_VOICE_FILE,
@@ -261,6 +262,7 @@ def extract_policy_rules(
     *,
     llm: Any = None,
     session_id: str = "",
+    config: RunnableConfig | None = None,
 ) -> ExtractedPolicyRules:
     """Extract `ExtractedPolicyRules` from `policy.yaml` (via one LLM call when `llm` is available)
     and cache across the session.
@@ -290,11 +292,13 @@ def extract_policy_rules(
             # `/meta` (added by load_workspace_policy) holds no extractable rule: only the policy itself is sent.
             policy_only = {k: v for k, v in pol.items() if k != "workspace_meta"}
             policy_yaml_text = yaml.safe_dump(policy_only, allow_unicode=True, sort_keys=False, width=1000)
+            invoke_kwargs = {"config": config} if config is not None else {}
             extracted = structured_llm.invoke(
                 [
                     SystemMessage(content=POLICY_EXTRACTION_SYSTEM_PROMPT),
                     HumanMessage(content=f"<policy_yaml>\n{policy_yaml_text}</policy_yaml>"),
-                ]
+                ],
+                **invoke_kwargs,
             )
             if isinstance(extracted, dict):
                 extracted = ExtractedPolicyRules.model_validate(extracted)
@@ -397,6 +401,7 @@ def extract_brand_voice_rules(
     *,
     llm: Any = None,
     session_id: str = "",
+    config: RunnableConfig | None = None,
 ) -> ExtractedBrandVoiceRules:
     """Extract `ExtractedBrandVoiceRules` from `brand_voice.md` (via one LLM call when `llm` is available)
     and cache across the session.
@@ -429,11 +434,13 @@ def extract_brand_voice_rules(
             from langchain_core.messages import HumanMessage, SystemMessage
 
             structured_llm = llm.with_structured_output(ExtractedBrandVoiceRules)
+            invoke_kwargs = {"config": config} if config is not None else {}
             extracted = structured_llm.invoke(
                 [
                     SystemMessage(content=BRAND_VOICE_EXTRACTION_SYSTEM_PROMPT),
                     HumanMessage(content=f"<brand_voice_md>\n{md_text.strip()}\n</brand_voice_md>"),
-                ]
+                ],
+                **invoke_kwargs,
             )
             if isinstance(extracted, dict):
                 extracted = ExtractedBrandVoiceRules.model_validate(extracted)
