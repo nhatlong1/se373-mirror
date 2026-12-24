@@ -7,6 +7,7 @@ verbatim quote matching/repair, and numerical grounding verification for RAG con
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any
 
 from services.knowledge.schemas import (
@@ -20,6 +21,34 @@ from services.knowledge.schemas import (
 from utils.text import NUM, nfc, norm_num, numbers, squash, words
 
 CITE_MARK = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
+_DATE = re.compile(
+    r"(?<![\d/.-])(?:"
+    r"(?P<iy>\d{4})-(?P<im>\d\d)-(?P<id>\d\d)"
+    r"|(?P<d>\d{1,2})/(?P<m>\d{1,2})(?:/(?P<y>\d{4}|\d\d))?"
+    r"|(?P<d2>\d{1,2})(?P<s>[.-])(?P<m2>\d{1,2})(?P=s)(?P<y2>\d{4})"
+    r"|(?:ngày\s+(?P<wd>\d{1,2})\s+|(?<!\d\s))tháng\s+(?P<wm>\d{1,2})(?:(?:\s+năm\s+|/)(?P<wy>\d{4}))?"
+    r"|năm\s+(?P<yo>\d{4})"
+    r")(?![\d/-]|\.\d)",
+    re.IGNORECASE,
+)
+
+
+def strip_today(text: str, today: date) -> str:
+    """Replace date expressions in `text` that match `today` with a space."""
+
+    def repl(m: re.Match[str]) -> str:
+        g = m.groupdict()
+        day = g["id"] or g["d"] or g["d2"] or g["wd"]
+        month = g["im"] or g["m"] or g["m2"] or g["wm"]
+        year = g["iy"] or g["y"] or g["y2"] or g["wy"] or g["yo"]
+        same = (
+            (not day or int(day) == today.day)
+            and (not month or int(month) == today.month)
+            and (not year or int(year) in (today.year, today.year % 100))
+        )
+        return " " if same else m[0]
+
+    return _DATE.sub(repl, text)
 
 
 def strip_cite_marks(text: str) -> str:
@@ -105,13 +134,19 @@ def repair_quote(quote: str, answer: str, source_text: str) -> str | None:
     return best
 
 
-def unsupported_numbers(answer: str, supporting_texts: list[str], question: str = "") -> list[str]:
-    """Return figures in `answer` that do not appear in `supporting_texts` or `question`.
+def unsupported_numbers(
+    answer: str,
+    supporting_texts: list[str],
+    question: str = "",
+    current_date: str | None = None,
+) -> list[str]:
+    """Return figures in `answer` that do not appear in `supporting_texts`, `question`, or `current_date`.
 
     Args:
         answer: Answer text whose figures must be grounded.
         supporting_texts: Retrieved chunk texts accepted as evidence.
         question: Original customer question, whose figures are also allowed.
+        current_date: ISO date injected into the prompt; exact date strings matching it are allowed.
 
     Returns:
         Sorted figures present in the answer but absent from the allowed text.
@@ -119,7 +154,13 @@ def unsupported_numbers(answer: str, supporting_texts: list[str], question: str 
     allowed = numbers(question)
     for t in supporting_texts:
         allowed |= numbers(t)
-    return sorted({n for n in NUM.findall(nfc(answer)) if norm_num(n) not in allowed})
+    checked = nfc(answer)
+    if current_date:
+        try:
+            checked = strip_today(checked, date.fromisoformat(current_date.strip()))
+        except ValueError:
+            pass
+    return sorted({n for n in NUM.findall(checked) if norm_num(n) not in allowed})
 
 
 def display_section(title: str, section: str) -> str:
@@ -272,6 +313,7 @@ def verify_draft(
     draft: CitedAnswerDraft,
     by_num: dict[int, tuple[RetrievedChunk, str]],
     question: str = "",
+    current_date: str | None = None,
 ) -> CitationVerificationResult:
     """Verify a structured answer draft against retrieved chunks and numerical grounding rules.
 
@@ -279,6 +321,7 @@ def verify_draft(
         draft: Structured answer draft to verify.
         by_num: Mapping of citation number to retrieved chunk and clean text.
         question: Original customer question, whose figures are also allowed.
+        current_date: ISO date injected into the prompt; exact date strings matching it are allowed.
 
     Returns:
         CitationVerificationResult describing validity, accepted citations,
@@ -286,7 +329,7 @@ def verify_draft(
     """
     answer = strip_cite_marks(draft.answer)
     cites, cited_texts, errors = check_citations(draft, answer, by_num)
-    bad_numbers = unsupported_numbers(answer, cited_texts, question)
+    bad_numbers = unsupported_numbers(answer, cited_texts, question, current_date=current_date)
     if bad_numbers:
         errors.append(f"con số không có trong nguồn được trích: {', '.join(bad_numbers)}")
     return CitationVerificationResult(
@@ -373,6 +416,7 @@ class CitationVerifier:
         draft: CitedAnswerDraft,
         by_num: dict[int, tuple[RetrievedChunk, str]],
         question: str = "",
+        current_date: str | None = None,
     ) -> CitationVerificationResult:
         """Verify a structured answer draft against retrieved chunks.
 
@@ -380,11 +424,12 @@ class CitationVerifier:
             draft: Structured answer draft to verify.
             by_num: Mapping of citation number to retrieved chunk and clean text.
             question: Original customer question, whose figures are also allowed.
+            current_date: ISO date injected into the prompt; exact date strings matching it are allowed.
 
         Returns:
             CitationVerificationResult describing the verification outcome.
         """
-        return verify_draft(draft, by_num, question=question)
+        return verify_draft(draft, by_num, question=question, current_date=current_date)
 
 
 CitationValidator = CitationVerifier

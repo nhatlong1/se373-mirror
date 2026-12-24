@@ -17,6 +17,7 @@ def query(
     task: str = "search",
     coalesce: bool = True,
     max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
+    doc_ids: list[str] | None = None,
 ) -> KnowledgeQueryResult
 ```
 
@@ -30,6 +31,7 @@ def query(
   - `method` must be one of `"hybrid"`, `"dense"`, or `"sparse"`.
   - `max_chunks_per_doc` must be a non-boolean integer greater than or equal to 1.
   - `workspace_id` must conform to standard workspace identifier constraints via `validate_workspace_id`.
+  - `doc_ids` (optional): Normalized via `normalize_doc_ids` (trimmed, blank-dropped, deduplicated preserving order). When supplied, candidates are restricted to matching documents both in Qdrant query filters and defensively after deserialization, while retaining normal dense relevance gating. Supplying an empty or blank-only list short-circuits immediately to `INSUFFICIENT_KNOWLEDGE` with zero embedding or Qdrant calls.
 - Tenant isolation: The target Qdrant collection is derived exclusively as `ws-{workspace_id}`. No cross-workspace queries are permitted. If a collection does not exist, `INSUFFICIENT_KNOWLEDGE` is returned with zero chunks without raising an error.
 
 ## Search method routing (`hybrid`, `dense`, `sparse`)
@@ -77,6 +79,26 @@ Single-version isolation is enforced across both storage and retrieval so a conc
 - **Activate-before-purge cutover**: `IngestionPipeline._index_and_activate` writes disjoint version- and generation-scoped point IDs with `staging=True`, activates the complete new generation via `VectorStore.activate_document_chunks` (`is_staging=False`, `wait=True`), and then purges obsolete versions, prior generations, and orphaned staging points via `VectorStore.delete_stale_chunks`. This eliminates mid-upsert partial exposure and avoids any dark window during replacement, rollback, or same-content reindex.
 - **Retriever-side single-version pinning**: During the brief window between activation and `delete_stale_chunks` (or after an interrupted purge), both versions may temporarily have `is_staging=False`. Before coalescing and `top_k` truncation, `KnowledgeRetriever.query` runs `pin_single_version_per_doc` to pin each `doc_id` to the version identity `(content_sha256, index_generation)` of its highest-ranked passing candidate and discard chunks from any other version of that `doc_id`. `coalesce_retrieved_chunks` enforces the same pinning invariant defensively so contradictory passages from two versions are never merged into one `RetrievedChunk`.
 - **Retraction**: Retracting a document executes `VectorStore.delete_document_chunks`, immediately purging all active and staged points for that `doc_id` from Qdrant.
+
+## Bounded ordered chunk reader (`read_chunks`)
+
+For targeted reading of a known document without dense cosine similarity gating (such as compact CSV price tables for counting or numeric filtering), `KnowledgeRetriever` exposes `read_chunks`:
+
+```python
+def read_chunks(
+    workspace_id: str,
+    doc_id: str,
+    start_chunk: int = 0,
+    limit: int = DEFAULT_READ_CHUNKS_LIMIT,
+) -> ChunkReadResult
+```
+
+- **Default limit and validation**: `DEFAULT_READ_CHUNKS_LIMIT = 10`. Validates `workspace_id` via `validate_workspace_id`. Blank `doc_id`, negative `start_chunk`, or non-positive `limit` short-circuits immediately to an empty `ChunkReadResult` with `total_chunks = 0` and zero Qdrant calls.
+- **No embedding or dense gating**: Does not call `embed_query` or `embed_sparse_query`. Returned `RetrievedChunk` items carry `similarity = 0.0` and sequential zero-based `fused_rank` within the returned slice.
+- **Two-phase bounded fetch**:
+  1. **Metadata-only pin scan**: Calls `VectorStore.scroll_document_chunks(..., with_payload=READ_PIN_PAYLOAD_FIELDS)` fetching only `doc_id`, `content_sha256`, `index_generation`, `version`, `indexed_at`, and `chunk_index` (no `page_content` or vectors). Validates records against `_ChunkPinMetadata`, drops foreign `doc_id` or corrupt entries, and pins globally to the single active version identity `(content_sha256, index_generation)` ordered by `indexed_at` descending (primary, so rollback cutovers `v2 -> v1` with newer `indexed_at` select the rolled-back version), `version` descending (secondary), and `chunk_index` ascending (tertiary). Computes exact `total_chunks` for the pinned version and short-circuits with `chunks = []` if no pinned chunk index falls inside `[start_chunk, start_chunk + limit)`.
+  2. **Bounded full-payload fetch**: Calls `VectorStore.scroll_document_chunks(..., start_chunk=safe_start, end_chunk=safe_start + limit, content_sha256=pinned_sha, index_generation=pinned_gen, with_payload=True)` so full chunk bodies are loaded only for the requested window. Deserializes via `RetrievedChunk.from_record`, defensively enforces `doc_id`, pinned `(content_sha256, index_generation)`, and `chunk_index` range, and returns chunks sorted by `chunk_index` ascending.
+- **Cutover safety and tenant isolation**: Excludes staged points (`is_staging == True`) and restricts lookups exclusively to `ws-{workspace_id}`. During overlapping shrinking or rollback cutovers, Phase 1 prevents trailing chunks of an older version from leaking into out-of-range slices.
 
 ## KnowledgeService integration and HTTP route
 

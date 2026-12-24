@@ -37,7 +37,7 @@ def _extract_text(node) -> str:
 class StructureAwareChunker:
     """Orchestrates structural chunking for Markdown text and tabular data."""
 
-    def __init__(self, max_chunk_chars: int = 4000, table_batch_rows: int = 10) -> None:
+    def __init__(self, max_chunk_chars: int = 4000, table_batch_rows: int = 1000) -> None:
         """Initialize chunking budgets for Markdown and tabular sources.
 
         Args:

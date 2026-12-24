@@ -123,6 +123,56 @@ def test_tabular_csv_char_limit_and_row_cap_guards():
     assert "2,UserB,Short comment" in chunks[1].text
 
 
+def test_tabular_csv_default_consolidates_compact_rows_within_char_budget():
+    """Verify compact CSV tables up to 100 short rows emit a single Tabular Batch by default."""
+    chunker = StructureAwareChunker()
+    assert chunker.table_batch_rows == 1000
+
+    rows = [f"SP{index:03d},San pham {index},{index * 10000}" for index in range(1, 101)]
+    csv_text = "sku,ten_san_pham,gia_vnd\n" + "\n".join(rows) + "\n"
+    assert len(csv_text) < 4000
+
+    chunks = chunker.chunk_tabular_csv(csv_text, section_name="Bang Gia")
+
+    assert len(chunks) == 1
+    assert chunks[0].text.splitlines() == ["sku,ten_san_pham,gia_vnd", *rows]
+
+
+def test_tabular_csv_char_budget_splits_wide_rows_at_boundaries_with_header():
+    """Verify a wide CSV below the row cap still splits on char budget without cutting mid-row."""
+    chunker = StructureAwareChunker()
+    header = "id,description,notes"
+    rows = [f"{index:03d}," + ("x" * 240) + f",note-{index:03d}" for index in range(1, 21)]
+    csv_text = header + "\n" + "\n".join(rows) + "\n"
+    assert len(csv_text) > 4000
+
+    chunks = chunker.chunk_tabular_csv(csv_text, section_name="Wide Table")
+
+    assert len(chunks) > 1
+    collected_rows: list[str] = []
+    for chunk in chunks:
+        lines = chunk.text.splitlines()
+        assert lines[0] == header
+        assert len(lines) >= 2
+        collected_rows.extend(lines[1:])
+    assert collected_rows == rows
+
+
+def test_tabular_xlsx_default_row_cap_preserves_sheet_boundaries():
+    """Verify multi-sheet XLSX inherits the 1000-row default without merging or splitting compact sheets."""
+    chunker = StructureAwareChunker()
+    sheet1_rows = [f"A{index:03d},Sheet one item {index}" for index in range(1, 31)]
+    sheet2_rows = [f"B{index:03d},Sheet two item {index}" for index in range(1, 31)]
+    sheet1_csv = "id,name\n" + "\n".join(sheet1_rows) + "\n"
+    sheet2_csv = "code,label\n" + "\n".join(sheet2_rows) + "\n"
+
+    chunks = chunker.chunk_tabular_xlsx([("Sheet1", sheet1_csv), ("Sheet2", sheet2_csv)])
+
+    assert [chunk.location for chunk in chunks] == ["Sheet1", "Sheet2"]
+    assert chunks[0].text.splitlines() == ["id,name", *sheet1_rows]
+    assert chunks[1].text.splitlines() == ["code,label", *sheet2_rows]
+
+
 def test_markdown_chunking_skips_empty_adjacent_headings(sample_doc_meta):
     """Verify that adjacent headings without body content do not produce empty chunks."""
     chunker = StructureAwareChunker(max_chunk_chars=500)

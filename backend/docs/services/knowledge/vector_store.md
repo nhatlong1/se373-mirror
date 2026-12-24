@@ -178,8 +178,46 @@ def count_points(
 
 #### Query methods: `dense_query`, `sparse_query`, `hybrid_query`
 
-- All retrieval query methods apply `must_not=[FieldCondition(key="is_staging", match=MatchValue(value=True))]` to exclude staged points while keeping legacy points without `is_staging` queryable.
-- `hybrid_query` applies the active-points filter on both dense and sparse `Prefetch` branches as well as the top-level `query_points` call so staged points cannot consume prefetch budget.
+All retrieval query methods accept an optional `doc_ids: list[str] | None = None` filter in addition to `workspace_id` and vector/limit arguments:
+
+- `normalize_doc_ids(doc_ids)`: Trims whitespace, drops blank entries, and deduplicates document identifiers while preserving order.
+- **Empty-list short-circuit**: When `doc_ids` is supplied and normalizes to `[]` (empty or whitespace-only entries), all three methods return `[]` immediately without calling Qdrant `query_points`.
+- **Active-points and `doc_ids` filter**: `_active_points_filter(doc_ids)` always applies `must_not=[FieldCondition(key="is_staging", match=MatchValue(value=True))]` (keeping legacy points without `is_staging` queryable). When normalized `doc_ids` is non-empty, it adds a `must` condition on `doc_id` using `MatchValue` for a single ID or `MatchAny` for multiple IDs.
+- **Prefetch pushdown**: `hybrid_query` attaches the combined active-points and `doc_ids` filter to both dense and sparse `Prefetch` branches as well as the top-level `query_points` `query_filter`, preventing staged or out-of-scope documents from consuming prefetch budget.
+
+#### Method: scroll_document_chunks
+
+```python
+def scroll_document_chunks(
+    self,
+    workspace_id: str,
+    doc_id: str,
+    page_size: int = DEFAULT_SCROLL_PAGE_SIZE,
+    *,
+    start_chunk: int | None = None,
+    end_chunk: int | None = None,
+    content_sha256: str | None = None,
+    index_generation: str | None = None,
+    with_payload: bool | list[str] = True,
+) -> list[models.Record]:
+    """Fetch active vector records belonging to one document in the workspace collection."""
+```
+
+- Parameters:
+  - `workspace_id` (`str`): Tenant workspace identifier (validated via `validate_workspace_id`).
+  - `doc_id` (`str`): Document identifier to fetch (blank returns `[]`).
+  - `page_size` (`int`): Points requested per Qdrant scroll page (`>= 1`, default `DEFAULT_SCROLL_PAGE_SIZE = 256`).
+  - `start_chunk` (`int | None`): Optional inclusive lower bound on `chunk_index` (`>= 0`).
+  - `end_chunk` (`int | None`): Optional exclusive upper bound on `chunk_index`.
+  - `content_sha256` (`str | None`): Optional content hash filter restricting results to one version.
+  - `index_generation` (`str | None`): Optional index generation filter restricting results to one run.
+  - `with_payload` (`bool | list[str]`): `True` for full payloads, `False` for none, or an explicit list of payload field names for lightweight metadata-only scans.
+- Behavior:
+  - Paginates Qdrant `scroll` requests with `with_vectors=False` and excludes staged points (`is_staging == True`).
+  - Pushes `content_sha256`, `index_generation`, and `chunk_index` `models.Range(gte=start_chunk, lt=end_chunk)` filters into the Qdrant `scroll_filter` when supplied.
+  - Returns `[]` without calling Qdrant when `doc_id` is blank, `content_sha256` or `index_generation` is blank, `end_chunk <= 0`, or `end_chunk <= start_chunk`.
+  - Returns `[]` when the workspace collection is absent (HTTP 404 or local `not found` `ValueError`); re-raises unhandled errors (such as HTTP 500).
+  - Raises `ValueError` for invalid `workspace_id`, `page_size < 1`, negative/non-integer `start_chunk`, or non-integer `end_chunk`.
 
 #### Method: get_collection_point_count
 

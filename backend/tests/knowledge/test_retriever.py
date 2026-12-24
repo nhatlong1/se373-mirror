@@ -1089,3 +1089,458 @@ def test_retriever_query_pins_single_version_once_per_query(
     else:
         assert len(result.chunks) == 2
         assert [c.chunk_metadata.chunk_index for c in result.chunks] == [0, 1]
+
+
+def test_chunk_read_result_inherits_base_schema_and_roundtrips_json():
+    """ChunkReadResult inherits BaseSchema and round-trips JSON cleanly."""
+    from services.knowledge.schemas import ChunkReadResult
+
+    assert issubclass(ChunkReadResult, BaseSchema)
+    meta = ChunkMetadata(
+        doc_id="catalog.csv",
+        content_sha256="sha-cat",
+        version=1,
+        title="Product Catalog",
+        doc_type=DocType.CSV,
+        location="Sheet1",
+        heading_path=["Sheet1"],
+        chunk_index=0,
+        chunk_count=2,
+        embedding_model="emb",
+        indexed_at="2026-11-21T00:00:00Z",
+        page_content="sku,price\nA1,100000",
+    )
+    chunk = RetrievedChunk(similarity=0.0, fused_rank=0, chunk_metadata=meta)
+    result = ChunkReadResult(
+        workspace_id="ws-1",
+        doc_id="catalog.csv",
+        start_chunk=0,
+        limit=10,
+        total_chunks=2,
+        chunks=[chunk],
+    )
+    restored = ChunkReadResult.model_validate_json(result.model_dump_json())
+    assert restored == result
+    assert restored.total_chunks == 2
+
+
+@pytest.mark.parametrize("method", ["hybrid", "dense", "sparse"])
+def test_query_with_doc_ids_scopes_candidates_and_keeps_relevance_gating(method):
+    """Passing doc_ids forwards normalized filter to vector_store, defends against leakage, and keeps dense gating."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+    query_vec = [1.0, 0.0] + [0.0] * 766
+    mock_emb.embed_query.return_value = query_vec
+    mock_emb.embed_sparse_query.return_value = SparseVector(indices=[1], values=[1.0])
+
+    # Include an allowed high-similarity point, an allowed low-similarity point, and a leaked disallowed point
+    p_allowed_ok = _make_point("doc-a.csv", [0.9, (1 - 0.81) ** 0.5] + [0.0] * 766, score=0.9)
+    p_allowed_low = _make_point("doc-c.md", [0.2, (1 - 0.04) ** 0.5] + [0.0] * 766, score=0.95)
+    p_leaked = _make_point("doc-other.md", query_vec, score=1.0)
+    mock_vs.hybrid_query.return_value = [p_leaked, p_allowed_ok, p_allowed_low]
+    mock_vs.dense_query.return_value = [p_leaked, p_allowed_ok, p_allowed_low]
+    mock_vs.sparse_query.return_value = [p_leaked, p_allowed_ok, p_allowed_low]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.query(
+        workspace_id="ws-scoped",
+        query_text="giá hoa",
+        top_k=5,
+        relevance_threshold=0.65,
+        prefetch_limit=20,
+        method=method,
+        coalesce=False,
+        doc_ids=[" doc-a.csv ", "doc-c.md", "doc-a.csv"],
+    )
+
+    assert result.status == QueryStatus.RETRIEVED
+    assert [c.chunk_metadata.doc_id for c in result.chunks] == ["doc-a.csv"]
+
+    if method == "hybrid":
+        assert mock_vs.hybrid_query.call_args.kwargs["doc_ids"] == ["doc-a.csv", "doc-c.md"]
+    elif method == "dense":
+        assert mock_vs.dense_query.call_args.kwargs["doc_ids"] == ["doc-a.csv", "doc-c.md"]
+    else:
+        assert mock_vs.sparse_query.call_args.kwargs["doc_ids"] == ["doc-a.csv", "doc-c.md"]
+
+
+def test_query_with_empty_doc_ids_returns_insufficient_knowledge_without_calling_deps():
+    """Passing doc_ids=[] or blank-only doc_ids returns INSUFFICIENT_KNOWLEDGE without embedding or querying."""
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+
+    for empty_ids in ([], ["", "   "]):
+        result = retriever.query(
+            workspace_id="ws-scoped",
+            query_text="giá hoa",
+            doc_ids=empty_ids,
+        )
+        assert result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+        assert result.chunks == []
+
+    mock_emb.embed_query.assert_not_called()
+    mock_emb.embed_sparse_query.assert_not_called()
+    mock_vs.hybrid_query.assert_not_called()
+
+
+def test_read_chunks_orders_paginates_and_bypasses_dense_threshold():
+    """read_chunks returns ordered chunks sorted by chunk_index with total_chunks without calling embedder."""
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    def _rec(
+        idx: int,
+        content: str,
+        *,
+        doc_id: str = "catalog.csv",
+        ver: int = 1,
+        sha: str = "sha-v1",
+        indexed_at: str = "2026-11-20T00:00:00Z",
+        gen: str | None = "gen-1",
+    ):
+        return qdrant_models.Record(
+            id=f"{doc_id}-{sha}-{idx}",
+            payload={
+                "doc_id": doc_id,
+                "content_sha256": sha,
+                "index_generation": gen,
+                "version": ver,
+                "title": "Catalog",
+                "doc_type": "csv",
+                "location": f"Row batch {idx}",
+                "heading_path": ["Catalog"],
+                "chunk_index": idx,
+                "chunk_count": 4,
+                "embedding_model": "emb",
+                "indexed_at": indexed_at,
+                "page_content": content,
+            },
+        )
+
+    # Return records deliberately out of order
+    mock_vs.scroll_document_chunks.return_value = [
+        _rec(3, "chunk 3"),
+        _rec(1, "chunk 1"),
+        _rec(0, "chunk 0"),
+        _rec(2, "chunk 2"),
+    ]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    page = retriever.read_chunks(
+        workspace_id="ws-1",
+        doc_id="catalog.csv",
+        start_chunk=1,
+        limit=2,
+    )
+
+    assert mock_vs.scroll_document_chunks.call_count == 2
+    first_call, second_call = mock_vs.scroll_document_chunks.call_args_list
+    assert first_call.kwargs == {
+        "workspace_id": "ws-1",
+        "doc_id": "catalog.csv",
+        "with_payload": retriever_module.READ_PIN_PAYLOAD_FIELDS,
+    }
+    assert second_call.kwargs == {
+        "workspace_id": "ws-1",
+        "doc_id": "catalog.csv",
+        "start_chunk": 1,
+        "end_chunk": 3,
+        "content_sha256": "sha-v1",
+        "index_generation": "gen-1",
+        "with_payload": True,
+    }
+    mock_emb.embed_query.assert_not_called()
+    mock_emb.embed_sparse_query.assert_not_called()
+
+    assert page.workspace_id == "ws-1"
+    assert page.doc_id == "catalog.csv"
+    assert page.start_chunk == 1
+    assert page.limit == 2
+    assert page.total_chunks == 4
+    assert [c.chunk_metadata.chunk_index for c in page.chunks] == [1, 2]
+    assert [c.chunk_metadata.page_content for c in page.chunks] == ["chunk 1", "chunk 2"]
+    assert all(c.similarity == 0.0 for c in page.chunks)
+
+
+def test_read_chunks_pins_latest_version_and_generation_and_filters_mismatched_doc():
+    """read_chunks pins to latest active version/indexed_at during cutover and drops foreign or corrupt records."""
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    def _rec(pid: str, doc_id: str, sha: str, ver: int, idx: int, count: int, text: str, gen: str, indexed_at: str):
+        return qdrant_models.Record(
+            id=pid,
+            payload={
+                "doc_id": doc_id,
+                "content_sha256": sha,
+                "index_generation": gen,
+                "version": ver,
+                "title": "Policy",
+                "doc_type": "markdown",
+                "location": f"Sec {idx}",
+                "heading_path": [f"Sec {idx}"],
+                "chunk_index": idx,
+                "chunk_count": count,
+                "embedding_model": "emb",
+                "indexed_at": indexed_at,
+                "page_content": text,
+            },
+        )
+
+    # Shrinking replacement: v2 has 2 chunks, trailing v1 chunks 2 & 3 remain active, plus foreign doc & corrupt payload
+    mock_vs.scroll_document_chunks.return_value = [
+        _rec("v1-2", "policy.md", "sha-v1", 1, 2, 4, "V1 trailing 2", "gen-1", "2026-11-20T00:00:00Z"),
+        _rec("v1-3", "policy.md", "sha-v1", 1, 3, 4, "V1 trailing 3", "gen-1", "2026-11-20T00:00:00Z"),
+        _rec("v2-1", "policy.md", "sha-v2", 2, 1, 2, "V2 chunk 1", "gen-2", "2026-11-21T00:00:00Z"),
+        _rec("v2-0", "policy.md", "sha-v2", 2, 0, 2, "V2 chunk 0", "gen-2", "2026-11-21T00:00:00Z"),
+        _rec("foreign", "other.md", "sha-o", 9, 0, 1, "Leak!", "gen-o", "2026-12-01T00:00:00Z"),
+        qdrant_models.Record(id="corrupt", payload={"doc_id": "policy.md"}),
+    ]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.read_chunks("ws-cutover", "policy.md", start_chunk=0, limit=10)
+
+    assert result.total_chunks == 2
+    assert [c.chunk_metadata.chunk_index for c in result.chunks] == [0, 1]
+    assert {c.chunk_metadata.content_sha256 for c in result.chunks} == {"sha-v2"}
+    assert all("V1 trailing" not in c.chunk_metadata.page_content for c in result.chunks)
+    assert all("Leak!" not in c.chunk_metadata.page_content for c in result.chunks)
+
+    # Same-content reindex cutover: same version=1, newer indexed_at wins
+    mock_vs.scroll_document_chunks.return_value = [
+        _rec("old-0", "policy.md", "sha-same", 1, 0, 1, "Old gen text", "gen-old", "2026-11-20T00:00:00Z"),
+        _rec("new-0", "policy.md", "sha-same", 1, 0, 1, "New gen text", "gen-new", "2026-11-22T00:00:00Z"),
+    ]
+    reindexed = retriever.read_chunks("ws-cutover", "policy.md", start_chunk=0, limit=10)
+    assert reindexed.total_chunks == 1
+    assert reindexed.chunks[0].chunk_metadata.index_generation == "gen-new"
+    assert reindexed.chunks[0].chunk_metadata.page_content == "New gen text"
+
+
+def test_read_chunks_edge_cases_unknown_doc_out_of_range_and_non_positive_limit():
+    """read_chunks handles unknown/blank doc_id, out-of-range/negative start_chunk, and non-positive limit."""
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+
+    # Unknown doc
+    mock_vs.scroll_document_chunks.return_value = []
+    unknown = retriever.read_chunks("ws-1", "does-not-exist.csv", start_chunk=0, limit=5)
+    assert unknown.total_chunks == 0
+    assert unknown.chunks == []
+
+    # Out-of-range start_chunk preserves total_chunks
+    mock_vs.scroll_document_chunks.return_value = [
+        qdrant_models.Record(
+            id="r0",
+            payload={
+                "doc_id": "small.csv",
+                "content_sha256": "sha-1",
+                "version": 1,
+                "title": "Small",
+                "doc_type": "csv",
+                "location": "Sheet1",
+                "heading_path": ["Sheet1"],
+                "chunk_index": 0,
+                "chunk_count": 1,
+                "embedding_model": "emb",
+                "indexed_at": "2026-11-21T00:00:00Z",
+                "page_content": "a,b\n1,2",
+            },
+        )
+    ]
+    past_end = retriever.read_chunks("ws-1", "small.csv", start_chunk=5, limit=5)
+    assert past_end.total_chunks == 1
+    assert past_end.chunks == []
+
+    # Non-positive limit, negative start_chunk, blank doc_id short-circuit without store call
+    mock_vs.scroll_document_chunks.reset_mock()
+    for bad_limit in (0, -3):
+        res = retriever.read_chunks("ws-1", "small.csv", start_chunk=0, limit=bad_limit)
+        assert res.total_chunks == 0
+        assert res.chunks == []
+
+    neg_start = retriever.read_chunks("ws-1", "small.csv", start_chunk=-1, limit=5)
+    assert neg_start.total_chunks == 0
+    assert neg_start.chunks == []
+
+    blank_doc = retriever.read_chunks("ws-1", "   ", start_chunk=0, limit=5)
+    assert blank_doc.total_chunks == 0
+    assert blank_doc.chunks == []
+
+    mock_vs.scroll_document_chunks.assert_not_called()
+
+    # Invalid workspace_id raises ValueError
+    with pytest.raises(ValueError):
+        retriever.read_chunks("../bad-ws", "small.csv", start_chunk=0, limit=5)
+
+
+def test_read_chunks_rollback_cutover_prefers_newer_indexed_at_over_higher_version():
+    """During rollback cutover (v2 older indexed_at vs v1 newer indexed_at), read_chunks pins to rolled-back v1."""
+    from qdrant_client import models as qdrant_models
+
+    mock_vs = MagicMock()
+    mock_emb = MagicMock()
+
+    def _rec(pid: str, sha: str, ver: int, idx: int, count: int, text: str, gen: str, indexed_at: str):
+        return qdrant_models.Record(
+            id=pid,
+            payload={
+                "doc_id": "policy.md",
+                "content_sha256": sha,
+                "index_generation": gen,
+                "version": ver,
+                "title": "Policy",
+                "doc_type": "markdown",
+                "location": f"Sec {idx}",
+                "heading_path": [f"Sec {idx}"],
+                "chunk_index": idx,
+                "chunk_count": count,
+                "embedding_model": "emb",
+                "indexed_at": indexed_at,
+                "page_content": text,
+            },
+        )
+
+    mock_vs.scroll_document_chunks.return_value = [
+        _rec("v2-0", "sha-v2", 2, 0, 2, "Stale V2 chunk 0", "gen-v2", "2026-11-21T00:00:00+00:00"),
+        _rec("v2-1", "sha-v2", 2, 1, 2, "Stale V2 chunk 1", "gen-v2", "2026-11-21T00:00:00+00:00"),
+        _rec("v1-0", "sha-v1", 1, 0, 3, "Rolled back V1 chunk 0", "gen-rb1", "2026-11-22T00:00:00+00:00"),
+        _rec("v1-1", "sha-v1", 1, 1, 3, "Rolled back V1 chunk 1", "gen-rb1", "2026-11-22T00:00:00+00:00"),
+        _rec("v1-2", "sha-v1", 1, 2, 3, "Rolled back V1 chunk 2", "gen-rb1", "2026-11-22T00:00:00+00:00"),
+    ]
+
+    retriever = KnowledgeRetriever(vector_store=mock_vs, embedder=mock_emb)
+    result = retriever.read_chunks("ws-rollback", "policy.md", start_chunk=0, limit=10)
+
+    assert result.total_chunks == 3
+    assert [c.chunk_metadata.version for c in result.chunks] == [1, 1, 1]
+    assert {c.chunk_metadata.content_sha256 for c in result.chunks} == {"sha-v1"}
+    assert {c.chunk_metadata.index_generation for c in result.chunks} == {"gen-rb1"}
+    assert all("Rolled back V1" in c.chunk_metadata.page_content for c in result.chunks)
+
+
+def test_read_chunks_bounds_full_payload_fetch_and_preserves_cutover_pinning():
+    """read_chunks uses a metadata-only pin scan plus bounded full-payload scroll against Qdrant."""
+    from qdrant_client import QdrantClient
+
+    from services.knowledge.embedder import TARGET_VECTOR_DIMENSION
+    from services.knowledge.schemas import ProcessedChunk
+    from services.knowledge.vector_store import VectorStore
+
+    qdrant = QdrantClient(":memory:")
+    store = VectorStore(client=qdrant)
+    retriever = KnowledgeRetriever(vector_store=store, embedder=MagicMock())
+    ws = "ws-bounded-read"
+
+    def _chunk(doc_id: str, sha: str, gen: str, ver: int, idx: int, count: int, indexed_at: str, text: str):
+        return ProcessedChunk(
+            chunk_id=f"{doc_id}_{sha}_{gen}_{idx}",
+            text=text,
+            metadata=ChunkMetadata(
+                doc_id=doc_id,
+                content_sha256=sha,
+                index_generation=gen,
+                version=ver,
+                title="Big Doc",
+                doc_type=DocType.MARKDOWN,
+                location=f"Sec {idx}",
+                heading_path=[f"Sec {idx}"],
+                chunk_index=idx,
+                chunk_count=count,
+                embedding_model="emb",
+                indexed_at=indexed_at,
+                page_content=text,
+            ),
+            embedding=[0.05] * TARGET_VECTOR_DIMENSION,
+            sparse_embedding=SparseVector(indices=[1], values=[1.0]),
+        )
+
+    store.upsert_chunks(
+        ws,
+        [
+            _chunk("big.md", "sha-big", "gen-1", 1, i, 12, "2026-11-20T00:00:00+00:00", f"big body {i}")
+            for i in range(12)
+        ],
+    )
+
+    scroll_calls: list[dict[str, object]] = []
+    real_scroll = qdrant.scroll
+
+    def _spy_scroll(*args, **kwargs):
+        records, next_offset = real_scroll(*args, **kwargs)
+        scroll_calls.append(
+            {
+                "with_payload": kwargs.get("with_payload"),
+                "returned_count": len(records),
+                "has_page_content": any(bool(r.payload and "page_content" in r.payload) for r in records),
+            }
+        )
+        return records, next_offset
+
+    qdrant.scroll = _spy_scroll  # type: ignore[method-assign]
+    try:
+        page = retriever.read_chunks(ws, "big.md", start_chunk=4, limit=3)
+    finally:
+        qdrant.scroll = real_scroll  # type: ignore[method-assign]
+
+    assert page.total_chunks == 12
+    assert [c.chunk_metadata.chunk_index for c in page.chunks] == [4, 5, 6]
+    assert [c.chunk_metadata.page_content for c in page.chunks] == [
+        "big body 4",
+        "big body 5",
+        "big body 6",
+    ]
+    assert len(scroll_calls) == 2
+    assert scroll_calls[0]["with_payload"] == retriever_module.READ_PIN_PAYLOAD_FIELDS
+    assert scroll_calls[0]["has_page_content"] is False
+    assert scroll_calls[1]["with_payload"] is True
+    assert scroll_calls[1]["returned_count"] == 3
+    assert scroll_calls[1]["has_page_content"] is True
+
+    # Out-of-range read skips Phase 2 full-payload fetch entirely while preserving total_chunks
+    scroll_calls.clear()
+    qdrant.scroll = _spy_scroll  # type: ignore[method-assign]
+    try:
+        past_end = retriever.read_chunks(ws, "big.md", start_chunk=20, limit=3)
+    finally:
+        qdrant.scroll = real_scroll  # type: ignore[method-assign]
+
+    assert past_end.total_chunks == 12
+    assert past_end.chunks == []
+    assert len(scroll_calls) == 1
+    assert scroll_calls[0]["has_page_content"] is False
+
+    # Overlapping shrinking cutover: v1 has 4 chunks (older), v2 has 2 chunks (newer).
+    # Reading start_chunk=2, limit=2 must NOT leak v1 trailing chunks 2 & 3.
+    store.upsert_chunks(
+        ws,
+        [_chunk("cut.md", "sha-v1", "gen-1", 1, i, 4, "2026-11-20T00:00:00+00:00", f"v1-{i}") for i in range(4)],
+    )
+    store.upsert_chunks(
+        ws,
+        [_chunk("cut.md", "sha-v2", "gen-2", 2, i, 2, "2026-11-21T00:00:00+00:00", f"v2-{i}") for i in range(2)],
+    )
+    shrinking_tail = retriever.read_chunks(ws, "cut.md", start_chunk=2, limit=2)
+    assert shrinking_tail.total_chunks == 2
+    assert shrinking_tail.chunks == []
+
+    # Rollback cutover: v1 re-indexed at newer timestamp wins over unpurged v2
+    store.upsert_chunks(
+        ws,
+        [_chunk("cut.md", "sha-v1", "gen-rb1", 1, i, 4, "2026-11-22T00:00:00+00:00", f"rb-v1-{i}") for i in range(4)],
+    )
+    rolled_back_tail = retriever.read_chunks(ws, "cut.md", start_chunk=2, limit=2)
+    assert rolled_back_tail.total_chunks == 4
+    assert [c.chunk_metadata.chunk_index for c in rolled_back_tail.chunks] == [2, 3]
+    assert [c.chunk_metadata.page_content for c in rolled_back_tail.chunks] == [
+        "rb-v1-2",
+        "rb-v1-3",
+    ]

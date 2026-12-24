@@ -1074,3 +1074,187 @@ def test_deterministic_point_order_breaks_equal_fusion_scores():
 
     assert VectorStore._deterministic_point_order([pricing, branches, higher]) == [higher, branches, pricing]
     assert VectorStore._deterministic_point_order([branches, pricing, higher]) == [higher, branches, pricing]
+
+
+def test_query_methods_apply_doc_ids_filter_and_empty_short_circuit(
+    in_memory_qdrant: QdrantClient, vector_store: VectorStore
+):
+    """dense_query, sparse_query, and hybrid_query scope candidates to doc_ids and return [] for empty doc_ids."""
+    ws = "tenant-doc-scope"
+    c_a = _make_chunk("c-a", "doc-a.md", "sha-a", clean_text="Alpha content")
+    c_b = _make_chunk("c-b", "doc-b.csv", "sha-b", clean_text="Beta table")
+    c_c = _make_chunk("c-c", "doc-c.pdf", "sha-c", clean_text="Gamma guide")
+    vector_store.upsert_chunks(ws, [c_a, c_b, c_c])
+
+    dense_vec = [0.05] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[100], values=[1.0])
+
+    # Single doc_id
+    for hits in (
+        vector_store.dense_query(ws, dense_vec, limit=10, doc_ids=["doc-b.csv"]),
+        vector_store.sparse_query(ws, sparse_vec, limit=10, doc_ids=["doc-b.csv"]),
+        vector_store.hybrid_query(ws, dense_vec, sparse_vec, prefetch_limit=10, doc_ids=["doc-b.csv"]),
+    ):
+        assert [p.payload["doc_id"] for p in hits if p.payload is not None] == ["doc-b.csv"]
+
+    # Multiple doc_ids (with whitespace and duplicate deduplication)
+    for hits in (
+        vector_store.dense_query(ws, dense_vec, limit=10, doc_ids=[" doc-a.md ", "doc-c.pdf", "doc-a.md"]),
+        vector_store.sparse_query(ws, sparse_vec, limit=10, doc_ids=[" doc-a.md ", "doc-c.pdf", "doc-a.md"]),
+        vector_store.hybrid_query(
+            ws, dense_vec, sparse_vec, prefetch_limit=10, doc_ids=[" doc-a.md ", "doc-c.pdf", "doc-a.md"]
+        ),
+    ):
+        assert {p.payload["doc_id"] for p in hits if p.payload is not None} == {"doc-a.md", "doc-c.pdf"}
+
+    # Empty or blank doc_ids must match zero documents, never fall back to unscoped
+    for empty_ids in ([], ["", "   "]):
+        assert vector_store.dense_query(ws, dense_vec, limit=10, doc_ids=empty_ids) == []
+        assert vector_store.sparse_query(ws, sparse_vec, limit=10, doc_ids=empty_ids) == []
+        assert vector_store.hybrid_query(ws, dense_vec, sparse_vec, prefetch_limit=10, doc_ids=empty_ids) == []
+
+
+def test_hybrid_query_pushes_doc_ids_filter_into_both_prefetches():
+    """hybrid_query attaches the doc_ids filter to both dense and sparse prefetch branches and root query_filter."""
+    mock_client = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[])
+    store = VectorStore(client=mock_client)
+
+    store.hybrid_query(
+        workspace_id="tenant-prefilter",
+        dense_vector=[0.1] * TARGET_VECTOR_DIMENSION,
+        sparse_vector=SparseVector(indices=[1], values=[1.0]),
+        prefetch_limit=20,
+        doc_ids=["a.csv", "b.md"],
+    )
+
+    kwargs = mock_client.query_points.call_args.kwargs
+    root_filter = kwargs["query_filter"]
+    assert root_filter is not None
+    assert root_filter.must is not None
+    assert root_filter.must[0].key == "doc_id"
+    assert root_filter.must[0].match == models.MatchAny(any=["a.csv", "b.md"])
+    for pf in kwargs["prefetch"]:
+        assert pf.filter == root_filter
+
+
+def test_query_methods_empty_doc_ids_do_not_call_qdrant():
+    """Passing doc_ids=[] skips Qdrant query_points entirely."""
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+    dense_vec = [0.1] * TARGET_VECTOR_DIMENSION
+    sparse_vec = SparseVector(indices=[1], values=[1.0])
+
+    assert store.dense_query("ws-empty", dense_vec, doc_ids=[]) == []
+    assert store.sparse_query("ws-empty", sparse_vec, doc_ids=[]) == []
+    assert store.hybrid_query("ws-empty", dense_vec, sparse_vec, doc_ids=["   "]) == []
+    mock_client.query_points.assert_not_called()
+
+
+def test_scroll_document_chunks_paginates_excludes_staging_and_isolates_workspace(
+    in_memory_qdrant: QdrantClient, vector_store: VectorStore
+):
+    """scroll_document_chunks returns all active records across pages, excludes staging, and isolates workspace."""
+    ws_a = "tenant-scroll-a"
+    ws_b = "tenant-scroll-b"
+    active_chunks = [
+        _make_chunk(f"c-{i}", "catalog.csv", "sha-v1", clean_text=f"row {i}", chunk_index=i, chunk_count=5)
+        for i in range(5)
+    ]
+    other_doc = _make_chunk("other-0", "faq.md", "sha-faq", clean_text="other", chunk_index=0, chunk_count=1)
+    staged_chunk = _make_chunk(
+        "staged-0", "catalog.csv", "sha-v2", clean_text="staged v2", chunk_index=0, chunk_count=1
+    )
+    ws_b_chunk = _make_chunk("b-0", "catalog.csv", "sha-b", clean_text="tenant b", chunk_index=0, chunk_count=1)
+
+    vector_store.upsert_chunks(ws_a, active_chunks + [other_doc])
+    vector_store.upsert_chunks(ws_a, [staged_chunk], staging=True)
+    vector_store.upsert_chunks(ws_b, [ws_b_chunk])
+
+    records = vector_store.scroll_document_chunks(ws_a, "catalog.csv", page_size=2)
+    assert len(records) == 5
+    assert {r.payload["content_sha256"] for r in records if r.payload is not None} == {"sha-v1"}
+    assert {r.payload["chunk_index"] for r in records if r.payload is not None} == {0, 1, 2, 3, 4}
+
+    assert vector_store.scroll_document_chunks(ws_a, "missing.csv") == []
+    assert vector_store.scroll_document_chunks(ws_a, "   ") == []
+
+
+def test_scroll_document_chunks_missing_collection_returns_empty_and_500_raises():
+    """scroll_document_chunks returns [] on missing collection (404/ValueError) and re-raises 500."""
+    mock_client = MagicMock()
+    store = VectorStore(client=mock_client)
+
+    mock_client.scroll.side_effect = UnexpectedResponse(
+        status_code=404, reason_phrase="Not Found", content=b"Not found", headers=Headers()
+    )
+    assert store.scroll_document_chunks("missing-ws", "doc.csv") == []
+
+    mock_client.scroll.side_effect = ValueError("Collection ws-missing not found")
+    assert store.scroll_document_chunks("missing-ws", "doc.csv") == []
+
+    mock_client.scroll.side_effect = UnexpectedResponse(
+        status_code=500, reason_phrase="Error", content=b"Error", headers=Headers()
+    )
+    with pytest.raises(UnexpectedResponse):
+        store.scroll_document_chunks("err-ws", "doc.csv")
+
+
+def test_scroll_document_chunks_bounded_range_version_filter_and_payload_projection(
+    in_memory_qdrant: QdrantClient, vector_store: VectorStore
+):
+    """scroll_document_chunks pushes chunk_index range, version/generation filters, and payload projection."""
+    ws = "tenant-scroll-bounded"
+    v1_chunks = [
+        _make_chunk(f"v1-{i}", "manual.pdf", "sha-v1", clean_text=f"v1 body {i}", chunk_index=i, chunk_count=6)
+        for i in range(6)
+    ]
+    for c in v1_chunks:
+        c.metadata.index_generation = "gen-1"
+    v2_chunks = [
+        _make_chunk(f"v2-{i}", "manual.pdf", "sha-v2", clean_text=f"v2 body {i}", chunk_index=i, chunk_count=4)
+        for i in range(4)
+    ]
+    for c in v2_chunks:
+        c.metadata.index_generation = "gen-2"
+    staged_v2 = _make_chunk("v2-staged-1", "manual.pdf", "sha-v2", clean_text="staged", chunk_index=1, chunk_count=4)
+    staged_v2.metadata.index_generation = "gen-2"
+
+    vector_store.upsert_chunks(ws, v1_chunks + v2_chunks)
+    vector_store.upsert_chunks(ws, [staged_v2], staging=True)
+
+    # Projected metadata-only scan omits page_content
+    pin_fields = ["doc_id", "content_sha256", "index_generation", "version", "indexed_at", "chunk_index"]
+    meta_records = vector_store.scroll_document_chunks(ws, "manual.pdf", page_size=3, with_payload=pin_fields)
+    assert len(meta_records) == 10
+    assert all(r.payload is not None and "page_content" not in r.payload for r in meta_records)
+    assert all(set(r.payload.keys()) <= set(pin_fields) for r in meta_records if r.payload)
+
+    # Bounded slice with version/generation filter fetches only requested range
+    slice_records = vector_store.scroll_document_chunks(
+        ws,
+        "manual.pdf",
+        start_chunk=1,
+        end_chunk=3,
+        content_sha256="sha-v2",
+        index_generation="gen-2",
+        with_payload=True,
+    )
+    assert {r.payload["chunk_index"] for r in slice_records if r.payload} == {1, 2}
+    assert {r.payload["content_sha256"] for r in slice_records if r.payload} == {"sha-v2"}
+    assert all("page_content" in r.payload for r in slice_records if r.payload)
+    assert all(r.payload["page_content"] != "staged" for r in slice_records if r.payload)
+
+    # Empty ranges and blank scope filters return [] without hitting Qdrant
+    mock_client = MagicMock()
+    mock_store = VectorStore(client=mock_client)
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", start_chunk=5, end_chunk=5) == []
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", end_chunk=0) == []
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", content_sha256="   ") == []
+    assert mock_store.scroll_document_chunks(ws, "manual.pdf", index_generation="   ") == []
+    mock_client.scroll.assert_not_called()
+
+    with pytest.raises(ValueError, match="start_chunk"):
+        mock_store.scroll_document_chunks(ws, "manual.pdf", start_chunk=-1)
+    with pytest.raises(ValueError, match="end_chunk"):
+        mock_store.scroll_document_chunks(ws, "manual.pdf", end_chunk=True)

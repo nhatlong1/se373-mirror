@@ -14,6 +14,7 @@ import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from services.knowledge.chunker import StructureAwareChunker
 from services.knowledge.document_store import DocumentStore, normalize_doc_id
@@ -36,6 +37,10 @@ from services.knowledge.schemas import (
     ProcessedChunk,
     RawChunk,
     make_chunk_id,
+)
+from services.knowledge.table_query import (
+    build_tables_payload_from_csv,
+    build_tables_payload_from_xlsx_sheets,
 )
 from services.knowledge.vector_store import VectorStore
 
@@ -213,32 +218,22 @@ class IngestionPipeline:
 
         return norm_doc_id, doc_key, manifest
 
-    def _extract_raw_chunks(
+    def _extract_raw_chunks_with_derived(
         self,
         file_path: Path,
         doc_type: DocType,
         default_title: str,
-    ) -> tuple[list[RawChunk], str]:
-        """Normalize and chunk a file on disk according to its DocType.
-
-        Args:
-            file_path: Path to the source document.
-            doc_type: Document type selecting the normalizer and chunker.
-            default_title: Fallback title when the document declares none.
-
-        Returns:
-            Tuple of raw chunks and the resolved document title.
-        """
+    ) -> tuple[list[RawChunk], str, str | None, dict[str, Any] | None]:
+        """Normalize, chunk, and capture ingest-time derived artifacts (normalized.md / tables.json)."""
         title = default_title
         raw_chunks: list[RawChunk] = []
+        normalized_md: str | None = None
+        tables_payload: dict[str, Any] | None = None
 
         if doc_type == DocType.TXT:
-            # TXT carries no document structure to split on, so it is
-            # neither normalised nor chunked.
-            # If an oversized TXT document exceeds the embedding model
-            # context length, the embedder call fails and will be caught.
             raw_text = file_path.read_text(encoding="utf-8-sig")
             if raw_text.strip():
+                normalized_md = raw_text
                 raw_chunks = [
                     RawChunk(
                         text=raw_text,
@@ -252,21 +247,26 @@ class IngestionPipeline:
             clean_text, frontmatter = extract_and_strip_frontmatter(raw_text)
             if frontmatter and "title" in frontmatter and frontmatter["title"]:
                 title = str(frontmatter["title"])
+            normalized_md = clean_text
             raw_chunks = self.chunker.chunk_markdown(clean_text, title=title)
         elif doc_type == DocType.HTML:
             md_text = self.normalizer.normalize_html(file_path)
+            normalized_md = md_text
             raw_chunks = self.chunker.chunk_markdown(md_text, title=title)
         elif doc_type == DocType.PDF:
             md_text = self.normalizer.normalize_pdf(file_path)
+            normalized_md = md_text
             raw_chunks = self.chunker.chunk_markdown(md_text, title=title)
         elif doc_type == DocType.CSV:
             raw_text = self.normalizer.normalize_csv(file_path)
+            tables_payload = build_tables_payload_from_csv(raw_text, sheet_name=title)
             raw_chunks = self.chunker.chunk_tabular_csv(raw_text, section_name=title)
         elif doc_type == DocType.XLSX:
             sheets = self.normalizer.normalize_xlsx(file_path)
+            tables_payload = build_tables_payload_from_xlsx_sheets(sheets)
             raw_chunks = self.chunker.chunk_tabular_xlsx(sheets)
 
-        return raw_chunks, title
+        return raw_chunks, title, normalized_md, tables_payload
 
     def _parse_and_build_chunks(
         self,
@@ -279,26 +279,10 @@ class IngestionPipeline:
         content_sha256: str,
         reporter: Reporter | None,
         zero_chunks_message: str,
-    ) -> tuple[list[ProcessedChunk], str] | DocumentIngestionStatus:
-        """Normalize, chunk, stamp ChunkMetadata, and report PARSED stage.
-
-        Args:
-            file_path: Path to the source document.
-            doc_id: Document identifier recorded in chunk metadata.
-            doc_key: Canonical document key used for chunk identifiers.
-            doc_type: Document type selecting the normalizer and chunker.
-            default_title: Fallback title when the document declares none.
-            target_version: Revision number assigned to the new chunks.
-            content_sha256: Content hash identifying the document version.
-            reporter: Optional Reporter receiving progress events.
-            zero_chunks_message: Failure message used when parsing yields no chunks.
-
-        Returns:
-            Tuple of processed chunks and resolved title, or a failed
-            DocumentIngestionStatus.
-        """
+    ) -> tuple[list[ProcessedChunk], str, str | None, dict[str, Any] | None] | DocumentIngestionStatus:
+        """Normalize, chunk, stamp ChunkMetadata, capture derived artifacts, and report PARSED."""
         try:
-            raw_chunks, title = self._extract_raw_chunks(
+            raw_chunks, title, normalized_md, tables_payload = self._extract_raw_chunks_with_derived(
                 file_path=file_path,
                 doc_type=doc_type,
                 default_title=default_title,
@@ -363,7 +347,7 @@ class IngestionPipeline:
                 progress=(total_chunks, total_chunks),
             )
 
-        return normalized_chunks, title
+        return normalized_chunks, title, normalized_md, tables_payload
 
     def _embed_chunks(
         self,
@@ -496,7 +480,7 @@ class IngestionPipeline:
             if isinstance(parsed, DocumentIngestionStatus):
                 return parsed
 
-            normalized_chunks, _ = parsed
+            normalized_chunks, _, _, _ = parsed
             embed_err = self._embed_chunks(doc_id, normalized_chunks, reporter)
             if embed_err is not None:
                 return embed_err
@@ -795,7 +779,7 @@ class IngestionPipeline:
             if isinstance(parsed, DocumentIngestionStatus):
                 return parsed
 
-            normalized_chunks, title = parsed
+            normalized_chunks, title, normalized_md, tables_payload = parsed
             total_chunks = len(normalized_chunks)
 
             # Dry run returns simulated success ACTIVE
@@ -848,6 +832,8 @@ class IngestionPipeline:
                     title=title,
                     source_url=source_url,
                     show_quote=show_quote,
+                    normalized_markdown=normalized_md,
+                    tables_payload=tables_payload,
                 )
             except Exception as store_exc:  # noqa: BLE001
                 return self._fail(
