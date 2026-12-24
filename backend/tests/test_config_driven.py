@@ -493,6 +493,106 @@ def test_skills_pass_contract_and_business_data_check():
     assert problems == [], "\n".join(problems)
 
 
+@pytest.mark.parametrize("script_name", ["check_hardcoded_config", "check_skills"])
+def test_audit_scripts_fail_closed_on_missing_or_empty_metadata(script_name, tmp_path, monkeypatch, capsys):
+    checker = _load_script(script_name)
+
+    missing_dir = tmp_path / "does-not-exist"
+    with pytest.raises(RuntimeError, match=str(missing_dir).replace("\\", "\\\\")):
+        checker.business_terms(missing_dir)
+
+    empty_dir = tmp_path / "empty-data"
+    empty_dir.mkdir()
+    with pytest.raises(RuntimeError, match=str(empty_dir).replace("\\", "\\\\")):
+        checker.business_terms(empty_dir)
+
+    short_dir = tmp_path / "no-terms"
+    (short_dir / "ab").mkdir(parents=True)
+    (short_dir / "ab" / "meta.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=str(short_dir).replace("\\", "\\\\")):
+        checker.business_terms(short_dir)
+
+    with pytest.raises(RuntimeError):
+        checker.run(data_dir=empty_dir)
+
+    monkeypatch.setattr(checker, "BUSINESS_DATA", empty_dir)
+    exit_code = checker.main()
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert str(empty_dir) in captured.err
+
+
+def _make_skill_script(tmp_path, code: str):
+    skill_dir = tmp_path / "demo-skill"
+    scripts_dir = skill_dir / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    (scripts_dir / "helper.py").write_text(code, encoding="utf-8")
+    return skill_dir
+
+
+@pytest.mark.parametrize(
+    ("label", "code"),
+    [
+        ("builtins.open", "import builtins\nbuiltins.open('/etc/passwd')\n"),
+        ("io.open", "import io\nio.open('/etc/passwd')\n"),
+        ("sys.modules", "import sys\nx = sys.modules['os']\n"),
+        ("sqlite3.connect", "import sqlite3\nsqlite3.connect(':memory:')\n"),
+        ("asyncio", "import asyncio\nasyncio.run(None)\n"),
+        ("builtins.getattr", "import builtins\nbuiltins.getattr(object, '__subclasses__')\n"),
+        ("sys alias", "import sys as s\nx = s.modules['os']\n"),
+        ("sys rebind", "import sys\ns = sys\nx = s.modules['os']\n"),
+        ("from sys import modules", "from sys import modules\n"),
+        ("from sys wildcard", "from sys import *\n"),
+        ("relative import", "from . import other\n"),
+        ("wildcard import", "from json import *\n"),
+        ("attribute open call", "def f(obj):\n    return obj.open('/etc/passwd')\n"),
+        ("attribute getattr call", "def f(obj):\n    return obj.getattr(obj, 'x')\n"),
+        ("attribute compile call", "def f(obj):\n    return obj.compile('1', '<x>', 'exec')\n"),
+        ("reassigned re.compile", "import re\nre = object()\nre.compile('1')\n"),
+        ("setattr call", "def f(obj):\n    setattr(obj, 'x', 1)\n"),
+        ("delattr call", "def f(obj):\n    delattr(obj, 'x')\n"),
+        ("locals call", "def f():\n    return locals()\n"),
+        ("vars call", "def f():\n    return vars()\n"),
+        ("dunder __subclasses__", "x = ().__class__.__base__.__subclasses__()\n"),
+        ("dunder __globals__", "def f():\n    return f.__globals__\n"),
+        ("dunder __builtins__ attr", "def f(obj):\n    return obj.__builtins__\n"),
+        ("dunder __builtins__ name", "x = __builtins__['open']\n"),
+        ("dunder __import__", "def f(obj):\n    return obj.__import__('os')\n"),
+        ("dunder __loader__", "def f(obj):\n    return obj.__loader__\n"),
+        ("dunder __spec__", "def f(obj):\n    return obj.__spec__\n"),
+        ("dunder __code__", "def f():\n    return f.__code__\n"),
+        ("syntax error", "def broken(:\n    pass\n"),
+    ],
+)
+def test_check_skills_rejects_script_bypasses_and_syntax_errors(tmp_path, label, code):
+    checker = _load_script("check_skills")
+    skill_dir = _make_skill_script(tmp_path, code)
+    problems = checker.check_scripts(skill_dir)
+    assert problems, f"Expected check_scripts() to reject {label!r}"
+
+
+def test_check_skills_allows_pure_helpers_and_existing_skill_scripts(tmp_path):
+    checker = _load_script("check_skills")
+    safe_skill = _make_skill_script(
+        tmp_path,
+        "from __future__ import annotations\n"
+        "import argparse\n"
+        "import json\n"
+        "import re\n"
+        "import sys\n"
+        "from sys import argv, exit\n"
+        "if hasattr(sys.stdout, 'reconfigure'):\n"
+        "    sys.stdout.reconfigure(encoding='utf-8')\n"
+        "assert isinstance(argv, list)\n"
+        "exit(0)\n",
+    )
+    assert checker.check_scripts(safe_skill) == []
+
+    for skill_name in ("intent-extraction", "order-lookup", "reply-review", "ticket-triage"):
+        skill_dir = REPO_ROOT / "skills" / skill_name
+        assert checker.check_scripts(skill_dir) == [], f"Existing skill {skill_name} should pass check_scripts()"
+
+
 def test_empty_primary_env_falls_back_to_secondary_env(monkeypatch):
     monkeypatch.setenv("OPENAI_MODEL", "")
     monkeypatch.setenv("MODEL_ID", "gpt-4.1-mini")
