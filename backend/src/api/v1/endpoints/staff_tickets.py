@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import re
-from collections import Counter
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -191,47 +190,41 @@ def list_staff_tickets(
     offset: Annotated[int, Query(ge=0, description="Items offset")] = 0,
 ) -> StaffTicketListResponse:
     """List and filter tickets for the staff queue (BizCare §5.3, item 1)."""
-    # 1. Fetch matching tickets for this isolated workspace
-    all_matching = service.store.list_for_workspace(
+    page_rows = service.store.list_summaries(
         workspace_id=workspace_id,
         status=status,
         priority=priority,
         search=search,
-        limit=1000,
-        offset=0,
+        limit=limit,
+        offset=offset,
     )
-    # Most recently created first. The tab counts ignore the status filter but keep
-    # the priority/search filters, so staff can see how many tickets sit behind each tab.
-    all_matching.sort(key=lambda t: t.created_at, reverse=True)
-    count_source = service.store.list_for_workspace(
+    # Tab counts ignore the status filter but keep priority/search filters so staff
+    # can see how many tickets sit behind each status tab.
+    counts = service.store.count_by_status(
         workspace_id=workspace_id,
         priority=priority,
         search=search,
-        limit=1000,
-        offset=0,
     )
-    counts = Counter(t.status.value for t in count_source)
-    total = len(all_matching)
-    page_items = all_matching[offset : offset + limit]
+    total = counts.get(status.value, 0) if status is not None else sum(counts.values())
 
     summaries = [
         StaffTicketSummary(
-            ticket_id=t.ticket_id,
-            workspace_id=t.workspace_id,
-            category=t.category,
-            priority=t.priority,
-            priority_reason=t.priority_reason,
-            summary=t.summary,
-            status=t.status,
-            status_label=STATUS_LABELS.get(t.status, str(t.status)),
-            channel=t.channel,
-            customer_ref=t.customer_ref,
-            customer_phone=t.customer_ref,
-            related_order_or_booking=t.related_order_or_booking,
-            created_at=t.created_at,
-            updated_at=t.updated_at,
+            ticket_id=row.ticket_id,
+            workspace_id=row.workspace_id,
+            category=row.category,
+            priority=Priority(row.priority),
+            priority_reason=row.priority_reason,
+            summary=row.summary,
+            status=TicketStatus(row.status),
+            status_label=STATUS_LABELS.get(TicketStatus(row.status), row.status),
+            channel=Channel(row.channel),
+            customer_ref=row.customer_ref,
+            customer_phone=row.customer_ref,
+            related_order_or_booking=row.related_order_or_booking,
+            created_at=datetime.fromisoformat(row.created_at),
+            updated_at=datetime.fromisoformat(row.updated_at),
         )
-        for t in page_items
+        for row in page_rows
     ]
 
     return StaffTicketListResponse(
@@ -239,7 +232,7 @@ def list_staff_tickets(
         total=total,
         limit=limit,
         offset=offset,
-        counts=dict(counts),
+        counts=counts,
     )
 
 

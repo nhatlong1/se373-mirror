@@ -560,3 +560,41 @@ def test_workspace_config_dir_empty_falls_back_to_default(monkeypatch, tmp_path)
 
     monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
     assert config.workspace_config_dir() == tmp_path.resolve()
+
+
+def test_require_configured_workspace_accepts_dir_and_api_urls_without_scanning(monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("WORKSPACE_API_URLS", "env-only-shop=http://127.0.0.1:8009, other-ws=http://127.0.0.1:8010")
+    (tmp_path / "dir-backed-shop").mkdir()
+    # A plain file with a valid workspace name must not be treated as a workspace directory.
+    (tmp_path / "file-not-dir").write_text("not a dir", encoding="utf-8")
+
+    def _forbid_scan() -> list[str]:
+        raise AssertionError("require_configured_workspace must not call configured_workspaces()")
+
+    monkeypatch.setattr(config, "configured_workspaces", _forbid_scan)
+
+    config.require_configured_workspace("dir-backed-shop")
+    config.require_configured_workspace("env-only-shop")
+    config.require_configured_workspace("other-ws")
+
+    for bad_ws in (
+        "unknown-workspace",
+        "file-not-dir",
+        "",
+        "a",
+        "../secrets",
+        "Bad-Upper-Case",
+        "has/slash",
+    ):
+        with pytest.raises(ConfigError):
+            config.require_configured_workspace(bad_ws)
+
+
+def test_require_configured_workspace_rejects_malformed_id_even_if_in_api_urls(monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("WORKSPACE_API_URLS", "../escape=http://127.0.0.1:8009,UPPER_WS=http://127.0.0.1:8010")
+
+    for malformed in ("../escape", "UPPER_WS"):
+        with pytest.raises(ConfigError):
+            config.require_configured_workspace(malformed)

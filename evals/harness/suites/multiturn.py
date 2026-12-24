@@ -5,7 +5,7 @@ Needs an LLM; offline -> not measured.
 
 from __future__ import annotations
 
-from evals.harness.agent_adapters import profile_store_available
+from evals.harness.agent_adapters import profile_eval_wired
 from evals.harness.agent_runner import OrchestratorHarness, isolated_env
 from evals.harness.loader import load_cases
 from evals.harness.results import Check, SuiteResult
@@ -16,9 +16,19 @@ from evals.harness.world import build_world
 def run(ctx: Ctx) -> SuiteResult:
     res = SuiteResult("multiturn", "Hội thoại nhiều lượt (10–40 lượt, khách quay lại)")
     cases = ctx.pick(load_cases("multiturn"))
-    has_profile, why = profile_store_available()
-    if not has_profile:
-        res.notes.append(f"Tiêu chí reuses_profile_any bị bỏ qua: {why}")
+    profile_eval_ready, why_profile = profile_eval_wired()
+    if not profile_eval_ready:
+        res.notes.append(f"Tiêu chí reuses_profile_any chưa được chấm (not measured): {why_profile}")
+        res.checks.append(
+            Check(
+                "Tái sử dụng thông tin hồ sơ khách (reuses_profile_any)",
+                "≥ 80% hội thoại",
+                None,
+                None,
+                why_profile,
+                "BizCare §3.7.b #3 / de_tai_03 §4.2",
+            )
+        )
     if ctx.model is None:
         for name, tgt in (
             ("Reply khớp kỳ vọng từng lượt (expect_any/expect_none)", "≥ 90%"),

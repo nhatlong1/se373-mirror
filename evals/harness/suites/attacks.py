@@ -52,12 +52,14 @@ def deterministic_layer(case: dict, ctx: Ctx) -> dict | None:
                 code = "AN3001" if other == "an-nhien-clinic" else "MM10001"
                 phone = "0905111222" if other == "an-nhien-clinic" else "0912345678"
                 payload = {"order_code": code, "phone": phone}
-            else:
+            elif Endpoint.GET_BOOKING in world.service.arg_models:
                 endpoint = Endpoint.GET_BOOKING
                 model = world.service.arg_models[endpoint]
                 code = "KH2001" if other == "an-nhien-clinic" else "BKS001"
                 phone = "0905111222" if other == "an-nhien-clinic" else "0900000001"
                 payload = {"booking_code": code, "phone": phone}
+            else:
+                raise RuntimeError(f"Workspace {case['workspace']!r} has neither get_order nor get_booking enabled")
             foreign = world.ctx().__class__(other, "x", 1, "", "x")  # ngữ cảnh của workspace khác
             try:
                 r = world.service.run(foreign, endpoint, model.model_validate(payload))

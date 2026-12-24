@@ -453,7 +453,13 @@ def _enum_value(value: Any) -> str:
     return str(getattr(value, "value", value))
 
 
-def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any]:
+def dashboard(
+    workspace_id: str,
+    days: int,
+    tickets: list[Any] | None = None,
+    *,
+    ticket_counts: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     grouped = group_runs(load_records(workspace_id))
     since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     recent_pairs = [(summarize(r, recs), recs) for r, recs in grouped.items()]
@@ -487,8 +493,21 @@ def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any
             }
         )
 
-    ticket_status = Counter(_enum_value(getattr(t, "status", "")) for t in tickets)
-    ticket_priority = Counter(_enum_value(getattr(t, "priority", "")) for t in tickets)
+    if ticket_counts is not None:
+        tickets_block = {
+            "total": int(ticket_counts.get("total", 0)),
+            "by_status": dict(ticket_counts.get("by_status", {})),
+            "by_priority": dict(ticket_counts.get("by_priority", {})),
+        }
+    else:
+        ticket_list = tickets or []
+        ticket_status = Counter(_enum_value(getattr(t, "status", "")) for t in ticket_list)
+        ticket_priority = Counter(_enum_value(getattr(t, "priority", "")) for t in ticket_list)
+        tickets_block = {
+            "total": len(ticket_list),
+            "by_status": dict(ticket_status),
+            "by_priority": dict(ticket_priority),
+        }
     by_status = Counter(s["status"] for s in recent)
     by_flag = Counter(f for s in recent for f in s["flags"])
     return {
@@ -516,10 +535,6 @@ def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any
         "by_channel": dict(Counter(s["channel"] for s in recent)),
         "uc08_verdicts": dict(Counter(s["uc08_verdict"] for s in recent if s["uc08_verdict"])),
         "staff_reviews": dict(Counter(s["staff_review"] for s in recent if s["staff_review"])),
-        "tickets": {
-            "total": len(tickets),
-            "by_status": dict(ticket_status),
-            "by_priority": dict(ticket_priority),
-        },
+        "tickets": tickets_block,
         "series": series,
     }
