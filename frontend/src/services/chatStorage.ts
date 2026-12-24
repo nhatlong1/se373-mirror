@@ -33,7 +33,12 @@ export function loadChatSession(workspaceId: string): StoredChatSession | null {
       window.localStorage.removeItem(KEY_PREFIX + workspaceId);
       return null;
     }
-    return data;
+    return {
+      ...data,
+      messages: data.messages.map((m) =>
+        m.status === "sending" ? { ...m, status: "error" } : m
+      ),
+    };
   } catch {
     return null;
   }

@@ -33,6 +33,9 @@ export interface QueuedMessage {
 const DEFAULT_CONFIRMATION_ACTIONS = ["Đồng ý", "Không đồng ý"];
 
 interface CreateMessageExtras {
+  status?: ChatMessage["status"];
+  variant?: ChatMessage["variant"];
+  relatedMessageId?: string;
   awaiting_confirmation?: boolean;
   confirmation_actions?: string[];
 }
@@ -51,6 +54,15 @@ function createMessage(
     text,
     timestamp: isValidTime ? timestamp : new Date().toISOString(),
   };
+  if (extras?.status) {
+    msg.status = extras.status;
+  }
+  if (extras?.variant) {
+    msg.variant = extras.variant;
+  }
+  if (extras?.relatedMessageId) {
+    msg.relatedMessageId = extras.relatedMessageId;
+  }
   if (citations && citations.length > 0) {
     msg.citations = citations;
   }
@@ -62,6 +74,19 @@ function createMessage(
         : DEFAULT_CONFIRMATION_ACTIONS;
   }
   return msg;
+}
+
+function clearSendingStatus(prev: ChatMessage[], messageId: string | null): ChatMessage[] {
+  if (!messageId) return prev;
+  let changed = false;
+  const next = prev.map((m) => {
+    if (m.id !== messageId || m.status !== "sending") return m;
+    changed = true;
+    const { status: _removed, ...rest } = m;
+    void _removed;
+    return rest;
+  });
+  return changed ? next : prev;
 }
 
 function clearPendingConfirmations(prev: ChatMessage[]): ChatMessage[] {
@@ -123,6 +148,8 @@ export function useChat({
   const resetMutationStateRef = useRef<(() => void) | null>(null);
   // Controller của lượt gửi đang chạy → khách bấm "Dừng trả lời" thì abort request này.
   const abortControllerRef = useRef<AbortController | null>(null);
+  // ID của tin nhắn người dùng đang gửi để cập nhật trạng thái sent / error khi hoàn tất.
+  const activeUserMessageIdRef = useRef<string | null>(null);
 
   const setQueue = useCallback(
     (next: QueuedMessage[] | ((prev: QueuedMessage[]) => QueuedMessage[])) => {
@@ -136,8 +163,12 @@ export function useChat({
   // TanStack Query handles loading, success, and error lifecycle when calling the service API
   const sendMessageMutation = useSendMessage({
     onSuccess: (response) => {
+      const activeId = activeUserMessageIdRef.current;
+      activeUserMessageIdRef.current = null;
       setMessages((prev) => [
-        ...clearPendingConfirmations(prev),
+        ...clearPendingConfirmations(prev).map((m) =>
+          m.id === activeId ? { ...m, status: "sent" as const } : m
+        ),
         createMessage("agent", response.reply, response.timestamp, response.citations, {
           awaiting_confirmation: response.awaiting_confirmation,
           confirmation_actions: response.confirmation_actions,
@@ -149,8 +180,13 @@ export function useChat({
       }
     },
     onError: (error) => {
+      const activeId = activeUserMessageIdRef.current;
+      activeUserMessageIdRef.current = null;
       // Khách chủ động dừng trả lời: interruptAnswer đã báo "Đã dừng trả lời." nên im lặng ở đây.
-      if (error.name === "AbortError") return;
+      if (error.name === "AbortError") {
+        setMessages((prev) => clearSendingStatus(prev, activeId));
+        return;
+      }
       const errObj = error as Error & { status?: number };
       let notice: string = CHAT_TEXT.SEND_ERROR;
       if (errObj.status === 429) {
@@ -158,7 +194,13 @@ export function useChat({
       } else if (errObj.status === 422) {
         notice = `Tin nhắn vượt quá giới hạn tối đa ${CHAT_CONSTANTS.MAX_MESSAGE_LENGTH.toLocaleString("vi-VN")} ký tự hoặc không hợp lệ.`;
       }
-      setMessages((prev) => [...prev, createMessage("system", notice)]);
+      setMessages((prev) => [
+        ...prev.map((m) => (m.id === activeId ? { ...m, status: "error" as const } : m)),
+        createMessage("system", notice, undefined, undefined, {
+          variant: "error",
+          relatedMessageId: activeId ?? undefined,
+        }),
+      ]);
     },
     onSettled: () => {
       // Dù thành công hay lỗi: giải phóng lượt gửi để hàng đợi đi tiếp.
@@ -307,11 +349,10 @@ export function useChat({
         return;
       }
 
-      // Optimistically display the user's message immediately and dismiss any prior confirmation buttons
-      setMessages((prev) => [
-        ...clearPendingConfirmations(prev),
-        createMessage("user", trimmed),
-      ]);
+      // Optimistically display the user's message with "sending" status; confirmations clear only on success
+      const userMsg = createMessage("user", trimmed, undefined, undefined, { status: "sending" });
+      activeUserMessageIdRef.current = userMsg.id;
+      setMessages((prev) => [...prev, userMsg]);
       inFlightRef.current = true;
 
       const payload: ChatRequestPayload = {
@@ -333,16 +374,54 @@ export function useChat({
     [resolvedWorkspaceId, sessionId, isReady, sendMessageMutation, setQueue]
   );
 
+  // Khách bấm "Thử lại" trên tin nhắn lỗi: xoá bong bóng lỗi + thông báo lỗi đi kèm và gửi lại nội dung gốc.
+  const retryMessage = useCallback(
+    (messageId: string) => {
+      if (!isReady) return;
+      const target = messages.find(
+        (m) => m.id === messageId && m.sender === "user" && m.status === "error"
+      );
+      if (!target) return;
+
+      setMessages((prev) => {
+        const targetIndex = prev.findIndex((m) => m.id === messageId);
+        if (targetIndex === -1) return prev;
+        const nextMsg = prev[targetIndex + 1];
+        const fallbackPairedNoticeId =
+          nextMsg &&
+          nextMsg.sender === "system" &&
+          nextMsg.variant === "error" &&
+          !nextMsg.relatedMessageId
+            ? nextMsg.id
+            : null;
+        return prev.filter(
+          (m) =>
+            m.id !== messageId &&
+            m.relatedMessageId !== messageId &&
+            m.id !== fallbackPairedNoticeId
+        );
+      });
+
+      sendMessage(target.text);
+    },
+    [isReady, messages, sendMessage]
+  );
+
   // Khách bấm "Dừng trả lời": huỷ lượt đang chạy và báo nhẹ trong khung chat.
   // Câu hỏi đang xếp hàng vẫn được gửi tiếp ngay sau đó (onSettled giải phóng inFlightRef).
   const interruptAnswer = useCallback(() => {
+    const activeId = activeUserMessageIdRef.current;
+    activeUserMessageIdRef.current = null;
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
     setTypingStatus(null);
     if (controller) controller.abort();
     sendMessageMutation.reset();
-    setMessages((prev) => [...prev, createMessage("system", "Đã dừng trả lời.")]);
+    setMessages((prev) => [
+      ...clearSendingStatus(prev, activeId),
+      createMessage("system", "Đã dừng trả lời.", undefined, undefined, { variant: "info" }),
+    ]);
   }, [sendMessageMutation]);
 
   // Gửi tiếp câu hỏi đang chờ ngay khi lượt trước kết thúc (thành công hay lỗi).
@@ -411,6 +490,7 @@ export function useChat({
   // W3: Khởi tạo phiên mới khi khách hàng muốn xóa lịch sử cũ
   const startNewChat = useCallback(() => {
     // Abort any in-flight answer so a stale reply from the old chat never leaks in.
+    activeUserMessageIdRef.current = null;
     const controller = abortControllerRef.current;
     abortControllerRef.current = null;
     inFlightRef.current = false;
@@ -458,6 +538,7 @@ export function useChat({
     data: sendMessageMutation.data,           // latest API response payload
     resetError: sendMessageMutation.reset,    // helper to reset mutation state
     sendMessage,
+    retryMessage,
     interruptAnswer,
     selectQuickMenuItem,
     queuedMessages,

@@ -49,7 +49,7 @@ from schemas.portal_config import (
 )
 from security.sealed import SealBroken, seal, unseal
 
-logger = logging.getLogger("bizcare.fanpage")
+logger = logging.getLogger(__name__)
 
 WEBHOOK_PATH = "/api/webhook/messenger"
 WEBHOOK_VERIFIED_KEY = "messenger_webhook_verified_at"

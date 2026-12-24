@@ -6,6 +6,7 @@ import { MessageBubble } from "@/components/widget/MessageBubble";
 import { WidgetBlockedCard } from "@/components/widget/WidgetBlockedCard";
 import { TicketDetailView } from "@/components/staff/TicketDetailView";
 import { TicketQueue } from "@/components/staff/TicketQueue";
+import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
 import { DocumentDetailDrawer } from "@/components/portal/DocumentDetailDrawer";
 import { KnowledgeQueryPanel } from "@/components/portal/KnowledgeQueryPanel";
 import { BusinessApiCard } from "@/components/portal/config/BusinessApiCard";
@@ -61,16 +62,19 @@ describe("Feature panel live-region adoption", () => {
     expect(document.activeElement).toBe(copyBtn);
   });
 
-  it("WidgetBlockedCard renders its blocked notice with role='alert'", () => {
+  it("WidgetBlockedCard renders its blocked notice with role='alert' after opening", () => {
     render(
       <WidgetBlockedCard
-        title="Domain chưa được cấp phép"
-        detail="Liên hệ quản trị viên để thêm domain vào allowlist."
+        title="Tạm thời chưa thể kết nối khung chat"
+        detail="Cửa hàng đang cập nhật hệ thống hỗ trợ. Anh/chị vui lòng thử lại sau ít phút."
       />
     );
 
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mở khung chat hỗ trợ" }));
+
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Domain chưa được cấp phép");
+    expect(alert).toHaveTextContent("Tạm thời chưa thể kết nối khung chat");
   });
 
   it("TicketDetailView announces phone copy confirmation via SrLiveRegion without moving focus", async () => {
@@ -105,8 +109,8 @@ describe("Feature panel live-region adoption", () => {
         detailResponse={detail}
         isLoading={false}
         isSubmitting={false}
-        onTransition={vi.fn(async () => {})}
-        onReply={vi.fn(async () => {})}
+        onTransition={vi.fn(async () => true)}
+        onReply={vi.fn(async () => true)}
       />
     );
 
@@ -140,6 +144,29 @@ describe("Feature panel live-region adoption", () => {
     );
 
     expect(screen.getByRole("status")).toHaveTextContent("Đang tải danh sách ticket...");
+  });
+
+  it("DocumentEditorModal exposes role='status' while fetching and role='alert' on fetch error", async () => {
+    vi.spyOn(portalKbService, "readVersionContent").mockRejectedValue(
+      new Error("Không đọc được tài liệu")
+    );
+
+    render(
+      <DocumentEditorModal
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="doc-1.md"
+        activeVersion={1}
+        latestVersion={1}
+        ownerUsername="owner"
+        onSaveSuccess={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent("Đang tải nội dung tài liệu...");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Không đọc được tài liệu");
   });
 
   it("DocumentDetailDrawer announces loading via SrLiveRegion and errors via role='alert'", async () => {
@@ -177,7 +204,7 @@ describe("Feature panel live-region adoption", () => {
 
     render(<KnowledgeQueryPanel workspaceId="ws-1" />);
 
-    const toggleBtn = screen.getByRole("button", { name: /Kiểm thử tìm kiếm tri thức/i });
+    const toggleBtn = screen.getByRole("button", { name: /Thử hỏi trợ lý/i });
     fireEvent.click(toggleBtn);
 
     const input = screen.getByPlaceholderText(/VD:/i);

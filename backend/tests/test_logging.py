@@ -275,8 +275,8 @@ def test_request_id_and_workspace_contextvars_propagate_and_reset(restore_loggin
     assert service_records[1]["request_id"] == "req-err-888"
     assert service_records[1]["workspace_id"] == "ws-shop-2"
 
-    # Exactly one access log from bizcare.access for /work and zero uvicorn.access entries
-    access_records = [r for r in records if r["logger"] == "bizcare.access"]
+    # Exactly one access log from core.middleware for /work and zero uvicorn.access entries
+    access_records = [r for r in records if r["logger"] == "core.middleware"]
     uvicorn_records = [r for r in records if r["logger"] == "uvicorn.access"]
     assert len(access_records) == 1
     assert access_records[0]["request_id"] == "req-corr-777"
@@ -404,7 +404,7 @@ def test_app_exception_handler_logs_warning_for_4xx_and_error_for_5xx(caplog: py
         raise AppException(status_code=503, detail="Upstream unavailable")
 
     client = TestClient(app)
-    with caplog.at_level(logging.WARNING, logger="bizcare.exceptions"):
+    with caplog.at_level(logging.WARNING, logger="core.exceptions"):
         caplog.clear()
         r1 = client.get("/missing")
         r2 = client.get("/server-err")
@@ -424,7 +424,7 @@ def test_auth_register_does_not_log_raw_email(tmp_path, caplog: pytest.LogCaptur
     auth_svc = AuthService(db_path=tmp_path / "auth.db")
     raw_email_1 = "private.owner@example.com"
     raw_email_2 = "second.owner@example.com"
-    with caplog.at_level(logging.INFO, logger="bizcare.auth"):
+    with caplog.at_level(logging.INFO, logger="services.auth"):
         caplog.clear()
         auth_svc.register_user(
             username="newowner",

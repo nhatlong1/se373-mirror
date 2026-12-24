@@ -30,7 +30,7 @@ from schemas.auth import (
     validate_workspace_slug,
 )
 
-logger = logging.getLogger("bizcare.auth")
+logger = logging.getLogger(__name__)
 
 DEFAULT_AUTH_DB = Path(__file__).resolve().parents[3] / "data" / "auth.db"
 AUTH_FIXTURES_PATH = Path(__file__).resolve().with_name("auth_fixtures.json")
@@ -468,14 +468,27 @@ class AuthService:
                 )
                 row = cursor.fetchone()
                 if not row:
+                    logger.warning(
+                        "Authentication failed: account not found (identifier_type=%s)",
+                        "email" if "@" in identifier else "username",
+                    )
                     raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
 
                 expected_hash = row["password_hash"]
                 actual_hash = hash_password(password, row["salt"])
                 if not secrets.compare_digest(expected_hash, actual_hash):
+                    logger.warning(
+                        "Authentication failed: invalid credentials (user_id=%s)",
+                        row["user_id"],
+                    )
                     raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
 
                 if not bool(row["is_active"]):
+                    logger.warning(
+                        "Authentication denied: inactive account (user_id=%s, role=%s)",
+                        row["user_id"],
+                        row["role"],
+                    )
                     raise ForbiddenError(detail="Tài khoản đã bị khóa. Vui lòng liên hệ chủ doanh nghiệp.")
 
                 token = secrets.token_hex(32)

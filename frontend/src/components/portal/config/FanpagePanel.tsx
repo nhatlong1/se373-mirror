@@ -7,6 +7,7 @@ import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisc
 import { portalConfigService } from "@/services/portalConfigService";
 import { ConnectionCheck, FanpageView } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, StatusPill, copyText, formatDateTime, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 function CheckList({ checks }: { checks: ConnectionCheck[] }) {
   return (
@@ -69,25 +70,30 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
     };
   }, [workspaceId, apply]);
 
-  if (loading) return <LoadingRow />;
-  if (!view) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
-
-  const run = async (name: string, fn: () => Promise<void>) => {
+  const run = useCallback(async (name: string, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(name);
     setNotice(null);
     try {
       await fn();
+      return true;
     } catch (e: unknown) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
     } finally {
       setBusy(null);
     }
-  };
+  }, []);
 
   const pageIdError = pageId && ![...pageId].every((ch) => ch >= "0" && ch <= "9") ? "Page ID chỉ gồm chữ số" : null;
+  const dirty =
+    view !== null &&
+    (pageId !== (view.page_id ?? "") || pageName !== (view.page_name ?? "") || token.length > 0);
+  const isValid =
+    view !== null && Boolean(pageId) && !pageIdError && (view.token_saved || Boolean(token.trim()));
 
-  const save = () =>
-    run("save", async () => {
+  const save = useCallback(async (): Promise<boolean> => {
+    if (!view || !isValid) return false;
+    return run("save", async () => {
       const v = await portalConfigService.saveFanpage(workspaceId, {
         page_id: pageId.trim(),
         page_name: pageName.trim() || null,
@@ -97,6 +103,26 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
       apply(v);
       setNotice({ kind: "success", text: "Đã lưu. Token được mã hoá phía server và không bao giờ gửi lại trình duyệt." });
     });
+  }, [apply, isValid, pageId, pageName, run, token, view, workspaceId]);
+
+  const reset = useCallback(() => {
+    if (!view) return;
+    setPageId(view.page_id ?? "");
+    setPageName(view.page_name ?? "");
+    setToken("");
+    setNotice(null);
+  }, [view]);
+
+  useUnsavedChangesGuard("fanpage", {
+    dirty,
+    isValid,
+    saving: busy === "save",
+    save,
+    reset,
+  });
+
+  if (loading) return <LoadingRow />;
+  if (!view) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
 
   const disconnect = () => {
     if (!window.confirm("Gỡ kết nối fanpage? Token đã lưu sẽ bị xoá.")) return;
@@ -203,7 +229,7 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
           </Field>
         </div>
         <div className="mt-3 flex gap-2">
-          <Button onClick={save} disabled={busy !== null || !pageId || Boolean(pageIdError) || (!view.token_saved && !token.trim())}>
+          <Button onClick={() => void save()} disabled={busy !== null || !dirty || !isValid}>
             {busy === "save" ? "Đang lưu..." : "Lưu fanpage"}
           </Button>
           {view.connected && (

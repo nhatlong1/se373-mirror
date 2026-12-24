@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import re
 import sys
 import time
@@ -28,6 +29,8 @@ from typing import Any
 
 from core.config import META_FILE_NAME, WIDGET_FILE, load_agent_config, workspace_file
 from utils.text import mask_phone
+
+logger = logging.getLogger(__name__)
 
 _ISO_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$")
 _ISO_DATETIME_IN_TEXT_RE = re.compile(
@@ -963,9 +966,8 @@ def _regex_mask(
     global _degraded
     if not _degraded:
         _degraded = True
-        print(
-            "[pii_mask] Không gọi được PII-Tracer — chuyển sang bộ lọc regex dự phòng (hạ cấp).",
-            file=sys.stderr,
+        logger.warning(
+            "Không gọi được PII-Tracer — chuyển sang bộ lọc regex dự phòng (hạ cấp).",
         )
 
     masked = text

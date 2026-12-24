@@ -12,7 +12,7 @@ describe("KnowledgeQueryPanel", () => {
   it("folds technical retrieval parameters behind Chi tiết kỹ thuật with aria-expanded", () => {
     render(<KnowledgeQueryPanel workspaceId="ws-1" />);
 
-    const panelToggle = screen.getByRole("button", { name: /Kiểm thử tìm kiếm tri thức/i });
+    const panelToggle = screen.getByRole("button", { name: /Thử hỏi trợ lý/i });
     expect(panelToggle).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(panelToggle);
@@ -61,7 +61,7 @@ describe("KnowledgeQueryPanel", () => {
 
     render(<KnowledgeQueryPanel workspaceId="ws-1" />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Kiểm thử tìm kiếm tri thức/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Thử hỏi trợ lý/i }));
     fireEvent.change(screen.getByPlaceholderText(/VD:/i), {
       target: { value: "đổi trả trong bao lâu" },
     });

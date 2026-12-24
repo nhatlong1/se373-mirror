@@ -16,7 +16,7 @@ from typing import Any
 
 from core.config import eval_results_dir
 
-logger = logging.getLogger("bizcare.eval_results")
+logger = logging.getLogger(__name__)
 
 RESULTS_FILE = "results.json"
 SAFE_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")

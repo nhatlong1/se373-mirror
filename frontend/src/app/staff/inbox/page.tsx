@@ -166,6 +166,7 @@ function StaffInboxContent({
   const [isLoadingList, setIsLoadingList] = useState(false);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -271,6 +272,7 @@ function StaffInboxContent({
         priority: priorityFilter,
         search: searchTerm,
       });
+      setListError(null);
       setTickets(res.tickets);
       setCounts(res.counts);
 
@@ -297,7 +299,9 @@ function StaffInboxContent({
       }
       return res.tickets;
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : "Không thể tải danh sách ticket");
+      const message = err instanceof Error ? err.message : "Không thể tải danh sách ticket";
+      setListError(message);
+      setErrorMessage(message);
       return [];
     } finally {
       setIsLoadingList(false);
@@ -336,11 +340,11 @@ function StaffInboxContent({
     }
   }, [selectedTicketId, loadDetail]);
 
-  const refreshTicket = async () => {
-    if (!selectedTicketId) return;
+  const refreshQueue = async () => {
+    const currentSelected = selectedTicketIdRef.current;
     const refreshed = await loadTickets();
-    if (refreshed?.some((t) => t.ticket_id === selectedTicketId)) {
-      await loadDetail(selectedTicketId);
+    if (currentSelected && refreshed?.some((t) => t.ticket_id === currentSelected)) {
+      await loadDetail(currentSelected);
     }
   };
 
@@ -349,8 +353,8 @@ function StaffInboxContent({
     targetStatus: TicketStatus,
     note: string,
     notifyCustomer: boolean
-  ) => {
-    if (!selectedTicketId) return;
+  ): Promise<boolean> => {
+    if (!selectedTicketId) return false;
     setIsSubmitting(true);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -367,16 +371,18 @@ function StaffInboxContent({
       setSuccessMessage(
         `Đã chuyển trạng thái ticket ${updated.ticket_id} sang "${STATUS_LABELS_VI[updated.status] ?? updated.status}".`
       );
-      await refreshTicket();
+      await refreshQueue();
+      return true;
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Thao tác trạng thái thất bại");
+      return false;
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleReply = async (message: string, notifyCustomer: boolean) => {
-    if (!selectedTicketId) return;
+  const handleReply = async (message: string, notifyCustomer: boolean): Promise<boolean> => {
+    if (!selectedTicketId) return false;
     setIsSubmitting(true);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -388,9 +394,11 @@ function StaffInboxContent({
         notifyCustomer
       );
       setSuccessMessage(STAFF_UI_TEXT.REPLY_SENT);
-      await refreshTicket();
+      await refreshQueue();
+      return true;
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Không gửi được phản hồi");
+      return false;
     } finally {
       setIsSubmitting(false);
     }
@@ -518,7 +526,8 @@ function StaffInboxContent({
                   isLoading={isLoadingList}
                   counts={counts}
                   searchInputRef={searchInputRef}
-                  onRefresh={refreshTicket}
+                  onRefresh={refreshQueue}
+                  errorMessage={listError}
                 />
               </div>
 
