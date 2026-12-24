@@ -1,8 +1,9 @@
 """Centralized Langfuse SDK v3 client lifecycle, callback factory, and shutdown flush.
 
 Maintains a single process-wide ``Langfuse`` client instance configured with
-``mask=mask_sensitive_data`` so background OpenTelemetry batch workers are not
-leaked per request and raw PII/secrets never leave the backend.
+``mask=make_external_trace_masker()`` (routed through ``security.hook.mask_for_trace``)
+so background OpenTelemetry batch workers are not leaked per request and raw PII/secrets
+never leave the backend.
 
 All public helpers fail open: missing credentials, disabled flags, unreachable
 Langfuse hosts, or SDK exceptions never fail a chat turn or block FastAPI startup.
@@ -15,7 +16,7 @@ import threading
 from typing import Any
 
 from core.config import AgentConfig, load_agent_config
-from observability.pii_masker import mask_sensitive_data
+from observability.tracer import make_external_trace_masker
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ def get_langfuse_client(config: AgentConfig | None = None) -> Any | None:
                 public_key=public_key,
                 secret_key=secret_key,
                 host=host,
-                mask=mask_sensitive_data,
+                mask=make_external_trace_masker(),
             )
             _client = client
             _client_public_key = public_key

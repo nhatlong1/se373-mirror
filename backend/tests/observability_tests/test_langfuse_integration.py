@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 import warnings
+from dataclasses import dataclass
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,6 +21,7 @@ from agents.uc01_intent_extraction.schemas import Intent, LLMIntentOutput, Senti
 from agents.uc01_intent_extraction.tenant import TenantProfile
 from agents.uc01_intent_extraction.workflow import UC01Workflow
 from core.config import load_agent_config
+from core.logging import workspace_id_var
 from main import create_app
 from observability.langfuse_client import (
     create_langfuse_handler,
@@ -32,6 +35,17 @@ from observability.middleware import create_traced_config, extract_callbacks, ge
 from observability.pii_masker import mask_sensitive_data
 from observability.token_counter import TokenUsageCounter
 from observability.tracer import HelpdeskTraceCallbackHandler, create_langsmith_tracer
+from security.constants import (
+    REDACTED_ADDRESS,
+    REDACTED_CCCD,
+    REDACTED_EMAIL,
+    REDACTED_OTP,
+    REDACTED_PERSON,
+    REDACTED_PHONE,
+    REDACTED_SECRET,
+)
+from security.hook import get_security_hook
+from utils.pii_mask import clear_pii_caches
 
 
 @pytest.fixture(autouse=True)
@@ -97,15 +111,52 @@ def test_agent_config_langfuse_defaults_and_env_loading(monkeypatch: pytest.Monk
 
 
 # ---------------------------------------------------------------------------
-# 2. Singleton client lifecycle, mask=mask_sensitive_data, and fail-open
+# 2. Singleton client lifecycle, central PII security hook mask, and fail-open
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _FakePiiSpan:
+    start: int
+    end: int
+    label: str
+    score: float = 0.99
+
+
 def test_langfuse_singleton_passes_mask_and_reuses_single_instance(monkeypatch: pytest.MonkeyPatch):
+    clear_pii_caches()
+    hook = get_security_hook()
+    hook.reset_stats()
+
     monkeypatch.setenv("LANGFUSE_ENABLED", "true")
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-singleton-12345678")  # pragma: allowlist secret
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-singleton-87654321")  # pragma: allowlist secret
     monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.com")
+
+    person_name = "Nguyễn Minh Quân"
+    street_addr = "số 42 đường Lý Tự Trọng, quận 1"
+    phone = "0901234567"
+    email = "khach@example.com"
+    cccd = "079206001234"
+    secret_key = "sk-lf-secretkey12345678"  # pragma: allowlist secret
+
+    def _fake_predict(text: str):
+        spans: list[_FakePiiSpan] = []
+        for token, label in (
+            (person_name, "private_person"),
+            (street_addr, "private_address"),
+            (phone, "private_phone"),
+            (email, "private_email"),
+            (cccd, "cccd"),
+        ):
+            if token in text:
+                idx = text.index(token)
+                spans.append(_FakePiiSpan(idx, idx + len(token), label))
+        return spans, None
+
+    fake_pii_client = MagicMock()
+    fake_pii_client.predict.side_effect = _fake_predict
+    monkeypatch.setattr("utils.pii_mask._get_client", lambda: fake_pii_client)
 
     created_instances: list[dict[str, Any]] = []
 
@@ -122,40 +173,161 @@ def test_langfuse_singleton_passes_mask_and_reuses_single_instance(monkeypatch: 
         def shutdown(self) -> None:
             self.shut_down = True
 
+    try:
+        with patch("langfuse.Langfuse", _FakeLangfuse):
+            c1 = get_langfuse_client()
+            c2 = get_langfuse_client()
+
+        assert c1 is not None
+        assert c1 is c2, "get_langfuse_client must reuse a single process-wide Langfuse instance"
+        assert len(created_instances) == 1
+        assert created_instances[0]["public_key"] == "pk-lf-singleton-12345678"  # pragma: allowlist secret
+        assert created_instances[0]["secret_key"] == "sk-lf-singleton-87654321"  # pragma: allowlist secret
+        assert created_instances[0]["host"] == "https://langfuse.example.com"
+
+        mask_fn = created_instances[0]["mask"]
+        assert callable(mask_fn)
+        assert mask_fn is not mask_sensitive_data
+
+        # Langfuse SDK v3 keyword protocol `mask(data=..., **extra)` routes through security.hook.mask_for_trace
+        intercepts_before = hook.total_intercepts
+        masked = mask_fn(
+            data={
+                "order_id": "123456789012",
+                "ticket_id": "1234567890123456",
+                "run_id": "987654321098765432",
+                "phone": phone,
+                "email": email,
+                "text": (f"Khách {person_name} ở {street_addr}, CCCD {cccd}, " f"OTP: 123456, key {secret_key}"),
+            },
+            extra_sdk_kwarg="ignored",
+        )
+        assert hook.total_intercepts >= intercepts_before + 1
+
+        # Allowlisted 12-19-digit business IDs remain verbatim
+        assert masked["order_id"] == "123456789012"
+        assert masked["ticket_id"] == "1234567890123456"
+        assert masked["run_id"] == "987654321098765432"
+
+        # Vietnamese NLP PII + credentials are redacted to canonical Vietnamese tags
+        assert masked["phone"] == REDACTED_PHONE
+        assert masked["email"] == REDACTED_EMAIL
+        for raw_pii in (person_name, street_addr, cccd, "123456", secret_key):
+            assert raw_pii not in masked["text"]
+        assert REDACTED_PERSON in masked["text"]
+        assert REDACTED_ADDRESS in masked["text"]
+        assert REDACTED_CCCD in masked["text"]
+        assert REDACTED_OTP in masked["text"]
+        assert REDACTED_SECRET in masked["text"]
+
+        # Positional invocation remains supported for backward compatibility
+        positional_masked = mask_fn({"order_id": "123456789012", "text": f"Khách {person_name}"})
+        assert positional_masked["order_id"] == "123456789012"
+        assert person_name not in positional_masked["text"]
+        assert REDACTED_PERSON in positional_masked["text"]
+
+        # flush_and_shutdown flushes, shuts down, and clears the singleton
+        flush_and_shutdown()
+        assert c1.flushed is True
+        assert c1.shut_down is True
+    finally:
+        clear_pii_caches()
+
+
+def test_langfuse_mask_forwards_workspace_id_var_and_defaults_to_none(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-wsctx-12345678")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-wsctx-87654321")  # pragma: allowlist secret
+
+    captured_mask: dict[str, Any] = {}
+
+    class _FakeLangfuse:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_mask["mask"] = kwargs["mask"]
+
+        def flush(self) -> None:
+            pass
+
+        def shutdown(self) -> None:
+            pass
+
     with patch("langfuse.Langfuse", _FakeLangfuse):
-        c1 = get_langfuse_client()
-        c2 = get_langfuse_client()
+        assert get_langfuse_client() is not None
 
-    assert c1 is not None
-    assert c1 is c2, "get_langfuse_client must reuse a single process-wide Langfuse instance"
-    assert len(created_instances) == 1
-    assert created_instances[0]["public_key"] == "pk-lf-singleton-12345678"  # pragma: allowlist secret
-    assert created_instances[0]["secret_key"] == "sk-lf-singleton-87654321"  # pragma: allowlist secret
-    assert created_instances[0]["host"] == "https://langfuse.example.com"
-    assert created_instances[0]["mask"] is mask_sensitive_data
+    mask_fn = captured_mask["mask"]
+    seen_workspace_ids: list[str | None] = []
 
-    # Mask function called with Langfuse v3 keyword protocol `mask(data=...)` redacts PII/secrets
-    mask_fn = created_instances[0]["mask"]
+    def _spy_mask_for_trace(payload: Any, *, workspace_id: str | None = None) -> Any:
+        seen_workspace_ids.append(workspace_id)
+        return payload
+
+    monkeypatch.setattr("observability.tracer.mask_for_trace", _spy_mask_for_trace)
+
+    # 1. Unset workspace_id_var defaults cleanly to None
+    mask_fn(data={"message": "unset context"})
+
+    # 2. Bound request context forwards the active workspace_id
+    token = workspace_id_var.set("moc-mien-florist")
+    try:
+        mask_fn(data={"message": "bound context"})
+    finally:
+        workspace_id_var.reset(token)
+
+    # 3. Background worker thread with no bound context defaults cleanly to None
+    worker_errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            mask_fn(data={"message": "background worker"})
+        except BaseException as exc:  # noqa: BLE001
+            worker_errors.append(exc)
+
+    thread = threading.Thread(target=_worker)
+    thread.start()
+    thread.join(timeout=5.0)
+
+    assert not worker_errors
+    assert seen_workspace_ids == [None, "moc-mien-florist", None]
+
+
+def test_langfuse_mask_falls_back_to_regex_when_security_hook_errors(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-fallback-12345678")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-fallback-87654321")  # pragma: allowlist secret
+
+    captured_mask: dict[str, Any] = {}
+
+    class _FakeLangfuse:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_mask["mask"] = kwargs["mask"]
+
+        def flush(self) -> None:
+            pass
+
+        def shutdown(self) -> None:
+            pass
+
+    with patch("langfuse.Langfuse", _FakeLangfuse):
+        assert get_langfuse_client() is not None
+
+    mask_fn = captured_mask["mask"]
+    monkeypatch.setattr("observability.tracer.mask_for_trace", MagicMock(side_effect=RuntimeError("hook down")))
+
+    secret_key = "sk-lf-fallbackkey12345678"  # pragma: allowlist secret
     masked = mask_fn(
         data={
             "phone": "0901234567",
-            "email": "khach@example.com",
-            "text": "CCCD 079206001234, OTP: 123456, key sk-lf-secretkey12345678",  # pragma: allowlist secret
+            "text": f"CCCD 079206001234, phone 0909888777, key {secret_key}",
         }
     )
-    assert masked["phone"] == "[REDACTED_PHONE]"
-    assert masked["email"] == "[REDACTED_EMAIL]"
-    assert "079206001234" not in masked["text"]
-    assert "123456" not in masked["text"]
-    assert "sk-lf-secretkey12345678" not in masked["text"]  # pragma: allowlist secret
-    assert "[REDACTED_CCCD]" in masked["text"]
-    assert "[REDACTED_OTP]" in masked["text"]
-    assert "[REDACTED_SECRET]" in masked["text"]
 
-    # flush_and_shutdown flushes, shuts down, and clears the singleton
-    flush_and_shutdown()
-    assert c1.flushed is True
-    assert c1.shut_down is True
+    assert masked["phone"] == "[REDACTED_PHONE]"
+    assert "079206001234" not in masked["text"]
+    assert "0909888777" not in masked["text"]
+    assert secret_key not in masked["text"]
+    assert "[REDACTED_CCCD]" in masked["text"]
+    assert "[REDACTED_PHONE]" in masked["text"]
+    assert "[REDACTED_SECRET]" in masked["text"]
 
 
 def test_langfuse_disabled_or_missing_keys_returns_none_silently(monkeypatch: pytest.MonkeyPatch):
