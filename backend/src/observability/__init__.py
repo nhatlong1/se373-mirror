@@ -32,7 +32,6 @@ from observability.trace_writer import (
 )
 from observability.tracer import (
     HelpdeskTraceCallbackHandler,
-    create_langsmith_tracer,
     make_external_trace_masker,
     sanitize_trace_payload,
 )
@@ -44,7 +43,6 @@ __all__ = [
     "TraceStatus",
     "calculate_cost",
     "create_langfuse_handler",
-    "create_langsmith_tracer",
     "create_traced_config",
     "extract_callbacks",
     "flush_and_shutdown",

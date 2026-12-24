@@ -23,8 +23,9 @@ from api.v1.endpoints.auth import register
 from business_api.contract import BusinessMeta, Endpoint, Location, OrderCapability, StockCapability
 from core.exceptions import ForbiddenError, UnauthorizedError, register_exception_handlers
 from core.url_validation import UnsafeUrlError
+from observability.langfuse_client import get_langfuse_client, reset_langfuse_client
 from observability.storage import get_workspace_traces
-from observability.tracer import HelpdeskTraceCallbackHandler, create_langsmith_tracer
+from observability.tracer import HelpdeskTraceCallbackHandler
 from schemas.auth import RegisterRequest, User, UserRole
 from schemas.common import TenantContext
 from services.auth import AuthService
@@ -327,7 +328,7 @@ def test_observability_tracer_and_storage_log_warnings(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Trace storage error, LangSmith fallback, and malformed JSONL lines emit WARNING records."""
+    """Trace storage error, Langfuse fallback, and malformed JSONL lines emit WARNING records."""
     # 1. Trace persistence failure in HelpdeskTraceCallbackHandler._finalize_and_save
     tracer = HelpdeskTraceCallbackHandler(
         workspace_id="ws-obs",
@@ -344,16 +345,21 @@ def test_observability_tracer_and_storage_log_warnings(
     assert "storage_error" in record
     assert any("Failed to persist run trace" in r.getMessage() for r in caplog.records)
 
-    # 2. LangSmith initialization fallback
-    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
-    monkeypatch.setenv("LANGCHAIN_API_KEY", "test-ls-key")  # pragma: allowlist secret
-    with (
-        patch("observability.tracer.make_external_trace_masker", side_effect=RuntimeError("ls init failed")),
-        caplog.at_level(logging.WARNING, logger="observability.tracer"),
-    ):
-        caplog.clear()
-        assert create_langsmith_tracer(workspace_id="ws-obs") is None
-    assert any("LangSmith tracer initialization failed" in r.getMessage() for r in caplog.records)
+    # 2. Langfuse client initialization fallback
+    reset_langfuse_client()
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test-key")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test-key")  # pragma: allowlist secret
+    try:
+        with (
+            patch("langfuse.Langfuse", side_effect=RuntimeError("lf init failed")),
+            caplog.at_level(logging.WARNING, logger="observability.langfuse_client"),
+        ):
+            caplog.clear()
+            assert get_langfuse_client() is None
+        assert any("Langfuse client initialization failed" in r.getMessage() for r in caplog.records)
+    finally:
+        reset_langfuse_client()
 
     # 3. Malformed JSONL line in observability.storage.get_workspace_traces
     ws_dir = tmp_path / "ws-obs"

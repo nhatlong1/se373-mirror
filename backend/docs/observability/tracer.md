@@ -1,10 +1,10 @@
 # Lifecycle tracing module specification
 
-This document specifies the callback handler and cloud tracing factory that capture execution telemetry across LangGraph nodes, business tools, retrieval-augmented generation (RAG) lookups, and large language model (LLM) calls. The implementation resides in [src/observability/tracer.py](../../src/observability/tracer.py).
+This document specifies the local callback handler and external Langfuse SDK v3 tracing integration that capture execution telemetry across LangGraph nodes, business tools, retrieval-augmented generation (RAG) lookups, and large language model (LLM) calls. The local tracer resides in [src/observability/tracer.py](../../src/observability/tracer.py) and the external Langfuse client resides in [src/observability/langfuse_client.py](../../src/observability/langfuse_client.py).
 
 ## Module overview
 
-The `observability.tracer` module implements execution observability for multi-tenant conversational flows. It defines `HelpdeskTraceCallbackHandler`, an event-driven telemetry accumulator, and `create_langsmith_tracer`, a client-side sanitized exporter for LangSmith cloud tracing.
+The `observability.tracer` module implements local execution observability for multi-tenant conversational flows via `HelpdeskTraceCallbackHandler`, an event-driven telemetry accumulator. External cloud/self-hosted tracing is provided by `observability.langfuse_client` via `create_langfuse_handler()` with client-side PII masking (`mask=mask_sensitive_data`).
 
 - Source path: [src/observability/tracer.py](../../src/observability/tracer.py)
 - Dependencies: `time`, `uuid`, `datetime.UTC`, `datetime.datetime`, `langchain_core.callbacks.base.BaseCallbackHandler`, `langchain_core.documents.Document`, `langchain_core.outputs.LLMResult`, [src/observability/cost_calculator.py](../../src/observability/cost_calculator.py), [src/observability/pii_masker.py](../../src/observability/pii_masker.py), [src/observability/storage.py](../../src/observability/storage.py)
@@ -186,19 +186,26 @@ def _finalize_and_save(
 
 - Stops monotonic timer, calculates `total_latency_ms`, generates fallback token estimates if 0 tokens were reported, computes multi-agent overhead, sanitizes all fields, persists the trace to `trace.jsonl` via `save_run_trace`, and returns the final dictionary.
 
-## Function specification: create_langsmith_tracer
+## External tracing: Langfuse SDK v3 (`observability.langfuse_client`)
+
+External tracing is handled by [src/observability/langfuse_client.py](../../src/observability/langfuse_client.py), which manages a process-wide singleton `Langfuse` client and exposes fail-open helpers:
 
 ```python
-def create_langsmith_tracer() -> Any | None:
-    """Instantiate LangChainTracer with client-side PII masking.
-    Returns None if LangSmith is disabled or unconfigured.
+def create_langfuse_handler(config: AgentConfig | None = None) -> Any | None:
+    """Create a Langfuse SDK v3 LangChain CallbackHandler backed by the singleton client.
+    Returns None silently when Langfuse is disabled or unconfigured, and fails open on errors.
     """
 ```
 
-- Return value:
-  - `LangChainTracer | None`: Returns a configured tracer client if `LANGCHAIN_TRACING_V2=true` and `LANGCHAIN_API_KEY` is present. Returns `None` if unconfigured or if client instantiation encounters an exception.
+- Configuration environment variables:
+  - `LANGFUSE_ENABLED`: Set to `true` to enable external Langfuse tracing (default: `false`).
+  - `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`: Required project credentials when enabled.
+  - `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`): Langfuse host URL (default: `https://cloud.langfuse.com`).
 - Client-side sanitization:
-  - Injects `hide_inputs=mask_sensitive_data` and `hide_outputs=mask_sensitive_data` directly into the `langsmith.Client` constructor, ensuring raw secrets never traverse external networks.
+  - `get_langfuse_client()` initializes `Langfuse(..., mask=mask_sensitive_data)` so PII and secrets are redacted before leaving the backend.
+- Application lifecycle hooks ([src/main.py](../../src/main.py)):
+  - Startup: FastAPI `lifespan()` calls `verify_langfuse_auth()` (bounded to 3 seconds, fail-open) to verify Langfuse connectivity without blocking application boot.
+  - Shutdown: FastAPI `lifespan()` calls `flush_and_shutdown()` to flush pending telemetry batches and shut down background Langfuse workers cleanly.
 
 ## Trace record schema in JSON format
 

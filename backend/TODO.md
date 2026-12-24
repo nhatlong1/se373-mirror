@@ -160,14 +160,13 @@ Scan findings of values that are currently hardcoded in source instead of driven
 
 ## Task 8: Defect — Path Resolution Asymmetry in Trace Storage (`get_workspace_traces`)
 
-* **Status:** Open Defect
+* **Status:** Resolved
 * **Affected Component:** `src/observability/storage.py` (`get_workspace_traces`)
 
 ### Scope & Description
 
-* **Problem:** `save_run_trace()` resolves relative storage paths via `get_trace_root()`, which searches `Path(__file__).resolve().parents[3] / p.name` (repository root). Conversely, `get_workspace_traces()` uses `Path(base_dir) if base_dir else Path(DEFAULT_TRACE_DIR)` directly, bypassing `get_trace_root()`.
-* **Impact:** When running from different working directories without an explicit `base_dir`, `get_workspace_traces()` fails to locate trace files written by `save_run_trace()`.
-* **Target Fix:** Update `get_workspace_traces()` to resolve its root path via `get_trace_root(base_dir)`.
+* **Problem:** `save_run_trace()` resolved relative storage paths via `get_trace_root()`, whereas `get_workspace_traces()` previously bypassed `get_trace_root()`.
+* **Resolution:** `get_workspace_traces()` in `src/observability/storage.py` now resolves its root path via `get_trace_root(base_dir)`, matching `save_run_trace()` across working directories.
 
 ---
 

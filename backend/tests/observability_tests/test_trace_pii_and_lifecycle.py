@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 from main import create_app
+from observability.langfuse_client import get_langfuse_client, reset_langfuse_client
 from observability.pii_masker import mask_sensitive_data, mask_string
 from observability.storage import get_workspace_traces, save_run_trace
 from observability.trace_writer import (
@@ -26,7 +27,6 @@ from observability.trace_writer import (
 )
 from observability.tracer import (
     HelpdeskTraceCallbackHandler,
-    create_langsmith_tracer,
     make_external_trace_masker,
     sanitize_trace_payload,
 )
@@ -87,8 +87,9 @@ def test_langfuse_keys_redacted_across_maskers_and_audit():
 # ---------------------------------------------------------------------------
 
 
-def test_external_langsmith_and_local_traces_share_security_hook(monkeypatch, tmp_path):
+def test_external_langfuse_and_local_traces_redact_pii(monkeypatch, tmp_path):
     clear_pii_caches()
+    reset_langfuse_client()
     hook = get_security_hook()
     hook.reset_stats()
 
@@ -111,37 +112,40 @@ def test_external_langsmith_and_local_traces_share_security_hook(monkeypatch, tm
     fake_client = MagicMock()
     fake_client.predict.side_effect = _fake_predict
     monkeypatch.setattr("utils.pii_mask._get_client", lambda: fake_client)
-    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
-    monkeypatch.setenv("LANGCHAIN_API_KEY", "lsv2_pt_testkey1234567890")  # pragma: allowlist secret
+    monkeypatch.setenv("LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", pk_key)
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", sk_key)
 
     captured_kwargs: dict[str, Any] = {}
 
-    class _FakeLangSmithClient:
+    class _FakeLangfuseClient:
         def __init__(self, **kwargs: Any) -> None:
             captured_kwargs.update(kwargs)
 
-        def flush(self, timeout: float | None = None) -> None:
+        def flush(self) -> None:
             pass
 
-    class _FakeLangChainTracer:
-        def __init__(self, project_name: str, client: Any) -> None:
-            self.project_name = project_name
-            self.client = client
+        def shutdown(self) -> None:
+            pass
 
-    with (
-        patch("langsmith.Client", _FakeLangSmithClient),
-        patch("langchain_core.tracers.LangChainTracer", _FakeLangChainTracer),
-    ):
-        tracer = create_langsmith_tracer(workspace_id="test-ws")
-
-    assert tracer is not None
     try:
-        hide_inputs = captured_kwargs["hide_inputs"]
-        hide_outputs = captured_kwargs["hide_outputs"]
+        with patch("langfuse.Langfuse", _FakeLangfuseClient):
+            lf_client = get_langfuse_client()
 
+        assert lf_client is not None
+        assert captured_kwargs["mask"] is mask_sensitive_data
+
+        # Langfuse client-side mask redacts secrets before export
+        lf_masked = captured_kwargs["mask"]({"message": sample})
+        assert sk_key not in lf_masked["message"]
+        assert pk_key not in lf_masked["message"]
+        assert "[REDACTED_SECRET]" in lf_masked["message"]
+
+        # Shared external trace masker routes through security.hook.mask_for_trace
+        masker = make_external_trace_masker(workspace_id="test-ws")
         intercepts_before = hook.total_intercepts
-        masked_in = hide_inputs({"message": sample})
-        masked_out = hide_outputs({"reply": sample})
+        masked_in = masker({"message": sample})
+        masked_out = masker({"reply": sample})
         assert hook.total_intercepts >= intercepts_before + 2
 
         for out_val in (masked_in["message"], masked_out["reply"]):
@@ -168,7 +172,7 @@ def test_external_langsmith_and_local_traces_share_security_hook(monkeypatch, tm
         assert REDACTED_ADDRESS in local_content
         assert REDACTED_SECRET in local_content
     finally:
-        unregister_external_trace_client(tracer.client)
+        reset_langfuse_client()
         clear_pii_caches()
 
 

@@ -1,9 +1,7 @@
 import copy
 import logging
-import os
 import time
 import uuid
-import warnings
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -16,10 +14,7 @@ from core.config import load_agent_config
 from observability.cost_calculator import calculate_cost
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import save_run_trace
-from observability.trace_writer import (
-    register_external_trace_client,
-    submit_trace_task,
-)
+from observability.trace_writer import submit_trace_task
 from security.hook import mask_for_trace
 
 logger = logging.getLogger(__name__)
@@ -40,7 +35,7 @@ def sanitize_trace_payload(payload: Any, *, workspace_id: str | None = None) -> 
 
 
 def make_external_trace_masker(workspace_id: str | None = None) -> Callable[[Any], Any]:
-    """Build a reusable masking callback for external trace clients (LangSmith / Langfuse)."""
+    """Build a reusable masking callback for external trace clients (e.g., Langfuse)."""
 
     def _mask(payload: Any) -> Any:
         return sanitize_trace_payload(payload, workspace_id=workspace_id)
@@ -705,52 +700,3 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.has_finished = True
         self.final_trace = trace_record
         return trace_record
-
-
-def create_langsmith_tracer(workspace_id: str | None = None) -> Any | None:
-    """
-    .. deprecated::
-        LangSmith tracing is deprecated in favor of native Langfuse SDK v3 tracing
-        (``observability.langfuse_client.create_langfuse_handler`` with ``LANGFUSE_ENABLED=true``).
-
-    Instantiate LangChainTracer with client-side PII masking via security.hook.mask_for_trace.
-    Returns None if LangSmith is disabled or unconfigured (graceful offline fallback).
-    """
-    tracing_v2 = os.getenv("LANGCHAIN_TRACING_V2", "false").lower() == "true"
-    api_key = os.getenv("LANGCHAIN_API_KEY")
-
-    if not tracing_v2 or not api_key:
-        return None
-
-    warnings.warn(
-        "create_langsmith_tracer is deprecated; migrate to Langfuse SDK v3 tracing "
-        "(LANGFUSE_ENABLED=true, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_HOST).",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-
-    try:
-        from langchain_core.tracers import LangChainTracer
-        from langsmith import Client
-
-        masker = make_external_trace_masker(workspace_id=workspace_id)
-
-        # Configure Client with unified security-hook PII masking functions
-        client = Client(
-            api_key=api_key,
-            api_url=load_agent_config().langsmith_endpoint,
-            hide_inputs=masker,
-            hide_outputs=masker,
-        )
-        register_external_trace_client(client)
-
-        project_name = load_agent_config().langsmith_project
-        return LangChainTracer(project_name=project_name, client=client)
-    except Exception as exc:  # noqa: BLE001
-        # Graceful fallback: do not interrupt execution if LangSmith connection fails
-        logger.warning(
-            "LangSmith tracer initialization failed; falling back to local tracing only: workspace_id=%s error=%s",
-            workspace_id,
-            type(exc).__name__,
-        )
-        return None

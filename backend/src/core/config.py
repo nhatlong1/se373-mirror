@@ -836,9 +836,6 @@ class AgentConfig(BaseSchema):
     langfuse_public_key: str | None = Field(default=None, repr=False)
     langfuse_secret_key: str | None = Field(default=None, repr=False)
     langfuse_host: str = Field(default="https://cloud.langfuse.com", min_length=1)
-    # Deprecated: kept for backward compatibility with legacy LangSmith configs
-    langsmith_endpoint: str = Field(default="https://api.smith.langchain.com", min_length=1)
-    langsmith_project: str = Field(default="helpdesk-agent-se373", min_length=1)
 
     @field_validator("staff_hours", mode="before")
     @classmethod
@@ -981,8 +978,6 @@ def load_agent_config(workspace_id: str | None = None) -> AgentConfig:
         "langfuse_public_key": _env("LANGFUSE_PUBLIC_KEY", allow_empty=True),
         "langfuse_secret_key": _env("LANGFUSE_SECRET_KEY", allow_empty=True),
         "langfuse_host": _env("LANGFUSE_HOST", "LANGFUSE_BASE_URL", allow_empty=True),
-        "langsmith_endpoint": _env("LANGCHAIN_ENDPOINT", allow_empty=True),
-        "langsmith_project": _env("LANGCHAIN_PROJECT", allow_empty=True),
     }
     values = {key: value for key, value in values.items() if value is not None}
 
