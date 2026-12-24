@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from widget_auth_helper import widget_session_headers
 
 from agents.orchestrator.graph import TurnResult
 from main import app
@@ -61,6 +62,7 @@ def test_chat_message_stream_emits_status_and_done() -> None:
         client = TestClient(app)
         resp = client.post(
             "/api/chat/message/stream",
+            headers=widget_session_headers("moc-mien-florist", "sess-sse-1"),
             json={
                 "workspace_id": "moc-mien-florist",
                 "session_id": "sess-sse-1",
@@ -89,6 +91,7 @@ def test_chat_message_stream_emits_error_event_on_failure() -> None:
         client = TestClient(app)
         resp = client.post(
             "/api/chat/message/stream",
+            headers=widget_session_headers("moc-mien-florist", "sess-sse-2"),
             json={
                 "workspace_id": "moc-mien-florist",
                 "session_id": "sess-sse-2",

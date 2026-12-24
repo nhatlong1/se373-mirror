@@ -19,6 +19,7 @@ from ticket_support import (
     make_ctx,
     wrong_color,
 )
+from widget_auth_helper import widget_session_headers
 
 from schemas.ticket import Channel, NotificationStatus, TicketDraft, TicketStatus
 from tools import TicketService, TicketStore
@@ -397,10 +398,11 @@ def test_inbox_status_change_reaches_the_widget_once(api):
     assert "pending via widget" in notified.note
 
     params = {"workspace_id": WS, "session_id": "conv-1"}
-    got = client.get("/api/chat/notifications", params=params)
+    w_headers = widget_session_headers(WS, "conv-1")
+    got = client.get("/api/chat/notifications", params=params, headers=w_headers)
     assert [n["ticket_id"] for n in got.json()] == [ticket_id]
     assert "đang được nhân viên xử lý" in got.json()[0]["text"]
-    assert client.get("/api/chat/notifications", params=params).json() == []
+    assert client.get("/api/chat/notifications", params=params, headers=w_headers).json() == []
 
 
 def test_inbox_can_skip_the_notification_and_notes_stay_internal(api):
@@ -410,7 +412,14 @@ def test_inbox_can_skip_the_notification_and_notes_stay_internal(api):
     _transition(client, ticket_id, "in_progress", note="đã gọi khách")  # same status
     assert service.store.notifications(WS, ticket_id=ticket_id) == []
     params = {"workspace_id": WS, "session_id": "conv-1"}
-    assert client.get("/api/chat/notifications", params=params).json() == []
+    assert (
+        client.get(
+            "/api/chat/notifications",
+            params=params,
+            headers=widget_session_headers(WS, "conv-1"),
+        ).json()
+        == []
+    )
 
 
 def test_messenger_window_constant_is_24_hours():

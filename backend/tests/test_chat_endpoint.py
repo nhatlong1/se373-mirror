@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
+from widget_auth_helper import widget_session_headers
 
 from agents.orchestrator import TurnResult
 from main import app
@@ -22,6 +23,7 @@ def test_chat_message_success():
     with patch("api.v1.endpoints.chat.get_orchestrator", return_value=orchestrator) as factory:
         response = client.post(
             "/api/chat/message",
+            headers=widget_session_headers("moc-mien-florist", "sess-abc"),
             json={
                 "workspace_id": "moc-mien-florist",
                 "session_id": "sess-abc",
@@ -46,7 +48,11 @@ def test_chat_message_success():
 
 
 def test_chat_message_validation_error():
-    response = client.post("/api/chat/message", json={"workspace_id": "moc-mien-florist"})
+    response = client.post(
+        "/api/chat/message",
+        headers=widget_session_headers("moc-mien-florist", "sess-validation"),
+        json={"workspace_id": "moc-mien-florist"},
+    )
     assert response.status_code == 422
 
 
@@ -64,6 +70,7 @@ def test_chat_message_surfaces_awaiting_confirmation_and_action_labels():
     with patch("api.v1.endpoints.chat.get_orchestrator", return_value=orchestrator):
         response = client.post(
             "/api/chat/message",
+            headers=widget_session_headers("moc-mien-florist", "sess-confirm-01"),
             json={
                 "workspace_id": "moc-mien-florist",
                 "session_id": "sess-confirm-01",
@@ -92,6 +99,7 @@ def test_chat_message_stream_done_event_includes_awaiting_confirmation():
     with patch("api.v1.endpoints.chat.get_orchestrator", return_value=orchestrator):
         response = client.post(
             "/api/chat/message/stream",
+            headers=widget_session_headers("iron-viet-fitness", "sess-confirm-sse"),
             json={
                 "workspace_id": "iron-viet-fitness",
                 "session_id": "sess-confirm-sse",

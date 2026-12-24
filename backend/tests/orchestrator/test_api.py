@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 from orch_fakes import WS, build, complaint, intent
+from widget_auth_helper import widget_session_headers
 
 from api.v1.endpoints import chat
 from main import app
@@ -29,6 +30,7 @@ def orch(monkeypatch):
 def post(session, message):
     return client.post(
         "/api/chat/message",
+        headers=widget_session_headers(WS, session),
         json={"workspace_id": WS, "session_id": session, "message": message},
     )
 
@@ -74,12 +76,16 @@ def test_review_round_trip_over_http(orch):
     )
 
     updates = client.get(
-        "/api/chat/updates", params={"workspace_id": WS, "session_id": "a2"}
+        "/api/chat/updates",
+        params={"workspace_id": WS, "session_id": "a2"},
+        headers=widget_session_headers(WS, "a2"),
     ).json()["updates"]
     assert [u["reply"] for u in updates] == ["Dạ tiệm đổi bó mới ngay ạ."]
     assert (
         client.get(
-            "/api/chat/updates", params={"workspace_id": WS, "session_id": "a2"}
+            "/api/chat/updates",
+            params={"workspace_id": WS, "session_id": "a2"},
+            headers=widget_session_headers(WS, "a2"),
         ).json()["updates"]
         == []
     )
@@ -87,5 +93,10 @@ def test_review_round_trip_over_http(orch):
 
 def test_validation_error():
     assert (
-        client.post("/api/chat/message", json={"workspace_id": WS}).status_code == 422
+        client.post(
+            "/api/chat/message",
+            headers=widget_session_headers(WS, "val"),
+            json={"workspace_id": WS},
+        ).status_code
+        == 422
     )

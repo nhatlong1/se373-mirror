@@ -7,6 +7,9 @@ export interface WidgetSecurityCheckResult {
   allowedDomains?: string[];
   /** Public profile the owner set on the portal (S6/S7): name, greeting with AI notice, hotline, zalo */
   profile?: PublicProfileOverride;
+  sessionId?: string;
+  sessionToken?: string;
+  sessionExpiresAt?: string;
   title?: string;
   detail?: string;
   icon?: string;
@@ -211,6 +214,10 @@ export async function validateWidgetSecurity(
         allowed: true,
         allowedDomains,
         profile: (data?.profile ?? {}) as PublicProfileOverride,
+        sessionId: typeof data?.session_id === "string" ? data.session_id : undefined,
+        sessionToken: typeof data?.session_token === "string" ? data.session_token : undefined,
+        sessionExpiresAt:
+          typeof data?.session_expires_at === "string" ? data.session_expires_at : undefined,
       };
     }
     const errJson = await response.json().catch(() => ({}));

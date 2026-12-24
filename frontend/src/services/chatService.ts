@@ -11,11 +11,18 @@ import { ENV } from "@/config/env";
 import { sendMockChatMessage } from "./mockChatClient";
 import {
   ChatStatusCallback,
+  WidgetBootstrapOptions,
+  WidgetSessionAuth,
+  bootstrapWidgetSession,
   createSupportTicketApi,
   fetchApiChatUpdates,
   fetchTicketNotifications,
   fetchWidgetConfig,
+  getWidgetSession,
+  onWidgetSessionChange,
+  registerWidgetBootstrap,
   sendApiChatMessage,
+  setWidgetSession,
 } from "./apiChatClient";
 
 export interface IChatService {
@@ -32,6 +39,15 @@ export interface IChatService {
   createSupportTicket(payload: CreateSupportTicketPayload): Promise<CreateSupportTicketResponse>;
   /** Kiểm tra public key và domain allowlist (BizCare §6, de_tai_03 §1.5) */
   fetchWidgetConfig(workspaceId: string, publicKey?: string, domain?: string): Promise<WidgetConfigResponse>;
+  /** Lưu và đọc widget session token theo workspace */
+  setWidgetSession(auth: WidgetSessionAuth): void;
+  getWidgetSession(workspaceId: string): WidgetSessionAuth | null;
+  registerWidgetBootstrap(workspaceId: string, options: WidgetBootstrapOptions): void;
+  bootstrapWidgetSession(
+    workspaceId: string,
+    options?: WidgetBootstrapOptions & { previousToken?: string }
+  ): Promise<WidgetSessionAuth | null>;
+  onWidgetSessionChange(listener: (auth: WidgetSessionAuth) => void): () => void;
 }
 
 /**
@@ -81,5 +97,24 @@ export const chatService: IChatService = {
       };
     }
     return fetchWidgetConfig(workspaceId, publicKey, domain);
+  },
+  setWidgetSession(auth: WidgetSessionAuth): void {
+    setWidgetSession(auth);
+  },
+  getWidgetSession(workspaceId: string): WidgetSessionAuth | null {
+    return getWidgetSession(workspaceId);
+  },
+  registerWidgetBootstrap(workspaceId: string, options: WidgetBootstrapOptions): void {
+    registerWidgetBootstrap(workspaceId, options);
+  },
+  async bootstrapWidgetSession(
+    workspaceId: string,
+    options?: WidgetBootstrapOptions & { previousToken?: string }
+  ): Promise<WidgetSessionAuth | null> {
+    if (ENV.USE_MOCK) return null;
+    return bootstrapWidgetSession(workspaceId, options);
+  },
+  onWidgetSessionChange(listener: (auth: WidgetSessionAuth) => void): () => void {
+    return onWidgetSessionChange(listener);
   },
 };

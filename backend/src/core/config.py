@@ -51,6 +51,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------------------------------------
 DEFAULT_WORKSPACE_CONFIG_DIR = REPO_ROOT / "mock_apis" / "data"
 DEFAULT_WIDGET_HOST_DOMAIN = "localhost"
+DEFAULT_WIDGET_SESSION_TTL_SECONDS = 3600
+DEFAULT_WIDGET_SESSION_REFRESH_GRACE_SECONDS = 7 * 24 * 3600
+WIDGET_SESSION_SECRET_ENV = "WIDGET_SESSION_SECRET"
+WIDGET_SESSION_KEY_FILE = ".widget_session.key"
 # Portal (P3-T11): channel connections, Meta Graph API, eval results the dashboard reads.
 DEFAULT_CHANNELS_DB = REPO_ROOT / "data" / "channels.db"
 DEFAULT_EVAL_RESULTS_DIR = REPO_ROOT / "evals" / "results"

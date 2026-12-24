@@ -492,9 +492,13 @@ def test_send_is_part_of_the_run_in_the_trace_explorer(client, connected, graph,
 
 
 def test_widget_cannot_use_a_messenger_conversation_id(client):
+    from widget_auth_helper import widget_session_headers
+
     session = f"messenger-{PSID}"
+    w_headers = widget_session_headers(MM, "wsess-legit")
     res = client.post(
         "/api/chat/message",
+        headers=w_headers,
         json={
             "workspace_id": MM,
             "session_id": session,
@@ -502,11 +506,19 @@ def test_widget_cannot_use_a_messenger_conversation_id(client):
         },
     )
     assert res.status_code == 400
-    assert client.get("/api/chat/updates", params={"workspace_id": MM, "session_id": session}).status_code == 400
+    assert (
+        client.get(
+            "/api/chat/updates",
+            params={"workspace_id": MM, "session_id": session},
+            headers=w_headers,
+        ).status_code
+        == 400
+    )
     assert (
         client.get(
             "/api/chat/notifications",
             params={"workspace_id": MM, "session_id": session},
+            headers=w_headers,
         ).status_code
         == 400
     )

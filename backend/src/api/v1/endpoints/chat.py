@@ -17,14 +17,18 @@ import threading
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import Field, field_validator
 
 from agents.orchestrator import BizCareOrchestrator
-from api.deps import validate_widget_session_id
+from api.deps import (
+    HEADER_WIDGET_SESSION_TOKEN,
+    require_widget_session,
+    resolve_widget_session_scope,
+)
 from core.base_schema import BaseSchema
 from core.config import ConfigError, require_configured_workspace
 from core.exceptions import AppException, BadRequestError, ForbiddenError
@@ -37,7 +41,12 @@ from schemas.ticket import (
     TicketStatus,
 )
 from services.portal_settings import public_profile
-from services.widget_security import verify_widget_access
+from services.widget_security import (
+    WidgetSessionClaims,
+    issue_widget_session_token,
+    resolve_refreshable_session_id,
+    verify_widget_access,
+)
 from tools.confirmation import CONFIRMATION_ACTION_LABELS, TurnContext
 from tools.ticket_rules import SUMMARY_MAX_CHARS, SUMMARY_MIN_CHARS
 from tools.ticket_service import default_ticket_service
@@ -135,6 +144,9 @@ class WidgetConfigResponse(BaseSchema):
     allowed_domains: list[str]
     # Public profile set on the portal (S6/S7): brand_name, assistant_name, greeting, hotline, zalo.
     profile: dict[str, str] = Field(default_factory=dict)
+    session_id: str = Field(..., description="Server-issued or refreshed widget session identifier")
+    session_token: str = Field(..., description="Short-lived signed widget session token")
+    session_expires_at: str = Field(..., description="ISO 8601 UTC expiration timestamp of session_token")
 
 
 class CreateSupportTicketRequest(BaseSchema):
@@ -223,30 +235,44 @@ def _format_sse(event: str, data: dict[str, Any]) -> str:
 
 
 @router.post("/chat/message", response_model=ChatResponse)
-def send_chat_message(payload: ChatRequest) -> ChatResponse:
-    validate_widget_session_id(payload.session_id)
-    run_id = f"run-{uuid.uuid4().hex[:12]}"
-    thread_id = build_thread_id(payload.workspace_id, payload.session_id)
-    assert_tenant_access(thread_id, payload.workspace_id)
-    logger.info("Chat message ws=%s thread=%s run=%s", payload.workspace_id, thread_id, run_id)
-
-    result = get_orchestrator(payload.workspace_id).handle(
-        message=payload.message,
+def send_chat_message(
+    payload: ChatRequest,
+    widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
+) -> ChatResponse:
+    workspace_id, session_id = resolve_widget_session_scope(
+        widget_session,
+        workspace_id=payload.workspace_id,
         session_id=payload.session_id,
+    )
+    run_id = f"run-{uuid.uuid4().hex[:12]}"
+    thread_id = build_thread_id(workspace_id, session_id)
+    assert_tenant_access(thread_id, workspace_id)
+    logger.info("Chat message ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
+
+    result = get_orchestrator(workspace_id).handle(
+        message=payload.message,
+        session_id=session_id,
         run_id=run_id,
     )
     return _build_chat_response(result, thread_id)
 
 
 @router.post("/chat/message/stream")
-async def stream_chat_message(payload: ChatRequest) -> StreamingResponse:
+async def stream_chat_message(
+    payload: ChatRequest,
+    widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
+) -> StreamingResponse:
     """Stream live processing status updates via SSE, ending with a 'done' ChatResponse event."""
-    validate_widget_session_id(payload.session_id)
+    workspace_id, session_id = resolve_widget_session_scope(
+        widget_session,
+        workspace_id=payload.workspace_id,
+        session_id=payload.session_id,
+    )
     run_id = f"run-{uuid.uuid4().hex[:12]}"
-    thread_id = build_thread_id(payload.workspace_id, payload.session_id)
-    assert_tenant_access(thread_id, payload.workspace_id)
-    orchestrator = get_orchestrator(payload.workspace_id)
-    logger.info("Chat stream ws=%s thread=%s run=%s", payload.workspace_id, thread_id, run_id)
+    thread_id = build_thread_id(workspace_id, session_id)
+    assert_tenant_access(thread_id, workspace_id)
+    orchestrator = get_orchestrator(workspace_id)
+    logger.info("Chat stream ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
@@ -261,7 +287,7 @@ async def stream_chat_message(payload: ChatRequest) -> StreamingResponse:
         try:
             result = orchestrator.handle(
                 message=payload.message,
-                session_id=payload.session_id,
+                session_id=session_id,
                 run_id=run_id,
                 on_status=push_status,
             )
@@ -276,7 +302,7 @@ async def stream_chat_message(payload: ChatRequest) -> StreamingResponse:
                 ("error", {"detail": exc.detail, "status_code": exc.status_code}),
             )
         except Exception:  # noqa: BLE001 - keep stream error payload safe for widget clients
-            logger.exception("Chat stream failed ws=%s run=%s", payload.workspace_id, run_id)
+            logger.exception("Chat stream failed ws=%s run=%s", workspace_id, run_id)
             loop.call_soon_threadsafe(
                 queue.put_nowait,
                 ("error", {"detail": "Chưa xử lý được tin nhắn. Vui lòng thử lại sau ít phút."}),
@@ -314,12 +340,17 @@ async def stream_chat_message(payload: ChatRequest) -> StreamingResponse:
 
 @router.get("/chat/updates", response_model=ChatUpdatesResponse)
 def get_chat_updates(
-    workspace_id: str = Query(..., description="Tenant workspace ID"),
-    session_id: str = Query(..., description="Client session identifier"),
+    widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
+    workspace_id: str | None = Query(None, description="Tenant workspace ID"),
+    session_id: str | None = Query(None, description="Client session identifier"),
 ) -> ChatUpdatesResponse:
-    validate_widget_session_id(session_id)
-    assert_tenant_access(build_thread_id(workspace_id, session_id), workspace_id)
-    reviews = get_orchestrator(workspace_id).take_updates(session_id)
+    resolved_ws, resolved_sid = resolve_widget_session_scope(
+        widget_session,
+        workspace_id=workspace_id,
+        session_id=session_id,
+    )
+    assert_tenant_access(build_thread_id(resolved_ws, resolved_sid), resolved_ws)
+    reviews = get_orchestrator(resolved_ws).take_updates(resolved_sid)
     return ChatUpdatesResponse(
         updates=[
             ChatUpdate(
@@ -336,22 +367,35 @@ def get_chat_updates(
 
 @router.get("/chat/widget-config", response_model=WidgetConfigResponse)
 def get_widget_config(
+    request: Request,
     workspace_id: str = Query(..., description="Tenant workspace ID"),
     public_key: str | None = Query(None, description="Workspace public key"),
     domain: str | None = Query(None, description="Host website domain embedding widget"),
 ) -> WidgetConfigResponse:
-    """Enforce workspace public key and domain allowlist before allowing widget embed (de_tai_03 §1.5, BizCare §6)."""
+    """Enforce workspace public key and domain allowlist, and issue a signed widget session token."""
     cfg = verify_widget_access(
         workspace_id=workspace_id,
         public_key=public_key,
         host_domain=domain,
+        origin_header=request.headers.get("origin"),
+        referer_header=request.headers.get("referer"),
+    )
+    prior_token = request.headers.get(HEADER_WIDGET_SESSION_TOKEN)
+    refresh_sid = resolve_refreshable_session_id(prior_token, cfg.workspace_id)
+    issued = issue_widget_session_token(
+        workspace_id=cfg.workspace_id,
+        public_key=cfg.public_key,
+        session_id=refresh_sid,
     )
     return WidgetConfigResponse(
         workspace_id=cfg.workspace_id,
         public_key=cfg.public_key,
         allowed=True,
         allowed_domains=cfg.allowed_domains,
-        profile=public_profile(workspace_id),
+        profile=public_profile(cfg.workspace_id),
+        session_id=issued.session_id,
+        session_token=issued.token,
+        session_expires_at=issued.expires_at,
     )
 
 
@@ -372,16 +416,18 @@ def _extract_digits(raw_phone: str) -> str:
 )
 def create_support_ticket(
     payload: CreateSupportTicketRequest,
+    widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
 ) -> CreateSupportTicketResponse:
     """Customer creates a support ticket via 'Gặp nhân viên' (W4) button using UC-04 TicketService.
 
     BizCare §1.4.3: Support request handled as an asynchronous ticket, no direct handoff.
     Channel is strictly marked as Channel.WIDGET so staff see it in Inbox (P3-T14 I1).
     """
-    clean_ws = payload.workspace_id.strip()
-    if not clean_ws:
-        raise BadRequestError(detail="workspace_id không được để trống")
-    validate_widget_session_id(payload.session_id)
+    clean_ws, resolved_sid = resolve_widget_session_scope(
+        widget_session,
+        workspace_id=payload.workspace_id,
+        session_id=payload.session_id,
+    )
 
     clean_phone = _extract_digits(payload.phone.strip())
     if len(clean_phone) not in WIDGET_VALID_PHONE_LENGTHS or not clean_phone.startswith("0"):
@@ -421,7 +467,7 @@ def create_support_ticket(
     )
     ctx = TurnContext(
         workspace_id=clean_ws,
-        conversation_id=payload.session_id.strip() or f"widget-{uuid.uuid4().hex[:8]}",
+        conversation_id=resolved_sid,
         turn_id=0,
         customer_message=clean_summary,
         run_id=f"widget-w4-{uuid.uuid4().hex[:12]}",

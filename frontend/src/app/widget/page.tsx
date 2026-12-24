@@ -46,7 +46,15 @@ export default async function WidgetRoutePage({ searchParams }: WidgetPageProps)
 
   return (
     <main className="w-full h-screen bg-transparent overflow-hidden relative">
-      <ChatWidget workspaceId={resolvedWs} initialSessionId={session_id} profileOverride={check.profile} />
+      <ChatWidget
+        workspaceId={resolvedWs}
+        initialSessionId={check.sessionId || session_id}
+        initialSessionToken={check.sessionToken}
+        initialSessionExpiresAt={check.sessionExpiresAt}
+        publicKey={public_key}
+        hostDomain={effectiveHostDomain || host_domain}
+        profileOverride={check.profile}
+      />
     </main>
   );
 }
