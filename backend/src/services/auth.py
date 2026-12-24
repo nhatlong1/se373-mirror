@@ -15,6 +15,8 @@ import secrets
 import sqlite3
 import threading
 import unicodedata
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -29,6 +31,7 @@ from schemas.auth import (
     WorkspaceInfo,
     validate_workspace_slug,
 )
+from services.auth_cache import AuthSessionCache
 
 logger = logging.getLogger(__name__)
 
@@ -159,14 +162,30 @@ class AuthService:
         self,
         db_path: str | Path | None = None,
         seed_fixtures: bool | None = None,
+        session_cache: AuthSessionCache | None = None,
     ) -> None:
-        """Initialize AuthService with SQLite storage."""
+        """Initialize AuthService with SQLite storage and optional Valkey session cache."""
         if db_path is None:
             db_path = AUTH_DB_PATH
         self.db_path = str(db_path)
         self._seed_fixtures = seed_fixtures
         self._lock = threading.Lock()
+        self._memory_conn: sqlite3.Connection | None = self._open_connection() if self.db_path == ":memory:" else None
+        self._session_cache = session_cache if session_cache is not None else self._build_default_session_cache()
         self._ensure_db()
+
+    @staticmethod
+    def _build_default_session_cache() -> AuthSessionCache:
+        """Build an AuthSessionCache from application settings, degrading cleanly when unconfigured."""
+        try:
+            settings = get_settings()
+            return AuthSessionCache.from_url(
+                settings.valkey_url,
+                cache_ttl_seconds=settings.auth_session_cache_ttl_seconds,
+                socket_timeout_seconds=settings.valkey_socket_timeout_seconds,
+            )
+        except Exception:  # noqa: BLE001
+            return AuthSessionCache(client=None)
 
     def _should_seed_fixtures(self) -> bool:
         """Return True only when non-production dev fixture seeding is enabled."""
@@ -176,11 +195,44 @@ class AuthService:
             return self._seed_fixtures
         return ENABLE_DEV_AUTH_FIXTURES
 
+    def _open_connection(self) -> sqlite3.Connection:
+        """Open a SQLite connection configured with row factory and busy timeout."""
+        conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
     def _get_connection(self) -> sqlite3.Connection:
         """Establish SQLite database connection."""
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        return conn
+        if self._memory_conn is not None:
+            return self._memory_conn
+        return self._open_connection()
+
+    @contextmanager
+    def _connect(self) -> Generator[sqlite3.Connection]:
+        """Yield a SQLite connection within a transaction and close file-backed connections on exit."""
+        if self._memory_conn is not None:
+            with self._memory_conn as conn:
+                yield conn
+            return
+
+        conn = self._open_connection()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _read_connection(self) -> Generator[sqlite3.Connection]:
+        """Yield a read connection: lock-free for WAL file DBs, serialized for shared :memory: DBs."""
+        if self._memory_conn is not None:
+            with self._lock, self._connect() as conn:
+                yield conn
+            return
+
+        with self._connect() as conn:
+            yield conn
 
     def _ensure_db(self) -> None:
         """Initialize database schema and conditionally seed default dev fixtures."""
@@ -188,7 +240,9 @@ class AuthService:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
 
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
+                if self.db_path != ":memory:":
+                    conn.execute("PRAGMA journal_mode=WAL")
                 conn.executescript(AUTH_SCHEMA)
                 cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
                 if "is_active" not in cols:
@@ -270,9 +324,13 @@ class AuthService:
         """Register a new user account with role assignment."""
         cleaned_username = username.strip().lower()
         cleaned_email = email.strip().lower()
+        user_id = f"usr_{secrets.token_hex(8)}"
+        salt = secrets.token_hex(16)
+        pw_hash = hash_password(password, salt)
+        now_iso = datetime.now(UTC).isoformat()
 
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT username, email FROM users WHERE username = ? OR email = ?",
@@ -283,11 +341,6 @@ class AuthService:
                     if existing["username"] == cleaned_username:
                         raise BadRequestError(detail=f"Tên đăng nhập '{cleaned_username}' đã tồn tại.")
                     raise BadRequestError(detail=f"Email '{cleaned_email}' đã được đăng ký.")
-
-                user_id = f"usr_{secrets.token_hex(8)}"
-                salt = secrets.token_hex(16)
-                pw_hash = hash_password(password, salt)
-                now_iso = datetime.now(UTC).isoformat()
 
                 cursor.execute(
                     """
@@ -359,7 +412,7 @@ class AuthService:
         created_workspace: WorkspaceInfo | None = None
 
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT username, email FROM users WHERE username = ? OR email = ?",
@@ -455,46 +508,72 @@ class AuthService:
         """Authenticate user credentials and generate active session token."""
         identifier = username_or_email.strip().lower()
 
+        with self._read_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT user_id, username, email, password_hash, salt, role, full_name, is_active, created_at
+                FROM users
+                WHERE username = ? OR email = ?
+                """,
+                (identifier, identifier),
+            )
+            row = cursor.fetchone()
+
+        if not row:
+            logger.warning(
+                "Authentication failed: account not found (identifier_type=%s)",
+                "email" if "@" in identifier else "username",
+            )
+            raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
+
+        expected_hash = row["password_hash"]
+        actual_hash = hash_password(password, row["salt"])
+        if not secrets.compare_digest(expected_hash, actual_hash):
+            logger.warning(
+                "Authentication failed: invalid credentials (user_id=%s)",
+                row["user_id"],
+            )
+            raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
+
+        if not bool(row["is_active"]):
+            logger.warning(
+                "Authentication denied: inactive account (user_id=%s, role=%s)",
+                row["user_id"],
+                row["role"],
+            )
+            raise ForbiddenError(detail="Tài khoản đã bị khóa. Vui lòng liên hệ chủ doanh nghiệp.")
+
+        token = secrets.token_hex(32)
+        now = datetime.now(UTC)
+        expires_at = (now + timedelta(days=7)).isoformat()
+        now_iso = now.isoformat()
+
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
-                    SELECT user_id, username, email, password_hash, salt, role, full_name, is_active, created_at
+                    SELECT password_hash, is_active, full_name
                     FROM users
-                    WHERE username = ? OR email = ?
+                    WHERE user_id = ?
                     """,
-                    (identifier, identifier),
+                    (row["user_id"],),
                 )
-                row = cursor.fetchone()
-                if not row:
+                current = cursor.fetchone()
+                if not current or not secrets.compare_digest(current["password_hash"], expected_hash):
                     logger.warning(
-                        "Authentication failed: account not found (identifier_type=%s)",
-                        "email" if "@" in identifier else "username",
-                    )
-                    raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
-
-                expected_hash = row["password_hash"]
-                actual_hash = hash_password(password, row["salt"])
-                if not secrets.compare_digest(expected_hash, actual_hash):
-                    logger.warning(
-                        "Authentication failed: invalid credentials (user_id=%s)",
+                        "Authentication failed: credentials changed during login (user_id=%s)",
                         row["user_id"],
                     )
                     raise UnauthorizedError(detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
-
-                if not bool(row["is_active"]):
+                if not bool(current["is_active"]):
                     logger.warning(
-                        "Authentication denied: inactive account (user_id=%s, role=%s)",
+                        "Authentication denied: account deactivated during login (user_id=%s, role=%s)",
                         row["user_id"],
                         row["role"],
                     )
                     raise ForbiddenError(detail="Tài khoản đã bị khóa. Vui lòng liên hệ chủ doanh nghiệp.")
-
-                token = secrets.token_hex(32)
-                now = datetime.now(UTC)
-                expires_at = (now + timedelta(days=7)).isoformat()
-                now_iso = now.isoformat()
 
                 cursor.execute(
                     """
@@ -509,7 +588,7 @@ class AuthService:
                     username=row["username"],
                     email=row["email"],
                     role=UserRole(row["role"]),
-                    full_name=row["full_name"],
+                    full_name=current["full_name"],
                     created_at=row["created_at"],
                 )
 
@@ -524,38 +603,61 @@ class AuthService:
         if not cleaned_token:
             return None
 
-        with self._lock:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    """
-                    SELECT s.expires_at, u.user_id, u.username, u.email, u.role, u.full_name, u.is_active, u.created_at
-                    FROM sessions s
-                    JOIN users u ON s.user_id = u.user_id
-                    WHERE s.token = ?
-                    """,
-                    (cleaned_token,),
-                )
-                row = cursor.fetchone()
-                if not row:
-                    return None
-                if not bool(row["is_active"]):
-                    return None
+        cached_user = self._session_cache.get_session(cleaned_token)
+        if cached_user is not None:
+            return cached_user
 
-                expires_at = datetime.fromisoformat(row["expires_at"])
-                if datetime.now(UTC) > expires_at:
-                    cursor.execute("DELETE FROM sessions WHERE token = ?", (cleaned_token,))
+        with self._read_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT s.expires_at, u.user_id, u.username, u.email, u.role, u.full_name, u.is_active, u.created_at
+                FROM sessions s
+                JOIN users u ON s.user_id = u.user_id
+                WHERE s.token = ?
+                """,
+                (cleaned_token,),
+            )
+            row = cursor.fetchone()
+
+        if not row:
+            return None
+        if not bool(row["is_active"]):
+            return None
+
+        expires_at = datetime.fromisoformat(row["expires_at"])
+        if datetime.now(UTC) > expires_at:
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute("DELETE FROM sessions WHERE token = ?", (cleaned_token,))
                     conn.commit()
-                    return None
+            self._session_cache.evict_token(cleaned_token, user_id=row["user_id"])
+            return None
 
-                return User(
-                    user_id=row["user_id"],
-                    username=row["username"],
-                    email=row["email"],
-                    role=UserRole(row["role"]),
-                    full_name=row["full_name"],
-                    created_at=row["created_at"],
-                )
+        user = User(
+            user_id=row["user_id"],
+            username=row["username"],
+            email=row["email"],
+            role=UserRole(row["role"]),
+            full_name=row["full_name"],
+            created_at=row["created_at"],
+        )
+        self._session_cache.set_session(cleaned_token, user, expires_at)
+        return user
+
+    def _purge_expired_sessions_with_tokens(
+        self,
+        cursor: sqlite3.Cursor,
+        now: datetime,
+    ) -> list[tuple[str, str]]:
+        """Delete expired sessions and return the removed (token, user_id) pairs."""
+        now_iso = now.isoformat()
+        # Expiry is compared as text: UTC ISO-8601 strings sort lexicographically by instant.
+        cursor.execute("SELECT token, user_id FROM sessions WHERE expires_at < ?", (now_iso,))
+        expired = [(str(r["token"]), str(r["user_id"])) for r in cursor.fetchall()]
+        if expired:
+            cursor.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso,))
+        return expired
 
     def _purge_expired_sessions(self, cursor: sqlite3.Cursor, now: datetime) -> int:
         """Delete sessions whose expiry has elapsed and return the number removed.
@@ -567,9 +669,10 @@ class AuthService:
         Returns:
             Count of deleted session rows.
         """
-        # Expiry is compared as text: UTC ISO-8601 strings sort lexicographically by instant.
-        cursor.execute("DELETE FROM sessions WHERE expires_at < ?", (now.isoformat(),))
-        return cursor.rowcount
+        expired = self._purge_expired_sessions_with_tokens(cursor, now)
+        if expired:
+            self._session_cache.evict_tokens(expired)
+        return len(expired)
 
     def revoke_session(self, token: str) -> bool:
         """Delete a single session token, returning whether a session was revoked.
@@ -584,13 +687,20 @@ class AuthService:
         if not cleaned_token:
             return False
 
+        user_id: str | None = None
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
+                cursor.execute("SELECT user_id FROM sessions WHERE token = ?", (cleaned_token,))
+                row = cursor.fetchone()
+                if row is not None:
+                    user_id = str(row["user_id"])
                 cursor.execute("DELETE FROM sessions WHERE token = ?", (cleaned_token,))
                 revoked = cursor.rowcount > 0
                 conn.commit()
-                return revoked
+
+        self._session_cache.evict_token(cleaned_token, user_id=user_id)
+        return revoked
 
     def revoke_all_sessions(self, user_id: str, keep_token: str | None = None) -> int:
         """Delete all sessions for a user, optionally sparing the calling session.
@@ -603,7 +713,7 @@ class AuthService:
             Count of deleted session rows.
         """
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 if keep_token is not None:
                     cursor.execute(
@@ -614,7 +724,9 @@ class AuthService:
                     cursor.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
                 revoked = cursor.rowcount
                 conn.commit()
-                return revoked
+
+        self._session_cache.evict_user(user_id, keep_token=keep_token)
+        return revoked
 
     def list_sessions(self, user_id: str, current_token: str | None = None) -> list[SessionInfo]:
         """List active sessions for a user, marking the caller's session.
@@ -627,9 +739,9 @@ class AuthService:
             Session summaries ordered newest first. Raw tokens are never returned.
         """
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
-                self._purge_expired_sessions(cursor, datetime.now(UTC))
+                expired_sessions = self._purge_expired_sessions_with_tokens(cursor, datetime.now(UTC))
                 cursor.execute(
                     """
                     SELECT token, created_at, expires_at
@@ -649,7 +761,10 @@ class AuthService:
                     for row in cursor.fetchall()
                 ]
                 conn.commit()
-                return sessions
+
+        if expired_sessions:
+            self._session_cache.evict_tokens(expired_sessions)
+        return sessions
 
     def _load_user_workspaces(self, cursor: sqlite3.Cursor, user_id: str) -> list[WorkspaceInfo]:
         """Fetch workspaces accessible to a user from database cursor."""
@@ -679,9 +794,8 @@ class AuthService:
 
     def list_user_workspaces(self, user_id: str) -> list[WorkspaceInfo]:
         """Retrieve all workspaces accessible to user."""
-        with self._lock:
-            with self._get_connection() as conn:
-                return self._load_user_workspaces(conn.cursor(), user_id)
+        with self._read_connection() as conn:
+            return self._load_user_workspaces(conn.cursor(), user_id)
 
     def create_workspace(
         self,
@@ -701,7 +815,7 @@ class AuthService:
         now_iso = datetime.now(UTC).isoformat()
 
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT workspace_id FROM workspaces WHERE workspace_id = ?",
@@ -745,44 +859,41 @@ class AuthService:
 
     def check_workspace_access(self, user: User, workspace_id: str) -> bool:
         """Check if user has authorization to access the specified workspace."""
-        with self._lock:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT 1 FROM user_workspaces WHERE user_id = ? AND workspace_id = ?",
-                    (user.user_id, workspace_id.strip()),
-                )
-                return cursor.fetchone() is not None
+        with self._read_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM user_workspaces WHERE user_id = ? AND workspace_id = ?",
+                (user.user_id, workspace_id.strip()),
+            )
+            return cursor.fetchone() is not None
 
     def workspace_role(self, user: User, workspace_id: str) -> str | None:
         """The user's role inside this workspace (owner / staff), or None when not bound to it."""
-        with self._lock:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT role FROM user_workspaces WHERE user_id = ? AND workspace_id = ?",
-                    (user.user_id, workspace_id.strip()),
-                )
-                row = cursor.fetchone()
-                return str(row["role"]) if row is not None else None
+        with self._read_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT role FROM user_workspaces WHERE user_id = ? AND workspace_id = ?",
+                (user.user_id, workspace_id.strip()),
+            )
+            row = cursor.fetchone()
+            return str(row["role"]) if row is not None else None
 
     def list_workspace_staff(self, workspace_id: str) -> list[StaffMember]:
         """List all staff accounts bound to a single workspace."""
         ws_id = workspace_id.strip().lower()
-        with self._lock:
-            with self._get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    """
-                    SELECT u.user_id, u.username, u.email, u.full_name, u.role, u.is_active, u.created_at
-                    FROM users u
-                    JOIN user_workspaces uw ON u.user_id = uw.user_id
-                    WHERE uw.workspace_id = ? AND u.role = ?
-                    ORDER BY u.created_at DESC, u.username ASC
-                    """,
-                    (ws_id, UserRole.STAFF.value),
-                )
-                rows = cursor.fetchall()
+        with self._read_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT u.user_id, u.username, u.email, u.full_name, u.role, u.is_active, u.created_at
+                FROM users u
+                JOIN user_workspaces uw ON u.user_id = uw.user_id
+                WHERE uw.workspace_id = ? AND u.role = ?
+                ORDER BY u.created_at DESC, u.username ASC
+                """,
+                (ws_id, UserRole.STAFF.value),
+            )
+            rows = cursor.fetchall()
         return [
             StaffMember(
                 user_id=r["user_id"],
@@ -817,7 +928,7 @@ class AuthService:
         now_iso = datetime.now(UTC).isoformat()
 
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute("SELECT 1 FROM workspaces WHERE workspace_id = ?", (ws_id,))
                 if cursor.fetchone() is None:
@@ -873,8 +984,15 @@ class AuthService:
         ws_id = workspace_id.strip().lower()
         target_id = user_id.strip()
 
+        new_salt: str | None = None
+        new_hash: str | None = None
+        if password is not None:
+            new_salt = secrets.token_hex(16)
+            new_hash = hash_password(password, new_salt)
+
+        revoke_sessions = False
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
@@ -891,11 +1009,8 @@ class AuthService:
 
                 next_active = bool(row["is_active"]) if is_active is None else bool(is_active)
                 next_name = row["full_name"] if full_name is None else (full_name.strip() or row["username"])
-                revoke_sessions = False
 
-                if password is not None:
-                    new_salt = secrets.token_hex(16)
-                    new_hash = hash_password(password, new_salt)
+                if new_hash is not None and new_salt is not None:
                     cursor.execute(
                         "UPDATE users SET password_hash = ?, salt = ? WHERE user_id = ?",
                         (new_hash, new_salt, target_id),
@@ -914,8 +1029,7 @@ class AuthService:
                     cursor.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
 
                 conn.commit()
-
-                return StaffMember(
+                updated_member = StaffMember(
                     user_id=row["user_id"],
                     username=row["username"],
                     email=row["email"],
@@ -926,13 +1040,18 @@ class AuthService:
                     created_at=row["created_at"],
                 )
 
+        if revoke_sessions or full_name is not None:
+            self._session_cache.evict_user(target_id)
+
+        return updated_member
+
     def remove_workspace_staff(self, workspace_id: str, user_id: str) -> None:
         """Remove a staff member from the owner's workspace and revoke their active sessions."""
         ws_id = workspace_id.strip().lower()
         target_id = user_id.strip()
 
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
@@ -960,17 +1079,23 @@ class AuthService:
                     cursor.execute("UPDATE users SET is_active = 0 WHERE user_id = ?", (target_id,))
                 conn.commit()
 
+        self._session_cache.evict_user(target_id)
         logger.info("Removed staff '%s' from workspace '%s'", target_id, ws_id)
 
     def delete_workspace(self, workspace_id: str) -> None:
         """Remove a workspace and its user bindings from SQLite."""
         ws_id = workspace_id.strip().lower()
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
+                cursor.execute("SELECT user_id FROM user_workspaces WHERE workspace_id = ?", (ws_id,))
+                affected_user_ids = [str(r["user_id"]) for r in cursor.fetchall()]
                 cursor.execute("DELETE FROM user_workspaces WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
                 conn.commit()
+
+        for uid in affected_user_ids:
+            self._session_cache.evict_user(uid)
 
     def delete_workspace_for_owner(self, user: User, workspace_id: str) -> str:
         """Verify owner ownership and delete the workspace + its staff bindings from SQLite."""
@@ -980,7 +1105,7 @@ class AuthService:
             )
         ws_id = workspace_id.strip().lower()
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT owner_id FROM workspaces WHERE workspace_id = ?",
@@ -993,15 +1118,20 @@ class AuthService:
                     raise ForbiddenError(
                         detail="Quyền truy cập bị từ chối: Bạn chỉ có thể xóa doanh nghiệp do chính mình sở hữu."
                     )
+                cursor.execute("SELECT user_id FROM user_workspaces WHERE workspace_id = ?", (ws_id,))
+                affected_user_ids = [str(r["user_id"]) for r in cursor.fetchall()]
                 cursor.execute("DELETE FROM user_workspaces WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
                 conn.commit()
+
+        for uid in affected_user_ids:
+            self._session_cache.evict_user(uid)
         return ws_id
 
     def rollback_registration(self, user_id: str, workspace_id: str | None = None) -> None:
         """Remove user, sessions, and optional workspace records after provisioning failure."""
         with self._lock:
-            with self._get_connection() as conn:
+            with self._connect() as conn:
                 cursor = conn.cursor()
                 cursor.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
                 cursor.execute("DELETE FROM user_workspaces WHERE user_id = ?", (user_id,))
@@ -1014,6 +1144,8 @@ class AuthService:
                     cursor.execute("DELETE FROM workspaces WHERE workspace_id = ?", (ws_id,))
                 cursor.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
                 conn.commit()
+
+        self._session_cache.evict_user(user_id)
 
 
 # Module-level singleton instance

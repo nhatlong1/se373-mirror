@@ -11,11 +11,14 @@ audit/{doc_key}/{utc_ts}-{event_id}.json
 import hashlib
 import json
 import logging
+import math
+import os
 import threading
 import unicodedata
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -43,10 +46,76 @@ DEFAULT_AUDIT_EVENTS_LIMIT = 50
 MAX_AUDIT_EVENTS_LIMIT = 200
 MAX_DOCUMENT_ERRORS_BATCH_SIZE = 50
 DEFAULT_DOCUMENT_ERRORS_CONCURRENCY = 8
+MAX_RECONCILE_WORKERS_CAP = 16
+_CGROUP_V2_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
+_CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+_CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
 _UNSET: Any = object()
 
 _INDEX_LOCKS_GUARD = threading.Lock()
 _WORKSPACE_INDEX_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _read_cgroup_cpu_quota() -> int | None:
+    """Return integer CPU ceiling from Linux cgroup v2 or v1 quotas, or None when uncapped."""
+    try:
+        if _CGROUP_V2_CPU_MAX.is_file():
+            parts = _CGROUP_V2_CPU_MAX.read_text(encoding="utf-8").strip().split()
+            if len(parts) >= 2 and parts[0] != "max":
+                quota = int(parts[0])
+                period = int(parts[1])
+                if quota > 0 and period > 0:
+                    return max(1, math.ceil(quota / period))
+    except (OSError, ValueError):
+        pass
+
+    try:
+        if _CGROUP_V1_CPU_QUOTA.is_file() and _CGROUP_V1_CPU_PERIOD.is_file():
+            quota = int(_CGROUP_V1_CPU_QUOTA.read_text(encoding="utf-8").strip())
+            period = int(_CGROUP_V1_CPU_PERIOD.read_text(encoding="utf-8").strip())
+            if quota > 0 and period > 0:
+                return max(1, math.ceil(quota / period))
+    except (OSError, ValueError):
+        pass
+
+    return None
+
+
+def get_effective_cpu_count() -> int:
+    """Return effective CPU count bounded by os.cpu_count() and container cgroup CPU quotas."""
+    host_cpus = os.cpu_count() or 1
+    quota_cpus = _read_cgroup_cpu_quota()
+    if quota_cpus is not None and quota_cpus > 0:
+        return max(1, min(host_cpus, quota_cpus))
+    return max(1, host_cpus)
+
+
+def resolve_reconcile_workers(
+    max_workers: int | None = None,
+    *,
+    pool_cap: int | None = None,
+    gate_limit: int | None = None,
+) -> int:
+    """Compute bounded reconciliation worker concurrency from host/container CPUs and pool limits.
+
+    Args:
+        max_workers: Explicit caller override; when provided, returned directly (clamped >= 1).
+        pool_cap: Optional connection-pool or thread-pool ceiling.
+        gate_limit: Optional AdmissionGate concurrency ceiling.
+
+    Returns:
+        Positive integer worker/semaphore concurrency limit.
+    """
+    if max_workers is not None:
+        return max(1, int(max_workers))
+
+    effective_cpus = get_effective_cpu_count()
+    workers = min(max(effective_cpus * 2, 2), MAX_RECONCILE_WORKERS_CAP)
+    if pool_cap is not None:
+        workers = min(workers, max(1, int(pool_cap)))
+    if gate_limit is not None:
+        workers = min(workers, max(1, int(gate_limit)))
+    return max(1, workers)
 
 
 def get_workspace_index_lock(workspace_id: str) -> threading.Lock:
@@ -419,7 +488,7 @@ class DocumentStore:
             raise
 
     def _get_manifest_from_bucket(self, bucket: str, doc_key: str) -> DocumentManifest | None:
-        """Fetch and parse manifest.json from an already-verified workspace bucket."""
+        """Fetch and parse manifest.json directly from S3 without a head_bucket pre-check."""
         key = self.get_manifest_key(doc_key)
         try:
             resp = self._s3.get_object(Bucket=bucket, Key=key)
@@ -427,7 +496,8 @@ class DocumentStore:
             return DocumentManifest.model_validate_json(raw)
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in ("404", "NoSuchKey", "NotFound"):
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("404", "NoSuchBucket", "NoSuchKey", "NotFound") or status_code == 404:
                 return None
             raise
 
@@ -442,10 +512,8 @@ class DocumentStore:
             Parsed DocumentManifest, or None when the bucket or object is missing.
 
         Raises:
-            ClientError: If S3 returns an error other than object-not-found.
+            ClientError: If S3 returns an error other than bucket/object-not-found.
         """
-        if not self.is_bucket_exists(workspace_id):
-            return None
         bucket = self.get_workspace_bucket(workspace_id)
         return self._get_manifest_from_bucket(bucket, doc_key)
 
@@ -487,10 +555,8 @@ class DocumentStore:
             Parsed DocumentMetadata, or None when the bucket or object is missing.
 
         Raises:
-            ClientError: If S3 returns an error other than object-not-found.
+            ClientError: If S3 returns an error other than bucket/object-not-found.
         """
-        if not self.is_bucket_exists(workspace_id):
-            return None
         bucket = self.get_workspace_bucket(workspace_id)
         key = self.get_meta_key(doc_key, version)
         try:
@@ -499,7 +565,8 @@ class DocumentStore:
             return DocumentMetadata.model_validate_json(raw)
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in ("404", "NoSuchKey", "NotFound"):
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("404", "NoSuchBucket", "NoSuchKey", "NotFound") or status_code == 404:
                 return None
             raise
 
@@ -1619,17 +1686,31 @@ class DocumentStore:
         events.sort(key=lambda e: (e.at, e.event_id))
         return events
 
-    def rebuild_index(self, workspace_id: str) -> DirectoryIndex:
+    def rebuild_index(
+        self,
+        workspace_id: str,
+        *,
+        max_workers: int | None = None,
+        manifests_out: dict[str, DocumentManifest] | None = None,
+    ) -> DirectoryIndex:
         """Rebuild workspace index.json by scanning documents/*/manifest.json via Delimiter='/'.
+
+        Per-document manifest reads execute concurrently in a bounded worker pool scaled from
+        host/container CPU limits (or an explicit ``max_workers`` override) while preserving
+        sorted ``doc_id`` order in the persisted ``DirectoryIndex``.
 
         Args:
             workspace_id: Tenant workspace ID.
+            max_workers: Optional worker-pool concurrency override for manifest reads.
+            manifests_out: Optional dict populated with ``doc_key -> DocumentManifest`` for
+                non-deleted documents so callers (such as reconciliation) avoid re-reading
+                manifests from S3.
 
         Returns:
             Rebuilt DirectoryIndex persisted to S3.
         """
         bucket = self.ensure_bucket_exists(workspace_id)
-        entries: list[IndexDocumentEntry] = []
+        doc_keys: list[str] = []
         continuation_token: str | None = None
 
         while True:
@@ -1646,22 +1727,7 @@ class DocumentStore:
                 prefix = prefix_obj.get("Prefix", "")
                 parts = prefix.strip("/").split("/")
                 if len(parts) == 2 and parts[0] == "documents":
-                    doc_key = parts[1]
-                    manifest = self.get_manifest(workspace_id, doc_key)
-                    if manifest is not None and manifest.state != DocumentState.DELETED:
-                        entries.append(
-                            IndexDocumentEntry(
-                                doc_id=manifest.doc_id,
-                                doc_key=manifest.doc_key,
-                                state=manifest.state,
-                                active_version=manifest.active_version,
-                                latest_version=manifest.latest_version,
-                                updated_at=manifest.updated_at,
-                                source_url=manifest.source_url,
-                                show_quote=manifest.show_quote,
-                                has_error=manifest.last_error is not None,
-                            )
-                        )
+                    doc_keys.append(parts[1])
 
             if resp.get("IsTruncated"):
                 continuation_token = resp.get("NextContinuationToken")
@@ -1669,6 +1735,44 @@ class DocumentStore:
                     break
             else:
                 break
+
+        loaded_manifests: list[DocumentManifest | None] = []
+        if doc_keys:
+            worker_count = min(
+                len(doc_keys),
+                resolve_reconcile_workers(
+                    max_workers=max_workers,
+                    pool_cap=self.max_pool_connections,
+                ),
+            )
+            if worker_count <= 1:
+                loaded_manifests = [self._get_manifest_from_bucket(bucket, dk) for dk in doc_keys]
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=worker_count,
+                    thread_name_prefix="kb-index-rebuild",
+                ) as pool:
+                    futures = [pool.submit(self._get_manifest_from_bucket, bucket, dk) for dk in doc_keys]
+                    loaded_manifests = [future.result() for future in futures]
+
+        entries: list[IndexDocumentEntry] = []
+        for manifest in loaded_manifests:
+            if manifest is not None and manifest.state != DocumentState.DELETED:
+                if manifests_out is not None:
+                    manifests_out[manifest.doc_key] = manifest
+                entries.append(
+                    IndexDocumentEntry(
+                        doc_id=manifest.doc_id,
+                        doc_key=manifest.doc_key,
+                        state=manifest.state,
+                        active_version=manifest.active_version,
+                        latest_version=manifest.latest_version,
+                        updated_at=manifest.updated_at,
+                        source_url=manifest.source_url,
+                        show_quote=manifest.show_quote,
+                        has_error=manifest.last_error is not None,
+                    )
+                )
 
         entries.sort(key=lambda e: e.doc_id)
         now_iso = datetime.now(UTC).isoformat()

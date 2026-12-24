@@ -20,6 +20,7 @@ from services.knowledge.document_store import (
     MAX_DOCUMENT_ERRORS_BATCH_SIZE,
     DocumentStore,
     normalize_doc_id,
+    resolve_reconcile_workers,
 )
 from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.operations import (
@@ -112,6 +113,7 @@ class KnowledgeService:
         self._operations = operations or OperationsRegistry()
 
         pool_workers = max_workers or max(self._gate.global_limit, 10)
+        self._max_workers = pool_workers
         self._executor = ThreadPoolExecutor(
             max_workers=pool_workers,
             thread_name_prefix=thread_name_prefix,
@@ -1030,22 +1032,33 @@ class KnowledgeService:
         self,
         workspace_id: str | None = None,
         actor: str = "reconcile",
+        *,
+        max_workers: int | None = None,
     ) -> dict[str, Any]:
         """Perform crash recovery and state reconciliation across workspaces.
 
         Recovers stranded STORED documents by triggering indexing under admission gate
         concurrency limits, repairs ACTIVE documents with point count desynchronization,
-        purges stale vectors, and cleans up lingering points for RETRACTED documents.
-        Yields cleanly to any documents actively executing in AdmissionGate.
+        purges stale vectors only when outdated or stranded staging points exist, and
+        cleans up lingering points for RETRACTED documents. Yields cleanly to any documents
+        actively executing in AdmissionGate.
 
         Args:
             workspace_id: Optional workspace to reconcile; all workspaces when None.
             actor: Identity recorded in audit events for recovery actions.
+            max_workers: Optional concurrency override for manifest reads and per-document
+                reconciliation checks. When None, scaled dynamically from host/container
+                CPU limits, executor capacity, and AdmissionGate limits.
 
         Returns:
             Dictionary of reconciliation counters describing the actions taken.
         """
         loop = asyncio.get_running_loop()
+        reconcile_concurrency = resolve_reconcile_workers(
+            max_workers=max_workers,
+            pool_cap=self._max_workers,
+            gate_limit=self._gate.global_limit,
+        )
 
         workspaces = (
             [workspace_id]
@@ -1059,90 +1072,152 @@ class KnowledgeService:
         purged_retracted = 0
 
         for ws in workspaces:
-            idx = await loop.run_in_executor(self._executor, self.document_store.rebuild_index, ws)
-            for entry in idx.documents:
-                documents_checked += 1
-                manifest = await loop.run_in_executor(
-                    self._executor, self.document_store.get_manifest, ws, entry.doc_key
+            manifests_by_key: dict[str, DocumentManifest] = {}
+            idx = await loop.run_in_executor(
+                self._executor,
+                partial(
+                    self.document_store.rebuild_index,
+                    ws,
+                    max_workers=reconcile_concurrency,
+                    manifests_out=manifests_by_key,
+                ),
+            )
+            if not idx.documents:
+                continue
+
+            collection_exists = bool(
+                await loop.run_in_executor(
+                    self._executor,
+                    self.vector_store.collection_exists,
+                    ws,
                 )
+            )
+            semaphore = asyncio.Semaphore(reconcile_concurrency)
+
+            async def _reconcile_entry(
+                entry_doc_key: str,
+                *,
+                ws_id: str = ws,
+                cached_manifests: dict[str, DocumentManifest] = manifests_by_key,
+                has_collection: bool = collection_exists,
+                sem: asyncio.Semaphore = semaphore,
+            ) -> tuple[int, int, int, int]:
+                manifest = cached_manifests.get(entry_doc_key)
                 if manifest is None:
-                    continue
+                    async with sem:
+                        manifest = await loop.run_in_executor(
+                            self._executor,
+                            self.document_store.get_manifest,
+                            ws_id,
+                            entry_doc_key,
+                        )
+                if manifest is None:
+                    return (0, 0, 0, 0)
 
                 # In-flight guard: skip documents currently undergoing active processing
-                if self._gate.is_active(ws, manifest.doc_id):
-                    skipped_in_flight += 1
-                    continue
+                if self._gate.is_active(ws_id, manifest.doc_id):
+                    return (0, 0, 1, 0)
 
                 if manifest.state == DocumentState.STORED:
-                    async with self._gate.admit(ws, manifest.doc_id):
+                    async with self._gate.admit(ws_id, manifest.doc_id):
                         await loop.run_in_executor(
                             self._executor,
                             partial(
                                 self._pipeline.reindex,
-                                ws,
+                                ws_id,
                                 manifest.doc_id,
                                 actor=actor,
                             ),
                         )
-                    resumed_stored += 1
-                elif manifest.state == DocumentState.ACTIVE:
+                    return (1, 0, 0, 0)
+
+                if manifest.state == DocumentState.ACTIVE:
                     if manifest.active_version is not None:
-                        meta = await loop.run_in_executor(
-                            self._executor,
-                            self.document_store.get_version_metadata,
-                            ws,
-                            entry.doc_key,
-                            manifest.active_version,
-                        )
-                        if meta is not None and meta.chunk_count is not None:
-                            pt_count = await loop.run_in_executor(
+                        needs_repair = False
+                        async with sem:
+                            meta = await loop.run_in_executor(
                                 self._executor,
-                                partial(
-                                    self.vector_store.count_points,
-                                    ws,
-                                    doc_id=manifest.doc_id,
-                                    content_sha256=manifest.active_sha256,
-                                ),
+                                self.document_store.get_version_metadata,
+                                ws_id,
+                                entry_doc_key,
+                                manifest.active_version,
                             )
-                            if pt_count != meta.chunk_count:
-                                async with self._gate.admit(ws, manifest.doc_id):
-                                    await loop.run_in_executor(
+                            if meta is not None and meta.chunk_count is not None:
+                                if not has_collection:
+                                    pt_count = 0
+                                else:
+                                    pt_count = await loop.run_in_executor(
                                         self._executor,
                                         partial(
-                                            self._pipeline.reindex,
-                                            ws,
-                                            manifest.doc_id,
-                                            actor=actor,
+                                            self.vector_store.count_points,
+                                            ws_id,
+                                            doc_id=manifest.doc_id,
+                                            content_sha256=manifest.active_sha256,
                                         ),
                                     )
-                                repaired_active += 1
-                            else:
-                                if manifest.active_sha256 is not None:
-                                    await loop.run_in_executor(
+                                if pt_count != meta.chunk_count:
+                                    needs_repair = True
+                                elif has_collection and manifest.active_sha256 is not None:
+                                    total_pt_count = await loop.run_in_executor(
                                         self._executor,
-                                        self.vector_store.delete_stale_chunks,
-                                        ws,
-                                        manifest.doc_id,
-                                        manifest.active_sha256,
+                                        partial(
+                                            self.vector_store.count_points,
+                                            ws_id,
+                                            doc_id=manifest.doc_id,
+                                            include_staging=True,
+                                        ),
                                     )
-                elif manifest.state == DocumentState.RETRACTED:
-                    pt_count = await loop.run_in_executor(
-                        self._executor,
-                        partial(
-                            self.vector_store.count_points,
-                            ws,
-                            doc_id=manifest.doc_id,
-                            include_staging=True,
-                        ),
-                    )
-                    if pt_count > 0:
-                        await loop.run_in_executor(
+                                    if total_pt_count > pt_count:
+                                        await loop.run_in_executor(
+                                            self._executor,
+                                            self.vector_store.delete_stale_chunks,
+                                            ws_id,
+                                            manifest.doc_id,
+                                            manifest.active_sha256,
+                                        )
+                        if needs_repair:
+                            async with self._gate.admit(ws_id, manifest.doc_id):
+                                await loop.run_in_executor(
+                                    self._executor,
+                                    partial(
+                                        self._pipeline.reindex,
+                                        ws_id,
+                                        manifest.doc_id,
+                                        actor=actor,
+                                    ),
+                                )
+                            return (0, 1, 0, 0)
+                    return (0, 0, 0, 0)
+
+                if manifest.state == DocumentState.RETRACTED and has_collection:
+                    async with sem:
+                        pt_count = await loop.run_in_executor(
                             self._executor,
-                            self.vector_store.delete_document_chunks,
-                            ws,
-                            manifest.doc_id,
+                            partial(
+                                self.vector_store.count_points,
+                                ws_id,
+                                doc_id=manifest.doc_id,
+                                include_staging=True,
+                            ),
                         )
-                        purged_retracted += 1
+                        if pt_count > 0:
+                            await loop.run_in_executor(
+                                self._executor,
+                                self.vector_store.delete_document_chunks,
+                                ws_id,
+                                manifest.doc_id,
+                            )
+                            return (0, 0, 0, 1)
+
+                return (0, 0, 0, 0)
+
+            documents_checked += len(idx.documents)
+            results = await asyncio.gather(*(_reconcile_entry(entry.doc_key) for entry in idx.documents))
+            for resumed, repaired, skipped, purged in results:
+                resumed_stored += resumed
+                repaired_active += repaired
+                skipped_in_flight += skipped
+                purged_retracted += purged
 
         summary = {
             "workspaces": workspaces,

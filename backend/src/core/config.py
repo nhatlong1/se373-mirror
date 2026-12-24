@@ -373,6 +373,25 @@ class Settings(BaseSchema):
         description="Meta/Facebook Webhook verification challenge token.",
     )
 
+    # Auth Session Cache (optional Valkey backend; unset/unreachable falls back cleanly to SQLite)
+    valkey_url: str | None = Field(
+        default=None,
+        repr=False,
+        description="Optional Valkey connection URL for shared auth session caching (e.g. valkey://127.0.0.1:6379/0).",
+    )
+    auth_session_cache_ttl_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=86400,
+        description="Maximum TTL in seconds for active auth sessions cached in Valkey.",
+    )
+    valkey_socket_timeout_seconds: float = Field(
+        default=0.5,
+        gt=0.0,
+        le=10.0,
+        description="Socket connect and read timeout in seconds for Valkey session cache operations.",
+    )
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _validate_log_level(cls, value: object) -> object:
@@ -627,6 +646,9 @@ def load_settings() -> Settings:
         "google_location": _env("GOOGLE_LOCATION", "GOOGLE_CLOUD_LOCATION", allow_empty=True),
         "messenger_app_secret": _env("MESSENGER_APP_SECRET", "APP_SECRET"),
         "messenger_verify_token": os.getenv("MESSENGER_VERIFY_TOKEN"),
+        "valkey_url": _env("VALKEY_URL", allow_empty=True),
+        "auth_session_cache_ttl_seconds": _env("AUTH_SESSION_CACHE_TTL_SECONDS", allow_empty=True),
+        "valkey_socket_timeout_seconds": _env("VALKEY_SOCKET_TIMEOUT_SECONDS", allow_empty=True),
     }
     return Settings(**{key: value for key, value in values.items() if value is not None})
 
