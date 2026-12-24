@@ -22,6 +22,20 @@ RESULTS_FILE = "results.json"
 SAFE_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
 SUITE_KEYS = ("uc", "title", "status", "metrics", "usage", "notes", "blocked_reason")
 CHECK_KEYS = ("name", "target", "value", "passed", "result", "detail", "source")
+META_KEYS = ("tag", "mode", "started_at", "finished_at", "duration_s", "model", "suites", "dataset_frozen_at")
+
+
+def _sanitize_meta(raw_meta: Any) -> dict[str, Any]:
+    """Return only safe display metadata, stripping host platform/python and internal drift paths."""
+    if not isinstance(raw_meta, dict):
+        return {}
+    sanitized = {k: raw_meta.get(k) for k in META_KEYS if k in raw_meta}
+    sha = raw_meta.get("dataset_combined_sha256")
+    if isinstance(sha, str) and sha:
+        sanitized["dataset_sha256"] = sha[:16]
+    if "dataset_drift" in raw_meta:
+        sanitized["dataset_drift"] = bool(raw_meta.get("dataset_drift"))
+    return sanitized
 
 
 def is_safe_name(value: str) -> bool:
@@ -58,7 +72,8 @@ def list_runs() -> list[dict[str, Any]]:
         data = _load(path)
         if data is None:
             continue
-        meta = data.get("meta") or {}
+        raw_meta = data.get("meta")
+        meta = raw_meta if isinstance(raw_meta, dict) else {}
         suites = [s for s in data.get("suites") or [] if isinstance(s, dict)]
         all_checks = [c for s in suites for c in s.get("checks") or [] if isinstance(c, dict)]
         runs.append(
@@ -103,7 +118,7 @@ def run_detail(tag: str, stamp: str) -> dict[str, Any] | None:
     return {
         "tag": tag,
         "stamp": stamp,
-        "meta": data.get("meta") or {},
+        "meta": _sanitize_meta(data.get("meta")),
         "suites": suites,
         "dataset_checks": [
             {k: c.get(k) for k in CHECK_KEYS} for c in data.get("dataset_checks") or [] if isinstance(c, dict)
