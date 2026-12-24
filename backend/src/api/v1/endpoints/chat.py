@@ -32,6 +32,7 @@ from api.deps import (
 from core.base_schema import BaseSchema
 from core.config import ConfigError, require_configured_workspace
 from core.exceptions import AppException, BadRequestError, ForbiddenError
+from core.logging import trace_id_var, workspace_id_var
 from memory.thread import assert_tenant_access, build_thread_id
 from observability.middleware import supports_kwarg
 from schemas.ticket import (
@@ -263,16 +264,20 @@ def send_chat_message(
         session_id=payload.session_id,
     )
     run_id = f"run-{uuid.uuid4().hex[:12]}"
-    thread_id = build_thread_id(workspace_id, session_id)
-    assert_tenant_access(thread_id, workspace_id)
-    logger.info("Chat message ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
+    trace_token = trace_id_var.set(run_id)
+    try:
+        thread_id = build_thread_id(workspace_id, session_id)
+        assert_tenant_access(thread_id, workspace_id)
+        logger.info("Chat message ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
 
-    result = get_orchestrator(workspace_id).handle(
-        message=payload.message,
-        session_id=session_id,
-        run_id=run_id,
-    )
-    return _build_chat_response(result, thread_id)
+        result = get_orchestrator(workspace_id).handle(
+            message=payload.message,
+            session_id=session_id,
+            run_id=run_id,
+        )
+        return _build_chat_response(result, thread_id)
+    finally:
+        trace_id_var.reset(trace_token)
 
 
 @router.post("/chat/message/stream")
@@ -287,10 +292,14 @@ async def stream_chat_message(
         session_id=payload.session_id,
     )
     run_id = f"run-{uuid.uuid4().hex[:12]}"
-    thread_id = build_thread_id(workspace_id, session_id)
-    assert_tenant_access(thread_id, workspace_id)
-    orchestrator = await asyncio.to_thread(get_orchestrator, workspace_id)
-    logger.info("Chat stream ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
+    trace_token = trace_id_var.set(run_id)
+    try:
+        thread_id = build_thread_id(workspace_id, session_id)
+        assert_tenant_access(thread_id, workspace_id)
+        orchestrator = await asyncio.to_thread(get_orchestrator, workspace_id)
+        logger.info("Chat stream ws=%s thread=%s run=%s", workspace_id, thread_id, run_id)
+    finally:
+        trace_id_var.reset(trace_token)
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
@@ -320,6 +329,8 @@ async def stream_chat_message(
         )
 
     def run_turn() -> None:
+        turn_trace_token = trace_id_var.set(run_id)
+        turn_ws_token = workspace_id_var.set(workspace_id)
         try:
             handle_kwargs: dict[str, Any] = {
                 "message": payload.message,
@@ -347,6 +358,8 @@ async def stream_chat_message(
                 ("error", {"detail": "Chưa xử lý được tin nhắn. Vui lòng thử lại sau ít phút."}),
             )
         finally:
+            workspace_id_var.reset(turn_ws_token)
+            trace_id_var.reset(turn_trace_token)
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     async def event_generator() -> AsyncIterator[str]:

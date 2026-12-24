@@ -28,7 +28,7 @@ from observability.langfuse_client import (
     reset_langfuse_client,
     verify_langfuse_auth,
 )
-from observability.middleware import create_traced_config, extract_callbacks, get_trace_handler
+from observability.middleware import _to_run_uuid, create_traced_config, extract_callbacks, get_trace_handler
 from observability.pii_masker import mask_sensitive_data
 from observability.token_counter import TokenUsageCounter
 from observability.tracer import HelpdeskTraceCallbackHandler, create_langsmith_tracer
@@ -55,10 +55,18 @@ def _clean_langfuse_singleton(monkeypatch: pytest.MonkeyPatch):
 class _FakeLangfuseCallbackHandler(BaseCallbackHandler):
     """Minimal fake Langfuse LangChain CallbackHandler for deterministic unit tests."""
 
-    def __init__(self, *, public_key: str | None = None, update_trace: bool = False, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        public_key: str | None = None,
+        update_trace: bool = False,
+        trace_context: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__()
         self.public_key = public_key
         self.update_trace = update_trace
+        self.trace_context = trace_context
         self.kwargs = kwargs
         self.seen_chains: list[dict[str, Any]] = []
 
@@ -162,6 +170,7 @@ def test_langfuse_disabled_or_missing_keys_returns_none_silently(monkeypatch: py
     assert is_langfuse_configured() is False
     assert get_langfuse_client() is None
     assert create_langfuse_handler() is None
+    assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
     assert verify_langfuse_auth() is False
 
     # Enabled but missing secret key -> still disabled
@@ -170,6 +179,7 @@ def test_langfuse_disabled_or_missing_keys_returns_none_silently(monkeypatch: py
     assert is_langfuse_configured() is False
     assert get_langfuse_client() is None
     assert create_langfuse_handler() is None
+    assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
 
 
 def test_langfuse_client_fails_open_on_sdk_errors(monkeypatch: pytest.MonkeyPatch):
@@ -180,7 +190,15 @@ def test_langfuse_client_fails_open_on_sdk_errors(monkeypatch: pytest.MonkeyPatc
     with patch("langfuse.Langfuse", side_effect=RuntimeError("network unreachable")):
         assert get_langfuse_client() is None
         assert create_langfuse_handler() is None
+        assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
         assert verify_langfuse_auth() is False
+
+    # CallbackHandler construction error also fails open and returns None silently
+    with (
+        patch("langfuse.Langfuse", return_value=MagicMock()),
+        patch("langfuse.langchain.CallbackHandler", side_effect=RuntimeError("callback init failed")),
+    ):
+        assert create_langfuse_handler(trace_id="0123456789abcdef0123456789abcdef") is None
 
 
 # ---------------------------------------------------------------------------
@@ -219,11 +237,16 @@ def test_create_traced_config_attaches_langfuse_and_preserves_ids_and_metadata(m
             run_id=raw_uuid,
         )
 
+    expected_hex_trace_id = _to_run_uuid("run-a1b2c3d4e5f6").hex
+    assert len(expected_hex_trace_id) == 32
+    assert expected_hex_trace_id == expected_hex_trace_id.lower()
+
     assert isinstance(cfg_hex["run_id"], uuid.UUID)
     assert cfg_hex["configurable"]["thread_id"] == "orchestrator/moc-mien-florist:conv-001/run-a1b2c3d4e5f6"
     assert cfg_hex["metadata"]["workspace_id"] == "moc-mien-florist"
     assert cfg_hex["metadata"]["conversation_id"] == "conv-001"
     assert cfg_hex["metadata"]["run_id"] == "run-a1b2c3d4e5f6"
+    assert cfg_hex["metadata"]["langfuse_trace_id"] == expected_hex_trace_id
     assert cfg_hex["metadata"]["user_id"] == "user-42"
     assert cfg_hex["metadata"]["langfuse_user_id"] == "user-42"
     assert cfg_hex["metadata"]["langfuse_session_id"] == "conv-001"
@@ -238,9 +261,14 @@ def test_create_traced_config_attaches_langfuse_and_preserves_ids_and_metadata(m
     lf_cb = next(cb for cb in callbacks if isinstance(cb, _FakeLangfuseCallbackHandler))
     assert lf_cb.public_key == "pk-lf-traced-12345678"  # pragma: allowlist secret
     assert lf_cb.update_trace is True
+    assert lf_cb.trace_context == {"trace_id": expected_hex_trace_id}
 
-    # Standard UUID is preserved verbatim as UUID
+    # Standard UUID is preserved verbatim as UUID and its 32-char hex is used as trace_id
     assert cfg_uuid["run_id"] == uuid.UUID(raw_uuid)
+    expected_uuid_trace_id = uuid.UUID(raw_uuid).hex
+    assert cfg_uuid["metadata"]["langfuse_trace_id"] == expected_uuid_trace_id
+    lf_uuid_cb = next(cb for cb in extract_callbacks(cfg_uuid) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    assert lf_uuid_cb.trace_context == {"trace_id": expected_uuid_trace_id}
 
 
 def test_create_traced_config_without_langfuse_emits_no_warnings():
@@ -358,7 +386,18 @@ def test_orchestrator_handle_and_decide_attach_langfuse_callback_handler(
         assert cfg["metadata"]["run_id"] == turn.run_id
         assert "ws:moc-mien-florist" in cfg["metadata"]["langfuse_tags"]
 
-    # Both handle and decide share the exact same checkpointer thread_id for resume
+    # Both handle and decide share the exact same checkpointer thread_id and deterministic 32-char hex trace_id
+    expected_trace_id = _to_run_uuid(turn.run_id).hex
+    assert len(expected_trace_id) == 32
+    assert all(c in "0123456789abcdef" for c in expected_trace_id)
+
+    handle_lf = next(cb for cb in extract_callbacks(handle_cfg) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    decide_lf = next(cb for cb in extract_callbacks(decide_cfg) if isinstance(cb, _FakeLangfuseCallbackHandler))
+    assert handle_lf.trace_context == {"trace_id": expected_trace_id}
+    assert decide_lf.trace_context == {"trace_id": expected_trace_id}
+    assert handle_cfg["metadata"]["langfuse_trace_id"] == expected_trace_id
+    assert decide_cfg["metadata"]["langfuse_trace_id"] == expected_trace_id
+
     assert handle_cfg["configurable"]["thread_id"] == decide_cfg["configurable"]["thread_id"]
     assert decide_cfg["metadata"]["review_id"] == turn.review_id
     assert decide_cfg["metadata"]["decision"] == "approve"
