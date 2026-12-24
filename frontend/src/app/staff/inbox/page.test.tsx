@@ -150,7 +150,7 @@ function setupMatchMedia(initialDesktop: boolean): MatchMediaController {
 
 describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     window.history.replaceState(null, "", "/staff/inbox");
     mockGetCurrentUser.mockReturnValue({
       id: "staff-1",
@@ -338,7 +338,7 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
 
 describe("StaffInboxPage mutation outcomes and queue recovery", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     setupMatchMedia(true);
     mockGetCurrentUser.mockReturnValue({
       id: "staff-1",
@@ -449,8 +449,12 @@ describe("StaffInboxPage mutation outcomes and queue recovery", () => {
 
     render(<StaffInboxPage />);
 
-    await screen.findByText("Không tìm thấy ticket nào phù hợp với bộ lọc.");
-    expect(mockListTickets).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(mockListTickets).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByText("Không tìm thấy ticket nào phù hợp với bộ lọc.")
+      ).toBeInTheDocument();
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Làm mới danh sách ticket" }));
 
