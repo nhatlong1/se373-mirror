@@ -39,3 +39,22 @@ repos:
         language: system
         files: ^backend/.*\.py$
         pass_filenames: false
+      - id: validate-portainer-gitops
+        name: Validate Portainer GitOps
+        entry: python deploy/validate_portainer_gitops.py
+        language: python
+        additional_dependencies: [pyyaml]
+        files: ^deploy/(compose\.yml|compose\.host-proxy\.yml|\.env\.example|validate_portainer_gitops\.py|PORTAINER_GITOPS\.md)$
+        pass_filenames: false
+      - id: frontend-lint
+        name: Frontend ESLint
+        entry: sh -c 'pnpm --dir frontend lint'
+        language: system
+        files: ^frontend/
+        pass_filenames: false
+      - id: frontend-typecheck
+        name: Frontend TypeScript check
+        entry: sh -c 'pnpm --dir frontend typecheck'
+        language: system
+        files: ^frontend/
+        pass_filenames: false

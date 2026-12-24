@@ -48,10 +48,12 @@ vi.mock("@/services/staffTicketService", () => ({
 }));
 
 const mockListReviews = vi.fn();
+const mockCountReviews = vi.fn();
 
 vi.mock("@/services/staffReviewService", () => ({
     staffReviewService: {
         list: (...args: unknown[]) => mockListReviews(...args),
+        count: (...args: unknown[]) => mockCountReviews(...args),
     },
 }));
 
@@ -166,7 +168,14 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
             { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
         ]);
         mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
-        mockListReviews.mockResolvedValue([]);
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: null,
+        });
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
         mockListTickets.mockResolvedValue({
             tickets: SAMPLE_TICKETS,
             counts: { open: 1, in_progress: 1 },
@@ -345,17 +354,22 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
 
         render(<StaffInboxPage />);
 
-        const ticketSearch = await screen.findByLabelText("Tìm kiếm ticket");
-        fireEvent.keyDown(window, { key: "k", metaKey: true });
-        expect(document.activeElement).toBe(ticketSearch);
+        await screen.findByText("Hoa giao bị héo");
+        const ticketSearch = screen.getByLabelText("Tìm kiếm ticket");
+        await waitFor(() => {
+            fireEvent.keyDown(window, { key: "k", metaKey: true });
+            expect(document.activeElement).toBe(ticketSearch);
+        });
 
         // Switch to Duyệt phản hồi tab
         const reviewsTab = screen.getByRole("tab", { name: /Duyệt phản hồi/ });
         fireEvent.click(reviewsTab);
 
         const reviewSearch = await screen.findByLabelText("Tìm kiếm phản hồi chờ duyệt");
-        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-        expect(document.activeElement).toBe(reviewSearch);
+        await waitFor(() => {
+            fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+            expect(document.activeElement).toBe(reviewSearch);
+        });
     });
 
     it("polls tickets silently every 15s without flashing skeletons or resetting selection, and pauses when hidden", async () => {
@@ -399,6 +413,17 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
             vi.useRealTimers();
         }
     });
+
+    it("polls staffReviewService.count instead of list on the tickets tab and updates the pending badge", async () => {
+        setupMatchMedia(true);
+        mockCountReviews.mockResolvedValue({ pending: 7, total: 12 });
+
+        render(<StaffInboxPage />);
+
+        expect(await screen.findByLabelText("7 phản hồi chờ duyệt")).toBeInTheDocument();
+        expect(mockCountReviews).toHaveBeenCalledWith("moc-mien-florist");
+        expect(mockListReviews).not.toHaveBeenCalled();
+    });
 });
 
 describe("StaffInboxPage mutation outcomes and queue recovery", () => {
@@ -417,7 +442,14 @@ describe("StaffInboxPage mutation outcomes and queue recovery", () => {
             { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
         ]);
         mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
-        mockListReviews.mockResolvedValue([]);
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: null,
+        });
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
         mockListTickets.mockResolvedValue({
             tickets: SAMPLE_TICKETS,
             counts: { open: 1, in_progress: 1 },
