@@ -226,8 +226,10 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
 
         await waitFor(() => {
             expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+            expect(document.body.style.overflow).toBe("");
+            expect(firstTicketButton.closest("[inert]")).toBeNull();
+            expect(document.activeElement).toBe(firstTicketButton);
         });
-        expect(document.activeElement).toBe(firstTicketButton);
     });
 
     it("closes SlideDrawer and renders the desktop split pane when resizing across 768px", async () => {
