@@ -315,7 +315,7 @@ jobs:
           : > image-digests-sha256.txt
 
           {
-            echo "## BizCare Container Release (`linux/arm64`)"
+            echo '## BizCare Container Release (`linux/arm64`)'
             echo ""
             echo "- **Ref:** \`${GITHUB_REF_NAME_VALUE}\`"
             echo "- **Commit:** \`${GITHUB_SHA_VALUE}\`"
