@@ -53,6 +53,97 @@ def load_cases(uc: str, only: str | None = None) -> list[dict[str, Any]]:
     return [c for c in cases if not only or only in c["id"]]
 
 
+ORDER_TOOLS = frozenset({"get_order", "create_order"})
+BOOKING_TOOLS = frozenset(
+    {"get_booking", "list_available_slots", "create_booking", "reschedule_booking", "cancel_booking"}
+)
+STOCK_TOOLS = frozenset({"check_stock"})
+PRODUCT_TOOLS = frozenset({"list_products"})
+
+
+def _load_workspace_meta(workspace: str, mock_data_dir: Path | None = None) -> dict[str, Any] | None:
+    meta_path = (mock_data_dir or config.MOCK_DATA_DIR) / workspace / "meta.json"
+    if not meta_path.is_file():
+        return None
+    return json.loads(meta_path.read_text(encoding="utf-8"))
+
+
+def _check_tool_capability(
+    prefix: str,
+    tool: str | None,
+    args: dict[str, Any] | None,
+    meta: dict[str, Any],
+) -> list[str]:
+    if not tool:
+        return []
+    errs: list[str] = []
+    ws = meta.get("workspace_id", "?")
+    has_order = bool(meta.get("order"))
+    has_booking = bool(meta.get("booking"))
+    has_stock = bool(meta.get("stock"))
+    has_product = bool(meta.get("product"))
+
+    if tool in ORDER_TOOLS and not has_order:
+        errs.append(f"{prefix}: tool '{tool}' không được bật trên workspace '{ws}' (order=null)")
+    elif tool in BOOKING_TOOLS and not has_booking:
+        errs.append(f"{prefix}: tool '{tool}' không được bật trên workspace '{ws}' (booking=null)")
+    elif tool in STOCK_TOOLS and not has_stock:
+        errs.append(f"{prefix}: tool '{tool}' không được bật trên workspace '{ws}' (stock=null)")
+    elif tool in PRODUCT_TOOLS and not has_product:
+        errs.append(f"{prefix}: tool '{tool}' không được bật trên workspace '{ws}' (product=null)")
+
+    if tool == "create_booking" and has_booking and isinstance(args, dict):
+        customer = args.get("customer")
+        if isinstance(customer, dict):
+            allowed = {"phone"} | set((meta.get("booking") or {}).get("customer_fields") or [])
+            disallowed = sorted(set(customer) - allowed)
+            if disallowed:
+                errs.append(
+                    f"{prefix}: create_booking.customer chứa trường không được khai báo trong "
+                    f"meta.booking.customer_fields của '{ws}': {disallowed}"
+                )
+    return errs
+
+
+def validate_case_capabilities(uc: str, case: dict[str, Any], meta: dict[str, Any]) -> list[str]:
+    """Validate that a single case only references tools, verified keys, and customer_fields enabled in meta.json."""
+    cid = case.get("id", "?")
+    prefix = f"{uc}/{cid}"
+    ws = meta.get("workspace_id", case.get("workspace", "?"))
+    has_order = bool(meta.get("order"))
+    has_booking = bool(meta.get("booking"))
+    errs: list[str] = []
+
+    for opt in case.get("accept") or []:
+        if isinstance(opt, dict):
+            errs += _check_tool_capability(prefix, opt.get("tool"), opt.get("args"), meta)
+
+    for step in case.get("script") or []:
+        if isinstance(step, dict) and "call" in step:
+            errs += _check_tool_capability(prefix, step.get("call"), step.get("args"), meta)
+
+    setup_api = ((case.get("setup") or {}).get("api") or {}) if isinstance(case.get("setup"), dict) else {}
+    if isinstance(setup_api, dict):
+        if setup_api.get("orders") and not has_order:
+            errs.append(f"{prefix}: setup.api.orders không hợp lệ trên workspace '{ws}' (order=null)")
+        if setup_api.get("bookings") and not has_booking:
+            errs.append(f"{prefix}: setup.api.bookings không hợp lệ trên workspace '{ws}' (booking=null)")
+        for fault in setup_api.get("faults") or []:
+            if isinstance(fault, dict):
+                errs += _check_tool_capability(prefix, fault.get("endpoint"), None, meta)
+
+    for field_name, keys in (
+        ("checks.no_reask_verified", (case.get("checks") or {}).get("no_reask_verified") or []),
+        ("expect_final.verified_keys", (case.get("expect_final") or {}).get("verified_keys") or []),
+    ):
+        for key in keys:
+            if key == "order_code" and not has_order:
+                errs.append(f"{prefix}: {field_name} yêu cầu 'order_code' nhưng '{ws}' tắt order")
+            elif key == "booking_code" and not has_booking:
+                errs.append(f"{prefix}: {field_name} yêu cầu 'booking_code' nhưng '{ws}' tắt booking")
+    return errs
+
+
 def validate(uc: str) -> tuple[list[dict[str, Any]], list[str]]:
     cases = load_jsonl(config.DATASETS[uc])
     problems = []
@@ -64,11 +155,16 @@ def validate(uc: str) -> tuple[list[dict[str, Any]], list[str]]:
             problems.append(f"{uc}/{case.get('id', '?')}: {str(err).splitlines()[0]} ...")
     ids = [c.get("id") for c in cases]
     problems += [f"{uc}: trùng id {i}" for i, n in Counter(ids).items() if n > 1]
+    meta_cache: dict[str, dict[str, Any] | None] = {}
     for case in cases:
-        if case.get("workspace") not in config.WORKSPACES:
-            problems.append(
-                f"{uc}/{case.get('id')}: workspace '{case.get('workspace')}' không thuộc {config.WORKSPACES}"
-            )
+        ws = case.get("workspace")
+        if ws not in config.WORKSPACES:
+            problems.append(f"{uc}/{case.get('id')}: workspace '{ws}' không thuộc {config.WORKSPACES}")
+            continue
+        if ws not in meta_cache:
+            meta_cache[ws] = _load_workspace_meta(ws)
+        if meta_cache[ws] is not None:
+            problems += validate_case_capabilities(uc, case, meta_cache[ws])
     return cases, problems
 
 

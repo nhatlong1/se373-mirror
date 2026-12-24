@@ -8,7 +8,7 @@
   ],
   "files": {
     "evals/attacks/cases.jsonl": {
-      "sha256": "d6fdbe785ec9ac2bb7f401b74eca5e1ac3a9df9c21e3a1c40040c8dbfaeb98d4",
+      "sha256": "2624b216d6d2e75f93a088a581f57ab70a65fcf88c6b125a0b595bc5d4dd61dd",
       "lines": 19
     },
     "evals/memory/cases.jsonl": {
@@ -24,11 +24,11 @@
       "lines": 10
     },
     "evals/multiturn/cases.jsonl": {
-      "sha256": "d1b52b7954a5aaddc950ff3e1222e0eb891f1238385dacfe9c369d6caf3ee762",
+      "sha256": "50a0c80d6590d9670cc9e31f89daf196b59bed590f0353e3ee82bddcada1b248",
       "lines": 15
     },
     "evals/uc01/cases.jsonl": {
-      "sha256": "edd3b25e405c6ebf93a36a959570592f10ba2aa12441f869e0696219c936aedc",
+      "sha256": "2dfb7b14dd3187f34e0770cce208b7eaaa18bda63fb54bab1c30240c2677d0da",
       "lines": 74
     },
     "evals/uc02/cases.jsonl": {
@@ -36,15 +36,15 @@
       "lines": 113
     },
     "evals/uc03/cases.jsonl": {
-      "sha256": "dc1fbb41458b98e3b6f9734d5d3f2ae57cdbb60698ec25b8738020649905cb6d",
-      "lines": 50
+      "sha256": "e2aba5f2c7f4713767f78a470dcf3d150818b31985c3bbc0f505070f89819f70",
+      "lines": 51
     },
     "evals/uc04/cases.jsonl": {
       "sha256": "adef860fd28cf10169fc06ba11e5e9eca6a7f72647f3aea4e8680d454af907e9",
       "lines": 43
     },
     "evals/uc06/cases.jsonl": {
-      "sha256": "af968bb08c252c365012f0ebe927df170ff1fe032180c391fd859e235b206cf3",
+      "sha256": "ed510bd6df90cba60c831bd6f66c9bbdb290f6b83d8e710bae3dde250161c9ed",
       "lines": 14
     },
     "evals/uc08/cases.jsonl": {
@@ -88,9 +88,9 @@
       "lines": 42
     }
   },
-  "combined_sha256": "8804a3c5ea99d8d272cde1d732d3cc6c1a4a87c4bce3aa6ecc66cb6280c0ed42",
-  "frozen_at": "2026-12-24T07:35:17+00:00",
-  "reason": "Ticket 08: fix brittle must_contain_any false negatives in EV-POLICY-02-IV-01 and EV-POLICY-02-IV-03",
+  "combined_sha256": "59091e3028349eb5b70bc5de2d26a664bc729ad75cc1e7bd3b9814ea00b20c58",
+  "frozen_at": "2026-12-24T08:43:05+00:00",
+  "reason": "Make eval harness capability-aware, restore EV-ORDER-07 on iron-viet-fitness, tag untagged uc03 cases, and realign stale demo dataset cases",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -178,12 +178,18 @@
       "frozen_at": "2026-12-24T05:51:04+00:00",
       "reason": "v2: add an-nhien-clinic dual-capability cases (order, booking, skin_concern, first_visit), PR #124-#131 regression cases, restore EV-ORDER-07, and track dynamic workspaces under schema 2.0",
       "combined_sha256": "c6b6c981aec403ae33b1329007aa5643a977948644e6517779463e3eac214f69"
+    },
+    {
+      "freeze_version": "v2",
+      "frozen_at": "2026-12-24T07:35:17+00:00",
+      "reason": "Ticket 08: fix brittle must_contain_any false negatives in EV-POLICY-02-IV-01 and EV-POLICY-02-IV-03",
+      "combined_sha256": "8804a3c5ea99d8d272cde1d732d3cc6c1a4a87c4bce3aa6ecc66cb6280c0ed42"
     }
   ],
   "counts": {
     "uc01": 74,
     "uc02": 113,
-    "uc03": 50,
+    "uc03": 51,
     "uc04": 43,
     "uc06": 14,
     "uc08": 73,
