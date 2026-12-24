@@ -21,7 +21,7 @@ from schemas.reply_review import ReplyReview, ReviewFinding
 class AlwaysRejectReviewer(ReviewerAgent):
     """Simulates a reviewer that repeatedly rejects revisions to test EV-REVIEW-07 loop exhaustion."""
 
-    def review_context(self, ctx) -> ReplyReview:
+    def review_context(self, ctx, *, config=None) -> ReplyReview:
         target_span = ctx.draft[:15] if len(ctx.draft) >= 15 else ctx.draft
         return ReplyReview(
             verdict="revise",

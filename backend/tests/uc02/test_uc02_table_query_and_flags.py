@@ -913,6 +913,7 @@ def test_agentic_faq_propagates_runnable_config_and_trace_callback(monkeypatch: 
     """RunnableConfig and HelpdeskTraceCallbackHandler propagate across pre-seed, read_chunks, tool loop, and draft."""
     from langchain_core.runnables import RunnableConfig
 
+    from observability.middleware import get_trace_handler
     from observability.tracer import HelpdeskTraceCallbackHandler
     from services.knowledge.retriever import KnowledgeRetriever
     from services.knowledge.schemas import ChunkReadResult, KnowledgeQueryResult, QueryStatus
@@ -1008,8 +1009,10 @@ def test_agentic_faq_propagates_runnable_config_and_trace_callback(monkeypatch: 
     out = agent.answer("Tiệm mở cửa từ mấy giờ?", history=[], config=config)
 
     assert out["no_info"] is False
-    assert seen_query_callbacks == [handler]
-    assert seen_read_callbacks == [handler]
+    assert len(seen_query_callbacks) == 1
+    assert get_trace_handler(seen_query_callbacks[0]) is handler
+    assert len(seen_read_callbacks) == 1
+    assert get_trace_handler(seen_read_callbacks[0]) is handler
     assert len(seen_bound_configs) == 2 and all(c is not None for c in seen_bound_configs)
     assert len(seen_draft_configs) == 1 and seen_draft_configs[0] is not None
 
