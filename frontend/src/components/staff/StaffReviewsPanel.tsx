@@ -4,6 +4,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
+  FileText,
   Pencil,
   RefreshCw,
   Search,
@@ -22,7 +24,12 @@ import {
   getReviewStatusLabel,
 } from "@/config/portalLabels";
 import { staffReviewService } from "@/services/staffReviewService";
-import { ReviewDecision, ReviewStatus, StaffReview } from "@/types/staffReview";
+import {
+  ReviewDecision,
+  ReviewStatus,
+  StaffReview,
+  StaffReviewCitation,
+} from "@/types/staffReview";
 import { cn } from "@/utils";
 import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { ConversationContextPanel } from "./ConversationContextPanel";
@@ -39,7 +46,7 @@ export interface StaffReviewsPanelProps {
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
-type ReviewFilter = "pending" | "all";
+type ReviewFilter = ReviewStatus | "all";
 
 const STATUS_BADGE_VARIANT: Record<
   ReviewStatus,
@@ -55,10 +62,20 @@ const CARD = "overflow-hidden rounded-xl border border-edgeHair bg-surface shado
 
 const FILTERS: { id: ReviewFilter; label: string }[] = [
   { id: "pending", label: "Chờ duyệt" },
+  { id: "approved", label: "Đã duyệt" },
+  { id: "edited", label: "Đã sửa" },
+  { id: "rejected", label: "Đã từ chối" },
   { id: "all", label: "Tất cả" },
 ];
 
-const PAGE_SIZE = 10;
+const LIMIT_OPTIONS = [10, 50, 100, 200] as const;
+type ReviewLimit = (typeof LIMIT_OPTIONS)[number];
+const DEFAULT_PAGE_SIZE: ReviewLimit = 10;
+
+function isSafeExternalUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  return /^https?:\/\/\S+$/i.test(url.trim());
+}
 
 function formatWaitDuration(createdAt: string, decidedAt?: string): string {
   const created = new Date(createdAt);
@@ -123,6 +140,7 @@ export function StaffReviewsPanel({
   searchInputRef,
 }: StaffReviewsPanelProps) {
   const [tab, setTab] = useState<ReviewFilter>("pending");
+  const [limit, setLimit] = useState<ReviewLimit>(DEFAULT_PAGE_SIZE);
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -140,7 +158,7 @@ export function StaffReviewsPanel({
   const hasErrorRef = useRef(false);
   const prevWorkspaceRef = useRef(workspaceId);
 
-  const status: ReviewStatus | "" = tab === "pending" ? "pending" : "";
+  const status: ReviewStatus | "" = tab === "all" ? "" : tab;
 
   const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
   if (prevWorkspaceId !== workspaceId) {
@@ -169,6 +187,17 @@ export function StaffReviewsPanel({
     setIsLoading(true);
   };
 
+  const handleLimitChange = (nextLimit: ReviewLimit) => {
+    if (nextLimit === limit) return;
+    reqSeqRef.current += 1;
+    etagRef.current = null;
+    hasErrorRef.current = false;
+    setLimit(nextLimit);
+    setPage(1);
+    setError(null);
+    setIsLoading(true);
+  };
+
   useEffect(() => {
     if (prevWorkspaceRef.current === workspaceId) return;
     prevWorkspaceRef.current = workspaceId;
@@ -180,11 +209,12 @@ export function StaffReviewsPanel({
   const load = useCallback(
     (options?: { ignoreEtag?: boolean }) => {
       const seq = ++reqSeqRef.current;
-      const offset = (page - 1) * PAGE_SIZE;
+      const offset = (page - 1) * limit;
       const ifNoneMatch = options?.ignoreEtag ? null : etagRef.current;
+      const shouldSyncPendingCount = tab === "pending" || tab === "all";
       return staffReviewService
         .list(workspaceId, status, {
-          limit: PAGE_SIZE,
+          limit,
           offset,
           ifNoneMatch,
         })
@@ -201,11 +231,13 @@ export function StaffReviewsPanel({
             return;
           }
           etagRef.current = result.etag;
-          const serverTotalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+          const serverTotalPages = Math.max(1, Math.ceil(result.total / limit));
           if (page > serverTotalPages) {
             etagRef.current = null;
             setTotal(result.total);
-            onPendingCountChange?.(result.pendingCount);
+            if (shouldSyncPendingCount) {
+              onPendingCountChange?.(result.pendingCount);
+            }
             setPage(serverTotalPages);
             return;
           }
@@ -230,7 +262,9 @@ export function StaffReviewsPanel({
             }
             return next;
           });
-          onPendingCountChange?.(result.pendingCount);
+          if (shouldSyncPendingCount) {
+            onPendingCountChange?.(result.pendingCount);
+          }
           setIsLoading((prev) => (prev ? false : prev));
         })
         .catch((err: unknown) => {
@@ -240,7 +274,7 @@ export function StaffReviewsPanel({
           setIsLoading((prev) => (prev ? false : prev));
         });
     },
-    [workspaceId, status, page, onPendingCountChange]
+    [workspaceId, status, tab, page, limit, onPendingCountChange]
   );
 
   // Load current page immediately whenever workspace/tab/page changes.
@@ -280,15 +314,16 @@ export function StaffReviewsPanel({
         r.reason,
         r.intent,
         r.staff_note,
+        ...(r.citations ?? []).flatMap((c) => [c.title, c.section, c.doc_id]),
       ]
-        .filter(Boolean)
+        .filter((field): field is string => Boolean(field))
         .some((field) => field.toLowerCase().includes(query))
     );
   }, [items, searchTerm]);
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / limit));
   const currentPage = Math.min(page, totalPages);
-  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pageStart = (currentPage - 1) * limit;
   const visibleItems = filteredItems;
 
   const decide = async (review: StaffReview, decision: ReviewDecision) => {
@@ -384,7 +419,7 @@ export function StaffReviewsPanel({
             </div>
 
             <div
-              className="inline-flex items-center rounded-lg border border-edgeHair bg-surface-subtle p-0.5 text-xs"
+              className="inline-flex flex-wrap items-center rounded-lg border border-edgeHair bg-surface-subtle p-0.5 text-xs"
               role="group"
               aria-label="Lọc trạng thái duyệt"
             >
@@ -406,6 +441,23 @@ export function StaffReviewsPanel({
                 );
               })}
             </div>
+            <select
+              aria-label="Số mục mỗi trang"
+              value={limit}
+              onChange={(e) => {
+                const parsed = Number(e.target.value) as ReviewLimit;
+                if (LIMIT_OPTIONS.includes(parsed)) {
+                  handleLimitChange(parsed);
+                }
+              }}
+              className="h-8 cursor-pointer rounded-lg border border-edgeControl bg-surface px-2.5 text-xs font-medium text-ink motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus"
+            >
+              {LIMIT_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt} mục
+                </option>
+              ))}
+            </select>
             <Button variant="ghost" size="sm" onClick={() => void load({ ignoreEtag: true })}>
               <span className="inline-flex items-center gap-1.5">
                 <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
@@ -464,7 +516,9 @@ export function StaffReviewsPanel({
             title={
               tab === "pending"
                 ? "Không có câu trả lời nào đang chờ duyệt."
-                : "Chưa có lịch sử duyệt phản hồi nào."
+                : tab === "all"
+                ? "Chưa có lịch sử duyệt phản hồi nào."
+                : `Không có phản hồi nào ở trạng thái "${getReviewStatusLabel(tab)}".`
             }
             hint={
               tab === "pending"
@@ -506,6 +560,7 @@ export function StaffReviewsPanel({
               const decidedLabel = !pending ? formatDecidedAt(r.decided_at) : null;
               const reasonLabel = getReviewReasonLabel(r.reason);
               const intentLabel = r.intent ? getReviewIntentLabel(r.intent) : null;
+              const citations: StaffReviewCitation[] = r.citations ?? [];
 
               return (
                 <article key={r.review_id} className={CARD}>
@@ -639,6 +694,87 @@ export function StaffReviewsPanel({
                       )}
                     </div>
 
+                    {/* Grounded citations */}
+                    {citations.length > 0 && (
+                      <div className="rounded-lg border border-edgeHair bg-surface-subtle/50 px-3.5 py-2.5">
+                        <p className="text-[10.5px] font-semibold uppercase tracking-wide text-ink-mute">
+                          Nguồn tham khảo ({citations.length})
+                        </p>
+                        <ul className="mt-2 space-y-2">
+                          {citations.map((citation, cIdx) => {
+                            const displayIndex = citation.index ?? cIdx + 1;
+                            const label =
+                              citation.title?.trim() ||
+                              citation.doc_id?.trim() ||
+                              `Tài liệu #${displayIndex}`;
+                            const hasSafeUrl = isSafeExternalUrl(citation.source_url);
+                            const quoteText =
+                              citation.show_quote !== false ? citation.quote?.trim() : "";
+
+                            return (
+                              <li
+                                key={`${r.review_id}-cit-${citation.doc_id ?? cIdx}-${displayIndex}`}
+                                className="rounded-lg border border-edgeHair/80 bg-surface px-3 py-2 text-xs text-ink"
+                              >
+                                <div className="flex min-w-0 items-start gap-2">
+                                  <span className="mt-0.5 inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded bg-accent-soft px-1 font-mono text-[10px] font-semibold tabular-nums text-accent-ink">
+                                    {displayIndex}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {hasSafeUrl ? (
+                                        <a
+                                          href={citation.source_url!.trim()}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title={label}
+                                          className="inline-flex max-w-full items-center gap-1 font-medium text-accent-ink underline-offset-2 hover:underline"
+                                        >
+                                          <span className="min-w-0 truncate">{label}</span>
+                                          <ExternalLink
+                                            className="h-3 w-3 shrink-0"
+                                            strokeWidth={2}
+                                            aria-hidden="true"
+                                          />
+                                        </a>
+                                      ) : (
+                                        <span
+                                          title={label}
+                                          className="inline-flex max-w-full items-center gap-1 font-medium text-ink"
+                                        >
+                                          <FileText
+                                            className="h-3 w-3 shrink-0 text-ink-mute"
+                                            strokeWidth={2}
+                                            aria-hidden="true"
+                                          />
+                                          <span className="min-w-0 truncate">{label}</span>
+                                        </span>
+                                      )}
+                                      {!hasSafeUrl && (
+                                        <span className="rounded-full border border-edgeHair bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-mute">
+                                          Tài liệu nội bộ
+                                        </span>
+                                      )}
+                                    </div>
+                                    {citation.section?.trim() && (
+                                      <p className="mt-0.5 text-[11px] text-ink-mute">
+                                        {citation.section.trim()}
+                                      </p>
+                                    )}
+                                    {quoteText && (
+                                      <blockquote className="mt-1.5 border-l-2 border-edgeStrong pl-2.5 text-[11.5px] italic leading-relaxed text-ink-soft">
+                                        {quoteText}
+                                      </blockquote>
+                                    )}
+                                  </div>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+
                     {/* Optional internal note input on pending cards */}
                     {pending ? (
                       <div>
@@ -714,7 +850,7 @@ export function StaffReviewsPanel({
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-edgeHair bg-surface px-4 py-2.5 text-xs text-ink-soft"
               >
                 <span className="tabular-nums">
-                  Hiển thị {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, total)} / {total} mục
+                  Hiển thị {pageStart + 1}–{Math.min(pageStart + limit, total)} / {total} mục
                 </span>
                 <div className="flex items-center gap-1.5">
                   <Button
