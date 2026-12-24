@@ -69,7 +69,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
     except Exception:  # noqa: BLE001
         pass
 
-logger = logging.getLogger("bizcare.agents.uc03")
+logger = logging.getLogger(__name__)
 
 SKIPPED_WHILE_PAUSED = "Chưa chạy vì đang dừng chờ khách xác nhận thao tác ghi ở trên."
 SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi tool trong lượt này. Trả lời khách bằng thông tin đã có."
@@ -721,6 +721,12 @@ class UC03Agent:
                                 paused_question = confirmation_question(res["message"])
                         self._remember_verified(state, hydrated_args, res)
                     except Exception as err:  # noqa: BLE001
+                        logger.exception(
+                            "UC03 tool execution failed: tool=%s run_id=%s error_type=%s",
+                            tool_name,
+                            run_id,
+                            type(err).__name__,
+                        )
                         res_str = json.dumps(
                             {"status": "error", "message": str(err)},
                             ensure_ascii=False,

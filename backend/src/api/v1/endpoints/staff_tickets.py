@@ -36,7 +36,7 @@ from tools.ticket_service import (
     default_ticket_service,
 )
 
-logger = logging.getLogger("bizcare.api.staff_tickets")
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 

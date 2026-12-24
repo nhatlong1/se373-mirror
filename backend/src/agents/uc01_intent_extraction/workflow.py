@@ -42,7 +42,7 @@ from .validators import clean_entities
 # (workspace, phone, draft, conversation_id, message, entities) -> {"ok", "ticket_id", "status"}
 TicketCreator = Callable[[str, str, TicketDraft, str, str, dict[str, str]], dict]
 
-logger = logging.getLogger("bizcare.agents.uc01")
+logger = logging.getLogger(__name__)
 
 INTENT_VI = {
     Intent.ORDER_STATUS: "tra cứu đơn",
