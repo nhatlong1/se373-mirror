@@ -18,8 +18,8 @@ build from stack deployment:
 bind mount. Everything Portainer needs is in the stack file and its environment
 variables.
 
-> **Portainer 2.45 LTS GitOps (`staging`):** To deploy directly from Git
-> (`refs/heads/staging`, Compose path `deploy/compose.yml`) with automatic
+> **Portainer 2.45 LTS GitOps (`main`):** To deploy directly from Git
+> (`refs/heads/main`, Compose path `deploy/compose.yml`) with automatic
 > polling or webhook updates, see [`deploy/PORTAINER_GITOPS.md`](PORTAINER_GITOPS.md).
 
 ## 1. Images
@@ -41,9 +41,11 @@ overrides in `compose.yml` select the workspace and port.
 `backend/vendored/pyvi` is included, and publishes attested images to GHCR using
 the built-in `GITHUB_TOKEN`:
 
-- **Pull requests**: verifies all three Dockerfiles (`api`, `web`, `demo`) in
-  parallel with read-only permissions (`contents: read`) and performs **no**
-  registry push.
+- **Pull requests to `main`** (for example, `staging` → `main`): verifies all
+  three Dockerfiles (`api`, `web`, `demo`) in parallel with read-only
+  permissions (`contents: read`) and performs **no** registry push. Pull
+  requests and pushes targeting other branches (such as `staging` or feature
+  branches) skip Docker builds.
 - **Pushes to `main`**: builds and pushes `linux/arm64` images tagged with an
   immutable `sha-<short-sha>` tag (for example `sha-abc1234`), attaches SLSA
   build provenance attestations (`actions/attest-build-provenance`), and uploads
@@ -393,7 +395,7 @@ SeaweedFS admin console and use that access key and secret for the app.
 | File | Purpose |
 | --- | --- |
 | `README.md` | This build and deployment walkthrough. |
-| `PORTAINER_GITOPS.md` | Step-by-step Portainer 2.45 LTS GitOps guide for `refs/heads/staging`. |
+| `PORTAINER_GITOPS.md` | Step-by-step Portainer 2.45 LTS GitOps guide for `refs/heads/main`. |
 | `validate_portainer_gitops.py` | CI and local validator for Portainer GitOps Compose and `.env.example` rules. |
 | `compose.yml` | Portainer stack. Prebuilt images only. |
 | `Dockerfile.backend` | Backend and mock API image. |

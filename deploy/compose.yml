@@ -1,6 +1,6 @@
 # BizCare application stack for Portainer 2.45 LTS (GitOps or Web editor).
 #
-# Designed for Portainer GitOps (Repository stack tracking refs/heads/staging,
+# Designed for Portainer GitOps (Repository stack tracking refs/heads/main,
 # Compose path: deploy/compose.yml) as well as the Portainer Web editor.
 # Keeps zero `build:`, `env_file:`, or relative/host bind mounts so the stack
 # works cleanly in both modes. Build and push the three images first, then

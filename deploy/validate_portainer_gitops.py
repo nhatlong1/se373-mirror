@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate deploy/compose.yml and deploy/.env.example for Portainer 2.45 LTS GitOps."""
+"""Validate deploy/compose.yml and deploy/.env.example for Portainer 2.45 LTS GitOps (refs/heads/main)."""
 
 from __future__ import annotations
 
@@ -17,8 +17,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_FILE = REPO_ROOT / "deploy" / "compose.yml"
 HOST_PROXY_FILE = REPO_ROOT / "deploy" / "compose.host-proxy.yml"
 ENV_EXAMPLE_FILE = REPO_ROOT / "deploy" / ".env.example"
+GITOPS_DOC_FILE = REPO_ROOT / "deploy" / "PORTAINER_GITOPS.md"
 
 EXPECTED_REGISTRY_DEFAULT = "ghcr.io/nhatlong1/se373-mirror"
+EXPECTED_GITOPS_REF = "refs/heads/main"
+DISALLOWED_GITOPS_REF = "refs/heads/staging"
 EXPECTED_SERVICES = ("api", "mock-moc", "mock-gym", "web", "demo")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -133,6 +136,17 @@ def validate_env_example(path: Path, errors: list[str]) -> None:
         errors.append(f"{path.name}: missing `BIZCARE_IMAGE_TAG`")
 
 
+def validate_gitops_branch_refs(errors: list[str]) -> None:
+    """Ensure Portainer GitOps config and docs track refs/heads/main rather than staging."""
+    for path in (COMPOSE_FILE, ENV_EXAMPLE_FILE, GITOPS_DOC_FILE):
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(REPO_ROOT)
+        if DISALLOWED_GITOPS_REF in text:
+            errors.append(f"{rel}: references `{DISALLOWED_GITOPS_REF}`; expected `{EXPECTED_GITOPS_REF}`")
+        if EXPECTED_GITOPS_REF not in text:
+            errors.append(f"{rel}: missing expected GitOps branch reference `{EXPECTED_GITOPS_REF}`")
+
+
 def validate_docker_compose(require_docker: bool, errors: list[str]) -> None:
     """Run `docker compose config` checks if Docker Compose is available."""
     docker_bin = shutil.which("docker")
@@ -225,6 +239,7 @@ def main() -> int:
     compose_data = load_yaml(COMPOSE_FILE)
     validate_raw_compose(compose_data, errors)
     validate_env_example(ENV_EXAMPLE_FILE, errors)
+    validate_gitops_branch_refs(errors)
     validate_docker_compose(args.require_docker, errors)
 
     if errors:

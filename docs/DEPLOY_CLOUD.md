@@ -186,8 +186,8 @@ cp .env.example .env
 
 ### Cách A — Portainer (khuyến nghị)
 
-- **Portainer 2.45 LTS GitOps (nhánh `staging`):** Xem hướng dẫn chi tiết thiết lập
-  Repository stack (`refs/heads/staging`, `deploy/compose.yml`, polling/webhook,
+- **Portainer 2.45 LTS GitOps (nhánh `main`):** Xem hướng dẫn chi tiết thiết lập
+  Repository stack (`refs/heads/main`, `deploy/compose.yml`, polling/webhook,
   re-pull image, xác thực GHCR) tại
   [`deploy/PORTAINER_GITOPS.md`](../deploy/PORTAINER_GITOPS.md).
 - **Web editor / build image thủ công:** Xem hướng dẫn build image, push registry

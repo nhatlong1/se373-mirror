@@ -1,6 +1,6 @@
-# Portainer 2.45 LTS GitOps Deployment Guide (`staging`)
+# Portainer 2.45 LTS GitOps Deployment Guide (`main`)
 
-This guide walks through deploying `nhatlong1/se373-mirror` with **Portainer 2.45 LTS** using **GitOps (Repository stack)** tracking the `staging` branch (`refs/heads/staging`).
+This guide walks through deploying `nhatlong1/se373-mirror` with **Portainer 2.45 LTS** using **GitOps (Repository stack)** tracking the `main` deployment branch (`refs/heads/main`). Development happens on `staging`, and opening a PR from `staging` to `main` triggers Docker verification and Portainer GitOps validation before merging to `main` for release and deployment.
 
 ## 1. Prerequisites
 
@@ -41,7 +41,7 @@ Portainer uses this saved registry automatically when pulling images from `ghcr.
    | --- | --- |
    | **Authentication** | Off for a public repo. For a private repo, enable it and use your GitHub username + a fine-grained PAT with `Contents: Read-only`. |
    | **Repository URL** | `https://github.com/nhatlong1/se373-mirror` |
-   | **Repository reference** | `refs/heads/staging` |
+   | **Repository reference** | `refs/heads/main` |
    | **Compose path** | `deploy/compose.yml` |
    | **Additional paths** | *(leave empty — `deploy/compose.host-proxy.yml` is for local CLI debugging only)* |
    | **Skip TLS verification** | Unchecked |
@@ -60,7 +60,7 @@ Portainer uses this saved registry automatically when pulling images from `ghcr.
 
    Recommended GitOps toggles in Portainer 2.45 LTS:
    - **Re-pull image and redeploy:** **Enabled** — ensures Portainer pulls updated images whenever a GitOps update runs.
-   - **Force redeployment:** **Enabled** if you want Portainer to revert manual host-side container edits back to the Git state on `refs/heads/staging`.
+   - **Force redeployment:** **Enabled** if you want Portainer to revert manual host-side container edits back to the Git state on `refs/heads/main`.
 
 7. **Environment variables:**
    - Copy `deploy/.env.example` locally, fill in your secrets and target `BIZCARE_IMAGE_TAG` (for example `sha-abc1234`), and click **Load variables from .env file** in Portainer (or switch to **Advanced mode** and paste the `KEY=VALUE` lines).
@@ -83,8 +83,7 @@ Portainer uses this saved registry automatically when pulling images from `ghcr.
 ## 4. Day-2 Operations (Updates, Rollbacks, and Persistence)
 
 ### Updating to a new image release
-1. Publish a new `linux/arm64` image set to GHCR (via `.github/workflows/docker-release.yml` — on `workflow_dispatch` for `staging`, or on `main`/`v*` releases — or via local `docker buildx`).
-   - Note: If you want every push to `staging` to automatically publish new `sha-<short-sha>` images, include `staging` under `on.push.branches` in `.github/workflows/docker-release.yml`.
+1. Open a pull request from `staging` to `main` so `.github/workflows/docker-release.yml` verifies all three `linux/arm64` Docker images and `.github/workflows/ci.yml` validates the Portainer GitOps stack, then merge to `main` (or push a `v*` tag / run `workflow_dispatch`) to publish the new image set to GHCR (or build via local `docker buildx`).
 2. (Recommended) Verify SLSA build provenance before deploying:
    ```bash
    for image in api web demo; do
@@ -93,11 +92,11 @@ Portainer uses this saved registry automatically when pulling images from `ghcr.
    done
    ```
 3. In Portainer, open **Stacks > bizcare-app > Editor**, update `BIZCARE_IMAGE_TAG` to the new tag, ensure **Re-pull image and redeploy** is checked, and click **Update the stack**.
-4. Any changes pushed to `deploy/compose.yml` on `refs/heads/staging` are picked up automatically on the next GitOps poll or webhook trigger.
+4. Any changes merged to `deploy/compose.yml` on `refs/heads/main` are picked up automatically on the next GitOps poll or webhook trigger.
 
 ### Rolling back
 - **Image rollback:** set `BIZCARE_IMAGE_TAG` back to the previous known-good `sha-<short-sha>` tag in Portainer and click **Update the stack**.
-- **Compose rollback:** revert the commit on `staging` (`git revert <sha> && git push origin staging`) and let Portainer GitOps reconcile (or click **Pull and redeploy** in the stack view).
+- **Compose rollback:** revert the commit on `main` (`git revert <sha> && git push origin main`) and let Portainer GitOps reconcile (or click **Pull and redeploy** in the stack view).
 
 ### Persistent data across GitOps redeploys
 All persistent state lives in four Docker named volumes declared in `deploy/compose.yml`:
@@ -108,9 +107,9 @@ All persistent state lives in four Docker named volumes declared in `deploy/comp
 
 GitOps redeploys recreate containers while keeping these named volumes intact. Keep `PENDING_ACTION_KEY` unchanged across redeploys so sealed Meta tokens and pending actions remain readable.
 
-## 5. Validate Locally Before Pushing to `staging`
+## 5. Validate Locally Before Merging to `main`
 
-CI runs this check automatically on every PR and push to `staging`, and you can run it locally before pushing:
+CI runs this check automatically on pull requests targeting `main` (such as `staging` → `main`) and pushes to `main`, and you can run it locally before opening a release PR:
 
 ```bash
 python3 deploy/validate_portainer_gitops.py --require-docker
@@ -127,7 +126,7 @@ BIZCARE_IMAGE_TAG=sha-abc1234 \
 
 | Symptom | Cause & Fix |
 | --- | --- |
-| `reference not found` or git clone error | Verify **Repository reference** is `refs/heads/staging` (not `staging` alone) and, if the repo is private, check that repository **Authentication** uses a PAT with `Contents: Read-only`. |
+| `reference not found` or git clone error | Verify **Repository reference** is `refs/heads/main` (not `main` alone) and, if the repo is private, check that repository **Authentication** uses a PAT with `Contents: Read-only`. |
 | `set BIZCARE_IMAGE_TAG to an immutable release tag` | `BIZCARE_IMAGE_TAG` is blank or unset in the stack environment variables. Set it to a published `sha-<short-sha>` or semver tag. |
 | `pull access denied` / `unauthorized` on `ghcr.io` | Add `ghcr.io` under Portainer **Registries** with a `read:packages` token, or make the GHCR packages public. |
 | `manifest unknown` | The `BIZCARE_IMAGE_TAG` does not exist in `BIZCARE_IMAGE_REGISTRY`, or the workflow has not finished pushing images. |
