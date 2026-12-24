@@ -213,4 +213,12 @@ describe("DocumentListView SSE progress and error details", () => {
     expect(screen.getByText("PARSE_FAILED")).toBeInTheDocument();
     expect(screen.getByText(/Không thể giải mã PDF/)).toBeInTheDocument();
   });
+
+  it("exposes programmatic labels on the search input and filter selects", () => {
+    renderList();
+
+    expect(screen.getByLabelText("Tìm kiếm tài liệu theo tên")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lọc theo định dạng tài liệu").tagName).toBe("SELECT");
+    expect(screen.getByLabelText("Lọc theo trạng thái tài liệu").tagName).toBe("SELECT");
+  });
 });

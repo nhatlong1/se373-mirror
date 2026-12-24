@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
 import { WidgetConfigView } from "@/types/portalConfig";
@@ -33,6 +33,8 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   const [origin, setOrigin] = useState("");
   const [testDomain, setTestDomain] = useState("");
   const [testResult, setTestResult] = useState<{ allowed: boolean; detail: string } | null>(null);
+  const domainInputId = useId();
+  const domainErrorId = `${domainInputId}-error`;
 
   useEffect(() => setOrigin(window.location.origin), []);
 
@@ -171,11 +173,17 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
       >
         <div className="grid lg:grid-cols-2 gap-6">
           <div>
+            <label htmlFor={domainInputId} className="sr-only">
+              Thêm tên miền được phép nhúng
+            </label>
             <div className="flex gap-2">
               <input
+                id={domainInputId}
                 className={inputClass}
                 placeholder="vd. tiemhoa-cuatoi.vn hoặc https://shop.vn/trang-chu"
                 value={newDomain}
+                aria-invalid={domainError ? true : undefined}
+                aria-describedby={domainError ? domainErrorId : undefined}
                 onChange={(e) => {
                   setNewDomain(e.target.value);
                   setDomainError(null);
@@ -186,7 +194,11 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
                 + Thêm
               </Button>
             </div>
-            {domainError && <div className="text-[11px] text-status-urgent mt-1">{domainError}</div>}
+            {domainError && (
+              <div id={domainErrorId} role="alert" className="text-[11px] text-status-urgent mt-1">
+                {domainError}
+              </div>
+            )}
             <ul className="mt-3 divide-y divide-edgeHair border border-edgeHair rounded-lg">
               {domains.length === 0 && <li className="px-3 py-3 text-xs text-ink-mute">Chưa có tên miền nào.</li>}
               {domains.map((d) => (
@@ -206,18 +218,21 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
           </div>
           <div className="rounded-lg border border-edgeHair p-4 bg-surface-subtle">
             <Field label="Kiểm tra một tên miền" hint="Chạy đúng phép kiểm tra widget làm khi website tải mã nhúng (theo danh sách đã lưu).">
-              <div className="flex gap-2">
-                <input
-                  className={inputClass}
-                  placeholder="vd. localhost"
-                  value={testDomain}
-                  onChange={(e) => setTestDomain(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && runTest()}
-                />
-                <Button variant="outline" onClick={runTest}>
-                  Kiểm tra
-                </Button>
-              </div>
+              {(controlProps) => (
+                <div className="flex gap-2">
+                  <input
+                    {...controlProps}
+                    className={inputClass}
+                    placeholder="vd. localhost"
+                    value={testDomain}
+                    onChange={(e) => setTestDomain(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && runTest()}
+                  />
+                  <Button variant="outline" onClick={runTest}>
+                    Kiểm tra
+                  </Button>
+                </div>
+              )}
             </Field>
             {testResult && (
               <div className="mt-3">

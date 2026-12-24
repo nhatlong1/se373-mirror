@@ -291,6 +291,7 @@ export function DocumentListView({
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Tìm kiếm tài liệu theo tên..."
+              aria-label="Tìm kiếm tài liệu theo tên"
               className={`${PANE_FIELD} w-full cursor-text pl-8 pr-3`}
             />
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" strokeWidth={2} aria-hidden="true" />
@@ -298,6 +299,7 @@ export function DocumentListView({
           <select
             value={formatFilter}
             onChange={(e) => setFormatFilter(e.target.value)}
+            aria-label="Lọc theo định dạng tài liệu"
             className={PANE_FIELD}
           >
             <option value="all">Tất cả định dạng</option>
@@ -308,6 +310,7 @@ export function DocumentListView({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Lọc theo trạng thái tài liệu"
             className={PANE_FIELD}
           >
             <option value="all">Tất cả trạng thái</option>

@@ -6,7 +6,7 @@ import { authService } from "@/services/authService";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/portalConfig";
 import { BusinessApiCard } from "./BusinessApiCard";
-import { Field, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
 
 /** Same order as ReviewTrigger in the backend; all on for a new workspace. */
 const REVIEW_TRIGGERS: { value: ReviewTrigger; label: string; hint: string }[] = [
@@ -159,53 +159,87 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
           )}
           <div className="grid sm:grid-cols-3 gap-4">
             <Field label="Tên hiển thị" error={errors.brand_name}>
-              <input className={inputClass} value={form.brand_name} maxLength={100} onChange={(e) => update({ brand_name: e.target.value })} />
+              {(controlProps) => (
+                <input
+                  {...controlProps}
+                  className={inputClass}
+                  value={form.brand_name}
+                  maxLength={100}
+                  onChange={(e) => update({ brand_name: e.target.value })}
+                />
+              )}
             </Field>
             <Field label="Hotline" error={errors.hotline}>
-              <input className={inputClass} value={form.hotline ?? ""} maxLength={30} onChange={(e) => update({ hotline: e.target.value })} />
+              {(controlProps) => (
+                <input
+                  {...controlProps}
+                  className={inputClass}
+                  value={form.hotline ?? ""}
+                  maxLength={30}
+                  onChange={(e) => update({ hotline: e.target.value })}
+                />
+              )}
             </Field>
             <Field label="Zalo" error={errors.zalo}>
-              <input className={inputClass} value={form.zalo ?? ""} maxLength={30} onChange={(e) => update({ zalo: e.target.value })} />
+              {(controlProps) => (
+                <input
+                  {...controlProps}
+                  className={inputClass}
+                  value={form.zalo ?? ""}
+                  maxLength={30}
+                  onChange={(e) => update({ zalo: e.target.value })}
+                />
+              )}
             </Field>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-4">
-            <Field
+            <FieldGroup
               label={`Ngưỡng điểm liên quan: ${form.kb_relevance_threshold.toFixed(2)}`}
               error={errors.kb}
               hint="Đoạn tri thức có điểm cosine dưới ngưỡng không được dùng để trả lời; cao hơn = chặt hơn, dễ trả lời “chưa có thông tin”."
             >
-              <div className="flex items-center gap-3">
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={form.kb_relevance_threshold}
-                  onChange={(e) => update({ kb_relevance_threshold: Number(e.target.value) })}
-                  className="flex-1 accent-[color:var(--accent)]"
-                  aria-label="Ngưỡng điểm liên quan"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  className={`${inputClass} !w-24`}
-                  value={form.kb_relevance_threshold}
-                  onChange={(e) => update({ kb_relevance_threshold: Number(e.target.value) })}
-                />
-              </div>
-            </Field>
+              {({ describedBy, invalid }) => (
+                <div className="flex items-center gap-3">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={form.kb_relevance_threshold}
+                    onChange={(e) => update({ kb_relevance_threshold: Number(e.target.value) })}
+                    className="flex-1 accent-[color:var(--accent)]"
+                    aria-label="Ngưỡng điểm liên quan"
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    className={`${inputClass} !w-24`}
+                    value={form.kb_relevance_threshold}
+                    onChange={(e) => update({ kb_relevance_threshold: Number(e.target.value) })}
+                    aria-label="Ngưỡng điểm liên quan (nhập số)"
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                  />
+                </div>
+              )}
+            </FieldGroup>
             <Field label="Hạn lưu hồ sơ khách (ngày không tương tác)" error={errors.retention} hint="Tối đa 90 ngày; quá hạn hồ sơ tự xoá.">
-              <input
-                type="number"
-                min={1}
-                max={90}
-                className={inputClass}
-                value={form.profile_retention_days}
-                onChange={(e) => update({ profile_retention_days: Number(e.target.value) })}
-              />
+              {(controlProps) => (
+                <input
+                  {...controlProps}
+                  type="number"
+                  min={1}
+                  max={90}
+                  className={inputClass}
+                  value={form.profile_retention_days}
+                  onChange={(e) => update({ profile_retention_days: Number(e.target.value) })}
+                />
+              )}
             </Field>
           </div>
 

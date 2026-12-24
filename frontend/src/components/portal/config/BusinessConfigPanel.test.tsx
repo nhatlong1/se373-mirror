@@ -277,4 +277,27 @@ describe("BusinessConfigPanel — review triggers", () => {
     expect(deleteToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByLabelText("Xác nhận mã doanh nghiệp cần xóa")).not.toBeInTheDocument();
   });
+
+  it("renders multi-control rows as FieldGroup fieldsets with zero nested labels and links Field errors", async () => {
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue(business("Mộc Miên"));
+
+    const { container } = render(<BusinessConfigPanel workspaceId={WS} />);
+
+    const thresholdGroup = await screen.findByRole("group", { name: /Ngưỡng điểm liên quan/ });
+    expect(thresholdGroup.tagName).toBe("FIELDSET");
+    expect(screen.getByLabelText("Ngưỡng điểm liên quan")).toHaveAttribute("type", "range");
+    expect(screen.getByLabelText("Ngưỡng điểm liên quan (nhập số)")).toHaveAttribute("type", "number");
+
+    const apiKeyGroup = screen.getByRole("group", { name: "API Key / Token" });
+    expect(apiKeyGroup.tagName).toBe("FIELDSET");
+    expect(container.querySelectorAll("label label")).toHaveLength(0);
+
+    // Clearing brand_name triggers role="alert" linked via aria-invalid and aria-describedby
+    const brandInput = screen.getByLabelText("Tên hiển thị");
+    fireEvent.change(brandInput, { target: { value: "   " } });
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Cần tên doanh nghiệp");
+    expect(brandInput).toHaveAttribute("aria-invalid", "true");
+    expect(brandInput).toHaveAttribute("aria-describedby", alert.id);
+  });
 });

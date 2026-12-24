@@ -139,4 +139,11 @@ describe("TraceExplorerPanel", () => {
       expect(clientWithDetail.getTrace).toHaveBeenCalledWith("ws-1", "run-1");
     });
   });
+
+  it("exposes a programmatic label on the trace search input", async () => {
+    render(<TraceExplorerPanel workspaceId="ws-1" client={mockClient} />);
+
+    const searchInput = await screen.findByLabelText("Tìm hội thoại, nội dung khách hỏi");
+    expect(searchInput.tagName).toBe("INPUT");
+  });
 });

@@ -158,10 +158,26 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
       <Step n={1} title="Thông tin fanpage thử nghiệm">
         <div className="grid md:grid-cols-3 gap-4">
           <Field label="Page ID" error={pageIdError} hint="Fanpage → Giới thiệu → Minh bạch trang, hoặc Graph API Explorer.">
-            <input className={inputClass} value={pageId} inputMode="numeric" onChange={(e) => setPageId(e.target.value.trim())} />
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                className={inputClass}
+                value={pageId}
+                inputMode="numeric"
+                onChange={(e) => setPageId(e.target.value.trim())}
+              />
+            )}
           </Field>
           <Field label="Tên fanpage (tuỳ chọn)">
-            <input className={inputClass} value={pageName} maxLength={100} onChange={(e) => setPageName(e.target.value)} />
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                className={inputClass}
+                value={pageName}
+                maxLength={100}
+                onChange={(e) => setPageName(e.target.value)}
+              />
+            )}
           </Field>
           <Field
             label="Page access token"
@@ -171,15 +187,18 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
                 : "Lấy ở Meta App → Messenger → Generate token, hoặc Graph API Explorer (Page token)."
             }
           >
-            <input
-              className={inputClass}
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={view.token_saved ? "•••••••• (đã lưu)" : "EAAG..."}
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                className={inputClass}
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={view.token_saved ? "•••••••• (đã lưu)" : "EAAG..."}
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+              />
+            )}
           </Field>
         </div>
         <div className="mt-3 flex gap-2">
@@ -198,17 +217,24 @@ export function FanpagePanel({ workspaceId }: { workspaceId: string }) {
         <div className="grid md:grid-cols-2 gap-4 text-sm">
           <div className="space-y-3">
             <Field label="Callback URL (dán vào Meta App → Messenger → Webhooks)">
-              <div className="flex gap-2">
-                <input className={`${inputClass} text-xs`} readOnly value={view.callback_url ?? "Chưa có địa chỉ công khai"} />
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!view.callback_url}
-                  onClick={async () => view.callback_url && (await copyText(view.callback_url))}
-                >
-                  Copy
-                </Button>
-              </div>
+              {(controlProps) => (
+                <div className="flex gap-2">
+                  <input
+                    {...controlProps}
+                    className={`${inputClass} text-xs`}
+                    readOnly
+                    value={view.callback_url ?? "Chưa có địa chỉ công khai"}
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!view.callback_url}
+                    onClick={async () => view.callback_url && (await copyText(view.callback_url))}
+                  >
+                    Copy
+                  </Button>
+                </div>
+              )}
             </Field>
             {!view.callback_url && (
               <Notice kind="info">

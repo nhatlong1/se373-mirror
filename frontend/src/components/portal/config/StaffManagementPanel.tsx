@@ -174,55 +174,63 @@ export function StaffManagementPanel({ workspaceId }: StaffManagementPanelProps)
         description="Tài khoản mới được gán thẳng vào workspace hiện tại với quyền CSKH (chỉ xem Hộp thư Ticket & Duyệt phản hồi, không xem Tiến trình hay cấu hình chủ tiệm)."
       >
         <form onSubmit={handleCreate} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Tên đăng nhập" hint="3–32 ký tự: chữ, số, - hoặc _">
-            <input
-              id="staff-create-username"
-              type="text"
-              required
-              minLength={3}
-              maxLength={32}
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="VD: staff_lan"
-              className={inputClass}
-            />
+          <Field id="staff-create-username" label="Tên đăng nhập" hint="3–32 ký tự: chữ, số, - hoặc _">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="text"
+                required
+                minLength={3}
+                maxLength={32}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="VD: staff_lan"
+                className={inputClass}
+              />
+            )}
           </Field>
 
-          <Field label="Email nhân viên">
-            <input
-              id="staff-create-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="lan@mocmien.vn"
-              className={inputClass}
-            />
+          <Field id="staff-create-email" label="Email nhân viên">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="lan@mocmien.vn"
+                className={inputClass}
+              />
+            )}
           </Field>
 
-          <Field label="Họ và tên">
-            <input
-              id="staff-create-fullname"
-              type="text"
-              maxLength={100}
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Nguyễn Thị Lan"
-              className={inputClass}
-            />
+          <Field id="staff-create-fullname" label="Họ và tên">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="text"
+                maxLength={100}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Nguyễn Thị Lan"
+                className={inputClass}
+              />
+            )}
           </Field>
 
-          <Field label="Mật khẩu tạm khởi tạo" hint="Tối thiểu 6 ký tự">
-            <input
-              id="staff-create-password"
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className={inputClass}
-            />
+          <Field id="staff-create-password" label="Mật khẩu tạm khởi tạo" hint="Tối thiểu 6 ký tự">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className={inputClass}
+              />
+            )}
           </Field>
 
           <div className="flex items-center justify-end sm:col-span-2">

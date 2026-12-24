@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, ConnectionCheck, GenericToolStatus } from "@/types/portalConfig";
-import { Field, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
+import { Field, FieldGroup, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
 
 const STATUS: Record<string, { state: "ok" | "fail" | "warn"; label: string }> = {
   refund: { state: "warn", label: "Hoàn tiền" },
@@ -286,16 +286,19 @@ export function BusinessApiCard({
 
       <div className="grid gap-4 md:grid-cols-2">
         <Field label="Base URL của Business API" error={urlErr} hint="Để trống = không dùng Business API. Ví dụ http://127.0.0.1:8010 khi chạy thử.">
-          <input
-            className={inputClass}
-            placeholder="https://api.example.com"
-            value={url}
-            maxLength={500}
-            spellCheck={false}
-            onChange={(e) => setUrl(e.target.value)}
-          />
+          {(controlProps) => (
+            <input
+              {...controlProps}
+              className={inputClass}
+              placeholder="https://api.example.com"
+              value={url}
+              maxLength={500}
+              spellCheck={false}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          )}
         </Field>
-        <Field
+        <FieldGroup
           label="API Key / Token"
           hint={
             tokenSaved
@@ -303,32 +306,36 @@ export function BusinessApiCard({
               : "Gửi một lần rồi mã hoá phía server; không bao giờ hiển thị lại."
           }
         >
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                className={inputClass}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={tokenSaved ? "•••••••• (đã lưu)" : "Khoá API của doanh nghiệp"}
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-              />
-              {tokenSaved && <StatusPill state="ok" label="Đã lưu khoá" />}
-            </div>
-            {tokenSaved && (
-              <label className="flex w-fit cursor-pointer items-center gap-2 text-[11px] text-ink-soft">
+          {({ describedBy }) => (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
                 <input
-                  type="checkbox"
-                  className="accent-[color:var(--accent)]"
-                  checked={clearToken}
-                  onChange={(e) => setClearToken(e.target.checked)}
+                  className={inputClass}
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={tokenSaved ? "•••••••• (đã lưu)" : "Khoá API của doanh nghiệp"}
+                  aria-label="API Key / Token"
+                  aria-describedby={describedBy}
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
                 />
-                Xoá khoá đã lưu
-              </label>
-            )}
-          </div>
-        </Field>
+                {tokenSaved && <StatusPill state="ok" label="Đã lưu khoá" />}
+              </div>
+              {tokenSaved && (
+                <label className="flex w-fit cursor-pointer items-center gap-2 text-[11px] text-ink-soft">
+                  <input
+                    type="checkbox"
+                    className="accent-[color:var(--accent)]"
+                    checked={clearToken}
+                    onChange={(e) => setClearToken(e.target.checked)}
+                  />
+                  Xoá khoá đã lưu
+                </label>
+              )}
+            </div>
+          )}
+        </FieldGroup>
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">

@@ -1,9 +1,11 @@
 "use client";
 import { User, X } from "lucide-react";
 
-import React, { useState } from "react";
+import React, { useId, useState } from "react";
 import { ModalDialog } from "@/components/ui/ModalDialog";
 import { chatService } from "@/services/chatService";
+
+type InvalidField = "phone" | "summary" | null;
 
 interface SupportTicketModalProps {
   isOpen: boolean;
@@ -41,12 +43,21 @@ export function SupportTicketModal({
   const [details, setDetails] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<InvalidField>(null);
+  const formId = useId();
+  const phoneId = `${formId}-phone`;
+  const nameId = `${formId}-name`;
+  const categoryId = `${formId}-category`;
+  const summaryId = `${formId}-summary`;
+  const detailsId = `${formId}-details`;
+  const errorId = `${formId}-error`;
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInvalidField(null);
 
     // Validate phone without regex
     const digits: string[] = [];
@@ -60,11 +71,13 @@ export function SupportTicketModal({
 
     if (cleanPhone.length !== 10 || !cleanPhone.startsWith("0")) {
       setError("Số điện thoại chưa hợp lệ. Anh/chị nhập giúp em số 10 chữ số bắt đầu bằng 0 nhé.");
+      setInvalidField("phone");
       return;
     }
 
     if (!summary.trim()) {
       setError("Anh/chị mô tả ngắn gọn vấn đề để nhân viên nắm được trước khi liên hệ.");
+      setInvalidField("summary");
       return;
     }
 
@@ -86,6 +99,7 @@ export function SupportTicketModal({
       setCustomerName("");
       setSummary("");
       setDetails("");
+      setInvalidField(null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Gửi yêu cầu hỗ trợ thất bại");
     } finally {
@@ -127,6 +141,7 @@ export function SupportTicketModal({
 
         {error && (
           <div
+            id={errorId}
             role="alert"
             className="mt-3 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--w-error-ink)]"
           >
@@ -136,20 +151,30 @@ export function SupportTicketModal({
 
         <form onSubmit={handleSubmit} className="mt-3 space-y-2.5">
           <div>
-            <label className={LABEL_CLASS}>Số điện thoại liên hệ *</label>
+            <label htmlFor={phoneId} className={LABEL_CLASS}>Số điện thoại liên hệ *</label>
             <input
+              id={phoneId}
               type="tel"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={(e) => {
+                setPhone(e.target.value);
+                if (invalidField === "phone") {
+                  setInvalidField(null);
+                  setError(null);
+                }
+              }}
               placeholder="0912 345 678"
               className={FIELD_CLASS}
+              aria-invalid={invalidField === "phone" ? true : undefined}
+              aria-describedby={invalidField === "phone" && error ? errorId : undefined}
               required
             />
           </div>
 
           <div>
-            <label className={LABEL_CLASS}>Họ tên (tùy chọn)</label>
+            <label htmlFor={nameId} className={LABEL_CLASS}>Họ tên (tùy chọn)</label>
             <input
+              id={nameId}
               type="text"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
@@ -159,8 +184,9 @@ export function SupportTicketModal({
           </div>
 
           <div>
-            <label className={LABEL_CLASS}>Vấn đề cần hỗ trợ</label>
+            <label htmlFor={categoryId} className={LABEL_CLASS}>Vấn đề cần hỗ trợ</label>
             <select
+              id={categoryId}
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               className={FIELD_CLASS}
@@ -174,20 +200,30 @@ export function SupportTicketModal({
           </div>
 
           <div>
-            <label className={LABEL_CLASS}>Tóm tắt vấn đề *</label>
+            <label htmlFor={summaryId} className={LABEL_CLASS}>Tóm tắt vấn đề *</label>
             <input
+              id={summaryId}
               type="text"
               value={summary}
-              onChange={(e) => setSummary(e.target.value)}
+              onChange={(e) => {
+                setSummary(e.target.value);
+                if (invalidField === "summary") {
+                  setInvalidField(null);
+                  setError(null);
+                }
+              }}
               placeholder="VD: Hoa giao trễ giờ, cần đổi mẫu gấp..."
               className={FIELD_CLASS}
+              aria-invalid={invalidField === "summary" ? true : undefined}
+              aria-describedby={invalidField === "summary" && error ? errorId : undefined}
               required
             />
           </div>
 
           <div>
-            <label className={LABEL_CLASS}>Chi tiết thêm (tùy chọn)</label>
+            <label htmlFor={detailsId} className={LABEL_CLASS}>Chi tiết thêm (tùy chọn)</label>
             <textarea
+              id={detailsId}
               value={details}
               onChange={(e) => setDetails(e.target.value)}
               placeholder="Mã đơn hàng, thời gian hoặc yêu cầu cụ thể..."

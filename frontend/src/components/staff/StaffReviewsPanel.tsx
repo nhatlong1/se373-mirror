@@ -1,7 +1,7 @@
 "use client";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { Button } from "@/components/ui/Button";
@@ -59,6 +59,7 @@ export function StaffReviewsPanel({
   const [busy, setBusy] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const baseId = useId();
 
   // Guards against a stale response landing after a workspace/tab switch.
   const reqSeqRef = useRef(0);
@@ -255,6 +256,9 @@ export function StaffReviewsPanel({
           <section className="space-y-4">
             {visibleItems.map((r) => {
               const pending = r.status === "pending";
+              const safeReviewId = r.review_id.replace(/\s+/g, "-");
+              const draftId = `${baseId}-draft-${safeReviewId}`;
+              const hintId = `${baseId}-hint-${safeReviewId}`;
               return (
                 <article key={r.review_id} className={CARD}>
                   <div className="flex flex-wrap items-center gap-2 border-b border-edgeHair px-5 py-3">
@@ -291,17 +295,28 @@ export function StaffReviewsPanel({
 
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-1">
-                        <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-mute">
-                          {pending ? "Bản nháp của agent" : "Đã gửi khách"}
-                        </p>
+                        {pending ? (
+                          <label
+                            htmlFor={draftId}
+                            className="text-[10px] font-semibold uppercase tracking-wide text-ink-mute"
+                          >
+                            Bản nháp của agent
+                          </label>
+                        ) : (
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-mute">
+                            Đã gửi khách
+                          </p>
+                        )}
                         {pending && (
-                          <p className="text-[10px] text-ink-mute">
+                          <p id={hintId} className="text-[10px] text-ink-mute">
                             Sửa trực tiếp nếu cần
                           </p>
                         )}
                       </div>
                       {pending ? (
                         <textarea
+                          id={draftId}
+                          aria-describedby={hintId}
                           value={drafts[r.review_id] ?? r.draft_reply}
                           onChange={(e) =>
                             setDrafts((prev) => ({ ...prev, [r.review_id]: e.target.value }))
