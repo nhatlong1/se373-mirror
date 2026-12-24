@@ -273,6 +273,19 @@ class VectorStore:
         )
 
     @_retry_transport
+    def collection_exists(self, workspace_id: str) -> bool:
+        """Check whether the workspace Qdrant collection exists.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+
+        Returns:
+            True if the workspace collection exists in Qdrant, otherwise False.
+        """
+        collection_name = self.get_workspace_collection_name(workspace_id)
+        return bool(self._client.collection_exists(collection_name))
+
+    @_retry_transport
     def ensure_collection_exists(self, workspace_id: str) -> str:
         """Ensure the collection exists with named dense (768d Cosine) and sparse vector configs.
 
