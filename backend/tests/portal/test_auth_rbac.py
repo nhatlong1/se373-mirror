@@ -626,6 +626,7 @@ def test_created_workspace_widget_config_endpoint_succeeds(client):
         params={
             "workspace_id": "tram-tea-house",
             "public_key": widget_data["public_key"],
+            "domain": widget_data["allowed_domains"][0],
         },
     )
     assert cfg_res.status_code == 200
