@@ -119,6 +119,16 @@ export const RETRIEVAL_METHOD_LABELS: Record<string, string> = {
   sparse: "Theo từ khóa",
 };
 
+/** Knowledge retrieval task prompt templates (KnowledgeQueryTask). */
+export const RETRIEVAL_TASK_LABELS: Record<string, string> = {
+  search: "Tìm kiếm tài liệu (search)",
+  qa: "Hỏi đáp (qa)",
+  factchecking: "Kiểm chứng thông tin (factchecking)",
+  classification: "Phân loại (classification)",
+  clustering: "Phân nhóm (clustering)",
+  similarity: "Độ tương đồng ngữ nghĩa (similarity)",
+};
+
 export function getRetrievalMethodLabel(method?: string | null): string {
   const key = normalizeLower(method);
   if (!key) return "Tìm kiếm mặc định";

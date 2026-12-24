@@ -103,6 +103,8 @@ function DirectoryIngestModalContent({
 }: DirectoryIngestModalProps) {
   const [files, setFiles] = useState<PickedFile[]>([]);
   const [skipped, setSkipped] = useState(0);
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [showQuote, setShowQuote] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [completed, setCompleted] = useState(0);
@@ -161,6 +163,16 @@ function DirectoryIngestModalContent({
 
   const handleUpload = async () => {
     if (files.length === 0) return;
+
+    const trimmedSourceUrl = sourceUrl.trim();
+    if (trimmedSourceUrl.length > 0 && !/^https?:\/\/\S+$/i.test(trimmedSourceUrl)) {
+      setErrors([
+        "URL tài liệu phải bắt đầu bằng http:// hoặc https:// và không chứa khoảng trắng.",
+      ]);
+      setInfoMsg(null);
+      return;
+    }
+
     setLoading(true);
     setErrors([]);
     setInfoMsg(null);
@@ -172,7 +184,9 @@ function DirectoryIngestModalContent({
         const handle = await portalKbService.uploadDocument(
           workspaceId,
           picked.file,
-          picked.path
+          picked.path,
+          trimmedSourceUrl || undefined,
+          showQuote
         );
         onFileUploaded(handle, picked.path);
         setCompleted((n) => n + 1);
@@ -193,6 +207,8 @@ function DirectoryIngestModalContent({
     setInfoMsg(`Đã gửi toàn bộ ${files.length} tệp. Hệ thống đang kiểm tra và index.`);
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
+      setSourceUrl("");
+      setShowQuote(true);
       onClose();
     }, 1000);
   };
@@ -327,6 +343,51 @@ function DirectoryIngestModalContent({
             )}
           </div>
         )}
+
+        <div className="mt-4 space-y-3">
+          <div>
+            <label
+              htmlFor="directory-source-url"
+              className="mb-1 block text-xs font-semibold text-ink-soft"
+            >
+              URL trang tài liệu công khai (tùy chọn)
+            </label>
+            <input
+              id="directory-source-url"
+              type="url"
+              value={sourceUrl}
+              onChange={(e) => setSourceUrl(e.target.value)}
+              disabled={loading}
+              placeholder="https://website-cua-ban.vn/tai-lieu"
+              className="w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus disabled:cursor-not-allowed disabled:opacity-60"
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-ink-mute">
+              Áp dụng chung cho toàn bộ tệp tải lên trong thư mục. Nếu để trống, trích dẫn hiển thị dạng tài liệu nội bộ.
+            </p>
+          </div>
+
+          <div className="flex items-start justify-between gap-3 rounded-lg border border-edgeHair bg-surface px-3 py-2.5">
+            <label
+              htmlFor="directory-show-quote"
+              className="cursor-pointer space-y-0.5"
+            >
+              <div className="text-xs font-semibold text-ink">
+                Cho phép xem đoạn trích nguyên văn
+              </div>
+              <div className="text-[11px] leading-relaxed text-ink-mute">
+                Bật mặc định. Tắt để chỉ hiển thị tên/mục tài liệu (và URL nếu có), không gửi nội dung trích dẫn nguyên văn ra khung chat.
+              </div>
+            </label>
+            <input
+              id="directory-show-quote"
+              type="checkbox"
+              checked={showQuote}
+              disabled={loading}
+              onChange={(e) => setShowQuote(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-edgeControl accent-accent disabled:cursor-not-allowed disabled:opacity-60"
+            />
+          </div>
+        </div>
 
         <div className="mt-4 space-y-1 rounded-lg border border-edgeHair bg-surface-subtle p-3 text-xs text-ink-soft">
           <div>
