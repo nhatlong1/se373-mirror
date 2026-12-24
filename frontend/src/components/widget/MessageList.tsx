@@ -14,6 +14,7 @@ interface MessageListProps {
   typingStatus?: string | null;
   assistantName?: string;
   onConfirmAction?: (actionText: string) => void;
+  onRetryMessage?: (messageId: string) => void;
 }
 
 /**
@@ -26,9 +27,16 @@ export function MessageList({
   typingStatus,
   assistantName,
   onConfirmAction,
+  onRetryMessage,
 }: MessageListProps) {
   const listRef = useAutoScroll<HTMLDivElement>([messages, isLoading]);
-  const lastMessageIndex = messages.length - 1;
+  let latestAgentMessageIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].sender === "agent") {
+      latestAgentMessageIndex = i;
+      break;
+    }
+  }
 
   return (
     <div
@@ -53,9 +61,10 @@ export function MessageList({
             key={msg.id}
             message={msg}
             assistantName={assistantName}
-            isLatest={idx === lastMessageIndex}
+            isLatest={idx === latestAgentMessageIndex}
             isSubmitting={isLoading}
             onConfirmAction={onConfirmAction}
+            onRetryMessage={onRetryMessage}
           />
         ))
       )}

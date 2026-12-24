@@ -28,7 +28,7 @@ from schemas.ticket import (
 )
 from tools.ticket_store import TicketStore
 
-logger = logging.getLogger("bizcare.tickets")
+logger = logging.getLogger(__name__)
 
 MESSENGER_WINDOW = timedelta(hours=24)
 OUTSIDE_24H_WINDOW = "OUTSIDE_24H_WINDOW"

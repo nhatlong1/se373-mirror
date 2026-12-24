@@ -54,7 +54,7 @@ from tools.ticket_notify import OUTSIDE_24H_WINDOW, messenger_window_open
 from tools.ticket_service import default_ticket_service
 from tools.ticket_store import TicketStoreUnavailable
 
-logger = logging.getLogger("bizcare.messenger")
+logger = logging.getLogger(__name__)
 
 MAX_TEXT_CHARS = 2000  # Send API: one text message holds at most 2000 characters
 MESSAGING_TYPE = "RESPONSE"  # an answer inside the 24-hour window; message tags are never used

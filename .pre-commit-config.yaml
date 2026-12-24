@@ -27,6 +27,12 @@ repos:
         entry: python backend/scripts/check_skills.py
         language: python
         pass_filenames: false
+      - id: check-logger-names
+        name: Check logger names use __name__
+        entry: python backend/scripts/check_logger_names.py
+        language: python
+        files: ^backend/src/.*\.py$
+        pass_filenames: false
       - id: ty
         name: ty type check
         entry: uv run --directory backend ty check --baseline ty-baseline.json

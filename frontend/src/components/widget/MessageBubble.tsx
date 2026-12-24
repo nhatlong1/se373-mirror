@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, RotateCcw, X } from "lucide-react";
 import { ChatCitation, ChatMessage } from "@/types";
+import { UI_TEXT } from "@/config/constants";
 import { MIN_TARGET_SIZE_CLASSES, iconTargetClasses } from "@/components/ui/Button";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { cn, formatMessageTime } from "@/utils";
@@ -255,17 +256,20 @@ interface MessageBubbleProps {
   message: ChatMessage;
   /** Tên trợ lý hiển thị làm nhãn người gửi cho tin nhắn của agent */
   assistantName?: string;
-  /** True khi đây là tin nhắn mới nhất trong khung chat (chỉ tin cuối mới hiện nút xác nhận) */
+  /** True khi đây là tin nhắn mới nhất của trợ lý (chỉ tin cuối mới hiện nút xác nhận) */
   isLatest?: boolean;
   /** Vô hiệu hóa nút xác nhận khi widget đang gửi request */
   isSubmitting?: boolean;
   /** Callback gửi nội dung xác nhận / từ chối khi khách bấm nút */
   onConfirmAction?: (actionText: string) => void;
+  /** Callback gửi lại tin nhắn người dùng khi lượt gửi trước bị lỗi */
+  onRetryMessage?: (messageId: string) => void;
 }
 
 /**
  * Customer messages use a deep ink bubble; agent messages read like a small
- * written note on white paper. System notices stay as a quiet accent line.
+ * written note on white paper. System notices stay as a quiet accent line
+ * unless marked as an error variant.
  */
 export function MessageBubble({
   message,
@@ -273,8 +277,8 @@ export function MessageBubble({
   isLatest = true,
   isSubmitting = false,
   onConfirmAction,
+  onRetryMessage,
 }: MessageBubbleProps) {
-  const [actionDismissed, setActionDismissed] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isUser = message.sender === "user";
@@ -287,9 +291,18 @@ export function MessageBubble({
   }, []);
 
   if (isSystem) {
+    const isError = message.variant === "error";
     return (
       <div className="my-1 flex justify-center">
-        <span className="max-w-[90%] whitespace-pre-line break-words rounded-full bg-[var(--widget-accent-soft)] px-3 py-1.5 text-center text-[10.5px] font-medium leading-relaxed text-[var(--w-accent-ink)]">
+        <span
+          role={isError ? "alert" : undefined}
+          className={cn(
+            "max-w-[90%] whitespace-pre-line break-words rounded-full px-3 py-1.5 text-center text-[10.5px] font-medium leading-relaxed",
+            isError
+              ? "border border-[var(--w-reject-hover-border)] bg-[var(--w-reject-hover-bg)] text-[var(--w-error-ink)]"
+              : "bg-[var(--widget-accent-soft)] text-[var(--w-accent-ink)]"
+          )}
+        >
           {message.text}
         </span>
       </div>
@@ -303,16 +316,14 @@ export function MessageBubble({
     !isUser &&
     Boolean(message.awaiting_confirmation) &&
     isLatest &&
-    Boolean(onConfirmAction) &&
-    !actionDismissed;
+    Boolean(onConfirmAction);
   const confirmationActions =
     message.confirmation_actions && message.confirmation_actions.length > 0
       ? message.confirmation_actions
       : DEFAULT_CONFIRMATION_ACTIONS;
 
   const handleConfirmClick = (label: string) => {
-    if (actionDismissed || isSubmitting || !onConfirmAction) return;
-    setActionDismissed(true);
+    if (isSubmitting || !onConfirmAction) return;
     onConfirmAction(label);
   };
 
@@ -358,11 +369,14 @@ export function MessageBubble({
         </span>
       )}
       <div
-        className={`max-w-[84%] break-words px-3.5 py-2.5 text-[13.5px] leading-[1.55] ${
+        className={cn(
+          "max-w-[84%] break-words px-3.5 py-2.5 text-[13.5px] leading-[1.55]",
           isUser
             ? "whitespace-pre-line rounded-[18px] rounded-br-[6px] bg-[var(--w-user-bg)] text-[var(--w-user-ink)] shadow-[0_3px_10px_-4px_rgba(0,0,0,0.35)]"
-            : "rounded-[18px] rounded-bl-[6px] border border-[var(--w-border)] bg-[var(--w-surface)] text-[var(--w-ink-body)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-        }`}
+            : "rounded-[18px] rounded-bl-[6px] border border-[var(--w-border)] bg-[var(--w-surface)] text-[var(--w-ink-body)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]",
+          isUser && message.status === "sending" && "opacity-80",
+          isUser && message.status === "error" && "ring-1 ring-[var(--w-reject-hover-border)]"
+        )}
       >
         <div>{isUser ? bodyText : renderFormattedText(bodyText)}</div>
 
@@ -378,7 +392,7 @@ export function MessageBubble({
                 <button
                   key={`${label}-${idx}`}
                   type="button"
-                  disabled={isSubmitting || actionDismissed}
+                  disabled={isSubmitting}
                   onClick={() => handleConfirmClick(label)}
                   className={
                     isReject
@@ -423,6 +437,21 @@ export function MessageBubble({
           <span className="text-[9.5px] font-medium tabular-nums text-[var(--w-ink-mute)] select-none">
             {time}
           </span>
+        )}
+        {isUser && message.status === "error" && onRetryMessage && (
+          <button
+            type="button"
+            onClick={() => onRetryMessage(message.id)}
+            aria-label={UI_TEXT.RETRY_MESSAGE_LABEL}
+            title={UI_TEXT.RETRY_MESSAGE_LABEL}
+            className={cn(
+              "inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--w-reject-hover-border)] bg-[var(--w-reject-hover-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--w-error-ink)] motion-safe:transition-opacity hover:opacity-85 bizcare-widget-focus",
+              MIN_TARGET_SIZE_CLASSES
+            )}
+          >
+            <RotateCcw className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
+            <span>{UI_TEXT.RETRY}</span>
+          </button>
         )}
         {bodyText.trim().length > 0 && (
           <>

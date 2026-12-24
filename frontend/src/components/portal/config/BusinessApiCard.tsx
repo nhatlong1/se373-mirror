@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, ConnectionCheck, GenericToolStatus } from "@/types/portalConfig";
 import { Field, FieldGroup, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const STATUS: Record<string, { state: "ok" | "fail" | "warn"; label: string }> = {
   refund: { state: "warn", label: "Hoàn tiền" },
@@ -176,26 +177,31 @@ export function BusinessApiCard({
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
 
   const tokenSaved = view?.token_saved === true;
+  const savedUrl = view?.business_api_url ?? "";
   const urlErr = baseUrlError(url);
+  const dirty = url !== savedUrl || token.length > 0 || clearToken;
 
   useEffect(() => {
     setUrl(view?.business_api_url ?? "");
   }, [view?.business_api_url]);
 
-  const run = async (name: string, fn: () => Promise<void>) => {
+  const run = useCallback(async (name: string, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(name);
     setNotice(null);
     try {
       await fn();
+      return true;
     } catch (e: unknown) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
     } finally {
       setBusy(null);
     }
-  };
+  }, []);
 
-  const save = () =>
-    run("save", async () => {
+  const save = useCallback(async (): Promise<boolean> => {
+    if (urlErr) return false;
+    return run("save", async () => {
       const trimmed = url.trim();
       const saved = await portalConfigService.saveBusinessApi(workspaceId, {
         business_api_url: trimmed || null,
@@ -214,6 +220,22 @@ export function BusinessApiCard({
           : "Đã xoá địa chỉ Business API — trợ lý quay lại dùng FAQ & Ticket.",
       });
     });
+  }, [clearToken, onViewChange, run, token, url, urlErr, workspaceId]);
+
+  const reset = useCallback(() => {
+    setUrl(savedUrl);
+    setToken("");
+    setClearToken(false);
+    setNotice(null);
+  }, [savedUrl]);
+
+  useUnsavedChangesGuard("business-api", {
+    dirty,
+    isValid: !urlErr,
+    saving: busy === "save",
+    save,
+    reset,
+  });
 
   const check = () =>
     run("check", async () => {
@@ -339,7 +361,7 @@ export function BusinessApiCard({
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button onClick={save} disabled={busy !== null || Boolean(urlErr)}>
+        <Button onClick={() => void save()} disabled={busy !== null || Boolean(urlErr) || !dirty}>
           {busy === "save" ? "Đang lưu..." : "Lưu kết nối"}
         </Button>
         <Button

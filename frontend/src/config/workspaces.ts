@@ -1,5 +1,5 @@
 import { QuickMenuItem } from "@/types";
-import { CHAT_TEXT, UI_TEXT } from "./constants";
+import { CHAT_TEXT, UI_TEXT, formatHotline } from "./constants";
 
 /**
  * Thông tin CÔNG KHAI của từng workspace (doanh nghiệp) mà widget được phép hiển thị.
@@ -36,6 +36,8 @@ export interface WorkspaceProfile {
   theme?: WidgetTheme;
   /** Chế độ giao diện widget: sáng (light) hoặc tối (dark) */
   widgetTheme?: "light" | "dark";
+  /** Gợi ý mẫu (placeholder) cho ô tóm tắt vấn đề trong biểu mẫu hỗ trợ */
+  summaryPlaceholder?: string;
   /** Popup menu phân nhánh dạng fix cứng câu trả lời (giống menu Telegram bot, giảm phụ thuộc regex agent) */
   quickMenu?: QuickMenuItem[];
 }
@@ -85,15 +87,15 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
             },
             {
               id: "mm-policy-deposit",
-              label: "💳 Hoàn cọc sự kiện (CON-06)",
+              label: "💳 Hoàn cọc sự kiện",
               answer:
-                "Dạ, chính sách hoàn cọc sự kiện (CON-06) của Mộc Miên: hủy trước ≥ 30 ngày hoàn 100% cọc; trước 15–29 ngày hoàn 50% cọc; dưới 15 ngày không hoàn cọc. Mọi yêu cầu hoàn tiền đều cần tạo ticket để nhân viên CSKH xác nhận ạ.",
+                "Dạ, chính sách hoàn cọc sự kiện của Mộc Miên: hủy trước ≥ 30 ngày hoàn 100% cọc; trước 15–29 ngày hoàn 50% cọc; dưới 15 ngày không hoàn cọc. Mọi yêu cầu hoàn tiền đều cần gửi yêu cầu hỗ trợ để nhân viên xác nhận ạ.",
             },
             {
               id: "mm-policy-refund",
               label: "🔄 Yêu cầu đổi trả / hoàn tiền",
               answer:
-                "Dạ, trợ lý AI không tự hứa hoàn tiền, giảm giá hay đổi trả ngoài quy định. Nếu đơn hoa có vấn đề, anh/chị vui lòng bấm nút 'Gặp nhân viên' để gửi ticket cho CSKH xử lý ngay ạ.",
+                "Dạ, trợ lý AI không tự hứa hoàn tiền, giảm giá hay đổi trả ngoài quy định. Nếu đơn hoa có vấn đề, anh/chị vui lòng bấm nút 'Gặp nhân viên' để gửi yêu cầu hỗ trợ cho nhân viên xử lý ngay ạ.",
             },
           ],
         },
@@ -113,8 +115,8 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
         },
         {
           id: "mm-support",
-          label: "🙋 Gặp nhân viên (Tạo Ticket)",
-          description: "Mở biểu mẫu gửi yêu cầu hỗ trợ tới Inbox CSKH",
+          label: "🙋 Gặp nhân viên",
+          description: "Mở biểu mẫu gửi yêu cầu hỗ trợ để nhân viên liên hệ lại",
           action: "open_support_ticket",
         },
       ],
@@ -175,12 +177,12 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
           label: "💳 Bảo lưu, hoàn phí & miễn phí hủy",
           description: "Chính sách xét duyệt bởi quản lý phòng tập",
           answer:
-            "Dạ, trợ lý AI không tự cam kết hoàn tiền gói tập, miễn phí hủy muộn hay tặng buổi PT ngoài quy định. Mọi yêu cầu bảo lưu/hoàn phí cần tạo ticket để quản lý phòng tập xem xét và phản hồi chính thức ạ.",
+            "Dạ, trợ lý AI không tự cam kết hoàn tiền gói tập, miễn phí hủy muộn hay tặng buổi PT ngoài quy định. Mọi yêu cầu bảo lưu/hoàn phí cần gửi yêu cầu hỗ trợ để quản lý phòng tập xem xét và phản hồi chính thức ạ.",
         },
         {
           id: "iv-support",
-          label: "🙋 Gặp nhân viên (Tạo Ticket)",
-          description: "Mở biểu mẫu gửi yêu cầu hỗ trợ tới Inbox CSKH",
+          label: "🙋 Gặp nhân viên",
+          description: "Mở biểu mẫu gửi yêu cầu hỗ trợ để nhân viên liên hệ lại",
           action: "open_support_ticket",
         },
       ],
@@ -233,8 +235,8 @@ const WORKSPACES = new Map<string, WorkspaceProfile>([
         },
         {
           id: "an-support",
-          label: "🙋 Gặp nhân viên (Tạo Ticket)",
-          description: "Chuyển yêu cầu tới điều dưỡng / CSKH phòng khám",
+          label: "🙋 Gặp nhân viên",
+          description: "Gửi yêu cầu hỗ trợ tới điều dưỡng / tư vấn viên phòng khám",
           action: "open_support_ticket",
         },
       ],
@@ -252,6 +254,37 @@ export interface PublicProfileOverride {
   widget_theme?: "light" | "dark";
 }
 
+const CONTACT_QUICK_MENU_IDS = new Set(["mm-contact", "iv-contact", "an-contact"]);
+
+function buildContactQuickAnswer(
+  ws: Pick<WorkspaceProfile, "displayName" | "hotline" | "hotlineHours" | "zalo">
+): string {
+  const channels: string[] = [];
+  if (ws.hotline) channels.push(`hotline ${formatHotline(ws)}`);
+  if (ws.zalo) channels.push(`Zalo ${ws.zalo}`);
+  if (channels.length === 0) {
+    return `Dạ, hiện ${ws.displayName} chưa cập nhật hotline hay Zalo công khai. Anh/chị vui lòng bấm "${UI_TEXT.TALK_TO_HUMAN}" để gửi yêu cầu hỗ trợ trực tiếp cho nhân viên ạ.`;
+  }
+  return `Dạ, thông tin liên hệ của ${ws.displayName}: ${channels.join(" và ")} ạ. Anh/chị cũng có thể bấm "${UI_TEXT.TALK_TO_HUMAN}" để gửi yêu cầu hỗ trợ bất cứ lúc nào.`;
+}
+
+function hydrateQuickMenuContacts(
+  items: QuickMenuItem[] | undefined,
+  ws: Pick<WorkspaceProfile, "displayName" | "hotline" | "hotlineHours" | "zalo">
+): QuickMenuItem[] | undefined {
+  if (!items) return undefined;
+  return items.map((item) => {
+    const nextItem: QuickMenuItem = CONTACT_QUICK_MENU_IDS.has(item.id)
+      ? { ...item, answer: buildContactQuickAnswer(ws) }
+      : item;
+    if (!nextItem.children) return nextItem;
+    return {
+      ...nextItem,
+      children: hydrateQuickMenuContacts(nextItem.children, ws),
+    };
+  });
+}
+
 /**
  * Built-in profile overridden by the portal values (only the fields the owner actually set).
  * Hotline / Zalo come only from the portal once it answered: a contact the owner cleared stays cleared, the same
@@ -264,16 +297,23 @@ export function withPublicProfile(base: WorkspaceProfile, override?: PublicProfi
   const renamed = Boolean(brandName && brandName !== base.displayName);
   const rawTheme = override.widget_theme?.trim().toLowerCase();
   const widgetTheme = rawTheme === "dark" ? "dark" : rawTheme === "light" ? "light" : base.widgetTheme;
+  const displayName = brandName || base.displayName;
+  const hotline = override.hotline?.trim() || undefined;
+  const hotlineHours = hotline && hotline === base.hotline ? base.hotlineHours : undefined;
+  const zalo = override.zalo?.trim() || undefined;
+  const resolvedContacts = { displayName, hotline, hotlineHours, zalo };
+
   return {
     ...base,
-    displayName: brandName || base.displayName,
+    displayName,
     assistantName: assistantName || base.assistantName,
     shortName: renamed ? brandName : base.shortName,
     greeting: override.greeting?.trim() || base.greeting,
-    hotline: override.hotline?.trim() || undefined,
-    hotlineHours: override.hotline?.trim() && override.hotline.trim() === base.hotline ? base.hotlineHours : undefined,
-    zalo: override.zalo?.trim() || undefined,
+    hotline,
+    hotlineHours,
+    zalo,
     widgetTheme,
+    quickMenu: hydrateQuickMenuContacts(base.quickMenu, resolvedContacts),
   };
 }
 
@@ -307,7 +347,7 @@ export function getWorkspaceProfile(workspaceId: string): WorkspaceProfile {
         },
         {
           id: "gen-support",
-          label: "🙋 Gặp nhân viên (Tạo Ticket)",
+          label: "🙋 Gặp nhân viên",
           action: "open_support_ticket",
         },
       ],

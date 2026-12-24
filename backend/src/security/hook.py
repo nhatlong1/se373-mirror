@@ -54,7 +54,7 @@ TRACE_STRUCTURED_ALLOWLIST_KEYS: frozenset[str] = frozenset(
     }
 )
 
-_logger = logging.getLogger("bizcare.security.hook")
+_logger = logging.getLogger(__name__)
 
 
 def mask_profile_value(value: Any) -> Any:
