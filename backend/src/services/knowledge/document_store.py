@@ -13,6 +13,7 @@ import json
 import logging
 import threading
 import unicodedata
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
@@ -529,6 +530,35 @@ class DocumentStore:
                 return DirectoryIndex(workspace_id=workspace_id, updated_at=now_iso, documents=[])
             raise
 
+    @staticmethod
+    def _should_skip_index_upsert(existing: IndexDocumentEntry, entry: IndexDocumentEntry) -> bool:
+        """Return True when conflict guards reject overwriting ``existing`` with ``entry``."""
+        # Never downgrade an ACTIVE document to STORED for the same version
+        if (
+            existing.state == DocumentState.ACTIVE
+            and entry.state == DocumentState.STORED
+            and existing.active_version == entry.active_version
+        ):
+            return True
+        # Never overwrite a newer entry with an older timestamp
+        return existing.updated_at > entry.updated_at
+
+    def _record_index_entry(
+        self,
+        bucket: str,
+        workspace_id: str,
+        entry: IndexDocumentEntry,
+        now_iso: str,
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
+    ) -> None:
+        """Collect an index entry and/or immediately upsert it into S3 index.json."""
+        if index_entry_collector is not None:
+            index_entry_collector(entry)
+        if update_index:
+            self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+
     def _upsert_index_entry(self, bucket: str, workspace_id: str, entry: IndexDocumentEntry, now_iso: str) -> None:
         """Update or insert a document entry in index.json.
 
@@ -544,23 +574,64 @@ class DocumentStore:
                 (d for d in directory_index.documents if d.doc_key == entry.doc_key),
                 None,
             )
-            if existing is not None:
-                # Never downgrade an ACTIVE document to STORED for the same version
-                if (
-                    existing.state == DocumentState.ACTIVE
-                    and entry.state == DocumentState.STORED
-                    and existing.active_version == entry.active_version
-                ):
-                    return
-                # Never overwrite a newer entry with an older timestamp
-                if existing.updated_at > entry.updated_at:
-                    return
+            if existing is not None and self._should_skip_index_upsert(existing, entry):
+                return
 
             updated_docs = [d for d in directory_index.documents if d.doc_key != entry.doc_key]
             updated_docs.append(entry)
             updated_docs.sort(key=lambda d: d.doc_id)
             directory_index.documents = updated_docs
             directory_index.updated_at = now_iso
+
+            self._s3.put_object(
+                Bucket=bucket,
+                Key=self.get_index_key(),
+                Body=directory_index.model_dump_json(indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+    def batch_upsert_index_entries(
+        self,
+        workspace_id: str,
+        entries: Sequence[IndexDocumentEntry],
+        now_iso: str | None = None,
+    ) -> None:
+        """Batch-merge multiple document index entries into index.json in a single S3 read/write cycle.
+
+        Acquires ``get_workspace_index_lock`` once, downloads ``index.json`` once, merges
+        all entries via a ``doc_key`` dictionary while enforcing both conflict guards
+        (no ``ACTIVE`` -> ``STORED`` downgrade for the same ``active_version``, and no
+        overwriting a newer ``updated_at`` timestamp), sorts once by ``doc_id``, and
+        uploads ``index.json`` once.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            entries: Sequence of index entries to merge.
+            now_iso: Optional ISO timestamp recorded on the index; defaults to current UTC time.
+        """
+        if not entries:
+            return
+
+        bucket = self.ensure_bucket_exists(workspace_id)
+        resolved_now = now_iso or datetime.now(UTC).isoformat()
+
+        with get_workspace_index_lock(workspace_id):
+            directory_index = self.get_index(workspace_id)
+            by_key: dict[str, IndexDocumentEntry] = {d.doc_key: d for d in directory_index.documents}
+            changed = False
+
+            for entry in entries:
+                existing = by_key.get(entry.doc_key)
+                if existing is not None and self._should_skip_index_upsert(existing, entry):
+                    continue
+                by_key[entry.doc_key] = entry
+                changed = True
+
+            if not changed:
+                return
+
+            directory_index.documents = sorted(by_key.values(), key=lambda d: d.doc_id)
+            directory_index.updated_at = resolved_now
 
             self._s3.put_object(
                 Bucket=bucket,
@@ -611,7 +682,13 @@ class DocumentStore:
         return audit_key
 
     def check_ingest_candidate(
-        self, workspace_id: str, doc_id: str, content_bytes: bytes
+        self,
+        workspace_id: str,
+        doc_id: str,
+        content_bytes: bytes,
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> tuple[int, bool, DocumentState]:
         """Evaluate candidate content against existing manifest for version allocation and no-op check.
 
@@ -619,6 +696,8 @@ class DocumentStore:
             workspace_id: Tenant workspace ID.
             doc_id: Relative document POSIX path.
             content_bytes: Raw candidate bytes.
+            update_index: Whether to immediately heal index.json if out of sync.
+            index_entry_collector: Optional callback receiving healed index entries.
 
         Returns:
             Tuple of (allocated_or_active_version, is_unchanged, current_state).
@@ -636,23 +715,45 @@ class DocumentStore:
 
         if file_sha256 in (manifest.latest_sha256, manifest.active_sha256):
             if manifest.state != DocumentState.DELETED:
-                index = self.get_index(workspace_id)
-                existing = next((e for e in index.documents if e.doc_key == doc_key), None)
                 manifest_has_error = manifest.last_error is not None
-                if existing is None or existing.state != manifest.state or existing.has_error != manifest_has_error:
-                    bucket = self.ensure_bucket_exists(workspace_id)
-                    entry = IndexDocumentEntry(
-                        doc_id=manifest.doc_id,
-                        doc_key=manifest.doc_key,
-                        state=manifest.state,
-                        active_version=manifest.active_version,
-                        latest_version=manifest.latest_version,
-                        updated_at=manifest.updated_at,
-                        source_url=manifest.source_url,
-                        show_quote=manifest.show_quote,
-                        has_error=manifest_has_error,
-                    )
-                    self._upsert_index_entry(bucket, workspace_id, entry, manifest.updated_at)
+                if not update_index:
+                    if index_entry_collector is not None:
+                        entry = IndexDocumentEntry(
+                            doc_id=manifest.doc_id,
+                            doc_key=manifest.doc_key,
+                            state=manifest.state,
+                            active_version=manifest.active_version,
+                            latest_version=manifest.latest_version,
+                            updated_at=manifest.updated_at,
+                            source_url=manifest.source_url,
+                            show_quote=manifest.show_quote,
+                            has_error=manifest_has_error,
+                        )
+                        index_entry_collector(entry)
+                else:
+                    index = self.get_index(workspace_id)
+                    existing = next((e for e in index.documents if e.doc_key == doc_key), None)
+                    if existing is None or existing.state != manifest.state or existing.has_error != manifest_has_error:
+                        bucket = self.ensure_bucket_exists(workspace_id)
+                        entry = IndexDocumentEntry(
+                            doc_id=manifest.doc_id,
+                            doc_key=manifest.doc_key,
+                            state=manifest.state,
+                            active_version=manifest.active_version,
+                            latest_version=manifest.latest_version,
+                            updated_at=manifest.updated_at,
+                            source_url=manifest.source_url,
+                            show_quote=manifest.show_quote,
+                            has_error=manifest_has_error,
+                        )
+                        self._record_index_entry(
+                            bucket,
+                            workspace_id,
+                            entry,
+                            manifest.updated_at,
+                            update_index=update_index,
+                            index_entry_collector=index_entry_collector,
+                        )
             return manifest.active_version, True, manifest.state
 
         return manifest.latest_version + 1, False, manifest.state
@@ -672,6 +773,9 @@ class DocumentStore:
         show_quote: bool | None = None,
         normalized_markdown: str | None = None,
         tables_payload: dict[str, Any] | None = None,
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> str:
         """Store a document following the S3 layout and state machine write order.
 
@@ -725,7 +829,14 @@ class DocumentStore:
                 show_quote=existing_manifest.show_quote,
                 has_error=existing_manifest.last_error is not None,
             )
-            self._upsert_index_entry(bucket, workspace_id, entry, existing_manifest.updated_at)
+            self._record_index_entry(
+                bucket,
+                workspace_id,
+                entry,
+                existing_manifest.updated_at,
+                update_index=update_index,
+                index_entry_collector=index_entry_collector,
+            )
             return self.get_content_key(doc_key, version)
 
         expected_version = 1 if existing_manifest is None else existing_manifest.latest_version + 1
@@ -841,7 +952,14 @@ class DocumentStore:
             show_quote=resolved_show_quote,
             has_error=manifest.last_error is not None,
         )
-        self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+        self._record_index_entry(
+            bucket,
+            workspace_id,
+            entry,
+            now_iso,
+            update_index=update_index,
+            index_entry_collector=index_entry_collector,
+        )
 
         # 5. Write append-only audit event
         audit_event = AuditEvent(
@@ -875,6 +993,9 @@ class DocumentStore:
         version: int,
         chunk_count: int,
         actor: str = "system",
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> DocumentManifest:
         """Record successful Qdrant indexing, transitioning document state to ACTIVE.
 
@@ -953,7 +1074,14 @@ class DocumentStore:
             show_quote=manifest.show_quote,
             has_error=manifest.last_error is not None,
         )
-        self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+        self._record_index_entry(
+            bucket,
+            workspace_id,
+            entry,
+            now_iso,
+            update_index=update_index,
+            index_entry_collector=index_entry_collector,
+        )
 
         # Emit audit event
         audit_event = AuditEvent(
@@ -985,6 +1113,9 @@ class DocumentStore:
         version: int,
         error_message: str,
         actor: str = "system",
+        *,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> DocumentManifest:
         """Record Qdrant indexing failure, keeping state STORED and setting last_error.
 
@@ -1039,7 +1170,14 @@ class DocumentStore:
             show_quote=manifest.show_quote,
             has_error=manifest.last_error is not None,
         )
-        self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+        self._record_index_entry(
+            bucket,
+            workspace_id,
+            entry,
+            now_iso,
+            update_index=update_index,
+            index_entry_collector=index_entry_collector,
+        )
 
         audit_event = AuditEvent(
             event_id=str(uuid4()),
@@ -1558,6 +1696,8 @@ class DocumentStore:
         source_url: str | None = _UNSET,
         show_quote: bool | None = _UNSET,
         actor: str,
+        update_index: bool = True,
+        index_entry_collector: Callable[[IndexDocumentEntry], None] | None = None,
     ) -> DocumentManifest:
         """Update mutable business metadata (source_url, show_quote) without re-indexing.
 
@@ -1606,7 +1746,14 @@ class DocumentStore:
             show_quote=next_show_quote,
             has_error=manifest.last_error is not None,
         )
-        self._upsert_index_entry(bucket, workspace_id, entry, now_iso)
+        self._record_index_entry(
+            bucket,
+            workspace_id,
+            entry,
+            now_iso,
+            update_index=update_index,
+            index_entry_collector=index_entry_collector,
+        )
 
         audit_event = AuditEvent(
             event_id=str(uuid4()),
