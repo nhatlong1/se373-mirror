@@ -114,13 +114,14 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
   });
 
   it("renders Vietnamese labels and folds SHA-256 hashes and raw audit transitions behind Chi tiết kỹ thuật", async () => {
+    const sampleSha256 = "abcdef1234567890abcdef1234567890"; // pragma: allowlist secret
     vi.mocked(portalKbService.getDocument).mockResolvedValue({
       ...sampleManifest,
       state: "ACTIVE",
       active_version: 2,
       latest_version: 2,
-      active_sha256: "abcdef1234567890abcdef1234567890",
-      latest_sha256: "abcdef1234567890abcdef1234567890",
+      active_sha256: sampleSha256,
+      latest_sha256: sampleSha256,
     });
     vi.mocked(portalKbService.listVersions).mockResolvedValue([
       {
@@ -130,7 +131,7 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
         filename: "faq.md",
         doc_type: "markdown",
         title: "FAQ",
-        sha256: "abcdef1234567890abcdef1234567890",
+        sha256: sampleSha256,
         content_key: "ws-1/faq.md/v2",
         size_bytes: 2048,
         created_at: "2026-01-02T00:00:00Z",
@@ -160,7 +161,7 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
         from_state: "STORED",
         to_state: "ACTIVE",
         at: "2026-01-02T00:00:00Z",
-        sha256: "abcdef1234567890abcdef1234567890",
+        sha256: sampleSha256,
         detail: {},
       },
     ]);
