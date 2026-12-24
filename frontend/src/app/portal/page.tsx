@@ -28,6 +28,12 @@ import { StaffManagementPanel } from "@/components/portal/config/StaffManagement
 import { TraceExplorerPanel } from "@/components/portal/config/TraceExplorerPanel";
 import { WidgetEmbedPanel } from "@/components/portal/config/WidgetEmbedPanel";
 import {
+  StickySaveBar,
+  UnsavedChangesDialog,
+  UnsavedChangesProvider,
+  useUnsavedChanges,
+} from "@/components/portal/config/unsavedChanges";
+import {
   OperationBannerState,
   applyOperationEventToDocuments,
   createInitialQueuedEvent,
@@ -140,10 +146,24 @@ function isPortalTab(value: string | null): value is PortalTab {
   return PORTAL_TABS.some((t) => t.id === value);
 }
 
+type PendingNavigation =
+  | { type: "tab"; tab: PortalTab }
+  | { type: "workspace"; wsId: string };
+
 export default function PortalPage() {
+  return (
+    <UnsavedChangesProvider>
+      <PortalPageContent />
+    </UnsavedChangesProvider>
+  );
+}
+
+function PortalPageContent() {
   const router = useRouter();
   const tabsIdPrefix = useId();
+  const { hasUnsavedChanges, canSave, isSaving, saveAll, resetAll } = useUnsavedChanges();
   const [activeTab, setActiveTab] = useState<PortalTab>("kb");
+  const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
@@ -184,12 +204,21 @@ export default function PortalPage() {
     if (isPortalTab(tab)) setActiveTab(tab);
   }, []);
 
-  const handleTabChange = (tab: PortalTab) => {
+  const applyTabChange = useCallback((tab: PortalTab) => {
     setActiveTab(tab);
     const url = new URL(window.location.href);
     if (tab === "kb") url.searchParams.delete("tab");
     else url.searchParams.set("tab", tab);
     window.history.replaceState(null, "", url.toString());
+  }, []);
+
+  const handleTabChange = (tab: PortalTab) => {
+    if (tab === activeTab) return;
+    if (hasUnsavedChanges) {
+      setPendingNav({ type: "tab", tab });
+      return;
+    }
+    applyTabChange(tab);
   };
 
   // Initialize Auth from persisted session only (never auto-login hardcoded passwords)
@@ -549,9 +578,53 @@ export default function PortalPage() {
     fetchDocuments();
   };
 
-  const handleWorkspaceChange = (wsId: string) => {
+  const applyWorkspaceChange = useCallback((wsId: string) => {
     setActiveWorkspaceId(wsId);
     authService.setActiveWorkspaceId(wsId);
+  }, []);
+
+  const handleWorkspaceChange = (wsId: string) => {
+    if (wsId === activeWorkspaceId) return;
+    if (hasUnsavedChanges) {
+      setPendingNav({ type: "workspace", wsId });
+      return;
+    }
+    applyWorkspaceChange(wsId);
+  };
+
+  const executePendingNav = useCallback(
+    (nav: PendingNavigation) => {
+      if (nav.type === "tab") {
+        applyTabChange(nav.tab);
+      } else {
+        applyWorkspaceChange(nav.wsId);
+      }
+    },
+    [applyTabChange, applyWorkspaceChange]
+  );
+
+  const handleStayOnPanel = () => {
+    if (isSaving) return;
+    setPendingNav(null);
+  };
+
+  const handleDiscardAndSwitch = () => {
+    if (isSaving) return;
+    resetAll();
+    const target = pendingNav;
+    setPendingNav(null);
+    if (target) {
+      executePendingNav(target);
+    }
+  };
+
+  const handleSaveAndSwitch = async () => {
+    const ok = await saveAll();
+    const target = pendingNav;
+    setPendingNav(null);
+    if (ok && target) {
+      executePendingNav(target);
+    }
   };
 
   const handleAuthSuccess = (user: User, wsList: WorkspaceInfo[]) => {
@@ -981,7 +1054,19 @@ export default function PortalPage() {
             </div>
           )}
         </main>
+
+        {currentUser && !isForbiddenRole && activeWorkspaceId && <StickySaveBar />}
       </div>
+
+      {/* Unsaved changes confirmation dialog */}
+      <UnsavedChangesDialog
+        isOpen={pendingNav !== null}
+        canSave={canSave}
+        isSaving={isSaving}
+        onStay={handleStayOnPanel}
+        onDiscard={handleDiscardAndSwitch}
+        onSaveAndSwitch={() => void handleSaveAndSwitch()}
+      />
 
       {/* S1 Auth Modal */}
       <AuthModal

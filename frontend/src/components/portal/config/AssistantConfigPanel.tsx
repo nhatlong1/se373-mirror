@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { UI_TEXT } from "@/config/constants";
 import { portalConfigService } from "@/services/portalConfigService";
 import { AssistantConfig, WidgetThemeMode } from "@/types/portalConfig";
 import { Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const MAX_GREETING = 300;
 const MAX_VOICE = 4000;
@@ -38,6 +39,7 @@ function splitHours(value: string | null): { enabled: boolean; opens: string; cl
 
 export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [form, setForm] = useState<AssistantConfig | null>(null);
+  const [savedForm, setSavedForm] = useState<AssistantConfig | null>(null);
   const [hours, setHours] = useState(splitHours(null));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -52,6 +54,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
       .then((cfg) => {
         if (cancelled) return;
         setForm(cfg);
+        setSavedForm(cfg);
         setHours(splitHours(cfg.staff_hours));
       })
       .catch((e: unknown) => !cancelled && setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) }))
@@ -73,13 +76,24 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
     return e;
   }, [form, hours]);
 
-  if (loading) return <LoadingRow />;
-  if (!form) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
-
-  const update = (patch: Partial<AssistantConfig>) => setForm({ ...form, ...patch });
   const invalid = Object.keys(errors).length > 0;
 
-  const save = async () => {
+  const dirty = useMemo(() => {
+    if (!form || !savedForm) return false;
+    const currentHours = hours.enabled ? `${hours.opens}-${hours.closes}` : null;
+    const savedSplit = splitHours(savedForm.staff_hours);
+    const savedHours = savedSplit.enabled ? `${savedSplit.opens}-${savedSplit.closes}` : null;
+    return (
+      form.assistant_name !== savedForm.assistant_name ||
+      form.greeting !== savedForm.greeting ||
+      form.brand_voice !== savedForm.brand_voice ||
+      (form.widget_theme ?? "light") !== (savedForm.widget_theme ?? "light") ||
+      currentHours !== savedHours
+    );
+  }, [form, savedForm, hours]);
+
+  const save = useCallback(async (): Promise<boolean> => {
+    if (!form || invalid) return false;
     setSaving(true);
     setNotice(null);
     try {
@@ -89,24 +103,47 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
         staff_hours: hours.enabled ? `${hours.opens}-${hours.closes}` : null,
       });
       setForm(saved);
+      setSavedForm(saved);
       setHours(splitHours(saved.staff_hours));
       setNotice({
         kind: "success",
         text: "Đã lưu. Tin trả lời kế tiếp của trợ lý dùng giọng mới ngay, không cần khởi động lại. Lời chào mới hiện ở các cuộc trò chuyện mới của widget.",
       });
+      return true;
     } catch (e: unknown) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
     } finally {
       setSaving(false);
     }
-  };
+  }, [form, hours, invalid, workspaceId]);
+
+  const reset = useCallback(() => {
+    if (!savedForm) return;
+    setForm(savedForm);
+    setHours(splitHours(savedForm.staff_hours));
+    setNotice(null);
+  }, [savedForm]);
+
+  useUnsavedChangesGuard("assistant", {
+    dirty,
+    isValid: !invalid,
+    saving,
+    save,
+    reset,
+  });
+
+  if (loading) return <LoadingRow />;
+  if (!form) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
+
+  const update = (patch: Partial<AssistantConfig>) => setForm({ ...form, ...patch });
 
   return (
     <Panel
       title="Cấu hình trợ lý"
       description="Tên, lời chào, giọng thương hiệu của trợ lý AI và giờ trực của nhân viên CSKH. Thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
       actions={
-        <Button onClick={save} disabled={saving || invalid}>
+        <Button onClick={() => void save()} disabled={saving || invalid || !dirty}>
           {saving ? "Đang lưu..." : "Lưu cấu hình"}
         </Button>
       }
