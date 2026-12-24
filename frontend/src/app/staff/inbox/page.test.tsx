@@ -278,6 +278,10 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
     });
 
     it("links the Staff Console brand logo to /staff/inbox and hides console switcher for staff users", async () => {
+        setupMatchMedia(true);
+
+        render(<StaffInboxPage />);
+
         const brandLink = await screen.findByRole("link", { name: "BizCare" });
         expect(brandLink).toHaveAttribute("href", "/staff/inbox");
         expect(
