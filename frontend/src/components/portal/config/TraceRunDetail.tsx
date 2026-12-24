@@ -10,7 +10,7 @@ import {
   SEVERITY_LABELS,
   skillLabel,
   toolLabel,
-  useCaseLabel,
+  getUseCaseLabel,
 } from "@/config/labels";
 
 const NODE_LABELS: Record<string, string> = {
@@ -329,7 +329,7 @@ export function TraceRunDetail({ detail }: { detail: Detail }) {
           />
           {s.use_cases.map((uc) => (
             <span key={uc} className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-edgeHair bg-surface-subtle text-ink-soft">
-              {useCaseLabel(uc)}
+              {getUseCaseLabel(uc)}
             </span>
           ))}
         </div>

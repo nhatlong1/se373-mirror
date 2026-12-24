@@ -133,7 +133,9 @@ function StaffInboxContent({
   const [isDesktop, setIsDesktop] = useState(true);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
-  selectedTicketIdRef.current = selectedTicketId;
+  useEffect(() => {
+    selectedTicketIdRef.current = selectedTicketId;
+  }, [selectedTicketId]);
 
   // Track the 768px split-pane breakpoint safely after hydration.
   useEffect(() => {
