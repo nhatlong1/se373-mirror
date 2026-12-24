@@ -12,6 +12,7 @@ create the booking twice.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ from core.url_validation import (
     resolve_and_validate_host,
     validate_outbound_url,
 )
+
+logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUS = {500, 502, 503, 504}
 
@@ -173,6 +176,12 @@ class BusinessApiClient:
             try:
                 resp = self._http.request(method, path, params=params, json=json)
             except UnsafeUrlError as exc:
+                logger.warning(
+                    "Business API request blocked by URL guard: method=%s path=%s error=%s",
+                    method,
+                    path,
+                    type(exc).__name__,
+                )
                 return _failure(
                     "API_URL_BLOCKED",
                     "Địa chỉ Business API không được phép truy cập.",
@@ -182,8 +191,23 @@ class BusinessApiClient:
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 # Request chưa tới server: retry an toàn kể cả với lời gọi ghi.
                 if can_retry:
+                    logger.warning(
+                        "Business API connect error on attempt %d/%d (%s %s): %s; retrying",
+                        attempt,
+                        self.max_retries + 1,
+                        method,
+                        path,
+                        type(exc).__name__,
+                    )
                     self._wait(attempt)
                     continue
+                logger.error(
+                    "Business API unreachable after %d attempt(s) (%s %s): %s",
+                    attempt,
+                    method,
+                    path,
+                    type(exc).__name__,
+                )
                 return _failure(
                     "API_UNREACHABLE",
                     "Không kết nối được hệ thống của doanh nghiệp.",
@@ -192,8 +216,23 @@ class BusinessApiClient:
                 )
             except httpx.TimeoutException as exc:
                 if can_retry and idempotent:
+                    logger.warning(
+                        "Business API timeout on attempt %d/%d (%s %s): %s; retrying",
+                        attempt,
+                        self.max_retries + 1,
+                        method,
+                        path,
+                        type(exc).__name__,
+                    )
                     self._wait(attempt)
                     continue
+                logger.error(
+                    "Business API timed out after %d attempt(s) (%s %s): %s",
+                    attempt,
+                    method,
+                    path,
+                    type(exc).__name__,
+                )
                 return _failure(
                     "API_TIMEOUT",
                     "Hệ thống của doanh nghiệp phản hồi quá lâu.",
@@ -202,8 +241,23 @@ class BusinessApiClient:
                 )
             except httpx.TransportError as exc:
                 if can_retry and idempotent:
+                    logger.warning(
+                        "Business API transport error on attempt %d/%d (%s %s): %s; retrying",
+                        attempt,
+                        self.max_retries + 1,
+                        method,
+                        path,
+                        type(exc).__name__,
+                    )
                     self._wait(attempt)
                     continue
+                logger.error(
+                    "Business API transport failed after %d attempt(s) (%s %s): %s",
+                    attempt,
+                    method,
+                    path,
+                    type(exc).__name__,
+                )
                 return _failure(
                     "API_UNREACHABLE",
                     "Kết nối tới hệ thống của doanh nghiệp bị gián đoạn.",
@@ -212,8 +266,24 @@ class BusinessApiClient:
                 )
 
             if resp.status_code in RETRYABLE_STATUS and can_retry and idempotent:
+                logger.warning(
+                    "Business API returned HTTP %d on attempt %d/%d (%s %s); retrying",
+                    resp.status_code,
+                    attempt,
+                    self.max_retries + 1,
+                    method,
+                    path,
+                )
                 self._wait(attempt)
                 continue
+            if resp.status_code >= 500:
+                logger.error(
+                    "Business API returned HTTP %d after %d attempt(s) (%s %s)",
+                    resp.status_code,
+                    attempt,
+                    method,
+                    path,
+                )
             return _parse(resp, attempt)
 
     def close(self) -> None:

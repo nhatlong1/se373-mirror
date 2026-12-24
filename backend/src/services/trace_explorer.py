@@ -25,7 +25,7 @@ from typing import Any
 from observability.storage import get_trace_root
 from schemas.ticket import conversation_channel
 
-logger = logging.getLogger("bizcare.trace_explorer")
+logger = logging.getLogger(__name__)
 
 TRACE_FILE = "trace.jsonl"
 TICKET_TOOLS = frozenset({"create_ticket", "update_ticket", "get_ticket", "list_tickets"})

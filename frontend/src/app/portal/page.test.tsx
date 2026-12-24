@@ -1,8 +1,9 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PortalPage from "./page";
 import { authService } from "@/services/authService";
+import { portalConfigService } from "@/services/portalConfigService";
 import { portalKbService, SubscribeEventsOptions } from "@/services/portalKbService";
 import { OperationEvent } from "@/types/portal";
 
@@ -358,5 +359,162 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
     const dismissButtons = screen.getAllByRole("button", { name: "Đóng thông báo" });
     fireEvent.click(dismissButtons[0]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("PortalPage unsaved-changes guard and sticky save bar", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.history.replaceState(null, "", "/portal");
+
+    vi.mocked(authService.getCurrentUser).mockReturnValue({
+      user_id: "u-owner",
+      username: "owner_demo",
+      email: "owner@example.com",
+      full_name: "Owner Demo",
+      role: "owner",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    vi.mocked(authService.getToken).mockReturnValue("token-123");
+    vi.mocked(authService.getActiveWorkspaceId).mockReturnValue("ws-1");
+    vi.mocked(authService.getWorkspaces).mockResolvedValue([
+      {
+        workspace_id: "ws-1",
+        name: "Mộc Miên Florist",
+        owner_id: "u-owner",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        workspace_id: "ws-2",
+        name: "Iron Việt Fitness",
+        owner_id: "u-owner",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    vi.mocked(portalKbService.listDocuments).mockResolvedValue({
+      workspace_id: "ws-1",
+      updated_at: "2026-01-01T00:00:00Z",
+      documents: [],
+    });
+    vi.mocked(portalKbService.subscribeWorkspaceEvents).mockImplementation(
+      () => new Promise<void>(() => {})
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("guards tab switch when AssistantConfigPanel is dirty: stay, save-failure, save-and-switch, and discard", async () => {
+    vi.spyOn(portalConfigService, "getAssistant").mockResolvedValue({
+      assistant_name: "Mộc Miên AI",
+      greeting: "Xin chào, em là trợ lý AI của tiệm hoa Mộc Miên.",
+      greeting_has_ai_notice: true,
+      brand_voice: "Luôn xưng em, lịch sự, ngắn gọn và rõ ràng.",
+      widget_theme: "light",
+      staff_hours: "08:00-21:00",
+    });
+    const saveAssistantSpy = vi
+      .spyOn(portalConfigService, "saveAssistant")
+      .mockRejectedValueOnce(new Error("Lỗi máy chủ tạm thời"))
+      .mockResolvedValueOnce({
+        assistant_name: "Mộc Miên AI",
+        greeting: "Xin chào, em là trợ lý AI của tiệm hoa Mộc Miên.",
+        greeting_has_ai_notice: true,
+        brand_voice: "Giọng thương hiệu mới đã cập nhật rất rõ ràng.",
+        widget_theme: "light",
+        staff_hours: "08:00-21:00",
+      });
+
+    render(<PortalPage />);
+
+    // Clean switch from KB -> Assistant requires no confirmation
+    const assistantTab = await screen.findByRole("tab", { name: "Trợ lý" });
+    fireEvent.click(assistantTab);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    const voiceInput = await screen.findByLabelText(/Giọng thương hiệu/);
+    fireEvent.change(voiceInput, {
+      target: { value: "Giọng thương hiệu mới đã cập nhật rất rõ ràng." },
+    });
+
+    // Sticky bar appears
+    expect(screen.getByRole("region", { name: "Thao tác lưu cấu hình" })).toBeInTheDocument();
+
+    // Clicking another tab opens confirmation dialog without unmounting AssistantConfigPanel
+    fireEvent.click(screen.getByRole("tab", { name: "Tri thức" }));
+    const dialog = screen.getByRole("dialog", { name: "Bạn có thay đổi chưa lưu" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(voiceInput).toBeInTheDocument();
+
+    // Choosing "Ở lại" closes dialog and preserves unsaved value
+    fireEvent.click(within(dialog).getByRole("button", { name: "Ở lại" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(voiceInput).toHaveValue("Giọng thương hiệu mới đã cập nhật rất rõ ràng.");
+
+    // Choosing "Lưu & chuyển" when save fails cancels navigation and shows error notice
+    fireEvent.click(screen.getByRole("tab", { name: "Tri thức" }));
+    const dialog2 = screen.getByRole("dialog", { name: "Bạn có thay đổi chưa lưu" });
+    fireEvent.click(within(dialog2).getByRole("button", { name: "Lưu & chuyển" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Lỗi máy chủ tạm thời")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Trợ lý" })).toHaveAttribute("aria-selected", "true");
+
+    // Retrying "Lưu & chuyển" succeeds and completes tab switch
+    fireEvent.click(screen.getByRole("tab", { name: "Tri thức" }));
+    const dialog3 = screen.getByRole("dialog", { name: "Bạn có thay đổi chưa lưu" });
+    fireEvent.click(within(dialog3).getByRole("button", { name: "Lưu & chuyển" }));
+
+    await waitFor(() => {
+      expect(saveAssistantSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("tab", { name: "Tri thức" })).toHaveAttribute("aria-selected", "true");
+    });
+  });
+
+  it("guards workspace switch while editing BusinessApiCard and discards edits on confirm", async () => {
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue({
+      brand_name: "Tiệm hoa Mộc Miên",
+      hotline: "0912345678",
+      zalo: null,
+      kb_relevance_threshold: 0.3,
+      profile_retention_days: 30,
+      review_triggers: ["complaint"],
+      api_profile: {},
+    });
+    vi.spyOn(portalConfigService, "getBusinessApi").mockResolvedValue({
+      connected: true,
+      business_api_url: "https://api.example.com",
+      token_saved: true,
+      meta_synced: true,
+      api_profile: {},
+      capabilities: null,
+    });
+
+    render(<PortalPage />);
+
+    const businessTab = await screen.findByRole("tab", { name: "Doanh nghiệp" });
+    fireEvent.click(businessTab);
+
+    const urlInput = await screen.findByLabelText(/Base URL của Business API/);
+    fireEvent.change(urlInput, { target: { value: "https://api.new-domain.vn" } });
+
+    const wsSelect = screen.getByLabelText("Chọn không gian làm việc");
+    expect(wsSelect).toHaveValue("ws-1");
+
+    // Attempt workspace switch -> selector stays on ws-1 and dialog opens
+    fireEvent.change(wsSelect, { target: { value: "ws-2" } });
+    expect(wsSelect).toHaveValue("ws-1");
+    const dialog = screen.getByRole("dialog", { name: "Bạn có thay đổi chưa lưu" });
+
+    // Choose "Bỏ thay đổi & chuyển" -> switches workspace to ws-2
+    fireEvent.click(within(dialog).getByRole("button", { name: "Bỏ thay đổi & chuyển" }));
+    await waitFor(() => {
+      expect(wsSelect).toHaveValue("ws-2");
+    });
+    expect(authService.setActiveWorkspaceId).toHaveBeenCalledWith("ws-2");
   });
 });

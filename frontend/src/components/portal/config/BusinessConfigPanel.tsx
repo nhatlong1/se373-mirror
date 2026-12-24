@@ -7,6 +7,7 @@ import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, BusinessConfigView, ReviewTrigger } from "@/types/portalConfig";
 import { BusinessApiCard } from "./BusinessApiCard";
 import { ErrorRetryState, Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 /** Same order as ReviewTrigger in the backend; all on for a new workspace. */
 const REVIEW_TRIGGERS: { value: ReviewTrigger; label: string; hint: string }[] = [
@@ -27,6 +28,7 @@ function phoneError(value: string | null): string | undefined {
 
 export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [form, setForm] = useState<BusinessConfigView | null>(null);
+  const [savedForm, setSavedForm] = useState<BusinessConfigView | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -43,7 +45,9 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
 
   /** Re-read the read-only `/meta` profile; used after a successful check so the card updates in place. */
   const reloadBusiness = useCallback(async () => {
-    setForm(await portalConfigService.getBusiness(workspaceId));
+    const cfg = await portalConfigService.getBusiness(workspaceId);
+    setForm(cfg);
+    setSavedForm(cfg);
   }, [workspaceId]);
 
   const loadBusiness = useCallback(async () => {
@@ -54,6 +58,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
       const cfg = await portalConfigService.getBusiness(workspaceId);
       if (reqId !== businessReqRef.current) return;
       setForm(cfg);
+      setSavedForm(cfg);
       setLoadError(null);
     } catch (e: unknown) {
       if (reqId !== businessReqRef.current) return;
@@ -87,6 +92,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
 
   useEffect(() => {
     setForm(null);
+    setSavedForm(null);
     setLoadError(null);
     setApiView(null);
     setApiError(null);
@@ -111,6 +117,62 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     return Object.fromEntries(Object.entries(e).filter(([, v]) => v)) as Record<string, string>;
   }, [form]);
 
+  const invalid = Object.keys(errors).length > 0;
+
+  const dirty = useMemo(() => {
+    if (!form || !savedForm) return false;
+    return (
+      form.brand_name !== savedForm.brand_name ||
+      (form.hotline ?? "") !== (savedForm.hotline ?? "") ||
+      (form.zalo ?? "") !== (savedForm.zalo ?? "") ||
+      form.kb_relevance_threshold !== savedForm.kb_relevance_threshold ||
+      form.profile_retention_days !== savedForm.profile_retention_days ||
+      JSON.stringify(form.review_triggers) !== JSON.stringify(savedForm.review_triggers)
+    );
+  }, [form, savedForm]);
+
+  const save = useCallback(async (): Promise<boolean> => {
+    if (!form || invalid) return false;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const saved = await portalConfigService.saveBusiness(workspaceId, {
+        brand_name: form.brand_name,
+        hotline: form.hotline?.trim() || null,
+        zalo: form.zalo?.trim() || null,
+        kb_relevance_threshold: form.kb_relevance_threshold,
+        profile_retention_days: form.profile_retention_days,
+        review_triggers: form.review_triggers,
+      });
+      setForm(saved);
+      setSavedForm(saved);
+      setNotice({
+        kind: "success",
+        text: "Đã lưu. Agent dùng ngưỡng và điều kiện duyệt mới từ câu hỏi kế tiếp; widget hiện tên, hotline, Zalo mới ở lần tải sau.",
+      });
+      return true;
+    } catch (e: unknown) {
+      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [form, invalid, workspaceId]);
+
+  const reset = useCallback(() => {
+    if (!savedForm) return;
+    setForm(savedForm);
+    setNotice(null);
+  }, [savedForm]);
+
+  useUnsavedChangesGuard("business-config", {
+    dirty,
+    isValid: !invalid,
+    saving,
+    save,
+    reset,
+  });
+
   if (loading && !form && !loadError) return <LoadingRow />;
   if (!form) {
     return loadError ? (
@@ -129,30 +191,6 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
     if (on) chosen.add(value);
     else chosen.delete(value);
     update({ review_triggers: REVIEW_TRIGGERS.map((t) => t.value).filter((v) => chosen.has(v)) });
-  };
-
-  const save = async () => {
-    setSaving(true);
-    setNotice(null);
-    try {
-      const saved = await portalConfigService.saveBusiness(workspaceId, {
-        brand_name: form.brand_name,
-        hotline: form.hotline?.trim() || null,
-        zalo: form.zalo?.trim() || null,
-        kb_relevance_threshold: form.kb_relevance_threshold,
-        profile_retention_days: form.profile_retention_days,
-        review_triggers: form.review_triggers,
-      });
-      setForm(saved);
-      setNotice({
-        kind: "success",
-        text: "Đã lưu. Agent dùng ngưỡng và điều kiện duyệt mới từ câu hỏi kế tiếp; widget hiện tên, hotline, Zalo mới ở lần tải sau.",
-      });
-    } catch (e: unknown) {
-      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setSaving(false);
-    }
   };
 
   const handleDeleteWorkspace = async () => {
@@ -189,7 +227,7 @@ export function BusinessConfigPanel({ workspaceId }: { workspaceId: string }) {
         title="Cấu hình doanh nghiệp & ngưỡng"
         description="Thông tin hiển thị cho khách (hotline, Zalo dùng trong mọi câu mời liên hệ nhân viên), độ liên quan của kho tri thức, hạn lưu hồ sơ khách và các trường hợp cần nhân viên duyệt câu trả lời."
         actions={
-          <Button onClick={save} disabled={saving || Object.keys(errors).length > 0}>
+          <Button onClick={() => void save()} disabled={saving || invalid || !dirty}>
             {saving ? "Đang lưu..." : "Lưu cấu hình"}
           </Button>
         }

@@ -3,7 +3,7 @@ import { ArrowRight, X } from "lucide-react";
 
 import React, { useEffect, useRef, useState } from "react";
 import { iconTargetClasses } from "@/components/ui/Button";
-import { UI_TEXT } from "@/config/constants";
+import { CHAT_CONSTANTS, UI_TEXT } from "@/config/constants";
 import { cn } from "@/utils";
 
 interface ChatInputProps {
@@ -24,6 +24,7 @@ interface ChatInputProps {
 
 const MIN_TEXTAREA_HEIGHT_PX = 42;
 const MAX_TEXTAREA_HEIGHT_PX = 120;
+const CHAR_COUNTER_THRESHOLD = 1600;
 
 /**
  * Chat input: one auto-growing rounded textarea and a single accent send button.
@@ -86,6 +87,8 @@ export function ChatInput({
   };
 
   const isSendDisabled = disabled || !text.trim();
+  const showCharCounter = text.length >= CHAR_COUNTER_THRESHOLD;
+  const isAtCharLimit = text.length >= CHAT_CONSTANTS.MAX_MESSAGE_LENGTH;
 
   return (
     <div className="bg-[var(--w-bg)]">
@@ -131,64 +134,79 @@ export function ChatInput({
 
       <form
         onSubmit={handleSubmit}
-        className="flex items-end gap-2 border-t border-[var(--w-border)] bg-[var(--w-bg)] p-3"
+        className="border-t border-[var(--w-border)] bg-[var(--w-bg)] p-3"
       >
-        <textarea
-          ref={inputRef}
-          rows={1}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={UI_TEXT.INPUT_PLACEHOLDER}
-          aria-label={UI_TEXT.INPUT_LABEL}
-          disabled={disabled}
-          style={{ height: `${MIN_TEXTAREA_HEIGHT_PX}px` }}
-          className={cn(
-            "min-w-0 max-h-[120px] flex-1 resize-none overflow-hidden whitespace-pre-wrap break-words",
-            "rounded-[22px] border border-[var(--w-border-input)] bg-[var(--w-surface)] px-4 py-2.5 text-[15px] leading-[1.35] text-[var(--w-ink)] bizcare-widget-focus",
-            "placeholder:text-[var(--w-ink-placeholder)]",
-            "motion-safe:transition-[border-color,box-shadow,background-color] motion-safe:duration-200",
-            "hover:border-[var(--w-border-input-hover)] focus-visible:border-[color:var(--widget-accent)]",
-            "disabled:cursor-not-allowed disabled:opacity-50"
-          )}
-        />
-
-        {isLoading && onInterrupt && (
-          <button
-            type="button"
-            onClick={onInterrupt}
-            aria-label={UI_TEXT.STOP}
-            title={UI_TEXT.STOP}
+        <div className="flex items-end gap-2">
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={text}
+            maxLength={CHAT_CONSTANTS.MAX_MESSAGE_LENGTH}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={UI_TEXT.INPUT_PLACEHOLDER}
+            aria-label={UI_TEXT.INPUT_LABEL}
+            disabled={disabled}
+            style={{ height: `${MIN_TEXTAREA_HEIGHT_PX}px` }}
             className={cn(
-              "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full",
-              "border border-[var(--w-border-strong)] bg-[var(--w-surface-stop)] text-[var(--w-ink-soft)]",
-              "motion-safe:transition-colors motion-safe:duration-200",
-              "hover:bg-[var(--w-surface-stop-hover)] hover:text-[var(--w-ink)] active:scale-95",
-              "bizcare-widget-focus"
+              "min-w-0 max-h-[120px] flex-1 resize-none overflow-hidden whitespace-pre-wrap break-words",
+              "rounded-[22px] border border-[var(--w-border-input)] bg-[var(--w-surface)] px-4 py-2.5 text-[15px] leading-[1.35] text-[var(--w-ink)] bizcare-widget-focus",
+              "placeholder:text-[var(--w-ink-placeholder)]",
+              "motion-safe:transition-[border-color,box-shadow,background-color] motion-safe:duration-200",
+              "hover:border-[var(--w-border-input-hover)] focus-visible:border-[color:var(--widget-accent)]",
+              "disabled:cursor-not-allowed disabled:opacity-50"
+            )}
+          />
+
+          {isLoading && onInterrupt && (
+            <button
+              type="button"
+              onClick={onInterrupt}
+              aria-label={UI_TEXT.STOP}
+              title={UI_TEXT.STOP}
+              className={cn(
+                "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full",
+                "border border-[var(--w-border-strong)] bg-[var(--w-surface-stop)] text-[var(--w-ink-soft)]",
+                "motion-safe:transition-colors motion-safe:duration-200",
+                "hover:bg-[var(--w-surface-stop-hover)] hover:text-[var(--w-ink)] active:scale-95",
+                "bizcare-widget-focus"
+              )}
+            >
+              <span aria-hidden="true" className="text-[12px] leading-none">
+                ■
+              </span>
+            </button>
+          )}
+
+          <button
+            type="submit"
+            disabled={isSendDisabled}
+            aria-label={UI_TEXT.SEND}
+            title={UI_TEXT.SEND}
+            className={cn(
+              "flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white",
+              "bg-[var(--widget-accent)] shadow-[0_8px_18px_-8px_var(--widget-accent)]",
+              "motion-safe:transition-[opacity,transform,box-shadow] motion-safe:duration-200",
+              isSendDisabled
+                ? "cursor-not-allowed opacity-35 shadow-none"
+                : "cursor-pointer hover:opacity-90 hover:shadow-[0_10px_22px_-8px_var(--widget-accent)] active:scale-95"
             )}
           >
-            <span aria-hidden="true" className="text-[12px] leading-none">
-              ■
-            </span>
+            <ArrowRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
           </button>
-        )}
+        </div>
 
-        <button
-          type="submit"
-          disabled={isSendDisabled}
-          aria-label={UI_TEXT.SEND}
-          title={UI_TEXT.SEND}
-          className={cn(
-            "flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white",
-            "bg-[var(--widget-accent)] shadow-[0_8px_18px_-8px_var(--widget-accent)]",
-            "motion-safe:transition-[opacity,transform,box-shadow] motion-safe:duration-200",
-            isSendDisabled
-              ? "cursor-not-allowed opacity-35 shadow-none"
-              : "cursor-pointer hover:opacity-90 hover:shadow-[0_10px_22px_-8px_var(--widget-accent)] active:scale-95"
-          )}
-        >
-          <ArrowRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-        </button>
+        {showCharCounter && (
+          <div
+            aria-live="polite"
+            className={cn(
+              "mt-1.5 px-2 text-right text-[11px] font-medium tabular-nums",
+              isAtCharLimit ? "text-[var(--w-error-ink)]" : "text-[var(--w-ink-mute)]"
+            )}
+          >
+            {text.length}/{CHAT_CONSTANTS.MAX_MESSAGE_LENGTH}
+          </div>
+        )}
       </form>
     </div>
   );

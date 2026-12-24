@@ -7,6 +7,7 @@ import { UI_TEXT } from "@/config/constants";
 import { portalConfigService } from "@/services/portalConfigService";
 import { AssistantConfig, WidgetThemeMode } from "@/types/portalConfig";
 import { ErrorRetryState, Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const MAX_GREETING = 300;
 const MAX_VOICE = 4000;
@@ -38,6 +39,7 @@ function splitHours(value: string | null): { enabled: boolean; opens: string; cl
 
 export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   const [form, setForm] = useState<AssistantConfig | null>(null);
+  const [savedForm, setSavedForm] = useState<AssistantConfig | null>(null);
   const [hours, setHours] = useState(splitHours(null));
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -53,6 +55,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
       const cfg = await portalConfigService.getAssistant(workspaceId);
       if (reqId !== reqSeqRef.current) return;
       setForm(cfg);
+      setSavedForm(cfg);
       setHours(splitHours(cfg.staff_hours));
       setLoadError(null);
     } catch (e: unknown) {
@@ -67,6 +70,7 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
 
   useEffect(() => {
     setForm(null);
+    setSavedForm(null);
     setLoadError(null);
     loadAssistant();
     return () => {
@@ -86,6 +90,63 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
     return e;
   }, [form, hours]);
 
+  const invalid = Object.keys(errors).length > 0;
+
+  const dirty = useMemo(() => {
+    if (!form || !savedForm) return false;
+    const currentHours = hours.enabled ? `${hours.opens}-${hours.closes}` : null;
+    const savedSplit = splitHours(savedForm.staff_hours);
+    const savedHours = savedSplit.enabled ? `${savedSplit.opens}-${savedSplit.closes}` : null;
+    return (
+      form.assistant_name !== savedForm.assistant_name ||
+      form.greeting !== savedForm.greeting ||
+      form.brand_voice !== savedForm.brand_voice ||
+      (form.widget_theme ?? "light") !== (savedForm.widget_theme ?? "light") ||
+      currentHours !== savedHours
+    );
+  }, [form, savedForm, hours]);
+
+  const save = useCallback(async (): Promise<boolean> => {
+    if (!form || invalid) return false;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const saved = await portalConfigService.saveAssistant(workspaceId, {
+        ...form,
+        widget_theme: form.widget_theme ?? "light",
+        staff_hours: hours.enabled ? `${hours.opens}-${hours.closes}` : null,
+      });
+      setForm(saved);
+      setSavedForm(saved);
+      setHours(splitHours(saved.staff_hours));
+      setNotice({
+        kind: "success",
+        text: "Đã lưu. Tin trả lời kế tiếp của trợ lý dùng giọng mới ngay, không cần khởi động lại. Lời chào mới hiện ở các cuộc trò chuyện mới của widget.",
+      });
+      return true;
+    } catch (e: unknown) {
+      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [form, hours, invalid, workspaceId]);
+
+  const reset = useCallback(() => {
+    if (!savedForm) return;
+    setForm(savedForm);
+    setHours(splitHours(savedForm.staff_hours));
+    setNotice(null);
+  }, [savedForm]);
+
+  useUnsavedChangesGuard("assistant", {
+    dirty,
+    isValid: !invalid,
+    saving,
+    save,
+    reset,
+  });
+
   if (loading && !form && !loadError) return <LoadingRow />;
   if (!form) {
     return loadError ? (
@@ -99,36 +160,13 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
   }
 
   const update = (patch: Partial<AssistantConfig>) => setForm({ ...form, ...patch });
-  const invalid = Object.keys(errors).length > 0;
-
-  const save = async () => {
-    setSaving(true);
-    setNotice(null);
-    try {
-      const saved = await portalConfigService.saveAssistant(workspaceId, {
-        ...form,
-        widget_theme: form.widget_theme ?? "light",
-        staff_hours: hours.enabled ? `${hours.opens}-${hours.closes}` : null,
-      });
-      setForm(saved);
-      setHours(splitHours(saved.staff_hours));
-      setNotice({
-        kind: "success",
-        text: "Đã lưu. Tin trả lời kế tiếp của trợ lý dùng giọng mới ngay, không cần khởi động lại. Lời chào mới hiện ở các cuộc trò chuyện mới của widget.",
-      });
-    } catch (e: unknown) {
-      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <Panel
       title="Cấu hình trợ lý"
       description="Tên, lời chào, giọng thương hiệu của trợ lý AI và giờ trực của nhân viên CSKH. Thay đổi có hiệu lực ngay với tin trả lời kế tiếp."
       actions={
-        <Button onClick={save} disabled={saving || invalid}>
+        <Button onClick={() => void save()} disabled={saving || invalid || !dirty}>
           {saving ? "Đang lưu..." : "Lưu cấu hình"}
         </Button>
       }

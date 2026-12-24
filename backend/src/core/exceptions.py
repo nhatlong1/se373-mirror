@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from schemas.common import ErrorEnvelope, RFC9457Error
 
-logger = logging.getLogger("bizcare.exceptions")
+logger = logging.getLogger(__name__)
 
 
 class AppException(Exception):
@@ -223,6 +223,14 @@ async def http_exception_handler(
     """Handle standard Starlette/FastAPI HTTPExceptions."""
     http_exc: StarletteHTTPException = exc
     title = AppException._get_default_title(http_exc.status_code)
+    if http_exc.status_code >= 500:
+        logger.error(
+            "HTTP error %d (%s) processing %s: %s",
+            http_exc.status_code,
+            title,
+            request.url.path,
+            http_exc.detail or title,
+        )
     return _build_error_response(
         status_code=http_exc.status_code,
         title=title,

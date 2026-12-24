@@ -61,7 +61,7 @@ from services.knowledge.schemas import (
     normalize_source_url,
 )
 
-logger = logging.getLogger("bizcare.api.kb")
+logger = logging.getLogger(__name__)
 # Enforce workspace-owner RBAC and X-Workspace-ID validation on every route in this router.
 # Mutating routes still inject `owner` to read `owner.username` from FastAPI's per-request dependency cache.
 router = APIRouter(dependencies=[Depends(require_portal_owner)])

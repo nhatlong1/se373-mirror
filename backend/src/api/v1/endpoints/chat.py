@@ -52,7 +52,7 @@ from tools.ticket_rules import SUMMARY_MAX_CHARS, SUMMARY_MIN_CHARS
 from tools.ticket_service import default_ticket_service
 from utils.text import mask_phone, mask_phones
 
-logger = logging.getLogger("bizcare.api.chat")
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 WIDGET_SUMMARY_MIN_INPUT_CHARS = 5

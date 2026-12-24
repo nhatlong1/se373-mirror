@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { portalConfigService } from "@/services/portalConfigService";
 import { AssistantConfigPanel } from "./AssistantConfigPanel";
+import { StickySaveBar, UnsavedChangesProvider } from "./unsavedChanges";
 
 describe("AssistantConfigPanel accessibility", () => {
   afterEach(() => {
@@ -66,5 +67,36 @@ describe("AssistantConfigPanel accessibility", () => {
 
     expect(await screen.findByLabelText("Tên trợ lý")).toHaveValue("Mộc Miên AI");
     expect(getAssistant).toHaveBeenCalledTimes(2);
+  });
+
+  it("disables save when clean, shows StickySaveBar on edit, and restores server snapshot on reset", async () => {
+    vi.spyOn(portalConfigService, "getAssistant").mockResolvedValue({
+      assistant_name: "Mộc Miên AI",
+      greeting: "Xin chào, em là trợ lý AI của tiệm hoa Mộc Miên.",
+      greeting_has_ai_notice: true,
+      brand_voice: "Luôn xưng em, lịch sự, ngắn gọn và rõ ràng.",
+      widget_theme: "light",
+      staff_hours: "08:00-21:00",
+    });
+
+    render(
+      <UnsavedChangesProvider>
+        <AssistantConfigPanel workspaceId="ws-1" />
+        <StickySaveBar />
+      </UnsavedChangesProvider>
+    );
+
+    const nameInput = await screen.findByLabelText("Tên trợ lý");
+    expect(screen.getByRole("button", { name: "Lưu cấu hình" })).toBeDisabled();
+    expect(screen.queryByText("Có thay đổi chưa lưu.")).not.toBeInTheDocument();
+
+    fireEvent.change(nameInput, { target: { value: "Mộc Miên Bot" } });
+    expect(screen.getByText("Có thay đổi chưa lưu.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Lưu cấu hình" })[0]).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Khôi phục" }));
+    expect(nameInput).toHaveValue("Mộc Miên AI");
+    expect(screen.queryByText("Có thay đổi chưa lưu.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lưu cấu hình" })).toBeDisabled();
   });
 });
