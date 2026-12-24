@@ -111,7 +111,7 @@ export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
           <Button type="submit" disabled={isLoading} className="w-full">
             {isLoading ? (
               <span className="inline-flex items-center gap-2">
-                <Spinner size="sm" />
+                <Spinner size="sm" decorative />
                 {STAFF_UI_TEXT.LOGGING_IN}
               </span>
             ) : (

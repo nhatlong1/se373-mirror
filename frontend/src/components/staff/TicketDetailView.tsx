@@ -16,6 +16,7 @@ import { StateActionControls } from "./StateActionControls";
 import { StaffReplyComposer } from "./StaffReplyComposer";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
+import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { cn } from "@/utils";
 import { workspaceLabel } from "@/config/labels";
 
@@ -198,6 +199,7 @@ export function TicketDetailView({
         className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas lg:flex-row"
         aria-busy="true"
       >
+        <SrLiveRegion message="Đang tải chi tiết ticket..." />
         <div className="max-w-3xl flex-1 space-y-4 px-8 py-7">
           <SkeletonLine className="h-3 w-40" />
           <SkeletonLine className="h-5 w-3/4" />
@@ -429,19 +431,22 @@ export function TicketDetailView({
                         <span className="font-mono text-[12px] tabular-nums">{phone}</span>
                       )}
                       {hasCallablePhone && (
-                        <button
-                          type="button"
-                          onClick={handleCopyPhone}
-                          title={phoneCopied ? "Đã sao chép SĐT" : "Sao chép SĐT"}
-                          aria-label={phoneCopied ? "Đã sao chép SĐT" : "Sao chép SĐT"}
-                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-mute transition-colors hover:bg-surface-subtle hover:text-ink"
-                        >
-                          {phoneCopied ? (
-                            <Check className="h-3.5 w-3.5 text-status-success" strokeWidth={2.4} aria-hidden="true" />
-                          ) : (
-                            <Copy className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
-                          )}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleCopyPhone}
+                            title={phoneCopied ? "Đã sao chép SĐT" : "Sao chép SĐT"}
+                            aria-label={phoneCopied ? "Đã sao chép SĐT" : "Sao chép SĐT"}
+                            className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-mute transition-colors hover:bg-surface-subtle hover:text-ink"
+                          >
+                            {phoneCopied ? (
+                              <Check className="h-3.5 w-3.5 text-status-success" strokeWidth={2.4} aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                            )}
+                          </button>
+                          <SrLiveRegion message={phoneCopied ? "Đã sao chép SĐT" : ""} />
+                        </>
                       )}
                     </span>
                   }

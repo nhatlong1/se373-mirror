@@ -4,6 +4,7 @@ import { ChevronDown, Search, SlidersHorizontal } from "lucide-react";
 import React, { useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { LiveBanner } from "@/components/ui/LiveBanner";
 import { Spinner } from "@/components/ui/Spinner";
 import { portalKbService } from "@/services/portalKbService";
 import {
@@ -255,7 +256,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
               <Button type="submit" size="sm" disabled={loading || !query.trim()}>
                 {loading ? (
                   <span className="inline-flex items-center gap-1.5">
-                    <Spinner size="sm" />
+                    <Spinner size="sm" decorative />
                     Đang truy xuất...
                   </span>
                 ) : (
@@ -269,14 +270,18 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
           </form>
 
           {error && (
-            <div className="mt-3 rounded-lg border border-status-urgent/30 bg-status-urgent/[0.08] p-3 text-xs text-status-urgent">
+            <LiveBanner tone="error" className="mt-3">
               {error}
-            </div>
+            </LiveBanner>
           )}
 
           {result && (
             <div className="mt-4 space-y-3">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-mute">
+              <LiveBanner
+                tone={result.status === "RETRIEVED" ? "success" : "warning"}
+                unstyled
+                className="flex flex-wrap items-center gap-2 text-[11px] text-ink-mute"
+              >
                 {result.status === "RETRIEVED" ? (
                   <Badge variant="success">Đã tìm thấy</Badge>
                 ) : (
@@ -286,7 +291,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
                   {result.chunks.length} đoạn · ngưỡng {formatScore(result.relevance_threshold)}
                   {elapsedMs !== null ? ` · ${Math.round(elapsedMs)} ms` : ""}
                 </span>
-              </div>
+              </LiveBanner>
 
               {result.chunks.length === 0 ? (
                 <div className="rounded-lg border border-edgeHair bg-surface-subtle p-3 text-xs text-ink-soft">
