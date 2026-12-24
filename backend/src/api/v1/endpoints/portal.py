@@ -224,7 +224,7 @@ def self_test_webhook(owner: Owner, tenant: Tenant) -> ConnectionCheck:
 def get_dashboard(
     owner: Owner,
     tenant: Tenant,
-    days: int = Query(14, ge=1, le=DASHBOARD_MAX_DAYS),
+    days: Annotated[int, Query(ge=1, le=DASHBOARD_MAX_DAYS)] = 14,
 ) -> dict[str, Any]:
     tickets = default_ticket_service().store.list_for_workspace(tenant.workspace_id, limit=DASHBOARD_TICKET_LIMIT)
     return trace_explorer.dashboard(tenant.workspace_id, days, tickets)
@@ -248,10 +248,10 @@ def get_eval_run(tag: str, stamp: str, admin: PlatformAdmin, tenant: Tenant) -> 
 def get_traces(
     owner: Owner,
     tenant: Tenant,
-    conversation_id: str | None = Query(None, max_length=128),
-    use_case: str | None = Query(None, max_length=8),
-    q: str | None = Query(None, max_length=100),
-    limit: int = Query(300, ge=1, le=TRACE_LIST_MAX),
+    conversation_id: Annotated[str | None, Query(max_length=128)] = None,
+    use_case: Annotated[str | None, Query(max_length=8)] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    limit: Annotated[int, Query(ge=1, le=TRACE_LIST_MAX)] = 300,
 ) -> dict[str, Any]:
     return trace_explorer.list_runs(
         tenant.workspace_id,

@@ -341,8 +341,8 @@ async def stream_chat_message(
 @router.get("/chat/updates", response_model=ChatUpdatesResponse)
 def get_chat_updates(
     widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
-    workspace_id: str | None = Query(None, description="Tenant workspace ID"),
-    session_id: str | None = Query(None, description="Client session identifier"),
+    workspace_id: Annotated[str | None, Query(description="Tenant workspace ID")] = None,
+    session_id: Annotated[str | None, Query(description="Client session identifier")] = None,
 ) -> ChatUpdatesResponse:
     resolved_ws, resolved_sid = resolve_widget_session_scope(
         widget_session,
@@ -368,9 +368,9 @@ def get_chat_updates(
 @router.get("/chat/widget-config", response_model=WidgetConfigResponse)
 def get_widget_config(
     request: Request,
-    workspace_id: str = Query(..., description="Tenant workspace ID"),
-    public_key: str | None = Query(None, description="Workspace public key"),
-    domain: str | None = Query(None, description="Host website domain embedding widget"),
+    workspace_id: Annotated[str, Query(description="Tenant workspace ID")],
+    public_key: Annotated[str | None, Query(description="Workspace public key")] = None,
+    domain: Annotated[str | None, Query(description="Host website domain embedding widget")] = None,
 ) -> WidgetConfigResponse:
     """Enforce workspace public key and domain allowlist, and issue a signed widget session token."""
     cfg = verify_widget_access(

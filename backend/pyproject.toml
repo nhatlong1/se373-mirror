@@ -52,7 +52,7 @@ line-length = 120
 extend-exclude = ["vendored", "frontend", ".venv"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "BLE"]
+select = ["E", "F", "I", "UP", "B", "BLE", "FAST"]
 
 [tool.ruff.lint.isort]
 known-first-party = [

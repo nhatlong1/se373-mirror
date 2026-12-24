@@ -12,7 +12,6 @@ router = APIRouter(tags=["health"])
 
 @router.get(
     "/health",
-    response_model=HealthResponse,
     summary="Health Check Probe",
     description="Liveness probe returning application health and version.",
 )
