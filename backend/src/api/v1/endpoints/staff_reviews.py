@@ -1,6 +1,7 @@
 """Queue of replies awaiting staff review (the human review step of the main workflow).
 
-- GET  /staff/reviews                       : list (filter by status, pending by default)
+- GET  /staff/reviews                       : list (filter by status, pending by default; supports limit/offset & ETag)
+- GET  /staff/reviews/count                 : lightweight pending and total counts for the active workspace
 - GET  /staff/reviews/{review_id}           : details of one request
 - POST /staff/reviews/{review_id}/decision  : approve | edit | reject -> the graph resumes, the customer gets the reply
                                               (widget: fetched by /chat/updates; Messenger: sent right away through the
@@ -9,9 +10,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import Field
 
 from agents.orchestrator import Review, ReviewStatus
@@ -52,6 +54,13 @@ class ReviewOut(BaseSchema):
 
 class ReviewListResponse(BaseSchema):
     items: list[ReviewOut]
+    total: int = 0
+    pending_count: int = 0
+
+
+class ReviewCountResponse(BaseSchema):
+    pending: int
+    total: int
 
 
 class ReviewDecisionRequest(BaseSchema):
@@ -60,8 +69,43 @@ class ReviewDecisionRequest(BaseSchema):
     note: str = Field("", description="Ghi chú nội bộ của nhân viên")
 
 
+def _compute_reviews_etag(
+    workspace_id: str,
+    status: str | None,
+    limit: int,
+    offset: int,
+    total: int,
+    pending_count: int,
+    max_created_at: str,
+    max_decided_at: str,
+) -> str:
+    raw = f"{workspace_id}|{status or 'all'}|{limit}|{offset}|{total}|{pending_count}|{max_created_at}|{max_decided_at}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    return f'W/"{digest}"'
+
+
+def _normalize_weak_etag(tag: str) -> str:
+    cleaned = tag.strip()
+    if cleaned.startswith(("W/", "w/")):
+        cleaned = cleaned[2:].strip()
+    return cleaned
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    target = _normalize_weak_etag(etag)
+    for part in if_none_match.split(","):
+        candidate = part.strip()
+        if candidate == "*" or _normalize_weak_etag(candidate) == target:
+            return True
+    return False
+
+
 @router.get("/staff/reviews", response_model=ReviewListResponse)
 def list_reviews(
+    request: Request,
+    response: Response,
     workspace_id: Annotated[str, Depends(get_current_workspace_id)],
     _staff: Annotated[User, Depends(require_staff)],
     status: Annotated[
@@ -69,7 +113,8 @@ def list_reviews(
         Query(description="Lọc theo trạng thái; bỏ trống hoặc 'all' = tất cả"),
     ] = ReviewStatus.PENDING.value,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-) -> ReviewListResponse:
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ReviewListResponse | Response:
     raw = (status or "").strip().lower()
     if not raw or raw == "all":
         status_value: str | None = None
@@ -78,8 +123,49 @@ def list_reviews(
             status_value = ReviewStatus(raw).value
         except ValueError as exc:
             raise BadRequestError(detail=f"Trạng thái lọc không hợp lệ: {status}") from exc
-    reviews = chat.get_orchestrator(workspace_id).reviews.list(workspace_id, status_value, limit)
-    return ReviewListResponse(items=[ReviewOut.of(r) for r in reviews])
+
+    store = chat.get_orchestrator(workspace_id).reviews
+    total = store.count(workspace_id, status_value)
+    pending_count = (
+        total if status_value == ReviewStatus.PENDING.value else store.count(workspace_id, ReviewStatus.PENDING.value)
+    )
+    max_created_at, max_decided_at = store.latest_timestamps(workspace_id)
+    etag = _compute_reviews_etag(
+        workspace_id=workspace_id,
+        status=status_value,
+        limit=limit,
+        offset=offset,
+        total=total,
+        pending_count=pending_count,
+        max_created_at=max_created_at,
+        max_decided_at=max_decided_at,
+    )
+
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+
+    reviews = store.list(workspace_id, status_value, limit, offset)
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "no-cache"
+    return ReviewListResponse(
+        items=[ReviewOut.of(r) for r in reviews],
+        total=total,
+        pending_count=pending_count,
+    )
+
+
+@router.get("/staff/reviews/count", response_model=ReviewCountResponse)
+def count_reviews(
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
+) -> ReviewCountResponse:
+    store = chat.get_orchestrator(workspace_id).reviews
+    pending = store.count(workspace_id, ReviewStatus.PENDING.value)
+    total = store.count(workspace_id, None)
+    return ReviewCountResponse(pending=pending, total=total)
 
 
 @router.get("/staff/reviews/{review_id}", response_model=ReviewOut)

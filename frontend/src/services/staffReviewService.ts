@@ -4,7 +4,14 @@
 
 import { ENV } from "@/config/env";
 import { buildAuthHeaders, parseApiError } from "./apiClient";
-import { ReviewDecision, ReviewStatus, StaffReview } from "@/types/staffReview";
+import {
+  ReviewCountResponse,
+  ReviewDecision,
+  ReviewListOptions,
+  ReviewListResult,
+  ReviewStatus,
+  StaffReview,
+} from "@/types/staffReview";
 
 async function request<T>(workspaceId: string, path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${ENV.API_BASE_URL}/api/v1${path}`, {
@@ -18,10 +25,60 @@ async function request<T>(workspaceId: string, path: string, init: RequestInit =
 }
 
 export const staffReviewService = {
-  async list(workspaceId: string, status: ReviewStatus | "" = "pending"): Promise<StaffReview[]> {
+  count(workspaceId: string): Promise<ReviewCountResponse> {
+    return request<ReviewCountResponse>(workspaceId, "/staff/reviews/count");
+  },
+
+  async list(
+    workspaceId: string,
+    status: ReviewStatus | "" = "pending",
+    options: ReviewListOptions = {}
+  ): Promise<ReviewListResult> {
     const query = new URLSearchParams({ status: status || "all" });
-    const data = await request<{ items: StaffReview[] }>(workspaceId, `/staff/reviews?${query.toString()}`);
-    return data.items;
+    if (options.limit !== undefined) {
+      query.set("limit", String(options.limit));
+    }
+    if (options.offset !== undefined) {
+      query.set("offset", String(options.offset));
+    }
+    const extraHeaders = options.ifNoneMatch
+      ? { "If-None-Match": options.ifNoneMatch }
+      : undefined;
+    const res = await fetch(`${ENV.API_BASE_URL}/api/v1/staff/reviews?${query.toString()}`, {
+      headers: buildAuthHeaders(workspaceId, { json: true, extraHeaders }),
+    });
+    if (res.status === 304) {
+      return {
+        notModified: true,
+        items: [],
+        total: 0,
+        pendingCount: 0,
+        etag: res.headers?.get("ETag") ?? options.ifNoneMatch ?? null,
+      };
+    }
+    if (!res.ok) {
+      throw new Error(await parseApiError(res, "Lỗi"));
+    }
+    const data = (await res.json()) as {
+      items: StaffReview[];
+      total?: number;
+      pending_count?: number;
+    };
+    const items = data.items;
+    const total = typeof data.total === "number" ? data.total : items.length;
+    const pendingCount =
+      typeof data.pending_count === "number"
+        ? data.pending_count
+        : status === "pending"
+          ? items.length
+          : items.filter((r) => r.status === "pending").length;
+    return {
+      notModified: false,
+      items,
+      total,
+      pendingCount,
+      etag: res.headers?.get("ETag") ?? null,
+    };
   },
 
   decide(workspaceId: string, reviewId: string, decision: ReviewDecision, reply?: string, note?: string): Promise<StaffReview> {

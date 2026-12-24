@@ -132,10 +132,12 @@ def create_app() -> FastAPI:
         allow_headers=[
             "Authorization",
             "Content-Type",
+            "If-None-Match",
             HEADER_WORKSPACE_ID,
             HEADER_REQUEST_ID,
         ],
         expose_headers=[
+            "ETag",
             HEADER_REQUEST_ID,
             HEADER_RATELIMIT_LIMIT,
             HEADER_RATELIMIT_REMAINING,

@@ -118,6 +118,7 @@ export function StaffReviewsPanel({
   const [tab, setTab] = useState<ReviewFilter>("pending");
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [items, setItems] = useState<StaffReview[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -126,45 +127,112 @@ export function StaffReviewsPanel({
   const [error, setError] = useState<string | null>(null);
   const baseId = useId();
 
-  // Guards against a stale response landing after a workspace/tab switch.
+  // Guards against a stale response landing after a workspace/tab/page switch.
   const reqSeqRef = useRef(0);
+  const etagRef = useRef<string | null>(null);
+  const hasErrorRef = useRef(false);
+  const prevWorkspaceRef = useRef(workspaceId);
 
   const status: ReviewStatus | "" = tab === "pending" ? "pending" : "";
 
-  const load = useCallback(async () => {
-    const seq = ++reqSeqRef.current;
-    setError(null);
-    try {
-      const list = await staffReviewService.list(workspaceId, status);
-      if (seq !== reqSeqRef.current) return;
-      setItems(list);
-      setDrafts((prev) => {
-        const next = { ...prev };
-        for (const r of list) if (next[r.review_id] === undefined) next[r.review_id] = r.draft_reply;
-        return next;
-      });
-      onPendingCountChange?.(
-        status === "pending"
-          ? list.length
-          : list.filter((r) => r.status === "pending").length
-      );
-    } catch (err: unknown) {
-      if (seq !== reqSeqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (seq === reqSeqRef.current) setIsLoading(false);
-    }
-  }, [workspaceId, status, onPendingCountChange]);
-
-  // Reset everything when the workspace or filter changes, then load + poll.
-  useEffect(() => {
+  const handleTabChange = (nextTab: ReviewFilter) => {
+    if (nextTab === tab) return;
     reqSeqRef.current += 1;
+    etagRef.current = null;
+    hasErrorRef.current = false;
+    setTab(nextTab);
     setPage(1);
     setItems([]);
+    setTotal(0);
     setDrafts({});
     setNotes({});
     setError(null);
     setIsLoading(true);
+  };
+
+  useEffect(() => {
+    if (prevWorkspaceRef.current === workspaceId) return;
+    prevWorkspaceRef.current = workspaceId;
+    reqSeqRef.current += 1;
+    etagRef.current = null;
+    hasErrorRef.current = false;
+    setPage(1);
+    setItems([]);
+    setTotal(0);
+    setDrafts({});
+    setNotes({});
+    setError(null);
+    setIsLoading(true);
+  }, [workspaceId]);
+
+  const load = useCallback(
+    async (options?: { ignoreEtag?: boolean }) => {
+      const seq = ++reqSeqRef.current;
+      const offset = (page - 1) * PAGE_SIZE;
+      const ifNoneMatch = options?.ignoreEtag ? null : etagRef.current;
+      try {
+        const result = await staffReviewService.list(workspaceId, status, {
+          limit: PAGE_SIZE,
+          offset,
+          ifNoneMatch,
+        });
+        if (seq !== reqSeqRef.current) return;
+        if (result.notModified) {
+          if (result.etag) {
+            etagRef.current = result.etag;
+          }
+          if (hasErrorRef.current) {
+            hasErrorRef.current = false;
+            setError(null);
+          }
+          return;
+        }
+        etagRef.current = result.etag;
+        const serverTotalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+        if (page > serverTotalPages) {
+          etagRef.current = null;
+          setTotal(result.total);
+          onPendingCountChange?.(result.pendingCount);
+          setPage(serverTotalPages);
+          return;
+        }
+        if (hasErrorRef.current) {
+          hasErrorRef.current = false;
+          setError(null);
+        }
+        setItems(result.items);
+        setTotal(result.total);
+        setDrafts((prev) => {
+          let needsUpdate = false;
+          for (const r of result.items) {
+            if (prev[r.review_id] === undefined) {
+              needsUpdate = true;
+              break;
+            }
+          }
+          if (!needsUpdate) return prev;
+          const next = { ...prev };
+          for (const r of result.items) {
+            if (next[r.review_id] === undefined) next[r.review_id] = r.draft_reply;
+          }
+          return next;
+        });
+        onPendingCountChange?.(result.pendingCount);
+        setIsLoading((prev) => (prev ? false : prev));
+      } catch (err: unknown) {
+        if (seq !== reqSeqRef.current) return;
+        hasErrorRef.current = true;
+        setError(err instanceof Error ? err.message : String(err));
+        setIsLoading((prev) => (prev ? false : prev));
+      }
+    },
+    [workspaceId, status, page, onPendingCountChange]
+  );
+
+  // Load current page immediately and poll every 5s with ETag conditional requests.
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    etagRef.current = null;
     void load();
     const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
@@ -189,13 +257,10 @@ export function StaffReviewsPanel({
     );
   }, [items, searchTerm]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
-  const visibleItems = useMemo(
-    () => filteredItems.slice(pageStart, pageStart + PAGE_SIZE),
-    [filteredItems, pageStart]
-  );
+  const visibleItems = filteredItems;
 
   const decide = async (review: StaffReview, decision: ReviewDecision) => {
     const text = drafts[review.review_id] ?? review.draft_reply;
@@ -224,7 +289,7 @@ export function StaffReviewsPanel({
           ? "Đã gửi phản hồi đã chỉnh sửa cho khách."
           : "Đã duyệt và gửi phản hồi cho khách."
       );
-      await load();
+      await load({ ignoreEtag: true });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
@@ -301,7 +366,7 @@ export function StaffReviewsPanel({
                     key={filter.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setTab(filter.id)}
+                    onClick={() => handleTabChange(filter.id)}
                     className={cn(
                       "cursor-pointer rounded-md px-2.5 py-1 font-medium motion-safe:transition-colors motion-safe:duration-150 bizcare-focus",
                       active ? "bg-surface text-ink shadow-lift" : "text-ink-mute hover:text-ink"
@@ -312,7 +377,7 @@ export function StaffReviewsPanel({
                 );
               })}
             </div>
-            <Button variant="ghost" size="sm" onClick={() => void load()}>
+            <Button variant="ghost" size="sm" onClick={() => void load({ ignoreEtag: true })}>
               <span className="inline-flex items-center gap-1.5">
                 <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                 Làm mới
@@ -380,7 +445,7 @@ export function StaffReviewsPanel({
             action={
               emptyAction ??
               (tab === "pending" ? (
-                <Button variant="outline" size="sm" onClick={() => setTab("all")}>
+                <Button variant="outline" size="sm" onClick={() => handleTabChange("all")}>
                   Xem lịch sử duyệt →
                 </Button>
               ) : undefined)
@@ -620,7 +685,7 @@ export function StaffReviewsPanel({
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-edgeHair bg-surface px-4 py-2.5 text-xs text-ink-soft"
               >
                 <span className="tabular-nums">
-                  Hiển thị {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filteredItems.length)} / {filteredItems.length} mục
+                  Hiển thị {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, total)} / {total} mục
                 </span>
                 <div className="flex items-center gap-1.5">
                   <Button

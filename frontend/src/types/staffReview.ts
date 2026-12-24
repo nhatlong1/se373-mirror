@@ -18,3 +18,22 @@ export interface StaffReview {
   decided_at: string;
   delivered: boolean;
 }
+
+export interface ReviewCountResponse {
+  pending: number;
+  total: number;
+}
+
+export interface ReviewListOptions {
+  limit?: number;
+  offset?: number;
+  ifNoneMatch?: string | null;
+}
+
+export interface ReviewListResult {
+  notModified: boolean;
+  items: StaffReview[];
+  total: number;
+  pendingCount: number;
+  etag: string | null;
+}

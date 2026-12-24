@@ -6,6 +6,7 @@ pending -> approved | edited | rejected; `delivered` marks that the customer has
 
 from __future__ import annotations
 
+import builtins
 import json
 import sqlite3
 import threading
@@ -123,13 +124,40 @@ class ReviewStore:
             row = self._conn.execute("SELECT * FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
         return self._row(row)
 
-    def list(self, workspace_id: str, status: str | None = None, limit: int = 50) -> list[Review]:
-        sql, args = "SELECT * FROM reviews WHERE workspace_id = ?", [workspace_id]
+    def count(self, workspace_id: str, status: str | None = None) -> int:
+        sql, args = "SELECT COUNT(*) FROM reviews WHERE workspace_id = ?", [workspace_id]
         if status:
             sql += " AND status = ?"
             args.append(status)
-        sql += " ORDER BY created_at DESC LIMIT ?"
-        args.append(limit)
+        with self._lock:
+            row = self._conn.execute(sql, args).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def latest_timestamps(self, workspace_id: str) -> tuple[str, str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(created_at), ''), COALESCE(MAX(decided_at), '') "
+                "FROM reviews WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        if row is None:
+            return ("", "")
+        return (str(row[0]), str(row[1]))
+
+    def list(
+        self,
+        workspace_id: str,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> builtins.list[Review]:
+        sql: str = "SELECT * FROM reviews WHERE workspace_id = ?"
+        args: list[Any] = [workspace_id]
+        if status:
+            sql += " AND status = ?"
+            args.append(status)
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
+        args.extend([limit, offset])
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [r for r in (self._row(x) for x in rows) if r]
@@ -157,7 +185,7 @@ class ReviewStore:
             )
         return cur.rowcount == 1
 
-    def take_undelivered(self, workspace_id: str, session_id: str) -> list[Review]:
+    def take_undelivered(self, workspace_id: str, session_id: str) -> builtins.list[Review]:
         """Approved replies the customer has not received yet; marked as delivered once fetched."""
         with self._lock, self._conn:
             rows = self._conn.execute(
