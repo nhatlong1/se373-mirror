@@ -60,6 +60,8 @@ export const STAFF_UI_TEXT = {
   NO_CONVERSATION: "Ticket này chưa có hội thoại để mở trace.",
   TRACE_CONVERSATION_FILTER: "Đang lọc theo hội thoại",
   CLEAR_FILTER: "Bỏ lọc",
+  QUEUE_ERROR_TITLE: "Không thể tải danh sách ticket",
+  QUEUE_RETRY: "Thử lại",
 } as const;
 
 /** Account popover + session management (Part 1) */
@@ -120,6 +122,10 @@ export const UI_TEXT = {
   SEND: "Gửi tin nhắn",
   STOP: "Dừng trả lời",
   GENERIC_TITLE: "Hỗ trợ khách hàng",
+  BLOCKED_TITLE: "Tạm thời chưa thể kết nối khung chat",
+  BLOCKED_DETAIL:
+    "Cửa hàng đang cập nhật hệ thống hỗ trợ. Anh/chị vui lòng thử lại sau ít phút.",
+  BLOCKED_RETRY: "Thử lại",
 };
 
 /** Nội dung các tin nhắn cố định mà widget tự hiển thị */
@@ -131,7 +137,7 @@ export const CHAT_TEXT = {
 };
 
 /** Vd "0292 3 868 186 (07:00–21:00)" */
-function formatHotline(ws: WorkspaceProfile): string {
+export function formatHotline(ws: Pick<WorkspaceProfile, "hotline" | "hotlineHours">): string {
   return ws.hotlineHours ? `${ws.hotline} (${ws.hotlineHours})` : `${ws.hotline}`;
 }
 

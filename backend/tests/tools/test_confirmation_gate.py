@@ -446,11 +446,14 @@ def test_action_ids_never_look_like_pii():
     assert scan_for_unmasked_pii([new_action_id() for _ in range(5000)]) == []
 
 
-def test_customer_reply_is_masked_before_reaching_the_checkpoint(server_env):
+def test_customer_reply_is_masked_before_reaching_the_checkpoint(server_env, monkeypatch):
     """LangGraph stores the resume value as-is, so the customer's message must be masked first."""
     cccd = "012345678901"
     server = Server(server_env.tmp_path, server_env.api)
     propose_cancel(server)
+    # Out-of-vocabulary tokens (including CCCD digits) now classify as "unclear", so force a
+    # "reject" verdict here to exercise the _resume() checkpoint-masking path directly.
+    monkeypatch.setattr("tools.confirmation.classify_confirmation", lambda _msg, _action: "reject")
     outcome = server.service.answer_pending(ctx(2, f"không, cccd của mình là {cccd}"))
     assert outcome.verdict == "reject"
     assert cccd not in outcome.action.customer_message

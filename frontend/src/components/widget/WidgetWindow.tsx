@@ -106,6 +106,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize, sectionRef }
         onClose={() => setSupportModalOpen(false)}
         workspaceId={workspaceId}
         sessionId={sessionId}
+        summaryPlaceholder={workspace.summaryPlaceholder}
         onTicketCreated={handleSupportTicketCreated}
       />
     </section>

@@ -8,7 +8,7 @@ import { cn } from "@/utils";
 interface StaffReplyComposerProps {
   currentStatus: TicketStatus;
   isSubmitting: boolean;
-  onReply: (message: string, notifyCustomer: boolean) => Promise<void>;
+  onReply: (message: string, notifyCustomer: boolean) => Promise<boolean>;
 }
 
 /** Free-text reply to the customer, embedded in the workspace as one composer. */
@@ -24,8 +24,10 @@ export function StaffReplyComposer({
 
   const handleSend = async () => {
     if (!canSend) return;
-    await onReply(message.trim(), notifyCustomer);
-    setMessage("");
+    const succeeded = await onReply(message.trim(), notifyCustomer);
+    if (succeeded) {
+      setMessage("");
+    }
   };
 
   return (
