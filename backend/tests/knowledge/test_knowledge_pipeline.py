@@ -171,19 +171,23 @@ def test_ingest_file_custom_version(tmp_path: Path, fake_s3: "FakeS3Client"):
     assert upserted_chunks[0].metadata.version == 2
 
 
-def test_ingest_directory_recursive_subfolders(tmp_path: Path):
+def test_ingest_directory_recursive_subfolders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """Verify that ingest_directory discovers files nested inside subdirectories."""
-    sub_dir = tmp_path / "policies" / "shipping"
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    ws_root = tmp_path / "test-ws"
+    sub_dir = ws_root / "policies" / "shipping"
     sub_dir.mkdir(parents=True)
     doc1 = sub_dir / "ship.md"
     doc1.write_text(
         "# Shipping Policy\nStandard shipping takes 2 days.", encoding="utf-8"
     )
-    doc2 = tmp_path / "root.md"
+    doc2 = ws_root / "root.md"
     doc2.write_text("# Root Doc\nRoot details.", encoding="utf-8")
 
     pipeline = IngestionPipeline(dry_run=True)
-    report = pipeline.ingest_directory(tmp_path, workspace_id="test-ws", actor="test")
+    report = pipeline.ingest_directory(ws_root, workspace_id="test-ws", actor="test")
 
     assert report.total_documents == 2
     assert report.succeeded_documents == 2
@@ -353,9 +357,12 @@ def _create_test_pipeline(fake_s3):
     return pipeline, doc_store, mock_embedder, mock_vector_store
 
 
-def test_pipeline_doc_id_relative_path_collision_guard(tmp_path: Path):
+def test_pipeline_doc_id_relative_path_collision_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """Issues 13, 14, 15: ingest_directory must derive doc_id from relative path from root, not bare filename."""
-    dir_path = tmp_path / "docs"
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    dir_path = tmp_path / "ws-test" / "docs"
     (dir_path / "hr").mkdir(parents=True)
     (dir_path / "sales").mkdir(parents=True)
     (dir_path / "hr" / "policy.md").write_text("# HR Policy", encoding="utf-8")
@@ -395,13 +402,14 @@ def test_pipeline_reingest_identical_content_returns_unchanged(
 
 
 def test_pipeline_ingest_directory_second_run_reports_unchanged(
-    tmp_path: Path, fake_s3: "FakeS3Client"
+    tmp_path: Path, fake_s3: "FakeS3Client", monkeypatch: pytest.MonkeyPatch
 ):
     """Issue 3: Second run of ingest_directory on unchanged directory must report all documents as UNCHANGED."""
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
     pipeline, _, _, _ = _create_test_pipeline(fake_s3)
 
-    dir_path = tmp_path / "knowledge"
-    dir_path.mkdir()
+    dir_path = tmp_path / "ws-test" / "knowledge"
+    dir_path.mkdir(parents=True)
     (dir_path / "a.md").write_text("# Document A", encoding="utf-8")
     (dir_path / "b.md").write_text("# Document B", encoding="utf-8")
 
@@ -652,10 +660,13 @@ def test_pipeline_embeds_breadcrumb_plus_page_content(
 
 
 def test_pipeline_ingest_directory_missing_path_returns_explicit_failure(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Issue 6: Missing directory must return explicit failure, not all-zero empty report."""
-    non_existent = tmp_path / "does_not_exist"
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    ws_root = tmp_path / "ws-test"
+    ws_root.mkdir()
+    non_existent = ws_root / "does_not_exist"
     pipeline = IngestionPipeline(dry_run=True)
     report = pipeline.ingest_directory(
         non_existent, workspace_id="ws-test", actor="tester"
@@ -669,11 +680,12 @@ def test_pipeline_ingest_directory_missing_path_returns_explicit_failure(
 
 
 def test_pipeline_ingest_directory_handles_unsupported_extensions_and_report_counts(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Issues 7, 8: Directory ingest lists unsupported files as SKIPPED and accurately counts categories."""
-    dir_path = tmp_path / "mixed_docs"
-    dir_path.mkdir()
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    dir_path = tmp_path / "ws-test" / "mixed_docs"
+    dir_path.mkdir(parents=True)
     (dir_path / "doc.md").write_text("# Valid Doc", encoding="utf-8")
     (dir_path / "unsupported.docx").write_bytes(b"dummy docx binary")
     (dir_path / "legacy.xls").write_bytes(b"dummy xls binary")

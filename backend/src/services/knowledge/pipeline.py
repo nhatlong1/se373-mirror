@@ -637,7 +637,15 @@ class IngestionPipeline:
                 reporter=reporter,
             )
 
-        root_path = ingestion_root.resolve()
+        try:
+            root_path = ingestion_root.resolve(strict=True)
+        except OSError:
+            return self._fail(
+                filename,
+                OperationErrorCode.INVALID_PATH,
+                "Ingestion root is not accessible.",
+                reporter=reporter,
+            )
         try:
             resolved_file = file_path.resolve()
             rel_path = resolved_file.relative_to(root_path)
@@ -668,6 +676,24 @@ class IngestionPipeline:
                 f"File not found: '{doc_id}'.",
                 reporter=reporter,
             )
+
+        try:
+            strict_file = file_path.resolve(strict=True)
+        except OSError:
+            return self._fail(
+                doc_id,
+                OperationErrorCode.NOT_FOUND,
+                f"File not found: '{doc_id}'.",
+                reporter=reporter,
+            )
+        if not strict_file.is_relative_to(root_path):
+            return self._fail(
+                filename,
+                OperationErrorCode.INVALID_PATH,
+                "File is outside ingestion_root.",
+                reporter=reporter,
+            )
+        file_path = strict_file
 
         ext = file_path.suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
@@ -1311,26 +1337,37 @@ class IngestionPipeline:
         Returns:
             IngestionReport aggregating per-document outcomes.
         """
-        dir_path = directory_path
+        from services.knowledge.path_guard import (
+            iter_confined_files,
+            resolve_workspace_directory,
+        )
+
+        allowed_root, dir_path = resolve_workspace_directory(
+            workspace_id,
+            directory_path,
+            require_relative=False,
+            allow_missing_within_root=True,
+        )
         report = IngestionReport(workspace_id=workspace_id)
 
         if not dir_path.is_dir():
-            logger.warning("Directory not found: %s", directory_path)
+            rel_display = dir_path.relative_to(allowed_root).as_posix()
+            logger.warning("Directory not found in workspace '%s': %s", workspace_id, rel_display)
             report.total_documents = 1
             report.failed_documents = 1
             report.documents.append(
                 DocumentIngestionStatus(
-                    doc_id=dir_path.as_posix(),
-                    uri=dir_path.as_posix(),
+                    doc_id=rel_display,
+                    uri=rel_display,
                     chunks_count=0,
                     status=IngestionStatus.FAILED,
-                    error=f"Directory not found: {directory_path}",
+                    error=f"Directory not found: '{rel_display}'.",
                 )
             )
             return report
 
-        # Collect and sort all files (including nested subdirectories)
-        candidate_files = sorted([f for f in dir_path.rglob("*") if f.is_file()])
+        # Collect and sort all confined files (skipping escaping symlinks)
+        candidate_files = iter_confined_files(dir_path, allowed_root, recursive=True)
 
         report.total_documents = len(candidate_files)
         for f in candidate_files:

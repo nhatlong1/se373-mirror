@@ -191,8 +191,13 @@ def test_edit_document_returns_202_accepted(
 def test_ingest_directory_returns_202_accepted(
     client_actor: str | None,
     mock_knowledge_service: MagicMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify POST /documents/ingest-directory returns 202 Accepted and attributes action to owner.username."""
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    (tmp_path / "test-workspace" / "docs").mkdir(parents=True)
+
     op_id = f"op-{uuid4().hex[:8]}"
     handle = OperationHandle(
         op_id=op_id,
@@ -209,7 +214,7 @@ def test_ingest_directory_returns_202_accepted(
 
     headers = {HEADER_WORKSPACE_ID: "test-workspace"}
     payload: dict[str, object] = {
-        "dir_path": "/var/data/docs",
+        "dir_path": "docs",
         "recursive": True,
     }
     if client_actor is not None:
@@ -229,7 +234,7 @@ def test_ingest_directory_returns_202_accepted(
 
     mock_knowledge_service.ingest_directory.assert_awaited_once_with(
         workspace_id="test-workspace",
-        dir_path="/var/data/docs",
+        dir_path="docs",
         actor="test_owner",
         recursive=True,
     )
