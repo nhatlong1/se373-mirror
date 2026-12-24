@@ -10,14 +10,33 @@ interface WidgetLauncherProps {
   /** Ẩn đi khi khung chat đang mở */
   isHidden?: boolean;
   buttonRef?: React.Ref<HTMLButtonElement>;
+  /** Số phản hồi mới nhận được khi khung chat đang thu gọn */
+  unreadCount?: number;
+  /** Có phản hồi đang chờ nhân viên duyệt */
+  hasPendingReviews?: boolean;
 }
 
 /**
- * Floating launcher: a solid tenant-accent disc with a small online marker.
+ * Floating launcher: a solid tenant-accent disc with a small online marker,
+ * an amber waiting dot when staff review is pending, or a numeric badge for unread replies.
  * The label uses the native `title` tooltip because any HTML tooltip above the
  * disc would be clipped by the collapsed iframe boundary.
  */
-export function WidgetLauncher({ onClick, isHidden = false, buttonRef }: WidgetLauncherProps) {
+export function WidgetLauncher({
+  onClick,
+  isHidden = false,
+  buttonRef,
+  unreadCount = 0,
+  hasPendingReviews = false,
+}: WidgetLauncherProps) {
+  const safeUnread = Math.max(0, Math.floor(unreadCount));
+  const accessibleLabel =
+    safeUnread > 0
+      ? `${UI_TEXT.OPEN_CHAT} (${safeUnread} ${UI_TEXT.UNREAD_MESSAGES_SUFFIX})`
+      : hasPendingReviews
+        ? `${UI_TEXT.OPEN_CHAT} (${UI_TEXT.PENDING_REVIEW_LAUNCHER_STATUS})`
+        : UI_TEXT.OPEN_CHAT;
+
   return (
     <div
       className={cn("relative", isHidden && "pointer-events-none")}
@@ -28,8 +47,8 @@ export function WidgetLauncher({ onClick, isHidden = false, buttonRef }: WidgetL
         ref={buttonRef}
         type="button"
         onClick={onClick}
-        aria-label={UI_TEXT.OPEN_CHAT}
-        title={UI_TEXT.OPEN_CHAT}
+        aria-label={accessibleLabel}
+        title={accessibleLabel}
         className={cn(
           "relative flex h-14 w-14 cursor-pointer items-center justify-center rounded-full",
           "bg-[var(--widget-accent)] text-white",
@@ -44,10 +63,27 @@ export function WidgetLauncher({ onClick, isHidden = false, buttonRef }: WidgetL
       >
         <MessageCircle className="h-6 w-6 text-white" strokeWidth={1.8} aria-hidden="true" />
 
-        <span
-          className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--w-bg)] bg-emerald-400 shadow-sm"
-          aria-hidden="true"
-        />
+        {safeUnread > 0 ? (
+          <span
+            data-testid="launcher-unread-badge"
+            className="absolute -right-0.5 -top-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full border-2 border-[var(--w-bg)] bg-rose-600 px-1 text-[11px] font-bold leading-none tabular-nums text-white shadow-sm"
+            aria-hidden="true"
+          >
+            {safeUnread > 99 ? "99+" : safeUnread}
+          </span>
+        ) : hasPendingReviews ? (
+          <span
+            data-testid="launcher-pending-indicator"
+            className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--w-bg)] bg-amber-400 shadow-sm motion-safe:animate-pulse"
+            aria-hidden="true"
+          />
+        ) : (
+          <span
+            data-testid="launcher-online-indicator"
+            className="absolute right-0.5 top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--w-bg)] bg-emerald-400 shadow-sm"
+            aria-hidden="true"
+          />
+        )}
       </button>
     </div>
   );

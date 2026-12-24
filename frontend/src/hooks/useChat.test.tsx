@@ -1,0 +1,491 @@
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CHAT_CONSTANTS } from "@/config/constants";
+import { chatService } from "@/services/chatService";
+import { loadChatSession, saveChatSession } from "@/services/chatStorage";
+import { useChat } from "./useChat";
+
+const WORKSPACE_ID = "moc-mien-florist";
+const STORAGE_KEY = `bizcare:chat:${WORKSPACE_ID}`;
+
+function createWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return function Wrapper({ children }: { children: React.ReactNode }) {
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  };
+}
+
+describe("useChat pending review persistence, mount polling, and unread tracking", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.spyOn(chatService, "registerWidgetBootstrap").mockImplementation(() => {});
+    vi.spyOn(chatService, "getWidgetSession").mockReturnValue({
+      workspaceId: WORKSPACE_ID,
+      sessionId: "sess-restored",
+      token: "tok-123",
+    });
+    vi.spyOn(chatService, "onWidgetSessionChange").mockReturnValue(() => {});
+    vi.spyOn(chatService, "bootstrapWidgetSession").mockResolvedValue(null);
+    vi.spyOn(chatService, "fetchNotifications").mockResolvedValue([]);
+    vi.spyOn(chatService, "fetchUpdates").mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("rehydrates pendingReviews and unreadCount from localStorage and runs a one-shot mount check", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        sessionId: "sess-restored",
+        messages: [
+          {
+            id: "m1",
+            sender: "agent",
+            text: "Đang chờ nhân viên duyệt",
+            timestamp: "2026-12-23T10:00:00.000Z",
+          },
+        ],
+        isOpen: false,
+        savedAt: Date.now(),
+        pendingReviews: ["rev-1"],
+        unreadCount: 1,
+      })
+    );
+
+    const fetchUpdatesSpy = vi.spyOn(chatService, "fetchUpdates").mockResolvedValueOnce([
+      {
+        review_id: "rev-1",
+        status: "approved",
+        reply: "Đơn của anh/chị đã được đổi sang size L ạ.",
+        timestamp: "2026-12-23T10:05:00.000Z",
+      },
+    ]);
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(fetchUpdatesSpy).toHaveBeenCalledWith(WORKSPACE_ID, "sess-restored");
+      expect(result.current.messages).toHaveLength(2);
+    });
+
+    expect(result.current.messages[1].text).toBe("Đơn của anh/chị đã được đổi sang size L ạ.");
+    expect(result.current.pendingReviews).toEqual([]);
+    // 1 restored unread + 1 new approved reply while minimized
+    expect(result.current.unreadCount).toBe(2);
+
+    // Opening chat resets unreadCount to 0 and persists it
+    act(() => {
+      result.current.openChat();
+    });
+    expect(result.current.isOpen).toBe(true);
+    expect(result.current.unreadCount).toBe(0);
+
+    await waitFor(() => {
+      const stored = loadChatSession(WORKSPACE_ID);
+      expect(stored?.unreadCount).toBe(0);
+      expect(stored?.pendingReviews).toEqual([]);
+    });
+  });
+
+  it("fetches already-decided staff replies on mount for pre-release sessions lacking pendingReviews", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        sessionId: "sess-restored",
+        messages: [
+          {
+            id: "m-legacy",
+            sender: "user",
+            text: "Cho mình hỏi đơn hàng",
+            timestamp: "2026-12-23T09:00:00.000Z",
+          },
+        ],
+        isOpen: true,
+        savedAt: Date.now(),
+      })
+    );
+
+    const fetchUpdatesSpy = vi.spyOn(chatService, "fetchUpdates").mockResolvedValueOnce([
+      {
+        review_id: "rev-legacy",
+        status: "approved",
+        reply: "Nhân viên đã xác nhận đơn hàng cho anh/chị.",
+        timestamp: "2026-12-23T09:02:00.000Z",
+      },
+    ]);
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(fetchUpdatesSpy).toHaveBeenCalledTimes(1);
+      expect(result.current.messages).toHaveLength(2);
+    });
+
+    expect(result.current.messages[1].text).toBe("Nhân viên đã xác nhận đơn hàng cho anh/chị.");
+    // Widget is open, so unreadCount stays 0
+    expect(result.current.unreadCount).toBe(0);
+  });
+
+  it("polls on interval while pendingReviews is non-empty and increments unreadCount when minimized", async () => {
+    vi.useFakeTimers();
+
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        sessionId: "sess-restored",
+        messages: [
+          {
+            id: "m1",
+            sender: "agent",
+            text: "Đang chờ nhân viên duyệt",
+            timestamp: "2026-12-23T10:00:00.000Z",
+          },
+        ],
+        isOpen: false,
+        savedAt: Date.now(),
+        pendingReviews: ["rev-2"],
+        unreadCount: 0,
+      })
+    );
+
+    const fetchUpdatesSpy = vi
+      .spyOn(chatService, "fetchUpdates")
+      .mockResolvedValueOnce([]) // one-shot mount check: not decided yet
+      .mockResolvedValueOnce([
+        {
+          review_id: "rev-2",
+          status: "approved",
+          reply: "Phản hồi sau khi nhân viên duyệt.",
+          timestamp: "2026-12-23T10:06:00.000Z",
+        },
+      ]);
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    // Flush mount effects & one-shot check
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fetchUpdatesSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.pendingReviews).toEqual(["rev-2"]);
+    expect(result.current.unreadCount).toBe(0);
+
+    // Advance one polling interval
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_CONSTANTS.REVIEW_POLL_INTERVAL_MS);
+    });
+
+    expect(fetchUpdatesSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.pendingReviews).toEqual([]);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.messages[result.current.messages.length - 1].text).toBe(
+      "Phản hồi sau khi nhân viên duyệt."
+    );
+  });
+
+  it("increments unreadCount when ticket notifications arrive while minimized", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        sessionId: "sess-restored",
+        messages: [
+          {
+            id: "m1",
+            sender: "agent",
+            text: "Xin chào",
+            timestamp: "2026-12-23T10:00:00.000Z",
+          },
+        ],
+        isOpen: false,
+        savedAt: Date.now(),
+        pendingReviews: [],
+        unreadCount: 0,
+      })
+    );
+
+    vi.spyOn(chatService, "fetchNotifications").mockResolvedValueOnce([
+      {
+        notification_id: "note-1",
+        ticket_id: "TK-1",
+        text: "Phiếu hỗ trợ của anh/chị đang được xử lý.",
+        created_at: "2026-12-23T10:07:00.000Z",
+      },
+    ]);
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(result.current.messages).toHaveLength(2);
+    });
+    expect(result.current.unreadCount).toBe(1);
+  });
+
+  it("clears pendingReviews and unreadCount in both state and localStorage on startNewChat", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        sessionId: "sess-restored",
+        messages: [
+          {
+            id: "m1",
+            sender: "agent",
+            text: "Đang chờ duyệt",
+            timestamp: "2026-12-23T10:00:00.000Z",
+          },
+        ],
+        isOpen: false,
+        savedAt: Date.now(),
+        pendingReviews: ["rev-stale-1", "rev-stale-2"],
+        unreadCount: 4,
+      })
+    );
+
+    const { result } = renderHook(() => useChat({ workspaceId: WORKSPACE_ID }), {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(result.current.isReady).toBe(true);
+      expect(result.current.pendingReviews).toEqual(["rev-stale-1", "rev-stale-2"]);
+      expect(result.current.unreadCount).toBe(4);
+    });
+
+    act(() => {
+      result.current.startNewChat();
+    });
+
+    expect(result.current.pendingReviews).toEqual([]);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.sessionId).not.toBe("sess-restored");
+
+    const stored = loadChatSession(WORKSPACE_ID);
+    expect(stored?.sessionId).toBe(result.current.sessionId);
+    expect(stored?.pendingReviews).toEqual([]);
+    expect(stored?.unreadCount).toBe(0);
+  });
+});
+
+describe("useChat delivery status, retry, and confirmation recovery", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.restoreAllMocks();
+    vi.spyOn(chatService, "fetchNotifications").mockResolvedValue([]);
+    vi.spyOn(chatService, "bootstrapWidgetSession").mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("marks failed user message as error, appends error notice, and retries cleanly on retryMessage", async () => {
+    const sendSpy = vi
+      .spyOn(chatService, "sendMessage")
+      .mockRejectedValueOnce(new Error("Network down"))
+      .mockResolvedValueOnce({
+        reply: "Dạ, đơn hàng DH001 đang giao ạ.",
+        timestamp: "2026-12-23T10:05:00Z",
+      });
+
+    const { result } = renderHook(
+      () => useChat({ workspaceId: "moc-mien-florist" }),
+      { wrapper: createWrapper() }
+    );
+
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+
+    act(() => {
+      result.current.sendMessage("Kiểm tra đơn DH001");
+    });
+
+    await waitFor(() => {
+      const failedUser = result.current.messages.find(
+        (m) => m.sender === "user" && m.text === "Kiểm tra đơn DH001"
+      );
+      expect(failedUser?.status).toBe("error");
+    });
+
+    const failedUser = result.current.messages.find(
+      (m) => m.sender === "user" && m.status === "error"
+    )!;
+    const errorNotice = result.current.messages.find(
+      (m) => m.sender === "system" && m.variant === "error"
+    );
+    expect(errorNotice).toBeDefined();
+    expect(errorNotice?.relatedMessageId).toBe(failedUser.id);
+
+    // Retry removes the failed bubble + error notice and re-submits the original text
+    act(() => {
+      result.current.retryMessage(failedUser.id);
+    });
+
+    await waitFor(() => {
+      expect(
+        result.current.messages.some((m) => m.text === "Dạ, đơn hàng DH001 đang giao ạ.")
+      ).toBe(true);
+    });
+
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+    expect(sendSpy.mock.calls[1][0].message).toBe("Kiểm tra đơn DH001");
+
+    // Old failed user message and error notice were removed; retried message is marked sent
+    expect(result.current.messages.some((m) => m.id === failedUser.id)).toBe(false);
+    expect(result.current.messages.some((m) => m.sender === "system" && m.variant === "error")).toBe(
+      false
+    );
+    const sentUser = result.current.messages.find(
+      (m) => m.sender === "user" && m.text === "Kiểm tra đơn DH001"
+    );
+    expect(sentUser?.status).toBe("sent");
+  });
+
+  it("keeps awaiting_confirmation true when confirmation send fails, and clears it only on success", async () => {
+    vi.spyOn(chatService, "sendMessage")
+      .mockResolvedValueOnce({
+        reply: "Anh/chị xác nhận hủy lịch BKS001 nhé?",
+        timestamp: "2026-12-23T10:10:00Z",
+        awaiting_confirmation: true,
+        confirmation_actions: ["Đồng ý", "Không đồng ý"],
+      })
+      .mockRejectedValueOnce(new Error("Temporary outage"))
+      .mockResolvedValueOnce({
+        reply: "Em đã hủy lịch BKS001 giúp anh/chị rồi ạ.",
+        timestamp: "2026-12-23T10:11:00Z",
+      });
+
+    const { result } = renderHook(
+      () => useChat({ workspaceId: "moc-mien-florist" }),
+      { wrapper: createWrapper() }
+    );
+
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+
+    // Step 1: Agent asks for confirmation
+    act(() => {
+      result.current.sendMessage("Hủy lịch BKS001");
+    });
+
+    await waitFor(() => {
+      expect(
+        result.current.messages.some((m) => m.awaiting_confirmation === true)
+      ).toBe(true);
+    });
+
+    // Step 2: Customer clicks "Đồng ý", network fails -> awaiting_confirmation must remain true
+    act(() => {
+      result.current.sendMessage("Đồng ý");
+    });
+
+    await waitFor(() => {
+      expect(
+        result.current.messages.some((m) => m.sender === "system" && m.variant === "error")
+      ).toBe(true);
+    });
+
+    const confirmAgentMsgAfterError = result.current.messages.find(
+      (m) => m.sender === "agent" && m.text.includes("xác nhận hủy lịch")
+    );
+    expect(confirmAgentMsgAfterError?.awaiting_confirmation).toBe(true);
+
+    // Step 3: Customer clicks "Đồng ý" again, request succeeds -> awaiting_confirmation clears
+    act(() => {
+      result.current.sendMessage("Đồng ý");
+    });
+
+    await waitFor(() => {
+      expect(
+        result.current.messages.some((m) => m.text.includes("Em đã hủy lịch BKS001"))
+      ).toBe(true);
+    });
+
+    const confirmAgentMsgAfterSuccess = result.current.messages.find(
+      (m) => m.sender === "agent" && m.text.includes("xác nhận hủy lịch")
+    );
+    expect(confirmAgentMsgAfterSuccess?.awaiting_confirmation).toBe(false);
+  });
+
+  it("clears sending status without error and appends info notice when user clicks Stop", async () => {
+    vi.spyOn(chatService, "sendMessage").mockImplementation(
+      (_payload, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        })
+    );
+
+    const { result } = renderHook(
+      () => useChat({ workspaceId: "moc-mien-florist" }),
+      { wrapper: createWrapper() }
+    );
+
+    await waitFor(() => expect(result.current.isReady).toBe(true));
+
+    act(() => {
+      result.current.sendMessage("Câu hỏi đang chờ");
+    });
+
+    await waitFor(() => {
+      const sendingMsg = result.current.messages.find((m) => m.text === "Câu hỏi đang chờ");
+      expect(sendingMsg?.status).toBe("sending");
+    });
+
+    act(() => {
+      result.current.interruptAnswer();
+    });
+
+    await waitFor(() => {
+      const stopNotice = result.current.messages.find(
+        (m) => m.sender === "system" && m.text === "Đã dừng trả lời."
+      );
+      expect(stopNotice?.variant).toBe("info");
+    });
+
+    const userMsg = result.current.messages.find((m) => m.text === "Câu hỏi đang chờ");
+    expect(userMsg?.status).toBeUndefined();
+    expect(
+      result.current.messages.some((m) => m.sender === "system" && m.variant === "error")
+    ).toBe(false);
+  });
+
+  it("converts persisted sending messages to error status on localStorage hydrate", () => {
+    saveChatSession("moc-mien-florist", {
+      sessionId: "sess-reload",
+      isOpen: true,
+      messages: [
+        {
+          id: "u-stuck",
+          sender: "user",
+          text: "Tin nhắn bị reload giữa chừng",
+          timestamp: "2026-12-23T10:00:00Z",
+          status: "sending",
+        },
+      ],
+    });
+
+    const restored = loadChatSession("moc-mien-florist");
+    expect(restored?.messages[0].status).toBe("error");
+  });
+});

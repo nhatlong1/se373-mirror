@@ -12,7 +12,11 @@ import { cn } from "@/utils";
 interface StateActionControlsProps {
   currentStatus: TicketStatus;
   isSubmitting: boolean;
-  onTransition: (targetStatus: TicketStatus, note: string, notifyCustomer: boolean) => Promise<void>;
+  onTransition: (
+    targetStatus: TicketStatus,
+    note: string,
+    notifyCustomer: boolean
+  ) => Promise<boolean>;
 }
 
 interface ActionConfig {
@@ -65,9 +69,11 @@ export function StateActionControls({
 
   const handleExecute = async () => {
     if (!selectedTarget) return;
-    await onTransition(selectedTarget, note, notifyCustomer);
-    setNote("");
-    setSelectedTarget(null);
+    const succeeded = await onTransition(selectedTarget, note, notifyCustomer);
+    if (succeeded) {
+      setNote("");
+      setSelectedTarget(null);
+    }
   };
 
   return (

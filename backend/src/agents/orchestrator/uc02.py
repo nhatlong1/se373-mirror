@@ -28,7 +28,7 @@ from langchain_core.runnables import RunnableConfig
 from observability.middleware import supports_kwarg
 from services.knowledge.citation import CitationVerifier, dedupe_citations
 
-logger = logging.getLogger("bizcare.orchestrator.uc02")
+logger = logging.getLogger(__name__)
 
 NO_INFO_REPLY = (
     "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "

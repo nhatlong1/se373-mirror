@@ -26,7 +26,35 @@ from security.pii_mask import (
 
 PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile"]
 
-_logger = logging.getLogger("bizcare.security.hook")
+# Structured trace identifiers that must never be corrupted into [TÀI KHOẢN]/[CCCD]
+# when sanitizing trace payloads for persistence.
+TRACE_STRUCTURED_ALLOWLIST_KEYS: frozenset[str] = frozenset(
+    {
+        "review_id",
+        "run_id",
+        "workspace_id",
+        "conversation_id",
+        "order_id",
+        "order_code",
+        "booking_id",
+        "booking_code",
+        "ticket_id",
+        "action_id",
+        "tool_call_id",
+        "proposed_run_id",
+        "decided_run_id",
+        "doc_id",
+        "slot_id",
+        "branch_id",
+        "location_id",
+        "service_id",
+        "zone_id",
+        "product_code",
+        "sku",
+    }
+)
+
+_logger = logging.getLogger(__name__)
 
 
 def mask_profile_value(value: Any) -> Any:
@@ -116,17 +144,20 @@ class PiiSecurityHook:
                 return cleaned
 
         normalize_placeholders = target == "trace"
+        preserve_structured_keys = TRACE_STRUCTURED_ALLOWLIST_KEYS if target == "trace" else None
         if isinstance(payload, str):
             return mask_text_comprehensive(
                 payload,
                 workspace_id=workspace_id,
                 normalize_placeholders=normalize_placeholders,
+                preserve_structured_keys=preserve_structured_keys,
             )
 
         return mask_sensitive_payload(
             payload,
             workspace_id=workspace_id,
             normalize_placeholders=normalize_placeholders,
+            preserve_structured_keys=preserve_structured_keys,
         )
 
     @property

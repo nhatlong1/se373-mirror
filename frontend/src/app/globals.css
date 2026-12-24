@@ -192,6 +192,10 @@ body {
   --w-reject-hover-ink: #B52E27;
   --w-reject-hover-border: #B52E27;
   --w-error-ink: #BE123C;
+  --w-pending-bg: #FEF7E6;
+  --w-pending-border: #F5E3B8;
+  --w-pending-ink: #8A5A14;
+  --w-pending-icon: #B4781A;
 }
 
 .bizcare-widget[data-widget-theme="dark"] {
@@ -240,6 +244,10 @@ body {
   --w-reject-hover-ink: #F87171;
   --w-reject-hover-border: #EF4444;
   --w-error-ink: #FCA5A5;
+  --w-pending-bg: rgba(245, 158, 11, 0.14);
+  --w-pending-border: rgba(245, 158, 11, 0.28);
+  --w-pending-ink: #FCD34D;
+  --w-pending-icon: #FBBF24;
 }
 
 .bizcare-widget ::-webkit-scrollbar {

@@ -1,8 +1,8 @@
 "use client";
 import { X } from "lucide-react";
 
-import React, { useId, useState } from "react";
-import { User, WorkspaceInfo, UserRole } from "@/types/auth";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { User, WorkspaceInfo } from "@/types/auth";
 import { authService } from "@/services/authService";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 import { Button } from "@/components/ui/Button";
@@ -16,15 +16,19 @@ import {
   getSlidingTabPanelId,
 } from "@/components/ui/SlidingTabs";
 import { UI_LABELS } from "@/config/constants";
+import { getUserRoleLabel } from "@/config/portalLabels";
 import {
   DEMO_ACCOUNTS,
   getDemoAccountPassword,
   isDemoAccountsEnabled,
 } from "@/config/demoAccounts";
 
+export type AuthTab = "login" | "register" | "create_ws";
+
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: AuthTab;
   currentUser: User | null;
   workspaces: WorkspaceInfo[];
   activeWorkspaceId: string;
@@ -32,8 +36,6 @@ interface AuthModalProps {
   onWorkspaceChange: (wsId: string) => void;
   onLogout: () => void | Promise<void>;
 }
-
-type AuthTab = "login" | "register" | "create_ws";
 
 const FIELD =
   "w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-mute " +
@@ -67,16 +69,29 @@ function slugifyWorkspaceName(name: string): string {
   return parts.join("-").slice(0, 54);
 }
 
+function resolveEffectiveTab(
+  requested: AuthTab | undefined,
+  currentUser: User | null
+): AuthTab {
+  const target = requested ?? "login";
+  const canCreateWs = Boolean(currentUser && currentUser.role === "owner");
+  return target === "create_ws" && !canCreateWs ? "login" : target;
+}
+
 export function AuthModal({
   isOpen,
   onClose,
+  initialTab,
   currentUser,
   onAuthSuccess,
   onWorkspaceChange,
   onLogout,
 }: AuthModalProps) {
   const tabsIdPrefix = useId();
-  const [tab, setTab] = useState<AuthTab>("login");
+  const [tab, setTab] = useState<AuthTab>(() =>
+    resolveEffectiveTab(initialTab, currentUser)
+  );
+  const prevIsOpenRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -90,7 +105,6 @@ export function AuthModal({
   const [regUsername, setRegUsername] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
-  const [regRole, setRegRole] = useState<UserRole>("owner");
   const [regFullName, setRegFullName] = useState("");
   const [regWsName, setRegWsName] = useState("");
   const [regWsId, setRegWsId] = useState("");
@@ -102,6 +116,15 @@ export function AuthModal({
   const [newWsIdEdited, setNewWsIdEdited] = useState(false);
   const [newWsGreeting, setNewWsGreeting] = useState("");
   const [newWsHotline, setNewWsHotline] = useState("");
+
+  useEffect(() => {
+    const becameOpen = isOpen && !prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+    if (!becameOpen) return;
+    setTab(resolveEffectiveTab(initialTab, currentUser));
+    setError(null);
+    setSuccessMsg(null);
+  }, [isOpen, initialTab, currentUser]);
 
   if (!isOpen) return null;
 
@@ -127,7 +150,7 @@ export function AuthModal({
         throw new Error("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.");
       }
       const res = await authService.login(loginUsername, loginPassword);
-      setSuccessMsg(`Đăng nhập thành công với vai trò: ${res.user.role.toUpperCase()}`);
+      setSuccessMsg(`Đăng nhập thành công với vai trò: ${getUserRoleLabel(res.user.role)}`);
       onAuthSuccess(res.user, res.workspaces);
       setTimeout(() => {
         onClose();
@@ -155,12 +178,12 @@ export function AuthModal({
         regUsername,
         regEmail,
         regPassword,
-        regRole,
+        "owner",
         regFullName,
         regWsName || undefined,
         regWsId || undefined
       );
-      setSuccessMsg(`Đăng ký tài khoản thành công! Quyền: ${res.user.role}`);
+      setSuccessMsg(`Đăng ký tài khoản thành công! Vai trò: ${getUserRoleLabel(res.user.role)}`);
       onAuthSuccess(res.user, res.workspaces);
       setTimeout(() => {
         onClose();
@@ -183,7 +206,7 @@ export function AuthModal({
         throw new Error("Tên workspace không được để trống.");
       }
       if (slug.length < 3 || slug.length > 60) {
-        throw new Error("Mã workspace (slug) phải dài 3-60 ký tự chữ thường, số hoặc dấu gạch ngang.");
+        throw new Error("Mã định danh doanh nghiệp phải dài 3-60 ký tự chữ thường, số hoặc dấu gạch ngang.");
       }
       const newWs = await authService.createWorkspace(
         slug,
@@ -289,8 +312,8 @@ export function AuthModal({
                 <p className="truncate font-semibold text-ink">
                   {currentUser.full_name || currentUser.username}
                 </p>
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-accent-ink">
-                  {currentUser.role}
+                <span className="text-[10px] font-semibold tracking-wide text-accent-ink">
+                  {getUserRoleLabel(currentUser.role)}
                 </span>
               </div>
             </div>
@@ -381,7 +404,7 @@ export function AuthModal({
                         </div>
                       </div>
                       <span className="shrink-0 rounded-full border border-edgeHair bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-soft">
-                        {acc.role === "owner" ? "Owner" : "Staff"}
+                        {getUserRoleLabel(acc.role)}
                       </span>
                     </button>
                   ))}
@@ -394,36 +417,23 @@ export function AuthModal({
         {/* Tab 2: Register */}
         {tab === "register" && (
           <form onSubmit={handleRegister} className="space-y-3 text-sm">
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                  Tên đăng nhập
-                </label>
-                <input
-                  id="portal-reg-username"
-                  type="text"
-                  value={regUsername}
-                  onChange={(e) => setRegUsername(e.target.value)}
-                  placeholder="new_owner"
-                  className={`${FIELD} text-xs`}
-                  required
-                />
-              </div>
-              <div>
-                <label htmlFor="portal-reg-role" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                  Vai trò (RBAC)
-                </label>
-                <select
-                  id="portal-reg-role"
-                  value={regRole}
-                  onChange={(e) => setRegRole(e.target.value as UserRole)}
-                  className={`${FIELD} cursor-pointer px-2 py-1.5 text-xs`}
-                >
-                  <option value="owner">Chủ doanh nghiệp (Owner)</option>
-                  <option value="staff">Nhân viên CSKH (Staff)</option>
-                  <option value="customer">Khách hàng (Customer)</option>
-                </select>
-              </div>
+            <p className="rounded-lg border border-edgeHair bg-surface-subtle px-3 py-2 text-[11px] leading-relaxed text-ink-soft">
+              Đăng ký tại đây tạo tài khoản <strong className="font-semibold text-ink">Chủ doanh nghiệp</strong>. Tài khoản nhân viên CSKH được tạo trong mục <strong className="font-semibold text-ink">Nhân viên</strong> sau khi đăng nhập.
+            </p>
+
+            <div>
+              <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                Tên đăng nhập
+              </label>
+              <input
+                id="portal-reg-username"
+                type="text"
+                value={regUsername}
+                onChange={(e) => setRegUsername(e.target.value)}
+                placeholder="new_owner"
+                className={`${FIELD} px-3 py-1.5 text-xs`}
+                required
+              />
             </div>
 
             <div>
@@ -470,47 +480,43 @@ export function AuthModal({
               />
             </div>
 
-            {regRole === "owner" && (
-              <div className="space-y-2 border-t border-edgeHair pt-1">
-                <div>
-                  <label htmlFor="portal-reg-ws-name" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                    Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
-                  </label>
-                  <input
-                    id="portal-reg-ws-name"
-                    type="text"
-                    value={regWsName}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setRegWsName(val);
-                      if (!regWsIdEdited) {
-                        setRegWsId(slugifyWorkspaceName(val));
-                      }
-                    }}
-                    placeholder="VD: Tiệm Cà Phê Mùa Thu"
-                    className={`${FIELD} px-3 py-1.5 text-xs`}
-                  />
-                </div>
-                {regWsName.trim().length > 0 && (
-                  <div>
-                    <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                      Mã Workspace (Slug)
-                    </label>
-                    <input
-                      id="portal-reg-ws-id"
-                      type="text"
-                      value={regWsId}
-                      onChange={(e) => {
-                        setRegWsIdEdited(true);
-                        setRegWsId(e.target.value);
-                      }}
-                      placeholder="tiem-ca-phe-mua-thu"
-                      className={`${FIELD} px-3 py-1.5 font-mono text-xs`}
-                    />
-                  </div>
-                )}
+            <div className="space-y-2 border-t border-edgeHair pt-1">
+              <div>
+                <label htmlFor="portal-reg-ws-name" className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                  Tên Doanh nghiệp / Cửa hàng ban đầu (tùy chọn)
+                </label>
+                <input
+                  id="portal-reg-ws-name"
+                  type="text"
+                  value={regWsName}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRegWsName(val);
+                    if (!regWsIdEdited) {
+                      setRegWsId(slugifyWorkspaceName(val));
+                    }
+                  }}
+                  placeholder="VD: Tiệm Cà Phê Mùa Thu"
+                  className={`${FIELD} px-3 py-1.5 text-xs`}
+                />
               </div>
-            )}
+              <div>
+                <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                  Mã định danh doanh nghiệp
+                </label>
+                <input
+                  id="portal-reg-ws-id"
+                  type="text"
+                  value={regWsId}
+                  onChange={(e) => {
+                    setRegWsIdEdited(true);
+                    setRegWsId(e.target.value);
+                  }}
+                  placeholder="tiem-ca-phe-mua-thu"
+                  className={`${FIELD} px-3 py-1.5 font-mono text-xs`}
+                />
+              </div>
+            </div>
 
             <div className="pt-2">
               <Button type="submit" className="w-full" disabled={loading}>
@@ -545,7 +551,7 @@ export function AuthModal({
             </div>
             <div>
               <label htmlFor="portal-new-ws-id" className="mb-1 block text-xs font-semibold text-ink-soft">
-                Mã Workspace (Slug chữ thường &amp; gạch ngang) *
+                Mã định danh doanh nghiệp (chữ thường &amp; gạch ngang) *
               </label>
               <input
                 id="portal-new-ws-id"

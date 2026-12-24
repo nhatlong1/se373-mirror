@@ -46,7 +46,7 @@ from schemas.db_schema import (
 from security.consent import get_audit_dir
 from security.hook import mask_for_profile
 
-logger = logging.getLogger("bizcare.memory.customer_profile")
+logger = logging.getLogger(__name__)
 
 # SQLite transport policy of this store; not a product knob.
 DEFAULT_DB_TIMEOUT = 5.0
@@ -272,8 +272,12 @@ class CustomerProfileStore:
         now_dt = datetime.datetime.now(datetime.UTC)
         sanitized_data["updated_at"] = now_dt.isoformat()
 
-        # Resolve retention days
-        retention_days = profile.retention_days or get_workspace_profile_retention_days(workspace_id)
+        # Resolve retention days: explicit override > workspace config > default 30 days
+        retention_days = (
+            profile.retention_days
+            if profile.retention_days is not None
+            else (get_workspace_profile_retention_days(workspace_id) or DEFAULT_PROFILE_RETENTION_DAYS)
+        )
         sanitized_data["retention_days"] = retention_days
 
         # Expiration is strictly calculated from last interaction + retention

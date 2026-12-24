@@ -21,7 +21,7 @@ from observability.trace_writer import (
 )
 from security.hook import mask_for_trace
 
-logger = logging.getLogger("bizcare.observability.tracer")
+logger = logging.getLogger(__name__)
 
 
 def sanitize_trace_payload(payload: Any, *, workspace_id: str | None = None) -> Any:
@@ -623,12 +623,8 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
         self.end_time = time.perf_counter()
         self.total_latency_ms = round((self.end_time - self.start_time) * 1000, 2)
 
-        # Default intent classification if missing
-        intent_data = self.intent_classification or {
-            "primary_intent": "general_inquiry",
-            "confidence": 0.90,
-            "route": "answer",
-        }
+        # Record actual intent classification without fabricating a default intent
+        intent_data = self.intent_classification
 
         # Build comprehensive trace payload
         trace_record: dict[str, Any] = {
@@ -696,7 +692,14 @@ class HelpdeskTraceCallbackHandler(BaseCallbackHandler):
                     base_dir=self.base_dir,
                 )
         except Exception as e:  # noqa: BLE001
-            trace_record["storage_error"] = self._sanitize_error(e)
+            sanitized = self._sanitize_error(e)
+            logger.warning(
+                "Failed to persist run trace: workspace_id=%s run_id=%s error=%s",
+                self.workspace_id,
+                self.run_id,
+                sanitized,
+            )
+            trace_record["storage_error"] = sanitized
 
         self.has_finished = True
         self.final_trace = trace_record
@@ -733,6 +736,11 @@ def create_langsmith_tracer(workspace_id: str | None = None) -> Any | None:
 
         project_name = load_agent_config().langsmith_project
         return LangChainTracer(project_name=project_name, client=client)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         # Graceful fallback: do not interrupt execution if LangSmith connection fails
+        logger.warning(
+            "LangSmith tracer initialization failed; falling back to local tracing only: workspace_id=%s error=%s",
+            workspace_id,
+            type(exc).__name__,
+        )
         return None

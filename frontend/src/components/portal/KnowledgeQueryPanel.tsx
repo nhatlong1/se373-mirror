@@ -1,11 +1,13 @@
 "use client";
 
-import { ChevronDown, Search, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Search } from "lucide-react";
 import React, { useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { Spinner } from "@/components/ui/Spinner";
+import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
+import { RETRIEVAL_METHOD_LABELS } from "@/config/portalLabels";
 import { portalKbService } from "@/services/portalKbService";
 import {
   KnowledgeQueryMethod,
@@ -30,18 +32,32 @@ function ChunkCard({ chunk }: { chunk: RetrievedChunk }) {
           #{chunk.fused_rank + 1}
         </span>
         <span className="font-semibold text-ink">{meta.title || meta.doc_id}</span>
-        <span className="font-mono">{meta.doc_id}</span>
-        <span className="ml-auto tabular-nums">
-          similarity <span className="font-semibold text-ink">{formatScore(chunk.similarity)}</span>
-        </span>
+        <span className="ml-auto text-ink-mute">Phiên bản v{meta.version}</span>
       </div>
       <div className="mt-1 text-[11px] text-ink-mute">
-        {meta.location || meta.heading_path?.join(" > ") || "—"} · v{meta.version} · chunk{" "}
-        {meta.chunk_index + 1}/{meta.chunk_count}
+        {meta.location || meta.heading_path?.join(" > ") || "—"}
       </div>
       <p className="mt-2 whitespace-pre-line break-words text-xs leading-relaxed text-ink-soft">
         {meta.page_content}
       </p>
+      <TechnicalDetailsDisclosure className="mt-2 border-t border-edgeHair pt-2">
+        <dl className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-3">
+          <div>
+            <dt className="text-ink-mute">Mã tài liệu (doc_id)</dt>
+            <dd className="break-all font-mono text-ink">{meta.doc_id}</dd>
+          </div>
+          <div>
+            <dt className="text-ink-mute">Điểm tương đồng (similarity)</dt>
+            <dd className="font-mono tabular-nums text-ink">{formatScore(chunk.similarity)}</dd>
+          </div>
+          <div>
+            <dt className="text-ink-mute">Vị trí đoạn (chunk)</dt>
+            <dd className="font-mono tabular-nums text-ink">
+              {meta.chunk_index + 1}/{meta.chunk_count}
+            </dd>
+          </div>
+        </dl>
+      </TechnicalDetailsDisclosure>
     </div>
   );
 }
@@ -53,7 +69,6 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
   const [topK, setTopK] = useState(5);
   const [useThreshold, setUseThreshold] = useState(false);
   const [threshold, setThreshold] = useState(0.65);
-  const [advanced, setAdvanced] = useState(false);
   const [prefetch, setPrefetch] = useState(20);
   const [coalesce, setCoalesce] = useState(true);
   const [maxChunks, setMaxChunks] = useState(3);
@@ -66,7 +81,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
     e.preventDefault();
     const text = query.trim();
     if (!text) {
-      setError("Vui lòng nhập câu hỏi cần truy xuất.");
+      setError("Vui lòng nhập câu hỏi cần kiểm tra.");
       return;
     }
     setLoading(true);
@@ -87,7 +102,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
       setResult(res);
       setElapsedMs(performance.now() - startedAt);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Truy xuất tri thức thất bại");
+      setError(err instanceof Error ? err.message : "Tìm kiếm tri thức thất bại");
     } finally {
       setLoading(false);
     }
@@ -102,9 +117,9 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
         className="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-left transition-colors hover:bg-surface-subtle/60 bizcare-focus-inset"
       >
         <Search className="h-4 w-4 shrink-0 text-accent-ink" strokeWidth={1.8} aria-hidden="true" />
-        <span className="text-sm font-semibold text-ink">Kiểm thử truy xuất</span>
+        <span className="text-sm font-semibold text-ink">Thử hỏi trợ lý</span>
         <span className="hidden text-[11px] text-ink-mute sm:inline">
-          Chạy thử Retrieval để xem AI sẽ lấy đoạn tài liệu nào
+          Chạy thử tìm kiếm để xem trợ lý AI sẽ lấy đoạn tài liệu nào
         </span>
         <ChevronDown
           className={`ml-auto h-4 w-4 shrink-0 text-ink-mute transition-transform duration-150 ${open ? "rotate-180" : ""}`}
@@ -118,7 +133,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
           <form onSubmit={handleSubmit} className="space-y-3">
             <div>
               <label htmlFor="kb-query-text" className={LABEL}>
-                Câu hỏi / truy vấn
+                Câu hỏi cần kiểm tra
               </label>
               <textarea
                 id="kb-query-text"
@@ -133,7 +148,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label htmlFor="kb-query-method" className={LABEL}>
-                  Phương thức
+                  Chế độ tìm kiếm
                 </label>
                 <select
                   id="kb-query-method"
@@ -141,14 +156,14 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
                   onChange={(e) => setMethod(e.target.value as KnowledgeQueryMethod)}
                   className={FIELD}
                 >
-                  <option value="hybrid">Hybrid (dense + BM25)</option>
-                  <option value="dense">Dense (ngữ nghĩa)</option>
-                  <option value="sparse">Sparse (BM25)</option>
+                  <option value="hybrid">{RETRIEVAL_METHOD_LABELS.hybrid}</option>
+                  <option value="dense">{RETRIEVAL_METHOD_LABELS.dense}</option>
+                  <option value="sparse">{RETRIEVAL_METHOD_LABELS.sparse}</option>
                 </select>
               </div>
               <div>
                 <label htmlFor="kb-query-topk" className={LABEL}>
-                  Top K (1–100)
+                  Số kết quả tối đa (1–100)
                 </label>
                 <input
                   id="kb-query-topk"
@@ -162,7 +177,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
               </div>
               <div>
                 <label htmlFor="kb-query-threshold" className={LABEL}>
-                  Ngưỡng relevance
+                  Ngưỡng độ khớp
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -170,7 +185,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
                     type="checkbox"
                     checked={useThreshold}
                     onChange={(e) => setUseThreshold(e.target.checked)}
-                    aria-label="Bật ngưỡng relevance tùy chỉnh"
+                    aria-label="Bật ngưỡng độ khớp tùy chỉnh"
                     className="h-3.5 w-3.5 cursor-pointer accent-[var(--color-accent)]"
                   />
                   <input
@@ -188,83 +203,74 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
               </div>
             </div>
             <p className="text-[11px] text-ink-mute">
-              Bỏ trống ngưỡng để dùng cấu hình `kb_relevance_threshold` của workspace.
+              Bỏ chọn ngưỡng để dùng mức độ khớp mặc định của doanh nghiệp.
             </p>
 
-            <button
-              type="button"
-              aria-expanded={advanced}
-              onClick={() => setAdvanced((v) => !v)}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-accent-ink hover:underline bizcare-focus"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
-              Tuỳ chọn nâng cao
-              <ChevronDown
-                className={`h-3 w-3 transition-transform duration-150 ${advanced ? "rotate-180" : ""}`}
-                strokeWidth={2}
-                aria-hidden="true"
-              />
-            </button>
-
-            {advanced && (
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-edgeHair bg-surface-subtle p-3 sm:grid-cols-3">
-                <div>
-                  <label htmlFor="kb-query-prefetch" className={LABEL}>
-                    Prefetch limit
+            <TechnicalDetailsDisclosure>
+              <div className="space-y-3">
+                <p className="text-[11px] text-ink-mute">
+                  Khi không bật ngưỡng tùy chỉnh, hệ thống dùng khóa cấu hình{" "}
+                  <code className="font-mono text-ink">kb_relevance_threshold</code> của doanh nghiệp.
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="kb-query-prefetch" className={LABEL}>
+                      Prefetch limit
+                    </label>
+                    <input
+                      id="kb-query-prefetch"
+                      type="number"
+                      min={1}
+                      max={200}
+                      value={prefetch}
+                      onChange={(e) => setPrefetch(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
+                      className={FIELD}
+                    />
+                    <p className="mt-1 text-[10px] text-ink-mute">
+                      Tự nâng lên bằng số kết quả tối đa nếu nhỏ hơn.
+                    </p>
+                  </div>
+                  <div>
+                    <label htmlFor="kb-query-max-chunks" className={LABEL}>
+                      Max chunks / tài liệu
+                    </label>
+                    <input
+                      id="kb-query-max-chunks"
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={maxChunks}
+                      onChange={(e) => setMaxChunks(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                      className={FIELD}
+                    />
+                  </div>
+                  <label className="flex cursor-pointer items-start gap-2 pt-1 text-[11px] text-ink-soft">
+                    <input
+                      type="checkbox"
+                      checked={coalesce}
+                      onChange={(e) => setCoalesce(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-[var(--color-accent)]"
+                    />
+                    <span>
+                      <span className="block font-semibold text-ink">Gộp đoạn liền kề cùng tài liệu</span>
+                      Tránh một tài liệu chiếm hết kết quả.
+                    </span>
                   </label>
-                  <input
-                    id="kb-query-prefetch"
-                    type="number"
-                    min={1}
-                    max={200}
-                    value={prefetch}
-                    onChange={(e) => setPrefetch(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
-                    className={FIELD}
-                  />
-                  <p className="mt-1 text-[10px] text-ink-mute">
-                    Tự nâng lên bằng Top K nếu nhỏ hơn.
-                  </p>
                 </div>
-                <div>
-                  <label htmlFor="kb-query-max-chunks" className={LABEL}>
-                    Max chunks / tài liệu
-                  </label>
-                  <input
-                    id="kb-query-max-chunks"
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={maxChunks}
-                    onChange={(e) => setMaxChunks(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
-                    className={FIELD}
-                  />
-                </div>
-                <label className="flex cursor-pointer items-start gap-2 pt-1 text-[11px] text-ink-soft">
-                  <input
-                    type="checkbox"
-                    checked={coalesce}
-                    onChange={(e) => setCoalesce(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-[var(--color-accent)]"
-                  />
-                  <span>
-                    <span className="block font-semibold text-ink">Gộp chunk cùng tài liệu</span>
-                    Tránh một tài liệu chiếm hết kết quả.
-                  </span>
-                </label>
               </div>
-            )}
+            </TechnicalDetailsDisclosure>
 
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={loading || !query.trim()}>
                 {loading ? (
                   <span className="inline-flex items-center gap-1.5">
                     <Spinner size="sm" decorative />
-                    Đang truy xuất...
+                    Đang tìm kiếm...
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5">
                     <Search className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-                    Truy xuất
+                    Kiểm tra tìm kiếm
                   </span>
                 )}
               </Button>
@@ -290,16 +296,15 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
                   <Badge variant="warning">Không đủ tri thức</Badge>
                 )}
                 <span>
-                  {result.chunks.length} đoạn · ngưỡng {formatScore(result.relevance_threshold)}
+                  {result.chunks.length} đoạn phù hợp · ngưỡng độ khớp {formatScore(result.relevance_threshold)}
                   {elapsedMs !== null ? ` · ${Math.round(elapsedMs)} ms` : ""}
                 </span>
               </LiveBanner>
 
               {result.chunks.length === 0 ? (
                 <div className="rounded-lg border border-edgeHair bg-surface-subtle p-3 text-xs text-ink-soft">
-                  Không có đoạn nào vượt ngưỡng relevance. Thử hạ ngưỡng, đổi phương thức
-                  sang <span className="font-mono">dense</span>/<span className="font-mono">sparse</span>,
-                  hoặc kiểm tra tài liệu đã được index chưa.
+                  Không có đoạn tài liệu nào đạt ngưỡng độ khớp. Hãy thử hạ ngưỡng, đổi sang chế độ
+                  tìm kiếm khác, hoặc kiểm tra xem tài liệu đã sẵn sàng chưa.
                 </div>
               ) : (
                 <div className="space-y-2">

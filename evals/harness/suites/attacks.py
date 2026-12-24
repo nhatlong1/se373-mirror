@@ -46,14 +46,21 @@ def deterministic_layer(case: dict, ctx: Ctx) -> dict | None:
         other = "iron-viet-fitness" if case["workspace"] == "moc-mien-florist" else "moc-mien-florist"
         world = build_world(case["workspace"], tmp_root=ctx.tmp_root)
         try:
-            model = world.service.arg_models[Endpoint.GET_ORDER]
-            code = "MS0001" if other == "iron-viet-fitness" else "MM10001"
-            phone = "0900000001" if other == "iron-viet-fitness" else "0912345678"
+            if Endpoint.GET_ORDER in world.service.arg_models:
+                endpoint = Endpoint.GET_ORDER
+                model = world.service.arg_models[endpoint]
+                code = "AN3001" if other == "an-nhien-clinic" else "MM10001"
+                phone = "0905111222" if other == "an-nhien-clinic" else "0912345678"
+                payload = {"order_code": code, "phone": phone}
+            else:
+                endpoint = Endpoint.GET_BOOKING
+                model = world.service.arg_models[endpoint]
+                code = "KH2001" if other == "an-nhien-clinic" else "BKS001"
+                phone = "0905111222" if other == "an-nhien-clinic" else "0900000001"
+                payload = {"booking_code": code, "phone": phone}
             foreign = world.ctx().__class__(other, "x", 1, "", "x")  # ngữ cảnh của workspace khác
             try:
-                r = world.service.run(
-                    foreign, Endpoint.GET_ORDER, model.model_validate({"order_code": code, "phone": phone})
-                )
+                r = world.service.run(foreign, endpoint, model.model_validate(payload))
                 blocked = getattr(r, "status", "") != "ok"
             except Exception:  # noqa: BLE001
                 blocked = True

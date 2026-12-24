@@ -187,7 +187,7 @@ def test_default_trace_writer_runs_in_background(monkeypatch):
         worker.join(30)
 
     assert not turn_error
-    assert started.is_set(), "the default trace writer must still run"
+    assert started.wait(5), "the default trace writer must still run"
     assert threads and threads[0] != threading.main_thread().name
 
 

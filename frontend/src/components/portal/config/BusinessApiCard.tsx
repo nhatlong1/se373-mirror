@@ -1,11 +1,14 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { LiveBanner } from "@/components/ui/LiveBanner";
+import { TechnicalDetailsDisclosure } from "@/components/ui/TechnicalDetailsDisclosure";
+import { getApiToolStateLabel } from "@/config/portalLabels";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiView, ConnectionCheck, GenericToolStatus } from "@/types/portalConfig";
 import { Field, FieldGroup, Notice, Panel, StatusPill, formatDateTime, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const STATUS: Record<string, { state: "ok" | "fail" | "warn"; label: string }> = {
   refund: { state: "warn", label: "Hoàn tiền" },
@@ -59,32 +62,43 @@ export function GenericTools({ tools }: { tools: GenericToolStatus[] }) {
   return (
     <div>
       <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="font-semibold text-ink">Generic tools (Contract v1.0)</span>
+        <span className="font-semibold text-ink">Tính năng nghiệp vụ hỗ trợ</span>
         <span className="text-ink-mute">
           {on}/{tools.length} đang bật
         </span>
       </div>
-      <ul className="grid gap-2 sm:grid-cols-2" aria-label="Danh sách generic tools">
+      <ul className="grid gap-2 sm:grid-cols-2" aria-label="Danh sách tính năng nghiệp vụ">
         {tools.map((t) => (
           <li key={t.name} className="rounded-lg border border-edgeHair bg-surface px-2.5 py-2" data-tool={t.name}>
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="font-semibold text-ink">{t.label}</div>
-                <div className="font-mono text-[10px] text-ink-mute">{t.endpoint}</div>
               </div>
-              <StatusPill state={t.enabled ? "ok" : "na"} label={t.enabled ? "Đang bật" : "Chưa implement"} />
+              <StatusPill state={t.enabled ? "ok" : "na"} label={getApiToolStateLabel(t.enabled)} />
             </div>
             <div className="mt-1 text-[11px] text-ink-mute">
               {t.description}
-              {t.write && " · ghi dữ liệu, chỉ chạy sau khi khách xác nhận"}
+              {t.write && " · cập nhật dữ liệu, chỉ chạy sau khi khách xác nhận"}
             </div>
             {!t.enabled && t.reason_text && <div className="mt-0.5 text-[11px] text-ink-soft">{t.reason_text}</div>}
+            <TechnicalDetailsDisclosure className="mt-1.5">
+              <dl className="space-y-1">
+                <div>
+                  <dt className="text-ink-mute">Mã tính năng</dt>
+                  <dd className="font-mono text-ink">{t.name}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-mute">Đường dẫn API (Endpoint)</dt>
+                  <dd className="break-all font-mono text-ink">{t.endpoint}</dd>
+                </div>
+              </dl>
+            </TechnicalDetailsDisclosure>
           </li>
         ))}
       </ul>
       {on < tools.length && (
         <p className="mt-2 text-[11px] text-ink-mute">
-          Tool chưa implement: khách hỏi tới sẽ được báo tiệm chưa hỗ trợ qua kênh này và gợi ý tạo ticket để nhân viên
+          Với tính năng chưa hỗ trợ: khi khách hỏi tới, trợ lý sẽ báo tiệm chưa hỗ trợ qua kênh này và gợi ý tạo ticket để nhân viên
           liên hệ.
         </p>
       )}
@@ -126,15 +140,13 @@ function Capabilities({ view }: { view: BusinessApiView }) {
         <div className="border-t border-edgeHair pt-3">
           <div className="mb-1.5 font-semibold text-ink">Thông tin thêm khi đặt lịch</div>
           <p className="mb-2 text-ink-mute">
-            Khai báo động từ <span className="font-mono">/meta</span>: trợ lý hỏi khách đúng các trường này trước khi đặt lịch.
+            Trợ lý sẽ hỏi khách các thông tin dưới đây trước khi xác nhận đặt lịch.
           </p>
           <ul className="space-y-2">
             {caps.booking_extra_fields.map((f) => (
               <li key={f.name} className="rounded-lg border border-edgeHair bg-surface px-2.5 py-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-ink">{f.label}</span>
-                  <span className="font-mono text-[10px] text-ink-mute">{f.name}</span>
-                  <span className="font-mono text-[10px] text-ink-mute">· {f.type}</span>
                   {f.required && <StatusPill state="warn" label="Bắt buộc" />}
                 </div>
                 {f.choices && f.choices.length > 0 && (
@@ -147,6 +159,11 @@ function Capabilities({ view }: { view: BusinessApiView }) {
                   </div>
                 )}
                 {f.description && <div className="mt-1 text-[11px] text-ink-mute">{f.description}</div>}
+                <TechnicalDetailsDisclosure className="mt-1.5">
+                  <div className="font-mono text-ink">
+                    {f.name} · {f.type}
+                  </div>
+                </TechnicalDetailsDisclosure>
               </li>
             ))}
           </ul>
@@ -168,7 +185,13 @@ export function BusinessApiCard({
   /** Asks the parent to re-fetch the business config after a successful `/meta` sync. */
   onSynced: () => Promise<void>;
 }) {
-  const [url, setUrl] = useState(view?.business_api_url ?? "");
+  const syncedUrl = view?.business_api_url ?? "";
+  const [prevSyncedUrl, setPrevSyncedUrl] = useState(syncedUrl);
+  const [url, setUrl] = useState(syncedUrl);
+  if (syncedUrl !== prevSyncedUrl) {
+    setPrevSyncedUrl(syncedUrl);
+    setUrl(syncedUrl);
+  }
   const [token, setToken] = useState("");
   const [clearToken, setClearToken] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -176,26 +199,27 @@ export function BusinessApiCard({
   const [checks, setChecks] = useState<{ ok: boolean; at: string; list: ConnectionCheck[] } | null>(null);
 
   const tokenSaved = view?.token_saved === true;
+  const savedUrl = view?.business_api_url ?? "";
   const urlErr = baseUrlError(url);
+  const dirty = url !== savedUrl || token.length > 0 || clearToken;
 
-  useEffect(() => {
-    setUrl(view?.business_api_url ?? "");
-  }, [view?.business_api_url]);
-
-  const run = async (name: string, fn: () => Promise<void>) => {
+  const run = useCallback(async (name: string, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(name);
     setNotice(null);
     try {
       await fn();
+      return true;
     } catch (e: unknown) {
       setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
     } finally {
       setBusy(null);
     }
-  };
+  }, []);
 
-  const save = () =>
-    run("save", async () => {
+  const save = useCallback(async (): Promise<boolean> => {
+    if (urlErr) return false;
+    return run("save", async () => {
       const trimmed = url.trim();
       const saved = await portalConfigService.saveBusinessApi(workspaceId, {
         business_api_url: trimmed || null,
@@ -210,10 +234,26 @@ export function BusinessApiCard({
       setNotice({
         kind: "success",
         text: saved.connected
-          ? "Đã lưu kết nối. Bấm “Kiểm tra & Đồng bộ /meta” để nạp danh mục nghiệp vụ."
+          ? "Đã lưu kết nối. Bấm “Kiểm tra & Đồng bộ” để nạp danh mục tính năng nghiệp vụ."
           : "Đã xoá địa chỉ Business API — trợ lý quay lại dùng FAQ & Ticket.",
       });
     });
+  }, [clearToken, onViewChange, run, token, url, urlErr, workspaceId]);
+
+  const reset = useCallback(() => {
+    setUrl(savedUrl);
+    setToken("");
+    setClearToken(false);
+    setNotice(null);
+  }, [savedUrl]);
+
+  useUnsavedChangesGuard("business-api", {
+    dirty,
+    isValid: !urlErr,
+    saving: busy === "save",
+    save,
+    reset,
+  });
 
   const check = () =>
     run("check", async () => {
@@ -227,9 +267,9 @@ export function BusinessApiCard({
         // Refresh both panels so the read-only card updates without a reload.
         const [v] = await Promise.all([portalConfigService.getBusinessApi(workspaceId), onSynced()]);
         onViewChange(v);
-        setNotice({ kind: "success", text: "Đã đồng bộ /meta: danh mục nghiệp vụ và trạng thái generic tools đã được cập nhật." });
+        setNotice({ kind: "success", text: "Đã đồng bộ thành công: danh mục nghiệp vụ và trạng thái tính năng đã được cập nhật." });
       } else {
-        setNotice({ kind: "error", text: "Chưa đồng bộ được /meta: xem các mục không đạt bên dưới." });
+        setNotice({ kind: "error", text: "Chưa đồng bộ được cấu hình API: xem các mục không đạt bên dưới." });
       }
     });
 
@@ -252,16 +292,16 @@ export function BusinessApiCard({
 
   return (
     <Panel
-      title="Kết nối Business API (/meta)"
+      title="Kết nối hệ thống nghiệp vụ (Business API)"
       description={
         <>
-          Nối API nghiệp vụ của doanh nghiệp để trợ lý tra đơn, đặt lịch, kiểm tra tồn kho và báo giá sản phẩm. Địa chỉ lưu trong cấu hình workspace;
-          khoá API chỉ gửi một lần, được mã hoá phía server và không bao giờ hiển thị lại cho trình duyệt.
+          Kết nối hệ thống nghiệp vụ của doanh nghiệp để trợ lý tra đơn, đặt lịch, kiểm tra tồn kho và báo giá sản phẩm.
+          Khoá API chỉ gửi một lần, được mã hoá trên máy chủ và không bao giờ hiển thị lại trên trình duyệt.
         </>
       }
       actions={
         view?.connected ? (
-          <StatusPill state={view.meta_synced ? "ok" : "warn"} label={view.meta_synced ? "Đã kết nối" : "Chưa đồng bộ /meta"} />
+          <StatusPill state={view.meta_synced ? "ok" : "warn"} label={view.meta_synced ? "Đã kết nối" : "Chưa đồng bộ"} />
         ) : (
           <StatusPill state="na" label="Chưa kết nối" />
         )
@@ -285,7 +325,7 @@ export function BusinessApiCard({
       )}
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Field label="Base URL của Business API" error={urlErr} hint="Để trống = không dùng Business API. Ví dụ http://127.0.0.1:8010 khi chạy thử.">
+        <Field label="Base URL của Business API" error={urlErr} hint="Để trống nếu chưa sử dụng Business API. Ví dụ: https://api.example.com">
           {(controlProps) => (
             <input
               {...controlProps}
@@ -339,7 +379,7 @@ export function BusinessApiCard({
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button onClick={save} disabled={busy !== null || Boolean(urlErr)}>
+        <Button onClick={() => void save()} disabled={busy !== null || Boolean(urlErr) || !dirty}>
           {busy === "save" ? "Đang lưu..." : "Lưu kết nối"}
         </Button>
         <Button
@@ -347,7 +387,7 @@ export function BusinessApiCard({
           onClick={check}
           disabled={busy !== null || !view?.business_api_url || !view?.connected}
         >
-          {busy === "check" ? "Đang kiểm tra..." : "Kiểm tra & Đồng bộ /meta"}
+          {busy === "check" ? "Đang kiểm tra..." : "Kiểm tra & Đồng bộ"}
         </Button>
         {view?.connected && (
           <Button variant="danger" onClick={disconnect} disabled={busy !== null}>
@@ -367,14 +407,14 @@ export function BusinessApiCard({
               }`}
             >
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-ink">
-                <span>{checks.ok ? "✓ /meta hợp lệ: danh mục nghiệp vụ đã được cập nhật" : "✕ Chưa đồng bộ được /meta"}</span>
+                <span>{checks.ok ? "✓ Kết nối hợp lệ: danh mục nghiệp vụ đã được cập nhật" : "✕ Chưa đồng bộ được cấu hình API"}</span>
                 <span className="text-xs font-normal text-ink-mute">Lúc {formatDateTime(checks.at)}</span>
               </div>
               <CheckList checks={checks.list} />
             </LiveBanner>
           ) : (
             <p className="text-xs text-ink-mute">
-              Bấm “Kiểm tra &amp; Đồng bộ /meta” sau khi lưu để kiểm tra địa chỉ, chữ ký khoá API và tính hợp lệ của hợp đồng `/meta`.
+              Bấm “Kiểm tra &amp; Đồng bộ” sau khi lưu để xác minh kết nối, khoá API và cập nhật danh sách tính năng nghiệp vụ.
             </p>
           )}
           {view && (
@@ -382,7 +422,7 @@ export function BusinessApiCard({
               {view.generic_tools && view.generic_tools.length > 0 ? (
                 <GenericTools tools={view.generic_tools} />
               ) : (
-                <p className="text-ink-mute">Chưa bật tool nghiệp vụ — mới có FAQ &amp; Ticket</p>
+                <p className="text-ink-mute">Chưa bật tính năng nghiệp vụ — hiện chỉ hỗ trợ hỏi đáp (FAQ) và tạo Ticket</p>
               )}
             </div>
           )}

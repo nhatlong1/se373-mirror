@@ -39,7 +39,7 @@ from services.knowledge.schemas import QueryStatus, RetrievedChunk
 from .prompt import RETRY_FEEDBACK, SYSTEM_PROMPT, USER_TEMPLATE
 from .sanitize import sanitize_context
 
-logger = logging.getLogger("bizcare.uc02")
+logger = logging.getLogger(__name__)
 
 NO_INFO_REPLY = (
     "Dạ hiện em chưa có thông tin chính thức về nội dung này ạ. "

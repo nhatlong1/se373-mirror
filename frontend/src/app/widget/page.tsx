@@ -35,13 +35,11 @@ export default async function WidgetRoutePage({ searchParams }: WidgetPageProps)
 
   const check = await validateWidgetSecurity(resolvedWs, public_key, effectiveHostDomain);
   if (!check.allowed) {
-    return (
-      <WidgetBlockedCard
-        title={check.title || "Nhúng Widget bị Từ chối"}
-        detail={check.detail || "Không đủ quyền nhúng widget."}
-        icon={check.icon || "🚫"}
-      />
-    );
+    const statusLabel = check.statusCode ? String(check.statusCode) : "network_error";
+    const reason = check.detail || check.title || "Widget security validation failed";
+    const hostLabel = effectiveHostDomain || "(missing)";
+    const debugMessage = `[BizCare Widget] Blocked (status=${statusLabel}, host_domain=${hostLabel}, workspace_id=${resolvedWs}): ${reason}`;
+    return <WidgetBlockedCard debugMessage={debugMessage} />;
   }
 
   return (

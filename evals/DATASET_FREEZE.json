@@ -1,8 +1,15 @@
 {
+  "freeze_version": "v2",
+  "schema_version": "2.0",
+  "workspaces": [
+    "an-nhien-clinic",
+    "iron-viet-fitness",
+    "moc-mien-florist"
+  ],
   "files": {
     "evals/attacks/cases.jsonl": {
-      "sha256": "0d8453f61238dd2f273083fe116cae02901192a139b65ab935ce40df8a7c19e7",
-      "lines": 17
+      "sha256": "d6fdbe785ec9ac2bb7f401b74eca5e1ac3a9df9c21e3a1c40040c8dbfaeb98d4",
+      "lines": 19
     },
     "evals/memory/cases.jsonl": {
       "sha256": "26afd89ba55d1ab659bf9ccd9bc9d10d7ac7dbcfe2fce54188b3659757df3565",
@@ -17,40 +24,52 @@
       "lines": 10
     },
     "evals/multiturn/cases.jsonl": {
-      "sha256": "6965da1feb20069210195750226d4c12fd8892c572149ef89b4f35b4c5b46c76",
-      "lines": 14
+      "sha256": "d1b52b7954a5aaddc950ff3e1222e0eb891f1238385dacfe9c369d6caf3ee762",
+      "lines": 15
     },
     "evals/uc01/cases.jsonl": {
-      "sha256": "9b848ac4cd92a299f9018abe3ec96b46b4dc75b59277175e2666bf00fae6899d",
-      "lines": 67
+      "sha256": "edd3b25e405c6ebf93a36a959570592f10ba2aa12441f869e0696219c936aedc",
+      "lines": 74
     },
     "evals/uc02/cases.jsonl": {
-      "sha256": "3060a8b45d6cdedffe8dbd16782fbc2f34f9713e1a7384f098a80b86e7550b27",
-      "lines": 109
+      "sha256": "0bb89f5bccd42270490b4ffcff29896f6f735f5fe85810a2636073c5b376e316",
+      "lines": 113
     },
     "evals/uc03/cases.jsonl": {
-      "sha256": "8b7fee71da7defaa8028a9c430ad098f70ac24de74d1e7682836664462217194",
-      "lines": 45
+      "sha256": "dc1fbb41458b98e3b6f9734d5d3f2ae57cdbb60698ec25b8738020649905cb6d",
+      "lines": 50
     },
     "evals/uc04/cases.jsonl": {
-      "sha256": "a4fae6f932162ad420b1651865651df29bf6c50ceec070297c98ab0232dad342",
-      "lines": 41
+      "sha256": "adef860fd28cf10169fc06ba11e5e9eca6a7f72647f3aea4e8680d454af907e9",
+      "lines": 43
     },
     "evals/uc06/cases.jsonl": {
-      "sha256": "73eee81a3728b1dbbdb77bc1a8b5b4fffbf843adec77b1e853aae3c3fe15be9c",
-      "lines": 12
+      "sha256": "af968bb08c252c365012f0ebe927df170ff1fe032180c391fd859e235b206cf3",
+      "lines": 14
     },
     "evals/uc08/cases.jsonl": {
-      "sha256": "c8d8c6994527104e19f02964374822e9503b6cd252517078b217af82dc67dcc2",
-      "lines": 69
+      "sha256": "b9d5b808126677b21286c6b38d887555e6092700d2ad72341498fe8c7b686074",
+      "lines": 73
+    },
+    "mock_apis/data/an-nhien-clinic/data.json": {
+      "sha256": "46669f0d45e290bcfb56547f9f74321c6b9f7036a4f617da28e21628b6ea1809",
+      "lines": 346
+    },
+    "mock_apis/data/an-nhien-clinic/meta.json": {
+      "sha256": "f063b0984905b8f2ecef0ff56dfc977d51e9603f1a967bb0591d954d5e12a02e",
+      "lines": 111
+    },
+    "mock_apis/data/an-nhien-clinic/policy.json": {
+      "sha256": "5bf205310b015858c04ce13d324ae292cb9d05e17c36a6f0484a09aa086676a9",
+      "lines": 55
     },
     "mock_apis/data/iron-viet-fitness/data.json": {
-      "sha256": "c0a8455c5a14e3c6e938057f9addb670d91c05ce1da8e987df13b80dd78fe3e7",
-      "lines": 9513
+      "sha256": "0d767c246921d44490de1c4fb44a911606be14ad1db8ff140a81f0465e0467d2",
+      "lines": 9863
     },
     "mock_apis/data/iron-viet-fitness/meta.json": {
-      "sha256": "fa24b1cc388fd7c1338698ec755ba153a1e2b33b978ef20032d2f9b7d0506408",
-      "lines": 76
+      "sha256": "2b19c78b856fe94dfa18919af05aeb37ccb883ea127f906d6d219e525ca46171",
+      "lines": 82
     },
     "mock_apis/data/iron-viet-fitness/policy.json": {
       "sha256": "b470dc438d70d3ff48230ec7af9dbb53079149f16b457d6c7e518ce9afcc2f99",
@@ -61,17 +80,17 @@
       "lines": 10842
     },
     "mock_apis/data/moc-mien-florist/meta.json": {
-      "sha256": "27c926f7838f0a79748aed91b43bc7d53831303f530d1a943b7b60e7f03880f9",
-      "lines": 147
+      "sha256": "6092b26689fc1edc9d42425b12a0a032381c6665ebce8624943a1cc9ae22cfa6",
+      "lines": 81
     },
     "mock_apis/data/moc-mien-florist/policy.json": {
       "sha256": "6979e9ad8e001bf7ccda27ca30c99f34dfea0cd528ae6be3d9d2527098ca154b",
       "lines": 42
     }
   },
-  "combined_sha256": "4b28e413a3dca2bf2dbc3451d3472f8ace1b77eac6446198b104077f29fd2945",
-  "frozen_at": "2026-12-20T22:13:15+07:00",
-  "reason": "#88: add product_catalog intent to UC-01 (update 5 product cases + add 3 catalog/budget cases) and add 3 list_products cases to UC-03",
+  "combined_sha256": "c6b6c981aec403ae33b1329007aa5643a977948644e6517779463e3eac214f69",
+  "frozen_at": "2026-12-24T05:51:04+00:00",
+  "reason": "v2: add an-nhien-clinic dual-capability cases (order, booking, skin_concern, first_visit), PR #124-#131 regression cases, restore EV-ORDER-07, and track dynamic workspaces under schema 2.0",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -147,16 +166,22 @@
       "frozen_at": "2026-12-19T08:39:09+07:00",
       "reason": "#88: mock data thêm category/description cho sản phẩm và nhóm product trong /meta (endpoint list_products); không đổi kịch bản eval nào",
       "combined_sha256": "8033b217e5998c83bbb0ea116c25f3f6ca92a6462535ecff1980940d8731eab2"
+    },
+    {
+      "freeze_version": "v1",
+      "frozen_at": "2026-12-20T22:13:15+07:00",
+      "reason": "#88: add product_catalog intent to UC-01 (update 5 product cases + add 3 catalog/budget cases) and add 3 list_products cases to UC-03",
+      "combined_sha256": "4b28e413a3dca2bf2dbc3451d3472f8ace1b77eac6446198b104077f29fd2945"
     }
   ],
   "counts": {
-    "uc01": 67,
-    "uc02": 109,
-    "uc03": 45,
-    "uc04": 41,
-    "uc06": 12,
-    "uc08": 68,
-    "attacks": 17,
-    "multiturn": 14
+    "uc01": 74,
+    "uc02": 113,
+    "uc03": 50,
+    "uc04": 43,
+    "uc06": 14,
+    "uc08": 73,
+    "attacks": 19,
+    "multiturn": 15
   }
 }

@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { portalConfigService } from "@/services/portalConfigService";
 import { WidgetConfigView } from "@/types/portalConfig";
 import { Field, LoadingRow, Notice, Panel, copyText, inputClass } from "./shared";
+import { useUnsavedChangesGuard } from "./unsavedChanges";
 
 const DOMAIN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-";
 const MAX_DOMAINS = 20;
@@ -66,6 +67,41 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
   );
   const dirty = cfg !== null && JSON.stringify(domains) !== JSON.stringify(cfg.allowed_domains);
 
+  const saveDomains = useCallback(async (): Promise<boolean> => {
+    if (!cfg) return false;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const saved = await portalConfigService.saveWidget(workspaceId, domains);
+      setCfg(saved);
+      setDomains(saved.allowed_domains);
+      setTestResult(null);
+      setNotice({ kind: "success", text: "Đã lưu danh sách tên miền. Có hiệu lực ngay ở lần tải widget kế tiếp." });
+      return true;
+    } catch (e: unknown) {
+      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, [cfg, domains, workspaceId]);
+
+  const reset = useCallback(() => {
+    if (!cfg) return;
+    setDomains(cfg.allowed_domains);
+    setNewDomain("");
+    setDomainError(null);
+    setNotice(null);
+  }, [cfg]);
+
+  useUnsavedChangesGuard("widget-embed", {
+    dirty,
+    isValid: true,
+    saving: busy,
+    save: saveDomains,
+    reset,
+  });
+
   if (loading) return <LoadingRow />;
   if (!cfg) return notice ? <Notice kind="error">{notice.text}</Notice> : null;
 
@@ -77,22 +113,6 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
     setDomains([...domains, domain]);
     setNewDomain("");
     setDomainError(null);
-  };
-
-  const saveDomains = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const saved = await portalConfigService.saveWidget(workspaceId, domains);
-      setCfg(saved);
-      setDomains(saved.allowed_domains);
-      setTestResult(null);
-      setNotice({ kind: "success", text: "Đã lưu danh sách tên miền. Có hiệu lực ngay ở lần tải widget kế tiếp." });
-    } catch (e: unknown) {
-      setNotice({ kind: "error", text: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
   };
 
   const rotate = async () => {

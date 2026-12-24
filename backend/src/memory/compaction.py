@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from core import config
 
-logger = logging.getLogger("bizcare.memory.compaction")
+logger = logging.getLogger(__name__)
 
 # 6 Mandatory section headers required for valid compaction summaries
 SECTION_CUSTOMER_NEED = "Nhu cầu hiện tại của khách"
@@ -189,7 +189,8 @@ def validate_summary(
         for k, v in expected_verified_info.items():
             if k in ("order_code", "booking_code", "phone") and v:
                 v_str = str(v)
-                if v_str not in text and "[SĐT]" not in text and "[REDACTED_PHONE]" not in text:
+                is_present = v_str in text or (k == "phone" and ("[SĐT]" in text or "[REDACTED_PHONE]" in text))
+                if not is_present:
                     verified_preserved = False
                     reasons.append(f"Mất thông tin đã xác minh '{k}': '{v_str}' không xuất hiện trong bản tóm tắt")
 
@@ -263,14 +264,26 @@ class CompactionResult(BaseModel):
     error_message: str | None = None
 
 
+_TICKET_ID_RE = re.compile(r"\b((?:TCK|TK)(?:-[A-Za-z0-9]+)+|TK\d{6})\b", re.IGNORECASE)
+COMPACTED_SUMMARY_METADATA_KEY = "is_compacted_summary"
+
+
+def _extract_pending_tickets_from_text(text: str) -> list[str]:
+    """Extract unique ticket IDs (hyphenated TK-/TCK- or unhyphenated TK + 6 digits) from text."""
+    tickets: list[str] = []
+    for match in _TICKET_ID_RE.finditer(text):
+        t_id = match.group(1).upper()
+        if t_id not in tickets:
+            tickets.append(t_id)
+    return tickets
+
+
 def extract_pending_tickets_from_messages(messages: list[BaseMessage]) -> list[str]:
     """Extract pending ticket IDs created during conversation turns."""
-    tickets = []
-    ticket_pattern = re.compile(r"\b((?:TCK|TK)(?:-[A-Za-z0-9]+)+)\b", re.IGNORECASE)
+    tickets: list[str] = []
     for m in messages:
         content = str(m.content) if m.content else ""
-        for match in ticket_pattern.finditer(content):
-            t_id = match.group(1).upper()
+        for t_id in _extract_pending_tickets_from_text(content):
             if t_id not in tickets:
                 tickets.append(t_id)
     return tickets
@@ -361,6 +374,10 @@ def compact_conversation(
         )
 
     pending_tickets = extract_pending_tickets_from_messages(messages)
+    if previous_summary:
+        for t_id in _extract_pending_tickets_from_text(previous_summary):
+            if t_id not in pending_tickets:
+                pending_tickets.append(t_id)
 
     # Generate summary with LLM or fallback structured generation
     summary_text = ""
@@ -422,7 +439,10 @@ def compact_conversation(
     while start > 0 and not isinstance(messages[start], HumanMessage):
         start -= 1
     recent_msgs = messages[start:]
-    summary_message = SystemMessage(content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}")
+    summary_message = SystemMessage(
+        content=f"[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n{summary_text}",
+        additional_kwargs={COMPACTED_SUMMARY_METADATA_KEY: True},
+    )
     new_pruned_messages = [summary_message, *recent_msgs]
 
     return CompactionResult(

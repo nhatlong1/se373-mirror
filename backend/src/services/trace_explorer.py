@@ -22,10 +22,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from observability.status import TraceStatus
 from observability.storage import get_trace_root
 from schemas.ticket import conversation_channel
 
-logger = logging.getLogger("bizcare.trace_explorer")
+logger = logging.getLogger(__name__)
 
 TRACE_FILE = "trace.jsonl"
 TICKET_TOOLS = frozenset({"create_ticket", "update_ticket", "get_ticket", "list_tickets"})
@@ -116,9 +117,9 @@ def use_cases(records: list[dict[str, Any]]) -> list[str]:
 
 
 def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
-    total = prompt = completion = 0
-    cost = 0.0
     sources: list[dict[str, Any]] = []
+    entries_by_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
     for rec in records:
         usage = rec.get("token_usage")
         if not isinstance(usage, dict):
@@ -127,23 +128,44 @@ def _tokens(records: list[dict[str, Any]]) -> dict[str, Any]:
         p = int(usage.get("prompt_tokens") or 0)
         c = int(usage.get("completion_tokens") or 0)
         usd = float(usage.get("estimated_cost_usd") or 0.0)
-        total, prompt, completion, cost = (
-            total + t,
-            prompt + p,
-            completion + c,
-            cost + usd,
-        )
         kind = _kind(rec)
-        sources.append(
-            {
-                "source": "Workflow (UC-01, UC-02, UC-08)" if kind == "workflow" else "UC-03 agent + tool",
-                "total_tokens": t,
-                "prompt_tokens": p,
-                "completion_tokens": c,
-                "estimated_cost_usd": round(usd, 6),
-                "llm_calls": usage.get("llm_calls"),
-            }
-        )
+        entry = {
+            "source": "Workflow (UC-01, UC-02, UC-08)" if kind == "workflow" else "UC-03 agent + tool",
+            "total_tokens": t,
+            "prompt_tokens": p,
+            "completion_tokens": c,
+            "estimated_cost_usd": round(usd, 6),
+            "llm_calls": usage.get("llm_calls"),
+        }
+        sources.append(entry)
+        entries_by_kind[kind].append(entry)
+
+    # Deduplicate overlapping workflow (workflow_v2) and uc03 (tracer_v1) token records
+    # for the same run_id instead of summing them twice.
+    selected: list[dict[str, Any]] = []
+    wf_entries = entries_by_kind.get("workflow", [])
+    uc03_entries = entries_by_kind.get("uc03", [])
+    if wf_entries and uc03_entries:
+        wf_best = max(wf_entries, key=lambda e: e["total_tokens"])
+        uc03_best = max(uc03_entries, key=lambda e: e["total_tokens"])
+        if wf_best["total_tokens"] >= uc03_best["total_tokens"]:
+            selected.append(wf_best)
+        else:
+            selected.append(uc03_best)
+    else:
+        if wf_entries:
+            selected.append(max(wf_entries, key=lambda e: e["total_tokens"]))
+        if uc03_entries:
+            selected.append(max(uc03_entries, key=lambda e: e["total_tokens"]))
+
+    for kind, kind_entries in entries_by_kind.items():
+        if kind not in ("workflow", "uc03"):
+            selected.extend(kind_entries)
+
+    total = sum(e["total_tokens"] for e in selected)
+    prompt = sum(e["prompt_tokens"] for e in selected)
+    completion = sum(e["completion_tokens"] for e in selected)
+    cost = sum(float(e["estimated_cost_usd"]) for e in selected)
     return {
         "total_tokens": total,
         "prompt_tokens": prompt,
@@ -193,15 +215,47 @@ def _tool_result_status(call: dict[str, Any]) -> str | None:
     return str(output.get("status")) if isinstance(output, dict) and output.get("status") else None
 
 
-def flags(records: list[dict[str, Any]], review: dict[str, Any] | None = None) -> list[str]:
-    """Things worth a highlight in the Portal list and detail (warnings, not failures).
+def _has_missing_intent(records: list[dict[str, Any]]) -> bool:
+    kinds = _by_kind(records)
+    wf = kinds.get("workflow")
+    if wf is not None:
+        if "intent" in wf or any(isinstance(n, dict) and n.get("node") == "classify" for n in wf.get("nodes") or []):
+            return not bool((wf.get("intent") or {}).get("primary_intent"))
+        return False
+    uc03 = kinds.get("uc03")
+    if uc03 is not None and "intent_classification" in uc03:
+        return not bool((uc03.get("intent_classification") or {}).get("primary_intent"))
+    return False
 
-    staff_review   the turn was sent to staff for review
-    uc08_blocked   the UC-08 reviewer did not approve: the safe fallback reply was sent
-    uc08_revised   the UC-08 reviewer rewrote the draft before sending
-    no_info        the knowledge base had no answer
-    tool_failed    a tool call errored or returned a non-success status (not_found, api_unavailable...)
-    retried        the Business API or the UC-02 answer step had to be tried again
+
+def _has_retrieval_llm_error(records: list[dict[str, Any]]) -> bool:
+    return any(
+        isinstance(r.get("retrieval"), dict) and r["retrieval"].get("reason") == "llm_error" for r in records
+    ) or any(bool(r.get("llm_errors")) for r in records)
+
+
+def _has_money_guard_replacement(records: list[dict[str, Any]]) -> bool:
+    return any(isinstance(r.get("money_guard"), dict) and bool(r["money_guard"].get("reply_replaced")) for r in records)
+
+
+def _has_api_unavailable(calls: list[dict[str, Any]]) -> bool:
+    return any(_tool_result_status(c) == "api_unavailable" for c in calls)
+
+
+def flags(records: list[dict[str, Any]], review: dict[str, Any] | None = None) -> list[str]:
+    """Things worth a highlight in the Portal list and detail (warnings and degraded/error signals).
+
+    staff_review     the turn was sent to staff for review
+    uc08_blocked     the UC-08 reviewer did not approve: the safe fallback reply was sent
+    uc08_revised     the UC-08 reviewer rewrote the draft before sending
+    no_info          the knowledge base had no answer
+    tool_failed      a tool call errored or returned a non-success status (not_found, api_unavailable...)
+    retried          the Business API or the UC-02 answer step had to be tried again
+    flagged          the run was flagged (e.g. ungrounded UC-03 facts)
+    llm_error        retrieval or LLM invocation failed with an error
+    missing_intent   intent classification produced no primary_intent
+    api_unavailable  a business API tool call returned api_unavailable
+    money_guard      the reply promised money/perks and was replaced by money_guard
     """
     kinds = _by_kind(records)
     wf = kinds.get("workflow", {})
@@ -226,15 +280,42 @@ def flags(records: list[dict[str, Any]], review: dict[str, Any] | None = None) -
     attempts = [(c.get("output") or {}).get("attempts") for c in calls if isinstance(c.get("output"), dict)]
     if any(isinstance(a, int) and a > 1 for a in attempts) or (retrieval.get("attempts") or 0) > 1:
         out.append("retried")
+    if any(r.get("status") == TraceStatus.FLAGGED.value for r in records):
+        out.append("flagged")
+    if _has_retrieval_llm_error(records):
+        out.append("llm_error")
+    if _has_missing_intent(records):
+        out.append("missing_intent")
+    if _has_api_unavailable(calls):
+        out.append("api_unavailable")
+    if _has_money_guard_replacement(records):
+        out.append("money_guard")
     return out
 
 
 def _status(records: list[dict[str, Any]], review: dict[str, Any]) -> str:
-    if any(r.get("status") == "error" or r.get("error") for r in records):
-        return "error"
-    if review.get("staff_status") == "pending":
-        return "pending_review"
-    return "success"
+    calls = _tool_calls(records)
+    if (
+        any(r.get("status") == TraceStatus.ERROR.value or r.get("error") for r in records)
+        or _has_retrieval_llm_error(records)
+        or any(c.get("status") == "error" for c in calls)
+        or _has_api_unavailable(calls)
+    ):
+        return TraceStatus.ERROR.value
+    if any(r.get("status") == TraceStatus.FLAGGED.value for r in records):
+        return TraceStatus.FLAGGED.value
+    if (
+        any(r.get("status") == TraceStatus.DEGRADED.value for r in records)
+        or _has_missing_intent(records)
+        or _has_money_guard_replacement(records)
+        or any(r.get("workspace_unavailable") for r in records)
+    ):
+        return TraceStatus.DEGRADED.value
+    if review.get("staff_status") == "pending" or any(
+        r.get("status") == TraceStatus.PENDING_REVIEW.value for r in records
+    ):
+        return TraceStatus.PENDING_REVIEW.value
+    return TraceStatus.SUCCESS.value
 
 
 def summarize(run_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -373,13 +454,18 @@ def _enum_value(value: Any) -> str:
 
 
 def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any]:
-    summaries = [summarize(r, recs) for r, recs in group_runs(load_records(workspace_id)).items()]
+    grouped = group_runs(load_records(workspace_id))
     since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-    recent = [s for s in summaries if s["timestamp"] >= since]
+    recent_pairs = [(summarize(r, recs), recs) for r, recs in grouped.items()]
+    recent_pairs = [(s, recs) for s, recs in recent_pairs if s["timestamp"] >= since]
+    recent = [s for s, _ in recent_pairs]
 
     latencies = [float(s["latency_ms"]) for s in recent if isinstance(s["latency_ms"], int | float)]
     tokens = [s["total_tokens"] for s in recent]
     cost = sum(s["estimated_cost_usd"] for s in recent)
+    api_unavailable_tool_calls = sum(
+        1 for _, recs in recent_pairs for c in _tool_calls(recs) if _tool_result_status(c) == "api_unavailable"
+    )
     daily: dict[str, dict[str, Any]] = defaultdict(lambda: {"runs": 0, "conversations": set(), "cost": 0.0})
     for s in recent:
         day = s["timestamp"][:10]
@@ -403,6 +489,8 @@ def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any
 
     ticket_status = Counter(_enum_value(getattr(t, "status", "")) for t in tickets)
     ticket_priority = Counter(_enum_value(getattr(t, "priority", "")) for t in tickets)
+    by_status = Counter(s["status"] for s in recent)
+    by_flag = Counter(f for s in recent for f in s["flags"])
     return {
         "workspace_id": workspace_id,
         "days": days,
@@ -414,9 +502,14 @@ def dashboard(workspace_id: str, days: int, tickets: list[Any]) -> dict[str, Any
             "total_tokens": sum(tokens),
             "avg_tokens_per_run": round(sum(tokens) / len(tokens)) if tokens else None,
             "estimated_cost_usd": round(cost, 6),
-            "errors": sum(1 for s in recent if s["status"] == "error"),
-            "pending_reviews": sum(1 for s in recent if s["status"] == "pending_review"),
+            "errors": by_status.get(TraceStatus.ERROR.value, 0),
+            "flagged": by_status.get(TraceStatus.FLAGGED.value, 0),
+            "degraded": by_status.get(TraceStatus.DEGRADED.value, 0),
+            "pending_reviews": by_status.get(TraceStatus.PENDING_REVIEW.value, 0),
+            "api_unavailable_tool_calls": api_unavailable_tool_calls,
         },
+        "by_status": dict(by_status),
+        "by_flag": dict(by_flag),
         "by_handler": dict(Counter(s["handler"] or "khác" for s in recent)),
         "by_use_case": dict(Counter(uc for s in recent for uc in s["use_cases"])),
         "by_intent": dict(Counter(s["intent"] for s in recent if s["intent"]).most_common(8)),
