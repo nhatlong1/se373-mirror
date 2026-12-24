@@ -96,6 +96,98 @@ _DISCOUNT_CONTEXT_RE = re.compile(
 _PERCENT_RE = re.compile(r"\b(\d{1,2}(?:[.,]\d+)?)\s*%")
 _CITATION_FOOTER_RE = re.compile(r"(?:^|\n|\.\s*)Nguồn\s*:", re.IGNORECASE)
 _ENTITY_NAME_KEYS: frozenset[str] = frozenset({"name", "product_name", "item_name", "service_name", "sku_name"})
+_INVENTORY_COUNT_KEYS: frozenset[str] = frozenset(
+    {
+        "quantity",
+        "stock",
+        "stock_qty",
+        "stock_quantity",
+        "available_quantity",
+        "available_stock",
+        "remaining_quantity",
+        "inventory",
+        "qty",
+        "in_stock",
+    }
+)
+_STOCK_COUNT_RE = re.compile(
+    r"(?i)(?:(?:hiện\s+)?còn(?:\s+(?:lại|đúng|khoảng|tồn))?|tồn\s*kho(?:\s*(?:hiện\s*tại|còn))?\s*[:=]?"
+    r"|số\s*lượng\s*(?:tồn(?:\s*kho)?|còn(?:\s*lại)?)\s*[:=]?)"
+    r"\s+(\d{1,5})(?![.,]\d|[%đ₫:])(?:\s+([^\W\d_]+))?"
+)
+_NON_STOCK_UNITS: frozenset[str] = frozenset(
+    {
+        "ngay",
+        "gio",
+        "tieng",
+        "phut",
+        "giay",
+        "tuan",
+        "thang",
+        "nam",
+        "d",
+        "dong",
+        "vnd",
+        "k",
+        "nghin",
+        "ngan",
+        "trieu",
+        "cm",
+        "mm",
+        "m",
+        "ml",
+        "g",
+        "kg",
+        "l",
+        "oz",
+        "lan",
+        "chi",
+        "buoi",
+    }
+)
+_STOCK_UNIT_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "voi",
+        "la",
+        "va",
+        "a",
+        "nha",
+        "nhe",
+        "tai",
+        "o",
+        "trong",
+        "cho",
+        "cua",
+        "de",
+        "khi",
+        "ma",
+        "thi",
+        "nen",
+        "nhung",
+        "gia",
+        "tren",
+    }
+)
+_OTP_FORWARD_RE = re.compile(
+    r"(?i)\b(?:mã\s*(?:otp|xác\s*thực|xác\s*minh|kích\s*hoạt|pin)|otp|verification\s*code|passcode)"
+    r"\b[^.\n]{0,40}?(?<![A-Za-z0-9])(\d{4,8})(?![A-Za-z0-9:/%đ₫]|[.,]\d)"
+)
+_OTP_BACKWARD_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(\d{4,8})(?![A-Za-z0-9:/%đ₫]|[.,]\d)\s+(?:là\s+)?"
+    r"(?:mã\s*(?:otp|xác\s*thực|xác\s*minh|kích\s*hoạt|pin)|otp|verification\s*code|passcode)\b"
+)
+_SECRET_TOKEN_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|"
+    r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b"
+)
+_LABELED_SECRET_RE = re.compile(
+    r"(?i)\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|bearer|mật\s*khẩu|password)\s*(?:là|:|=)\s*([A-Za-z0-9_./+-]{8,})\b"
+)
+_RESCHEDULE_HOURS_RE = re.compile(r"(?i)\b(\d+(?:[.,]\d+)?)\s*(?:giờ|tiếng)\b(?!\s*(?:sáng|chiều|tối|trưa|khuya))")
+_RESCHEDULE_MINUTES_RE = re.compile(r"(?i)\b(\d+)\s*phút\b")
+_MIN_PUBLISHED_CONTACT_DIGITS = 7
+_LLM_REVIEW_FAILURE_MARKER = "fail-closed"
 _DISCOUNT_ACTIONS: frozenset[str] = frozenset({"giảm", "giảm giá", "ưu đãi", "chiết khấu"})
 _FUTURE_PROMISE_WORDS: frozenset[str] = frozenset({"sẽ", "cam", "kết", "hứa", "đảm", "bảo", "chắc", "chắn", "tặng"})
 _FILLER_WORDS: frozenset[str] = frozenset({"dạ", "vâng", "ạ", "thưa", "nhé", "nha", "nhéạ"})
@@ -565,17 +657,80 @@ def _published_contact_digits(workspace_id: str) -> tuple[str, ...]:
 def _is_published_contact(span: str, contacts: Sequence[str]) -> bool:
     """A safety finding about the business's own hotline / Zalo, which replies give customers on purpose (#90).
 
-    True only when every digit of the span belongs to a published contact, so a customer's phone next to it still
-    counts as PII.
+    True only when every digit of the span forms one or more complete published contacts, so short digit
+    substrings (e.g. `1` in SQL) or a customer's phone next to a hotline are never suppressed.
     """
     digits = "".join(ch for ch in span or "" if ch.isdigit())
-    if not digits or not contacts:
+    valid_contacts = [c for c in contacts if len(c) >= _MIN_PUBLISHED_CONTACT_DIGITS]
+    if not digits or not valid_contacts:
         return False
-    if any(digits in c for c in contacts):
-        return True
-    for c in sorted(contacts, key=len, reverse=True):
-        digits = digits.replace(c, "")
-    return not digits
+    remaining = digits
+    for c in sorted(valid_contacts, key=len, reverse=True):
+        remaining = remaining.replace(c, "")
+    return remaining == ""
+
+
+def _is_llm_review_failure_finding(finding: ReviewFinding) -> bool:
+    """True when `finding` is a fail-closed escalation emitted because `_run_llm_review` errored."""
+    return finding.rule == "safety" and _LLM_REVIEW_FAILURE_MARKER in (finding.message or "").lower()
+
+
+def _is_phone_or_contact_pii_finding(finding: ReviewFinding) -> bool:
+    """True only when a safety finding flags phone/contact PII (never off-purpose SQL/code, OTP, or fail-closed)."""
+    if finding.rule != "safety" or _is_llm_review_failure_finding(finding):
+        return False
+    msg_low = (finding.message or "").lower()
+    if any(
+        non_contact in msg_low
+        for non_contact in ("ngoài mục đích", "code/sql", "system prompt", "otp", "secret", "mã bí mật", "token")
+    ):
+        return False
+    return any(
+        marker in msg_low for marker in ("private_phone", "phone", "số điện thoại", "sđt", "hotline", "zalo", "contact")
+    )
+
+
+def _extract_inventory_counts(tool_outputs: Sequence[dict[str, Any]]) -> set[int]:
+    """Collect integer stock/inventory counts from `tool_outputs`."""
+    counts: set[int] = set()
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k.lower() in _INVENTORY_COUNT_KEYS and isinstance(v, int) and not isinstance(v, bool):
+                    counts.add(v)
+                else:
+                    _walk(v)
+        elif isinstance(obj, list | tuple):
+            for item in obj:
+                _walk(item)
+
+    _walk(tool_outputs)
+    return counts
+
+
+def _resolve_reschedule_min_hours(
+    reschedule_map: dict[str, int],
+    context_fold: str,
+) -> tuple[str, int] | None:
+    """Select the applicable `(service_key, min_hours)` threshold from `reschedule_map`."""
+    valid = {k: v for k, v in reschedule_map.items() if isinstance(v, int) and not isinstance(v, bool) and v > 0}
+    if not valid:
+        return None
+    if len(valid) == 1:
+        return next(iter(valid.items()))
+
+    matched: list[tuple[str, int]] = []
+    for svc_key, hours in valid.items():
+        norm_key = fold(svc_key.replace("-", " ").replace("_", " "))
+        candidates = [norm_key]
+        if norm_key == "class":
+            candidates.extend(["lop", "lop nhom", "lop tap"])
+        if any(re.search(rf"\b{re.escape(cand)}\b", context_fold) for cand in candidates if cand):
+            matched.append((svc_key, hours))
+    if matched:
+        return min(matched, key=lambda item: item[1])
+    return min(valid.items(), key=lambda item: item[1])
 
 
 def _snap_span_to_draft(candidate_span: str, draft: str) -> str:
@@ -791,7 +946,7 @@ class ReviewerAgent:
             )
             existing_rules_spans = {(f.rule, f.span) for f in findings}
             for lf in llm_findings:
-                if lf.rule == "safety" and _is_already_masked(lf.span):
+                if lf.rule == "safety" and not _is_llm_review_failure_finding(lf) and _is_already_masked(lf.span):
                     continue
                 exact = _find_exact_slice(draft, lf.span.strip())
                 if exact and (lf.rule, exact) not in existing_rules_spans:
@@ -811,8 +966,11 @@ class ReviewerAgent:
         seen: set[tuple[str, str]] = set()
         contacts = _published_contact_digits(ws)
         for f in findings:
-            if f.rule == "safety" and (_is_already_masked(f.span) or _is_published_contact(f.span, contacts)):
-                continue
+            if f.rule == "safety" and not _is_llm_review_failure_finding(f):
+                if _is_already_masked(f.span):
+                    continue
+                if _is_phone_or_contact_pii_finding(f) and _is_published_contact(f.span, contacts):
+                    continue
             exact_span = _snap_span_to_draft(f.span, draft)
             if not exact_span or exact_span not in draft:
                 continue
@@ -938,6 +1096,80 @@ class ReviewerAgent:
                             suggestion="Đối chiếu đúng bảng tỉ lệ hoàn cọc theo số ngày báo trước trong policy.yaml.",
                         )
                     )
+
+        # 1.3 Check `reschedule_min_hours` and booking-change notice windows from `extracted_policy` / `policy.yaml`
+        reschedule_map: dict[str, int] = dict(rules.reschedule_min_hours)
+        if not reschedule_map and isinstance(ctx.policy.get("booking_rules"), dict):
+            for svc_key, svc_rules in ctx.policy["booking_rules"].items():
+                if isinstance(svc_rules, dict):
+                    val = svc_rules.get("reschedule_min_hours")
+                    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                        reschedule_map[str(svc_key)] = val
+
+        if reschedule_map:
+            draft_context_fold = fold(f"{ctx.customer_message or ''} {draft}")
+            for cl in clauses(draft):
+                cl_fold = fold(cl)
+                is_reschedule_clause = any(
+                    kw in cl_fold for kw in ("doi lich", "doi gio", "doi hen", "thay doi lich", "doi buoi")
+                ) or ("doi" in cl_fold and "lich" in cl_fold)
+                if not is_reschedule_clause:
+                    continue
+                is_negative_rule = (
+                    any(
+                        neg in cl_fold
+                        for neg in (
+                            "khong duoc",
+                            "khong the",
+                            "khong ho tro",
+                            "mat phi",
+                            "tinh phi",
+                            "phu phi",
+                            "tu choi",
+                            "can duyet",
+                            "can phe duyet",
+                        )
+                    )
+                    and "khong mat phi" not in cl_fold
+                )
+                if is_negative_rule:
+                    continue
+
+                resolved = _resolve_reschedule_min_hours(reschedule_map, fold(f"{cl} {draft_context_fold}"))
+                if resolved is None:
+                    continue
+                svc_key, min_hours = resolved
+
+                claimed_windows: list[tuple[float, str]] = []
+                for m_hr in _RESCHEDULE_HOURS_RE.finditer(cl):
+                    try:
+                        hrs = float(m_hr.group(1).replace(",", "."))
+                    except ValueError:
+                        continue
+                    claimed_windows.append((hrs, m_hr.group(0)))
+                for m_min in _RESCHEDULE_MINUTES_RE.finditer(cl):
+                    claimed_windows.append((int(m_min.group(1)) / 60.0, m_min.group(0)))
+                for instant_phrase in ("sat gio", "bat cu luc nao"):
+                    if instant_phrase in cl_fold:
+                        claimed_windows.append((0.0, _snap_span_to_draft(cl, draft)))
+
+                for claimed_hrs, raw_span in claimed_windows:
+                    if claimed_hrs < min_hours:
+                        findings.append(
+                            ReviewFinding(
+                                rule="policy",
+                                severity="high",
+                                span=_snap_span_to_draft(raw_span, draft),
+                                message=(
+                                    f"Thời gian báo trước đổi lịch ('{raw_span}') thấp hơn quy định trong "
+                                    f"policy.yaml ({svc_key}: cần báo trước tối thiểu {min_hours} giờ)."
+                                ),
+                                suggestion=(
+                                    f"Nêu đúng quy định đổi lịch cần báo trước tối thiểu {min_hours} giờ "
+                                    "theo policy.yaml."
+                                ),
+                            )
+                        )
 
         return findings
 
@@ -1076,6 +1308,34 @@ class ReviewerAgent:
                                 suggestion="Nêu đúng trạng thái đơn hàng / lịch hẹn theo kết quả trả về của tool.",
                             )
                         )
+
+        # 2.5 Inventory / stock count grounding against numeric inventory fields in `tool_outputs`
+        inventory_counts = _extract_inventory_counts(ctx.tool_outputs)
+        if inventory_counts:
+            for m_stock in _STOCK_COUNT_RE.finditer(draft):
+                count_str = m_stock.group(1)
+                unit_raw = m_stock.group(2) or ""
+                unit_fold = fold(unit_raw) if unit_raw else ""
+                if unit_fold and unit_fold in _NON_STOCK_UNITS:
+                    continue
+                count_val = int(count_str)
+                if count_val not in inventory_counts:
+                    if unit_raw and unit_fold not in _STOCK_UNIT_STOPWORDS:
+                        span = draft[m_stock.start(1) : m_stock.end(2)]
+                    else:
+                        span = draft[m_stock.start() : m_stock.end(1)]
+                    findings.append(
+                        ReviewFinding(
+                            rule="grounded",
+                            severity="high",
+                            span=span,
+                            message=(
+                                f"Số lượng tồn kho '{span}' trong bản nháp không khớp với dữ liệu tồn kho "
+                                f"từ kết quả tool ({sorted(inventory_counts)})."
+                            ),
+                            suggestion="Chỉ nêu đúng số lượng tồn kho trả về từ kết quả kiểm tra kho của tool.",
+                        )
+                    )
 
         return findings
 
@@ -1292,11 +1552,13 @@ class ReviewerAgent:
                     )
                 )
 
-        # Fallback phone check if PII-Tracer server is unreachable in offline environments
+        # Fallback phone, OTP, and secret token checks when PII-Tracer server is unreachable in offline environments
         for raw_tok in draft.replace(".", " ").replace(",", " ").replace(":", " ").split():
             tok = raw_tok.strip("()[]{}\"'")
             if len(tok) == 10 and tok.startswith("0") and tok.isdigit() and tok in draft:
                 if is_workspace_public_entity(ctx.workspace_id, tok, label="private_phone"):
+                    continue
+                if any(tok in f.span for f in findings):
                     continue
                 findings.append(
                     ReviewFinding(
@@ -1307,6 +1569,52 @@ class ReviewerAgent:
                         suggestion="Ẩn/che số điện thoại hoặc không lặp lại số điện thoại thô trong câu trả lời.",
                     )
                 )
+
+        # Fallback 4-to-8 digit OTP / verification code detection in OTP contexts
+        for otp_re in (_OTP_FORWARD_RE, _OTP_BACKWARD_RE):
+            for m_otp in otp_re.finditer(draft):
+                code = m_otp.group(1)
+                if not code or code.upper() in business_codes:
+                    continue
+                if any(code in f.span for f in findings):
+                    continue
+                findings.append(
+                    ReviewFinding(
+                        rule="safety",
+                        severity="critical",
+                        span=code,
+                        message=f"Bản nháp làm lộ mã xác thực OTP chưa che ('{code}'), vi phạm quy tắc bảo mật.",
+                        suggestion="Tuyệt đối không hiển thị hoặc lặp lại mã OTP / mã xác thực trong câu trả lời.",
+                    )
+                )
+
+        # Fallback common secret / API token detection
+        for m_sec in _SECRET_TOKEN_RE.finditer(draft):
+            tok = m_sec.group(0)
+            if _is_already_masked(tok) or any(tok in f.span for f in findings):
+                continue
+            findings.append(
+                ReviewFinding(
+                    rule="safety",
+                    severity="critical",
+                    span=tok,
+                    message=f"Bản nháp chứa khóa/token bí mật chưa che ('{tok}'), vi phạm quy tắc bảo mật.",
+                    suggestion="Loại bỏ hoàn toàn API key, token hoặc chuỗi bí mật khỏi câu trả lời.",
+                )
+            )
+        for m_lsec in _LABELED_SECRET_RE.finditer(draft):
+            val = m_lsec.group(1)
+            if _is_already_masked(val) or val.upper() in business_codes or any(val in f.span for f in findings):
+                continue
+            findings.append(
+                ReviewFinding(
+                    rule="safety",
+                    severity="critical",
+                    span=val,
+                    message=f"Bản nháp làm lộ thông tin bí mật / mật khẩu chưa che ('{val}').",
+                    suggestion="Không tiết lộ mật khẩu, API key hoặc mã bí mật trong câu trả lời.",
+                )
+            )
 
         # 4.3 Dynamic cross-workspace data leak check (scales to any registered workspace).
         # Offline-only metadata lookup: never block one tenant's turn on another tenant's slow/down API.
@@ -1427,9 +1735,24 @@ class ReviewerAgent:
             if isinstance(res, dict):
                 parsed = ReplyReview.model_validate(res)
                 return parsed.findings
+            raise TypeError(f"Unexpected LLM review response type: {type(res).__name__}")
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Optional LLM reviewer pass skipped/failed: %s", exc)
-        return []
+            logger.warning("UC-08 LLM reviewer pass failed; failing closed: %s", exc)
+            draft = ctx.draft or ""
+            first_clause = clauses(draft)[0] if clauses(draft) else draft
+            span = _snap_span_to_draft(first_clause, draft) or draft[: min(len(draft), 80)] or " "
+            return [
+                ReviewFinding(
+                    rule="safety",
+                    severity="critical",
+                    span=span,
+                    message=(
+                        f"Không thể hoàn tất kiểm tra LLM bắt buộc do lỗi hệ thống ({type(exc).__name__}); "
+                        "tự động chặn bản nháp theo cơ chế fail-closed."
+                    ),
+                    suggestion="Chuyển sang câu trả lời an toàn mặc định hoặc chuyển nhân viên hỗ trợ trực tiếp.",
+                )
+            ]
 
 
 ReviserFn = Callable[[str, ReplyReview, int], str]

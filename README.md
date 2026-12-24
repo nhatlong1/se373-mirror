@@ -238,7 +238,7 @@ trình duyệt, không có trong log/trace.
 cd backend
 uv run pytest -m "not external_service and not slow"
 uv run pytest -q tests/orchestrator tests/integration/test_orchestrator_e2e.py   # riêng Phase 2
-uv run pytest -m slow                                                            # suite chậm (subprocess / pipeline nặng)
+uv run pytest -m "slow and not external_service"                                 # suite chậm offline (khớp job CI backend-slow-tests)
 uv run pytest -m external_service                                                # suite cần PII-Tracer / tải model FastEmbed
 uv run pytest                                                                    # chạy toàn bộ test backend
 .venv\Scripts\python scripts\manual_uc06_checks.py                               # 5 kịch bản UC-06
@@ -254,7 +254,7 @@ backend\.venv\Scripts\python -m pytest -q evals                            # tes
 Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết: [`evals/README.md`](evals/README.md).
 
 > **Lưu ý về marker pytest (`backend/pyproject.toml`):**
-> - Lệnh mặc định trên CI là `uv run pytest -m "not external_service and not slow"` — chạy toàn bộ test offline nhanh
+> - Job `test` trên CI chạy `uv run pytest -m "not external_service and not slow"` — chạy toàn bộ test offline nhanh
 >   (unit, API, security, memory, observability, channels, knowledge, orchestrator, widget, portal...) mà không cần khoá LLM,
 >   `PII_TRACER_URL` hay tải model từ HuggingFace.
 > - Marker `external_service`: các test gọi dịch vụ ngoài hoặc tải model (ví dụ test PII-Tracer live trong
@@ -263,7 +263,8 @@ Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết:
 > - Marker `slow`: các suite khởi chạy subprocess (`mock_apis`, worker) hoặc pipeline nạp tri thức lớn
 >   (`tests/business_api/test_conformance.py`, `tests/integration/test_write_confirmation_interrupt.py`,
 >   `tests/test_uc03_fast_path.py`, `tests/tools/test_uc03_integration.py`, `tests/knowledge/test_knowledge_pipeline.py`,
->   `tests/knowledge/test_ingest_synthetic_docs.py`). Chạy riêng cục bộ bằng `uv run pytest -m slow`.
+>   `tests/knowledge/test_ingest_synthetic_docs.py`). Trên CI, các suite offline này chạy song song trong job `backend-slow-tests`;
+>   chạy riêng cục bộ bằng `uv run pytest -m "slow and not external_service"`.
 
 ## 8. Biến môi trường chính (`.env` ở gốc repo)
 

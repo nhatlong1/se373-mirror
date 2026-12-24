@@ -79,6 +79,10 @@ class ExtractedPolicyRules(BaseModel):
         default_factory=dict,
         description="Map of service/booking key to minimum hours before appointment required for free cancellation.",
     )
+    reschedule_min_hours: dict[str, int] = Field(
+        default_factory=dict,
+        description="Map of service/booking key to minimum hours before appointment required to reschedule.",
+    )
     min_days_for_any_refund: int | None = Field(
         default=None,
         description=(
