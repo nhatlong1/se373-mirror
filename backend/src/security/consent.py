@@ -21,7 +21,7 @@ from typing import Any
 _audit_lock = threading.Lock()
 
 
-class ConsentDecision(str, enum.Enum):
+class ConsentDecision(enum.StrEnum):
     NONE = "none"
     PENDING = "pending"
     GRANTED = "granted"

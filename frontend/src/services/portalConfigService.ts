@@ -10,8 +10,6 @@ import {
   BusinessConfigView,
   ConnectionCheck,
   DashboardData,
-  EvalRunDetail,
-  EvalRunSummary,
   FanpageCheckResult,
   FanpageUpdate,
   FanpageView,
@@ -145,14 +143,6 @@ export const portalConfigService = {
   // S10
   getDashboard: (ws: string, days: number) =>
     request<DashboardData>(ws, `/dashboard?days=${days}`, "Không tải được thống kê"),
-  listEvalRuns: (ws: string) =>
-    request<{ runs: EvalRunSummary[] }>(ws, "/evals", "Không tải được kết quả eval").then((r) => r.runs),
-  getEvalRun: (ws: string, tag: string, stamp: string) =>
-    request<EvalRunDetail>(
-      ws,
-      `/evals/${encodeURIComponent(tag)}/${encodeURIComponent(stamp)}`,
-      "Không tải được chi tiết eval"
-    ),
 
   // S11
   listTraces: (ws: string, params: { conversationId?: string; useCase?: string; q?: string } = {}) => {

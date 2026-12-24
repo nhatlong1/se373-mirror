@@ -192,52 +192,6 @@ export interface DashboardData {
   series: { date: string; runs: number; conversations: number; cost_usd: number }[];
 }
 
-export interface EvalRunSummary {
-  tag: string;
-  stamp: string;
-  started_at: string | null;
-  mode: string | null;
-  model: string | null;
-  dataset_sha256: string | null;
-  dataset_drift: boolean;
-  suites: { uc: string; title: string; status: string }[];
-  passed: number;
-  failed: number;
-  not_measured: number;
-}
-
-export interface EvalCheck {
-  name: string;
-  target: string;
-  value: unknown;
-  passed: boolean | null;
-  result: "PASS" | "FAIL" | "N/A";
-  detail: string;
-  source: string;
-}
-
-export interface EvalSuite {
-  uc: string;
-  title: string;
-  status: string;
-  metrics: Record<string, unknown>;
-  usage: Record<string, unknown>;
-  notes: string[];
-  blocked_reason: string;
-  checks: EvalCheck[];
-  passed: number;
-  failed: number;
-  not_measured: number;
-}
-
-export interface EvalRunDetail {
-  tag: string;
-  stamp: string;
-  meta: Record<string, unknown>;
-  suites: EvalSuite[];
-  dataset_checks: EvalCheck[];
-}
-
 // S11
 export type RunStatus = "success" | "error" | "pending_review";
 

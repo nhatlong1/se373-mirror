@@ -85,12 +85,6 @@ export function workspaceLabel(id?: string | null): string {
   return WORKSPACE_LABELS[id] ?? "Doanh nghiệp đang chọn";
 }
 
-export const EVAL_STATUS_LABELS: Record<string, string> = {
-  ok: "Đạt",
-  failed: "Không đạt",
-  partial: "Một phần",
-};
-
 export const SEND_REASON_LABELS: Record<string, string> = {
   OUTSIDE_24H_WINDOW: "Ngoài 24 giờ",
   NO_CONVERSATION: "Không có hội thoại",

@@ -838,6 +838,57 @@ def _clean_and_resolve_spans(text: str, spans):
     return accepted
 
 
+def _is_explicit_password_match(m: re.Match[str]) -> bool:
+    """Return True when a `_PASSWORD_EXPLICIT_RE` match captures a real password value."""
+    val = m.group(4).strip()
+    if not val or val.startswith("["):
+        return False
+    sep = m.group("sep") or m.group("psep") or ""
+    has_explicit_sep = (":" in sep) or ("=" in sep) or ("là" in sep.lower()) or ("la" in sep.lower())
+    cleaned_word = val.strip(".,;:!?()[]{}\"'").lower()
+    return has_explicit_sep or cleaned_word not in _SECRET_VALUE_STOPWORDS
+
+
+def _mask_explicit_passwords(text: str, placeholder: str = "[BÍ MẬT]") -> str:
+    """Mask explicit password values in `text` using `_PASSWORD_EXPLICIT_RE` and the shared guard."""
+    return _PASSWORD_EXPLICIT_RE.sub(
+        lambda m: f"{m.group(1)}{placeholder}" if _is_explicit_password_match(m) else m.group(0),
+        text,
+    )
+
+
+def _mask_cccd_and_card(
+    text: str,
+    *,
+    workspace_id: str | None = None,
+    skip_business_codes: bool = False,
+    cccd_placeholder: str = "[CCCD]",
+    card_placeholder: str = "[TÀI KHOẢN]",
+) -> str:
+    """Mask CCCD (12 digits) and bank card/account (13-19 digits), preserving public workspace entities."""
+    masked = text
+
+    def _replace_cccd(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        if skip_business_codes and _overlaps_business_code(masked, m.start(), m.end()):
+            return raw
+        if is_workspace_public_entity(workspace_id, raw, label="private_phone"):
+            return raw
+        return cccd_placeholder
+
+    masked = _FALLBACK_CCCD_RE.sub(_replace_cccd, masked)
+
+    def _replace_card(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        if skip_business_codes and _overlaps_business_code(masked, m.start(), m.end()):
+            return raw
+        if is_workspace_public_entity(workspace_id, raw, label="account_number"):
+            return raw
+        return card_placeholder
+
+    return _FALLBACK_CARD_RE.sub(_replace_card, masked)
+
+
 def _iter_explicit_secret_spans(text: str):
     """Yield `(start, end)` spans for explicit OTPs, passwords, Bearer tokens, and API keys."""
     for m in _OTP_EXPLICIT_RE.finditer(text):
@@ -846,15 +897,8 @@ def _iter_explicit_secret_spans(text: str):
             yield m.start(2), m.end(2)
 
     for m in _PASSWORD_EXPLICIT_RE.finditer(text):
-        val = m.group(4).strip()
-        if not val or val.startswith("["):
-            continue
-        sep = m.group("sep") or m.group("psep") or ""
-        has_explicit_sep = (":" in sep) or ("=" in sep) or ("là" in sep.lower()) or ("la" in sep.lower())
-        cleaned_word = val.strip(".,;:!?()[]{}\"'").lower()
-        if not has_explicit_sep and cleaned_word in _SECRET_VALUE_STOPWORDS:
-            continue
-        yield m.start(4), m.end(4)
+        if _is_explicit_password_match(m):
+            yield m.start(4), m.end(4)
 
     for m in _BEARER_EXPLICIT_RE.finditer(text):
         yield m.start(2), m.end(2)
@@ -930,38 +974,17 @@ def _regex_mask(
     masked = _API_KEY_EXPLICIT_RE.sub("[BÍ MẬT]", masked)
     masked = _OTP_EXPLICIT_RE.sub(r"\1[BÍ MẬT]", masked)
 
-    def _replace_password(m: re.Match[str]) -> str:
-        val = m.group(4).strip()
-        if not val or val.startswith("["):
-            return m.group(0)
-        sep = m.group("sep") or m.group("psep") or ""
-        has_explicit_sep = (":" in sep) or ("=" in sep) or ("là" in sep.lower()) or ("la" in sep.lower())
-        if not has_explicit_sep and val.strip(".,;:!?()[]{}\"'").lower() in _SECRET_VALUE_STOPWORDS:
-            return m.group(0)
-        return f"{m.group(1)}[BÍ MẬT]"
-
-    masked = _PASSWORD_EXPLICIT_RE.sub(_replace_password, masked)
+    masked = _mask_explicit_passwords(masked)
 
     # 2. Email addresses
     masked = _FALLBACK_EMAIL_RE.sub("[EMAIL]", masked)
 
     # 3. CCCD (12 digits) & bank card/account (13-19 digits) — skip business codes and public shop phones
-    def _replace_cccd(m: re.Match[str]) -> str:
-        if _overlaps_business_code(masked, m.start(), m.end()):
-            return m.group(0)
-        if is_workspace_public_entity(workspace_id, m.group(0), label="private_phone"):
-            return m.group(0)
-        return "[CCCD]"
-
-    def _replace_card(m: re.Match[str]) -> str:
-        if _overlaps_business_code(masked, m.start(), m.end()):
-            return m.group(0)
-        if is_workspace_public_entity(workspace_id, m.group(0), label="account_number"):
-            return m.group(0)
-        return "[TÀI KHOẢN]"
-
-    masked = _FALLBACK_CCCD_RE.sub(_replace_cccd, masked)
-    masked = _FALLBACK_CARD_RE.sub(_replace_card, masked)
+    masked = _mask_cccd_and_card(
+        masked,
+        workspace_id=workspace_id,
+        skip_business_codes=True,
+    )
 
     # 4. Vietnamese phone numbers (10 digits starting with 0, or +84...) — keep public shop hotline/Zalo
     def _replace_phone(m: re.Match[str]) -> str:
