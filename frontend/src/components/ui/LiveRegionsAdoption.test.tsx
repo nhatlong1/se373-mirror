@@ -209,11 +209,11 @@ describe("Feature panel live-region adoption", () => {
 
     const input = screen.getByPlaceholderText(/VD:/i);
     fireEvent.change(input, { target: { value: "chính sách đổi trả" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Truy xuất$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Kiểm tra tìm kiếm/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Lỗi truy xuất");
 
-    fireEvent.click(screen.getByRole("button", { name: /^Truy xuất$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Kiểm tra tìm kiếm/i }));
     await waitFor(() => expect(querySpy).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole("status")).toHaveTextContent("Đã tìm thấy");
   });
@@ -266,12 +266,12 @@ describe("Feature panel live-region adoption", () => {
     const checkBtn = screen.getByRole("button", { name: /Kiểm tra & Đồng bộ/i });
     fireEvent.click(checkBtn);
     const alerts = await screen.findAllByRole("alert");
-    expect(alerts.some((el) => el.textContent?.includes("Chưa đồng bộ được /meta"))).toBe(true);
+    expect(alerts.some((el) => el.textContent?.includes("Chưa đồng bộ được cấu hình API"))).toBe(true);
 
     fireEvent.click(checkBtn);
     await waitFor(() => {
       const statuses = screen.getAllByRole("status");
-      expect(statuses.some((el) => el.textContent?.includes("/meta hợp lệ"))).toBe(true);
+      expect(statuses.some((el) => el.textContent?.includes("Đã đồng bộ thành công"))).toBe(true);
     });
   });
 

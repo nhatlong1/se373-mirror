@@ -16,6 +16,7 @@ from langchain_core.messages import (
 
 from memory.state import ConversationState
 from observability.pii_masker import mask_sensitive_data
+from utils.pii_mask import _overlaps_business_code
 
 # Comprehensive regex patterns for string sanitization
 EXTRA_PATTERNS = [
@@ -101,12 +102,50 @@ UNMASKED_AUDIT_PATTERNS = [
 ]
 
 
+# Placeholders produced by our redaction / PII-Tracer layers that must not be double-masked.
+_PROTECTED_PLACEHOLDER_RE = re.compile(
+    r"\[(?:REDACTED_[A-Z_]+(?:-\d+)?|SĐT|CCCD|TÀI KHOẢN|BÍ MẬT|EMAIL|ĐỊA CHỈ|TÊN|NGÀY SINH|LIÊN KẾT|THÔNG TIN KHÁC)\]"
+)
+
+_BUSINESS_CODE_SENSITIVE_REPLACEMENTS = frozenset({"[REDACTED_CCCD]", "[REDACTED_CARD]", "[REDACTED_PHONE]"})
+
+
+def _overlaps_protected_placeholder(text: str, start: int, end: int) -> bool:
+    for m in _PROTECTED_PLACEHOLDER_RE.finditer(text):
+        if m.start() < end and start < m.end():
+            return True
+    return False
+
+
+def _apply_extra_patterns(text: str) -> str:
+    """Apply all EXTRA_PATTERNS while protecting existing placeholders and business codes."""
+    sanitized = text
+    for pattern, replacement in EXTRA_PATTERNS:
+        check_business_code = replacement in _BUSINESS_CODE_SENSITIVE_REPLACEMENTS
+
+        def _replace(
+            match: re.Match[str],
+            *,
+            _replacement: str = replacement,
+            _check_business_code: bool = check_business_code,
+            _current_text: str = sanitized,
+        ) -> str:
+            start, end = match.start(), match.end()
+            if _overlaps_protected_placeholder(_current_text, start, end):
+                return match.group(0)
+            if _check_business_code and _overlaps_business_code(_current_text, start, end):
+                return match.group(0)
+            return match.expand(_replacement)
+
+        sanitized = pattern.sub(_replace, sanitized)
+    return sanitized
+
+
 def sanitize_text(text: str) -> str:
     """Mask sensitive patterns in text, with JSON-aware recursive handling if valid JSON.
 
-    Once text has already been masked (a ``[TYPE]`` placeholder), the 12-digit CCCD and 13-19 digit
-    card patterns are not applied again. Re-applying them to a masked string is what corrupts business
-    codes (``Đơn MM10131 sđt [REDACTED_PHONE]`` -> ``[TÊN] [TÊN] [REDACTED_PHONE]``) on the second pass.
+    Keeps CCCD and card masking active even when ``[REDACTED_*]`` placeholders already appear,
+    while protecting existing placeholders and business codes from double-masking.
     """
     if not isinstance(text, str):
         return text
@@ -117,25 +156,11 @@ def sanitize_text(text: str) -> str:
             parsed = json.loads(stripped)
             masked = mask_sensitive_data(parsed)
             res = json.dumps(masked, ensure_ascii=False)
-            for pattern, replacement in EXTRA_PATTERNS:
-                res = pattern.sub(replacement, res)
-            return res
+            return _apply_extra_patterns(res)
         except (json.JSONDecodeError, TypeError, ValueError):
             pass
 
-    patterns = EXTRA_PATTERNS
-    if _REDACTED_PLACEHOLDER_RE.search(text):
-        # Đã che ở lượt trước. Chỉ chạy lại các mẫu dựa trên KÝ TỰ ĐỊNH DANH (SĐT, CCCD, thẻ, OTP,
-        # token...) — vẫn bắt được PII thô còn sót — nhưng BỎ các mẫu nhận nhầm chữ/mã nghiệp vụ
-        # (CCCD 12 số, thẻ 13-19 số) vì chúng biến "Đơn MM10131 ..." thành "[TÊN] ...".
-        # Chỉ coi là "đã che" với placeholder của chính bộ lọc này; "[TÊN]" (do model PII-Tracer tạo,
-        # không đáng tin bằng) KHÔNG mở đường bỏ qua mẫu CCCD/thẻ.
-        patterns = [p for p in EXTRA_PATTERNS if p[1] != "[REDACTED_CCCD]" and p[1] != "[REDACTED_CARD]"]
-
-    sanitized = text
-    for pattern, replacement in patterns:
-        sanitized = pattern.sub(replacement, sanitized)
-    return sanitized
+    return _apply_extra_patterns(text)
 
 
 def sanitize_message(msg: Any) -> Any:

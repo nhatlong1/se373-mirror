@@ -62,4 +62,12 @@ describe("AccountPopover", () => {
     expect(screen.queryByRole("dialog", { name: "Menu tài khoản" })).not.toBeInTheDocument();
     expect(document.activeElement).toBe(outsideBtn);
   });
+
+  it("renders Vietnamese role badge instead of raw role code", () => {
+    render(<AccountPopover user={MOCK_USER} onLogout={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Nguyễn Minh Anh/i }));
+    expect(screen.getAllByText("Chủ doanh nghiệp").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/^owner$/i)).not.toBeInTheDocument();
+  });
 });

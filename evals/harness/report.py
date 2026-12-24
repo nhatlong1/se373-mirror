@@ -46,6 +46,8 @@ def run_metadata(
         "suites": suites,
         "python": sys.version.split()[0],
         "platform": platform.platform(),
+        "dataset_freeze_version": (freeze or {}).get("freeze_version", "v1"),
+        "dataset_schema_version": (freeze or {}).get("schema_version", "1.0"),
         "dataset_combined_sha256": (freeze or {}).get("combined_sha256"),
         "dataset_frozen_at": (freeze or {}).get("frozen_at"),
         "dataset_drift": verify(),
@@ -67,10 +69,18 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
     model_name = meta["model"] or "không dùng LLM"
     dataset_sha = (meta["dataset_combined_sha256"] or "chưa đóng băng")[:16]
     frozen_at = meta["dataset_frozen_at"] or "—"
+    freeze_version = meta.get("dataset_freeze_version") or config.DATASET_FREEZE_VERSION
+    schema_version = meta.get("dataset_schema_version") or config.DATASET_SCHEMA_VERSION
     out += [
         f"- Chạy lúc: {meta['started_at']}  |  chế độ: `{meta['mode']}`  |  model: `{model_name}`",
-        f"- Dataset: sha256 `{dataset_sha}`, đóng băng lúc {frozen_at}",
+        f"- Dataset: `{freeze_version}` (schema `{schema_version}`), sha256 `{dataset_sha}`, đóng băng lúc {frozen_at}",
     ]
+    if freeze_version != "v1":
+        out += [
+            f"- ℹ Mốc đóng băng `{freeze_version}` (v1 → {freeze_version}): bộ dữ liệu đã bổ sung workspace "
+            "`an-nhien-clinic` và các kịch bản hồi quy PR #124–#131 — không so sánh trực tiếp điểm "
+            f"`{freeze_version}` với số liệu baseline `v1`."
+        ]
     if meta["dataset_drift"]:
         out += ["- ⚠ Dataset sai khác bản đóng băng: " + "; ".join(meta["dataset_drift"])]
     out += [

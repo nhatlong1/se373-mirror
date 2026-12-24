@@ -10,17 +10,19 @@ Verifies:
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from agents.uc03_agent.agent import UC03Agent
 from memory.checkpoint import close_all_checkpointers
 from memory.compaction import (
+    COMPACTED_SUMMARY_METADATA_KEY,
     MANDATORY_SUMMARY_SECTIONS,
     SECTION_IN_PROGRESS_ACTIONS,
     SECTION_NEXT_STEP,
     ContextSummary,
     assert_summary_valid,
     compact_conversation,
+    extract_pending_tickets_from_messages,
     get_workspace_compaction_thresholds,
     should_compact,
     validate_summary,
@@ -292,3 +294,118 @@ def test_uc03_agent_compaction_preserves_context_and_tickets(tmp_path):
     assert "TCK-MM-1234" in res3["reply"]
 
     close_all_checkpointers()
+
+
+def test_validator_rejects_missing_order_or_booking_code_even_when_phone_placeholder_present():
+    """Phone placeholders ([REDACTED_PHONE]/[SĐT]) must only satisfy the phone key, not order_code or booking_code."""
+    summary_with_phone_placeholder = ContextSummary(
+        customer_need="Hỏi trạng thái đơn hàng",
+        verified_info={"phone": "[REDACTED_PHONE]"},
+        completed_actions=["Đã tra cứu"],
+        pending_actions=["Không có"],
+        in_progress_actions=["Không có"],
+        next_step="Hoàn tất",
+    )
+
+    res_order = validate_summary(
+        summary_with_phone_placeholder,
+        expected_verified_info={"order_code": "MM-2026-0099", "phone": "0901234567"},
+    )
+    assert res_order.is_valid is False
+    assert res_order.verified_preserved is False
+    assert any("order_code" in r for r in res_order.reasons)
+    assert not any("phone" in r for r in res_order.reasons)
+
+    res_booking = validate_summary(
+        summary_with_phone_placeholder,
+        expected_verified_info={"booking_code": "BK-2026-0042", "phone": "0901234567"},
+    )
+    assert res_booking.is_valid is False
+    assert res_booking.verified_preserved is False
+    assert any("booking_code" in r for r in res_booking.reasons)
+
+    # When order_code is present and phone is redacted with [SĐT] or [REDACTED_PHONE], validation passes.
+    summary_valid = ContextSummary(
+        customer_need="Hỏi trạng thái đơn hàng",
+        verified_info={"order_code": "MM-2026-0099", "phone": "[SĐT]"},
+        completed_actions=["Đã tra cứu"],
+        pending_actions=["Không có"],
+        in_progress_actions=["Không có"],
+        next_step="Hoàn tất",
+    )
+    res_ok = validate_summary(
+        summary_valid,
+        expected_verified_info={"order_code": "MM-2026-0099", "phone": "0901234567"},
+    )
+    assert res_ok.is_valid is True
+    assert res_ok.verified_preserved is True
+
+
+def test_extract_pending_tickets_matches_tk_six_digits_and_hyphenated_ids():
+    """extract_pending_tickets_from_messages matches both TK + 6 digits (TicketStore) and hyphenated TK-/TCK- IDs."""
+    msgs_tk: list[BaseMessage] = [
+        HumanMessage(content="Em kiểm tra giúp chị ticket TK542665 nhé"),
+        AIMessage(content="Dạ em đang kiểm tra mã tk542665 cho chị ạ."),
+    ]
+    assert extract_pending_tickets_from_messages(msgs_tk) == ["TK542665"]
+
+    msgs_mixed: list[BaseMessage] = [
+        AIMessage(content="Đã tạo ticket TK542665 và liên kết với TCK-MM-1234, TK-2026-01."),
+        HumanMessage(content="Số tài khoản tk 123456789012 không phải mã ticket."),
+    ]
+    assert extract_pending_tickets_from_messages(msgs_mixed) == ["TK542665", "TCK-MM-1234", "TK-2026-01"]
+
+
+def test_recompaction_preserves_tickets_from_previous_summary_and_marks_summary_metadata():
+    """Re-compaction must retain ticket IDs appearing only in previous_summary and tag summary SystemMessage."""
+    previous_summary = ContextSummary(
+        customer_need="Khiếu nại giao trễ",
+        verified_info={"order_code": "MM-2026-0099"},
+        completed_actions=["Tạo ticket hỗ trợ"],
+        pending_actions=["Ticket đang chờ CSKH: TK542665"],
+        in_progress_actions=["Chờ phản hồi"],
+        next_step="Theo dõi ticket TK542665",
+    ).to_formatted_text()
+
+    followup_msgs: list[BaseMessage] = [
+        HumanMessage(content="Bên em đã có cập nhật gì mới chưa?"),
+        AIMessage(content="Dạ bộ phận CSKH vẫn đang kiểm tra cho mình ạ."),
+    ]
+
+    # Deterministic fallback path (llm=None) must carry TK542665 from previous_summary
+    res = compact_conversation(
+        messages=followup_msgs,
+        verified_info={"order_code": "MM-2026-0099"},
+        llm=None,
+        previous_summary=previous_summary,
+    )
+    assert res.compacted is True
+    assert res.summary is not None
+    assert "TK542665" in res.summary
+    assert res.pruned_messages
+    summary_msg = res.pruned_messages[0]
+    assert isinstance(summary_msg, SystemMessage)
+    assert summary_msg.additional_kwargs.get(COMPACTED_SUMMARY_METADATA_KEY) is True
+
+    # If an LLM drops TK542665 during re-compaction, validator must reject the summary
+    mock_llm = MagicMock()
+    dropped_ticket_summary = ContextSummary(
+        customer_need="Hỏi tiến độ",
+        verified_info={"order_code": "MM-2026-0099"},
+        completed_actions=["Đã trả lời khách"],
+        pending_actions=["Đang chờ CSKH"],  # Dropped TK542665
+        in_progress_actions=["Kiểm tra"],
+        next_step="Chờ phản hồi",
+    ).to_formatted_text()
+    mock_llm.invoke.return_value = AIMessage(content=dropped_ticket_summary)
+
+    rejected = compact_conversation(
+        messages=followup_msgs,
+        verified_info={"order_code": "MM-2026-0099"},
+        llm=mock_llm,
+        previous_summary=previous_summary,
+    )
+    assert rejected.compacted is False
+    assert rejected.validator_result is not None
+    assert rejected.validator_result.pending_preserved is False
+    assert any("TK542665" in r for r in rejected.validator_result.reasons)

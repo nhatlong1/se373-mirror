@@ -12,6 +12,7 @@ from api.deps import get_tenant_context, require_staff
 from core.base_schema import BaseSchema
 from core.exceptions import ForbiddenError, NotFoundError
 from memory.customer_profile import (
+    DEFAULT_PROFILE_RETENTION_DAYS,
     CustomerProfile,
     CustomerProfileStore,
     default_profile_store,
@@ -52,7 +53,9 @@ class CustomerProfileResponse(BaseSchema):
             created_at=profile.created_at,
             updated_at=profile.updated_at,
             last_interaction_at=profile.last_interaction_at,
-            retention_days=profile.retention_days,
+            retention_days=(
+                profile.retention_days if profile.retention_days is not None else DEFAULT_PROFILE_RETENTION_DAYS
+            ),
         )
 
 

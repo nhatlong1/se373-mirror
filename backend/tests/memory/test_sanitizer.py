@@ -6,6 +6,7 @@ from memory.sanitizer import (
     sanitize_conversation_state,
     sanitize_message,
     sanitize_state_dict,
+    sanitize_text,
     scan_for_unmasked_pii,
 )
 from memory.state import ConversationState
@@ -118,3 +119,21 @@ def test_sanitize_state_dict_channels():
     assert "[REDACTED_SECRET]" in clean_dict["messages"][1].content
     assert clean_dict["verified_info"]["phone"] == "0987654321"
     assert "[REDACTED_CCCD]" in clean_dict["summary"]
+
+
+def test_sanitize_text_masks_cccd_and_card_when_redacted_placeholder_present():
+    """Presence of [REDACTED_PHONE] must not disable CCCD or card masking, and business codes must stay intact."""
+    raw = "Đơn MM10131 và MM-2026-0099, sđt [REDACTED_PHONE], CCCD 079099001234, thẻ 4111111111111111"
+    first_pass = sanitize_text(raw)
+    assert "079099001234" not in first_pass
+    assert "4111111111111111" not in first_pass
+    assert "[REDACTED_CCCD]" in first_pass
+    assert "[REDACTED_CARD]" in first_pass
+    assert "[REDACTED_PHONE]" in first_pass
+    assert "MM10131" in first_pass
+    assert "MM-2026-0099" in first_pass
+    assert scan_for_unmasked_pii(first_pass) == []
+
+    # Repeated passes must be idempotent and must not corrupt business codes or placeholders
+    second_pass = sanitize_text(first_pass)
+    assert second_pass == first_pass

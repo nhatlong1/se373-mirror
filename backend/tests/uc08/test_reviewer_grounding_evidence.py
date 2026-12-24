@@ -55,6 +55,14 @@ def test_configured_staff_hours_are_not_a_grounding_finding():
 
 
 def test_grounded_revision_preserves_verified_ticket_id():
+    from typing import Any, cast
+
+    from langchain_core.messages import AIMessage
+
+    class _FakeRevisionLLM:
+        def invoke(self, _messages, *_args, **_kwargs):
+            return AIMessage(content="Dạ phiếu TK542665 đã được ghi nhận ạ. Nhân viên sẽ liên hệ hỗ trợ anh/chị ạ.")
+
     reviewer = ReviewerAgent(workspace_id=WS)
     # A genuinely unsupported time/date, but the ticket ID is verified by the tool result.
     draft = "Dạ phiếu TK542665 đã được ghi nhận ạ. Nhân viên gọi lại lúc 23:45 ngày 31/12 ạ."
@@ -64,7 +72,8 @@ def test_grounded_revision_preserves_verified_ticket_id():
         customer_message="phiếu TK542665 của tôi tới đâu rồi",
         tool_outputs=_tool_outputs(),
     )
-    trace = run_review_loop(reviewer, ctx, llm=None, max_rounds=2)
+    trace = run_review_loop(reviewer, ctx, llm=cast(Any, _FakeRevisionLLM()), max_rounds=2)
+    assert trace.final_verdict == "approve"
     assert "TK542665" in trace.final_reply
 
 

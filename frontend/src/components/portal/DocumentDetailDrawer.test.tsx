@@ -113,6 +113,88 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
     expect(screen.getByText(/Embedding endpoint rejected payload/)).toBeInTheDocument();
   });
 
+  it("renders Vietnamese labels and folds SHA-256 hashes and raw audit transitions behind Chi tiết kỹ thuật", async () => {
+    const sampleSha256 = "abcdef1234567890abcdef1234567890"; // pragma: allowlist secret
+    vi.mocked(portalKbService.getDocument).mockResolvedValue({
+      ...sampleManifest,
+      state: "ACTIVE",
+      active_version: 2,
+      latest_version: 2,
+      active_sha256: sampleSha256,
+      latest_sha256: sampleSha256,
+    });
+    vi.mocked(portalKbService.listVersions).mockResolvedValue([
+      {
+        doc_id: "faq.md",
+        doc_key: "key-faq",
+        version: 2,
+        filename: "faq.md",
+        doc_type: "markdown",
+        title: "FAQ",
+        sha256: sampleSha256,
+        content_key: "ws-1/faq.md/v2",
+        size_bytes: 2048,
+        created_at: "2026-01-02T00:00:00Z",
+        created_by: "owner_mocmien",
+      },
+      {
+        doc_id: "faq.md",
+        doc_key: "key-faq",
+        version: 1,
+        filename: "faq.md",
+        doc_type: "markdown",
+        title: "FAQ",
+        sha256: "11111122222233334444555566667777",
+        content_key: "ws-1/faq.md/v1",
+        size_bytes: 1024,
+        created_at: "2026-01-01T00:00:00Z",
+        created_by: "owner_mocmien",
+      },
+    ]);
+    vi.mocked(portalKbService.listAuditEvents).mockResolvedValue([
+      {
+        event_id: "ev-1",
+        doc_id: "faq.md",
+        event: "INGEST",
+        version: 2,
+        actor: "owner_mocmien",
+        from_state: "STORED",
+        to_state: "ACTIVE",
+        at: "2026-01-02T00:00:00Z",
+        sha256: sampleSha256,
+        detail: {},
+      },
+    ]);
+
+    render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText("Đã index (Đang hoạt động)")).toBeInTheDocument();
+    expect(screen.getByText("Đang áp dụng")).toBeInTheDocument();
+    expect(screen.getByText("Phiên bản cũ")).toBeInTheDocument();
+    expect(screen.getByText("Tải lên")).toBeInTheDocument();
+
+    // SHA-256 and raw from_state/to_state are hidden by default
+    expect(screen.queryByText(/abcdef123456/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/STORED → ACTIVE/)).not.toBeInTheDocument();
+
+    // Expand Chi tiết kỹ thuật disclosures to reveal SHA-256 and raw audit states
+    const disclosures = screen.getAllByRole("button", { name: /Chi tiết kỹ thuật/i });
+    disclosures.forEach((btn) => fireEvent.click(btn));
+
+    expect(screen.getAllByText(/abcdef123456/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/STORED → ACTIVE/)).toBeInTheDocument();
+  });
+
   it("shows 'Chỉnh sửa nội dung' quick action for non-deleted editable text docs and hides it for PDF or deleted docs", async () => {
     const onEditClick = vi.fn();
     const { rerender } = render(

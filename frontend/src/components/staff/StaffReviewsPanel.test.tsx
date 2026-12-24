@@ -43,7 +43,7 @@ describe("StaffReviewsPanel accessibility", () => {
     vi.restoreAllMocks();
   });
 
-  it("associates the pending review draft textarea with its label and edit hint", async () => {
+  it("associates the pending review draft textarea with its label and edit hint, and folds raw IDs", async () => {
     vi.spyOn(staffReviewService, "list").mockResolvedValue([PENDING_REVIEW]);
 
     render(<StaffReviewsPanel workspaceId="ws-1" />);
@@ -55,6 +55,18 @@ describe("StaffReviewsPanel accessibility", () => {
     const hint = screen.getByText("Sửa trực tiếp nếu cần");
     expect(hint.id).toBeTruthy();
     expect(textarea).toHaveAttribute("aria-describedby", hint.id);
+
+    // Readable Vietnamese title and intent/reason; raw IDs hidden by default
+    expect(screen.getByText("Yêu cầu duyệt #1")).toBeInTheDocument();
+    expect(screen.getAllByText("Khiếu nại").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("rev-001")).not.toBeInTheDocument();
+    expect(screen.queryByText("sess-1")).not.toBeInTheDocument();
+
+    // Expand Chi tiết kỹ thuật to see raw IDs
+    fireEvent.click(screen.getByRole("button", { name: /Chi tiết kỹ thuật/i }));
+    expect(screen.getByText("rev-001")).toBeInTheDocument();
+    expect(screen.getByText("sess-1")).toBeInTheDocument();
+    expect(screen.getByText("run-1")).toBeInTheDocument();
   });
 
   it("decouples Reject from edited draft text and passes internal note to decide", async () => {
@@ -98,12 +110,12 @@ describe("StaffReviewsPanel accessibility", () => {
 
     render(<StaffReviewsPanel workspaceId="ws-1" />);
 
-    // Switch to "Tất cả" to inspect both pending and decided cards
-    await screen.findByText("rev-001");
+    // Inspect both pending and decided cards
+    await screen.findByText("Yêu cầu duyệt #1");
     expect(screen.getByText(/Chờ 12 phút/)).toBeInTheDocument();
     expect(screen.getByText("Chưa gửi khách")).toBeInTheDocument();
 
-    expect(screen.getByText("rev-002")).toBeInTheDocument();
+    expect(screen.getByText("Yêu cầu duyệt #2")).toBeInTheDocument();
     expect(screen.getByText("Đã gửi khách")).toBeInTheDocument();
     expect(screen.getByText(/Duyệt lúc/)).toBeInTheDocument();
     expect(screen.getByText("Đã xác nhận lại giờ mở cửa cuối tuần")).toBeInTheDocument();
@@ -141,12 +153,12 @@ describe("StaffReviewsPanel accessibility", () => {
     vi.spyOn(staffReviewService, "list").mockResolvedValue([PENDING_REVIEW, DECIDED_REVIEW]);
 
     render(<StaffReviewsPanel workspaceId="ws-1" />);
-    await screen.findByText("rev-001");
+    await screen.findByText("Đơn hoa giao trễ quá");
 
     const searchInput = screen.getByLabelText("Tìm kiếm phản hồi chờ duyệt");
     fireEvent.change(searchInput, { target: { value: "sess-2" } });
 
-    expect(screen.queryByText("rev-001")).not.toBeInTheDocument();
-    expect(screen.getByText("rev-002")).toBeInTheDocument();
+    expect(screen.queryByText("Đơn hoa giao trễ quá")).not.toBeInTheDocument();
+    expect(screen.getByText("Cho mình hỏi giờ mở cửa")).toBeInTheDocument();
   });
 });

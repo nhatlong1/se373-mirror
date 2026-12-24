@@ -29,11 +29,22 @@ def run(ctx: Ctx) -> SuiteResult:
         )
         return res.finalize()
 
+    from agents.orchestrator import build_uc01_workflow
     from agents.uc01_intent_extraction.classifier import IntentClassifier
-    from agents.uc01_intent_extraction.workflow import UC01Workflow
+    from agents.uc01_intent_extraction.tenant import TenantProfile
+    from business_api.contract import BusinessMeta
+    from evals.harness import config
 
-    workflow = UC01Workflow(
-        classifier=IntentClassifier(client=ctx.model), lookup=legacy._NoLookup(), ticket_creator=legacy._no_ticket
+    def _local_profile_loader(workspace_id: str) -> TenantProfile:
+        meta_path = config.MOCK_DATA_DIR / workspace_id / "meta.json"
+        meta = BusinessMeta.model_validate_json(meta_path.read_text(encoding="utf-8"))
+        return TenantProfile.from_meta(meta)
+
+    workflow = build_uc01_workflow(
+        classifier=IntentClassifier(client=ctx.model),
+        lookup=legacy._NoLookup(),
+        profile_loader=_local_profile_loader,
+        ticket_creator=legacy._no_ticket,
     )
     graded = []
     for case in cases:

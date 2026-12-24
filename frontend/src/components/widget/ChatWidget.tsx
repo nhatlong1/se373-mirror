@@ -52,7 +52,14 @@ export function ChatWidget({
     hostDomain,
     profileOverride,
   });
-  const { isOpen, isReady, openChat, closeChat } = chatState;
+  const {
+    isOpen,
+    isReady,
+    openChat,
+    closeChat,
+    unreadCount = 0,
+    pendingReviews = [],
+  } = chatState;
   // Trang cha báo đang mở toàn màn hình (màn hình hẹp) → bỏ lề và bo góc
   const [isFullscreen, setIsFullscreen] = useState(false);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
@@ -150,7 +157,13 @@ export function ChatWidget({
           isOpen && "pointer-events-none"
         )}
       >
-        <WidgetLauncher onClick={openChat} isHidden={isOpen} buttonRef={launcherRef} />
+        <WidgetLauncher
+          onClick={openChat}
+          isHidden={isOpen}
+          buttonRef={launcherRef}
+          unreadCount={unreadCount}
+          hasPendingReviews={pendingReviews.length > 0}
+        />
       </div>
     </div>
   );

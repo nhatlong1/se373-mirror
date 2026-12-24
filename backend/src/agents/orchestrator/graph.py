@@ -39,10 +39,19 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from agents.uc01_intent_extraction.classifier import IntentClassifier
 from agents.uc01_intent_extraction.schemas import Intent
-from agents.uc01_intent_extraction.workflow import UC01Workflow
+from agents.uc01_intent_extraction.tenant import ProfileLoader, load_profile
+from agents.uc01_intent_extraction.tools import BusinessLookup
+from agents.uc01_intent_extraction.workflow import TicketCreator, UC01Workflow, default_ticket_creator
 from agents.uc03_agent.agent import UC03Agent
-from agents.uc08_reviewer import ReviewContext, ReviewerAgent, make_reviewer_llm, run_review_loop
+from agents.uc08_reviewer import (
+    ReviewContext,
+    ReviewerAgent,
+    make_reviewer_llm,
+    run_review_loop,
+    validate_revision_integrity,
+)
 from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
 from core.config import ConfigError, contact_phrase, load_agent_config
 from memory.checkpoint import get_checkpointer
@@ -50,6 +59,7 @@ from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
 from observability.middleware import create_traced_config, propagate_config, supports_kwarg
+from observability.status import TraceStatus
 from observability.token_counter import TokenUsageCounter
 from observability.trace_writer import submit_trace_task
 from services.knowledge.citation import display_section
@@ -84,6 +94,40 @@ _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 def _llm_reviewer_enabled() -> bool:
     """Whether UC-08 adds an LLM pass; deterministic checks always run either way."""
     return os.getenv("UC08_LLM_REVIEW", "").strip().lower() in _TRUE_ENV_VALUES
+
+
+def build_reviewer(
+    workspace_id: str,
+    *,
+    llm: Any = None,
+    enable_llm_review: bool | None = None,
+) -> ReviewerAgent:
+    """Build a ReviewerAgent using the production default (deterministic unless UC08_LLM_REVIEW=true).
+
+    Callers (such as eval suites) may pass a pre-built ``llm`` (e.g. a metered eval model) which is
+    attached only when LLM review is enabled, or override the env flag via ``enable_llm_review``.
+    """
+    use_llm = _llm_reviewer_enabled() if enable_llm_review is None else enable_llm_review
+    resolved_llm = (llm if llm is not None else make_reviewer_llm()) if use_llm else None
+    return ReviewerAgent(workspace_id=workspace_id, llm=resolved_llm)
+
+
+def build_uc01_workflow(
+    *,
+    classifier: IntentClassifier | None = None,
+    lookup: BusinessLookup | None = None,
+    profile_loader: ProfileLoader | None = None,
+    ticket_creator: TicketCreator | None = None,
+    max_repairs: int | None = None,
+) -> UC01Workflow:
+    """Build UC01Workflow with production defaults (including tenant profile_loader)."""
+    return UC01Workflow(
+        classifier=classifier,
+        lookup=lookup,
+        profile_loader=load_profile if profile_loader is None else profile_loader,
+        ticket_creator=default_ticket_creator if ticket_creator is None else ticket_creator,
+        max_repairs=max_repairs,
+    )
 
 
 FAQ_INTENTS = {Intent.FAQ.value, Intent.PRICING.value, Intent.PRODUCT_CATALOG.value}
@@ -292,6 +336,58 @@ def skills_used(nodes: list[dict[str, Any]], details: dict[str, Any]) -> list[di
     return out
 
 
+def _workflow_status_and_error(
+    state: dict[str, Any],
+    details: dict[str, Any],
+    intent: dict[str, Any],
+    nodes: list[dict[str, Any]] | None,
+    *,
+    paused: bool,
+    error: str | None = None,
+) -> tuple[TraceStatus, str | None]:
+    """Derive explicit workflow trace status and error message using the shared TraceStatus enum."""
+    error_msg: str | None = error or state.get("error") or details.get("error")
+    node_errors = [
+        str(n.get("error") or f"node_error:{n.get('node')}")
+        for n in (nodes or [])
+        if isinstance(n, dict) and (n.get("status") == TraceStatus.ERROR.value or n.get("error"))
+    ]
+    if not error_msg and node_errors:
+        error_msg = node_errors[0]
+
+    rag = details.get("rag") or {}
+    if not error_msg and rag.get("reason") == "llm_error":
+        error_msg = "retrieval:llm_error"
+
+    tool_outputs = details.get("tool_outputs") or []
+    has_api_unavailable = any(isinstance(o, dict) and o.get("status") == "api_unavailable" for o in tool_outputs)
+    if not error_msg and has_api_unavailable:
+        error_msg = "tool:api_unavailable"
+
+    if error_msg:
+        return TraceStatus.ERROR, str(error_msg)
+
+    uc08 = details.get("uc08_review") or {}
+    if (
+        details.get("ungrounded_facts")
+        or state.get("agent_halted")
+        or uc08.get("final_verdict") not in (None, "approve")
+    ):
+        return TraceStatus.FLAGGED, None
+
+    money_guard = details.get("money_guard")
+    has_money_guard = isinstance(money_guard, dict) and bool(money_guard.get("reply_replaced"))
+    classify_ran = any(isinstance(n, dict) and n.get("node") == "classify" for n in (nodes or []))
+    missing_intent = (classify_ran or bool(state.get("handler"))) and not intent.get("primary_intent")
+    if details.get("workspace_unavailable") or has_money_guard or missing_intent:
+        return TraceStatus.DEGRADED, None
+
+    if paused:
+        return TraceStatus.PENDING_REVIEW, None
+
+    return TraceStatus.SUCCESS, None
+
+
 def workflow_trace(
     workspace_id: str,
     session_id: str,
@@ -306,17 +402,28 @@ def workflow_trace(
     token_usage: dict[str, Any] | None = None,
     history_turns: int | None = None,
     routing: list[dict[str, Any]] | None = None,
+    error: str | None = None,
 ) -> dict[str, Any]:
     """One trace line for the chat turn, same format as the UC-03 trace (readable by tools/view_trace.py)."""
     details = state.get("details") or {}
     intent = dict(state.get("intent") or {})
     intent["entities"] = {k: v for k, v in (intent.get("entities") or {}).items() if v}  # bỏ trường rỗng
+    trace_status, trace_error = _workflow_status_and_error(
+        state,
+        details,
+        intent,
+        nodes,
+        paused=paused,
+        error=error,
+    )
     record: dict[str, Any] = {
         "run_id": run_id,
         "node": "workflow",
         "workspace_id": workspace_id,
         "conversation_id": session_id,
         "timestamp": datetime.now(UTC).isoformat(),
+        "status": trace_status.value,
+        "error": trace_error,
         "total_latency_ms": latency_ms,
         "input_message": message,
         "handler": state.get("handler", ""),
@@ -347,9 +454,16 @@ def workflow_trace(
     if details.get("uc08_review"):
         record["uc08_review"] = details["uc08_review"]
         record["review_verdict"] = details["uc08_review"].get("final_verdict")
-        record["send_permitted"] = bool(
-            details["uc08_review"].get("final_verdict") == "approve" or state.get("agent_halted")
-        )
+        if state.get("send_permitted") is not None:
+            record["send_permitted"] = bool(state["send_permitted"])
+        else:
+            record["send_permitted"] = bool(
+                details["uc08_review"].get("final_verdict") == "approve" or state.get("agent_halted")
+            )
+        if details.get("human_review_escalation"):
+            record["human_review_escalation"] = True
+            if details.get("uc08_escalation_reason"):
+                record["uc08_escalation_reason"] = details["uc08_escalation_reason"]
     elif state.get("send_permitted") is not None:
         record["send_permitted"] = bool(state["send_permitted"])
     compaction = details.get("compaction") or {}
@@ -657,8 +771,7 @@ class BizCareOrchestrator:
         self.enable_reviewer = enable_reviewer
         # Deterministic checks are the default (fast, reproducible). The LLM reviewer is opt-in:
         # set UC08_LLM_REVIEW=true to add semantic review + LLM revision on top of the same checks.
-        reviewer_llm = make_reviewer_llm() if _llm_reviewer_enabled() else None
-        self.reviewer = reviewer or ReviewerAgent(workspace_id=workspace_id, llm=reviewer_llm)
+        self.reviewer = reviewer or build_reviewer(workspace_id)
         # Mỗi lượt chat ghi một dòng trace của workflow tổng (đề §4.4): nhánh nào trả lời, kết quả UC-01,
         # nguồn RAG của UC-02, trạng thái duyệt. Lượt UC-03 còn có trace chi tiết tool của chính UC-03.
         self._trace_writer = trace_writer or default_trace_writer
@@ -684,7 +797,7 @@ class BizCareOrchestrator:
     @property
     def uc01(self) -> UC01Workflow:
         if self._uc01 is None:
-            self._uc01 = UC01Workflow()
+            self._uc01 = build_uc01_workflow()
         return self._uc01
 
     @property
@@ -1645,16 +1758,55 @@ class BizCareOrchestrator:
         details["uc08_review"] = trace.model_dump()
 
         if trace.final_verdict == "approve":
-            if trace.final_reply != draft:
-                self._replace_reply(state, draft, trace.final_reply)
+            integrity_errors = (
+                validate_revision_integrity(draft, trace.final_reply, ctx) if trace.final_reply != draft else []
+            )
+            if not integrity_errors:
+                if trace.final_reply != draft:
+                    self._replace_reply(state, draft, trace.final_reply)
+                return {
+                    "draft": trace.final_reply,
+                    "details": details,
+                    "review_verdict": "approve",
+                    "send_permitted": True,
+                }
+
+            reason = "post-edit integrity failed: " + "; ".join(integrity_errors)
+            logger.warning("UC-08 orchestrator post-edit integrity gate rejected revised draft: %s", reason)
+            disarmed = self._disarm_pending_confirmation(
+                state,
+                reason="[system_disarmed:uc08_halt]",
+                config=child_config,
+            )
+            if disarmed:
+                details["awaiting_confirmation"] = False
+                details.pop("append_confirmation_reminder", None)
+                halted_reply = f"{SAFE_FALLBACK_REPLY}\n\n{PENDING_CONFIRMATION_DISARMED_NOTICE}"
+            else:
+                halted_reply = SAFE_FALLBACK_REPLY
+            trace = trace.model_copy(
+                update={
+                    "final_verdict": "block",
+                    "final_reply": halted_reply,
+                    "used_fallback": True,
+                    "integrity_failed": True,
+                    "fallback_reason": reason,
+                }
+            )
+            details["uc08_review"] = trace.model_dump()
+            details["human_review_escalation"] = True
+            details["uc08_escalation_reason"] = reason
+            self._replace_reply(state, draft, halted_reply)
             return {
-                "draft": trace.final_reply,
+                "draft": halted_reply,
                 "details": details,
-                "review_verdict": "approve",
-                "send_permitted": True,
+                "review_verdict": "block",
+                "agent_halted": True,
+                "send_permitted": False,
             }
 
-        # EV-REVIEW-07 / Block: ngắt agent + câu an toàn mặc định đề nghị tạo ticket (BizCare §3.8.a, §3.8.c)
+        # EV-REVIEW-07 / Block / Revision failure: ngắt agent + câu an toàn mặc định đề nghị tạo ticket
+        # (BizCare §3.8.a, §3.8.c)
         disarmed = self._disarm_pending_confirmation(
             state,
             reason="[system_disarmed:uc08_halt]",
@@ -1667,12 +1819,17 @@ class BizCareOrchestrator:
         else:
             halted_reply = SAFE_FALLBACK_REPLY
         self._replace_reply(state, draft, halted_reply)
+        escalated = bool(trace.integrity_failed or trace.fallback_reason)
+        if escalated:
+            details["human_review_escalation"] = True
+            details["uc08_escalation_reason"] = trace.fallback_reason or "uc08_revision_failed"
         return {
             "draft": halted_reply,
             "details": details,
             "review_verdict": trace.final_verdict,
             "agent_halted": True,
-            "send_permitted": True,
+            # Never set send_permitted=True when a revised draft failed post-edit integrity validation.
+            "send_permitted": not trace.integrity_failed,
         }
 
     def _check_review(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:

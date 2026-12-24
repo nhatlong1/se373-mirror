@@ -52,6 +52,14 @@ def verify() -> list[str]:
         return ["dataset CHƯA được đóng băng (python -m evals.run --freeze)"]
     now = manifest()["files"]
     problems = []
+    if frozen.get("freeze_version") != config.DATASET_FREEZE_VERSION:
+        problems.append(
+            f"phiên bản đóng băng không khớp: {frozen.get('freeze_version')!r} != {config.DATASET_FREEZE_VERSION!r}"
+        )
+    if frozen.get("schema_version") != config.DATASET_SCHEMA_VERSION:
+        problems.append(
+            f"phiên bản schema không khớp: {frozen.get('schema_version')!r} != {config.DATASET_SCHEMA_VERSION!r}"
+        )
     for rel, meta in frozen["files"].items():
         if rel not in now:
             problems.append(f"mất file: {rel}")
@@ -67,12 +75,24 @@ def freeze(reason: str, *, force: bool = False) -> dict[str, Any]:
     if (failing or problems) and not force:
         raise SystemExit("Không đóng băng: dataset chưa đạt:\n  " + "\n  ".join(failing + problems))
     previous = load_freeze()
-    data = manifest()
-    data |= {
+    prev_history_entry: list[dict[str, Any]] = []
+    if previous:
+        prev_history_entry.append(
+            {
+                "freeze_version": previous.get("freeze_version", "v1"),
+                "frozen_at": previous["frozen_at"],
+                "reason": previous["reason"],
+                "combined_sha256": previous["combined_sha256"],
+            }
+        )
+    data = {
+        "freeze_version": config.DATASET_FREEZE_VERSION,
+        "schema_version": config.DATASET_SCHEMA_VERSION,
+        "workspaces": list(config.WORKSPACES),
+        **manifest(),
         "frozen_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "reason": reason,
-        "history": (previous or {}).get("history", [])
-        + ([{k: previous[k] for k in ("frozen_at", "reason", "combined_sha256")}] if previous else []),
+        "history": (previous or {}).get("history", []) + prev_history_entry,
         "counts": {
             uc: sum(1 for _ in config.DATASETS[uc].read_text(encoding="utf-8").splitlines() if _.strip())
             for uc in config.DATASETS
