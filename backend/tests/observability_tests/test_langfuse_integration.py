@@ -198,7 +198,7 @@ def test_langfuse_singleton_passes_mask_and_reuses_single_instance(monkeypatch: 
                 "run_id": "987654321098765432",
                 "phone": phone,
                 "email": email,
-                "text": (f"Khách {person_name} ở {street_addr}, CCCD {cccd}, " f"OTP: 123456, key {secret_key}"),
+                "text": f"Khách {person_name} ở {street_addr}, CCCD {cccd}, OTP: 123456, key {secret_key}",
             },
             extra_sdk_kwarg="ignored",
         )
