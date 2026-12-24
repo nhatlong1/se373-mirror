@@ -1,19 +1,30 @@
 "use client";
-import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Pencil,
+  RefreshCw,
+  Search,
+} from "lucide-react";
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
-import { Button } from "@/components/ui/Button";
+import { Button, iconTargetClasses } from "@/components/ui/Button";
+import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
 import { staffReviewService } from "@/services/staffReviewService";
 import { ReviewDecision, ReviewStatus, StaffReview } from "@/types/staffReview";
 import { cn } from "@/utils";
+import { ConversationContextPanel } from "./ConversationContextPanel";
 
 export interface StaffReviewsPanelProps {
   workspaceId: string;
   onNotify?: (tone: "success" | "error", message: string) => void;
   onPendingCountChange?: (count: number) => void;
   emptyAction?: React.ReactNode;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 type ReviewFilter = "pending" | "all";
@@ -41,6 +52,54 @@ const FILTERS: { id: ReviewFilter; label: string }[] = [
 
 const PAGE_SIZE = 10;
 
+function formatWaitDuration(createdAt: string, decidedAt?: string): string {
+  const created = new Date(createdAt);
+  if (Number.isNaN(created.getTime())) return "Chờ —";
+  const end = decidedAt ? new Date(decidedAt) : new Date();
+  const endMs = Number.isNaN(end.getTime()) ? Date.now() : end.getTime();
+  const diffMs = Math.max(0, endMs - created.getTime());
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return "Chờ vừa xong";
+  if (mins < 60) return `Chờ ${mins} phút`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Chờ ${hours} giờ`;
+  const days = Math.floor(hours / 24);
+  return `Chờ ${days} ngày`;
+}
+
+function formatDecidedAt(iso: string): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const now = new Date();
+  const isSameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isSameDay) {
+    return date.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  }
+  return date.toLocaleString("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatFullTimestamp(iso: string): string | undefined {
+  if (!iso) return undefined;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return date.toLocaleString("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 /**
  * Staff review queue: reads, edits or rejects an agent's draft reply before it
  * reaches the customer. Lives inside the unified Staff Console (`/staff/inbox`),
@@ -51,11 +110,14 @@ export function StaffReviewsPanel({
   onNotify,
   onPendingCountChange,
   emptyAction,
+  searchInputRef,
 }: StaffReviewsPanelProps) {
   const [tab, setTab] = useState<ReviewFilter>("pending");
+  const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<StaffReview[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +159,7 @@ export function StaffReviewsPanel({
     setPage(1);
     setItems([]);
     setDrafts({});
+    setNotes({});
     setError(null);
     setIsLoading(true);
     void load();
@@ -104,26 +167,52 @@ export function StaffReviewsPanel({
     return () => clearInterval(timer);
   }, [load]);
 
-  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const filteredItems = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    if (!query) return items;
+    return items.filter((r) =>
+      [
+        r.review_id,
+        r.session_id,
+        r.customer_message,
+        r.draft_reply,
+        r.final_reply,
+        r.reason,
+        r.intent,
+        r.staff_note,
+      ]
+        .filter(Boolean)
+        .some((field) => field.toLowerCase().includes(query))
+    );
+  }, [items, searchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
   const visibleItems = useMemo(
-    () => items.slice(pageStart, pageStart + PAGE_SIZE),
-    [items, pageStart]
+    () => filteredItems.slice(pageStart, pageStart + PAGE_SIZE),
+    [filteredItems, pageStart]
   );
 
   const decide = async (review: StaffReview, decision: ReviewDecision) => {
     const text = drafts[review.review_id] ?? review.draft_reply;
+    const note = (notes[review.review_id] ?? "").trim();
     // Nội dung đã đổi khác bản nháp thì "Duyệt" được hiểu là gửi bản đã sửa
     const changed = text.trim() !== review.draft_reply.trim();
     const effective: ReviewDecision = decision === "approve" && changed ? "edit" : decision;
-    // Từ chối: chỉ gửi kèm nội dung khi nhân viên đã tự viết lại, không bao giờ gửi bản nháp bị từ chối
-    const reply = effective === "edit" || (effective === "reject" && changed) ? text : undefined;
+    // Từ chối luôn bỏ qua bản nháp/nội dung đã sửa (reply = undefined -> null) để không bao giờ gửi nhầm cho khách
+    const reply = effective === "edit" ? text : undefined;
 
     setBusy(review.review_id);
     setError(null);
     try {
-      await staffReviewService.decide(workspaceId, review.review_id, effective, reply);
+      await staffReviewService.decide(workspaceId, review.review_id, effective, reply, note);
+      setNotes((prev) => {
+        if (!(review.review_id in prev)) return prev;
+        const next = { ...prev };
+        delete next[review.review_id];
+        return next;
+      });
       onNotify?.(
         "success",
         effective === "reject"
@@ -146,14 +235,57 @@ export function StaffReviewsPanel({
     <div className="bizcare-scroll min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
       <div className="mx-auto w-full max-w-5xl px-5 py-6 sm:px-6">
         {/* Panel header */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-[15px] font-semibold tracking-tight text-ink">Duyệt phản hồi</h1>
             <p className="mt-0.5 text-xs text-ink-soft">
               Đọc, sửa hoặc từ chối câu trả lời của agent trước khi gửi khách.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Search input */}
+            <div className="relative">
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Tìm theo nội dung, mã phiên..."
+                aria-label="Tìm kiếm phản hồi chờ duyệt"
+                className="h-8 w-60 cursor-text rounded-lg border border-edgeControl bg-surface pl-8 pr-10 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus [&::-webkit-search-cancel-button]:appearance-none"
+              />
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              {searchTerm ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm("");
+                    setPage(1);
+                  }}
+                  aria-label="Xoá từ khoá tìm kiếm phản hồi"
+                  className={iconTargetClasses(
+                    "absolute right-1 top-1/2 h-6 w-6 -translate-y-1/2 cursor-pointer rounded text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus"
+                  )}
+                >
+                  ×
+                </button>
+              ) : (
+                <kbd
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-edgeHair bg-surface-subtle px-1 py-0.5 font-mono text-[10px] font-medium text-ink-mute"
+                >
+                  {SEARCH_SHORTCUT_LABEL}
+                </kbd>
+              )}
+            </div>
+
             <div
               className="inline-flex items-center rounded-lg border border-edgeHair bg-surface-subtle p-0.5 text-xs"
               role="group"
@@ -252,6 +384,17 @@ export function StaffReviewsPanel({
             }
             className="rounded-xl border border-edgeHair bg-surface shadow-card"
           />
+        ) : filteredItems.length === 0 ? (
+          <EmptyState
+            title="Không tìm thấy yêu cầu duyệt phù hợp."
+            hint="Thử tìm với từ khoá khác theo nội dung tin nhắn, mã phiên hoặc mã yêu cầu duyệt."
+            action={
+              <Button variant="outline" size="sm" onClick={() => setSearchTerm("")}>
+                Xoá từ khoá tìm kiếm
+              </Button>
+            }
+            className="rounded-xl border border-edgeHair bg-surface shadow-card"
+          />
         ) : (
           <section className="space-y-4">
             {visibleItems.map((r) => {
@@ -259,105 +402,202 @@ export function StaffReviewsPanel({
               const safeReviewId = r.review_id.replace(/\s+/g, "-");
               const draftId = `${baseId}-draft-${safeReviewId}`;
               const hintId = `${baseId}-hint-${safeReviewId}`;
+              const noteId = `${baseId}-note-${safeReviewId}`;
+              const currentDraft = drafts[r.review_id] ?? r.draft_reply;
+              const isDirty = pending && currentDraft.trim() !== r.draft_reply.trim();
+              const waitLabel = formatWaitDuration(r.created_at, pending ? undefined : r.decided_at);
+              const decidedLabel = !pending ? formatDecidedAt(r.decided_at) : null;
+
               return (
                 <article key={r.review_id} className={CARD}>
-                  <div className="flex flex-wrap items-center gap-2 border-b border-edgeHair px-5 py-3">
-                    <span className="font-mono text-[11px] font-semibold text-ink-soft">
-                      {r.review_id}
-                    </span>
-                    <span className="rounded-full border border-status-high/30 bg-status-high/10 px-2 py-0.5 text-[10px] font-semibold text-status-high">
-                      {r.reason}
-                    </span>
-                    {r.intent && (
-                      <span className="rounded-full border border-edgeHair bg-surface-subtle px-2 py-0.5 text-[10px] font-medium text-ink-soft">
-                        {r.intent}
+                  {/* Top metadata bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-edgeHair px-5 py-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded border border-edgeHair bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-ink-soft">
+                        {r.review_id}
                       </span>
-                    )}
-                    <span
-                      className={`ml-auto rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${STATUS_STYLE[r.status]}`}
-                    >
-                      {STATUS_LABEL[r.status]}
-                    </span>
+                      <span className="rounded-full border border-status-high/30 bg-status-high/10 px-2 py-0.5 text-[10.5px] font-semibold text-status-high">
+                        {r.reason}
+                      </span>
+                      {r.intent && (
+                        <span className="rounded-full border border-edgeHair bg-surface-subtle px-2 py-0.5 text-[10.5px] font-medium text-ink-soft">
+                          {r.intent}
+                        </span>
+                      )}
+                      <span
+                        title={formatFullTimestamp(r.created_at)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium tabular-nums text-ink-soft"
+                      >
+                        <Clock className="h-3.5 w-3.5 text-ink-mute" strokeWidth={1.8} aria-hidden="true" />
+                        {waitLabel}
+                      </span>
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium",
+                          r.delivered
+                            ? "border-accent/25 bg-accent-soft/60 text-accent-ink"
+                            : "border-edgeHair bg-surface-subtle text-ink-mute"
+                        )}
+                      >
+                        {r.delivered && (
+                          <CheckCircle2 className="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+                        )}
+                        {r.delivered ? "Đã gửi khách" : "Chưa gửi khách"}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {decidedLabel && (
+                        <span
+                          title={formatFullTimestamp(r.decided_at)}
+                          className="font-mono text-[11px] tabular-nums text-ink-mute"
+                        >
+                          Duyệt lúc {decidedLabel}
+                        </span>
+                      )}
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${STATUS_STYLE[r.status]}`}
+                      >
+                        {STATUS_LABEL[r.status]}
+                      </span>
+                    </div>
                   </div>
 
+                  {/* Card body */}
                   <div className="grid gap-4 p-5">
-                    <div className="rounded-lg border border-edgeHair/70 bg-surface-subtle/60 px-3.5 py-2.5">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-mute">
-                        Khách nhắn
-                      </p>
+                    {/* Collapsible conversation context */}
+                    <ConversationContextPanel
+                      workspaceId={workspaceId}
+                      sessionId={r.session_id}
+                    />
+
+                    {/* Current customer message */}
+                    <div className="rounded-r-lg border border-edgeHair/70 border-l-2 border-l-accent bg-accent-soft/25 px-3.5 py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[10.5px] font-semibold uppercase tracking-wide text-accent-ink">
+                          Khách nhắn
+                        </p>
+                        <p className="font-mono text-[10.5px] text-ink-mute">
+                          Phiên {r.session_id}
+                        </p>
+                      </div>
                       <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-ink">
                         {r.customer_message}
                       </p>
-                      <p className="mt-1.5 font-mono text-[10px] text-ink-mute">
-                        Phiên {r.session_id}
-                      </p>
                     </div>
 
+                    {/* Agent draft / final reply */}
                     <div>
-                      <div className="flex flex-wrap items-center justify-between gap-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         {pending ? (
                           <label
                             htmlFor={draftId}
-                            className="text-[10px] font-semibold uppercase tracking-wide text-ink-mute"
+                            className="text-[11px] font-semibold uppercase tracking-wide text-ink-soft"
                           >
                             Bản nháp của agent
                           </label>
                         ) : (
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-mute">
-                            Đã gửi khách
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-mute">
+                            Nội dung phản hồi
                           </p>
                         )}
                         {pending && (
-                          <p id={hintId} className="text-[10px] text-ink-mute">
-                            Sửa trực tiếp nếu cần
-                          </p>
+                          <div className="flex items-center gap-2">
+                            {isDirty && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink">
+                                <Pencil className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                                Đã chỉnh sửa
+                              </span>
+                            )}
+                            <p id={hintId} className="text-[10.5px] text-ink-mute">
+                              Sửa trực tiếp nếu cần
+                            </p>
+                          </div>
                         )}
                       </div>
                       {pending ? (
                         <textarea
                           id={draftId}
                           aria-describedby={hintId}
-                          value={drafts[r.review_id] ?? r.draft_reply}
+                          value={currentDraft}
                           onChange={(e) =>
                             setDrafts((prev) => ({ ...prev, [r.review_id]: e.target.value }))
                           }
-                          rows={5}
+                          rows={4}
                           className="mt-1.5 w-full resize-y rounded-lg border border-edgeControl bg-surface p-3 text-sm leading-relaxed text-ink motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-ink-soft focus-visible:border-accent bizcare-focus"
                         />
                       ) : (
                         <p className="mt-1.5 whitespace-pre-wrap rounded-lg border border-edgeHair bg-surface-subtle/60 p-3 text-sm leading-relaxed text-ink-soft">
-                          {r.final_reply}
+                          {r.final_reply || "—"}
                         </p>
                       )}
                     </div>
 
-                    {pending && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-edgeHair pt-3">
-                        <p className="max-w-md text-[10px] leading-relaxed text-ink-mute">
-                          Duyệt gửi nguyên bản; nếu bạn sửa nội dung, hệ thống sẽ gửi bản đã sửa.
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={busy === r.review_id}
-                            onClick={() => decide(r, "reject")}
-                            title="Không gửi bản nháp; khách nhận câu báo nhân viên sẽ liên hệ trực tiếp"
-                            className="cursor-pointer rounded-lg border border-edgeHair bg-surface px-3.5 py-1.5 text-[11px] font-semibold text-ink-soft motion-safe:transition-colors hover:border-status-urgent/40 hover:text-status-urgent disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            Từ chối
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy === r.review_id}
-                            onClick={() => decide(r, "approve")}
-                            className="cursor-pointer rounded-lg bg-accent px-4 py-1.5 text-[11px] font-semibold text-[color:var(--on-accent)] shadow-sm motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150 hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {busy === r.review_id ? "Đang gửi..." : "Duyệt & gửi"}
-                          </button>
-                        </div>
+                    {/* Optional internal note input on pending cards */}
+                    {pending ? (
+                      <div>
+                        <label
+                          htmlFor={noteId}
+                          className="block text-[11px] font-medium text-ink-soft"
+                        >
+                          Ghi chú nội bộ (tuỳ chọn)
+                        </label>
+                        <input
+                          id={noteId}
+                          type="text"
+                          value={notes[r.review_id] ?? ""}
+                          onChange={(e) =>
+                            setNotes((prev) => ({ ...prev, [r.review_id]: e.target.value }))
+                          }
+                          placeholder="Thêm ghi chú nội bộ cho đội CSKH..."
+                          className="mt-1.5 w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-ink-soft focus-visible:border-accent bizcare-focus"
+                        />
                       </div>
+                    ) : (
+                      r.staff_note?.trim() && (
+                        <div className="rounded-lg border border-edgeHair bg-surface-subtle/50 px-3.5 py-2.5">
+                          <p className="text-[10.5px] font-semibold uppercase tracking-wide text-ink-mute">
+                            Ghi chú nội bộ
+                          </p>
+                          <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-ink-soft">
+                            {r.staff_note}
+                          </p>
+                        </div>
+                      )
                     )}
                   </div>
+
+                  {/* Bottom action bar */}
+                  {pending && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-edgeHair bg-surface-subtle/40 px-5 py-3">
+                      <p className="max-w-lg text-[11px] leading-relaxed text-ink-soft">
+                        Từ chối sẽ không gửi bản nháp; khách nhận thông báo nhân viên sẽ liên hệ trực tiếp.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy === r.review_id}
+                          onClick={() => decide(r, "reject")}
+                          title="Không gửi bản nháp; khách nhận câu báo nhân viên sẽ liên hệ trực tiếp"
+                          className="cursor-pointer rounded-lg border border-status-urgent/45 bg-surface px-3.5 py-1.5 text-xs font-semibold text-status-urgent motion-safe:transition-colors hover:bg-status-urgent/10 disabled:cursor-not-allowed disabled:opacity-50 bizcare-focus"
+                        >
+                          Từ chối
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy === r.review_id}
+                          onClick={() => decide(r, "approve")}
+                          className="cursor-pointer rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-[color:var(--on-accent)] shadow-sm motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150 hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 bizcare-focus"
+                        >
+                          {busy === r.review_id
+                            ? "Đang gửi..."
+                            : isDirty
+                            ? "Gửi bản đã sửa"
+                            : "Duyệt & gửi"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </article>
               );
             })}
@@ -368,7 +608,7 @@ export function StaffReviewsPanel({
                 className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-edgeHair bg-surface px-4 py-2.5 text-xs text-ink-soft"
               >
                 <span className="tabular-nums">
-                  Hiển thị {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, items.length)} / {items.length} mục
+                  Hiển thị {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filteredItems.length)} / {filteredItems.length} mục
                 </span>
                 <div className="flex items-center gap-1.5">
                   <Button

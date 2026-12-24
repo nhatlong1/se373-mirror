@@ -123,6 +123,7 @@ function StaffInboxContent({
   const [priorityFilter, setPriorityFilter] = useState<TicketPriority | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const reviewSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Data
   const [tickets, setTickets] = useState<StaffTicketSummary[]>([]);
@@ -166,20 +167,29 @@ function StaffInboxContent({
   const [isLoadingList, setIsLoadingList] = useState(false);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // ⌘K / Ctrl+K focuses the queue search input.
+  useEffect(() => {
+    isSubmittingRef.current = isSubmitting;
+  }, [isSubmitting]);
+
+  // ⌘K / Ctrl+K focuses the active tab's search input.
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        searchInputRef.current?.focus();
+        if (activeTab === "reviews") {
+          reviewSearchInputRef.current?.focus();
+        } else {
+          searchInputRef.current?.focus();
+        }
       }
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, []);
+  }, [activeTab]);
 
   const handleWorkspaceChange = (ws: string) => {
     setCurrentWorkspace(ws);
@@ -261,48 +271,58 @@ function StaffInboxContent({
   );
 
   // Load ticket list
-  const loadTickets = useCallback(async () => {
-    if (!currentWorkspace) return;
-    setIsLoadingList(true);
-    setErrorMessage(null);
-    try {
-      const res = await staffTicketService.listTickets(currentWorkspace, {
-        status: statusFilter,
-        priority: priorityFilter,
-        search: searchTerm,
-      });
-      setTickets(res.tickets);
-      setCounts(res.counts);
-
-      const currentSelected = selectedTicketIdRef.current;
-      const stillInList =
-        currentSelected !== null &&
-        res.tickets.some((ticket) => ticket.ticket_id === currentSelected);
-      if (!stillInList) {
-        setMobileDetailOpen(false);
+  const loadTickets = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!currentWorkspace) return;
+      const silent = options?.silent ?? false;
+      if (!silent) {
+        setIsLoadingList(true);
+        setErrorMessage(null);
       }
+      try {
+        const res = await staffTicketService.listTickets(currentWorkspace, {
+          status: statusFilter,
+          priority: priorityFilter,
+          search: searchTerm,
+        });
+        setTickets(res.tickets);
+        setCounts(res.counts);
 
-      // Keep the current selection when it is still in the filtered list; otherwise
-      // move to the first ticket. Using a functional update keeps `loadTickets`
-      // independent of `selectedTicketId`, so selecting a ticket does not refetch
-      // the whole queue (which caused the list to flash and re-animate).
-      setSelectedTicketId((previous) => {
-        if (previous && res.tickets.some((ticket) => ticket.ticket_id === previous)) {
-          return previous;
+        const currentSelected = selectedTicketIdRef.current;
+        const stillInList =
+          currentSelected !== null &&
+          res.tickets.some((ticket) => ticket.ticket_id === currentSelected);
+        if (!stillInList) {
+          setMobileDetailOpen(false);
         }
-        return res.tickets[0]?.ticket_id ?? null;
-      });
-      if (res.tickets.length === 0) {
-        setDetailResponse(null);
+
+        // Keep the current selection when it is still in the filtered list; otherwise
+        // move to the first ticket. Using a functional update keeps `loadTickets`
+        // independent of `selectedTicketId`, so selecting a ticket does not refetch
+        // the whole queue (which caused the list to flash and re-animate).
+        setSelectedTicketId((previous) => {
+          if (previous && res.tickets.some((ticket) => ticket.ticket_id === previous)) {
+            return previous;
+          }
+          return res.tickets[0]?.ticket_id ?? null;
+        });
+        if (res.tickets.length === 0) {
+          setDetailResponse(null);
+        }
+        return res.tickets;
+      } catch (err: unknown) {
+        if (!silent) {
+          setErrorMessage(err instanceof Error ? err.message : "Không thể tải danh sách ticket");
+        }
+        return [];
+      } finally {
+        if (!silent) {
+          setIsLoadingList(false);
+        }
       }
-      return res.tickets;
-    } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : "Không thể tải danh sách ticket");
-      return [];
-    } finally {
-      setIsLoadingList(false);
-    }
-  }, [currentWorkspace, statusFilter, priorityFilter, searchTerm]);
+    },
+    [currentWorkspace, statusFilter, priorityFilter, searchTerm]
+  );
 
   // Load selected ticket detail
   const loadDetail = useCallback(
@@ -326,6 +346,17 @@ function StaffInboxContent({
   useEffect(() => {
     loadTickets();
   }, [loadTickets]);
+
+  // Silent background polling every 15s for the ticket list, paused while tab is hidden or submitting.
+  useEffect(() => {
+    if (!currentWorkspace || activeTab !== "tickets") return;
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (isSubmittingRef.current) return;
+      void loadTickets({ silent: true });
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [currentWorkspace, activeTab, loadTickets]);
 
   // When selected ticket changes
   useEffect(() => {
@@ -476,6 +507,7 @@ function StaffInboxContent({
             <StaffReviewsPanel
               key={currentWorkspace}
               workspaceId={currentWorkspace}
+              searchInputRef={reviewSearchInputRef}
               onNotify={(tone, message) => {
                 if (tone === "success") {
                   setSuccessMessage(message);
