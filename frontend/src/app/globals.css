@@ -30,14 +30,17 @@
   --border-hairline-rgb: 226 232 240;
   --border-strong: #cbd5e1;
   --border-strong-rgb: 203 213 225;
+  /* Interactive form control border: >= 3:1 against surface and surface-subtle */
+  --border-control: #768499;
+  --border-control-rgb: 118 132 153;
 
   /* Ink */
   --text-primary: #0f172a;
   --text-primary-rgb: 15 23 42;
   --text-secondary: #475569;
   --text-secondary-rgb: 71 85 105;
-  --text-muted: #64748b;
-  --text-muted-rgb: 100 116 139;
+  --text-muted: #58677a;
+  --text-muted-rgb: 88 103 122;
 
   /* Accent: clean modern blue */
   --accent: #2563eb;
@@ -47,17 +50,19 @@
   --accent-ink: #1d4ed8;
   --accent-ink-rgb: 29 78 216;
   --accent-soft: rgba(37, 99, 235, 0.09);
-  --accent-ring: rgba(37, 99, 235, 0.35);
+  --focus-ring: #1d4ed8;
+  --focus-ring-rgb: 29 78 216;
+  --accent-ring: #1d4ed8;
   --on-accent: #ffffff;
   --on-accent-rgb: 255 255 255;
 
-  /* Status ink — every step clears WCAG AA (>= 4.5:1) on surface */
-  --status-urgent: #dc2626;
-  --status-urgent-rgb: 220 38 38;
-  --status-high: #b45309;
-  --status-high-rgb: 180 83 9;
-  --status-success: #15803d;
-  --status-success-rgb: 21 128 61;
+  /* Status ink — every step clears WCAG AA (>= 4.5:1) on surface and 10% tinted badges */
+  --status-urgent: #b91c1c;
+  --status-urgent-rgb: 185 28 28;
+  --status-high: #92400e;
+  --status-high-rgb: 146 64 14;
+  --status-success: #166534;
+  --status-success-rgb: 22 101 52;
   --status-info: #0369a1;
   --status-info-rgb: 3 105 161;
   --status-neutral: #475569;
@@ -85,6 +90,8 @@
     --border-hairline-rgb: 40 53 72;
     --border-strong: #3d4f69;
     --border-strong-rgb: 61 79 105;
+    --border-control: #6e7f96;
+    --border-control-rgb: 110 127 150;
 
     --text-primary: #f8fafc;
     --text-primary-rgb: 248 250 252;
@@ -93,14 +100,16 @@
     --text-muted: #94a3b8;
     --text-muted-rgb: 148 163 184;
 
-    --accent: #3b82f6;
-    --accent-rgb: 59 130 246;
-    --accent-hover: #2563eb;
-    --accent-hover-rgb: 37 99 235;
+    --accent: #2563eb;
+    --accent-rgb: 37 99 235;
+    --accent-hover: #1d4ed8;
+    --accent-hover-rgb: 29 78 216;
     --accent-ink: #60a5fa;
     --accent-ink-rgb: 96 165 250;
     --accent-soft: rgba(59, 130, 246, 0.16);
-    --accent-ring: rgba(59, 130, 246, 0.42);
+    --focus-ring: #60a5fa;
+    --focus-ring-rgb: 96 165 250;
+    --accent-ring: #60a5fa;
     --on-accent: #ffffff;
     --on-accent-rgb: 255 255 255;
 
@@ -154,8 +163,8 @@ body {
   --w-border-divider: #ECE7DC;
   --w-border-menu-item: #F1ECE3;
   --w-border-strong: #DED8CC;
-  --w-border-input: #E1DBCF;
-  --w-border-input-hover: #CFC8BA;
+  --w-border-input: #878073;
+  --w-border-input-hover: #6F695F;
   --w-border-quote: #C8BCA5;
   --w-border-card-hover: #D9D0BE;
   --w-ink: #23261F;
@@ -167,8 +176,8 @@ body {
   --w-ink-mid: #4D483F;
   --w-ink-badge: #555046;
   --w-ink-mute: #6F695F;
-  --w-ink-placeholder: #7A7469;
-  --w-ink-faint: #8A8377;
+  --w-ink-placeholder: #736C62;
+  --w-ink-faint: #736C62;
   --w-ink-chevron: #B0A99D;
   --w-user-bg: #23261F;
   --w-user-ink: #FBF9F4;
@@ -202,8 +211,8 @@ body {
   --w-border-divider: #2A2F2A;
   --w-border-menu-item: #272B27;
   --w-border-strong: #3A403A;
-  --w-border-input: #343A34;
-  --w-border-input-hover: #474F47;
+  --w-border-input: #788078;
+  --w-border-input-hover: #949E94;
   --w-border-quote: #4C544C;
   --w-border-card-hover: #3F463F;
   --w-ink: #F2F0EA;
@@ -215,8 +224,8 @@ body {
   --w-ink-mid: #CCC7BC;
   --w-ink-badge: #D5D0C5;
   --w-ink-mute: #948F84;
-  --w-ink-placeholder: #837E74;
-  --w-ink-faint: #78736A;
+  --w-ink-placeholder: #989388;
+  --w-ink-faint: #989388;
   --w-ink-chevron: #6D685E;
   --w-user-bg: var(--widget-accent);
   --w-user-ink: #FFFFFF;
@@ -360,6 +369,44 @@ body {
 .bizcare-dot {
   display: inline-block;
   animation: bizcare-dot-wave 1.2s ease-in-out infinite;
+}
+
+/* ---------------------------------------------------------------------------
+ * Accessible focus indicators (WCAG 2.2 SC 2.4.7 & SC 1.4.11).
+ * Uses an opaque 2px solid outline + offset rather than `outline: none` +
+ * translucent box-shadow rings so focus indicators meet >= 3:1 contrast and
+ * remain visible in Windows High Contrast / forced-colors mode (Technique C15,
+ * C40, G195; avoids Failure F78).
+ * ------------------------------------------------------------------------- */
+@layer utilities {
+  .bizcare-focus:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .bizcare-focus-inset:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .bizcare-widget-focus:focus-visible {
+    outline: 2px solid var(--w-accent-ink, var(--focus-ring));
+    outline-offset: 2px;
+  }
+
+  .bizcare-widget-focus-inset:focus-visible {
+    outline: 2px solid var(--w-accent-ink, var(--focus-ring));
+    outline-offset: -2px;
+  }
+}
+
+@media (forced-colors: active) {
+  .bizcare-focus:focus-visible,
+  .bizcare-focus-inset:focus-visible,
+  .bizcare-widget-focus:focus-visible,
+  .bizcare-widget-focus-inset:focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
 
 /* Honour the user's motion preference: no drift, no shimmer, no entrances. */

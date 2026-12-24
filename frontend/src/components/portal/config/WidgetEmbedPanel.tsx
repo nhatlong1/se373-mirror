@@ -194,7 +194,7 @@ export function WidgetEmbedPanel({ workspaceId }: { workspaceId: string }) {
                   <span className="font-mono text-ink">{d}</span>
                   <button
                     onClick={() => setDomains(domains.filter((x) => x !== d))}
-                    className="cursor-pointer text-xs font-medium text-status-urgent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:rounded"
+                    className="cursor-pointer text-xs font-medium text-status-urgent hover:underline bizcare-focus focus-visible:rounded"
                     aria-label={`Bỏ ${d}`}
                   >
                     ✕ Bỏ
