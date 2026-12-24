@@ -47,18 +47,6 @@
         "lineCount": 1
       },
       {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 56,
         "endColumn": 72,
@@ -70,12 +58,6 @@
         "rule": "missing-union-attribute",
         "startColumn": 4,
         "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 34,
-        "endColumn": 52,
         "lineCount": 1
       },
       {
@@ -117,18 +99,6 @@
         "startColumn": 4,
         "endColumn": 26,
         "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 30,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 29,
-        "lineCount": 1
       }
     ],
     "scripts/staff_ticket.py": [
@@ -168,26 +138,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 28,
         "endColumn": 46,
-        "lineCount": 1
-      }
-    ],
-    "src/agents/orchestrator/review_store.py": [
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 85,
-        "endColumn": 97,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 20,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 70,
-        "endColumn": 82,
         "lineCount": 1
       }
     ],
@@ -493,20 +443,6 @@
         "startColumn": 8,
         "endColumn": 13,
         "lineCount": 8
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 43,
-        "endColumn": 62,
-        "lineCount": 1
-      }
-    ],
-    "src/security/hook.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 17,
-        "endColumn": 46,
-        "lineCount": 1
       }
     ],
     "src/services/knowledge/normalizer.py": [
@@ -528,14 +464,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 28,
         "endColumn": 41,
-        "lineCount": 1
-      }
-    ],
-    "src/services/trace_explorer.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 36,
-        "endColumn": 51,
         "lineCount": 1
       }
     ],
@@ -905,60 +833,6 @@
     ],
     "src/utils/pii_mask.py": [
       {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 38,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 38,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 38,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 13,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
         "rule": "missing-attribute",
         "startColumn": 0,
         "endColumn": 22,
@@ -1057,18 +931,6 @@
     ],
     "tests/conftest.py": [
       {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 50,
         "endColumn": 66,
@@ -1077,29 +939,9 @@
     ],
     "tests/integration/test_memory_restart.py": [
       {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 56,
         "endColumn": 72,
-        "lineCount": 1
-      }
-    ],
-    "tests/integration/test_orchestrator_e2e.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 26,
-        "endColumn": 40,
         "lineCount": 1
       }
     ],
@@ -1223,18 +1065,6 @@
     ],
     "tests/memory/test_compaction.py": [
       {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 8,
         "endColumn": 21,
@@ -1258,20 +1088,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 56,
         "endColumn": 69,
-        "lineCount": 1
-      }
-    ],
-    "tests/mock_apis/test_mock_apis.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
         "lineCount": 1
       }
     ],
@@ -1379,24 +1195,6 @@
     ],
     "tests/orchestrator/test_order_create_and_split_capabilities.py": [
       {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 19,
-        "lineCount": 1
-      },
-      {
         "rule": "pydantic-discarded-extra-argument",
         "startColumn": 29,
         "endColumn": 68,
@@ -1499,24 +1297,6 @@
     ],
     "tests/portal/test_portal_config.py": [
       {
-        "rule": "invalid-argument-type",
-        "startColumn": 23,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 23,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 24,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
         "rule": "unsupported-operator",
         "startColumn": 15,
         "endColumn": 52,
@@ -1551,37 +1331,13 @@
     ],
     "tests/security/test_security_attack_scenarios.py": [
       {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 24,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 8,
         "endColumn": 22,
         "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 42,
-        "lineCount": 1
       }
     ],
     "tests/test_agent_memory_resume.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
-        "lineCount": 1
-      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 56,
@@ -1590,18 +1346,6 @@
       }
     ],
     "tests/test_booking_past_dates.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 20,
-        "lineCount": 1
-      },
       {
         "rule": "missing-union-attribute",
         "startColumn": 11,
@@ -1622,12 +1366,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 8,
         "endColumn": 22,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 36,
-        "endColumn": 66,
         "lineCount": 1
       },
       {
@@ -1769,30 +1507,6 @@
         "lineCount": 1
       }
     ],
-    "tests/tools/test_eval_cases.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 15,
-        "lineCount": 1
-      }
-    ],
-    "tests/tools/test_eval_schemas.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 18,
-        "lineCount": 1
-      }
-    ],
-    "tests/tools/test_ticket_eval_cases.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 15,
-        "lineCount": 1
-      }
-    ],
     "tests/tools/test_ticket_rules.py": [
       {
         "rule": "unsupported-operator",
@@ -1846,32 +1560,6 @@
         "rule": "missing-union-attribute",
         "startColumn": 15,
         "endColumn": 62,
-        "lineCount": 1
-      }
-    ],
-    "tests/uc02/test_uc02_ablation.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 60,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 60,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 27,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 56,
         "lineCount": 1
       }
     ],
@@ -1954,18 +1642,6 @@
         "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 29,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 8,
-        "endColumn": 33,
         "lineCount": 1
       },
       {
