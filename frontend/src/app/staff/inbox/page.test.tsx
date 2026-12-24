@@ -48,10 +48,12 @@ vi.mock("@/services/staffTicketService", () => ({
 }));
 
 const mockListReviews = vi.fn();
+const mockCountReviews = vi.fn();
 
 vi.mock("@/services/staffReviewService", () => ({
     staffReviewService: {
         list: (...args: unknown[]) => mockListReviews(...args),
+        count: (...args: unknown[]) => mockCountReviews(...args),
     },
 }));
 
@@ -166,7 +168,14 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
             { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
         ]);
         mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
-        mockListReviews.mockResolvedValue([]);
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: null,
+        });
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
         mockListTickets.mockResolvedValue({
             tickets: SAMPLE_TICKETS,
             counts: { open: 1, in_progress: 1 },
@@ -399,6 +408,17 @@ describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
             vi.useRealTimers();
         }
     });
+
+    it("polls staffReviewService.count instead of list on the tickets tab and updates the pending badge", async () => {
+        setupMatchMedia(true);
+        mockCountReviews.mockResolvedValue({ pending: 7, total: 12 });
+
+        render(<StaffInboxPage />);
+
+        expect(await screen.findByLabelText("7 phản hồi chờ duyệt")).toBeInTheDocument();
+        expect(mockCountReviews).toHaveBeenCalledWith("moc-mien-florist");
+        expect(mockListReviews).not.toHaveBeenCalled();
+    });
 });
 
 describe("StaffInboxPage mutation outcomes and queue recovery", () => {
@@ -417,7 +437,14 @@ describe("StaffInboxPage mutation outcomes and queue recovery", () => {
             { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
         ]);
         mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
-        mockListReviews.mockResolvedValue([]);
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: null,
+        });
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
         mockListTickets.mockResolvedValue({
             tickets: SAMPLE_TICKETS,
             counts: { open: 1, in_progress: 1 },

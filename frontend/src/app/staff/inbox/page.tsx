@@ -227,9 +227,9 @@ function StaffInboxContent({
     let cancelled = false;
     const refresh = () => {
       staffReviewService
-        .list(currentWorkspace, "pending")
-        .then((list) => {
-          if (!cancelled) setPendingReviewCount(list.length);
+        .count(currentWorkspace)
+        .then((res) => {
+          if (!cancelled) setPendingReviewCount(res.pending);
         })
         .catch(() => {});
     };
