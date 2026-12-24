@@ -1,6 +1,8 @@
 import {
+  ChatEventsSubscribeOptions,
   ChatRequestPayload,
   ChatResponsePayload,
+  ChatSessionEvent,
   ChatUpdate,
   TicketNotificationPayload,
   CreateSupportTicketPayload,
@@ -24,6 +26,7 @@ import {
   registerWidgetBootstrap,
   sendApiChatMessage,
   setWidgetSession,
+  subscribeApiChatEvents,
 } from "./apiChatClient";
 
 export interface IChatService {
@@ -37,6 +40,13 @@ export interface IChatService {
   fetchNotifications(workspaceId: string, sessionId: string): Promise<TicketNotificationPayload[]>;
   /** Câu trả lời nhân viên đã duyệt / sửa ở bước người duyệt (Phase 2) */
   fetchUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]>;
+  /** Luồng SSE đẩy thông báo ticket và phản hồi duyệt cho phiên chat */
+  subscribeEvents(
+    workspaceId: string,
+    sessionId: string,
+    onEvent: (event: ChatSessionEvent) => void,
+    options?: ChatEventsSubscribeOptions
+  ): Promise<void>;
   /** Khách hàng tạo ticket yêu cầu hỗ trợ qua nút W4 (BizCare §1.4.3) */
   createSupportTicket(payload: CreateSupportTicketPayload): Promise<CreateSupportTicketResponse>;
   /** Kiểm tra public key và domain allowlist (BizCare §6, de_tai_03 §1.5) */
@@ -78,6 +88,15 @@ export const chatService: IChatService = {
     // Mock không có bước nhân viên duyệt
     if (ENV.USE_MOCK) return [];
     return fetchApiChatUpdates(workspaceId, sessionId);
+  },
+  async subscribeEvents(
+    workspaceId: string,
+    sessionId: string,
+    onEvent: (event: ChatSessionEvent) => void,
+    options?: ChatEventsSubscribeOptions
+  ): Promise<void> {
+    if (ENV.USE_MOCK) return;
+    return subscribeApiChatEvents(workspaceId, sessionId, onEvent, options);
   },
   async createSupportTicket(payload: CreateSupportTicketPayload): Promise<CreateSupportTicketResponse> {
     if (ENV.USE_MOCK) {

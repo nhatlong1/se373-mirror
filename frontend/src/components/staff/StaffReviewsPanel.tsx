@@ -24,10 +24,15 @@ import {
 import { staffReviewService } from "@/services/staffReviewService";
 import { ReviewDecision, ReviewStatus, StaffReview } from "@/types/staffReview";
 import { cn } from "@/utils";
+import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { ConversationContextPanel } from "./ConversationContextPanel";
 
 export interface StaffReviewsPanelProps {
   workspaceId: string;
+  /** True when the parent workspace review SSE stream is healthy (pauses 5s fallback polling). */
+  sseConnected?: boolean;
+  /** Monotonically incremented by the parent whenever a workspace review SSE event arrives. */
+  sseEventVersion?: number;
   onNotify?: (tone: "success" | "error", message: string) => void;
   onPendingCountChange?: (count: number) => void;
   emptyAction?: React.ReactNode;
@@ -110,6 +115,8 @@ function formatFullTimestamp(iso: string): string | undefined {
  */
 export function StaffReviewsPanel({
   workspaceId,
+  sseConnected = false,
+  sseEventVersion = 0,
   onNotify,
   onPendingCountChange,
   emptyAction,
@@ -236,17 +243,29 @@ export function StaffReviewsPanel({
     [workspaceId, status, page, onPendingCountChange]
   );
 
-  // Load current page immediately and poll every 5s with ETag conditional requests.
+  // Load current page immediately whenever workspace/tab/page changes.
   useEffect(() => {
     reqSeqRef.current += 1;
     etagRef.current = null;
     void load();
-    const timer = setInterval(() => void load(), 5000);
     return () => {
       reqSeqRef.current += 1;
-      clearInterval(timer);
     };
   }, [load]);
+
+  // Refresh immediately when the shared workspace SSE stream delivers a review event.
+  const lastSeenEventVersionRef = useRef(sseEventVersion);
+  useEffect(() => {
+    if (sseEventVersion === lastSeenEventVersionRef.current) return;
+    lastSeenEventVersionRef.current = sseEventVersion;
+    void load({ ignoreEtag: true });
+  }, [sseEventVersion, load]);
+
+  // Fallback polling every 5s with ETag ONLY when the workspace SSE stream is disconnected.
+  useEffect(() => {
+    if (sseConnected) return;
+    return startVisibilityGuardedPoll(() => load(), 5000);
+  }, [sseConnected, load]);
 
   const filteredItems = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();

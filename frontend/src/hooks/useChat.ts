@@ -1,7 +1,16 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { ChatCitation, ChatMessage, ChatRequestPayload, MessageSender, QuickMenuItem } from "@/types";
+import {
+  ChatCitation,
+  ChatMessage,
+  ChatRequestPayload,
+  ChatSessionEvent,
+  ChatUpdate,
+  MessageSender,
+  QuickMenuItem,
+  TicketNotificationPayload,
+} from "@/types";
 import { ENV } from "@/config/env";
 import {
   CHAT_CONSTANTS,
@@ -13,6 +22,7 @@ import { chatService } from "@/services/chatService";
 import { ChatStreamPart } from "@/services/apiChatClient";
 import { loadChatSession, saveChatSession } from "@/services/chatStorage";
 import { createId } from "@/utils";
+import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 import { useSendMessage } from "./useSendMessage";
 
 interface UseChatOptions {
@@ -186,6 +196,10 @@ export function useChat({
   // Mọi thay đổi đi qua setQueue() nên effect dequeue không bao giờ thấy hàng đợi cũ.
   const queuedMessagesRef = useRef<QueuedMessage[]>([]);
   const isOpenRef = useRef<boolean>(isOpen);
+  const pendingReviewsRef = useRef<string[]>(pendingReviews);
+  const [sseConnected, setSseConnected] = useState<boolean>(false);
+  const deliveredNotificationIdsRef = useRef<Set<string>>(new Set());
+  const deliveredReviewIdsRef = useRef<Set<string>>(new Set());
   const [typingStatus, setTypingStatus] = useState<string | null>(null);
   // Đã đăng ký một lượt gửi (gọi mutate) mà promise chưa kết thúc → đừng gửi thêm.
   // Chặn gửi đúp khi StrictMode / effect chạy lại trước khi isPending cập nhật.
@@ -387,33 +401,155 @@ export function useChat({
     });
   }, [isReady, resolvedWorkspaceId, publicKey, hostDomain, workspace.publicKey]);
 
-  // Keep isOpenRef synchronized with isOpen so polling callbacks read the latest visibility state.
+  // Keep refs synchronized so SSE and fallback polling callbacks read latest state.
   useEffect(() => {
     isOpenRef.current = isOpen;
   }, [isOpen]);
 
-  // UC-04: nhân viên đổi trạng thái ticket → backend xếp sẵn một câu thông báo cho phiên này.
   useEffect(() => {
-    if (!isReady || !sessionId || ENV.USE_MOCK) return;
-    let cancelled = false;
-    const poll = async () => {
-      const notes = await chatService.fetchNotifications(resolvedWorkspaceId, sessionId);
-      if (cancelled || notes.length === 0) return;
-      setMessages((prev) => [
-        ...prev,
-        ...notes.map((n) => createMessage("agent", n.text, n.created_at)),
-      ]);
-      if (!isOpenRef.current) {
-        setUnreadCount((prev) => prev + notes.length);
+    pendingReviewsRef.current = pendingReviews;
+  }, [pendingReviews]);
+
+  const applyNotifications = useCallback((notes: TicketNotificationPayload[]) => {
+    const fresh = notes.filter((n) => {
+      if (!n.notification_id) return true;
+      if (deliveredNotificationIdsRef.current.has(n.notification_id)) return false;
+      deliveredNotificationIdsRef.current.add(n.notification_id);
+      return true;
+    });
+    if (fresh.length === 0) return;
+    setMessages((prev) => [
+      ...prev,
+      ...fresh.map((n) => createMessage("agent", n.text, n.created_at)),
+    ]);
+    if (!isOpenRef.current) {
+      setUnreadCount((prev) => prev + fresh.length);
+    }
+  }, []);
+
+  const applyReviewUpdates = useCallback((updates: ChatUpdate[]) => {
+    const fresh = updates.filter((u) => {
+      if (!u.review_id) return true;
+      if (deliveredReviewIdsRef.current.has(u.review_id)) return false;
+      deliveredReviewIdsRef.current.add(u.review_id);
+      return true;
+    });
+    if (fresh.length === 0) return;
+    setMessages((prev) => [
+      ...prev,
+      ...fresh.map((u) => createMessage("agent", u.reply, u.timestamp, u.citations)),
+    ]);
+    const done = new Set(fresh.map((u) => u.review_id));
+    setPendingReviews((prev) => prev.filter((id) => !done.has(id)));
+    if (!isOpenRef.current) {
+      setUnreadCount((prev) => prev + fresh.length);
+    }
+  }, []);
+
+  const shouldStream =
+    isReady && Boolean(sessionId) && !ENV.USE_MOCK && (isOpen || pendingReviews.length > 0);
+  const effectiveSseConnected = shouldStream && sseConnected;
+
+  // Real-time SSE push stream: open ONLY while widget is expanded or has pending staff reviews.
+  useEffect(() => {
+    if (!shouldStream || typeof chatService.subscribeEvents !== "function") {
+      return;
+    }
+
+    const controller = new AbortController();
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let isDisposed = false;
+    let hasDisconnected = false;
+
+    const scheduleReconnect = () => {
+      if (isDisposed || controller.signal.aborted) return;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, 3000);
+    };
+
+    const handleEvent = (event: ChatSessionEvent) => {
+      if (isDisposed) return;
+      if (event.type === "notification") {
+        applyNotifications([event]);
+      } else if (event.type === "review_update") {
+        applyReviewUpdates([event]);
       }
     };
-    poll();
-    const timer = setInterval(poll, CHAT_CONSTANTS.NOTIFICATION_POLL_MS);
+
+    const connect = () => {
+      if (isDisposed || controller.signal.aborted) return;
+      chatService
+        .subscribeEvents(resolvedWorkspaceId, sessionId, handleEvent, {
+          signal: controller.signal,
+          onOpen: () => {
+            if (isDisposed) return;
+            setSseConnected(true);
+            if (hasDisconnected) {
+              hasDisconnected = false;
+              void chatService
+                .fetchNotifications(resolvedWorkspaceId, sessionId)
+                .then((notes) => {
+                  if (!isDisposed) applyNotifications(notes);
+                })
+                .catch(() => {});
+              if (pendingReviewsRef.current.length > 0) {
+                void chatService
+                  .fetchUpdates(resolvedWorkspaceId, sessionId)
+                  .then((updates) => {
+                    if (!isDisposed) applyReviewUpdates(updates);
+                  })
+                  .catch(() => {});
+              }
+            }
+          },
+          onError: () => {
+            if (!isDisposed) {
+              hasDisconnected = true;
+              setSseConnected(false);
+            }
+          },
+        })
+        .finally(() => {
+          if (!isDisposed) {
+            hasDisconnected = true;
+            setSseConnected(false);
+          }
+          scheduleReconnect();
+        });
+    };
+
+    connect();
+
+    return () => {
+      isDisposed = true;
+      setSseConnected(false);
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
+      controller.abort();
+    };
+  }, [shouldStream, resolvedWorkspaceId, sessionId, applyNotifications, applyReviewUpdates]);
+
+  // Fallback notification polling ONLY while widget is active (open or pending review) AND SSE is disconnected.
+  useEffect(() => {
+    if (!shouldStream || effectiveSseConnected) return;
+    let cancelled = false;
+    const stop = startVisibilityGuardedPoll(async () => {
+      const notes = await chatService.fetchNotifications(resolvedWorkspaceId, sessionId);
+      if (!cancelled) {
+        applyNotifications(notes);
+      }
+    }, CHAT_CONSTANTS.NOTIFICATION_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
     };
-  }, [isReady, sessionId, resolvedWorkspaceId]);
+  }, [shouldStream, effectiveSseConnected, resolvedWorkspaceId, sessionId, applyNotifications]);
 
   // W3: Lưu lại mỗi khi phiên thay đổi (survives reloads)
   useEffect(() => {
@@ -427,49 +563,58 @@ export function useChat({
     });
   }, [isReady, resolvedWorkspaceId, sessionId, messages, isOpen, pendingReviews, unreadCount]);
 
-  // Kiểm tra một lần ngay khi khôi phục phiên để nhận câu trả lời đã được duyệt trong lúc tải lại / chuyển trang
+  // One-shot catch-up on restored session mount so returning customers receive replies/notifications missed while away.
   useEffect(() => {
-    if (!isReady || !sessionId || !isRestoredSession) return;
+    if (!isReady || !sessionId || !isRestoredSession || ENV.USE_MOCK) return;
     let cancelled = false;
     const checkUpdatesOnMount = async () => {
       try {
         const updates = await chatService.fetchUpdates(resolvedWorkspaceId, sessionId);
-        if (cancelled || updates.length === 0) return;
-        setMessages((prev) => [
-          ...prev,
-          ...updates.map((u) => createMessage("agent", u.reply, u.timestamp, u.citations)),
-        ]);
-        const done = new Set(updates.map((u) => u.review_id));
-        setPendingReviews((prev) => prev.filter((id) => !done.has(id)));
-        if (!isOpenRef.current) {
-          setUnreadCount((prev) => prev + updates.length);
+        if (!cancelled) {
+          applyReviewUpdates(updates);
         }
       } catch {
         // Mạng chập chờn: lần hỏi sau thử lại, không báo lỗi cho khách
+      }
+      try {
+        const notes = await chatService.fetchNotifications(resolvedWorkspaceId, sessionId);
+        if (!cancelled) {
+          applyNotifications(notes);
+        }
+      } catch {
+        // Ignore transient network errors
       }
     };
     void checkUpdatesOnMount();
     return () => {
       cancelled = true;
     };
-  }, [isReady, sessionId, resolvedWorkspaceId, isRestoredSession]);
+  }, [
+    isReady,
+    sessionId,
+    resolvedWorkspaceId,
+    isRestoredSession,
+    applyReviewUpdates,
+    applyNotifications,
+  ]);
 
-  // Hỏi backend các câu trả lời nhân viên đã duyệt, chỉ khi còn lượt đang chờ
+  // Fallback review polling ONLY while reviews are pending AND SSE is disconnected.
   useEffect(() => {
-    if (!isReady || !sessionId || pendingReviews.length === 0) return;
+    if (
+      !isReady ||
+      !sessionId ||
+      ENV.USE_MOCK ||
+      pendingReviews.length === 0 ||
+      effectiveSseConnected
+    ) {
+      return;
+    }
     let cancelled = false;
-    const timer = setInterval(async () => {
+    const stop = startVisibilityGuardedPoll(async () => {
       try {
         const updates = await chatService.fetchUpdates(resolvedWorkspaceId, sessionId);
-        if (cancelled || updates.length === 0) return;
-        setMessages((prev) => [
-          ...prev,
-          ...updates.map((u) => createMessage("agent", u.reply, u.timestamp, u.citations)),
-        ]);
-        const done = new Set(updates.map((u) => u.review_id));
-        setPendingReviews((prev) => prev.filter((id) => !done.has(id)));
-        if (!isOpenRef.current) {
-          setUnreadCount((prev) => prev + updates.length);
+        if (!cancelled) {
+          applyReviewUpdates(updates);
         }
       } catch {
         // Mạng chập chờn: lần hỏi sau thử lại, không báo lỗi cho khách
@@ -477,9 +622,16 @@ export function useChat({
     }, CHAT_CONSTANTS.REVIEW_POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
     };
-  }, [isReady, sessionId, resolvedWorkspaceId, pendingReviews.length]);
+  }, [
+    isReady,
+    sessionId,
+    resolvedWorkspaceId,
+    pendingReviews.length,
+    effectiveSseConnected,
+    applyReviewUpdates,
+  ]);
 
   const sendMessage = useCallback(
     (text: string) => {

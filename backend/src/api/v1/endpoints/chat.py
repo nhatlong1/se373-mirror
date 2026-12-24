@@ -42,6 +42,12 @@ from schemas.ticket import (
     TicketStatus,
 )
 from services.portal_settings import public_profile
+from services.sse_events import (
+    SseEnvelope,
+    StreamLimitExceededError,
+    get_sse_event_hub,
+    stream_sse_queue,
+)
 from services.widget_security import (
     WidgetSessionClaims,
     issue_widget_session_token,
@@ -395,6 +401,74 @@ def get_chat_updates(
             )
             for r in reviews
         ]
+    )
+
+
+@router.get("/chat/events", summary="Stream chat session notifications and review updates via SSE")
+async def stream_chat_events(
+    request: Request,
+    widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
+    workspace_id: Annotated[str | None, Query(description="Tenant workspace ID")] = None,
+    session_id: Annotated[str | None, Query(description="Client session identifier")] = None,
+) -> StreamingResponse:
+    """Persistent session-scoped SSE stream pushing ticket notifications and delivered review updates."""
+    resolved_ws, resolved_sid = resolve_widget_session_scope(
+        widget_session,
+        workspace_id=workspace_id,
+        session_id=session_id,
+    )
+    assert_tenant_access(build_thread_id(resolved_ws, resolved_sid), resolved_ws)
+
+    try:
+        queue, unsubscribe = get_sse_event_hub().subscribe_chat_session(resolved_ws, resolved_sid)
+    except StreamLimitExceededError as exc:
+        raise AppException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            title="Too Many Requests",
+            detail=str(exc),
+        ) from exc
+
+    def _on_yield(env: SseEnvelope) -> None:
+        if env.event == "notification":
+            note_id = env.data.get("notification_id")
+            if isinstance(note_id, str) and note_id:
+                try:
+                    default_ticket_service().notifier.mark_delivered(resolved_ws, resolved_sid, note_id)
+                except Exception:  # noqa: BLE001 - never break active SSE stream on delivery bookkeeping
+                    logger.debug("Failed to mark notification %s delivered", note_id, exc_info=True)
+        elif env.event == "review_update":
+            rev_id = env.data.get("review_id")
+            if isinstance(rev_id, str) and rev_id:
+                try:
+                    get_orchestrator(resolved_ws).reviews.mark_delivered([rev_id])
+                except Exception:  # noqa: BLE001 - never break active SSE stream on delivery bookkeeping
+                    logger.debug("Failed to mark review %s delivered", rev_id, exc_info=True)
+
+    initial = [
+        SseEnvelope(
+            event="connected",
+            data={
+                "type": "connected",
+                "workspace_id": resolved_ws,
+                "session_id": resolved_sid,
+            },
+        )
+    ]
+
+    return StreamingResponse(
+        stream_sse_queue(
+            queue,
+            unsubscribe,
+            request=request,
+            initial_envelopes=initial,
+            on_yield=_on_yield,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

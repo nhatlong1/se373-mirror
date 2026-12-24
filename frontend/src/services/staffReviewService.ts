@@ -4,6 +4,7 @@
 
 import { ENV } from "@/config/env";
 import { buildAuthHeaders, parseApiError } from "./apiClient";
+import { extractSseDataPayloads } from "./portalKbService";
 import {
   ReviewCountResponse,
   ReviewDecision,
@@ -11,6 +12,8 @@ import {
   ReviewListResult,
   ReviewStatus,
   StaffReview,
+  StaffReviewEvent,
+  SubscribeStaffReviewEventsOptions,
 } from "@/types/staffReview";
 
 async function request<T>(workspaceId: string, path: string, init: RequestInit = {}): Promise<T> {
@@ -86,5 +89,71 @@ export const staffReviewService = {
       method: "POST",
       body: JSON.stringify({ decision, reply: reply || null, note: note || "" }),
     });
+  },
+
+  async subscribeEvents(
+    workspaceId: string,
+    onEvent: (event: StaffReviewEvent) => void,
+    options: SubscribeStaffReviewEventsOptions = {}
+  ): Promise<void> {
+    const { signal, onOpen, onError } = options;
+    const url = `${ENV.API_BASE_URL}/api/v1/staff/reviews/events`;
+
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: buildAuthHeaders(workspaceId, {
+          extraHeaders: {
+            Accept: "text/event-stream",
+          },
+        }),
+        signal,
+        cache: "no-store",
+      });
+
+      if (!response.ok) {
+        throw new Error(await parseApiError(response, "Không thể kết nối luồng sự kiện duyệt phản hồi"));
+      }
+
+      if (!response.body) {
+        return;
+      }
+
+      onOpen?.();
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const { payloads, remainder } = extractSseDataPayloads(buffer);
+        buffer = remainder;
+
+        for (const payload of payloads) {
+          try {
+            const parsed = JSON.parse(payload) as StaffReviewEvent;
+            if (
+              parsed &&
+              typeof parsed.type === "string" &&
+              typeof parsed.pending === "number"
+            ) {
+              onEvent(parsed);
+            }
+          } catch {
+            // Skip malformed SSE payload chunk
+          }
+        }
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        return;
+      }
+      onError?.(err);
+    }
   },
 };

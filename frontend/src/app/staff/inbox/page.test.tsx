@@ -49,11 +49,13 @@ vi.mock("@/services/staffTicketService", () => ({
 
 const mockListReviews = vi.fn();
 const mockCountReviews = vi.fn();
+const mockSubscribeReviewEvents = vi.fn();
 
 vi.mock("@/services/staffReviewService", () => ({
     staffReviewService: {
         list: (...args: unknown[]) => mockListReviews(...args),
         count: (...args: unknown[]) => mockCountReviews(...args),
+        subscribeEvents: (...args: unknown[]) => mockSubscribeReviewEvents(...args),
     },
 }));
 
@@ -595,5 +597,168 @@ describe("StaffInboxPage mutation outcomes and queue recovery", () => {
         expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
         expect(within(queue).queryByRole("alert")).not.toBeInTheDocument();
         expect(mockListTickets).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("StaffInboxPage shared workspace review SSE and fallback polling", () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        window.history.replaceState(null, "", "/staff/inbox");
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "visible",
+        });
+        setupMatchMedia(true);
+        mockGetCurrentUser.mockReturnValue({
+            id: "staff-1",
+            username: "staff_hoa",
+            full_name: "Nhân viên CSKH",
+            email: "staff@example.com",
+            role: "staff",
+        });
+        mockGetWorkspaces.mockResolvedValue([
+            { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+        ]);
+        mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+        mockListTickets.mockResolvedValue({
+            tickets: SAMPLE_TICKETS,
+            counts: { open: 1, in_progress: 1 },
+        });
+        mockGetTicketDetail.mockResolvedValue(makeDetail(SAMPLE_TICKETS[0]));
+        mockCountReviews.mockResolvedValue({ pending: 0, total: 0 });
+        mockListReviews.mockResolvedValue({
+            notModified: false,
+            items: [],
+            total: 0,
+            pendingCount: 0,
+            etag: 'W/"initial"',
+        });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "visible",
+        });
+    });
+
+    it("shares one workspace SSE stream across tickets and reviews tabs with zero periodic polling while connected", async () => {
+        let capturedOnEvent: ((ev: import("@/types/staffReview").StaffReviewEvent) => void) | undefined;
+        let capturedOnOpen: (() => void) | undefined;
+        let capturedOnError: ((err: unknown) => void) | undefined;
+
+        mockSubscribeReviewEvents.mockImplementation((_ws, onEvent, options) => {
+            capturedOnEvent = onEvent;
+            capturedOnOpen = options?.onOpen;
+            capturedOnError = options?.onError;
+            return new Promise<void>(() => {});
+        });
+
+        render(<StaffInboxPage />);
+
+        await waitFor(() => {
+            expect(mockSubscribeReviewEvents).toHaveBeenCalledTimes(1);
+        });
+
+        // Mark SSE connected and push initial snapshot
+        act(() => {
+            capturedOnOpen?.();
+            capturedOnEvent?.({
+                type: "snapshot",
+                workspace_id: "moc-mien-florist",
+                pending: 2,
+                total: 5,
+            });
+        });
+
+        expect(await screen.findByLabelText("2 phản hồi chờ duyệt")).toBeInTheDocument();
+
+        vi.useFakeTimers();
+        mockCountReviews.mockClear();
+
+        // Advance 45s on tickets tab while SSE is connected -> ZERO count polling
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(45000);
+        });
+        expect(mockCountReviews).not.toHaveBeenCalled();
+
+        // New review event updates badge immediately without HTTP poll
+        act(() => {
+            capturedOnEvent?.({
+                type: "review_created",
+                workspace_id: "moc-mien-florist",
+                review_id: "rv-new-1",
+                status: "pending",
+                pending: 3,
+                total: 6,
+            });
+        });
+        expect(screen.getByLabelText("3 phản hồi chờ duyệt")).toBeInTheDocument();
+
+        // Switch to reviews tab -> still uses the SAME single workspace SSE stream
+        fireEvent.click(screen.getByRole("tab", { name: /Duyệt phản hồi/ }));
+        await act(async () => {
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(mockSubscribeReviewEvents).toHaveBeenCalledTimes(1);
+        const listCallsAfterMount = mockListReviews.mock.calls.length;
+
+        // Advance 20s on reviews tab while SSE is connected -> ZERO 5s polling
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(20000);
+        });
+        expect(mockListReviews).toHaveBeenCalledTimes(listCallsAfterMount);
+
+        // SSE review_created pushes immediate panel refresh
+        act(() => {
+            capturedOnEvent?.({
+                type: "review_created",
+                workspace_id: "moc-mien-florist",
+                review_id: "rv-new-2",
+                status: "pending",
+                pending: 4,
+                total: 7,
+            });
+        });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(mockListReviews).toHaveBeenCalledTimes(listCallsAfterMount + 1);
+
+        // SSE disconnect triggers visibility-guarded 5s fallback polling; hidden tab pauses it
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+        });
+        act(() => {
+            capturedOnError?.(new Error("dropped"));
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(mockListReviews).toHaveBeenCalledTimes(listCallsAfterMount + 1);
+
+        // Visible tab resumes fallback polling
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "visible",
+        });
+        await act(async () => {
+            document.dispatchEvent(new Event("visibilitychange"));
+            await Promise.resolve();
+        });
+        expect(mockListReviews).toHaveBeenCalledTimes(listCallsAfterMount + 2);
+
+        // Reconnecting SSE stops fallback polling
+        act(() => {
+            capturedOnOpen?.();
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(15000);
+        });
+        expect(mockListReviews).toHaveBeenCalledTimes(listCallsAfterMount + 2);
     });
 });

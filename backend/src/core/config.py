@@ -229,6 +229,28 @@ class Settings(BaseSchema):
         ),
     )
 
+    # SSE push stream settings (staff reviews & chat session events)
+    sse_keepalive_seconds: float = Field(
+        default=15.0,
+        gt=0.0,
+        description="Interval in seconds between SSE keepalive heartbeat comments.",
+    )
+    sse_max_staff_streams_per_workspace: int = Field(
+        default=50,
+        ge=1,
+        description="Maximum concurrent staff review SSE streams allowed per workspace.",
+    )
+    sse_max_chat_streams_per_workspace: int = Field(
+        default=200,
+        ge=1,
+        description="Maximum concurrent chat session SSE streams allowed per workspace.",
+    )
+    sse_max_chat_streams_per_session: int = Field(
+        default=5,
+        ge=1,
+        description="Maximum concurrent chat session SSE streams allowed per widget session.",
+    )
+
     # OpenAPI and Swagger documentation endpoints
     docs_url: str | None = Field(
         default="/docs",
@@ -614,6 +636,10 @@ def load_settings() -> Settings:
         "rate_limit_auth_rpm": _env("RATE_LIMIT_AUTH_RPM", allow_empty=True),
         "rate_limit_default_rpm": _env("RATE_LIMIT_DEFAULT_RPM", allow_empty=True),
         "rate_limit_trusted_proxies": _env("RATE_LIMIT_TRUSTED_PROXIES", allow_empty=True),
+        "sse_keepalive_seconds": _env("SSE_KEEPALIVE_SECONDS", allow_empty=True),
+        "sse_max_staff_streams_per_workspace": _env("SSE_MAX_STAFF_STREAMS_PER_WORKSPACE", allow_empty=True),
+        "sse_max_chat_streams_per_workspace": _env("SSE_MAX_CHAT_STREAMS_PER_WORKSPACE", allow_empty=True),
+        "sse_max_chat_streams_per_session": _env("SSE_MAX_CHAT_STREAMS_PER_SESSION", allow_empty=True),
         "docs_url": os.getenv("DOCS_URL"),
         "redoc_url": os.getenv("REDOC_URL"),
         "openapi_url": os.getenv("OPENAPI_URL"),

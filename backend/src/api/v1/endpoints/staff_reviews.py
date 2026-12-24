@@ -13,7 +13,8 @@ from __future__ import annotations
 import hashlib
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from agents.orchestrator import Review, ReviewStatus
@@ -21,10 +22,16 @@ from api.deps import require_staff
 from api.v1.endpoints import chat
 from api.v1.endpoints.staff_tickets import get_current_workspace_id
 from core.base_schema import BaseSchema
-from core.exceptions import BadRequestError, NotFoundError
+from core.exceptions import AppException, BadRequestError, NotFoundError
 from schemas.auth import User
 from schemas.ticket import Channel, conversation_channel
 from services import messenger
+from services.sse_events import (
+    SseEnvelope,
+    StreamLimitExceededError,
+    get_sse_event_hub,
+    stream_sse_queue,
+)
 
 router = APIRouter()
 
@@ -166,6 +173,49 @@ def count_reviews(
     pending = store.count(workspace_id, ReviewStatus.PENDING.value)
     total = store.count(workspace_id, None)
     return ReviewCountResponse(pending=pending, total=total)
+
+
+@router.get("/staff/reviews/events", summary="Stream workspace staff review events via SSE")
+async def stream_review_events(
+    request: Request,
+    workspace_id: Annotated[str, Depends(get_current_workspace_id)],
+    _staff: Annotated[User, Depends(require_staff)],
+) -> StreamingResponse:
+    """Persistent workspace-scoped SSE stream pushing review creation and decision events."""
+    store = chat.get_orchestrator(workspace_id).reviews
+    pending = store.count(workspace_id, ReviewStatus.PENDING.value)
+    total = store.count(workspace_id, None)
+
+    try:
+        queue, unsubscribe = get_sse_event_hub().subscribe_staff_reviews(workspace_id)
+    except StreamLimitExceededError as exc:
+        raise AppException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            title="Too Many Requests",
+            detail=str(exc),
+        ) from exc
+
+    initial = [
+        SseEnvelope(
+            event="snapshot",
+            data={
+                "type": "snapshot",
+                "workspace_id": workspace_id,
+                "pending": pending,
+                "total": total,
+            },
+        )
+    ]
+
+    return StreamingResponse(
+        stream_sse_queue(queue, unsubscribe, request=request, initial_envelopes=initial),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/staff/reviews/{review_id}", response_model=ReviewOut)

@@ -1,7 +1,9 @@
 import {
   ChatCitation,
+  ChatEventsSubscribeOptions,
   ChatRequestPayload,
   ChatResponsePayload,
+  ChatSessionEvent,
   ChatUpdate,
   TicketNotificationPayload,
   CreateSupportTicketPayload,
@@ -552,6 +554,115 @@ export async function fetchApiChatUpdates(workspaceId: string, sessionId: string
   }
   const data = (await response.json()) as { updates?: ChatUpdate[] };
   return data.updates ?? [];
+}
+
+/**
+ * GET /api/v1/chat/events: SSE push stream for ticket notifications and delivered review updates.
+ */
+export async function subscribeApiChatEvents(
+  workspaceId: string,
+  sessionId: string,
+  onEvent: (event: ChatSessionEvent) => void,
+  options: ChatEventsSubscribeOptions = {}
+): Promise<void> {
+  const { signal, onOpen, onError } = options;
+  const currentAuth = getWidgetSession(workspaceId);
+  const activeSid = currentAuth?.sessionId ?? sessionId;
+
+  const doConnect = (sid: string, token?: string) => {
+    const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sid });
+    return fetch(`${ENV.API_BASE_URL}/api/v1/chat/events?${query.toString()}`, {
+      method: "GET",
+      headers: buildWidgetAuthHeaders(
+        workspaceId,
+        { Accept: "text/event-stream" },
+        token
+      ),
+      signal,
+      cache: "no-store",
+    });
+  };
+
+  try {
+    let response = await doConnect(activeSid, currentAuth?.token);
+    if (response.status === 401 && !signal?.aborted) {
+      const refreshed = await bootstrapWidgetSession(workspaceId, {
+        previousToken: currentAuth?.token,
+      });
+      if (refreshed && !signal?.aborted) {
+        response = await doConnect(refreshed.sessionId, refreshed.token);
+      }
+    }
+
+    if (!response.ok) {
+      throw new Error(`Chat events SSE error: ${response.status} ${response.statusText}`);
+    }
+
+    if (!response.body) {
+      return;
+    }
+
+    onOpen?.();
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const { frames, remainder } = extractSseFrames(buffer);
+      buffer = remainder;
+
+      for (const frame of frames) {
+        try {
+          const parsed = JSON.parse(frame.data) as Record<string, unknown>;
+          const eventType =
+            typeof parsed.type === "string" ? parsed.type : frame.event;
+          if (eventType === "connected") {
+            onEvent({
+              type: "connected",
+              workspace_id: String(parsed.workspace_id ?? workspaceId),
+              session_id: String(parsed.session_id ?? activeSid),
+            });
+          } else if (eventType === "notification" && typeof parsed.text === "string") {
+            onEvent({
+              type: "notification",
+              notification_id: String(parsed.notification_id ?? ""),
+              ticket_id: String(parsed.ticket_id ?? ""),
+              text: parsed.text,
+              created_at: String(parsed.created_at ?? ""),
+            });
+          } else if (
+            eventType === "review_update" &&
+            typeof parsed.review_id === "string" &&
+            typeof parsed.reply === "string"
+          ) {
+            onEvent({
+              type: "review_update",
+              review_id: parsed.review_id,
+              reply: parsed.reply,
+              status: String(parsed.status ?? "approved"),
+              timestamp: String(parsed.timestamp ?? ""),
+              citations: Array.isArray(parsed.citations)
+                ? (parsed.citations as ChatCitation[])
+                : undefined,
+            });
+          }
+        } catch {
+          // Skip malformed SSE frame
+        }
+      }
+    }
+  } catch (err: unknown) {
+    if (signal?.aborted) {
+      return;
+    }
+    onError?.(err);
+  }
 }
 
 /**

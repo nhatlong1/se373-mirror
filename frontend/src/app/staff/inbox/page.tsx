@@ -31,6 +31,7 @@ import { SkipLink } from "@/components/ui/SkipLink";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
 import { cn } from "@/utils";
+import { startVisibilityGuardedPoll } from "@/utils/visibilityPoll";
 
 type InboxTab = "tickets" | "reviews";
 const DESKTOP_BREAKPOINT_QUERY = "(min-width: 768px)";
@@ -131,6 +132,8 @@ function StaffInboxContent({
   const urlTab = useSyncExternalStore(emptySubscribe, getUrlInboxTab, () => null);
   const activeTab: InboxTab = selectedTab ?? urlTab ?? "tickets";
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
+  const [reviewSseConnected, setReviewSseConnected] = useState(false);
+  const [reviewEventVersion, setReviewEventVersion] = useState(0);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<TicketStatus | null>(null);
@@ -233,26 +236,93 @@ function StaffInboxContent({
     }
   };
 
-  // Background badge: poll the pending review count while the review panel is
-  // NOT the active tab (there, StaffReviewsPanel owns the 5s poll itself).
+  // Shared workspace-level SSE subscription for staff reviews (feeds both badge and StaffReviewsPanel).
   useEffect(() => {
-    if (!currentWorkspace || activeTab !== "tickets") return;
-    let cancelled = false;
-    const refresh = () => {
-      staffReviewService
-        .count(currentWorkspace)
-        .then((res) => {
-          if (!cancelled) setPendingReviewCount(res.pending);
-        })
-        .catch(() => {});
+    if (!currentWorkspace || typeof staffReviewService.subscribeEvents !== "function") {
+      return;
+    }
+
+    const controller = new AbortController();
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let isDisposed = false;
+
+    const scheduleReconnect = () => {
+      if (isDisposed || controller.signal.aborted) return;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, 3000);
     };
-    refresh();
-    const timer = setInterval(refresh, 15000);
+
+    const connect = () => {
+      if (isDisposed || controller.signal.aborted) return;
+      Promise.resolve(
+        staffReviewService.subscribeEvents(
+          currentWorkspace,
+          (ev) => {
+            if (isDisposed) return;
+            setPendingReviewCount(ev.pending);
+            if (ev.type === "review_created" || ev.type === "review_decided") {
+              setReviewEventVersion((v) => v + 1);
+            }
+          },
+          {
+            signal: controller.signal,
+            onOpen: () => {
+              if (!isDisposed) {
+                setReviewSseConnected(true);
+              }
+            },
+            onError: () => {
+              if (!isDisposed) {
+                setReviewSseConnected(false);
+              }
+            },
+          }
+        )
+      ).finally(() => {
+          if (!isDisposed) {
+            setReviewSseConnected(false);
+          }
+          scheduleReconnect();
+        });
+    };
+
+    connect();
+
+    return () => {
+      isDisposed = true;
+      setReviewSseConnected(false);
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+      }
+      controller.abort();
+    };
+  }, [currentWorkspace]);
+
+  // Fallback badge polling ONLY when on the tickets tab AND the workspace review SSE stream is disconnected.
+  useEffect(() => {
+    if (!currentWorkspace || activeTab !== "tickets" || reviewSseConnected) return;
+    let cancelled = false;
+    const stop = startVisibilityGuardedPoll(
+      () =>
+        staffReviewService
+          .count(currentWorkspace)
+          .then((res) => {
+            if (!cancelled) setPendingReviewCount(res.pending);
+          })
+          .catch(() => {}),
+      15000,
+      { immediate: true }
+    );
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
     };
-  }, [currentWorkspace, activeTab]);
+  }, [currentWorkspace, activeTab, reviewSseConnected]);
 
   const inboxTabs = useMemo<SlidingTabItem<InboxTab>[]>(
     () => [
@@ -562,6 +632,8 @@ function StaffInboxContent({
             <StaffReviewsPanel
               key={currentWorkspace}
               workspaceId={currentWorkspace}
+              sseConnected={reviewSseConnected}
+              sseEventVersion={reviewEventVersion}
               searchInputRef={reviewSearchInputRef}
               onNotify={(tone, message) => {
                 if (tone === "success") {
