@@ -143,7 +143,7 @@ function InsightCard({
   return (
     <section
       onClick={onOpen}
-      className="group flex cursor-pointer flex-col justify-between rounded-xl border border-edgeHair bg-surface shadow-card [contain:layout_paint] motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-within:ring-2 focus-within:ring-accent/30"
+      className="group flex cursor-pointer flex-col justify-between rounded-xl border border-edgeHair bg-surface shadow-card [contain:layout_paint] motion-safe:transition-colors motion-safe:duration-150 hover:border-edgeStrong focus-within:ring-2 focus-within:ring-focus"
     >
       <div className="flex items-center justify-between gap-2 border-b border-edgeHair px-4 py-3">
         <h3 className="text-[13px] font-semibold tracking-tight text-ink">{title}</h3>
@@ -158,7 +158,7 @@ function InsightCard({
             e.stopPropagation();
             onOpen();
           }}
-          className="inline-flex cursor-pointer items-center gap-1 rounded text-xs font-semibold text-accent-ink motion-safe:transition-colors hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="inline-flex cursor-pointer items-center gap-1 rounded text-xs font-semibold text-accent-ink motion-safe:transition-colors hover:text-accent-hover bizcare-focus"
         >
           {ctaLabel}
         </button>
@@ -378,7 +378,7 @@ function DailyChart({ series }: { series: DashboardData["series"] }) {
                         onFocus={() => setHover(i)}
                         onBlur={() => setHover(null)}
                         aria-label={`${d.date}: ${d.runs} lượt, ${d.conversations} hội thoại, ${formatUsd(d.cost_usd)}`}
-                        className="relative flex h-full flex-1 cursor-pointer flex-col items-center justify-end outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
+                        className="relative flex h-full flex-1 cursor-pointer flex-col items-center justify-end bizcare-focus-inset"
                       >
                         <span
                           aria-hidden="true"
@@ -576,7 +576,7 @@ export function DashboardPanel({ workspaceId }: { workspaceId: string }) {
                     aria-pressed={active}
                     onClick={() => setDays(r)}
                     className={
-                      "cursor-pointer rounded-md px-2.5 py-1 font-medium tabular-nums motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 " +
+                      "cursor-pointer rounded-md px-2.5 py-1 font-medium tabular-nums motion-safe:transition-colors motion-safe:duration-150 bizcare-focus " +
                       (active ? "bg-surface text-ink shadow-lift" : "text-ink-mute hover:text-ink")
                     }
                   >

@@ -30,7 +30,7 @@ export function WidgetLauncher({ onClick, isHidden = false }: WidgetLauncherProp
           "border border-white/60 shadow-[0_18px_40px_-12px_var(--widget-accent)]",
           "motion-safe:transition-[transform,box-shadow,opacity] motion-safe:duration-300 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
           "hover:scale-[1.04] hover:shadow-[0_22px_48px_-12px_var(--widget-accent)] active:scale-95",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--widget-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-white",
+          "bizcare-widget-focus",
           isHidden
             ? "invisible scale-75 rotate-45 opacity-0 pointer-events-none"
             : "visible scale-100 rotate-0 opacity-100 pointer-events-auto"

@@ -239,7 +239,7 @@ export function DocumentUploadModal({
           onClick={onClose}
           disabled={loading}
           aria-label="Đóng"
-          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus disabled:cursor-not-allowed disabled:opacity-50"
         >
           <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
         </button>
@@ -358,7 +358,7 @@ export function DocumentUploadModal({
                 value={customDocId}
                 onChange={(e) => setCustomDocId(e.target.value)}
                 placeholder="VD: policy/chinh-sach-doi-tra.md hoặc faq/giao-hang.txt"
-                className="w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30"
+                className="w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus"
               />
             )}
           </div>
@@ -376,7 +376,7 @@ export function DocumentUploadModal({
               value={sourceUrl}
               onChange={(e) => setSourceUrl(e.target.value)}
               placeholder="https://website-cua-ban.vn/chinh-sach-doi-tra"
-              className="w-full rounded-lg border border-edgeHair bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30"
+              className="w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-[13px] text-ink placeholder:text-ink-mute motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150 hover:border-edgeStrong focus-visible:border-accent bizcare-focus"
             />
             <p className="mt-1 text-[11px] leading-relaxed text-ink-mute">
               Nếu gắn URL, khách có thể bấm vào trích dẫn trong khung chat để mở trang gốc. Nếu để trống, trích dẫn hiển thị dạng tài liệu nội bộ.
@@ -400,7 +400,7 @@ export function DocumentUploadModal({
               type="checkbox"
               checked={showQuote}
               onChange={(e) => setShowQuote(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-edgeHair accent-accent"
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-edgeControl accent-accent"
             />
           </div>
 
