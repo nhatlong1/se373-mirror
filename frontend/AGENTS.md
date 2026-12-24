@@ -82,3 +82,20 @@ Support staff  ──► /inbox/...  (login) ──► APIs pending agreement wi
 - Component naming: PascalCase (`WidgetHeader.tsx`).
 - Service / Hook naming: camelCase (`useChat.ts`, `chatService.ts`).
 - Clean separation: keep business logic in services and hooks, UI purely in components.
+
+## 9. Local Verification (CI Parity)
+
+Run these commands from `frontend/` before pushing to match the `frontend` job in `.github/workflows/ci.yml`:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+NEXT_TELEMETRY_DISABLED=1 \
+  NEXT_PUBLIC_USE_MOCK=false \
+  NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 \
+  NEXT_PUBLIC_DEFAULT_WORKSPACE_ID=moc-mien-florist \
+  pnpm build
+```
+
+You can also run `pnpm lint` to match the `frontend-lint` CI job.
