@@ -336,7 +336,7 @@ async def list_document_versions(
     manifest = await service.get_document(tenant.workspace_id, doc_id)
     if manifest is None:
         raise NotFoundError(detail=f"Document '{doc_id}' not found")
-    return await service.list_versions(tenant.workspace_id, doc_id)
+    return await service.list_versions(tenant.workspace_id, doc_id, manifest=manifest)
 
 
 @router.get(

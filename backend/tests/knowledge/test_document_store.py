@@ -1072,6 +1072,125 @@ def test_get_document_error_skips_head_bucket_when_check_bucket_false(doc_store:
     assert err_missing is None
 
 
+def test_list_version_metadata_single_bucket_check_parallel_and_ordered(
+    doc_store: DocumentStore,
+    fake_s3: FakeS3Client,
+):
+    """list_version_metadata checks bucket once, fetches concurrently with bounded workers, and preserves order."""
+    import threading
+    import time
+
+    ws = "ws-parallel-ver"
+    doc_id = "handbook.md"
+    for v in range(1, 13):
+        doc_store.store_document(ws, doc_id, v, "handbook.md", f"# v{v}".encode(), "actor", doc_type=DocType.MARKDOWN)
+
+    doc_key = doc_store.get_doc_key(doc_id)
+    bucket = doc_store.get_workspace_bucket(ws)
+    # Remove version 5 metadata to verify missing versions are gracefully skipped without breaking order
+    del fake_s3.buckets[bucket][doc_store.get_meta_key(doc_key, 5)]
+
+    lock = threading.Lock()
+    head_bucket_calls = 0
+    active = 0
+    peak = 0
+    orig_head = doc_store._s3.head_bucket
+    orig_get = doc_store._s3.get_object
+
+    def _counting_head(*args, **kwargs):
+        nonlocal head_bucket_calls
+        with lock:
+            head_bucket_calls += 1
+        return orig_head(*args, **kwargs)
+
+    def _tracking_get(*args, **kwargs):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.01)
+            return orig_get(*args, **kwargs)
+        finally:
+            with lock:
+                active -= 1
+
+    doc_store._s3.head_bucket = _counting_head
+    doc_store._s3.get_object = _tracking_get
+
+    versions = doc_store.list_version_metadata(ws, doc_key, 12, check_bucket=True, max_workers=4)
+
+    assert head_bucket_calls == 1
+    assert [m.version for m in versions] == [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12]
+    assert 2 <= peak <= 4
+
+
+def test_list_audit_events_parallel_preserves_chronological_sort_order(
+    doc_store: DocumentStore,
+    fake_s3: FakeS3Client,
+):
+    """list_audit_events fetches selected keys concurrently with bounded workers and sorts by (at, event_id)."""
+    import threading
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from services.knowledge.schemas import AuditEvent, AuditEventType
+
+    ws = "ws-parallel-audit"
+    doc_id = "audit-doc.md"
+    doc_store.store_document(ws, doc_id, 1, "audit-doc.md", b"# Audit", "actor", doc_type=DocType.MARKDOWN)
+    doc_key = doc_store.get_doc_key(doc_id)
+    bucket = doc_store.get_workspace_bucket(ws)
+
+    # Clear initial event and write 20 events including tie-breaker timestamps
+    for k in list(fake_s3.buckets[bucket].keys()):
+        if k.startswith(f"audit/{doc_key}/"):
+            del fake_s3.buckets[bucket][k]
+
+    base = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    for i in range(20):
+        # Intentionally share timestamp on pairs to verify (e.at, e.event_id) tie-breaking
+        ts = (base + timedelta(seconds=i // 2)).isoformat()
+        evt = AuditEvent(
+            event_id=f"evt-{19 - i:03d}",
+            at=ts,
+            actor="actor",
+            doc_id=doc_id,
+            event=AuditEventType.UPDATE_METADATA,
+            from_state=DocumentState.ACTIVE,
+            to_state=DocumentState.ACTIVE,
+            version=1,
+            sha256="abc",
+            detail={"i": i},
+        )
+        doc_store._write_audit_event(bucket, doc_key, evt)
+
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    orig_get = doc_store._s3.get_object
+
+    def _tracking_get(*args, **kwargs):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.01)
+            return orig_get(*args, **kwargs)
+        finally:
+            with lock:
+                active -= 1
+
+    doc_store._s3.get_object = _tracking_get
+
+    events = doc_store.list_audit_events(ws, doc_id, limit=20, max_workers=4)
+
+    assert len(events) == 20
+    assert [(e.at, e.event_id) for e in events] == sorted((e.at, e.event_id) for e in events)
+    assert 2 <= peak <= 4
+
+
 def test_batch_upsert_index_entries_single_s3_cycle_and_sorted_order(
     doc_store: DocumentStore,
     fake_s3: FakeS3Client,

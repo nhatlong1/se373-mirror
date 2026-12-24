@@ -73,6 +73,7 @@ def mock_document_store() -> MagicMock:
         created_at="2026-11-07T00:00:00Z",
         created_by="tester",
     )
+    store.list_version_metadata.return_value = [store.get_version_metadata.return_value]
     store.read_version_content.return_value = b"# Sample Content"
     return store
 
@@ -381,10 +382,21 @@ async def test_read_operations_bypass_admission_gate(mock_pipeline: MagicMock, m
         assert manifest.doc_id == "doc1.md"
         mock_document_store.get_manifest.assert_called_once_with("ws-test", "key_doc1.md")
 
-        # 3. list_versions
+        # 3. list_versions (with and without pre-fetched manifest)
         versions = await service.list_versions("ws-test", "doc1.md")
         assert len(versions) == 1
         assert versions[0].version == 1
+
+        mock_document_store.get_manifest.reset_mock()
+        versions_with_manifest = await service.list_versions("ws-test", "doc1.md", manifest=manifest)
+        assert len(versions_with_manifest) == 1
+        mock_document_store.get_manifest.assert_not_called()
+        mock_document_store.list_version_metadata.assert_called_with(
+            "ws-test",
+            "key_doc1.md",
+            1,
+            check_bucket=False,
+        )
 
         # 4. read_version
         content = await service.read_version("ws-test", "doc1.md", version=1)

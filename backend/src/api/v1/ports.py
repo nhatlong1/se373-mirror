@@ -49,7 +49,13 @@ class KnowledgeServiceProtocol(Protocol):
         """Update mutable business metadata (source_url, show_quote) without re-indexing."""
         ...
 
-    async def list_versions(self, workspace_id: str, doc_id: str) -> list[DocumentMetadata]:
+    async def list_versions(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        *,
+        manifest: DocumentManifest | None = None,
+    ) -> list[DocumentMetadata]:
         """Fetch version history metadata for a document."""
         ...
 

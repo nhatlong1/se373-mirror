@@ -33,7 +33,7 @@ from services.knowledge.schemas import (
 )
 
 
-def create_test_app(mock_service: MagicMock) -> FastAPI:
+def create_test_app(mock_service: object) -> FastAPI:
     """Create a FastAPI application with kb_router and mock KnowledgeService dependency."""
     app = FastAPI()
     register_exception_handlers(app)
@@ -191,7 +191,75 @@ def test_list_versions_success(mock_knowledge_service: MagicMock) -> None:
     assert data[0]["version"] == 1
     assert data[0]["title"] == "Refund Policy v1"
 
-    mock_knowledge_service.list_versions.assert_awaited_once_with("test-workspace", "policies/refund.md")
+    mock_knowledge_service.list_versions.assert_awaited_once_with(
+        "test-workspace",
+        "policies/refund.md",
+        manifest=mock_knowledge_service.get_document.return_value,
+    )
+
+
+def test_list_document_versions_single_manifest_and_no_bucket_check(fake_s3) -> None:
+    """GET /documents/{doc_id}/versions performs 1 manifest lookup and 0 head_bucket calls across V versions."""
+    from services.knowledge.document_store import DocumentStore
+    from services.knowledge.service import KnowledgeService
+
+    ws = "test-workspace"
+    doc_id = "policies/refund.md"
+    store = DocumentStore(
+        endpoint_url="http://fake-s3:8333",
+        access_key="fake-key",
+        secret_key="fake-secret",  # pragma: allowlist secret
+        region_name="us-east-1",
+    )
+    store._s3 = fake_s3  # type: ignore[assignment]
+    for v in range(1, 7):
+        store.store_document(ws, doc_id, v, "refund.md", f"# v{v}".encode(), "tester", doc_type=DocType.MARKDOWN)
+
+    head_bucket_calls = 0
+    manifest_get_calls = 0
+    meta_get_calls = 0
+    orig_head = fake_s3.head_bucket
+    orig_get = fake_s3.get_object
+
+    def _counting_head(*args, **kwargs):
+        nonlocal head_bucket_calls
+        head_bucket_calls += 1
+        return orig_head(*args, **kwargs)
+
+    def _counting_get(*args, **kwargs):
+        nonlocal manifest_get_calls, meta_get_calls
+        key = kwargs.get("Key", "")
+        if key.endswith("/manifest.json"):
+            manifest_get_calls += 1
+        elif key.endswith("/meta.json"):
+            meta_get_calls += 1
+        return orig_get(*args, **kwargs)
+
+    fake_s3.head_bucket = _counting_head
+    fake_s3.get_object = _counting_get
+
+    pipeline = MagicMock()
+    pipeline.dry_run = False
+    pipeline.document_store = store
+    pipeline.vector_store = MagicMock()
+    pipeline.embedder = MagicMock()
+    real_service = KnowledgeService(pipeline=pipeline, retriever=MagicMock())
+    try:
+        app = create_test_app(real_service)
+        client = TestClient(app)
+        response = client.get(
+            f"/api/v1/kb/documents/{doc_id}/versions",
+            headers={HEADER_WORKSPACE_ID: ws},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert [item["version"] for item in data] == [1, 2, 3, 4, 5, 6]
+        assert head_bucket_calls == 0
+        assert manifest_get_calls == 1
+        assert meta_get_calls == 6
+    finally:
+        real_service._executor.shutdown(wait=False)
+        real_service._query_executor.shutdown(wait=False)
 
 
 def test_read_version_content_success(mock_knowledge_service: MagicMock) -> None:
