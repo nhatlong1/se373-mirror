@@ -163,7 +163,7 @@ def test_malformed_tampered_expired_and_staff_tokens_rejected(tmp_path):
     auth_svc.register_user(
         username="owner_probe",
         email="owner_probe@test.local",
-        password="Password123!",
+        password="Password123!",  # pragma: allowlist secret
         full_name="Owner Probe",
         role=UserRole.OWNER,
     )

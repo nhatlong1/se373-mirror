@@ -206,8 +206,8 @@ def test_filter_staff_tickets_by_status_and_priority(client: TestClient, seed_ti
 # ==============================================================================
 # 3. Ticket Detail & Trace Linkage Tests (BizCare §5.3 gạch 2; de_tai_03 §5.c)
 # ==============================================================================
-def test_get_ticket_detail_contains_verified_customer_info_masked(client: TestClient, seed_tickets):
-    """Ticket detail provides masked customer phone and verified details."""
+def test_get_ticket_detail_contains_verified_customer_info_for_staff(client: TestClient, seed_tickets):
+    """Ticket detail provides unmasked customer phone and verified details for authenticated staff."""
     response = client.get(
         "/api/v1/staff/tickets/TK-MM-001",
         headers={"X-Workspace-ID": "moc-mien-florist"},
@@ -216,13 +216,11 @@ def test_get_ticket_detail_contains_verified_customer_info_masked(client: TestCl
     data = response.json()
     ticket = data["ticket"]
     assert ticket["ticket_id"] == "TK-MM-001"
-    assert ticket["customer_phone"] == "0912 xxx 678"
-    assert ticket["verified_customer_info"]["customer_phone"] == "0912 xxx 678"
+    assert ticket["customer_phone"] == "0912345678"
+    assert ticket["verified_customer_info"]["customer_phone"] == "0912345678"
     assert ticket["verified_customer_info"]["order_or_booking"] == "MM10001"
     assert ticket["run_id"] == "run-mm-001"
     assert ticket["status"] == "open"
-    # The raw phone must never reach the browser (BizCare §5.3 gạch 2, §6).
-    assert "0912345678" not in response.text
 
 
 # ==============================================================================

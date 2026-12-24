@@ -187,7 +187,7 @@ def test_owner_can_get_and_delete_customer_profile_with_audit_operator(tmp_path,
     app.dependency_overrides[get_profile_store] = lambda: store
     try:
         headers = _login_headers("owner_mocmien", "moc-mien-florist")
-        url = "/api/v1/workspaces/moc-mien-florist/customers/0907654321/profile"
+        url = "/api/v1/workspaces/moc-mien-florist/customers/0907654321/profile"  # pragma: allowlist secret
 
         get_resp = client.get(url, headers=headers)
         assert get_resp.status_code == 200

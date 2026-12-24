@@ -133,7 +133,8 @@ def test_detect_pii_does_not_cache_failures(monkeypatch):
     """A temporary tracer outage must not pin an empty result into the cache."""
     import utils.pii_mask as pm
 
-    pm.detect_pii.cache_clear()
+    pm.clear_pii_caches()
+    monkeypatch.setattr(pm, "_FAILURE_COOLDOWN_SECONDS", 0.0)
     calls: list[str] = []
 
     class DownClient:
@@ -147,4 +148,4 @@ def test_detect_pii_does_not_cache_failures(monkeypatch):
         assert pm.detect_pii("Hello 456") == []
         assert len(calls) == 2
     finally:
-        pm.detect_pii.cache_clear()
+        pm.clear_pii_caches()

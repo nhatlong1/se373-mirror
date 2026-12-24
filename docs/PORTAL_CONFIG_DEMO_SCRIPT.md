@@ -125,7 +125,7 @@ thuộc đúng workspace mới mở được; mọi API nằm dưới `/api/v1/p
    - Đăng xuất, đăng nhập `owner_ironviet` → tab Trace chỉ có run của Iron Việt.
    - Dùng token của chủ Mộc Miên gọi trace của Iron Việt → **403**:
      ```powershell
-     $login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/auth/login -ContentType "application/json" -Body '{"username_or_email":"owner_mocmien","password":"password123"}'
+     $login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/auth/login -ContentType "application/json" -Body '{"username_or_email":"owner_mocmien","password":"password123"}' # pragma: allowlist secret
      Invoke-WebRequest -Uri http://localhost:8000/api/v1/portal/traces -Headers @{ Authorization = "Bearer $($login.token)"; "X-Workspace-ID" = "iron-viet-fitness" }
      # -> lỗi 403 "Truy cập chéo workspace bị từ chối"
      ```

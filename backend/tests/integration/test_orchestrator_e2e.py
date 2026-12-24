@@ -10,6 +10,7 @@ Three turns check how the use cases connect:
 
 from __future__ import annotations
 
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import httpx
@@ -28,6 +29,7 @@ from main import app
 from tools.workspace import load_workspace
 
 WS = "moc-mien-florist"
+GYM = "iron-viet-fitness"
 client = TestClient(app)
 
 
@@ -45,31 +47,36 @@ def tool_call(name, **args):
 
 
 @pytest.fixture
-def stack(moc_mien, monkeypatch, tmp_path):
+def stack(moc_mien, gym, monkeypatch, tmp_path):
     httpx.post(f"{moc_mien.url}/_admin/reset").raise_for_status()
-    monkeypatch.setenv("WORKSPACE_API_URLS", f"{WS}={moc_mien.url}")
+    httpx.post(f"{gym.url}/_admin/reset").raise_for_status()
+    monkeypatch.setenv("WORKSPACE_API_URLS", f"{WS}={moc_mien.url},{GYM}={gym.url}")
     monkeypatch.setenv("TICKETS_DB_PATH", str(tmp_path / "tickets.db"))
     load_workspace(WS, refresh=True)
+    load_workspace(GYM, refresh=True)
 
     llm = MagicMock()
     bound = MagicMock()
     llm.bind_tools.return_value = bound
     clf = ScriptedClassifier()
-    orch = BizCareOrchestrator(
-        WS,
-        uc01=UC01Workflow(classifier=clf, profile_loader=load_profile),
-        uc03_factory=lambda ws: UC03Agent(workspace_id=ws, llm=llm),
-        faq=FaqAnswerer(factory=None),
-    )
-    monkeypatch.setattr(chat, "get_orchestrator", lambda ws: orch)
-    return clf, bound, moc_mien
+    orchs = {
+        ws: BizCareOrchestrator(
+            ws,
+            uc01=UC01Workflow(classifier=cast(Any, clf), profile_loader=load_profile),
+            uc03_factory=lambda w: UC03Agent(workspace_id=w, llm=llm),
+            faq=FaqAnswerer(factory=None),
+        )
+        for ws in (WS, GYM)
+    }
+    monkeypatch.setattr(chat, "get_orchestrator", lambda ws: orchs[ws])
+    return clf, bound, moc_mien, gym
 
 
-def say(session, text):
+def say(session, text, workspace=WS):
     r = client.post(
         "/api/chat/message",
-        headers=widget_session_headers(WS, session),
-        json={"workspace_id": WS, "session_id": session, "message": text},
+        headers=widget_session_headers(workspace, session),
+        json={"workspace_id": workspace, "session_id": session, "message": text},
     )
     assert r.status_code == 200, r.text
     return r.json()
@@ -80,7 +87,7 @@ def booking(api, code):
 
 
 def test_lookup_reschedule_and_review_end_to_end(stack):
-    clf, bound, api = stack
+    clf, bound, _mm_api, gym_api = stack
 
     # 1. Tra đơn
     clf.outs.append(
@@ -100,38 +107,38 @@ def test_lookup_reschedule_and_review_end_to_end(stack):
     assert out["tool_calls_count"] == 1 and out["review_status"] is None
     assert "08:00–10:00" in out["reply"]
 
-    # 2. Đổi lịch: đề xuất -> chờ xác nhận -> "đồng ý" ghi thật
+    # 2. Đổi lịch (trên workspace có bật booking): đề xuất -> chờ xác nhận -> "đồng ý" ghi thật
     slots = httpx.post(
-        f"{api.url}/list_available_slots",
-        json={"date": "2026-10-21", "service_id": "studio"},
+        f"{gym_api.url}/list_available_slots",
+        json={"date": "2026-10-23", "service_id": "class"},
     ).json()
     slot = next(s for s in (slots.get("data") or slots)["slots"] if s["available"])
     clf.outs.append(
         {
             "intents": ["reschedule_cancel"],
             "primary_intent": "reschedule_cancel",
-            "entities": {"booking_id": "TV2003", "phone": "0939111222"},
+            "entities": {"booking_id": "BK0001", "phone": "0900000008"},
             "confidence": 0.9,
         }
     )
     bound.invoke.side_effect = [
         tool_call(
             "reschedule_booking",
-            booking_code="TV2003",
-            phone="0939111222",
+            booking_code="BK0001",
+            phone="0900000008",
             new_slot_id=slot["slot_id"],
         )
     ]
-    asked = say("e2e", f"Đổi lịch TV2003 sđt 0939111222 sang {slot['slot_id']}")
+    asked = say("e2e-gym", f"Đổi lịch BK0001 sđt 0900000008 sang {slot['slot_id']}", workspace=GYM)
     assert asked["review_status"] is None  # câu hỏi xác nhận không phải chờ nhân viên duyệt
-    assert booking(api, "TV2003")["start_at"].startswith("2026-10-18T09:00")  # chưa ghi
+    assert booking(gym_api, "BK0001")["start_at"].startswith("2026-10-22T07:15")  # chưa ghi
 
-    bound.invoke.side_effect = [AIMessage(content="Dạ em đã đổi lịch tư vấn cho anh/chị rồi ạ.")]
+    bound.invoke.side_effect = [AIMessage(content="Dạ em đã đổi lịch tập cho anh/chị rồi ạ.")]
     calls_before = clf.calls
-    done = say("e2e", "đồng ý em")
+    done = say("e2e-gym", "đồng ý em", workspace=GYM)
     assert clf.calls == calls_before  # lượt xác nhận đi thẳng UC-03, không phân loại lại
     assert done["tool_calls_count"] == 1
-    assert booking(api, "TV2003")["start_at"] == slot["start_at"]
+    assert booking(gym_api, "BK0001")["start_at"] == slot["start_at"]
 
     # 3. Khiếu nại -> nhân viên duyệt
     clf.outs.append(
