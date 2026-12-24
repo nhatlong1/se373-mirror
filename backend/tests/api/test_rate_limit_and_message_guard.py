@@ -315,7 +315,10 @@ def test_app_auth_login_blocks_rotating_xff_bypass():
     for idx in range(1, auth_limit + 4):
         resp = client.post(
             "/api/v1/auth/login",
-            json={"username_or_email": "nonexistent@example.invalid", "password": "test-password"},
+            json={
+                "username_or_email": "nonexistent@example.invalid",
+                "password": "test-password",  # pragma: allowlist secret
+            },
             headers={"X-Forwarded-For": f"198.51.100.{idx}"},
         )
         statuses.append(resp.status_code)

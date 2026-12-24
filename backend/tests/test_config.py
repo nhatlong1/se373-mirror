@@ -268,9 +268,7 @@ def test_settings_blank_infrastructure_or_model_id_throws(key: str, blank: str):
     ],
 )
 @pytest.mark.parametrize("blank", ["", "   "])
-def test_settings_blank_active_provider_credentials_throws(
-    provider: str, key: str, blank: str
-):
+def test_settings_blank_active_provider_credentials_throws(provider: str, key: str, blank: str):
     """Verify blank active-provider credentials fail fast."""
     env = dict(BASE_VALID_OPENAI_ENV)
     env["MODEL_PROVIDER"] = provider

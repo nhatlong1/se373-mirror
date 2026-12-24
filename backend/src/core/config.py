@@ -325,7 +325,7 @@ class Settings(BaseSchema):
             entries = [item.strip() for item in value.split(",") if item.strip()]
             if not entries:
                 raise ValueError("RATE_LIMIT_TRUSTED_PROXIES must contain at least one valid IP or CIDR")
-        elif isinstance(value, (list, tuple, set)):
+        elif isinstance(value, list | tuple | set):
             entries = []
             for item in value:
                 if not isinstance(item, str) or not item.strip():

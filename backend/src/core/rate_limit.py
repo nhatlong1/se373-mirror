@@ -183,7 +183,7 @@ def parse_trusted_proxies(trusted_proxies: Sequence[str | IPNetwork] | None) -> 
         return ()
     networks: list[IPNetwork] = []
     for entry in trusted_proxies:
-        if isinstance(entry, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+        if isinstance(entry, ipaddress.IPv4Network | ipaddress.IPv6Network):
             networks.append(entry)
         else:
             cleaned = str(entry).strip()
@@ -228,7 +228,7 @@ def extract_client_ip(
         return peer_host
 
     if isinstance(trusted_proxies, tuple) and all(
-        isinstance(item, (ipaddress.IPv4Network, ipaddress.IPv6Network)) for item in trusted_proxies
+        isinstance(item, ipaddress.IPv4Network | ipaddress.IPv6Network) for item in trusted_proxies
     ):
         trusted_networks: tuple[IPNetwork, ...] = trusted_proxies
     else:

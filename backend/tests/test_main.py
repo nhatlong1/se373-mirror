@@ -40,10 +40,7 @@ def test_app_cors_headers():
 
     get_response = client.get("/health", headers={"Origin": "http://localhost:3000"})
     assert "access-control-expose-headers" in get_response.headers
-    assert (
-        HEADER_REQUEST_ID.lower()
-        in get_response.headers["access-control-expose-headers"].lower()
-    )
+    assert HEADER_REQUEST_ID.lower() in get_response.headers["access-control-expose-headers"].lower()
 
 
 def test_health_only_on_global_route():
