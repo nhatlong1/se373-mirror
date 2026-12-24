@@ -1,0 +1,65 @@
+import React from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { AccountPopover } from "./AccountPopover";
+import { User } from "@/types/auth";
+
+vi.mock("@/services/authService", () => ({
+  authService: {
+    listSessions: vi.fn().mockResolvedValue([]),
+    revokeOtherSessions: vi.fn().mockResolvedValue({ revoked_count: 0 }),
+  },
+}));
+
+const MOCK_USER: User = {
+  user_id: "u-1",
+  username: "owner_mocmien",
+  email: "owner@mocmien.vn",
+  role: "owner",
+  full_name: "Nguyễn Minh Anh",
+  created_at: "2026-01-01T00:00:00Z",
+};
+
+describe("AccountPopover", () => {
+  it("includes the visible username in the trigger accessible name (WCAG 2.5.3 Label in Name)", () => {
+    render(<AccountPopover user={MOCK_USER} onLogout={vi.fn()} />);
+
+    const trigger = screen.getByRole("button", { name: /Nguyễn Minh Anh/i });
+    expect(trigger).not.toHaveAttribute("aria-label");
+    expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("moves focus inside the popover on open, closes on Escape restoring focus, and closes when focus leaves", () => {
+    render(
+      <div>
+        <AccountPopover user={MOCK_USER} onLogout={vi.fn()} />
+        <button type="button">Next page control</button>
+      </div>
+    );
+
+    const trigger = screen.getByRole("button", { name: /Nguyễn Minh Anh/i });
+    const outsideBtn = screen.getByRole("button", { name: "Next page control" });
+
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "Menu tài khoản" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Escape closes and returns focus to trigger
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Menu tài khoản" })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+
+    // Re-open and move focus outside (simulating Tabbing past the last control)
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Menu tài khoản" })).toBeInTheDocument();
+
+    act(() => {
+      outsideBtn.focus();
+    });
+    expect(screen.queryByRole("dialog", { name: "Menu tài khoản" })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(outsideBtn);
+  });
+});
