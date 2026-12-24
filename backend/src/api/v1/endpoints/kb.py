@@ -46,6 +46,7 @@ from services.knowledge.document_store import (
     MAX_AUDIT_EVENTS_LIMIT,
     normalize_doc_id,
 )
+from services.knowledge.path_guard import resolve_workspace_directory
 from services.knowledge.pipeline import SUPPORTED_EXTENSIONS
 from services.knowledge.schemas import (
     AuditEvent,
@@ -265,16 +266,22 @@ async def ingest_directory(
     service: Annotated[KnowledgeServiceProtocol, Depends(get_knowledge_service)],
     owner: Annotated[User, Depends(require_portal_owner)],
 ) -> OperationHandle:
-    """Schedule batch ingestion for an entire directory."""
+    """Schedule batch ingestion for a directory confined to the workspace ingestion root."""
+    allowed_root, resolved_dir = resolve_workspace_directory(
+        tenant.workspace_id,
+        payload.dir_path,
+        require_relative=True,
+    )
+    normalized_rel_path = resolved_dir.relative_to(allowed_root).as_posix()
     logger.info(
         "Scheduling directory ingestion for workspace '%s', dir '%s' by '%s'",
         tenant.workspace_id,
-        payload.dir_path,
+        normalized_rel_path,
         owner.username,
     )
     handle = await service.ingest_directory(
         workspace_id=tenant.workspace_id,
-        dir_path=payload.dir_path,
+        dir_path=normalized_rel_path,
         actor=owner.username,
         recursive=payload.recursive,
     )

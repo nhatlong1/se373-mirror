@@ -24,6 +24,11 @@ from services.knowledge.operations import (
     stream_operation_events,
     stream_workspace_operations,
 )
+from services.knowledge.path_guard import (
+    iter_confined_files,
+    resolve_workspace_directory,
+    resolve_workspace_file,
+)
 from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
 from services.knowledge.reporter import ThreadSafeReporter
 from services.knowledge.retriever import (
@@ -294,9 +299,13 @@ class KnowledgeService:
         Raises:
             QueueFullError: If admission wait queue is saturated.
         """
-        path = Path(file_path)
-        root = Path(ingestion_root) if ingestion_root is not None else path.parent
-        rel_path = path.resolve().relative_to(root.resolve()).as_posix()
+        allowed_root, root, path = resolve_workspace_file(
+            workspace_id,
+            file_path,
+            ingestion_root=ingestion_root,
+            allow_upload_staging=cleanup_on_completion,
+        )
+        rel_path = path.relative_to(root).as_posix()
         doc_id = normalize_doc_id(rel_path)
 
         self._assert_admissible(workspace_id, doc_id)
@@ -336,7 +345,7 @@ class KnowledgeService:
             except Exception:
                 logger.exception("Ingest file operation %s failed", handle.op_id)
             finally:
-                if cleanup_on_completion:
+                if cleanup_on_completion and root != allowed_root:
                     try:
                         await asyncio.to_thread(shutil.rmtree, root, ignore_errors=True)
                     except asyncio.CancelledError:
@@ -367,7 +376,11 @@ class KnowledgeService:
         Raises:
             QueueFullError: If workspace admission capacity is saturated.
         """
-        path = Path(dir_path)
+        allowed_root, path = resolve_workspace_directory(
+            workspace_id,
+            dir_path,
+            require_relative=False,
+        )
         doc_id = path.name
         self._assert_admissible(workspace_id, doc_id)
 
@@ -397,15 +410,17 @@ class KnowledgeService:
                             stage=OperationStage.ACCEPTED,
                             error=ErrorInfo(
                                 code=OperationErrorCode.NOT_FOUND,
-                                message=f"Directory '{path}' does not exist or is not a directory.",
+                                message="Ingestion directory does not exist or is not a directory.",
                             ),
                         )
                         return
 
-                    pattern = "**/*" if recursive else "*"
-                    all_files = [
-                        p for p in path.glob(pattern) if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-                    ]
+                    all_files = iter_confined_files(
+                        path,
+                        allowed_root,
+                        recursive=recursive,
+                        extensions=SUPPORTED_EXTENSIONS,
+                    )
 
                     if not all_files:
                         reporter.report_terminal(

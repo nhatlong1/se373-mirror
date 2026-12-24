@@ -53,6 +53,7 @@ DEFAULT_WIDGET_HOST_DOMAIN = "localhost"
 # Portal (P3-T11): channel connections, Meta Graph API, eval results the dashboard reads.
 DEFAULT_CHANNELS_DB = REPO_ROOT / "data" / "channels.db"
 DEFAULT_EVAL_RESULTS_DIR = REPO_ROOT / "evals" / "results"
+DEFAULT_KB_INGEST_ROOT_DIR = REPO_ROOT / "data" / "kb_ingest"
 DEFAULT_GRAPH_API_BASE = "https://graph.facebook.com"
 DEFAULT_GRAPH_API_VERSION = "v24.0"
 DEFAULT_GRAPH_TIMEOUT_SECONDS = 10.0
@@ -247,11 +248,19 @@ class Settings(BaseSchema):
         description="Template for sentence similarity queries (placeholder: {query}).",
     )
 
-    # Knowledge Base Startup Reconciliation
+    # Knowledge Base Startup Reconciliation & Ingestion Root
     knowledge_reconcile_on_startup: bool = Field(
         default=True,
         description=(
             "Whether to run crash recovery and state reconciliation pass across knowledge collections on startup."
+        ),
+    )
+    kb_ingest_root_dir: str = Field(
+        default=str(DEFAULT_KB_INGEST_ROOT_DIR),
+        min_length=1,
+        description=(
+            "Base directory confining per-workspace knowledge base batch ingestion "
+            "(<kb_ingest_root_dir>/<workspace_id>)."
         ),
     )
 
@@ -461,6 +470,7 @@ def load_settings() -> Settings:
         "embedding_task_clustering_prompt": os.getenv("EMBEDDING_TASK_CLUSTERING_PROMPT"),
         "embedding_task_similarity_prompt": os.getenv("EMBEDDING_TASK_SIMILARITY_PROMPT"),
         "knowledge_reconcile_on_startup": _env("KNOWLEDGE_RECONCILE_ON_STARTUP", allow_empty=True),
+        "kb_ingest_root_dir": _env("KB_INGEST_ROOT_DIR", allow_empty=True),
         "model_provider": _env("MODEL_PROVIDER", allow_empty=True),
         "model_id": os.getenv("MODEL_ID", ""),
         "openai_api_key": os.getenv("OPENAI_API_KEY"),
@@ -650,6 +660,12 @@ def eval_results_dir() -> Path:
     """Folder the eval runner writes to (evals/results/<tag>/<stamp>/results.json); read by the eval dashboard."""
     raw = _env("EVAL_RESULTS_DIR", allow_empty=True)
     return Path(raw.strip() if raw else DEFAULT_EVAL_RESULTS_DIR).resolve()
+
+
+def kb_ingest_root_dir() -> Path:
+    """Base directory confining per-workspace knowledge base ingestion (<root>/<workspace_id>)."""
+    raw = _env("KB_INGEST_ROOT_DIR", allow_empty=True)
+    return Path(raw.strip() if raw else DEFAULT_KB_INGEST_ROOT_DIR).resolve()
 
 
 class GraphApiSettings(BaseSchema):

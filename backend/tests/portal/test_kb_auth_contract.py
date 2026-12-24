@@ -56,6 +56,9 @@ def auth_contract_ctx(tmp_path, monkeypatch) -> Iterator[AuthContractContext]:
     )
 
     auth_service = AuthService(db_path=tmp_path / "kb_auth_contract.db")
+    kb_ingest_root = tmp_path / "kb_ingest"
+    (kb_ingest_root / "ws-alpha" / "docs").mkdir(parents=True)
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(kb_ingest_root))
     test_password = "test_password_123"  # pragma: allowlist secret
 
     owner_alpha = auth_service.register_user(
@@ -390,7 +393,7 @@ def test_mutating_kb_routes_always_use_authenticated_owner_username(
         mock_svc.get_document = AsyncMock(return_value=None)
 
     # 3. POST /api/v1/kb/documents/ingest-directory
-    dir_payload: dict[str, object] = {"dir_path": "/var/data/docs", "recursive": True}
+    dir_payload: dict[str, object] = {"dir_path": "docs", "recursive": True}
     if forged_actor is not None:
         dir_payload["actor"] = forged_actor
     dir_res = client.post(

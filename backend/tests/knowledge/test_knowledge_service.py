@@ -209,9 +209,14 @@ async def test_knowledge_service_context_manager():
 
 
 @pytest.mark.asyncio
-async def test_ingest_file_dispatches_to_worker_pool_and_updates_registry(tmp_path: Path, mock_pipeline: MagicMock):
+async def test_ingest_file_dispatches_to_worker_pool_and_updates_registry(
+    tmp_path: Path, mock_pipeline: MagicMock, monkeypatch: pytest.MonkeyPatch
+):
     """Verify ingest_file immediately returns OperationHandle and worker executes pipeline in pool."""
-    test_file = tmp_path / "guide.md"
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    ws_root = tmp_path / "ws-test"
+    ws_root.mkdir()
+    test_file = ws_root / "guide.md"
     test_file.write_text("# Test Guide", encoding="utf-8")
 
     gate = AdmissionGate(global_limit=5, ws_limit=2, queue_limit=2)
@@ -223,7 +228,7 @@ async def test_ingest_file_dispatches_to_worker_pool_and_updates_registry(tmp_pa
             workspace_id="ws-test",
             file_path=test_file,
             actor="tester",
-            ingestion_root=tmp_path,
+            ingestion_root=ws_root,
         )
 
         assert isinstance(handle, OperationHandle)
@@ -238,10 +243,10 @@ async def test_ingest_file_dispatches_to_worker_pool_and_updates_registry(tmp_pa
         # Verify pipeline.ingest was invoked
         mock_pipeline.ingest.assert_called_once()
         args, _ = mock_pipeline.ingest.call_args
-        assert args[0] == test_file
+        assert args[0] == test_file.resolve()
         assert args[1] == "ws-test"
         assert args[2] == "tester"
-        assert args[3] == tmp_path
+        assert args[3] == ws_root.resolve()
 
         # Verify operation registry snapshot updated to terminal state
         op_event = service.get_operation(handle.op_id)
@@ -302,9 +307,14 @@ async def test_discrete_operations_dispatch(mock_pipeline: MagicMock):
 
 
 @pytest.mark.asyncio
-async def test_queue_full_fast_fails_with_queue_full_error(tmp_path: Path, mock_pipeline: MagicMock):
+async def test_queue_full_fast_fails_with_queue_full_error(
+    tmp_path: Path, mock_pipeline: MagicMock, monkeypatch: pytest.MonkeyPatch
+):
     """Submissions to saturated document queue or workspace queue fast-fail with QueueFullError."""
-    test_file = tmp_path / "saturated.md"
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    ws_root = tmp_path / "ws-full"
+    ws_root.mkdir()
+    test_file = ws_root / "saturated.md"
     test_file.write_text("# Saturated", encoding="utf-8")
 
     # Queue limit Q=1, Workspace limit W=1
@@ -325,7 +335,7 @@ async def test_queue_full_fast_fails_with_queue_full_error(tmp_path: Path, mock_
             await service.ingest_file(
                 workspace_id="ws-full",
                 file_path=test_file,
-                ingestion_root=tmp_path,
+                ingestion_root=ws_root,
             )
         assert exc_info.value.workspace_id == "ws-full"
         assert exc_info.value.doc_id == "saturated.md"
@@ -377,11 +387,14 @@ async def test_read_operations_bypass_admission_gate(mock_pipeline: MagicMock, m
 
 
 @pytest.mark.asyncio
-async def test_ingest_directory_scheduling_with_shadow_slots(tmp_path: Path, mock_pipeline: MagicMock):
+async def test_ingest_directory_scheduling_with_shadow_slots(
+    tmp_path: Path, mock_pipeline: MagicMock, monkeypatch: pytest.MonkeyPatch
+):
     """Ingest directory creates parent and child tasks adhering to shadow slot scheduling."""
-    # Create directory with 3 files
-    dir_path = tmp_path / "docs"
-    dir_path.mkdir()
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    # Create directory with 3 files inside workspace root
+    dir_path = tmp_path / "ws-dir" / "docs"
+    dir_path.mkdir(parents=True)
     (dir_path / "f1.md").write_text("# File 1", encoding="utf-8")
     (dir_path / "f2.md").write_text("# File 2", encoding="utf-8")
     (dir_path / "f3.md").write_text("# File 3", encoding="utf-8")
@@ -414,10 +427,11 @@ async def test_ingest_directory_scheduling_with_shadow_slots(tmp_path: Path, moc
 
 
 @pytest.mark.asyncio
-async def test_cancel_directory_operation(tmp_path: Path, mock_pipeline: MagicMock):
+async def test_cancel_directory_operation(tmp_path: Path, mock_pipeline: MagicMock, monkeypatch: pytest.MonkeyPatch):
     """Cancelling a directory operation signals cancellation on AdmissionGate."""
-    dir_path = tmp_path / "docs_cancel"
-    dir_path.mkdir()
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    dir_path = tmp_path / "ws-cancel" / "docs_cancel"
+    dir_path.mkdir(parents=True)
     (dir_path / "1.md").write_text("# 1", encoding="utf-8")
 
     async with KnowledgeService(
@@ -531,7 +545,7 @@ async def test_knowledge_service_query_bypasses_admission_gate():
 
 
 @pytest.mark.asyncio
-async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path):
+async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Saturating all ingestion worker threads must not block KnowledgeService.query()."""
     import threading
 
@@ -576,8 +590,11 @@ async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path)
     )
     mock_retriever.query.return_value = expected_result
 
-    f1 = tmp_path / "doc1.md"
-    f2 = tmp_path / "doc2.md"
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    ws_root = tmp_path / "ws-test"
+    ws_root.mkdir()
+    f1 = ws_root / "doc1.md"
+    f2 = ws_root / "doc2.md"
     f1.write_text("# Doc 1", encoding="utf-8")
     f2.write_text("# Doc 2", encoding="utf-8")
 
@@ -589,8 +606,8 @@ async def test_saturated_ingestion_executor_does_not_block_query(tmp_path: Path)
         max_workers=2,
     )
     try:
-        await service.ingest_file("ws-test", f1, ingestion_root=tmp_path)
-        await service.ingest_file("ws-test", f2, ingestion_root=tmp_path)
+        await service.ingest_file("ws-test", f1, ingestion_root=ws_root)
+        await service.ingest_file("ws-test", f2, ingestion_root=ws_root)
 
         # Wait until both ingestion workers are occupying the entire ingestion pool
         await asyncio.to_thread(workers_entered.wait, 2.0)
@@ -642,8 +659,9 @@ async def test_ingest_file_cleanup_on_completion_runs_off_event_loop(
 
     import services.knowledge.service as service_module
 
-    staging_root = tmp_path / "staging"
-    staging_root.mkdir()
+    monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
+    staging_root = tmp_path / "ws-test" / "staging"
+    staging_root.mkdir(parents=True)
     test_file = staging_root / "guide.md"
     test_file.write_text("# Cleanup Test", encoding="utf-8")
 
@@ -652,7 +670,7 @@ async def test_ingest_file_cleanup_on_completion_runs_off_event_loop(
     real_rmtree = shutil.rmtree
 
     def tracked_rmtree(path, *args, **kwargs):
-        if Path(path) == staging_root:
+        if Path(path) == staging_root.resolve():
             rmtree_threads.append(threading.get_ident())
         return real_rmtree(path, *args, **kwargs)
 

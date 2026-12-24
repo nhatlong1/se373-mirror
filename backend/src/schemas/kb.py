@@ -79,7 +79,7 @@ class IngestDirectoryRequest(BaseSchema):
 
     dir_path: str = Field(
         ...,
-        description="Absolute or relative path to directory on server.",
+        description="Relative subpath to directory within the workspace ingestion root.",
     )
     recursive: bool = Field(
         default=True,
