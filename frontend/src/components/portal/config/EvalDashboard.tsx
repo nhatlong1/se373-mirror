@@ -171,13 +171,14 @@ export function EvalDashboard({ workspaceId }: { workspaceId: string }) {
                         {s.blocked_reason && <Notice kind="info">Chưa đo đầy đủ: {s.blocked_reason}</Notice>}
                         <div className="bizcare-scroll overflow-x-auto rounded-lg border border-edgeHair">
                         <table className="w-full text-xs">
+                          <caption className="sr-only">Kết quả đánh giá {s.title}</caption>
                           <thead className="bg-surface-subtle/70 text-[11px] font-semibold uppercase tracking-wide text-ink-mute">
                             <tr className="text-left">
-                              <th className="px-3 py-2">Tiêu chí</th>
-                              <th className="px-3 py-2">Ngưỡng</th>
-                              <th className="px-3 py-2">Giá trị</th>
-                              {baseline && <th className="px-3 py-2">So với bản trước</th>}
-                              <th className="px-3 py-2">Kết quả</th>
+                              <th scope="col" className="px-3 py-2">Tiêu chí</th>
+                              <th scope="col" className="px-3 py-2">Ngưỡng</th>
+                              <th scope="col" className="px-3 py-2">Giá trị</th>
+                              {baseline && <th scope="col" className="px-3 py-2">So với bản trước</th>}
+                              <th scope="col" className="px-3 py-2">Kết quả</th>
                             </tr>
                           </thead>
                           <tbody>

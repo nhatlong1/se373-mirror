@@ -22,8 +22,10 @@ import {
 import { AuroraBackground } from "@/components/ui/AuroraBackground";
 import { Button } from "@/components/ui/Button";
 import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
+import { SkipLink } from "@/components/ui/SkipLink";
 import { ToastItem, ToastStack } from "@/components/ui/ToastStack";
 import { Spinner } from "@/components/ui/Spinner";
+import { cn } from "@/utils";
 
 type InboxTab = "tickets" | "reviews";
 
@@ -52,10 +54,13 @@ export default function StaffInboxPage() {
   if (isCheckingSession) {
     return (
       <AuroraBackground className="grid place-items-center">
-        <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
-          <Spinner size="sm" />
-          {STAFF_UI_TEXT.SESSION_CHECKING}
-        </div>
+        <main id="main-content" tabIndex={-1} className="focus:outline-none">
+          <h1 className="sr-only">Hộp thư nhân viên BizCare</h1>
+          <div className="flex items-center gap-2.5 text-[13px] text-ink-soft" role="status">
+            <Spinner size="sm" />
+            {STAFF_UI_TEXT.SESSION_CHECKING}
+          </div>
+        </main>
       </AuroraBackground>
     );
   }
@@ -355,6 +360,7 @@ function StaffInboxContent({
   return (
     <AuroraBackground className="h-screen overflow-hidden" contentClassName="h-full">
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
+        <SkipLink />
         {/* Top Bar: Workspace Switcher + user */}
         <WorkspaceSwitcher
           currentWorkspace={currentWorkspace}
@@ -383,8 +389,15 @@ function StaffInboxContent({
 
         <ToastStack toasts={toasts} onDismiss={handleToastDismiss} />
 
-        {activeTab === "reviews" ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className={cn(
+            "flex min-h-0 flex-1 overflow-hidden focus:outline-none",
+            activeTab === "reviews" && "flex-col"
+          )}
+        >
+          {activeTab === "reviews" ? (
             <StaffReviewsPanel
               key={currentWorkspace}
               workspaceId={currentWorkspace}
@@ -402,41 +415,44 @@ function StaffInboxContent({
                 </Button>
               }
             />
-          </div>
-        ) : (
-          /* Main Split-View Area */
-          <div className="flex min-h-0 flex-1 overflow-hidden">
-            {/* Left column: Ticket Queue */}
-            <div className="flex h-full min-h-0 w-full flex-shrink-0 flex-col md:w-[328px] lg:w-[344px]">
-              <TicketQueue
-                tickets={tickets}
-                selectedTicketId={selectedTicketId}
-                onSelectTicket={setSelectedTicketId}
-                statusFilter={statusFilter}
-                onStatusFilterChange={setStatusFilter}
-                priorityFilter={priorityFilter}
-                onPriorityFilterChange={setPriorityFilter}
-                searchTerm={searchTerm}
-                onSearchChange={setSearchTerm}
-                isLoading={isLoadingList}
-                counts={counts}
-                searchInputRef={searchInputRef}
-                onRefresh={refreshTicket}
-              />
-            </div>
+          ) : (
+            /* Main Split-View Area */
+            <>
+              {!detailResponse && (
+                <h1 className="sr-only">Hộp thư nhân viên — Hàng đợi Ticket</h1>
+              )}
+              {/* Left column: Ticket Queue */}
+              <div className="flex h-full min-h-0 w-full flex-shrink-0 flex-col md:w-[328px] lg:w-[344px]">
+                <TicketQueue
+                  tickets={tickets}
+                  selectedTicketId={selectedTicketId}
+                  onSelectTicket={setSelectedTicketId}
+                  statusFilter={statusFilter}
+                  onStatusFilterChange={setStatusFilter}
+                  priorityFilter={priorityFilter}
+                  onPriorityFilterChange={setPriorityFilter}
+                  searchTerm={searchTerm}
+                  onSearchChange={setSearchTerm}
+                  isLoading={isLoadingList}
+                  counts={counts}
+                  searchInputRef={searchInputRef}
+                  onRefresh={refreshTicket}
+                />
+              </div>
 
-            {/* Right column: Ticket Detail + Actions + Trace */}
-            <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
-              <TicketDetailView
-                detailResponse={detailResponse}
-                isLoading={isLoadingDetail}
-                isSubmitting={isSubmitting}
-                onTransition={handleTransition}
-                onReply={handleReply}
-              />
-            </div>
-          </div>
-        )}
+              {/* Right column: Ticket Detail + Actions + Trace */}
+              <div className="hidden h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex">
+                <TicketDetailView
+                  detailResponse={detailResponse}
+                  isLoading={isLoadingDetail}
+                  isSubmitting={isSubmitting}
+                  onTransition={handleTransition}
+                  onReply={handleReply}
+                />
+              </div>
+            </>
+          )}
+        </main>
       </div>
     </AuroraBackground>
   );

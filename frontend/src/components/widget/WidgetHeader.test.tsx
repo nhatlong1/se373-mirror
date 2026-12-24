@@ -33,7 +33,7 @@ describe("WidgetHeader & assistant_name profile resolution (#98)", () => {
       />
     );
 
-    expect(screen.getByRole("heading", { name: "Trợ lý Mộc Miên" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Trợ lý Mộc Miên" })).toBeInTheDocument();
     expect(screen.getByText(/Mộc Miên Florist/)).toBeInTheDocument();
   });
 });

@@ -307,16 +307,17 @@ export function TraceExplorerPanel({
           </div>
           <div className="overflow-x-auto rounded-xl border border-edgeHair bg-surface">
             <table className="w-full border-collapse text-left text-xs">
+              <caption className="sr-only">Danh sách hội thoại và tiến trình xử lý</caption>
               <thead className="border-b border-edgeHair bg-surface-subtle text-[10px] font-semibold uppercase tracking-wider text-ink-soft">
                 <tr>
-                  <th className="w-8 py-2.5 pl-3 pr-1" aria-label="Mở rộng" />
-                  <th className="py-2.5 px-3">Hội thoại</th>
-                  <th className="py-2.5 px-3">Kênh</th>
-                  <th className="py-2.5 px-3 text-right">Lượt</th>
-                  <th className="py-2.5 px-3 text-right">Độ trễ TB</th>
-                  <th className="py-2.5 px-3 text-right">Lượng xử lý</th>
-                  <th className="py-2.5 px-3 text-right">Chi phí</th>
-                  <th className="py-2.5 pl-3 pr-4 text-right">Hoạt động gần nhất</th>
+                  <th scope="col" className="w-8 py-2.5 pl-3 pr-1" aria-label="Mở rộng" />
+                  <th scope="col" className="py-2.5 px-3">Hội thoại</th>
+                  <th scope="col" className="py-2.5 px-3">Kênh</th>
+                  <th scope="col" className="py-2.5 px-3 text-right">Lượt</th>
+                  <th scope="col" className="py-2.5 px-3 text-right">Độ trễ TB</th>
+                  <th scope="col" className="py-2.5 px-3 text-right">Lượng xử lý</th>
+                  <th scope="col" className="py-2.5 px-3 text-right">Chi phí</th>
+                  <th scope="col" className="py-2.5 pl-3 pr-4 text-right">Hoạt động gần nhất</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-edgeHair">

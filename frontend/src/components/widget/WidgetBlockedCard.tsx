@@ -27,8 +27,8 @@ export function WidgetBlockedCard({
   return (
     <main className="flex h-screen w-full items-end justify-end bg-transparent p-4">
       <div className="max-w-sm rounded-[22px] border border-rose-200 bg-[#FFF9F7] p-4 text-center text-rose-800 shadow-[0_28px_70px_-24px_rgba(35,38,31,0.4)]">
-        <div className="mb-1 text-2xl">{icon}</div>
-        <div className="mb-1 text-[13px] font-semibold">{title}</div>
+        <div className="mb-1 text-2xl" aria-hidden="true">{icon}</div>
+        <h1 className="mb-1 text-[13px] font-semibold">{title}</h1>
         <p className="text-[11px] leading-relaxed">{detail}</p>
       </div>
     </main>

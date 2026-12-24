@@ -403,7 +403,10 @@ export function TicketDetailView({
                   }
                 />
                 {ticket.priority_reason && ticket.priority_reason !== ticket.priority && (
-                  <p className="text-[11.5px] leading-relaxed text-ink-mute">{ticket.priority_reason}</p>
+                  <div className="text-[11.5px] leading-relaxed text-ink-mute">
+                    <dt className="sr-only">Lý do ưu tiên</dt>
+                    <dd>{ticket.priority_reason}</dd>
+                  </div>
                 )}
                 <PropertyRow label="Kênh" value={channel ?? "—"} />
                 <PropertyRow label="Danh mục" value={categoryLabel} />

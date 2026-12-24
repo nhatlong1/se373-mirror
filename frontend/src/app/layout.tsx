@@ -19,7 +19,10 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "BizCare — Chat hỗ trợ khách hàng",
+  title: {
+    default: "BizCare — Chat hỗ trợ khách hàng",
+    template: "%s — BizCare",
+  },
   description: "Chat widget hỗ trợ khách hàng bằng trợ lý AI, nhúng vào website doanh nghiệp qua embed.js",
   openGraph: {
     title: "BizCare — AI Helpdesk Agent Platform",

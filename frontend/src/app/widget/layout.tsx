@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Khung chat BizCare",
+  title: "Khung chat",
   description: "Chat widget chạy trong iframe trên website doanh nghiệp",
 };
 

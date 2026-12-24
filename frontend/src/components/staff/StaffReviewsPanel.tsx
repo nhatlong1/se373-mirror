@@ -147,7 +147,7 @@ export function StaffReviewsPanel({
         {/* Panel header */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold tracking-tight text-ink">Duyệt phản hồi</h2>
+            <h1 className="text-[15px] font-semibold tracking-tight text-ink">Duyệt phản hồi</h1>
             <p className="mt-0.5 text-xs text-ink-soft">
               Đọc, sửa hoặc từ chối câu trả lời của agent trước khi gửi khách.
             </p>

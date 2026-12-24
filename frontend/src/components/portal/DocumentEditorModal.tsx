@@ -142,9 +142,9 @@ export function DocumentEditorModal({
 
         <div className="mb-4 pr-8">
           <div className="flex items-center gap-2">
-            <h3 className="text-[15px] font-semibold tracking-tight text-ink">
+            <h2 className="text-[15px] font-semibold tracking-tight text-ink">
               Chỉnh sửa Tài liệu / FAQ / Chính sách
-            </h3>
+            </h2>
             <span className="rounded border border-edgeHair bg-surface-subtle px-2 py-0.5 text-xs font-semibold tabular-nums text-ink-soft">
               v{activeVersion}
             </span>

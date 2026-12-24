@@ -54,9 +54,9 @@ export function WidgetHeader({
         </div>
 
         <div className="min-w-0">
-          <h3 className="truncate text-[15px] font-semibold leading-tight tracking-[-0.01em] text-[var(--w-ink)]">
+          <h1 className="truncate text-[15px] font-semibold leading-tight tracking-[-0.01em] text-[var(--w-ink)]">
             {displayTitle}
-          </h3>
+          </h1>
           <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] font-medium text-[var(--w-ink-mute)]">
             <span
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${

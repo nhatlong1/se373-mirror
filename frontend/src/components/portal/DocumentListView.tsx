@@ -331,14 +331,15 @@ export function DocumentListView({
           <>
             <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
+              <caption className="sr-only">Danh sách tài liệu tri thức</caption>
               <thead className="border-b border-edgeHair bg-surface-subtle text-[10px] font-semibold uppercase tracking-wider text-ink-soft">
                 <tr>
-                  <th className="py-3 px-4">Mã tài liệu / Đường dẫn</th>
-                  <th className="py-3 px-3">Nhóm định dạng</th>
-                  <th className="py-3 px-3">Phiên bản</th>
-                  <th className="py-3 px-3">Trạng thái Index</th>
-                  <th className="py-3 px-3">Cập nhật lần cuối</th>
-                  <th className="py-3 px-4 text-right">Thao tác</th>
+                  <th scope="col" className="py-3 px-4">Mã tài liệu / Đường dẫn</th>
+                  <th scope="col" className="py-3 px-3">Nhóm định dạng</th>
+                  <th scope="col" className="py-3 px-3">Phiên bản</th>
+                  <th scope="col" className="py-3 px-3">Trạng thái Index</th>
+                  <th scope="col" className="py-3 px-3">Cập nhật lần cuối</th>
+                  <th scope="col" className="py-3 px-4 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-edgeHair">
