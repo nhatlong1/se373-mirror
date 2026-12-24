@@ -462,7 +462,6 @@ Captures stable, machine-readable error codes and safe messages:
 - `code` (`str`): Machine-readable error code (e.g. `PARSE_FAILED`, `EMBED_REJECTED`, `QUEUE_FULL`). Required.
 - `message` (`str`): Safe, human-readable error description. Required.
 
-
 ### Class specification: AuditEvent
 
 Represents an append-only lifecycle event stored under `audit/{doc_key}/{utc_ts}-{event_id}.json`.
@@ -706,7 +705,6 @@ Captures stable, machine-readable error codes and safe messages:
 - `code` (`str`): Machine-readable error code (e.g. `PARSE_FAILED`, `EMBED_REJECTED`, `QUEUE_FULL`). Required.
 - `message` (`str`): Safe, human-readable error description. Required.
 
-
 ### Class specification: RawChunk
 
 Represents a structural chunk emitted by StructureAwareChunker before pipeline metadata stamping.
@@ -891,4 +889,37 @@ Captures stable, machine-readable error codes and safe messages:
 
 - `code` (`str`): Machine-readable error code (e.g. `PARSE_FAILED`, `EMBED_REJECTED`, `QUEUE_FULL`). Required.
 - `message` (`str`): Safe, human-readable error description. Required.
+
+---
+
+## Class specifications: Retrieval results
+
+### Class specification: RetrievedChunk
+
+Represents an individual retrieved and gated (or bounded-read) source passage chunk.
+
+#### Class attributes and fields
+
+- `similarity` (`float`): Cosine similarity between query dense vector and chunk dense vector, or `0.0` when dense cosine gating is bypassed (`method="sparse"` with `relevance_threshold=0.0`, or `read_chunks`). Required.
+- `fused_rank` (`int`): Pre-gate zero-based RRF position in Qdrant's fused response, or zero-based position within a `read_chunks` page (`ge=0`). Required.
+- `coalesced_chunk_indices` (`list[int]`): Ordered zero-based chunk indices merged when coalescing is enabled; defaults to `[]` when uncoalesced.
+- `chunk_metadata` (`ChunkMetadata`): Structured chunk metadata payload stored in Qdrant. Required.
+
+#### Class methods
+
+- `from_scored_point(cls, point: models.ScoredPoint, similarity: float, fused_rank: int) -> RetrievedChunk`: Strictly deserializes a Qdrant `ScoredPoint` payload into `ChunkMetadata`. Raises `ValueError` if `point.payload` is empty and `ValidationError` if schema validation fails.
+- `from_record(cls, record: models.Record, *, similarity: float = 0.0, fused_rank: int = 0) -> RetrievedChunk`: Strictly deserializes a Qdrant scroll `Record` payload into `ChunkMetadata` (used by `KnowledgeRetriever.read_chunks`). Raises `ValueError` if `record.payload` is empty and `ValidationError` if schema validation fails.
+
+### Class specification: ChunkReadResult
+
+Typed result returned by `KnowledgeRetriever.read_chunks` for an ordered, version-pinned bounded chunk read.
+
+#### Class attributes and fields
+
+- `workspace_id` (`str`): Owning tenant workspace identifier. Required.
+- `doc_id` (`str`): Requested document identifier. Required.
+- `start_chunk` (`int`): Requested zero-based start chunk offset (clamped to `>= 0`). Required.
+- `limit` (`int`): Requested maximum number of chunks to return. Required.
+- `total_chunks` (`int`): Total number of active, version-pinned chunks available for the document (`ge=0`). Required.
+- `chunks` (`list[RetrievedChunk]`): Ordered source passages sorted by `chunk_index` ascending; defaults to `[]` when none match.
 

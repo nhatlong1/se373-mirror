@@ -32,7 +32,7 @@
       "lines": 74
     },
     "evals/uc02/cases.jsonl": {
-      "sha256": "0bb89f5bccd42270490b4ffcff29896f6f735f5fe85810a2636073c5b376e316",
+      "sha256": "1c314044eb1661060f75d95d8fd45d40b0c46f2d12346478b8609a8ada113ced",
       "lines": 113
     },
     "evals/uc03/cases.jsonl": {
@@ -88,9 +88,9 @@
       "lines": 42
     }
   },
-  "combined_sha256": "c6b6c981aec403ae33b1329007aa5643a977948644e6517779463e3eac214f69",
-  "frozen_at": "2026-12-24T05:51:04+00:00",
-  "reason": "v2: add an-nhien-clinic dual-capability cases (order, booking, skin_concern, first_visit), PR #124-#131 regression cases, restore EV-ORDER-07, and track dynamic workspaces under schema 2.0",
+  "combined_sha256": "8804a3c5ea99d8d272cde1d732d3cc6c1a4a87c4bce3aa6ecc66cb6280c0ed42",
+  "frozen_at": "2026-12-24T07:35:17+00:00",
+  "reason": "Ticket 08: fix brittle must_contain_any false negatives in EV-POLICY-02-IV-01 and EV-POLICY-02-IV-03",
   "history": [
     {
       "frozen_at": "2026-11-08T13:18:18+00:00",
@@ -172,6 +172,12 @@
       "frozen_at": "2026-12-20T22:13:15+07:00",
       "reason": "#88: add product_catalog intent to UC-01 (update 5 product cases + add 3 catalog/budget cases) and add 3 list_products cases to UC-03",
       "combined_sha256": "4b28e413a3dca2bf2dbc3451d3472f8ace1b77eac6446198b104077f29fd2945"
+    },
+    {
+      "freeze_version": "v2",
+      "frozen_at": "2026-12-24T05:51:04+00:00",
+      "reason": "v2: add an-nhien-clinic dual-capability cases (order, booking, skin_concern, first_visit), PR #124-#131 regression cases, restore EV-ORDER-07, and track dynamic workspaces under schema 2.0",
+      "combined_sha256": "c6b6c981aec403ae33b1329007aa5643a977948644e6517779463e3eac214f69"
     }
   ],
   "counts": {

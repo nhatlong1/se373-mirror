@@ -14,6 +14,15 @@ for _p in (BACKEND_SRC, ROOT):  # chạy từ đâu cũng import được agents
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import dotenv as _dotenv  # noqa: E402
+
+for _env_file in (ROOT / ".env", ROOT / "backend" / ".env"):
+    try:
+        if _env_file.is_file():
+            _dotenv.load_dotenv(_env_file, override=False)
+    except PermissionError:
+        pass
+
 EVALS_DIR = ROOT / "evals"
 RESULTS_DIR = EVALS_DIR / "results"
 FREEZE_FILE = EVALS_DIR / "DATASET_FREEZE.json"

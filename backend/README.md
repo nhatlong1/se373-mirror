@@ -87,6 +87,7 @@ Runtime settings are loaded from environment variables and .env files, validated
 | 57 | LLM_MAX_RETRIES | integer [1-3] | 2 | false | Retry attempts of an agent chat model call. |
 | 58 | AUTH_DB_PATH | file path or :memory: | data/auth.db | false | SQLite database location relative to repository root storing user accounts, workspace bindings, and active bearer sessions. |
 | 59 | ENABLE_DEV_AUTH_FIXTURES | boolean string (true/1/yes/on or false/0/no/off) | true | false | Controls seeding preconfigured development user accounts and workspaces outside production and staging; automatically disabled when APP_ENV is not a development or test environment. |
+| 60 | DEMO_ANCHOR_DATE | ISO date (YYYY-MM-DD) | - | false | Fixed calendar date injected into the FAQ assistant context for time-sensitive demonstrations; the real system date is used when unset. |
 
 ---
 
@@ -173,6 +174,7 @@ This table catalogues core service subsystems and identifies their async interfa
 | 5 | ObservabilityTracer | Turn lifecycle tracing, token/cost estimation, PII scrubbing, and multi-tenant file persistence | [HelpdeskTraceCallbackHandler](src/observability/tracer.py#L17-L582) (BaseCallbackHandler) |
 | 6 | AuthService | SQLite-backed user registration, PBKDF2-HMAC-SHA256 authentication, 7-day Bearer session validation, workspace ownership and membership RBAC, atomic user and workspace registration, and compensation rollback helpers | [AuthService](src/services/auth.py#L146-L658) (Synchronous SQLite methods offloaded via asyncio.to_thread from FastAPI routes; native async interface TBD) |
 | 7 | WorkspaceProvisioner | Per-workspace configuration file bootstrapping (agent.yaml, policy.yaml, brand_voice.md, widget.json) | [WorkspaceProvisioner](src/services/workspace_provisioning.py#L24-L104) (Async provision() offloading config file creation via asyncio.to_thread) |
+| 8 | FaqAgent | Bounded agentic RAG assistant answering FAQ, pricing, and policy questions with Document Catalog inspection, scoped hybrid search, quota-bounded chunk reading, context sanitization, and fail-closed citation verification | [FaqAgent](src/agents/uc02_faq/agent.py) (Synchronous answer(); native async entry point TBD) |
 
 ---
 

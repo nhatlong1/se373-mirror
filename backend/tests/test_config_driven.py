@@ -249,8 +249,25 @@ class ThresholdRetriever:
         )
 
 
+class _OneShotSearchLLM:
+    def __init__(self) -> None:
+        self._step = 0
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        if self._step == 0:
+            self._step += 1
+            return AIMessage(
+                content="",
+                tool_calls=[{"name": "search_kb", "args": {"query": "giờ mở cửa"}, "id": "c1"}],
+            )
+        return AIMessage(content="", tool_calls=[])
+
+
 def _faq(retriever) -> FaqAgent:
-    return FaqAgent(WS, None, MagicMock(), retriever=retriever, business_name="Demo")
+    return FaqAgent(WS, None, _OneShotSearchLLM(), retriever=retriever, business_name="Demo")
 
 
 def test_retrieval_threshold_comes_from_workspace_agent_yaml(ws_dir):
@@ -374,6 +391,7 @@ def test_retention_per_workspace(monkeypatch, ws_dir):
         ("CUSTOMER_PROFILE_RETENTION_DAYS", "365"),
         ("STAFF_HOURS", "21:00-08:00"),
         ("PII_TRACER_TIMEOUT", "0"),
+        ("DEMO_ANCHOR_DATE", "19/10/2026"),
     ],
 )
 def test_invalid_env_fails_at_startup(monkeypatch, name, value):

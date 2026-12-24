@@ -594,3 +594,122 @@ def test_rollback_and_same_content_reindex_preserve_single_version_isolation(tmp
     gen_after_reindex = {c.chunk_metadata.index_generation for c in q_after_re.chunks}
     assert len(gen_after_reindex) == 1
     assert gen_after_reindex != gen_before_reindex
+
+
+def test_doc_ids_scoped_query_and_read_chunks_isolate_tenants_and_bypass_threshold(tmp_path: Path, test_env):
+    """doc_ids-scoped query and read_chunks enforce strict tenant isolation and read_chunks bypasses dense threshold."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+    embedder = test_env["embedder"]
+
+    doc_a = tmp_path / "alpha_catalog.csv"
+    doc_a.write_text("sku,name,price\nA1,Rose,100000\n", encoding="utf-8")
+    doc_a_faq = tmp_path / "alpha_faq.md"
+    doc_a_faq.write_text("# FAQ\nRose price is 100000 VND.", encoding="utf-8")
+    doc_b = tmp_path / "beta_secret.csv"
+    doc_b.write_text("sku,name,price\nB1,Secret,999000\n", encoding="utf-8")
+
+    assert pipeline.ingest(doc_a, "ws-alpha", "admin", tmp_path).status == IngestionStatus.ACTIVE
+    assert pipeline.ingest(doc_a_faq, "ws-alpha", "admin", tmp_path).status == IngestionStatus.ACTIVE
+    assert pipeline.ingest(doc_b, "ws-beta", "admin", tmp_path).status == IngestionStatus.ACTIVE
+
+    # Scoped query inside ws-alpha restricts to requested doc_ids
+    scoped = retriever.query(
+        workspace_id="ws-alpha",
+        query_text="Rose price",
+        top_k=5,
+        relevance_threshold=0.5,
+        doc_ids=["alpha_catalog.csv"],
+    )
+    assert scoped.status == QueryStatus.RETRIEVED
+    assert [c.chunk_metadata.doc_id for c in scoped.chunks] == ["alpha_catalog.csv"]
+
+    # Cross-tenant doc_id in scoped query never leaks ws-beta's document
+    cross_query = retriever.query(
+        workspace_id="ws-alpha",
+        query_text="Secret",
+        top_k=5,
+        relevance_threshold=0.5,
+        doc_ids=["beta_secret.csv"],
+    )
+    assert cross_query.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+    assert cross_query.chunks == []
+
+    # Cross-tenant read_chunks never leaks ws-beta's document
+    cross_read = retriever.read_chunks("ws-alpha", "beta_secret.csv", start_chunk=0, limit=10)
+    assert cross_read.total_chunks == 0
+    assert cross_read.chunks == []
+
+    # Negative cosine query vector drops catalog via dense gating, but read_chunks still returns it
+    embedder.embed_query.side_effect = lambda query, *args, **kwargs: [-0.05] * TARGET_VECTOR_DIMENSION
+    gated = retriever.query(
+        workspace_id="ws-alpha",
+        query_text="how many flowers",
+        top_k=5,
+        relevance_threshold=0.65,
+        doc_ids=["alpha_catalog.csv"],
+    )
+    assert gated.status == QueryStatus.INSUFFICIENT_KNOWLEDGE
+
+    read_res = retriever.read_chunks("ws-alpha", "alpha_catalog.csv", start_chunk=0, limit=10)
+    assert read_res.total_chunks == 1
+    assert read_res.chunks[0].chunk_metadata.doc_id == "alpha_catalog.csv"
+    assert "Rose" in read_res.chunks[0].chunk_metadata.page_content
+
+    # Retract removes doc from read_chunks as well
+    assert pipeline.retract("ws-alpha", "alpha_catalog.csv", "admin").status == IngestionStatus.RETRACTED
+    after_retract = retriever.read_chunks("ws-alpha", "alpha_catalog.csv", start_chunk=0, limit=10)
+    assert after_retract.total_chunks == 0
+    assert after_retract.chunks == []
+
+
+def test_read_chunks_hides_partial_v2_staging_and_pins_single_version_during_cutover(tmp_path: Path, test_env):
+    """read_chunks hides staged v2 points on partial failure and pins to v2 when v1 trailing points are active."""
+    pipeline: IngestionPipeline = test_env["pipeline"]
+    retriever: KnowledgeRetriever = test_env["retriever"]
+    vector_store: VectorStore = test_env["vector_store"]
+    ws = "ws-read-cutover"
+
+    doc_file = tmp_path / "policy.md"
+    doc_file.write_text(
+        "# Policy\n\n## A\nV1 chunk A.\n\n## B\nV1 chunk B.\n\n## C\nV1 chunk C.\n",
+        encoding="utf-8",
+    )
+    assert pipeline.ingest(doc_file, ws, "admin", tmp_path).status == IngestionStatus.ACTIVE
+    v1_count = vector_store.count_points(ws, doc_id="policy.md")
+
+    # Stage a v2 chunk directly without activating it (simulating interrupted upsert)
+    doc_file.write_text("# Policy\n\n## A\nV2 chunk A.\n", encoding="utf-8")
+    original_upsert = vector_store.upsert_chunks
+
+    def _stage_one_and_fail(workspace_id, chunks, batch_size=50, *, staging=False):
+        original_upsert(workspace_id, chunks[:1], batch_size=1, staging=True)
+        raise RuntimeError("Simulated mid-batch failure")
+
+    vector_store.upsert_chunks = _stage_one_and_fail
+    try:
+        res_fail = pipeline.ingest(doc_file, ws, "admin", tmp_path)
+    finally:
+        vector_store.upsert_chunks = original_upsert
+
+    assert res_fail.status == IngestionStatus.FAILED
+    during_fail = retriever.read_chunks(ws, "policy.md", start_chunk=0, limit=10)
+    assert during_fail.total_chunks == v1_count
+    assert {c.chunk_metadata.version for c in during_fail.chunks} == {1}
+    assert all("V2" not in c.chunk_metadata.page_content for c in during_fail.chunks)
+
+    # Complete v2 ingest with delete_stale_chunks suppressed to simulate active cutover overlap
+    orig_delete_stale = vector_store.delete_stale_chunks
+    vector_store.delete_stale_chunks = lambda *args, **kwargs: None
+    try:
+        res_v2 = pipeline.ingest(doc_file, ws, "admin", tmp_path)
+    finally:
+        vector_store.delete_stale_chunks = orig_delete_stale
+
+    assert res_v2.status == IngestionStatus.ACTIVE
+    assert vector_store.count_points(ws, doc_id="policy.md") > res_v2.chunks_count
+
+    during_cutover = retriever.read_chunks(ws, "policy.md", start_chunk=0, limit=10)
+    assert during_cutover.total_chunks == res_v2.chunks_count
+    assert {c.chunk_metadata.version for c in during_cutover.chunks} == {2}
+    assert all("V1" not in c.chunk_metadata.page_content for c in during_cutover.chunks)

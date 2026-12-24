@@ -8,6 +8,13 @@ both in the app and in evals. Set the UC02_AGENT (or EVAL_UC02_AGENT) environmen
         "reply": str,
         "citations": [{"doc_id": str, "section": str, "quote": str}],
         "retrieved": [...],
+        "query": str | None,
+        "queries": list[str],
+        "retrieval_rounds": int,
+        "reads": list[dict],
+        "read_chunks_used": int,
+        "list_documents_calls": int,
+        "table_queries": list[dict],
     }
 
 With no agent plugged in it returns the "no information yet" reply (the correct UC-02 behaviour for questions
@@ -120,6 +127,13 @@ class FaqAnswerer:
         reply = str(out.get("reply") or NO_INFO_REPLY)
         meta = {
             "query": out.get("query"),
+            "queries": list(out.get("queries") or []),
+            "retrieval_rounds": int(out.get("retrieval_rounds") or 0),
+            "reads": list(out.get("reads") or []),
+            "read_chunks_used": int(out.get("read_chunks_used") or 0),
+            "list_documents_calls": int(out.get("list_documents_calls") or 0),
+            "table_queries": list(out.get("table_queries") or []),
+            "preseeded": bool(out.get("preseeded", False)),
             "no_info": bool(out.get("no_info", not citations)),
             "reason": out.get("reason"),
             "attempts": out.get("attempts"),

@@ -563,6 +563,37 @@ class RetrievedChunk(BaseSchema):
             chunk_metadata=metadata,
         )
 
+    @classmethod
+    def from_record(
+        cls,
+        record: models.Record,
+        *,
+        similarity: float = 0.0,
+        fused_rank: int = 0,
+    ) -> "RetrievedChunk":
+        """Strictly deserialize a Qdrant Record into a RetrievedChunk.
+
+        Args:
+            record: Record returned by Qdrant scroll.
+            similarity: Similarity score to attach (0.0 when dense gating is bypassed).
+            fused_rank: Zero-based position to attach.
+
+        Returns:
+            RetrievedChunk instance containing similarity, fused_rank, and ChunkMetadata.
+
+        Raises:
+            ValueError: If record has no payload.
+            ValidationError: If payload violates ChunkMetadata schema.
+        """
+        if not record.payload:
+            raise ValueError(f"Record '{record.id}' has no payload.")
+        metadata = ChunkMetadata.model_validate(record.payload)
+        return cls(
+            similarity=similarity,
+            fused_rank=fused_rank,
+            chunk_metadata=metadata,
+        )
+
 
 class KnowledgeQueryResult(BaseSchema):
     """Typed result of a knowledge base query."""
@@ -573,6 +604,28 @@ class KnowledgeQueryResult(BaseSchema):
     chunks: list[RetrievedChunk] = Field(
         default_factory=list,
         description="Compact list of 0 .. top_k kept chunks, never padded with None.",
+    )
+
+
+class ChunkReadResult(BaseSchema):
+    """Typed result of an ordered, version-pinned bounded chunk read."""
+
+    workspace_id: str = Field(description="Owning workspace identifier.")
+    doc_id: str = Field(description="Requested document identifier.")
+    start_chunk: int = Field(
+        ge=0,
+        description="Requested zero-based start chunk offset (clamped to >= 0).",
+    )
+    limit: int = Field(
+        description="Requested maximum number of chunks to return.",
+    )
+    total_chunks: int = Field(
+        ge=0,
+        description="Total number of active, version-pinned chunks available for the document.",
+    )
+    chunks: list[RetrievedChunk] = Field(
+        default_factory=list,
+        description="Ordered source passages sorted by chunk_index ascending (empty when none match).",
     )
 
 

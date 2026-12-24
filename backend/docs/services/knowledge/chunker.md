@@ -35,12 +35,12 @@ class StructureAwareChunker:
 ### Initializer: __init__
 
 ```python
-def __init__(self, max_chunk_chars: int = 4000, table_batch_rows: int = 10) -> None:
+def __init__(self, max_chunk_chars: int = 4000, table_batch_rows: int = 1000) -> None:
 ```
 
 - Parameters:
   - `max_chunk_chars` (`int`): Soft maximum character budget per chunk (default `4000`). Used as a greedy packing bound.
-  - `table_batch_rows` (`int`): Quality guard defining maximum data rows per tabular chunk (default `10`).
+  - `table_batch_rows` (`int`): Quality guard defining maximum data rows per tabular chunk (default `1000`).
 
 ### Method specifications
 

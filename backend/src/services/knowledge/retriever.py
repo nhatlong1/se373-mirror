@@ -6,8 +6,9 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
+from core.base_schema import BaseSchema
 from core.config import load_agent_config
 from observability.middleware import get_trace_handler, supports_kwarg
 from observability.pii_masker import mask_sensitive_data
@@ -15,16 +16,37 @@ from security import mask_for_log
 from services.knowledge.document_store import validate_workspace_id
 from services.knowledge.embedder import KnowledgeEmbedder
 from services.knowledge.schemas import (
+    ChunkReadResult,
     KnowledgeQueryResult,
     QueryStatus,
     RetrievedChunk,
 )
-from services.knowledge.vector_store import VectorStore
+from services.knowledge.vector_store import VectorStore, normalize_doc_ids
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PREFETCH_LIMIT: int = 50
 DEFAULT_MAX_CHUNKS_PER_DOC: int = 2
+DEFAULT_READ_CHUNKS_LIMIT: int = 10
+READ_PIN_PAYLOAD_FIELDS: list[str] = [
+    "doc_id",
+    "content_sha256",
+    "index_generation",
+    "version",
+    "indexed_at",
+    "chunk_index",
+]
+
+
+class _ChunkPinMetadata(BaseSchema):
+    """Lightweight metadata payload used to pin version identity before bounded reads."""
+
+    doc_id: str
+    content_sha256: str
+    version: int = Field(ge=1)
+    indexed_at: str
+    chunk_index: int = Field(ge=0)
+    index_generation: str | None = None
 
 
 def _emit_retrieval_trace(
@@ -326,6 +348,7 @@ class KnowledgeRetriever:
         task: str = "search",
         coalesce: bool = True,
         max_chunks_per_doc: int = DEFAULT_MAX_CHUNKS_PER_DOC,
+        doc_ids: list[str] | None = None,
         trace_callback: Any = None,
     ) -> KnowledgeQueryResult:
         """Execute a knowledge query using hybrid, dense-only, or sparse-only search.
@@ -371,15 +394,36 @@ class KnowledgeRetriever:
         if isinstance(max_chunks_per_doc, bool) or not isinstance(max_chunks_per_doc, int) or max_chunks_per_doc < 1:
             raise ValueError(f"max_chunks_per_doc must be an integer >= 1, got {max_chunks_per_doc!r}")
 
+        normalized_doc_ids = normalize_doc_ids(doc_ids) if doc_ids is not None else None
+        allowed_doc_ids = set(normalized_doc_ids) if normalized_doc_ids is not None else None
+        if normalized_doc_ids is not None and not normalized_doc_ids:
+            _emit_retrieval_trace(
+                trace_callback,
+                query=query_text,
+                chunks=(),
+                latency_ms=0.0,
+                status="success",
+            )
+            return KnowledgeQueryResult(
+                workspace_id=valid_ws,
+                status=QueryStatus.INSUFFICIENT_KNOWLEDGE,
+                relevance_threshold=relevance_threshold,
+                chunks=[],
+            )
+
         masked_query = mask_for_log(query_text)
         logger.debug(
-            "Executing knowledge query for workspace '%s' (method='%s', masked_query='%s', top_k=%d, threshold=%.2f)",
+            "Executing knowledge query for workspace '%s' (method='%s', masked_query='%s', "
+            "top_k=%d, threshold=%.2f, doc_ids_count=%s)",
             valid_ws,
             method,
             masked_query,
             top_k,
             relevance_threshold,
+            len(normalized_doc_ids) if normalized_doc_ids is not None else "all",
         )
+
+        doc_id_kwargs: dict[str, list[str]] = {"doc_ids": normalized_doc_ids} if normalized_doc_ids is not None else {}
 
         t0 = time.perf_counter()
         try:
@@ -399,6 +443,7 @@ class KnowledgeRetriever:
                     workspace_id=valid_ws,
                     dense_vector=dense_query_vec,
                     limit=prefetch_limit,
+                    **doc_id_kwargs,
                 )
             elif method == "sparse":
                 sparse_query_vec = self.embedder.embed_sparse_query(query_text)
@@ -406,6 +451,7 @@ class KnowledgeRetriever:
                     workspace_id=valid_ws,
                     sparse_vector=sparse_query_vec,
                     limit=prefetch_limit,
+                    **doc_id_kwargs,
                 )
             else:  # hybrid
                 # dense_query_vec cannot be None when method == "hybrid" (needs_dense_query is True).
@@ -417,6 +463,7 @@ class KnowledgeRetriever:
                     dense_vector=dense_query_vec,
                     sparse_vector=sparse_query_vec,
                     prefetch_limit=prefetch_limit,
+                    **doc_id_kwargs,
                 )
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -456,7 +503,6 @@ class KnowledgeRetriever:
                     similarity=similarity,
                     fused_rank=fused_rank,
                 )
-                kept_chunks.append(chunk)
             except (ValueError, ValidationError) as exc:
                 logger.warning(
                     "Skipping candidate point '%s': payload deserialization failed: %s",
@@ -464,6 +510,11 @@ class KnowledgeRetriever:
                     exc,
                 )
                 continue
+
+            if allowed_doc_ids is not None and chunk.chunk_metadata.doc_id not in allowed_doc_ids:
+                continue
+
+            kept_chunks.append(chunk)
 
         if coalesce:
             coalesced = coalesce_retrieved_chunks(kept_chunks, max_chunks_per_doc=max_chunks_per_doc)
@@ -494,4 +545,238 @@ class KnowledgeRetriever:
             status=status,
             relevance_threshold=relevance_threshold,
             chunks=final_chunks,
+        )
+
+    def read_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        start_chunk: int = 0,
+        limit: int = DEFAULT_READ_CHUNKS_LIMIT,
+        trace_callback: Any = None,
+    ) -> ChunkReadResult:
+        """Read ordered, version-pinned chunks for a single document without dense thresholding.
+
+        Enforces tenant workspace isolation and pins to the latest active document
+        version identity (content_sha256, index_generation) before ordering by
+        chunk_index and slicing the requested window.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Target document identifier inside the workspace.
+            start_chunk: Zero-based offset into the ordered version-pinned chunks.
+            limit: Maximum number of chunks to return (non-positive returns empty).
+            trace_callback: Optional trace handler, RunnableConfig, or callable hook.
+
+        Returns:
+            ChunkReadResult containing ordered chunks and total_chunks for pagination.
+
+        Raises:
+            ValueError: If workspace_id fails validation.
+        """
+        valid_ws = validate_workspace_id(workspace_id)
+        cleaned_doc_id = doc_id.strip()
+        safe_start = max(0, start_chunk)
+        if not cleaned_doc_id or start_chunk < 0 or limit <= 0:
+            return ChunkReadResult(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                start_chunk=safe_start,
+                limit=limit,
+                total_chunks=0,
+                chunks=[],
+            )
+
+        t0 = time.perf_counter()
+        end_chunk = safe_start + limit
+        trace_query = f"read_chunks:{cleaned_doc_id}[{safe_start}:{end_chunk}]"
+        logger.debug(
+            "Reading chunks for workspace '%s' (doc_id='%s', start_chunk=%d, limit=%d)",
+            valid_ws,
+            cleaned_doc_id,
+            safe_start,
+            limit,
+        )
+        try:
+            # Phase 1: lightweight metadata-only scan to pin active version identity
+            # and compute exact total_chunks without fetching full text payloads.
+            meta_records = self.vector_store.scroll_document_chunks(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                with_payload=READ_PIN_PAYLOAD_FIELDS,
+            )
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_retrieval_trace(
+                trace_callback,
+                query=trace_query,
+                chunks=(),
+                latency_ms=elapsed_ms,
+                status="error",
+                error=exc,
+            )
+            logger.error(
+                "read_chunks failed for workspace '%s' (doc_id='%s')",
+                valid_ws,
+                cleaned_doc_id,
+                exc_info=True,
+            )
+            raise
+
+        pin_entries: list[_ChunkPinMetadata] = []
+        for record in meta_records:
+            raw_payload = record.payload
+            if not raw_payload:
+                logger.warning(
+                    "Skipping record '%s' during read_chunks: missing payload",
+                    record.id,
+                )
+                continue
+            subset = {key: raw_payload[key] for key in READ_PIN_PAYLOAD_FIELDS if key in raw_payload}
+            try:
+                pin_meta = _ChunkPinMetadata.model_validate(subset)
+            except ValidationError as exc:
+                logger.warning(
+                    "Skipping record '%s' during read_chunks: metadata deserialization failed: %s",
+                    record.id,
+                    exc,
+                )
+                continue
+            if pin_meta.doc_id != cleaned_doc_id:
+                continue
+            pin_entries.append(pin_meta)
+
+        if not pin_entries:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_retrieval_trace(
+                trace_callback,
+                query=trace_query,
+                chunks=(),
+                latency_ms=elapsed_ms,
+                status="success",
+            )
+            return ChunkReadResult(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                start_chunk=safe_start,
+                limit=limit,
+                total_chunks=0,
+                chunks=[],
+            )
+
+        # Sort newest indexed_at first (primary) so rollback cutovers (v2 -> v1 where
+        # v1 carries a newer indexed_at) select the active rolled-back version; break
+        # ties by version descending (secondary) and chunk_index ascending (tertiary).
+        pin_entries.sort(key=lambda m: m.chunk_index)
+        pin_entries.sort(key=lambda m: m.version, reverse=True)
+        pin_entries.sort(key=lambda m: m.indexed_at, reverse=True)
+        pinned_sha = pin_entries[0].content_sha256
+        pinned_gen = pin_entries[0].index_generation
+        pinned_identity = (pinned_sha, pinned_gen)
+        pinned_meta = [m for m in pin_entries if (m.content_sha256, m.index_generation) == pinned_identity]
+        total_chunks = len(pinned_meta)
+
+        if not any(safe_start <= m.chunk_index < end_chunk for m in pinned_meta):
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_retrieval_trace(
+                trace_callback,
+                query=trace_query,
+                chunks=(),
+                latency_ms=elapsed_ms,
+                status="success",
+            )
+            logger.debug(
+                "Completed read_chunks for workspace '%s' (doc_id='%s', total_chunks=%d, returned=0, elapsed_ms=%.1f)",
+                valid_ws,
+                cleaned_doc_id,
+                total_chunks,
+                elapsed_ms,
+            )
+            return ChunkReadResult(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                start_chunk=safe_start,
+                limit=limit,
+                total_chunks=total_chunks,
+                chunks=[],
+            )
+
+        try:
+            # Phase 2: fetch full payloads only for the requested bounded slice.
+            slice_records = self.vector_store.scroll_document_chunks(
+                workspace_id=valid_ws,
+                doc_id=cleaned_doc_id,
+                start_chunk=safe_start,
+                end_chunk=end_chunk,
+                content_sha256=pinned_sha,
+                index_generation=pinned_gen,
+                with_payload=True,
+            )
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            _emit_retrieval_trace(
+                trace_callback,
+                query=trace_query,
+                chunks=(),
+                latency_ms=elapsed_ms,
+                status="error",
+                error=exc,
+            )
+            logger.error(
+                "read_chunks failed for workspace '%s' (doc_id='%s')",
+                valid_ws,
+                cleaned_doc_id,
+                exc_info=True,
+            )
+            raise
+
+        sliced_chunks: list[RetrievedChunk] = []
+        for record in slice_records:
+            try:
+                chunk = RetrievedChunk.from_record(
+                    record=record,
+                    similarity=0.0,
+                    fused_rank=0,
+                )
+            except (ValueError, ValidationError) as exc:
+                logger.warning(
+                    "Skipping record '%s' during read_chunks: payload deserialization failed: %s",
+                    record.id,
+                    exc,
+                )
+                continue
+            if chunk.chunk_metadata.doc_id != cleaned_doc_id:
+                continue
+            if _chunk_version_identity(chunk) != pinned_identity:
+                continue
+            if not (safe_start <= chunk.chunk_metadata.chunk_index < end_chunk):
+                continue
+            sliced_chunks.append(chunk)
+
+        sliced_chunks.sort(key=lambda c: c.chunk_metadata.chunk_index)
+        page_chunks = [chunk.model_copy(update={"fused_rank": idx}) for idx, chunk in enumerate(sliced_chunks)]
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        _emit_retrieval_trace(
+            trace_callback,
+            query=trace_query,
+            chunks=page_chunks,
+            latency_ms=elapsed_ms,
+            status="success",
+        )
+        logger.debug(
+            "Completed read_chunks for workspace '%s' (doc_id='%s', total_chunks=%d, returned=%d, elapsed_ms=%.1f)",
+            valid_ws,
+            cleaned_doc_id,
+            total_chunks,
+            len(page_chunks),
+            elapsed_ms,
+        )
+        return ChunkReadResult(
+            workspace_id=valid_ws,
+            doc_id=cleaned_doc_id,
+            start_chunk=safe_start,
+            limit=limit,
+            total_chunks=total_chunks,
+            chunks=page_chunks,
         )

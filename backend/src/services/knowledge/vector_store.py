@@ -20,6 +20,26 @@ from services.knowledge.schemas import ProcessedChunk, SparseVector
 logger = logging.getLogger(__name__)
 
 RETRY_DELAY_SECONDS = 0.5
+DEFAULT_SCROLL_PAGE_SIZE = 256
+
+
+def normalize_doc_ids(doc_ids: list[str]) -> list[str]:
+    """Trim whitespace, drop blank entries, and deduplicate doc_ids preserving order.
+
+    Args:
+        doc_ids: Raw document identifier filters.
+
+    Returns:
+        Deduplicated list of non-empty document identifiers.
+    """
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for raw_id in doc_ids:
+        cleaned = raw_id.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            normalized.append(cleaned)
+    return normalized
 
 
 def _retry_transport_call[R](
@@ -201,19 +221,34 @@ class VectorStore:
         return f"ws-{valid_id}"
 
     @staticmethod
-    def _active_points_filter() -> models.Filter:
+    def _active_points_filter(doc_ids: list[str] | None = None) -> models.Filter:
         """Return Qdrant filter excluding staged points while keeping legacy points without is_staging.
 
+        Args:
+            doc_ids: Optional non-empty list of document identifiers to restrict matches.
+
         Returns:
-            Filter that rejects points whose is_staging flag is true.
+            Filter that rejects points whose is_staging flag is true and optionally restricts doc_id.
         """
+        must_conditions: list[models.Condition] | None = None
+        if doc_ids:
+            match_condition: models.Match = (
+                models.MatchValue(value=doc_ids[0]) if len(doc_ids) == 1 else models.MatchAny(any=doc_ids)
+            )
+            must_conditions = [
+                models.FieldCondition(
+                    key="doc_id",
+                    match=match_condition,
+                )
+            ]
         return models.Filter(
+            must=must_conditions,
             must_not=[
                 models.FieldCondition(
                     key="is_staging",
                     match=models.MatchValue(value=True),
                 )
-            ]
+            ],
         )
 
     @staticmethod
@@ -644,6 +679,7 @@ class VectorStore:
         workspace_id: str,
         dense_vector: list[float],
         limit: int = 50,
+        doc_ids: list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Perform dense vector search against the workspace collection.
 
@@ -651,6 +687,7 @@ class VectorStore:
             workspace_id: Tenant workspace ID.
             dense_vector: Dense query vector coordinates (768d).
             limit: Number of nearest neighbor candidates to return.
+            doc_ids: Optional document identifier filter. Empty list returns [].
 
         Returns:
             List of ScoredPoint candidates ordered by cosine similarity descending.
@@ -658,7 +695,7 @@ class VectorStore:
         Raises:
             ValueError: If limit is not an integer >= 1 or the dense vector dimension is invalid.
         """
-        return self._dense_query(workspace_id, dense_vector, limit)
+        return self._dense_query(workspace_id, dense_vector, limit, doc_ids=doc_ids)
 
     @_retry_transport
     def _dense_query(
@@ -666,6 +703,7 @@ class VectorStore:
         workspace_id: str,
         dense_vector: list[float],
         limit: int = 50,
+        doc_ids: list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Run dense vector search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -675,6 +713,9 @@ class VectorStore:
             raise ValueError(f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {got_dim}")
 
         valid_id = validate_workspace_id(workspace_id)
+        normalized_doc_ids = normalize_doc_ids(doc_ids) if doc_ids is not None else None
+        if normalized_doc_ids is not None and not normalized_doc_ids:
+            return []
         collection_name = self.get_workspace_collection_name(valid_id)
 
         try:
@@ -682,7 +723,7 @@ class VectorStore:
                 collection_name=collection_name,
                 query=dense_vector,
                 using="dense",
-                query_filter=self._active_points_filter(),
+                query_filter=self._active_points_filter(normalized_doc_ids),
                 limit=limit,
                 with_payload=True,
                 with_vectors=["dense"],
@@ -702,6 +743,7 @@ class VectorStore:
         workspace_id: str,
         sparse_vector: SparseVector,
         limit: int = 50,
+        doc_ids: list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Perform sparse BM25 search against the workspace collection.
 
@@ -709,6 +751,7 @@ class VectorStore:
             workspace_id: Tenant workspace ID.
             sparse_vector: Sparse query vector with indices and weights.
             limit: Number of top BM25 candidates to return.
+            doc_ids: Optional document identifier filter. Empty list returns [].
 
         Returns:
             List of ScoredPoint candidates ordered by BM25 score descending.
@@ -717,7 +760,7 @@ class VectorStore:
             ValueError: If limit is not an integer >= 1 or the workspace ID is invalid.
             TypeError: If sparse_vector is not a SparseVector instance.
         """
-        return self._sparse_query(workspace_id, sparse_vector, limit)
+        return self._sparse_query(workspace_id, sparse_vector, limit, doc_ids=doc_ids)
 
     @_retry_transport
     def _sparse_query(
@@ -725,6 +768,7 @@ class VectorStore:
         workspace_id: str,
         sparse_vector: SparseVector,
         limit: int = 50,
+        doc_ids: list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Run sparse BM25 search through the transport retry seam."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -733,6 +777,9 @@ class VectorStore:
             raise TypeError("sparse_vector must be a SparseVector instance.")
 
         valid_id = validate_workspace_id(workspace_id)
+        normalized_doc_ids = normalize_doc_ids(doc_ids) if doc_ids is not None else None
+        if normalized_doc_ids is not None and not normalized_doc_ids:
+            return []
         collection_name = self.get_workspace_collection_name(valid_id)
 
         sparse_query_obj = models.SparseVector(
@@ -745,7 +792,7 @@ class VectorStore:
                 collection_name=collection_name,
                 query=sparse_query_obj,
                 using="sparse",
-                query_filter=self._active_points_filter(),
+                query_filter=self._active_points_filter(normalized_doc_ids),
                 limit=limit,
                 with_payload=True,
                 with_vectors=["dense"],
@@ -766,6 +813,7 @@ class VectorStore:
         dense_vector: list[float],
         sparse_vector: SparseVector,
         prefetch_limit: int = 50,
+        doc_ids: list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Perform hybrid search using dense and sparse prefetch merged with RRF fusion.
 
@@ -774,6 +822,7 @@ class VectorStore:
             dense_vector: Dense query vector coordinates.
             sparse_vector: Sparse query vector with indices and values.
             prefetch_limit: Number of candidates to prefetch per branch and overall.
+            doc_ids: Optional document identifier filter. Empty list returns [].
 
         Returns:
             List of fused models.ScoredPoint candidates, or empty list if collection is missing.
@@ -784,7 +833,7 @@ class VectorStore:
             TypeError: If sparse_vector is not a SparseVector instance.
             UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
         """
-        return self._hybrid_query(workspace_id, dense_vector, sparse_vector, prefetch_limit)
+        return self._hybrid_query(workspace_id, dense_vector, sparse_vector, prefetch_limit, doc_ids=doc_ids)
 
     @_retry_transport
     def _hybrid_query(
@@ -793,6 +842,7 @@ class VectorStore:
         dense_vector: list[float],
         sparse_vector: SparseVector,
         prefetch_limit: int = 50,
+        doc_ids: list[str] | None = None,
     ) -> list[models.ScoredPoint]:
         """Run hybrid RRF fusion search through the transport retry seam."""
         if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < 1:
@@ -804,6 +854,9 @@ class VectorStore:
             raise TypeError("sparse_vector must be a SparseVector instance.")
 
         valid_id = validate_workspace_id(workspace_id)
+        normalized_doc_ids = normalize_doc_ids(doc_ids) if doc_ids is not None else None
+        if normalized_doc_ids is not None and not normalized_doc_ids:
+            return []
         collection_name = self.get_workspace_collection_name(valid_id)
 
         sparse_query_obj = models.SparseVector(
@@ -811,7 +864,7 @@ class VectorStore:
             values=sparse_vector.values,
         )
 
-        active_filter = self._active_points_filter()
+        active_filter = self._active_points_filter(normalized_doc_ids)
         try:
             response = self._client.query_points(
                 collection_name=collection_name,
@@ -852,5 +905,140 @@ class VectorStore:
                     collection_name,
                     valid_id,
                 )
+                return []
+            raise
+
+    def scroll_document_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        page_size: int = DEFAULT_SCROLL_PAGE_SIZE,
+        *,
+        start_chunk: int | None = None,
+        end_chunk: int | None = None,
+        content_sha256: str | None = None,
+        index_generation: str | None = None,
+        with_payload: bool | list[str] = True,
+    ) -> list[models.Record]:
+        """Fetch active vector records belonging to one document in the workspace collection.
+
+        Args:
+            workspace_id: Tenant workspace identifier.
+            doc_id: Document identifier to fetch.
+            page_size: Number of points requested per Qdrant scroll page (>= 1).
+            start_chunk: Optional inclusive lower bound on chunk_index (>= 0).
+            end_chunk: Optional exclusive upper bound on chunk_index.
+            content_sha256: Optional content hash filter to restrict to one version.
+            index_generation: Optional index generation filter to restrict to one run.
+            with_payload: True for full payloads, False for none, or a list of payload field names.
+
+        Returns:
+            List of active models.Record objects (excludes staged points), or [] if absent.
+
+        Raises:
+            ValueError: If workspace_id is invalid, page_size < 1, or chunk bounds are invalid.
+            UnexpectedResponse: If Qdrant returns an unhandled non-404 HTTP response.
+        """
+        return self._scroll_document_chunks(
+            workspace_id,
+            doc_id,
+            page_size=page_size,
+            start_chunk=start_chunk,
+            end_chunk=end_chunk,
+            content_sha256=content_sha256,
+            index_generation=index_generation,
+            with_payload=with_payload,
+        )
+
+    @_retry_transport
+    def _scroll_document_chunks(
+        self,
+        workspace_id: str,
+        doc_id: str,
+        page_size: int = DEFAULT_SCROLL_PAGE_SIZE,
+        *,
+        start_chunk: int | None = None,
+        end_chunk: int | None = None,
+        content_sha256: str | None = None,
+        index_generation: str | None = None,
+        with_payload: bool | list[str] = True,
+    ) -> list[models.Record]:
+        """Run paginated document scroll through the transport retry seam."""
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
+            raise ValueError(f"page_size must be an integer >= 1, got {page_size!r}")
+        if start_chunk is not None and (
+            isinstance(start_chunk, bool) or not isinstance(start_chunk, int) or start_chunk < 0
+        ):
+            raise ValueError(f"start_chunk must be a non-negative integer, got {start_chunk!r}")
+        if end_chunk is not None and (isinstance(end_chunk, bool) or not isinstance(end_chunk, int)):
+            raise ValueError(f"end_chunk must be an integer, got {end_chunk!r}")
+
+        valid_id = validate_workspace_id(workspace_id)
+        cleaned_doc_id = doc_id.strip()
+        if not cleaned_doc_id:
+            return []
+        if end_chunk is not None and (end_chunk <= 0 or (start_chunk is not None and end_chunk <= start_chunk)):
+            return []
+        if content_sha256 is not None and not content_sha256.strip():
+            return []
+        if index_generation is not None and not index_generation.strip():
+            return []
+
+        collection_name = self.get_workspace_collection_name(valid_id)
+        base_filter = self._active_points_filter([cleaned_doc_id])
+        must_conditions: list[models.Condition] = (
+            list(base_filter.must)
+            if isinstance(base_filter.must, list)
+            else ([base_filter.must] if base_filter.must is not None else [])
+        )
+        if content_sha256 is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="content_sha256",
+                    match=models.MatchValue(value=content_sha256.strip()),
+                )
+            )
+        if index_generation is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="index_generation",
+                    match=models.MatchValue(value=index_generation.strip()),
+                )
+            )
+        if start_chunk is not None or end_chunk is not None:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="chunk_index",
+                    range=models.Range(gte=start_chunk, lt=end_chunk),
+                )
+            )
+        scroll_filter = models.Filter(
+            must=must_conditions,
+            must_not=base_filter.must_not,
+        )
+        records: list[models.Record] = []
+        offset: Any = None
+
+        try:
+            while True:
+                batch, next_offset = self._client.scroll(
+                    collection_name=collection_name,
+                    scroll_filter=scroll_filter,
+                    limit=page_size,
+                    offset=offset,
+                    with_payload=with_payload,
+                    with_vectors=False,
+                )
+                records.extend(batch)
+                if next_offset is None or not batch:
+                    break
+                offset = next_offset
+            return records
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return []
+            raise
+        except ValueError as exc:
+            if "not found" in str(exc).lower():
                 return []
             raise

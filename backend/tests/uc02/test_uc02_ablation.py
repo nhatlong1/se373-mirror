@@ -3,9 +3,33 @@
 from __future__ import annotations
 
 import pytest
+from langchain_core.messages import AIMessage
 
 from agents.uc02_faq.agent import FaqAgent, create
 from services.knowledge.schemas import KnowledgeQueryResult, QueryStatus
+
+
+class _OneShotSearchLLM:
+    def __init__(self) -> None:
+        self._step = 0
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        if self._step == 0:
+            self._step += 1
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_kb",
+                        "args": {"query": "chính sách đổi trả"},
+                        "id": "c1",
+                    }
+                ],
+            )
+        return AIMessage(content="", tool_calls=[])
 
 
 class _RecordingRetriever:
@@ -42,30 +66,35 @@ class _RecordingRetriever:
 
 def test_faq_agent_forwards_default_coalesce_and_max_chunks_per_doc() -> None:
     retriever = _RecordingRetriever()
-    agent = FaqAgent("moc-mien-florist", retriever=retriever)
+    agent = FaqAgent("moc-mien-florist", llm=_OneShotSearchLLM(), retriever=retriever)
 
     agent.answer("Chính sách đổi trả là gì?")
 
-    assert len(retriever.calls) == 1
-    assert retriever.calls[0]["coalesce"] is True
-    assert retriever.calls[0]["max_chunks_per_doc"] == 3
+    # Round-1 pre-seed + 1 scripted search_kb call both forward the ablation params.
+    assert len(retriever.calls) == 2
+    assert all(c["coalesce"] is True and c["max_chunks_per_doc"] == 3 for c in retriever.calls)
 
 
 def test_faq_agent_forwards_coalesce_false() -> None:
     retriever = _RecordingRetriever()
-    agent = FaqAgent("moc-mien-florist", retriever=retriever, coalesce=False)
+    agent = FaqAgent(
+        "moc-mien-florist",
+        llm=_OneShotSearchLLM(),
+        retriever=retriever,
+        coalesce=False,
+    )
 
     agent.answer("Chính sách đổi trả là gì?")
 
-    assert len(retriever.calls) == 1
-    assert retriever.calls[0]["coalesce"] is False
-    assert retriever.calls[0]["max_chunks_per_doc"] == 3
+    assert len(retriever.calls) == 2
+    assert all(c["coalesce"] is False and c["max_chunks_per_doc"] == 3 for c in retriever.calls)
 
 
 def test_faq_agent_forwards_coalesce_true_max_chunks_one() -> None:
     retriever = _RecordingRetriever()
     agent = FaqAgent(
         "moc-mien-florist",
+        llm=_OneShotSearchLLM(),
         retriever=retriever,
         coalesce=True,
         max_chunks_per_doc=1,
@@ -73,9 +102,8 @@ def test_faq_agent_forwards_coalesce_true_max_chunks_one() -> None:
 
     agent.answer("Chính sách đổi trả là gì?")
 
-    assert len(retriever.calls) == 1
-    assert retriever.calls[0]["coalesce"] is True
-    assert retriever.calls[0]["max_chunks_per_doc"] == 1
+    assert len(retriever.calls) == 2
+    assert all(c["coalesce"] is True and c["max_chunks_per_doc"] == 1 for c in retriever.calls)
 
 
 def test_faq_agent_rejects_invalid_max_chunks_per_doc() -> None:
