@@ -25,6 +25,7 @@ from tools import (
 from tools.api_client import BusinessApiClient
 
 MM, GYM = "moc-mien-florist", "iron-viet-fitness"
+pytestmark = pytest.mark.slow
 
 
 @pytest.fixture(autouse=True)

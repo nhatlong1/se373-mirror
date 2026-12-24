@@ -234,11 +234,14 @@ trình duyệt, không có trong log/trace.
 ## 7. Kiểm thử
 
 ```powershell
-# Test backend (không cần LLM, không cần bật server — test tự dựng API giả lập)
+# Test backend nhanh, 100% offline (khớp lệnh CI — không cần LLM, PII-Tracer hay tải model)
 cd backend
-.venv\Scripts\python -m pytest -q
-.venv\Scripts\python -m pytest -q tests\orchestrator tests\integration\test_orchestrator_e2e.py   # riêng Phase 2
-.venv\Scripts\python scripts\manual_uc06_checks.py                                                 # 5 kịch bản UC-06
+uv run pytest -m "not external_service and not slow"
+uv run pytest -q tests/orchestrator tests/integration/test_orchestrator_e2e.py   # riêng Phase 2
+uv run pytest -m slow                                                            # suite chậm (subprocess / pipeline nặng)
+uv run pytest -m external_service                                                # suite cần PII-Tracer / tải model FastEmbed
+uv run pytest                                                                    # chạy toàn bộ test backend
+.venv\Scripts\python scripts\manual_uc06_checks.py                               # 5 kịch bản UC-06
 cd ..
 
 # Eval (chạy từ gốc repo)
@@ -250,13 +253,17 @@ backend\.venv\Scripts\python -m pytest -q evals                            # tes
 
 Kết quả eval: `evals/results/<tag>/<thời điểm>/summary.md`. Chi tiết: [`evals/README.md`](evals/README.md).
 
-> **Lưu ý:** khoảng 16 test cũ phụ thuộc môi trường, có thể hỏng trên máy không có các dịch vụ này
-> (không liên quan tới code Phase 2):
-> - test che PII (`tests/utils/test_pii_mask.py`, `tests/security/test_pii_mask_patterns.py`, `tests/security/test_security_hook.py`,
->   `tests/observability_tests/...`) cần server PII-Tracer ở `PII_TRACER_URL`. Không tới được server thì code tự hạ cấp về regex
->   nên các assert hỏng;
-> - `tests/test_vector_store.py`, `tests/test_schema_guards.py` cần tải model embedding từ HuggingFace;
-> - `test_client_from_config_uses_5s_timeout_and_2_retries` hỏng nếu máy đi qua proxy HTTP.
+> **Lưu ý về marker pytest (`backend/pyproject.toml`):**
+> - Lệnh mặc định trên CI là `uv run pytest -m "not external_service and not slow"` — chạy toàn bộ test offline nhanh
+>   (unit, API, security, memory, observability, channels, knowledge, orchestrator, widget, portal...) mà không cần khoá LLM,
+>   `PII_TRACER_URL` hay tải model từ HuggingFace.
+> - Marker `external_service`: các test gọi dịch vụ ngoài hoặc tải model (ví dụ test PII-Tracer live trong
+>   `tests/utils/test_pii_mask.py` cần `PII_TRACER_URL`, và `test_knowledge_embedder_embed_sparse_texts_fastembed` trong
+>   `tests/knowledge/test_vector_store.py` cần tải `Qdrant/bm25`). Chạy riêng khi có môi trường bằng `uv run pytest -m external_service`.
+> - Marker `slow`: các suite khởi chạy subprocess (`mock_apis`, worker) hoặc pipeline nạp tri thức lớn
+>   (`tests/business_api/test_conformance.py`, `tests/integration/test_write_confirmation_interrupt.py`,
+>   `tests/test_uc03_fast_path.py`, `tests/tools/test_uc03_integration.py`, `tests/knowledge/test_knowledge_pipeline.py`,
+>   `tests/knowledge/test_ingest_synthetic_docs.py`). Chạy riêng cục bộ bằng `uv run pytest -m slow`.
 
 ## 8. Biến môi trường chính (`.env` ở gốc repo)
 
