@@ -7,10 +7,10 @@ import { StaffTicketDetailResponse, StaffTicketSummary } from "@/types/staffTick
 const mockReplace = vi.fn();
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({
-    replace: mockReplace,
-    push: vi.fn(),
-  }),
+    useRouter: () => ({
+        replace: mockReplace,
+        push: vi.fn(),
+    }),
 }));
 
 const mockGetCurrentUser = vi.fn();
@@ -22,15 +22,15 @@ const mockLogout = vi.fn();
 const mockClearSession = vi.fn();
 
 vi.mock("@/services/authService", () => ({
-  authService: {
-    getCurrentUser: () => mockGetCurrentUser(),
-    getWorkspaces: () => mockGetWorkspaces(),
-    getActiveWorkspaceId: () => mockGetActiveWorkspaceId(),
-    setActiveWorkspaceId: (...args: unknown[]) => mockSetActiveWorkspaceId(...args),
-    login: (...args: unknown[]) => mockLogin(...args),
-    logout: () => mockLogout(),
-    clearSession: () => mockClearSession(),
-  },
+    authService: {
+        getCurrentUser: () => mockGetCurrentUser(),
+        getWorkspaces: () => mockGetWorkspaces(),
+        getActiveWorkspaceId: () => mockGetActiveWorkspaceId(),
+        setActiveWorkspaceId: (...args: unknown[]) => mockSetActiveWorkspaceId(...args),
+        login: (...args: unknown[]) => mockLogin(...args),
+        logout: () => mockLogout(),
+        clearSession: () => mockClearSession(),
+    },
 }));
 
 const mockListTickets = vi.fn();
@@ -39,465 +39,525 @@ const mockTransitionTicket = vi.fn();
 const mockReplyToTicket = vi.fn();
 
 vi.mock("@/services/staffTicketService", () => ({
-  staffTicketService: {
-    listTickets: (...args: unknown[]) => mockListTickets(...args),
-    getTicketDetail: (...args: unknown[]) => mockGetTicketDetail(...args),
-    transitionTicket: (...args: unknown[]) => mockTransitionTicket(...args),
-    replyToTicket: (...args: unknown[]) => mockReplyToTicket(...args),
-  },
+    staffTicketService: {
+        listTickets: (...args: unknown[]) => mockListTickets(...args),
+        getTicketDetail: (...args: unknown[]) => mockGetTicketDetail(...args),
+        transitionTicket: (...args: unknown[]) => mockTransitionTicket(...args),
+        replyToTicket: (...args: unknown[]) => mockReplyToTicket(...args),
+    },
 }));
 
 const mockListReviews = vi.fn();
 
 vi.mock("@/services/staffReviewService", () => ({
-  staffReviewService: {
-    list: (...args: unknown[]) => mockListReviews(...args),
-  },
+    staffReviewService: {
+        list: (...args: unknown[]) => mockListReviews(...args),
+    },
 }));
 
 const SAMPLE_TICKETS: StaffTicketSummary[] = [
-  {
-    ticket_id: "TK-101",
-    workspace_id: "moc-mien-florist",
-    category: "order_problem",
-    priority: "urgent",
-    priority_reason: "urgent",
-    summary: "Hoa giao bị héo",
-    status: "open",
-    status_label: "Mới tiếp nhận",
-    channel: "widget",
-    customer_ref: "0912345678",
-    customer_phone: "0912345678",
-    created_at: "2026-01-02T09:00:00+07:00",
-    updated_at: "2026-01-02T09:00:00+07:00",
-  },
-  {
-    ticket_id: "TK-102",
-    workspace_id: "moc-mien-florist",
-    category: "booking_change",
-    priority: "normal",
-    priority_reason: "normal",
-    summary: "Đổi giờ giao hoa",
-    status: "in_progress",
-    status_label: "Đang xử lý",
-    channel: "messenger",
-    customer_ref: "0987654321",
-    customer_phone: "0987654321",
-    created_at: "2026-01-01T08:00:00+07:00",
-    updated_at: "2026-01-01T08:00:00+07:00",
-  },
+    {
+        ticket_id: "TK-101",
+        workspace_id: "moc-mien-florist",
+        category: "order_problem",
+        priority: "urgent",
+        priority_reason: "urgent",
+        summary: "Hoa giao bị héo",
+        status: "open",
+        status_label: "Mới tiếp nhận",
+        channel: "widget",
+        customer_ref: "0912345678",
+        customer_phone: "0912345678",
+        created_at: "2026-01-02T09:00:00+07:00",
+        updated_at: "2026-01-02T09:00:00+07:00",
+    },
+    {
+        ticket_id: "TK-102",
+        workspace_id: "moc-mien-florist",
+        category: "booking_change",
+        priority: "normal",
+        priority_reason: "normal",
+        summary: "Đổi giờ giao hoa",
+        status: "in_progress",
+        status_label: "Đang xử lý",
+        channel: "messenger",
+        customer_ref: "0987654321",
+        customer_phone: "0987654321",
+        created_at: "2026-01-01T08:00:00+07:00",
+        updated_at: "2026-01-01T08:00:00+07:00",
+    },
 ];
 
 function makeDetail(ticket: StaffTicketSummary): StaffTicketDetailResponse {
-  return {
-    ticket: {
-      ...ticket,
-      details: `Chi tiết cho ${ticket.ticket_id}`,
-      verified_customer_info: {
-        customer_name: "Nguyễn Văn A",
-        customer_phone: ticket.customer_phone,
-      },
-      history: [],
-    },
-  };
+    return {
+        ticket: {
+            ...ticket,
+            details: `Chi tiết cho ${ticket.ticket_id}`,
+            verified_customer_info: {
+                customer_name: "Nguyễn Văn A",
+                customer_phone: ticket.customer_phone,
+            },
+            history: [],
+        },
+    };
 }
 
 interface MatchMediaController {
-  setDesktop: (matches: boolean) => void;
+    setDesktop: (matches: boolean) => void;
 }
 
 function setupMatchMedia(initialDesktop: boolean): MatchMediaController {
-  let desktopMatches = initialDesktop;
-  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    let desktopMatches = initialDesktop;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
 
-  Object.defineProperty(window, "matchMedia", {
-    writable: true,
-    configurable: true,
-    value: vi.fn().mockImplementation((query: string) => {
-      const isDesktopQuery = query === "(min-width: 768px)";
-      const isReducedMotion = query === "(prefers-reduced-motion: reduce)";
-      return {
-        get matches() {
-          if (isDesktopQuery) return desktopMatches;
-          if (isReducedMotion) return true;
-          return false;
-        },
-        media: query,
-        onchange: null,
-        addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-          if (isDesktopQuery) listeners.add(listener);
-        },
-        removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-          if (isDesktopQuery) listeners.delete(listener);
-        },
-        addListener: (listener: (event: MediaQueryListEvent) => void) => {
-          if (isDesktopQuery) listeners.add(listener);
-        },
-        removeListener: (listener: (event: MediaQueryListEvent) => void) => {
-          if (isDesktopQuery) listeners.delete(listener);
-        },
-        dispatchEvent: vi.fn(),
-      };
-    }),
-  });
+    Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockImplementation((query: string) => {
+            const isDesktopQuery = query === "(min-width: 768px)";
+            const isReducedMotion = query === "(prefers-reduced-motion: reduce)";
+            return {
+                get matches() {
+                    if (isDesktopQuery) return desktopMatches;
+                    if (isReducedMotion) return true;
+                    return false;
+                },
+                media: query,
+                onchange: null,
+                addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+                    if (isDesktopQuery) listeners.add(listener);
+                },
+                removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+                    if (isDesktopQuery) listeners.delete(listener);
+                },
+                addListener: (listener: (event: MediaQueryListEvent) => void) => {
+                    if (isDesktopQuery) listeners.add(listener);
+                },
+                removeListener: (listener: (event: MediaQueryListEvent) => void) => {
+                    if (isDesktopQuery) listeners.delete(listener);
+                },
+                dispatchEvent: vi.fn(),
+            };
+        }),
+    });
 
-  return {
-    setDesktop(matches: boolean) {
-      desktopMatches = matches;
-      const event = { matches, media: "(min-width: 768px)" } as MediaQueryListEvent;
-      listeners.forEach((listener) => listener(event));
-    },
-  };
+    return {
+        setDesktop(matches: boolean) {
+            desktopMatches = matches;
+            const event = { matches, media: "(min-width: 768px)" } as MediaQueryListEvent;
+            listeners.forEach((listener) => listener(event));
+        },
+    };
 }
 
 describe("StaffInboxPage narrow-viewport ticket detail drawer", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockGetCurrentUser.mockReturnValue({
-      id: "staff-1",
-      username: "staff_hoa",
-      full_name: "Nhân viên CSKH",
-      email: "staff@example.com",
-      role: "staff",
-    });
-    mockGetWorkspaces.mockResolvedValue([
-      { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
-      { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
-    ]);
-    mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
-    mockListReviews.mockResolvedValue([]);
-    mockListTickets.mockResolvedValue({
-      tickets: SAMPLE_TICKETS,
-      counts: { open: 1, in_progress: 1 },
-    });
-    mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
-      const found = SAMPLE_TICKETS.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
-      return Promise.resolve(makeDetail(found));
-    });
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("opens SlideDrawer on explicit ticket selection below 768px, traps focus, and returns focus on Escape", async () => {
-    setupMatchMedia(false);
-
-    render(<StaffInboxPage />);
-
-    // Queue loads and auto-selects first ticket without auto-opening the drawer
-    const firstTicketButton = await screen.findByRole("button", { name: /Hoa giao bị héo/ });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    // Explicit selection opens SlideDrawer with TicketDetailView, StateActionControls, and StaffReplyComposer
-    firstTicketButton.focus();
-    fireEvent.click(firstTicketButton);
-
-    const dialog = await screen.findByRole("dialog", { name: "Chi tiết ticket TK-101" });
-    expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(within(dialog).getByText("Chi tiết cho TK-101")).toBeInTheDocument();
-    expect(within(dialog).getByRole("heading", { name: "Hoa giao bị héo" })).toBeInTheDocument();
-    expect(within(dialog).getByPlaceholderText("Nhập nội dung phản hồi gửi khách...")).toBeInTheDocument();
-    // Mounted only once (no duplicate desktop pane)
-    expect(screen.getAllByText("Chi tiết cho TK-101")).toHaveLength(1);
-
-    // Focus moved inside the open dialog
-    expect(dialog.contains(document.activeElement)).toBe(true);
-
-    // Shift+Tab from first focusable wraps to the last focusable inside the dialog
-    const closeButton = within(dialog).getByRole("button", { name: "Đóng" });
-    expect(document.activeElement).toBe(closeButton);
-    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
-    expect(dialog.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).not.toBe(closeButton);
-
-    // Escape closes the drawer and returns focus to the trigger button in TicketQueue
-    fireEvent.keyDown(window, { key: "Escape" });
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    expect(document.activeElement).toBe(firstTicketButton);
-  });
-
-  it("closes SlideDrawer and renders the desktop split pane when resizing across 768px", async () => {
-    const media = setupMatchMedia(false);
-
-    render(<StaffInboxPage />);
-
-    const ticketButton = await screen.findByRole("button", { name: /Đổi giờ giao hoa/ });
-    fireEvent.click(ticketButton);
-
-    const dialog = await screen.findByRole("dialog", { name: "Chi tiết ticket TK-102" });
-    expect(within(dialog).getByText("Chi tiết cho TK-102")).toBeInTheDocument();
-
-    // Resize to desktop (>= 768px)
-    act(() => {
-      media.setDesktop(true);
+    beforeEach(() => {
+        vi.resetAllMocks();
+        window.history.replaceState(null, "", "/staff/inbox");
+        mockGetCurrentUser.mockReturnValue({
+            id: "staff-1",
+            username: "staff_hoa",
+            full_name: "Nhân viên CSKH",
+            email: "staff@example.com",
+            role: "staff",
+        });
+        mockGetWorkspaces.mockResolvedValue([
+            { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+            { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
+        ]);
+        mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+        mockListReviews.mockResolvedValue([]);
+        mockListTickets.mockResolvedValue({
+            tickets: SAMPLE_TICKETS,
+            counts: { open: 1, in_progress: 1 },
+        });
+        mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
+            const found = SAMPLE_TICKETS.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
+            return Promise.resolve(makeDetail(found));
+        });
     });
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    // Same ticket detail is now shown once in the desktop split pane
-    expect(screen.getAllByText("Chi tiết cho TK-102")).toHaveLength(1);
-  });
-
-  it("renders TicketDetailView in the desktop split pane without SlideDrawer at 768px and above", async () => {
-    setupMatchMedia(true);
-
-    render(<StaffInboxPage />);
-
-    expect(await screen.findByText("Chi tiết cho TK-101")).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  it("resets mobileDetailOpen when filtering removes the selected ticket", async () => {
-    setupMatchMedia(false);
-
-    render(<StaffInboxPage />);
-
-    const firstTicketButton = await screen.findByRole("button", { name: /Hoa giao bị héo/ });
-    fireEvent.click(firstTicketButton);
-
-    await screen.findByRole("dialog", { name: "Chi tiết ticket TK-101" });
-
-    // Next listTickets call returns only TK-102 (removing selected TK-101)
-    mockListTickets.mockResolvedValueOnce({
-      tickets: [SAMPLE_TICKETS[1]],
-      counts: { open: 0, in_progress: 1 },
+    afterEach(() => {
+        vi.restoreAllMocks();
     });
 
-    const inProgressTab = screen.getByRole("button", { name: /^Đang xử lý/ });
-    fireEvent.click(inProgressTab);
+    it("opens SlideDrawer on explicit ticket selection below 768px, traps focus, and returns focus on Escape", async () => {
+        setupMatchMedia(false);
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        render(<StaffInboxPage />);
+
+        // Queue loads and auto-selects first ticket without auto-opening the drawer
+        const firstTicketButton = await screen.findByRole("button", { name: /Hoa giao bị héo/ });
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+        // Explicit selection opens SlideDrawer with TicketDetailView, StateActionControls, and StaffReplyComposer
+        firstTicketButton.focus();
+        fireEvent.click(firstTicketButton);
+
+        const dialog = await screen.findByRole("dialog", { name: "Chi tiết ticket TK-101" });
+        expect(dialog).toHaveAttribute("aria-modal", "true");
+        expect(within(dialog).getByText("Chi tiết cho TK-101")).toBeInTheDocument();
+        expect(within(dialog).getByRole("heading", { name: "Hoa giao bị héo" })).toBeInTheDocument();
+        expect(within(dialog).getByPlaceholderText("Nhập nội dung phản hồi gửi khách...")).toBeInTheDocument();
+        // Mounted only once (no duplicate desktop pane)
+        expect(screen.getAllByText("Chi tiết cho TK-101")).toHaveLength(1);
+
+        // Focus moved inside the open dialog
+        expect(dialog.contains(document.activeElement)).toBe(true);
+
+        // Shift+Tab from first focusable wraps to the last focusable inside the dialog
+        const closeButton = within(dialog).getByRole("button", { name: "Đóng" });
+        expect(document.activeElement).toBe(closeButton);
+        fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+        expect(dialog.contains(document.activeElement)).toBe(true);
+        expect(document.activeElement).not.toBe(closeButton);
+
+        // Escape closes the drawer and returns focus to the trigger button in TicketQueue
+        fireEvent.keyDown(window, { key: "Escape" });
+
+        await waitFor(() => {
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        });
+        expect(document.activeElement).toBe(firstTicketButton);
     });
-  });
 
-  it("links the Staff Console brand logo to /staff/inbox and hides console switcher for staff users", async () => {
-    setupMatchMedia(true);
+    it("closes SlideDrawer and renders the desktop split pane when resizing across 768px", async () => {
+        const media = setupMatchMedia(false);
 
-    render(<StaffInboxPage />);
+        render(<StaffInboxPage />);
 
-    const brandLink = await screen.findByRole("link", { name: "BizCare" });
-    expect(brandLink).toHaveAttribute("href", "/staff/inbox");
-    expect(
-      screen.queryByRole("navigation", { name: "Chuyển đổi không gian làm việc" })
-    ).not.toBeInTheDocument();
-  });
+        const ticketButton = await screen.findByRole("button", { name: /Đổi giờ giao hoa/ });
+        fireEvent.click(ticketButton);
 
-  it("keeps owners on /staff/inbox after signing in via StaffAuthGate and displays the console switcher", async () => {
-    setupMatchMedia(true);
-    mockGetCurrentUser.mockReturnValue(null);
-    mockLogin.mockResolvedValue({
-      token: "owner-token",
-      user: {
-        user_id: "owner-1",
-        username: "owner_mocmien",
-        full_name: "Chủ tiệm Mộc Miên",
-        email: "owner@example.com",
-        role: "owner",
-        created_at: "2026-01-01T00:00:00Z",
-      },
-      workspaces: [
-        { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist", owner_id: "owner-1", created_at: "2026-01-01T00:00:00Z" },
-      ],
+        const dialog = await screen.findByRole("dialog", { name: "Chi tiết ticket TK-102" });
+        expect(within(dialog).getByText("Chi tiết cho TK-102")).toBeInTheDocument();
+
+        // Resize to desktop (>= 768px)
+        act(() => {
+            media.setDesktop(true);
+        });
+
+        await waitFor(() => {
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        });
+        // Same ticket detail is now shown once in the desktop split pane
+        expect(screen.getAllByText("Chi tiết cho TK-102")).toHaveLength(1);
     });
 
-    render(<StaffInboxPage />);
+    it("renders TicketDetailView in the desktop split pane without SlideDrawer at 768px and above", async () => {
+        setupMatchMedia(true);
 
-    fireEvent.change(await screen.findByLabelText("Tên đăng nhập"), {
-      target: { value: "owner_mocmien" },
+        render(<StaffInboxPage />);
+
+        expect(await screen.findByText("Chi tiết cho TK-101")).toBeInTheDocument();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    fireEvent.change(screen.getByLabelText("Mật khẩu"), {
-      target: { value: "secret123" },
+
+    it("resets mobileDetailOpen when filtering removes the selected ticket", async () => {
+        setupMatchMedia(false);
+
+        render(<StaffInboxPage />);
+
+        const firstTicketButton = await screen.findByRole("button", { name: /Hoa giao bị héo/ });
+        fireEvent.click(firstTicketButton);
+
+        await screen.findByRole("dialog", { name: "Chi tiết ticket TK-101" });
+
+        // Next listTickets call returns only TK-102 (removing selected TK-101)
+        mockListTickets.mockResolvedValueOnce({
+            tickets: [SAMPLE_TICKETS[1]],
+            counts: { open: 0, in_progress: 1 },
+        });
+
+        const inProgressTab = screen.getByRole("button", { name: /^Đang xử lý/ });
+        fireEvent.click(inProgressTab);
+
+        await waitFor(() => {
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        });
     });
-    fireEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
 
-    expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
-    expect(mockReplace).not.toHaveBeenCalled();
+    it("links the Staff Console brand logo to /staff/inbox and hides console switcher for staff users", async () => {
+        const brandLink = await screen.findByRole("link", { name: "BizCare" });
+        expect(brandLink).toHaveAttribute("href", "/staff/inbox");
+        expect(
+            screen.queryByRole("navigation", { name: "Chuyển đổi không gian làm việc" })
+        ).not.toBeInTheDocument();
+    });
 
-    const switcher = screen.getByRole("navigation", { name: "Chuyển đổi không gian làm việc" });
-    expect(switcher.querySelector('a[href="/portal"]')).not.toBeNull();
-    expect(switcher.querySelector('a[href="/staff/inbox"]')).toHaveAttribute("aria-current", "page");
-  });
+    it("keeps owners on /staff/inbox after signing in via StaffAuthGate and displays the console switcher", async () => {
+        setupMatchMedia(true);
+        mockGetCurrentUser.mockReturnValue(null);
+        mockLogin.mockResolvedValue({
+            token: "owner-token",
+            user: {
+                user_id: "owner-1",
+                username: "owner_mocmien",
+                full_name: "Chủ tiệm Mộc Miên",
+                email: "owner@example.com",
+                role: "owner",
+                created_at: "2026-01-01T00:00:00Z",
+            },
+            workspaces: [
+                { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist", owner_id: "owner-1", created_at: "2026-01-01T00:00:00Z" },
+            ],
+        });
 
-  it("keeps staff on /staff/inbox with StaffAuthGate visible after signing out", async () => {
-    setupMatchMedia(true);
-    mockLogout.mockResolvedValue(undefined);
+        render(<StaffInboxPage />);
 
-    render(<StaffInboxPage />);
+        fireEvent.change(await screen.findByLabelText("Tên đăng nhập"), {
+            target: { value: "owner_mocmien" },
+        });
+        fireEvent.change(screen.getByLabelText("Mật khẩu"), {
+            target: { value: "secret123" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
 
-    await screen.findByText("Hoa giao bị héo");
+        expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
+        expect(mockReplace).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /Nhân viên CSKH/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
+        const switcher = screen.getByRole("navigation", { name: "Chuyển đổi không gian làm việc" });
+        expect(switcher.querySelector('a[href="/portal"]')).not.toBeNull();
+        expect(switcher.querySelector('a[href="/staff/inbox"]')).toHaveAttribute("aria-current", "page");
+    });
 
-    expect(await screen.findByRole("heading", { name: "Đăng nhập Staff Inbox" })).toBeInTheDocument();
-    expect(mockLogout).toHaveBeenCalledTimes(1);
-    expect(mockReplace).not.toHaveBeenCalled();
-  });
+    it("keeps staff on /staff/inbox with StaffAuthGate visible after signing out", async () => {
+        setupMatchMedia(true);
+        mockLogout.mockResolvedValue(undefined);
+
+        render(<StaffInboxPage />);
+
+        await screen.findByText("Hoa giao bị héo");
+
+        fireEvent.click(screen.getByRole("button", { name: /Nhân viên CSKH/i }));
+        fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
+
+        expect(await screen.findByRole("heading", { name: "Đăng nhập Staff Inbox" })).toBeInTheDocument();
+        expect(mockLogout).toHaveBeenCalledTimes(1);
+        expect(mockReplace).not.toHaveBeenCalled();
+    });
+    it("focuses the active tab search input on Cmd+K / Ctrl+K for both Ticket and Reviews tabs", async () => {
+        setupMatchMedia(true);
+
+        render(<StaffInboxPage />);
+
+        const ticketSearch = await screen.findByLabelText("Tìm kiếm ticket");
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
+        expect(document.activeElement).toBe(ticketSearch);
+
+        // Switch to Duyệt phản hồi tab
+        const reviewsTab = screen.getByRole("tab", { name: /Duyệt phản hồi/ });
+        fireEvent.click(reviewsTab);
+
+        const reviewSearch = await screen.findByLabelText("Tìm kiếm phản hồi chờ duyệt");
+        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+        expect(document.activeElement).toBe(reviewSearch);
+    });
+
+    it("polls tickets silently every 15s without flashing skeletons or resetting selection, and pauses when hidden", async () => {
+        setupMatchMedia(true);
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+        try {
+            render(<StaffInboxPage />);
+
+            await screen.findByText("Chi tiết cho TK-101");
+            // Select TK-102 so we verify polling keeps selection
+            const secondTicketBtn = screen.getByRole("button", { name: /Đổi giờ giao hoa/ });
+            fireEvent.click(secondTicketBtn);
+            await screen.findByText("Chi tiết cho TK-102");
+
+            const callsBefore = mockListTickets.mock.calls.length;
+
+            // Advance 15 seconds while visible -> triggers silent poll
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(15000);
+            });
+
+            expect(mockListTickets.mock.calls.length).toBe(callsBefore + 1);
+            // Selection is preserved and no loading skeleton replaces the list
+            expect(screen.getByText("Chi tiết cho TK-102")).toBeInTheDocument();
+            expect(screen.queryByLabelText("Đang tải danh sách ticket...")).not.toBeInTheDocument();
+
+            // Hide tab -> polling pauses
+            const visibilitySpy = vi
+                .spyOn(document, "visibilityState", "get")
+                .mockReturnValue("hidden");
+            const callsWhileHidden = mockListTickets.mock.calls.length;
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(15000);
+            });
+
+            expect(mockListTickets.mock.calls.length).toBe(callsWhileHidden);
+            visibilitySpy.mockRestore();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
 
 describe("StaffInboxPage mutation outcomes and queue recovery", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    setupMatchMedia(true);
-    mockGetCurrentUser.mockReturnValue({
-      id: "staff-1",
-      username: "staff_hoa",
-      full_name: "Nhân viên CSKH",
-      email: "staff@example.com",
-      role: "staff",
-    });
-    mockGetWorkspaces.mockResolvedValue([
-      { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
-      { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
-    ]);
-    mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
-    mockListReviews.mockResolvedValue([]);
-    mockListTickets.mockResolvedValue({
-      tickets: SAMPLE_TICKETS,
-      counts: { open: 1, in_progress: 1 },
-    });
-    mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
-      const found = SAMPLE_TICKETS.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
-      return Promise.resolve(makeDetail(found));
-    });
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
-  it("keeps reply message and notifyCustomer on API failure, then clears message and shows success toast on retry", async () => {
-    mockReplyToTicket
-      .mockRejectedValueOnce(new Error("Mất kết nối mạng"))
-      .mockResolvedValueOnce(undefined);
-
-    render(<StaffInboxPage />);
-    await screen.findByText("Chi tiết cho TK-101");
-
-    const replyBox = screen.getByPlaceholderText(
-      "Nhập nội dung phản hồi gửi khách..."
-    ) as HTMLTextAreaElement;
-    const notifyCheckbox = screen.getByLabelText(
-      "Gửi ngay cho khách (widget/Messenger trong 24h)"
-    ) as HTMLInputElement;
-
-    fireEvent.change(replyBox, { target: { value: "Shop sẽ đổi bó hoa mới ngay chiều nay ạ." } });
-    fireEvent.click(notifyCheckbox);
-    expect(notifyCheckbox.checked).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
-
-    expect(await screen.findByText("Mất kết nối mạng")).toBeInTheDocument();
-    expect(replyBox.value).toBe("Shop sẽ đổi bó hoa mới ngay chiều nay ạ.");
-    expect(notifyCheckbox.checked).toBe(false);
-
-    // Retry succeeds -> clears message and shows success toast
-    fireEvent.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
-
-    await waitFor(() => {
-      expect(replyBox.value).toBe("");
-    });
-    expect(await screen.findByText("Đã gửi phản hồi cho khách.")).toBeInTheDocument();
-  });
-
-  it("keeps transition note, selectedTarget, and notifyCustomer on failure, then resets note and target on success", async () => {
-    mockTransitionTicket
-      .mockRejectedValueOnce(new Error("Lỗi máy chủ khi cập nhật"))
-      .mockResolvedValueOnce({ ...SAMPLE_TICKETS[0], status: "in_progress" });
-
-    render(<StaffInboxPage />);
-    await screen.findByText("Chi tiết cho TK-101");
-
-    const targetButton = screen.getByRole("button", { name: /Tiếp nhận \/ Xử lý/ });
-    const noteBox = screen.getByPlaceholderText(
-      "Ghi chú chuyển trạng thái (tuỳ chọn)…"
-    ) as HTMLTextAreaElement;
-    const notifyCheckbox = screen.getByLabelText(
-      "Báo cho khách biết về thay đổi này"
-    ) as HTMLInputElement;
-
-    fireEvent.click(targetButton);
-    fireEvent.change(noteBox, { target: { value: "Đã liên hệ shipper xác nhận" } });
-    fireEvent.click(notifyCheckbox);
-    expect(notifyCheckbox.checked).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Cập nhật tiến độ ticket" }));
-
-    expect(await screen.findByText("Lỗi máy chủ khi cập nhật")).toBeInTheDocument();
-    expect(noteBox.value).toBe("Đã liên hệ shipper xác nhận");
-    expect(targetButton).toHaveAttribute("aria-pressed", "true");
-    expect(notifyCheckbox.checked).toBe(false);
-
-    // Retry succeeds -> resets note and selectedTarget
-    fireEvent.click(screen.getByRole("button", { name: "Cập nhật tiến độ ticket" }));
-
-    await waitFor(() => {
-      expect(noteBox.value).toBe("");
-      expect(targetButton).toHaveAttribute("aria-pressed", "false");
-    });
-  });
-
-  it("reloads ticket list from header Refresh button even when selectedTicketId is null", async () => {
-    mockListTickets
-      .mockResolvedValueOnce({ tickets: [], counts: {} })
-      .mockResolvedValueOnce({
-        tickets: SAMPLE_TICKETS,
-        counts: { open: 1, in_progress: 1 },
-      });
-
-    render(<StaffInboxPage />);
-
-    await screen.findByText("Không tìm thấy ticket nào phù hợp với bộ lọc.");
-    expect(mockListTickets).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Làm mới danh sách ticket" }));
-
-    expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
-    expect(mockListTickets).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps inline queue error and Retry visible after 7s error toast auto-dismisses, and recovers on Retry", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    mockListTickets
-      .mockRejectedValueOnce(new Error("Máy chủ tạm thời gián đoạn"))
-      .mockResolvedValueOnce({
-        tickets: SAMPLE_TICKETS,
-        counts: { open: 1, in_progress: 1 },
-      });
-
-    render(<StaffInboxPage />);
-
-    // Both the toast and the inline queue alert appear initially
-    await waitFor(() => {
-      const queue = screen.getByRole("region", { name: "Hàng đợi ticket" });
-      expect(within(queue).getByRole("alert")).toHaveTextContent("Máy chủ tạm thời gián đoạn");
-    });
-    expect(
-      screen.queryByText("Không tìm thấy ticket nào phù hợp với bộ lọc.")
-    ).not.toBeInTheDocument();
-
-    // Advance past the 7000ms error toast auto-dismiss timeout
-    act(() => {
-      vi.advanceTimersByTime(7500);
+    beforeEach(() => {
+        vi.resetAllMocks();
+        setupMatchMedia(true);
+        mockGetCurrentUser.mockReturnValue({
+            id: "staff-1",
+            username: "staff_hoa",
+            full_name: "Nhân viên CSKH",
+            email: "staff@example.com",
+            role: "staff",
+        });
+        mockGetWorkspaces.mockResolvedValue([
+            { workspace_id: "moc-mien-florist", name: "Mộc Miên Florist" },
+            { workspace_id: "iron-viet-fitness", name: "Iron Việt Fitness" },
+        ]);
+        mockGetActiveWorkspaceId.mockReturnValue("moc-mien-florist");
+        mockListReviews.mockResolvedValue([]);
+        mockListTickets.mockResolvedValue({
+            tickets: SAMPLE_TICKETS,
+            counts: { open: 1, in_progress: 1 },
+        });
+        mockGetTicketDetail.mockImplementation((_ws: string, ticketId: string) => {
+            const found = SAMPLE_TICKETS.find((t) => t.ticket_id === ticketId) ?? SAMPLE_TICKETS[0];
+            return Promise.resolve(makeDetail(found));
+        });
     });
 
-    // Inline error panel and Retry button remain visible inside TicketQueue
-    const queue = screen.getByRole("region", { name: "Hàng đợi ticket" });
-    const inlineAlert = within(queue).getByRole("alert");
-    expect(inlineAlert).toHaveTextContent("Máy chủ tạm thời gián đoạn");
-    const retryButton = within(inlineAlert).getByRole("button", { name: "Thử lại" });
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
 
-    fireEvent.click(retryButton);
+    it("keeps reply message and notifyCustomer on API failure, then clears message and shows success toast on retry", async () => {
+        mockReplyToTicket
+            .mockRejectedValueOnce(new Error("Mất kết nối mạng"))
+            .mockResolvedValueOnce(undefined);
 
-    expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
-    expect(within(queue).queryByRole("alert")).not.toBeInTheDocument();
-    expect(mockListTickets).toHaveBeenCalledTimes(2);
-  });
+        render(<StaffInboxPage />);
+        await screen.findByText("Chi tiết cho TK-101");
+
+        const replyBox = screen.getByPlaceholderText(
+            "Nhập nội dung phản hồi gửi khách..."
+        ) as HTMLTextAreaElement;
+        const notifyCheckbox = screen.getByLabelText(
+            "Gửi ngay cho khách (widget/Messenger trong 24h)"
+        ) as HTMLInputElement;
+
+        fireEvent.change(replyBox, { target: { value: "Shop sẽ đổi bó hoa mới ngay chiều nay ạ." } });
+        fireEvent.click(notifyCheckbox);
+        expect(notifyCheckbox.checked).toBe(false);
+
+        fireEvent.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+
+        expect(await screen.findByText("Mất kết nối mạng")).toBeInTheDocument();
+        expect(replyBox.value).toBe("Shop sẽ đổi bó hoa mới ngay chiều nay ạ.");
+        expect(notifyCheckbox.checked).toBe(false);
+
+        // Retry succeeds -> clears message and shows success toast
+        fireEvent.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+
+        await waitFor(() => {
+            expect(replyBox.value).toBe("");
+        });
+        expect(await screen.findByText("Đã gửi phản hồi cho khách.")).toBeInTheDocument();
+    });
+
+    it("keeps transition note, selectedTarget, and notifyCustomer on failure, then resets note and target on success", async () => {
+        mockTransitionTicket
+            .mockRejectedValueOnce(new Error("Lỗi máy chủ khi cập nhật"))
+            .mockResolvedValueOnce({ ...SAMPLE_TICKETS[0], status: "in_progress" });
+
+        render(<StaffInboxPage />);
+        await screen.findByText("Chi tiết cho TK-101");
+
+        const targetButton = screen.getByRole("button", { name: /Tiếp nhận \/ Xử lý/ });
+        const noteBox = screen.getByPlaceholderText(
+            "Ghi chú chuyển trạng thái (tuỳ chọn)…"
+        ) as HTMLTextAreaElement;
+        const notifyCheckbox = screen.getByLabelText(
+            "Báo cho khách biết về thay đổi này"
+        ) as HTMLInputElement;
+
+        fireEvent.click(targetButton);
+        fireEvent.change(noteBox, { target: { value: "Đã liên hệ shipper xác nhận" } });
+        fireEvent.click(notifyCheckbox);
+        expect(notifyCheckbox.checked).toBe(false);
+
+        fireEvent.click(screen.getByRole("button", { name: "Cập nhật tiến độ ticket" }));
+
+        expect(await screen.findByText("Lỗi máy chủ khi cập nhật")).toBeInTheDocument();
+        expect(noteBox.value).toBe("Đã liên hệ shipper xác nhận");
+        expect(targetButton).toHaveAttribute("aria-pressed", "true");
+        expect(notifyCheckbox.checked).toBe(false);
+
+        // Retry succeeds -> resets note and selectedTarget
+        fireEvent.click(screen.getByRole("button", { name: "Cập nhật tiến độ ticket" }));
+
+        await waitFor(() => {
+            expect(noteBox.value).toBe("");
+            expect(targetButton).toHaveAttribute("aria-pressed", "false");
+        });
+    });
+
+    it("reloads ticket list from header Refresh button even when selectedTicketId is null", async () => {
+        mockListTickets
+            .mockResolvedValueOnce({ tickets: [], counts: {} })
+            .mockResolvedValueOnce({
+                tickets: SAMPLE_TICKETS,
+                counts: { open: 1, in_progress: 1 },
+            });
+
+        render(<StaffInboxPage />);
+
+        await waitFor(() => {
+            expect(mockListTickets).toHaveBeenCalledTimes(1);
+            expect(
+                screen.getByText("Không tìm thấy ticket nào phù hợp với bộ lọc.")
+            ).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: "Làm mới danh sách ticket" }));
+
+        expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
+        expect(mockListTickets).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps inline queue error and Retry visible after 7s error toast auto-dismisses, and recovers on Retry", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        mockListTickets
+            .mockRejectedValueOnce(new Error("Máy chủ tạm thời gián đoạn"))
+            .mockResolvedValueOnce({
+                tickets: SAMPLE_TICKETS,
+                counts: { open: 1, in_progress: 1 },
+            });
+
+        render(<StaffInboxPage />);
+
+        // Both the toast and the inline queue alert appear initially
+        await waitFor(() => {
+            const queue = screen.getByRole("region", { name: "Hàng đợi ticket" });
+            expect(within(queue).getByRole("alert")).toHaveTextContent("Máy chủ tạm thời gián đoạn");
+        });
+        expect(
+            screen.queryByText("Không tìm thấy ticket nào phù hợp với bộ lọc.")
+        ).not.toBeInTheDocument();
+
+        // Advance past the 7000ms error toast auto-dismiss timeout
+        act(() => {
+            vi.advanceTimersByTime(7500);
+        });
+
+        // Inline error panel and Retry button remain visible inside TicketQueue
+        const queue = screen.getByRole("region", { name: "Hàng đợi ticket" });
+        const inlineAlert = within(queue).getByRole("alert");
+        expect(inlineAlert).toHaveTextContent("Máy chủ tạm thời gián đoạn");
+        const retryButton = within(inlineAlert).getByRole("button", { name: "Thử lại" });
+
+        fireEvent.click(retryButton);
+
+        expect(await screen.findByText("Hoa giao bị héo")).toBeInTheDocument();
+        expect(within(queue).queryByRole("alert")).not.toBeInTheDocument();
+        expect(mockListTickets).toHaveBeenCalledTimes(2);
+    });
 });

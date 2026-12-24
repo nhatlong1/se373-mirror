@@ -176,8 +176,13 @@ export interface DashboardData {
     avg_tokens_per_run: number | null;
     estimated_cost_usd: number;
     errors: number;
+    flagged?: number;
+    degraded?: number;
     pending_reviews: number;
+    api_unavailable_tool_calls?: number;
   };
+  by_status?: Record<string, number>;
+  by_flag?: Record<string, number>;
   by_handler: Record<string, number>;
   by_use_case: Record<string, number>;
   by_intent: Record<string, number>;
@@ -193,7 +198,7 @@ export interface DashboardData {
 }
 
 // S11
-export type RunStatus = "success" | "error" | "pending_review";
+export type RunStatus = "success" | "degraded" | "flagged" | "pending_review" | "error";
 
 export interface TraceRunSummary {
   run_id: string;
@@ -218,7 +223,18 @@ export interface TraceRunSummary {
   flags?: TraceFlag[];
 }
 
-export type TraceFlag = "staff_review" | "uc08_blocked" | "uc08_revised" | "no_info" | "tool_failed" | "retried";
+export type TraceFlag =
+  | "staff_review"
+  | "uc08_blocked"
+  | "uc08_revised"
+  | "no_info"
+  | "tool_failed"
+  | "retried"
+  | "flagged"
+  | "llm_error"
+  | "missing_intent"
+  | "api_unavailable"
+  | "money_guard";
 
 export interface TraceDelivery {
   timestamp?: string;

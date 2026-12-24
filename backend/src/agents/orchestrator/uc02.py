@@ -109,7 +109,11 @@ class FaqAnswerer:
                 out = agent.answer(question, history)
         except Exception as exc:  # noqa: BLE001 - lỗi kho tri thức không được làm hỏng lượt chat
             logger.warning("UC-02 agent failed for %s: %s", workspace_id, exc)
-            return FaqAnswer(NO_INFO_REPLY, available=True)
+            return FaqAnswer(
+                NO_INFO_REPLY,
+                available=True,
+                meta={"no_info": True, "reason": "agent_error", "error": type(exc).__name__},
+            )
         citations = list(out.get("citations") or [])
         source_urls, show_quote_map = _resolve_citation_settings(workspace_id) if citations else ({}, {})
         enriched_citations = dedupe_citations(citations, source_urls, show_quote_map) if citations else []

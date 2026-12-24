@@ -3,6 +3,7 @@ import { ChevronDown, LogOut } from "lucide-react";
 
 import React, { useEffect, useId, useRef, useState } from "react";
 import { ACCOUNT_UI_TEXT } from "@/config/constants";
+import { getUserRoleLabel } from "@/config/portalLabels";
 import { User } from "@/types/auth";
 import { Avatar } from "@/components/ui/Avatar";
 import { getTabbableElements } from "@/components/ui/useFocusTrap";
@@ -115,8 +116,8 @@ export function AccountPopover({
         <span className="sr-only sm:not-sr-only sm:inline sm:max-w-[9rem] sm:truncate">
           {user.full_name || user.username}
         </span>
-        <span className="rounded-md border border-edgeHair bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-soft">
-          {user.role}
+        <span className="rounded-md border border-edgeHair bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-ink-soft">
+          {getUserRoleLabel(user.role)}
         </span>
         <ChevronDown className={cn(
             "h-3.5 w-3.5 text-ink-mute motion-safe:transition-transform motion-safe:duration-150",
@@ -145,8 +146,8 @@ export function AccountPopover({
               </p>
               <p className="truncate text-[11.5px] text-ink-soft">{user.email}</p>
             </div>
-            <span className="shrink-0 rounded-md border border-edgeHair bg-surface px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-ink-soft">
-              {user.role}
+            <span className="shrink-0 rounded-md border border-edgeHair bg-surface px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-ink-soft">
+              {getUserRoleLabel(user.role)}
             </span>
           </div>
 

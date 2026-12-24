@@ -6,6 +6,7 @@ from observability.middleware import (
     propagate_config,
 )
 from observability.pii_masker import mask_sensitive_data
+from observability.status import TraceStatus
 from observability.storage import (
     DEFAULT_TRACE_DIR,
     get_workspace_traces,
@@ -33,6 +34,7 @@ __all__ = [
     "DEFAULT_TRACE_DIR",
     "MODEL_PRICING",
     "HelpdeskTraceCallbackHandler",
+    "TraceStatus",
     "calculate_cost",
     "create_langsmith_tracer",
     "create_traced_config",
