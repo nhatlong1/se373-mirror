@@ -260,6 +260,7 @@ export function TraceExplorerPanel({
         <input
           className={`${inputClass} min-w-[200px] flex-1`}
           placeholder="Tìm hội thoại, nội dung khách hỏi..."
+          aria-label="Tìm hội thoại, nội dung khách hỏi"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && setQuery(q.trim())}

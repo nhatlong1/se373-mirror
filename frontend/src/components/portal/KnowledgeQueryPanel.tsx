@@ -170,6 +170,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
                     type="checkbox"
                     checked={useThreshold}
                     onChange={(e) => setUseThreshold(e.target.checked)}
+                    aria-label="Bật ngưỡng relevance tùy chỉnh"
                     className="h-3.5 w-3.5 cursor-pointer accent-[var(--color-accent)]"
                   />
                   <input

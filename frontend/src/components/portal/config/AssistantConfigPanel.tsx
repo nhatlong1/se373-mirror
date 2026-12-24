@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { UI_TEXT } from "@/config/constants";
 import { portalConfigService } from "@/services/portalConfigService";
 import { AssistantConfig, WidgetThemeMode } from "@/types/portalConfig";
-import { Field, LoadingRow, Notice, Panel, inputClass } from "./shared";
+import { Field, FieldGroup, LoadingRow, Notice, Panel, inputClass } from "./shared";
 
 const MAX_GREETING = 300;
 const MAX_VOICE = 4000;
@@ -119,12 +119,15 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
             </Notice>
           )}
           <Field label="Tên trợ lý" error={errors.assistant_name} hint="Agent dùng tên này khi tự giới thiệu.">
-            <input
-              className={inputClass}
-              value={form.assistant_name}
-              maxLength={60}
-              onChange={(e) => update({ assistant_name: e.target.value })}
-            />
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                className={inputClass}
+                value={form.assistant_name}
+                maxLength={60}
+                onChange={(e) => update({ assistant_name: e.target.value })}
+              />
+            )}
           </Field>
           <Field
             label={`Lời chào đầu (${form.greeting.length}/${MAX_GREETING})`}
@@ -135,26 +138,32 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
               </span>
             }
           >
-            <textarea
-              className={`${inputClass} min-h-[72px]`}
-              value={form.greeting}
-              maxLength={MAX_GREETING}
-              onChange={(e) => update({ greeting: e.target.value })}
-            />
+            {(controlProps) => (
+              <textarea
+                {...controlProps}
+                className={`${inputClass} min-h-[72px]`}
+                value={form.greeting}
+                maxLength={MAX_GREETING}
+                onChange={(e) => update({ greeting: e.target.value })}
+              />
+            )}
           </Field>
           <Field
             label={`Giọng thương hiệu (${form.brand_voice.length}/${MAX_VOICE})`}
             error={errors.brand_voice}
             hint="Xưng hô, từ cấm, độ dài câu trả lời... Đưa nguyên văn vào hướng dẫn trả lời và bước kiểm duyệt."
           >
-            <textarea
-              className={`${inputClass} min-h-[220px] font-mono text-xs leading-relaxed`}
-              value={form.brand_voice}
-              maxLength={MAX_VOICE}
-              onChange={(e) => update({ brand_voice: e.target.value })}
-            />
+            {(controlProps) => (
+              <textarea
+                {...controlProps}
+                className={`${inputClass} min-h-[220px] font-mono text-xs leading-relaxed`}
+                value={form.brand_voice}
+                maxLength={MAX_VOICE}
+                onChange={(e) => update({ brand_voice: e.target.value })}
+              />
+            )}
           </Field>
-          <Field
+          <FieldGroup
             label="Giao diện khung chat (Widget)"
             hint="Áp dụng cho khung chat nhúng trên website doanh nghiệp (tải lại trang để thấy giao diện mới)."
           >
@@ -184,41 +193,47 @@ export function AssistantConfigPanel({ workspaceId }: { workspaceId: string }) {
                 );
               })}
             </div>
-          </Field>
-          <Field
+          </FieldGroup>
+          <FieldGroup
             label="Giờ làm việc của nhân viên CSKH"
             error={errors.staff_hours}
             hint="Ngoài giờ này agent nói nhân viên sẽ liên hệ lại khi vào ca, không hứa gọi ngay."
           >
-            <div className="flex flex-wrap items-center gap-3 text-sm">
-              <label className="flex items-center gap-2 text-xs">
+            {({ describedBy, invalid }) => (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <label className="flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    className="accent-[color:var(--accent)]"
+                    checked={hours.enabled}
+                    onChange={(e) => setHours({ ...hours, enabled: e.target.checked })}
+                  />
+                  Đặt giờ trực
+                </label>
                 <input
-                  type="checkbox"
-                  className="accent-[color:var(--accent)]"
-                  checked={hours.enabled}
-                  onChange={(e) => setHours({ ...hours, enabled: e.target.checked })}
+                  type="time"
+                  className={`${inputClass} !w-32`}
+                  value={hours.opens}
+                  disabled={!hours.enabled}
+                  onChange={(e) => setHours({ ...hours, opens: e.target.value })}
+                  aria-label="Giờ bắt đầu"
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
                 />
-                Đặt giờ trực
-              </label>
-              <input
-                type="time"
-                className={`${inputClass} !w-32`}
-                value={hours.opens}
-                disabled={!hours.enabled}
-                onChange={(e) => setHours({ ...hours, opens: e.target.value })}
-                aria-label="Giờ bắt đầu"
-              />
-              <span className="text-ink-mute">→</span>
-              <input
-                type="time"
-                className={`${inputClass} !w-32`}
-                value={hours.closes}
-                disabled={!hours.enabled}
-                onChange={(e) => setHours({ ...hours, closes: e.target.value })}
-                aria-label="Giờ kết thúc"
-              />
-            </div>
-          </Field>
+                <span className="text-ink-mute">→</span>
+                <input
+                  type="time"
+                  className={`${inputClass} !w-32`}
+                  value={hours.closes}
+                  disabled={!hours.enabled}
+                  onChange={(e) => setHours({ ...hours, closes: e.target.value })}
+                  aria-label="Giờ kết thúc"
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              </div>
+            )}
+          </FieldGroup>
         </div>
 
         <aside className="space-y-2">

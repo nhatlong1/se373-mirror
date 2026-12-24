@@ -1,7 +1,7 @@
 "use client";
 import { AlertTriangle, Check, CheckCircle2, Info, Minus, X, XCircle } from "lucide-react";
 
-import React from "react";
+import React, { useId } from "react";
 import { cn } from "@/utils";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 
@@ -52,7 +52,64 @@ export function Panel({
   );
 }
 
+export interface FieldControlProps {
+  id: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: true;
+}
+
+export interface FieldGroupProps {
+  describedBy?: string;
+  invalid?: true;
+  errorId?: string;
+  hintId?: string;
+}
+
 export function Field({
+  id,
+  label,
+  hint,
+  error,
+  children,
+}: {
+  id?: string;
+  label: string;
+  hint?: React.ReactNode;
+  error?: string | null;
+  children: (props: FieldControlProps) => React.ReactNode;
+}) {
+  const generatedId = useId();
+  const controlId = id ?? generatedId;
+  const hintId = `${controlId}-hint`;
+  const errorId = `${controlId}-error`;
+  const hasError = Boolean(error);
+  const describedBy = hasError ? errorId : hint ? hintId : undefined;
+  const controlProps: FieldControlProps = {
+    id: controlId,
+    ...(describedBy ? { "aria-describedby": describedBy } : {}),
+    ...(hasError ? { "aria-invalid": true } : {}),
+  };
+
+  return (
+    <div className="block">
+      <label htmlFor={controlId} className="mb-1.5 block text-xs font-medium text-ink-soft">
+        {label}
+      </label>
+      {children(controlProps)}
+      {error ? (
+        <span id={errorId} role="alert" className="mt-1 block text-[11px] text-status-urgent">
+          {error}
+        </span>
+      ) : hint ? (
+        <span id={hintId} className="mt-1 block text-[11px] leading-relaxed text-ink-mute">
+          {hint}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+export function FieldGroup({
   label,
   hint,
   error,
@@ -61,18 +118,33 @@ export function Field({
   label: string;
   hint?: React.ReactNode;
   error?: string | null;
-  children: React.ReactNode;
+  children: React.ReactNode | ((props: FieldGroupProps) => React.ReactNode);
 }) {
+  const groupId = useId();
+  const hintId = `${groupId}-hint`;
+  const errorId = `${groupId}-error`;
+  const hasError = Boolean(error);
+  const describedBy = hasError ? errorId : hint ? hintId : undefined;
+  const groupProps: FieldGroupProps = {
+    ...(describedBy ? { describedBy } : {}),
+    ...(hasError ? { invalid: true, errorId } : {}),
+    ...(!hasError && hint ? { hintId } : {}),
+  };
+
   return (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-medium text-ink-soft">{label}</span>
-      {children}
+    <fieldset aria-describedby={describedBy} className="m-0 min-w-0 border-0 p-0">
+      <legend className="mb-1.5 block w-full p-0 text-xs font-medium text-ink-soft">{label}</legend>
+      {typeof children === "function" ? children(groupProps) : children}
       {error ? (
-        <span className="mt-1 block text-[11px] text-status-urgent">{error}</span>
+        <span id={errorId} role="alert" className="mt-1 block text-[11px] text-status-urgent">
+          {error}
+        </span>
       ) : hint ? (
-        <span className="mt-1 block text-[11px] leading-relaxed text-ink-mute">{hint}</span>
+        <span id={hintId} className="mt-1 block text-[11px] leading-relaxed text-ink-mute">
+          {hint}
+        </span>
       ) : null}
-    </label>
+    </fieldset>
   );
 }
 

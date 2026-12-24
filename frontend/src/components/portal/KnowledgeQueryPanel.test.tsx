@@ -24,5 +24,10 @@ describe("KnowledgeQueryPanel", () => {
     fireEvent.click(advancedToggle);
     expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByLabelText("Prefetch limit")).not.toBeInTheDocument();
+
+    const thresholdToggle = screen.getByRole("checkbox", {
+      name: "Bật ngưỡng relevance tùy chỉnh",
+    });
+    expect(thresholdToggle).not.toBeChecked();
   });
 });

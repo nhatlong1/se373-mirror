@@ -51,4 +51,50 @@ describe("SupportTicketModal", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it("wires explicit htmlFor/id labels on all five controls and links validation alerts via aria-invalid and aria-describedby", () => {
+    render(
+      <SupportTicketModal
+        isOpen
+        onClose={vi.fn()}
+        workspaceId="ws-demo"
+        sessionId="sess-1"
+        onTicketCreated={vi.fn()}
+      />
+    );
+
+    const phone = screen.getByLabelText("Số điện thoại liên hệ *");
+    const name = screen.getByLabelText("Họ tên (tùy chọn)");
+    const category = screen.getByLabelText("Vấn đề cần hỗ trợ");
+    const summary = screen.getByLabelText("Tóm tắt vấn đề *");
+    const details = screen.getByLabelText("Chi tiết thêm (tùy chọn)");
+
+    for (const control of [phone, name, category, summary, details]) {
+      expect(control.id).toBeTruthy();
+      const label = document.querySelector(`label[for="${CSS.escape(control.id)}"]`);
+      expect(label).not.toBeNull();
+    }
+    expect(category.tagName).toBe("SELECT");
+
+    const form = phone.closest("form")!;
+
+    // Invalid phone triggers alert linked to phone input
+    fireEvent.change(phone, { target: { value: "123" } });
+    fireEvent.submit(form);
+    const phoneAlert = screen.getByRole("alert");
+    expect(phoneAlert).toHaveTextContent(/Số điện thoại chưa hợp lệ/);
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    expect(phone).toHaveAttribute("aria-describedby", phoneAlert.id);
+    expect(summary).not.toHaveAttribute("aria-invalid");
+
+    // Valid phone + blank summary triggers alert linked to summary input
+    fireEvent.change(phone, { target: { value: "0912345678" } });
+    expect(phone).not.toHaveAttribute("aria-invalid");
+    fireEvent.change(summary, { target: { value: "   " } });
+    fireEvent.submit(form);
+    const summaryAlert = screen.getByRole("alert");
+    expect(summaryAlert).toHaveTextContent(/mô tả ngắn gọn vấn đề/);
+    expect(summary).toHaveAttribute("aria-invalid", "true");
+    expect(summary).toHaveAttribute("aria-describedby", summaryAlert.id);
+  });
 });
