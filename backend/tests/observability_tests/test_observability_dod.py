@@ -14,6 +14,7 @@ from observability.cost_calculator import calculate_cost
 from observability.middleware import create_traced_config
 from observability.pii_masker import mask_sensitive_data
 from observability.storage import get_workspace_traces
+from observability.trace_writer import sync_trace_writes
 from observability.tracer import HelpdeskTraceCallbackHandler
 
 
@@ -205,7 +206,8 @@ def build_mock_graph():
 def test_env(tmp_path):
     trace_dir = tmp_path / "traces"
     trace_dir.mkdir()
-    yield str(trace_dir)
+    with sync_trace_writes():
+        yield str(trace_dir)
     if trace_dir.exists():
         shutil.rmtree(trace_dir)
 

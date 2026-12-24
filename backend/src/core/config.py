@@ -100,6 +100,16 @@ class ModelProvider(StrEnum):
     VERTEXAI = "vertexai"
 
 
+class LogFormat(StrEnum):
+    """Supported application log output formats."""
+
+    JSON = "json"
+    TEXT = "text"
+
+
+VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+
+
 class Settings(BaseSchema):
     """Pydantic-validated application runtime settings."""
 
@@ -122,6 +132,19 @@ class Settings(BaseSchema):
     debug: bool = Field(
         default=False,
         description="Debug flag controlling verbose logs and exception traces.",
+    )
+    log_level: str = Field(
+        default="INFO",
+        description=(
+            "Root logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL). "
+            "Defaults to DEBUG when debug=True and LOG_LEVEL is unset."
+        ),
+    )
+    log_format: LogFormat = Field(
+        default=LogFormat.TEXT,
+        description=(
+            "Log output format ('json' or 'text'). Defaults to 'json' in staging/production and 'text' in development."
+        ),
     )
 
     # Server binding
@@ -320,6 +343,28 @@ class Settings(BaseSchema):
         description="Meta/Facebook Webhook verification challenge token.",
     )
 
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, value: object) -> object:
+        """Normalize and validate LOG_LEVEL against standard Python logging levels."""
+        if isinstance(value, str):
+            normalized = value.strip().upper()
+            if normalized == "WARN":
+                normalized = "WARNING"
+            if normalized not in VALID_LOG_LEVELS:
+                allowed = ", ".join(sorted(VALID_LOG_LEVELS))
+                raise ValueError(f"LOG_LEVEL must be one of {allowed}, got {value!r}")
+            return normalized
+        return value
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _normalize_log_format(cls, value: object) -> object:
+        """Normalize LOG_FORMAT strings to lowercase before enum validation."""
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _split_cors_origins(cls, value: object) -> object:
@@ -360,6 +405,13 @@ class Settings(BaseSchema):
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
         """Strict fail-fast validation for infrastructure endpoints, credentials, and model provider settings."""
+        if "log_level" not in self.model_fields_set:
+            self.log_level = "DEBUG" if self.debug else "INFO"
+        if "log_format" not in self.model_fields_set:
+            self.log_format = (
+                LogFormat.JSON if self.app_env.strip().lower() in ("staging", "production") else LogFormat.TEXT
+            )
+
         if not self.cors_origins:
             raise ValueError("APP_CORS_ORIGINS must contain at least one origin.")
         for origin in self.cors_origins:
@@ -502,6 +554,8 @@ def load_settings() -> Settings:
         "app_version": _env("APP_VERSION", allow_empty=True),
         "app_env": _env("APP_ENV", allow_empty=True),
         "debug": _env("APP_DEBUG", "DEBUG", allow_empty=True),
+        "log_level": _env("LOG_LEVEL", allow_empty=True),
+        "log_format": _env("LOG_FORMAT", allow_empty=True),
         "host": _env("APP_HOST", allow_empty=True),
         "port": _env("APP_PORT", "PORT", allow_empty=True),
         "cors_origins": _env("APP_CORS_ORIGINS", "CORS_ORIGINS", allow_empty=True),

@@ -118,4 +118,21 @@ describe("ToastStack", () => {
     });
     expect(onDismiss).toHaveBeenCalledWith("t-err");
   });
+
+  it("renders the dismiss button with 24x24px minimum target classes and a 14px icon (SC 2.5.8)", () => {
+    render(
+      <ToastStack
+        toasts={[{ id: "t-size", tone: "info", message: "Thông báo kiểm tra" }]}
+        onDismiss={vi.fn()}
+      />
+    );
+
+    const closeBtn = screen.getByRole("button", { name: "Đóng thông báo" });
+    expect(closeBtn.className).toContain("min-h-6");
+    expect(closeBtn.className).toContain("min-w-6");
+    const icon = closeBtn.querySelector("svg");
+    expect(icon).not.toBeNull();
+    expect(icon?.getAttribute("class")).toContain("h-3.5");
+    expect(icon?.getAttribute("class")).toContain("w-3.5");
+  });
 });

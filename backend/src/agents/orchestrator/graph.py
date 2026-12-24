@@ -28,7 +28,6 @@ import os
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -50,6 +49,7 @@ from memory.manager import ConversationMemoryManager
 from memory.sanitizer import sanitize_message, sanitize_text
 from memory.thread import build_thread_id
 from observability.token_counter import TokenUsageCounter
+from observability.trace_writer import submit_trace_task
 from services.knowledge.citation import display_section
 from services.portal_settings import public_profile
 from tools.confirmation import (
@@ -218,12 +218,6 @@ def default_trace_writer(workspace_id: str, record: dict[str, Any]) -> None:
     save_run_trace(workspace_id, record)
 
 
-# Trace mặc định ghi ra file + che PII bằng PII-Tracer (có thể mất ~15s/lượt). Chạy trên pool
-# daemon để KHÔNG nằm trên đường phản hồi của khách. Worker gọi thẳng default_trace_writer theo
-# tên tại thời điểm chạy (không đóng băng tham chiếu) để monkeypatch/test vẫn thấy đúng hàm.
-_trace_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bizcare-trace")
-
-
 def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> None:
     try:
         default_trace_writer(workspace_id, record)
@@ -232,12 +226,8 @@ def _default_trace_writer_name(workspace_id: str, record: dict[str, Any]) -> Non
 
 
 def submit_trace_write(workspace_id: str, record: dict[str, Any]) -> bool:
-    """Queue the default trace write on a daemon pool; False if the pool is gone (call inline)."""
-    try:
-        _trace_executor.submit(_default_trace_writer_name, workspace_id, record)
-        return True
-    except RuntimeError:  # pool đã shutdown (interpreter đang thoát)
-        return False
+    """Queue the default trace write on the managed trace writer; False if unavailable (call inline)."""
+    return submit_trace_task(_default_trace_writer_name, workspace_id, record)
 
 
 INTENT_TRACE_KEYS = (

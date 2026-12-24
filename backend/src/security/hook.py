@@ -18,8 +18,10 @@ from security.constants import (
 )
 from security.pii_mask import (
     _apply_special_patterns,
+    mask_payload_local,
     mask_sensitive_payload,
     mask_text_comprehensive,
+    mask_text_local,
 )
 
 PersistenceTarget = Literal["memory", "checkpoint", "trace", "log", "profile"]
@@ -92,6 +94,11 @@ class PiiSecurityHook:
             return None
 
         self._intercept_count += 1
+
+        if target == "log":
+            if isinstance(payload, str):
+                return mask_text_local(payload, workspace_id=workspace_id)
+            return mask_payload_local(payload, workspace_id=workspace_id)
 
         if target == "profile":
             if isinstance(payload, str):

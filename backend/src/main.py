@@ -1,5 +1,6 @@
 """FastAPI application entrypoint, lifecycle configuration, and runner."""
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -27,6 +28,10 @@ from core.rate_limit import (
     RateLimitMiddleware,
     SlidingWindowRateLimiter,
 )
+from observability.trace_writer import (
+    flush_external_trace_clients,
+    shutdown_trace_writer,
+)
 
 logger = logging.getLogger("bizcare.main")
 
@@ -35,7 +40,11 @@ logger = logging.getLogger("bizcare.main")
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage application startup and shutdown lifecycle events."""
     settings = get_settings()
-    setup_logging(debug=settings.debug)
+    setup_logging(
+        debug=settings.debug,
+        level=settings.log_level,
+        log_format=settings.log_format,
+    )
     logger.info(
         "Starting %s v%s in %s environment (debug=%s)",
         settings.app_name,
@@ -58,6 +67,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
     finally:
         logger.info("Shutting down %s gracefully", settings.app_name)
+        try:
+            await asyncio.to_thread(shutdown_trace_writer)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error shutting down trace writer: %s", exc)
+        try:
+            await asyncio.to_thread(flush_external_trace_clients)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Error flushing external trace clients: %s", exc)
         await knowledge_service.close()
 
 
@@ -137,6 +154,7 @@ def main() -> None:
         port=settings.port,
         reload=settings.debug,
         proxy_headers=False,
+        access_log=False,
     )
 
 

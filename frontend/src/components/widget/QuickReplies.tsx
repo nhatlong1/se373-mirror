@@ -2,7 +2,9 @@
 import { ChevronDown, Menu, X } from "lucide-react";
 
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { MIN_TARGET_SIZE_CLASSES } from "@/components/ui/Button";
 import { QuickMenuItem } from "@/types";
+import { cn } from "@/utils";
 
 interface QuickRepliesProps {
   menuItems?: QuickMenuItem[];
@@ -134,7 +136,10 @@ export function QuickReplies({
                 <button
                   type="button"
                   onClick={() => setNavStack((prev) => prev.slice(0, -1))}
-                  className="rounded-full border border-[var(--w-border-input)] px-2 py-0.5 text-[10px] font-semibold text-[var(--w-ink-mute)] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus"
+                  className={cn(
+                    "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--w-border-input)] px-2.5 py-1 text-[10px] font-semibold text-[var(--w-ink-mute)] motion-safe:transition-colors hover:border-[color:var(--widget-accent)] hover:text-[var(--w-accent-ink)] bizcare-widget-focus",
+                    MIN_TARGET_SIZE_CLASSES
+                  )}
                 >
                   ← Quay lại
                 </button>
