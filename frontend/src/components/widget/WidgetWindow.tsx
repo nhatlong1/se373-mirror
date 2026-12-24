@@ -34,6 +34,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize, sectionRef }
     isLoading,
     typingStatus,
     sendMessage,
+    retryMessage,
     interruptAnswer,
     selectQuickMenuItem,
     requestHumanEscalation,
@@ -83,6 +84,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize, sectionRef }
         typingStatus={typingStatus}
         assistantName={assistantDisplayName}
         onConfirmAction={sendMessage}
+        onRetryMessage={retryMessage}
       />
       <QuickReplies
         menuItems={workspace.quickMenu || []}
