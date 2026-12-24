@@ -7,7 +7,7 @@ describe("KnowledgeQueryPanel", () => {
   it("exposes aria-expanded on the advanced options disclosure button", () => {
     render(<KnowledgeQueryPanel workspaceId="ws-1" />);
 
-    const panelToggle = screen.getByRole("button", { name: /Kiểm thử truy xuất/i });
+    const panelToggle = screen.getByRole("button", { name: /Thử hỏi trợ lý/i });
     expect(panelToggle).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(panelToggle);

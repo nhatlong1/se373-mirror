@@ -216,4 +216,74 @@ describe("DocumentDetailDrawer SSE progress and error code display", () => {
     expect(portalKbService.listAuditEvents).toHaveBeenCalledTimes(2);
     expect(portalKbService.getDocument).toHaveBeenCalledTimes(1);
   });
+
+  it("shows 'Chỉnh sửa nội dung' quick action for non-deleted editable text docs and hides it for PDF or deleted docs", async () => {
+    const onEditClick = vi.fn();
+    const { rerender } = render(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="faq.md"
+        onEditClick={onEditClick}
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+
+    const editBtn = await screen.findByRole("button", { name: /Chỉnh sửa nội dung/i });
+    fireEvent.click(editBtn);
+    expect(onEditClick).toHaveBeenCalledWith("faq.md", {
+      activeVersion: 0,
+      latestVersion: 1,
+    });
+
+    // Non-editable PDF doc -> hides edit button
+    vi.mocked(portalKbService.getDocument).mockResolvedValueOnce({
+      ...sampleManifest,
+      doc_id: "brochure.pdf",
+      doc_type: "pdf",
+      state: "ACTIVE",
+    });
+    rerender(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="brochure.pdf"
+        onEditClick={onEditClick}
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+    await waitFor(() => {
+      expect(screen.getByText("brochure.pdf")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /Chỉnh sửa nội dung/i })).not.toBeInTheDocument();
+
+    // Deleted text doc -> hides quick actions including edit button
+    vi.mocked(portalKbService.getDocument).mockResolvedValueOnce({
+      ...sampleManifest,
+      doc_id: "deleted.txt",
+      state: "DELETED",
+    });
+    rerender(
+      <DocumentDetailDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        workspaceId="ws-1"
+        docId="deleted.txt"
+        onEditClick={onEditClick}
+        onUploadNewVersionClick={vi.fn()}
+        onReindexClick={vi.fn()}
+        onRollbackClick={vi.fn()}
+      />
+    );
+    await waitFor(() => {
+      expect(screen.getByText("deleted.txt")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /Chỉnh sửa nội dung/i })).not.toBeInTheDocument();
+  });
 });

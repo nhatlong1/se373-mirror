@@ -1,5 +1,5 @@
 "use client";
-import { Ban, ExternalLink, Eye, FolderInput, MoreHorizontal, Plus, RefreshCw, Search, Square, Trash2, Upload } from "lucide-react";
+import { Ban, ExternalLink, Eye, FolderInput, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Square, Trash2, Upload } from "lucide-react";
 
 import React, { useEffect, useId, useRef, useState } from "react";
 import {
@@ -8,7 +8,7 @@ import {
   OperationEvent,
 } from "@/types/portal";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
+import { Button, buttonClasses } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import {
@@ -19,6 +19,7 @@ import {
   getFormatGroup,
   getOperationProgressPercent,
   isActiveOperationStatus,
+  isEditableTextDoc,
   resolveDocumentPortalStatus,
 } from "@/components/portal/portalStatus";
 
@@ -34,6 +35,7 @@ interface DocumentListViewProps {
   onReconcile: () => void;
   reconciling: boolean;
   onSelectDoc: (docId: string) => void;
+  onEditDoc?: (docId: string) => void;
   onUploadNewVersion: (docId: string) => void;
   onReindexDoc: (docId: string) => void;
   onRetractDoc: (docId: string) => void;
@@ -207,6 +209,106 @@ function DocumentRowActionsMenu({
   );
 }
 
+function ToolbarOverflowMenu({
+  onReconcile,
+  disabled,
+  reconciling,
+}: {
+  onReconcile: () => void;
+  disabled: boolean;
+  reconciling: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const itemRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    itemRef.current?.focus();
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative inline-block text-left">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label="Thao tác khác"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+        className={buttonClasses({ variant: "outline", size: "sm" })}
+      >
+        <MoreHorizontal className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div
+          id={menuId}
+          role="menu"
+          aria-label="Thao tác khác"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+              triggerRef.current?.focus();
+            } else if (e.key === "Tab") {
+              setOpen(false);
+            }
+          }}
+          className="absolute right-0 top-full z-30 mt-1 min-w-[180px] rounded-lg border border-edgeHair bg-surface py-1 shadow-popover"
+        >
+          <button
+            ref={itemRef}
+            type="button"
+            role="menuitem"
+            disabled={disabled}
+            onClick={() => {
+              setOpen(false);
+              onReconcile();
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-ink-soft motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus-inset focus-visible:bg-surface-subtle focus-visible:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 shrink-0 text-ink-mute ${reconciling ? "animate-spin" : ""}`}
+              strokeWidth={2}
+              aria-hidden="true"
+            />
+            {reconciling ? "Đang đồng bộ..." : "Đồng bộ lại"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function resolvePortalIndexStatus(
   doc: IndexDocumentEntry,
   latestOp?: OperationEvent | null,
@@ -227,6 +329,7 @@ export function DocumentListView({
   onReconcile,
   reconciling,
   onSelectDoc,
+  onEditDoc,
   onUploadNewVersion,
   onReindexDoc,
   onRetractDoc,
@@ -330,12 +433,6 @@ export function DocumentListView({
               Tải thư mục
             </span>
           </Button>
-          <Button variant="outline" size="sm" onClick={onReconcile} disabled={loading || reconciling}>
-            <span className="inline-flex items-center gap-1.5">
-              <RefreshCw className={`h-3.5 w-3.5 ${reconciling ? "animate-spin" : ""}`} strokeWidth={2} aria-hidden="true" />
-              {reconciling ? "Đang đồng bộ..." : "Đồng bộ lại"}
-            </span>
-          </Button>
           <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>
             {loading ? (
               "Đang tải..."
@@ -352,6 +449,11 @@ export function DocumentListView({
               Tải tài liệu
             </span>
           </Button>
+          <ToolbarOverflowMenu
+            onReconcile={onReconcile}
+            disabled={loading || reconciling}
+            reconciling={reconciling}
+          />
         </div>
       </div>
 
@@ -614,6 +716,18 @@ export function DocumentListView({
                               ),
                               onSelect: () => onSelectDoc(doc.doc_id),
                             },
+                            ...(onEditDoc && !isDeleted && isEditableTextDoc(doc.doc_id)
+                              ? [
+                                  {
+                                    key: "edit",
+                                    label: "Chỉnh sửa nội dung",
+                                    icon: (
+                                      <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                                    ),
+                                    onSelect: () => onEditDoc(doc.doc_id),
+                                  },
+                                ]
+                              : []),
                             ...(!isDeleted
                               ? [
                                   {
