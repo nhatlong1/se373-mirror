@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useChat } from "@/hooks/useChat";
-import { CHAT_CONSTANTS, HOST_EVENTS } from "@/config/constants";
+import { CHAT_CONSTANTS, HOST_EVENTS, UI_TEXT } from "@/config/constants";
+import { getTabbableElements } from "@/components/ui/useFocusTrap";
 import {
   DEFAULT_WIDGET_THEME,
   PublicProfileOverride,
@@ -34,6 +35,9 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
   const { isOpen, isReady, openChat, closeChat } = chatState;
   // Trang cha báo đang mở toàn màn hình (màn hình hẹp) → bỏ lề và bo góc
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const launcherRef = useRef<HTMLButtonElement | null>(null);
+  const windowRef = useRef<HTMLElement | null>(null);
+  const prevIsOpenRef = useRef(isOpen);
   const theme = chatState.workspace.theme ?? DEFAULT_WIDGET_THEME;
   const widgetTheme = chatState.workspace.widgetTheme ?? "light";
   const themeStyle = {
@@ -72,6 +76,34 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
     return () => window.clearTimeout(timer);
   }, [isOpen, isReady]);
 
+  // Coordinate focus transitions when toggling the widget without stealing focus on initial load.
+  useEffect(() => {
+    if (prevIsOpenRef.current === isOpen) return;
+    prevIsOpenRef.current = isOpen;
+
+    if (isOpen) {
+      const container = windowRef.current;
+      if (!container) return;
+      const chatInput = container.querySelector<HTMLTextAreaElement>("textarea:not([disabled])");
+      if (chatInput) {
+        chatInput.focus({ preventScroll: true });
+        return;
+      }
+      const minimizeButton = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${UI_TEXT.MINIMIZE}"]`
+      );
+      if (minimizeButton) {
+        minimizeButton.focus({ preventScroll: true });
+        return;
+      }
+      const tabbables = getTabbableElements(container);
+      tabbables[0]?.focus({ preventScroll: true });
+      return;
+    }
+
+    launcherRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+
   return (
     <div
       className="bizcare-widget relative h-full w-full"
@@ -84,7 +116,12 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
           !isFullscreen && "p-4"
         )}
       >
-        <WidgetWindow chatState={chatState} isFullscreen={isFullscreen} onMinimize={closeChat} />
+        <WidgetWindow
+          chatState={chatState}
+          isFullscreen={isFullscreen}
+          onMinimize={closeChat}
+          sectionRef={windowRef}
+        />
       </div>
       <div
         className={cn(
@@ -93,7 +130,7 @@ export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: C
           isOpen && "pointer-events-none"
         )}
       >
-        <WidgetLauncher onClick={openChat} isHidden={isOpen} />
+        <WidgetLauncher onClick={openChat} isHidden={isOpen} buttonRef={launcherRef} />
       </div>
     </div>
   );

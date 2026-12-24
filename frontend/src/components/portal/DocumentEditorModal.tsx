@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 
 import React, { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/Button";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 import { LiveBanner } from "@/components/ui/LiveBanner";
 import { portalKbService } from "@/services/portalKbService";
 import { OperationHandle } from "@/types/portal";
@@ -126,26 +127,28 @@ export function DocumentEditorModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Chỉnh sửa Tài liệu / FAQ / Chính sách"
+    <ModalDialog
+      isOpen={isOpen && Boolean(docId)}
+      onClose={onClose}
+      closeOnBackdropClick={false}
+      panelClassName="relative flex max-h-[calc(100vh-2rem)] w-full max-w-3xl flex-col rounded-xl border border-edgeStrong/80 bg-surface p-6 text-ink shadow-popover motion-safe:animate-popover"
     >
-      <div className="relative flex max-h-[calc(100vh-2rem)] w-full max-w-3xl flex-col rounded-xl border border-edgeStrong/80 bg-surface p-6 text-ink shadow-popover motion-safe:animate-popover">
-        <button
-          onClick={onClose}
-          aria-label="Đóng"
-          className="absolute top-4 right-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus"
-        >
-          <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-        </button>
+      {({ titleId }) => (
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="absolute top-4 right-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink bizcare-focus"
+          >
+            <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+          </button>
 
-        <div className="mb-4 pr-8">
-          <div className="flex items-center gap-2">
-            <h3 className="text-[15px] font-semibold tracking-tight text-ink">
-              Chỉnh sửa Tài liệu / FAQ / Chính sách
-            </h3>
+          <div className="mb-4 pr-8">
+            <div className="flex items-center gap-2">
+              <h3 id={titleId} className="text-[15px] font-semibold tracking-tight text-ink">
+                Chỉnh sửa Tài liệu / FAQ / Chính sách
+              </h3>
             <span className="rounded border border-edgeHair bg-surface-subtle px-2 py-0.5 text-xs font-semibold tabular-nums text-ink-soft">
               v{activeVersion}
             </span>
@@ -223,7 +226,8 @@ export function DocumentEditorModal({
             </div>
           </form>
         )}
-      </div>
-    </div>
+        </>
+      )}
+    </ModalDialog>
   );
 }
