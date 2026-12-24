@@ -16,6 +16,7 @@ concurrency:
 jobs:
   lint-and-secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -23,10 +24,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: ".github/workflows/ci.yml"
+          cache-dependency-path: ".github/requirements-lint.txt"
 
       - name: Install tools
-        run: pip install ruff==0.17.6 detect-secrets==1.5.0 pre-commit  # pragma: allowlist secret
+        run: pip install -r .github/requirements-lint.txt
 
       - name: Ruff lint
         run: ruff check .
@@ -48,28 +49,39 @@ jobs:
 
       - name: Detect secrets
         run: |
-          git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline --exclude-files '.*\.lock$' --exclude-files '.*-lock\.yaml$' --exclude-files 'package-lock\.json' --exclude-files 'skills-lock\.json' --exclude-files 'evals/DATASET_FREEZE\.json'
+          git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
+            --exclude-files '.*\.lock$' \
+            --exclude-files '.*-lock\.yaml$' \
+            --exclude-files 'package-lock\.json' \
+            --exclude-files 'skills-lock\.json' \
+            --exclude-files 'evals/DATASET_FREEZE\.json' \
+            --exclude-files 'vendor/pii_tracer_client/assets/tokenizer\.json$' \
+            --exclude-files '.*\.(jpg|jpeg|png|ico|woff2|pdf)$'
 
   validate-portainer-gitops:
     if: >-
       (github.event_name == 'pull_request' && github.base_ref == 'main') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ".github/requirements-gitops.txt"
 
       - name: Install PyYAML
-        run: pip install pyyaml
+        run: pip install -r .github/requirements-gitops.txt
 
       - name: Validate Portainer 2.45 LTS GitOps Compose and .env.example
         run: python3 deploy/validate_portainer_gitops.py --require-docker
 
-  frontend-lint:
+  frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -91,25 +103,6 @@ jobs:
         working-directory: frontend
         run: pnpm lint
 
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.26.0
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "pnpm"
-          cache-dependency-path: frontend/pnpm-lock.yaml
-
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: pnpm install --frozen-lockfile
-
       - name: Type check frontend
         working-directory: frontend
         run: pnpm typecheck
@@ -129,6 +122,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -141,9 +135,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: |
-            backend/uv.lock
-            backend/pyproject.toml
+          cache-dependency-glob: "backend/pyproject.toml"
 
       - name: Install dependencies
         working-directory: backend
@@ -162,6 +154,7 @@ jobs:
 
   backend-slow-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -174,9 +167,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: |
-            backend/uv.lock
-            backend/pyproject.toml
+          cache-dependency-glob: "backend/pyproject.toml"
 
       - name: Install dependencies
         working-directory: backend

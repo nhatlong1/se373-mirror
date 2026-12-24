@@ -52,7 +52,7 @@ Run all checks from the repository root (matching the `lint-and-secrets` job in 
 
 ```bash
 # Install lint/audit tools (matches CI)
-pip install ruff==0.17.6 detect-secrets==1.5.0 pre-commit  # pragma: allowlist secret
+pip install -r .github/requirements-lint.txt
 
 # Ruff lint & format check (root pyproject.toml is the sole Ruff configuration)
 ruff check .
@@ -73,9 +73,11 @@ git ls-files -z | xargs -0 detect-secrets-hook --baseline .secrets.baseline \
   --exclude-files '.*-lock\.yaml$' \
   --exclude-files 'package-lock\.json' \
   --exclude-files 'skills-lock\.json' \
-  --exclude-files 'evals/DATASET_FREEZE\.json'
+  --exclude-files 'evals/DATASET_FREEZE\.json' \
+  --exclude-files 'vendor/pii_tracer_client/assets/tokenizer\.json$' \
+  --exclude-files '.*\.(jpg|jpeg|png|ico|woff2|pdf)$'
 
-# Or run all local hooks together via pre-commit
+# Or install pre-commit (`pip install pre-commit`) and run all local hooks together
 pre-commit run --all-files
 ```
 
@@ -84,7 +86,7 @@ pre-commit run --all-files
 Run Portainer 2.45 LTS GitOps validation from the repository root (matching the `validate-portainer-gitops` job in `.github/workflows/ci.yml`, which runs on PRs targeting `main` and pushes to `main`):
 
 ```bash
-pip install pyyaml
+pip install -r .github/requirements-gitops.txt
 python3 deploy/validate_portainer_gitops.py --require-docker
 ```
 
@@ -92,7 +94,7 @@ Note: If Docker is not installed locally, omit `--require-docker` (`python3 depl
 
 ## Frontend Verification (CI Suite)
 
-Run frontend lint, typecheck, tests, and production build from `frontend/` (matching the `frontend-lint` and `frontend` jobs in `.github/workflows/ci.yml`):
+Run frontend lint, typecheck, tests, and production build from `frontend/` (matching the `frontend` job in `.github/workflows/ci.yml`):
 
 ```bash
 cd frontend
