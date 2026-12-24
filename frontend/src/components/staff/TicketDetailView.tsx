@@ -24,8 +24,12 @@ interface TicketDetailViewProps {
   detailResponse: StaffTicketDetailResponse | null;
   isLoading: boolean;
   isSubmitting: boolean;
-  onTransition: (targetStatus: TicketStatus, note: string, notifyCustomer: boolean) => Promise<void>;
-  onReply: (message: string, notifyCustomer: boolean) => Promise<void>;
+  onTransition: (
+    targetStatus: TicketStatus,
+    note: string,
+    notifyCustomer: boolean
+  ) => Promise<boolean>;
+  onReply: (message: string, notifyCustomer: boolean) => Promise<boolean>;
 }
 
 /** Soft, borderless status badge — used only in the right properties panel. */

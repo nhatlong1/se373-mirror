@@ -21,7 +21,7 @@ from core.config import (
     workspace_config_dir,
 )
 
-logger = logging.getLogger("bizcare.provisioning")
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceProvisioner:

@@ -80,7 +80,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
     except Exception:  # noqa: BLE001, S110
         pass
 
-logger = logging.getLogger("bizcare.agents.uc08_reviewer")
+logger = logging.getLogger(__name__)
 _ACTIVE_REVIEW_CONFIG: ContextVar[RunnableConfig | None] = ContextVar("_ACTIVE_REVIEW_CONFIG", default=None)
 
 MAX_REVISION_ROUNDS = 2

@@ -46,7 +46,7 @@ from schemas.db_schema import (
 from security.consent import get_audit_dir
 from security.hook import mask_for_profile
 
-logger = logging.getLogger("bizcare.memory.customer_profile")
+logger = logging.getLogger(__name__)
 
 # SQLite transport policy of this store; not a product knob.
 DEFAULT_DB_TIMEOUT = 5.0

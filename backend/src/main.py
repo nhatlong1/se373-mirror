@@ -33,7 +33,7 @@ from observability.trace_writer import (
     shutdown_trace_writer,
 )
 
-logger = logging.getLogger("bizcare.main")
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager

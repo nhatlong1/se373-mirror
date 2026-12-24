@@ -39,6 +39,9 @@ export function loadChatSession(workspaceId: string): StoredChatSession | null {
     }
     return {
       ...data,
+      messages: data.messages.map((m) =>
+        m.status === "sending" ? { ...m, status: "error" } : m
+      ),
       pendingReviews: data.pendingReviews ?? [],
       unreadCount: data.unreadCount ?? 0,
     };

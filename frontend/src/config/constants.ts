@@ -7,7 +7,7 @@ export const CHAT_CONSTANTS = {
   /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
   WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
-  API_TIMEOUT_MS: 1200000,
+  API_TIMEOUT_MS: 60000,
   /** Số ký tự tối đa của một tin khách gửi (khớp backend CHAT_MESSAGE_MAX_CHARS) */
   MAX_MESSAGE_LENGTH: 2000,
   /** Maximum number of messages kept in localStorage */
@@ -60,6 +60,8 @@ export const STAFF_UI_TEXT = {
   NO_CONVERSATION: "Ticket này chưa có hội thoại để mở trace.",
   TRACE_CONVERSATION_FILTER: "Đang lọc theo hội thoại",
   CLEAR_FILTER: "Bỏ lọc",
+  QUEUE_ERROR_TITLE: "Không thể tải danh sách ticket",
+  QUEUE_RETRY: "Thử lại",
 } as const;
 
 /** Account popover + session management (Part 1) */
@@ -123,7 +125,13 @@ export const UI_TEXT = {
   INPUT_LABEL: "Nội dung tin nhắn",
   SEND: "Gửi tin nhắn",
   STOP: "Dừng trả lời",
+  RETRY: "Thử lại",
+  RETRY_MESSAGE_LABEL: "Gửi lại tin nhắn",
   GENERIC_TITLE: "Hỗ trợ khách hàng",
+  BLOCKED_TITLE: "Tạm thời chưa thể kết nối khung chat",
+  BLOCKED_DETAIL:
+    "Cửa hàng đang cập nhật hệ thống hỗ trợ. Anh/chị vui lòng thử lại sau ít phút.",
+  BLOCKED_RETRY: "Thử lại",
 };
 
 /** Nội dung các tin nhắn cố định mà widget tự hiển thị */
@@ -135,7 +143,7 @@ export const CHAT_TEXT = {
 };
 
 /** Vd "0292 3 868 186 (07:00–21:00)" */
-function formatHotline(ws: WorkspaceProfile): string {
+export function formatHotline(ws: Pick<WorkspaceProfile, "hotline" | "hotlineHours">): string {
   return ws.hotlineHours ? `${ws.hotline} (${ws.hotlineHours})` : `${ws.hotline}`;
 }
 

@@ -27,7 +27,7 @@ from schemas.auth import (
 from services.auth import AuthService
 from services.workspace_provisioning import WorkspaceProvisioner
 
-logger = logging.getLogger("bizcare.api.auth")
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -63,11 +63,24 @@ async def register(
                 hotline=created_workspace.hotline,
             )
         except Exception:
-            await asyncio.to_thread(
-                auth_service.rollback_registration,
+            logger.exception(
+                "Workspace provisioning failed for user_id=%s workspace_id=%s; rolling back registration",
                 user.user_id,
                 created_workspace.workspace_id,
             )
+            try:
+                await asyncio.to_thread(
+                    auth_service.rollback_registration,
+                    user.user_id,
+                    created_workspace.workspace_id,
+                )
+            except Exception:
+                logger.exception(
+                    "Registration rollback failed for user_id=%s workspace_id=%s",
+                    user.user_id,
+                    created_workspace.workspace_id,
+                )
+                raise
             raise
 
     return AuthResponse(token=token, user=user, workspaces=workspaces)

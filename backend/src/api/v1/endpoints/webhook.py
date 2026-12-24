@@ -26,7 +26,7 @@ from core.exceptions import BadRequestError, ForbiddenError
 from services import messenger
 from services.fanpage import SELF_TEST_CHALLENGE_PREFIX, record_webhook_verified
 
-logger = logging.getLogger("bizcare.api.webhook")
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _HEX_CHARS = frozenset("0123456789abcdef")

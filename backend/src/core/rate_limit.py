@@ -26,7 +26,7 @@ from starlette.responses import Response
 
 from schemas.common import ErrorEnvelope, RFC9457Error
 
-logger = logging.getLogger("bizcare.rate_limit")
+logger = logging.getLogger(__name__)
 
 HEADER_RATELIMIT_LIMIT = "X-RateLimit-Limit"
 HEADER_RATELIMIT_REMAINING = "X-RateLimit-Remaining"
