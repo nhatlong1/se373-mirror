@@ -31,6 +31,7 @@ def pii_tracer():
     yield endpoint
 
 
+@pytest.mark.external_service
 def test_cccd_otp_password_and_phone_are_masked(pii_tracer):
     masked = mask_text(PII_MSG)
     assert "079195001234" not in masked
@@ -39,6 +40,7 @@ def test_cccd_otp_password_and_phone_are_masked(pii_tracer):
     assert "[CCCD]" in masked and "[BÍ MẬT]" in masked
 
 
+@pytest.mark.external_service
 def test_person_name_and_phone_are_masked(pii_tracer):
     masked = mask_text(NAME_MSG)
     assert "Nguyễn Văn Bình" not in masked
@@ -46,12 +48,14 @@ def test_person_name_and_phone_are_masked(pii_tracer):
     assert "[TÊN]" in masked and "[SĐT]" in masked
 
 
+@pytest.mark.external_service
 def test_bank_card_is_masked(pii_tracer):
     masked = mask_text("Thẻ ngân hàng của tôi: 1234 5678 9012 3456")
     assert "1234 5678 9012 3456" not in masked and "9012" not in masked
     assert "[TÀI KHOẢN]" in masked
 
 
+@pytest.mark.external_service
 def test_email_and_address_are_masked(pii_tracer):
     masked = mask_text(
         "Email tôi là binh.nguyen@gmail.com, địa chỉ 45 Trần Văn Hoài, Cần Thơ."
@@ -60,16 +64,19 @@ def test_email_and_address_are_masked(pii_tracer):
     assert "Trần Văn Hoài" not in masked and "[ĐỊA CHỈ]" in masked
 
 
+@pytest.mark.external_service
 def test_business_codes_are_kept(pii_tracer):
     text = "Đơn MM10131 và lịch BKS001 của tôi, mã hội viên MB0005, gói MS0001."
     assert mask_text(text) == text
 
 
+@pytest.mark.external_service
 def test_normal_text_untouched(pii_tracer):
     text = "Đơn MM10131 của tôi giao tới đâu rồi?"
     assert mask_text(text) == text
 
 
+@pytest.mark.external_service
 def test_masked_text_has_no_digit_leak_in_pii_span(pii_tracer):
     masked = mask_text("CCCD của tôi: 0791 9500 1234")
     assert not any(
@@ -77,12 +84,14 @@ def test_masked_text_has_no_digit_leak_in_pii_span(pii_tracer):
     )
 
 
+@pytest.mark.external_service
 def test_redact_keeps_partial_chars(pii_tracer):
     red = redact_text("sđt 0912345678")
     assert "0912345678" not in red
     assert "0912" in red or "5678" in red  # giữ một phần để đối chiếu
 
 
+@pytest.mark.external_service
 def test_mask_args_recursive(pii_tracer):
     out = mask_args(
         {"msg": PII_MSG, "nested": {"note": NAME_MSG}, "num": 5, "flag": True}

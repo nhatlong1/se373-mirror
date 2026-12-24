@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  output: "standalone",
   reactStrictMode: true,
   // Không cho `next dev` tự chèn hướng dẫn AI vào AGENTS.md khi được chạy bởi AI coding agent
   agentRules: false,
