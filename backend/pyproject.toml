@@ -54,7 +54,7 @@ markers = [
 ]
 
 [tool.ty.environment]
-extra-paths = ["vendored/pyvi"]
+extra-paths = ["vendored/pyvi", "..", "../vendor"]
 
 [tool.ty.src]
 exclude = ["vendored"]
