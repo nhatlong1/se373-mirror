@@ -20,7 +20,7 @@ from memory.customer_profile import (
 from schemas.auth import User
 from schemas.common import TenantContext
 
-logger = logging.getLogger("bizcare.api.profile")
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 

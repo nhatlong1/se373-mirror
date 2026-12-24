@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from core import config
 
-logger = logging.getLogger("bizcare.memory.compaction")
+logger = logging.getLogger(__name__)
 
 # 6 Mandatory section headers required for valid compaction summaries
 SECTION_CUSTOMER_NEED = "Nhu cầu hiện tại của khách"

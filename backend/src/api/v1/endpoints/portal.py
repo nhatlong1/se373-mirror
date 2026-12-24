@@ -62,7 +62,7 @@ from services import eval_results, fanpage, portal_settings, trace_explorer
 from services.auth import AuthService
 from tools.ticket_service import default_ticket_service
 
-logger = logging.getLogger("bizcare.api.portal")
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 Owner = Annotated[User, Depends(require_portal_owner)]

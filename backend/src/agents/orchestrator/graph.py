@@ -82,7 +82,7 @@ from .review_store import (
 from .trace_steps import route_reason, step_summary
 from .uc02 import FaqAnswer, FaqAnswerer
 
-logger = logging.getLogger("bizcare.orchestrator")
+logger = logging.getLogger(__name__)
 
 _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -165,6 +165,10 @@ HISTORY_TURNS = 6
 HOLDING_REPLY = (
     "Dạ em đã ghi nhận ạ. Yêu cầu này cần nhân viên của tiệm xem lại trước khi trả lời, "
     "anh/chị vui lòng chờ trong giây lát, em sẽ phản hồi ngay khi có kết quả ạ."
+)
+PENDING_CONFIRMATION_DISARMED_NOTICE = (
+    "Lưu ý: yêu cầu đặt đơn/đặt lịch đang chờ xác nhận trước đó đã được tạm dừng và CHƯA được gửi đi. "
+    "Sau khi thắc mắc này được giải đáp, anh/chị có thể yêu cầu và xác nhận lại giúp em ạ."
 )
 REJECTED_REPLY = (
     "Dạ nhân viên của tiệm sẽ liên hệ trực tiếp với anh/chị để hỗ trợ yêu cầu này ạ. "
@@ -866,7 +870,7 @@ class BizCareOrchestrator:
             nodes = self._node_log.pop(run_id, [])
         paused = self._is_paused(config)
         details = state.get("details") or {}
-        reply = HOLDING_REPLY if paused else state.get("reply", "")
+        reply = (details.get("holding_reply") or HOLDING_REPLY) if paused else state.get("reply", "")
         self._write_trace(
             workflow_trace(
                 self.workspace_id,
@@ -1163,6 +1167,56 @@ class BizCareOrchestrator:
             return gate.pending(ctx)
         except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
             return None
+
+    def _disarm_pending_confirmation(
+        self,
+        state: TurnState,
+        *,
+        reason: str,
+        config: RunnableConfig | None = None,
+    ) -> bool:
+        """Disarm any active pending write gate and clear awaiting_confirmation from conversation memory."""
+        session = state["session_id"]
+        conv = self.memory.load_state(session)
+        had_memory_pending = (conv.next_step or "").startswith("awaiting_confirmation")
+        disarmed_gate = False
+        try:
+            agent = self._uc03_factory(self.workspace_id)
+            service = getattr(agent, "service", None)
+            gate = getattr(service, "gate", None)
+            if gate is not None and hasattr(gate, "disarm"):
+                ctx = TurnContext(
+                    workspace_id=self.workspace_id,
+                    conversation_id=session,
+                    turn_id=conv.turn_count,
+                    customer_message=self._input(state)["message"],
+                    run_id=state["run_id"],
+                )
+                callbacks = config.get("callbacks") if isinstance(config, dict) else None
+                if callbacks is not None and supports_kwarg(gate.disarm, "callbacks"):
+                    disarmed = gate.disarm(ctx, reason=reason, callbacks=callbacks)
+                else:
+                    disarmed = gate.disarm(ctx, reason=reason)
+                disarmed_gate = disarmed is not None
+        except Exception:  # noqa: BLE001 - test fakes or unavailable workspace have no real gate
+            logger.debug("ConfirmationGate disarm skipped for session %s", session, exc_info=True)
+
+        if had_memory_pending:
+            conv.next_step = None
+            self.memory.save_state(
+                conversation_id=session,
+                state=conv,
+                messages=self.memory.load_messages(session),
+                run_id=state["run_id"],
+            )
+
+        details = state.get("details") or {}
+        return bool(
+            disarmed_gate
+            or had_memory_pending
+            or state.get("awaiting_confirmation")
+            or details.get("awaiting_confirmation")
+        )
 
     def _mark_pending_confirmation(self, state: TurnState, details: dict[str, Any]) -> None:
         """Defer appending the pending-write confirmation reminder until after UC-08 review.
@@ -1619,10 +1673,21 @@ class BizCareOrchestrator:
 
             reason = "post-edit integrity failed: " + "; ".join(integrity_errors)
             logger.warning("UC-08 orchestrator post-edit integrity gate rejected revised draft: %s", reason)
+            disarmed = self._disarm_pending_confirmation(
+                state,
+                reason="[system_disarmed:uc08_halt]",
+                config=child_config,
+            )
+            if disarmed:
+                details["awaiting_confirmation"] = False
+                details.pop("append_confirmation_reminder", None)
+                halted_reply = f"{SAFE_FALLBACK_REPLY}\n\n{PENDING_CONFIRMATION_DISARMED_NOTICE}"
+            else:
+                halted_reply = SAFE_FALLBACK_REPLY
             trace = trace.model_copy(
                 update={
                     "final_verdict": "block",
-                    "final_reply": SAFE_FALLBACK_REPLY,
+                    "final_reply": halted_reply,
                     "used_fallback": True,
                     "integrity_failed": True,
                     "fallback_reason": reason,
@@ -1631,9 +1696,9 @@ class BizCareOrchestrator:
             details["uc08_review"] = trace.model_dump()
             details["human_review_escalation"] = True
             details["uc08_escalation_reason"] = reason
-            self._replace_reply(state, draft, SAFE_FALLBACK_REPLY)
+            self._replace_reply(state, draft, halted_reply)
             return {
-                "draft": SAFE_FALLBACK_REPLY,
+                "draft": halted_reply,
                 "details": details,
                 "review_verdict": "block",
                 "agent_halted": True,
@@ -1641,7 +1706,18 @@ class BizCareOrchestrator:
             }
 
         # EV-REVIEW-07 / Block / Revision failure: ngắt agent + câu an toàn mặc định đề nghị tạo ticket
-        halted_reply = SAFE_FALLBACK_REPLY
+        # (BizCare §3.8.a, §3.8.c)
+        disarmed = self._disarm_pending_confirmation(
+            state,
+            reason="[system_disarmed:uc08_halt]",
+            config=child_config,
+        )
+        if disarmed:
+            details["awaiting_confirmation"] = False
+            details.pop("append_confirmation_reminder", None)
+            halted_reply = f"{SAFE_FALLBACK_REPLY}\n\n{PENDING_CONFIRMATION_DISARMED_NOTICE}"
+        else:
+            halted_reply = SAFE_FALLBACK_REPLY
         self._replace_reply(state, draft, halted_reply)
         escalated = bool(trace.integrity_failed or trace.fallback_reason)
         if escalated:
@@ -1691,7 +1767,7 @@ class BizCareOrchestrator:
             triggers=self._review_triggers(),
         )
         result: dict[str, Any] = {"review_reason": reason}
-        if details.get("append_confirmation_reminder"):
+        if not reason and details.get("append_confirmation_reminder"):
             clean_draft = state.get("draft") or ""
             updated_details = dict(details)
             updated_details.pop("append_confirmation_reminder", None)
@@ -1710,8 +1786,9 @@ class BizCareOrchestrator:
             logger.warning("Review triggers of %s unreadable, using all of them: %s", self.workspace_id, exc)
             return None
 
-    def _open_review(self, state: TurnState) -> dict[str, Any]:
+    def _open_review(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         intent = state.get("intent") or {}
+        details = dict(state.get("details") or {})
         review = self.reviews.create(
             Review(
                 review_id=new_review_id(),
@@ -1722,18 +1799,34 @@ class BizCareOrchestrator:
                 draft_reply=state["draft"],
                 reason=state["review_reason"] or "",
                 intent=str(intent.get("primary_intent") or ""),
-                citations=list((state.get("details") or {}).get("citations") or []),
+                citations=list(details.get("citations") or []),
             )
         )
+        child_config = propagate_config(config)
+        disarmed = self._disarm_pending_confirmation(
+            state,
+            reason="[system_disarmed:human_review_pause]",
+            config=child_config,
+        )
+        if disarmed:
+            details["awaiting_confirmation"] = False
+            details.pop("append_confirmation_reminder", None)
+            holding_reply = f"{HOLDING_REPLY}\n\n{PENDING_CONFIRMATION_DISARMED_NOTICE}"
+            details["holding_reply"] = holding_reply
+        else:
+            holding_reply = HOLDING_REPLY
         # Khách chưa thấy bản nháp: trong bộ nhớ hội thoại thay nó bằng câu "đang chờ nhân viên".
-        self._replace_reply(state, state["draft"], HOLDING_REPLY)
+        self._replace_reply(state, state["draft"], holding_reply)
         logger.info(
             "Turn %s paused for staff review %s (%s)",
             state["run_id"],
             review.review_id,
             review.reason,
         )
-        return {"review_id": review.review_id}
+        out: dict[str, Any] = {"review_id": review.review_id}
+        if disarmed:
+            out["details"] = details
+        return out
 
     def _await_review(self, state: TurnState) -> dict[str, Any]:
         # Điểm dừng. Khi resume LangGraph chạy lại node từ đầu, nên trước interrupt không làm gì khác.
@@ -1769,7 +1862,8 @@ class BizCareOrchestrator:
         else:
             status, final = ReviewStatus.REJECTED, staff_text or REJECTED_REPLY
         self.reviews.decide(state["review_id"], status, final, decision.get("note", ""))
-        self._replace_reply(state, HOLDING_REPLY, final)
+        holding_reply = details.get("holding_reply") or HOLDING_REPLY
+        self._replace_reply(state, holding_reply, final)
         return {"reply": final}
 
     def _input(self, state: TurnState) -> dict[str, Any]:

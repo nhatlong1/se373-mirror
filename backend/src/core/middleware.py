@@ -16,7 +16,7 @@ from core.logging import request_id_var, workspace_id_var
 HEADER_REQUEST_ID = "X-Request-ID"
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
 SAFE_REQUEST_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
-logger = logging.getLogger("bizcare.access")
+logger = logging.getLogger(__name__)
 
 
 class RequestIDMiddleware(BaseHTTPMiddleware):

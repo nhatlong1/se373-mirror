@@ -61,16 +61,19 @@ describe("Feature panel live-region adoption", () => {
     expect(document.activeElement).toBe(copyBtn);
   });
 
-  it("WidgetBlockedCard renders its blocked notice with role='alert'", () => {
+  it("WidgetBlockedCard renders its blocked notice with role='alert' after opening", () => {
     render(
       <WidgetBlockedCard
-        title="Domain chưa được cấp phép"
-        detail="Liên hệ quản trị viên để thêm domain vào allowlist."
+        title="Tạm thời chưa thể kết nối khung chat"
+        detail="Cửa hàng đang cập nhật hệ thống hỗ trợ. Anh/chị vui lòng thử lại sau ít phút."
       />
     );
 
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mở khung chat hỗ trợ" }));
+
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Domain chưa được cấp phép");
+    expect(alert).toHaveTextContent("Tạm thời chưa thể kết nối khung chat");
   });
 
   it("TicketDetailView announces phone copy confirmation via SrLiveRegion without moving focus", async () => {
@@ -105,8 +108,8 @@ describe("Feature panel live-region adoption", () => {
         detailResponse={detail}
         isLoading={false}
         isSubmitting={false}
-        onTransition={vi.fn(async () => {})}
-        onReply={vi.fn(async () => {})}
+        onTransition={vi.fn(async () => true)}
+        onReply={vi.fn(async () => true)}
       />
     );
 

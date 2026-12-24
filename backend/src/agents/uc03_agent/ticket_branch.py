@@ -19,7 +19,7 @@ from observability.tracer import HelpdeskTraceCallbackHandler
 from tools.langchain_tools import TICKET_TOOLS
 from tools.money_guard import guard_money_reply
 
-logger = logging.getLogger("bizcare.agents.uc03")
+logger = logging.getLogger(__name__)
 
 
 def _ticket_event(name: str, args: dict[str, Any], res: dict[str, Any]) -> tuple[str, dict]:

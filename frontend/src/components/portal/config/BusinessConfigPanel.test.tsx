@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { portalConfigService } from "@/services/portalConfigService";
 import { BusinessApiCheckResult, BusinessApiView, BusinessConfigView, GenericToolStatus } from "@/types/portalConfig";
 import { BusinessConfigPanel } from "./BusinessConfigPanel";
+import { StickySaveBar, UnsavedChangesProvider } from "./unsavedChanges";
 
 const WS = "ws-test";
 
@@ -299,5 +300,41 @@ describe("BusinessConfigPanel — review triggers", () => {
     expect(alert).toHaveTextContent("Cần tên doanh nghiệp");
     expect(brandInput).toHaveAttribute("aria-invalid", "true");
     expect(brandInput).toHaveAttribute("aria-describedby", alert.id);
+  });
+
+  it("aggregates dirty state from BusinessApiCard and BusinessConfigPanel and clears API token on reset", async () => {
+    vi.spyOn(portalConfigService, "getBusiness").mockResolvedValue(business("Mộc Miên"));
+    vi.spyOn(portalConfigService, "getBusinessApi").mockResolvedValue(apiView({ token_saved: false }));
+
+    render(
+      <UnsavedChangesProvider>
+        <BusinessConfigPanel workspaceId={WS} />
+        <StickySaveBar />
+      </UnsavedChangesProvider>
+    );
+
+    const brandInput = await screen.findByLabelText("Tên hiển thị");
+    const urlInput = screen.getByLabelText(/Base URL của Business API/);
+    const tokenInput = screen.getByLabelText(/API Key \/ Token/);
+
+    // Clean state: both save buttons disabled, sticky bar hidden
+    expect(screen.getByRole("button", { name: "Lưu cấu hình" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Lưu kết nối" })).toBeDisabled();
+    expect(screen.queryByRole("region", { name: "Thao tác lưu cấu hình" })).not.toBeInTheDocument();
+
+    // Edit both BusinessApiCard and BusinessConfigPanel
+    fireEvent.change(urlInput, { target: { value: "https://api.updated.vn" } });
+    fireEvent.change(tokenInput, { target: { value: "secret-key-123" } }); // pragma: allowlist secret
+    fireEvent.change(brandInput, { target: { value: "Tiệm Hoa Mới" } });
+
+    expect(screen.getByRole("region", { name: "Thao tác lưu cấu hình" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lưu kết nối" })).toBeEnabled();
+
+    // Reset via sticky bar reverts both panels and clears plain-text token
+    fireEvent.click(screen.getByRole("button", { name: "Khôi phục" }));
+    expect(urlInput).toHaveValue("https://api.example.com");
+    expect(tokenInput).toHaveValue("");
+    expect(brandInput).toHaveValue("Tiệm hoa Mộc Miên");
+    expect(screen.queryByRole("region", { name: "Thao tác lưu cấu hình" })).not.toBeInTheDocument();
   });
 });
