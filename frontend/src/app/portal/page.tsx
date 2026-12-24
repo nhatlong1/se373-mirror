@@ -14,7 +14,8 @@ import {
 } from "@/types/portal";
 import { authService } from "@/services/authService";
 import { portalKbService } from "@/services/portalKbService";
-import { AuthModal } from "@/components/portal/AuthModal";
+import { AuthModal, AuthTab } from "@/components/portal/AuthModal";
+import { DocumentEditorModal } from "@/components/portal/DocumentEditorModal";
 import { DocumentListView } from "@/components/portal/DocumentListView";
 import { KnowledgeQueryPanel } from "@/components/portal/KnowledgeQueryPanel";
 import { DocumentUploadModal } from "@/components/portal/DocumentUploadModal";
@@ -148,6 +149,7 @@ export default function PortalPage() {
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalInitialTab, setAuthModalInitialTab] = useState<AuthTab>("login");
   const [isAuthReady, setIsAuthReady] = useState(false);
 
   // Documents & runtime index status state
@@ -167,6 +169,16 @@ export default function PortalPage() {
   const [directoryIngestOpen, setDirectoryIngestOpen] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [detailDocId, setDetailDocId] = useState<string | null>(null);
+  const [editingDoc, setEditingDoc] = useState<{
+    docId: string;
+    activeVersion: number;
+    latestVersion: number;
+  } | null>(null);
+
+  const openAuthModal = useCallback((tab: AuthTab = "login") => {
+    setAuthModalInitialTab(tab);
+    setAuthModalOpen(true);
+  }, []);
 
   // Multi-operation tracking & notifications
   const [opBanner, setOpBanner] = useState<OperationBannerState | null>(null);
@@ -222,14 +234,14 @@ export default function PortalPage() {
           setCurrentUser(null);
           setWorkspaces([]);
           setActiveWorkspaceId("");
-          setAuthModalOpen(true);
+          openAuthModal("login");
         })
         .finally(() => setIsAuthReady(true));
     } else {
-      setAuthModalOpen(true);
+      openAuthModal("login");
       setIsAuthReady(true);
     }
-  }, []);
+  }, [openAuthModal, router]);
 
   // Fetch documents & hydrate persisted last_error for STORED documents
   const fetchDocuments = useCallback(async () => {
@@ -558,10 +570,9 @@ export default function PortalPage() {
     setCurrentUser(user);
     setWorkspaces(wsList);
     if (wsList.length > 0) {
-      const stillValid = wsList.some(
-        (w) => w.workspace_id === activeWorkspaceId
-      );
-      const target = stillValid ? activeWorkspaceId : wsList[0].workspace_id;
+      const preferredWsId = authService.getActiveWorkspaceId() || activeWorkspaceId;
+      const stillValid = wsList.some((w) => w.workspace_id === preferredWsId);
+      const target = stillValid ? preferredWsId : wsList[0].workspace_id;
       setActiveWorkspaceId(target);
       authService.setActiveWorkspaceId(target);
     } else {
@@ -582,10 +593,12 @@ export default function PortalPage() {
     setLastErrorsByDocId({});
     setTrackedOpIds([]);
     setOpBanner(null);
+    setEditingDoc(null);
+    setDetailDocId(null);
     sessionActiveOpsRef.current.clear();
     notifiedTerminalOpsRef.current.clear();
     latestEventsByOpIdRef.current.clear();
-    setAuthModalOpen(true);
+    openAuthModal("login");
   };
 
   const handleUploadSuccess = (handle: OperationHandle) => {
@@ -593,6 +606,25 @@ export default function PortalPage() {
       handle,
       `Tác vụ ${handle.op_id.slice(0, 8)} cho '${handle.doc_id}' đã được tiếp nhận, đang kiểm tra & index...`
     );
+  };
+
+  const handleEditSuccess = (handle: OperationHandle) => {
+    trackNewOperation(
+      handle,
+      `Đã lưu chỉnh sửa cho '${handle.doc_id}' (Tác vụ: ${handle.op_id.slice(0, 8)}). Đang cập nhật & index lại...`
+    );
+  };
+
+  const openEditModal = (
+    docId: string,
+    versions?: { activeVersion: number; latestVersion: number }
+  ) => {
+    const existing = documents.find((d) => d.doc_id === docId);
+    setEditingDoc({
+      docId,
+      activeVersion: versions?.activeVersion ?? existing?.active_version ?? 1,
+      latestVersion: versions?.latestVersion ?? existing?.latest_version ?? 1,
+    });
   };
 
   const handleReindex = async (docId: string) => {
@@ -856,6 +888,14 @@ export default function PortalPage() {
                     </select>
                     <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-mute" aria-hidden="true" />
                   </label>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openAuthModal("create_ws")}
+                    className="whitespace-nowrap"
+                  >
+                    + Tạo doanh nghiệp mới
+                  </Button>
                 </div>
               )}
 
@@ -867,7 +907,7 @@ export default function PortalPage() {
                   onNotify={(tone, message) => setOpBanner({ tone, message })}
                 />
               ) : (
-                <Button size="sm" onClick={() => setAuthModalOpen(true)}>
+                <Button size="sm" onClick={() => openAuthModal("login")}>
                   Đăng nhập
                 </Button>
               )}
@@ -907,7 +947,7 @@ export default function PortalPage() {
               title="Đăng nhập để vào cổng doanh nghiệp"
               hint="Đăng nhập hoặc đăng ký tài khoản chủ doanh nghiệp để quản lý không gian làm việc và khối tri thức."
               className="mx-auto max-w-lg py-16"
-              action={<Button onClick={() => setAuthModalOpen(true)}>Đăng nhập / Đăng ký doanh nghiệp</Button>}
+              action={<Button onClick={() => openAuthModal("login")}>Đăng nhập / Đăng ký doanh nghiệp</Button>}
             />
           ) : isForbiddenRole ? (
             <EmptyState
@@ -916,7 +956,7 @@ export default function PortalPage() {
               className="mx-auto max-w-lg py-16"
               action={
                 <div className="flex flex-wrap justify-center gap-3">
-                  <Button onClick={() => setAuthModalOpen(true)}>
+                  <Button onClick={() => openAuthModal("login")}>
                     Đăng nhập bằng tài khoản chủ doanh nghiệp
                   </Button>
                   <Link
@@ -933,7 +973,7 @@ export default function PortalPage() {
               title="Chưa có không gian làm việc nào"
               hint="Tạo không gian đầu tiên cho doanh nghiệp của bạn để bắt đầu tải tài liệu tri thức."
               className="mx-auto max-w-lg py-16"
-              action={<Button onClick={() => setAuthModalOpen(true)}>+ Tạo không gian mới</Button>}
+              action={<Button onClick={() => openAuthModal("create_ws")}>+ Tạo không gian mới</Button>}
             />
           ) : (
             <div
@@ -953,10 +993,6 @@ export default function PortalPage() {
 
               {activeTab === "kb" && (
                 <div className="space-y-4">
-                  <KnowledgeQueryPanel
-                    key={`query-${activeWorkspaceId}`}
-                    workspaceId={activeWorkspaceId}
-                  />
                   {/* Document list */}
                   <DocumentListView
                     documents={documents}
@@ -970,11 +1006,16 @@ export default function PortalPage() {
                     onReconcile={handleReconcile}
                     reconciling={reconciling}
                     onSelectDoc={(docId) => setDetailDocId(docId)}
+                    onEditDoc={openEditModal}
                     onUploadNewVersion={openReplaceUploadModal}
                     onReindexDoc={handleReindex}
                     onRetractDoc={handleRetract}
                     onDeleteDoc={handleDeleteDoc}
                     onCancelOperation={handleCancelOperation}
+                  />
+                  <KnowledgeQueryPanel
+                    key={`query-${activeWorkspaceId}`}
+                    workspaceId={activeWorkspaceId}
                   />
                 </div>
               )}
@@ -987,6 +1028,7 @@ export default function PortalPage() {
       <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
+        initialTab={authModalInitialTab}
         currentUser={currentUser}
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
@@ -1021,6 +1063,7 @@ export default function PortalPage() {
         workspaceId={activeWorkspaceId}
         docId={detailDocId}
         latestOp={detailDocId ? latestOpsByDocId[detailDocId] ?? null : null}
+        onEditClick={(docId, versions) => openEditModal(docId, versions)}
         onUploadNewVersionClick={(docId) => {
           setDetailDocId(null);
           openReplaceUploadModal(docId);
@@ -1028,6 +1071,18 @@ export default function PortalPage() {
         onReindexClick={handleReindex}
         onRollbackClick={handleRollback}
         onMetadataUpdated={fetchDocuments}
+      />
+
+      {/* Inline Document Editor Modal */}
+      <DocumentEditorModal
+        isOpen={Boolean(editingDoc)}
+        onClose={() => setEditingDoc(null)}
+        workspaceId={activeWorkspaceId}
+        docId={editingDoc?.docId ?? null}
+        activeVersion={editingDoc?.activeVersion ?? 1}
+        latestVersion={editingDoc?.latestVersion ?? 1}
+        ownerUsername={currentUser?.username || "owner"}
+        onSaveSuccess={handleEditSuccess}
       />
     </AuroraBackground>
   );

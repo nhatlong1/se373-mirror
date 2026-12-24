@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PortalPage from "./page";
 import { authService } from "@/services/authService";
@@ -29,6 +29,8 @@ vi.mock("@/services/portalKbService", () => ({
   portalKbService: {
     listDocuments: vi.fn(),
     getDocument: vi.fn(),
+    readVersionContent: vi.fn(),
+    editDocument: vi.fn(),
     subscribeWorkspaceEvents: vi.fn(),
     getOperation: vi.fn(),
     waitForOperation: vi.fn(),
@@ -257,5 +259,69 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
       await vi.advanceTimersByTimeAsync(2100);
     });
     expect(portalKbService.getOperation).toHaveBeenCalledWith("ws-1", "op_poll1234");
+  });
+
+  it("opens DocumentEditorModal from row menu, saves via editDocument, and tracks operation banner", async () => {
+    vi.mocked(portalKbService.readVersionContent).mockResolvedValue("# Old FAQ");
+    vi.mocked(portalKbService.editDocument).mockResolvedValue({
+      op_id: "op_edit9999",
+      kind: "ingest",
+      workspace_id: "ws-1",
+      doc_id: "faq.md",
+      status: "QUEUED",
+      submitted_at: "2026-01-01T00:01:00Z",
+    });
+
+    render(<PortalPage />);
+
+    const trigger = await screen.findByRole("button", { name: "Thao tác cho faq.md" });
+    fireEvent.click(trigger);
+
+    const editMenuItem = screen.getByRole("menuitem", { name: "Chỉnh sửa nội dung" });
+    fireEvent.click(editMenuItem);
+
+    const textarea = await screen.findByDisplayValue("# Old FAQ");
+    fireEvent.change(textarea, { target: { value: "# Updated FAQ" } });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Lưu thay đổi & Kích hoạt Index lại/i })
+    );
+
+    await waitFor(() => {
+      expect(portalKbService.editDocument).toHaveBeenCalledWith(
+        "ws-1",
+        "faq.md",
+        "# Updated FAQ"
+      );
+    });
+    expect(
+      await screen.findByText(/Đã lưu chỉnh sửa cho 'faq\.md'/)
+    ).toBeInTheDocument();
+  });
+
+  it("opens AuthModal directly on create_ws tab from header '+ Tạo doanh nghiệp mới' button and places DocumentListView before KnowledgeQueryPanel", async () => {
+    render(<PortalPage />);
+
+    const createWsBtn = await screen.findByRole("button", {
+      name: /\+ Tạo doanh nghiệp mới/i,
+    });
+
+    // Document toolbar/search appears before the collapsed "Thử hỏi trợ lý" panel
+    const searchInput = screen.getByLabelText("Tìm kiếm tài liệu theo tên");
+    const queryToggle = screen.getByRole("button", { name: /Thử hỏi trợ lý/i });
+    expect(queryToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      searchInput.compareDocumentPosition(queryToggle) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(createWsBtn);
+
+    expect(
+      screen.getByRole("tab", { name: "+ Tạo Workspace" })
+    ).toHaveAttribute("aria-selected", "true");
+    expect(
+      screen.getByLabelText(/Tên Doanh nghiệp \/ Cửa hàng \*/i)
+    ).toBeInTheDocument();
   });
 });
