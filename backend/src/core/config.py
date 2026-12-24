@@ -24,7 +24,6 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import dotenv
 import yaml
@@ -37,6 +36,7 @@ from pydantic import (
 )
 
 from core.base_schema import BaseSchema
+from core.url_validation import validate_outbound_url
 
 dotenv.load_dotenv()
 
@@ -514,24 +514,11 @@ class ConfigError(ValueError):
 def validate_business_api_url(value: str | None) -> str | None:
     """Normalise a business's Business API base address (contract v1); None when unset or blank.
 
-    Only an absolute http(s) address with a host and no embedded credentials is accepted; a trailing "/" is
-    dropped so `f"{url}/{endpoint}"` never ends up with a double slash. Parsed with urllib (no regex).
+    Only an absolute http(s) address with a public host and no embedded credentials is accepted
+    (unless ALLOW_PRIVATE_BUSINESS_API_URLS=true outside production); a trailing "/" is dropped
+    so `f"{url}/{endpoint}"` never ends up with a double slash. Parsed with urllib (no regex).
     """
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    if any(ch.isspace() for ch in cleaned):
-        raise ValueError("business_api_url must not contain whitespace")
-    parsed = urlparse(cleaned)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("business_api_url must start with http:// or https://")
-    if not parsed.netloc:
-        raise ValueError("business_api_url must include a host, e.g. https://api.example.com")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("business_api_url must not embed a username or password")
-    return cleaned.rstrip("/")
+    return validate_outbound_url(value, resolve_dns=True, require_dns=False)
 
 
 def seal_secret(value: str) -> str:
