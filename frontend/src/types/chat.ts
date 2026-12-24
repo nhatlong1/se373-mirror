@@ -75,6 +75,12 @@ export interface ChatMessage {
   text: string;
   /** Thời điểm dạng ISO 8601; component tự đổi sang kiểu "14:05" khi hiển thị */
   timestamp: string;
+  /** Trạng thái gửi tin nhắn của khách: đang gửi, đã gửi, hoặc lỗi */
+  status?: "sending" | "sent" | "error";
+  /** Phân loại tin nhắn hệ thống: thông tin trung tính hoặc thông báo lỗi */
+  variant?: "info" | "error";
+  /** ID tin nhắn người dùng liên kết (dùng để ghép cặp thông báo lỗi khi bấm thử lại) */
+  relatedMessageId?: string;
   /** Danh sách nguồn tài liệu được trích dẫn cho câu trả lời */
   citations?: ChatCitation[];
   /** True khi tin nhắn này đang chờ khách bấm nút Đồng ý / Không đồng ý */

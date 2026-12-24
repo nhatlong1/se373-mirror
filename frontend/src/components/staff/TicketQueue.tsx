@@ -1,5 +1,5 @@
 "use client";
-import { ChevronDown, RefreshCw, Search } from "lucide-react";
+import { AlertTriangle, ChevronDown, RefreshCw, Search } from "lucide-react";
 
 import React, { useMemo, useRef } from "react";
 import {
@@ -9,10 +9,11 @@ import {
   TicketPriority,
   TicketStatus,
 } from "@/types/staffTicket";
-import { SEARCH_SHORTCUT_LABEL } from "@/config/constants";
+import { SEARCH_SHORTCUT_LABEL, STAFF_UI_TEXT } from "@/config/constants";
 import { Badge } from "@/components/ui/Badge";
-import { iconTargetClasses } from "@/components/ui/Button";
+import { iconTargetClasses, MIN_TARGET_SIZE_CLASSES } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { LiveBanner } from "@/components/ui/LiveBanner";
 import { SkeletonLine } from "@/components/ui/Skeleton";
 import { SrLiveRegion } from "@/components/ui/SrLiveRegion";
 import { cn } from "@/utils";
@@ -31,6 +32,7 @@ interface TicketQueueProps {
   counts?: Partial<Record<TicketStatus, number>>;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   onRefresh?: () => void;
+  errorMessage?: string | null;
 }
 
 const STATUS_TABS: Array<{ id: TicketStatus | null; label: string }> = [
@@ -97,6 +99,7 @@ export function TicketQueue({
   counts = {},
   searchInputRef,
   onRefresh,
+  errorMessage,
 }: TicketQueueProps) {
   const sortedTickets = useMemo(
     () => [...tickets].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
@@ -290,6 +293,39 @@ export function TicketQueue({
               </div>
             ))}
           </div>
+        ) : tickets.length === 0 && errorMessage ? (
+          <div className="px-4 py-6">
+            <LiveBanner tone="error" className="space-y-3 p-4">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-[13px] font-semibold leading-snug">
+                    {STAFF_UI_TEXT.QUEUE_ERROR_TITLE}
+                  </p>
+                  <p className="break-words text-[12px] leading-relaxed opacity-90">
+                    {errorMessage}
+                  </p>
+                </div>
+              </div>
+              {onRefresh && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={onRefresh}
+                    disabled={isLoading}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-status-urgent/35 bg-surface px-3 text-[12px] font-medium text-status-urgent motion-safe:transition-colors motion-safe:duration-150 hover:bg-status-urgent/10 disabled:cursor-wait disabled:opacity-50 bizcare-focus"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                    {STAFF_UI_TEXT.QUEUE_RETRY}
+                  </button>
+                </div>
+              )}
+            </LiveBanner>
+          </div>
         ) : tickets.length === 0 ? (
           <EmptyState
             title="Không tìm thấy ticket nào phù hợp với bộ lọc."
@@ -307,7 +343,38 @@ export function TicketQueue({
             }
           />
         ) : (
-          <ul aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
+          <>
+            {errorMessage && (
+              <div className="border-b border-edgeHair px-3.5 py-2.5">
+                <LiveBanner
+                  tone="error"
+                  className="flex items-start justify-between gap-2.5 px-3 py-2 text-[12px]"
+                >
+                  <div className="flex min-w-0 items-start gap-2">
+                    <AlertTriangle
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                    <p className="min-w-0 break-words leading-snug">{errorMessage}</p>
+                  </div>
+                  {onRefresh && (
+                    <button
+                      type="button"
+                      onClick={onRefresh}
+                      disabled={isLoading}
+                      className={cn(
+                        "inline-flex shrink-0 cursor-pointer items-center rounded px-1.5 py-0.5 text-[12px] font-semibold underline underline-offset-2 motion-safe:transition-opacity motion-safe:duration-150 hover:opacity-80 disabled:cursor-wait disabled:opacity-50 bizcare-focus",
+                        MIN_TARGET_SIZE_CLASSES
+                      )}
+                    >
+                      {STAFF_UI_TEXT.QUEUE_RETRY}
+                    </button>
+                  )}
+                </LiveBanner>
+              </div>
+            )}
+            <ul aria-label="Danh sách ticket" className="divide-y divide-edgeHair">
             {sortedTickets.map((t, index) => {
               const isSelected = selectedTicketId === t.ticket_id;
               const showPriorityBadge = t.priority === "urgent" || t.priority === "high";
@@ -390,7 +457,8 @@ export function TicketQueue({
                 </li>
               );
             })}
-          </ul>
+            </ul>
+          </>
         )}
       </div>
     </section>

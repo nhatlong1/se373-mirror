@@ -224,4 +224,64 @@ describe("TicketQueue", () => {
     expect(document.activeElement).toBe(buttons[0]);
     expect(onSelectTicket).toHaveBeenLastCalledWith("TK-1");
   });
+
+  it("renders a persistent inline error panel with Retry instead of EmptyState when empty and errorMessage is set", () => {
+    const onRefresh = vi.fn();
+    render(
+      <TicketQueue
+        tickets={[]}
+        selectedTicketId={null}
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+        onRefresh={onRefresh}
+        errorMessage="Mất kết nối tới máy chủ ticket"
+      />
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Không thể tải danh sách ticket");
+    expect(alert).toHaveTextContent("Mất kết nối tới máy chủ ticket");
+    expect(
+      screen.queryByText("Không tìm thấy ticket nào phù hợp với bộ lọc.")
+    ).not.toBeInTheDocument();
+
+    const retryButton = within(alert).getByRole("button", { name: "Thử lại" });
+    fireEvent.click(retryButton);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders an inline error banner with Retry above stale ticket rows when tickets remain visible", () => {
+    const onRefresh = vi.fn();
+    render(
+      <TicketQueue
+        tickets={tickets}
+        selectedTicketId="TK-1"
+        onSelectTicket={vi.fn()}
+        statusFilter={null}
+        onStatusFilterChange={vi.fn()}
+        priorityFilter={null}
+        onPriorityFilterChange={vi.fn()}
+        searchTerm=""
+        onSearchChange={vi.fn()}
+        isLoading={false}
+        onRefresh={onRefresh}
+        errorMessage="Không thể làm mới danh sách"
+      />
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Không thể làm mới danh sách");
+    expect(screen.getByRole("list", { name: "Danh sách ticket" })).toBeInTheDocument();
+    expect(screen.getByText("Hoa bị dập")).toBeInTheDocument();
+
+    const retryButton = within(alert).getByRole("button", { name: "Thử lại" });
+    fireEvent.click(retryButton);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
 });

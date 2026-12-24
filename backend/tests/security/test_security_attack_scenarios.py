@@ -880,7 +880,7 @@ def test_attack_forged_webhook_branch_matrix(
         ),
     }
     for label, (headers, expected_log) in branches.items():
-        with caplog.at_level(logging.WARNING, logger="bizcare.api.webhook"):
+        with caplog.at_level(logging.WARNING, logger="api.v1.endpoints.webhook"):
             caplog.clear()
             resp = client.post(path, content=raw_payload, headers=headers)
         assert resp.status_code == 403, label

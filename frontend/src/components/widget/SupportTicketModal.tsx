@@ -12,12 +12,18 @@ interface SupportTicketModalProps {
   onClose: () => void;
   workspaceId: string;
   sessionId: string;
+  summaryPlaceholder?: string;
   onTicketCreated: (ticketId: string, phone: string, summary: string) => void;
 }
+
+const DEFAULT_SUMMARY_PLACEHOLDER = "VD: Cần hỗ trợ về đơn hàng, lịch hẹn hoặc dịch vụ...";
+const VALID_PHONE_LENGTHS = [10, 11];
+const SUMMARY_MIN_CHARS = 5;
 
 const CATEGORIES = [
   { value: "order_problem", label: "Vấn đề đơn hàng / Sản phẩm" },
   { value: "service_problem", label: "Chất lượng dịch vụ / Nhân viên" },
+  { value: "health_safety", label: "Sức khỏe & An toàn (Khẩn cấp)" },
   { value: "refund_return", label: "Yêu cầu đổi trả / Hoàn tiền" },
   { value: "booking_change", label: "Đặt lịch / Thay đổi lịch hẹn" },
   { value: "billing", label: "Thanh toán / Hóa đơn" },
@@ -34,6 +40,7 @@ export function SupportTicketModal({
   onClose,
   workspaceId,
   sessionId,
+  summaryPlaceholder,
   onTicketCreated,
 }: SupportTicketModalProps) {
   const [phone, setPhone] = useState("");
@@ -69,14 +76,19 @@ export function SupportTicketModal({
     }
     const cleanPhone = digits.join("");
 
-    if (cleanPhone.length !== 10 || !cleanPhone.startsWith("0")) {
-      setError("Số điện thoại chưa hợp lệ. Anh/chị nhập giúp em số 10 chữ số bắt đầu bằng 0 nhé.");
+    if (!VALID_PHONE_LENGTHS.includes(cleanPhone.length) || !cleanPhone.startsWith("0")) {
+      setError(
+        "Số điện thoại chưa hợp lệ. Anh/chị nhập giúp em số 10 hoặc 11 chữ số bắt đầu bằng 0 nhé."
+      );
       setInvalidField("phone");
       return;
     }
 
-    if (!summary.trim()) {
-      setError("Anh/chị mô tả ngắn gọn vấn đề để nhân viên nắm được trước khi liên hệ.");
+    const trimmedSummary = summary.trim();
+    if (trimmedSummary.length < SUMMARY_MIN_CHARS) {
+      setError(
+        `Anh/chị mô tả ngắn gọn vấn đề (tối thiểu ${SUMMARY_MIN_CHARS} ký tự) để nhân viên nắm được trước khi liên hệ.`
+      );
       setInvalidField("summary");
       return;
     }
@@ -88,12 +100,12 @@ export function SupportTicketModal({
         session_id: sessionId,
         phone: cleanPhone,
         customer_name: customerName.trim() || undefined,
-        summary: summary.trim(),
+        summary: trimmedSummary,
         details: details.trim() || undefined,
         category,
       });
 
-      onTicketCreated(res.ticket_id, cleanPhone, summary.trim());
+      onTicketCreated(res.ticket_id, cleanPhone, trimmedSummary);
       onClose();
       setPhone("");
       setCustomerName("");
@@ -212,7 +224,7 @@ export function SupportTicketModal({
                   setError(null);
                 }
               }}
-              placeholder="VD: Hoa giao trễ giờ, cần đổi mẫu gấp..."
+              placeholder={summaryPlaceholder?.trim() || DEFAULT_SUMMARY_PLACEHOLDER}
               className={FIELD_CLASS}
               aria-invalid={invalidField === "summary" ? true : undefined}
               aria-describedby={invalidField === "summary" && error ? errorId : undefined}

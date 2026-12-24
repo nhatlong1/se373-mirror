@@ -197,6 +197,9 @@ FILLER = frozenset(
         "nhieu",
     ]
 )
+# Từ đệm chỉ được phép xuất hiện trong câu từ chối ("khoan đã", "thôi không huỷ nữa").
+# Tách riêng khỏi FILLER để tránh nhầm "da" (dạ/đã) trong nhánh xác nhận không dấu.
+REJECT_FILLER = frozenset(["đã", "da", "nữa", "nua"])
 
 
 def _hits(text: str, phrases: tuple[str, ...]) -> list[str]:
@@ -232,13 +235,23 @@ def classify_confirmation(message: str, action: str) -> Verdict:
     if "?" in message:
         return "unclear"
 
+    tokens = text.split()
     confirm_words = _hits(text_for_confirm, confirm_phrases) if text_for_confirm else []
     if _hits(text, reject_phrases):
         # "thôi không huỷ nữa": động từ nằm trong câu phủ định nên không tính là đồng ý.
-        return "unclear" if confirm_words else "reject"
+        if confirm_words:
+            return "unclear"
+        reject_verbs = verbs if action else tuple(v for vs in ACTION_VERBS.values() for v in vs)
+        reject_allowed = (
+            FILLER
+            | REJECT_FILLER
+            | {word for phrase in reject_phrases + negated_confirms + reject_verbs for word in phrase.split()}
+        )
+        if len(tokens) > MAX_CONFIRM_WORDS or any(t not in reject_allowed for t in tokens):
+            return "unclear"
+        return "reject"
     if not (confirm_words or _hits(text, verbs)):
         return "unclear"
-    tokens = text.split()
     allowed = FILLER | {word for phrase in confirm_phrases + verbs for word in phrase.split()}
     if len(tokens) > MAX_CONFIRM_WORDS or any(t not in allowed for t in tokens):
         return "unclear"
@@ -498,6 +511,7 @@ DECIDED_STATUS: dict[str, ActionStatus] = {
     "confirm": "confirmed",
     "reject": "rejected",
     "expired": "expired",
+    "superseded": "superseded",
 }
 
 
@@ -639,6 +653,28 @@ class ConfirmationGate:
             self._resume(ctx, "expired", callbacks=callbacks)
             return None
         return PendingWrite(action, request["args"], request["summary"])
+
+    def disarm(
+        self,
+        ctx: TurnContext,
+        *,
+        reason: str = "",
+        callbacks: Any = None,
+    ) -> PendingAction | None:
+        """Close any paused proposal without executing it, recording status='superseded' in the trace store."""
+        paused = self._paused(ctx)
+        if paused is None:
+            return None
+        action, _ = paused
+        resume_ctx = TurnContext(
+            workspace_id=ctx.workspace_id,
+            conversation_id=ctx.conversation_id,
+            turn_id=ctx.turn_id,
+            customer_message=reason or ctx.customer_message,
+            run_id=ctx.run_id,
+        )
+        self._resume(resume_ctx, "superseded", callbacks=callbacks)
+        return self.store.get(action.action_id)
 
     def propose(
         self,

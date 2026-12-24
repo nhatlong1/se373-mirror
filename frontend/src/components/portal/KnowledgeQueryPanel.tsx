@@ -102,7 +102,7 @@ export function KnowledgeQueryPanel({ workspaceId }: { workspaceId: string }) {
         className="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-left transition-colors hover:bg-surface-subtle/60 bizcare-focus-inset"
       >
         <Search className="h-4 w-4 shrink-0 text-accent-ink" strokeWidth={1.8} aria-hidden="true" />
-        <span className="text-sm font-semibold text-ink">Kiểm thử truy xuất</span>
+        <span className="text-sm font-semibold text-ink">Thử hỏi trợ lý</span>
         <span className="hidden text-[11px] text-ink-mute sm:inline">
           Chạy thử Retrieval để xem AI sẽ lấy đoạn tài liệu nào
         </span>

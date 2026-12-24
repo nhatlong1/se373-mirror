@@ -220,7 +220,7 @@ def test_ev09_staff_reply_masks_identifiers_but_keeps_dates(ticket_tools, ticket
 @pytest.mark.parametrize("target", ["closed", "resolved"])
 def test_ev04_agent_cannot_close_or_resolve(ticket_tools, ticket_service, caplog, target):
     ticket_id = created_id(ticket_tools["create_ticket"].invoke(wrong_color()))
-    with caplog.at_level(logging.WARNING, logger="bizcare.tickets"):
+    with caplog.at_level(logging.WARNING, logger="tools.ticket_service"):
         result = ticket_tools["update_ticket"].invoke({"ticket_id": ticket_id, "phone": PHONE, "status": target})
 
     assert result["status"] == "not_allowed"
