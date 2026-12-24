@@ -33,6 +33,7 @@ from core.base_schema import BaseSchema
 from core.config import ConfigError, require_configured_workspace
 from core.exceptions import AppException, BadRequestError, ForbiddenError
 from memory.thread import assert_tenant_access, build_thread_id
+from observability.middleware import supports_kwarg
 from schemas.ticket import (
     Category,
     Channel,
@@ -294,14 +295,35 @@ async def stream_chat_message(
             ("status", {"stage": stage, "message": message}),
         )
 
+    def push_part(part: dict[str, Any]) -> None:
+        text = str(part.get("text") or "").strip()
+        if not text:
+            return
+        citations = [c.model_dump(mode="json") for c in _to_chat_citations(part.get("citations"))]
+        loop.call_soon_threadsafe(
+            queue.put_nowait,
+            (
+                "part",
+                {
+                    "index": int(part.get("index", 0)),
+                    "handler": str(part.get("handler") or ""),
+                    "text": text,
+                    "citations": citations,
+                },
+            ),
+        )
+
     def run_turn() -> None:
         try:
-            result = orchestrator.handle(
-                message=payload.message,
-                session_id=session_id,
-                run_id=run_id,
-                on_status=push_status,
-            )
+            handle_kwargs: dict[str, Any] = {
+                "message": payload.message,
+                "session_id": session_id,
+                "run_id": run_id,
+                "on_status": push_status,
+            }
+            if supports_kwarg(orchestrator.handle, "on_part"):
+                handle_kwargs["on_part"] = push_part
+            result = orchestrator.handle(**handle_kwargs)
             response = _build_chat_response(result, thread_id)
             loop.call_soon_threadsafe(
                 queue.put_nowait,

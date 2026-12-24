@@ -798,6 +798,8 @@ class BizCareOrchestrator:
         self._node_log: dict[str, list[dict[str, Any]]] = {}
         # Optional per-run status callback (stage, label) used by SSE streaming.
         self._progress_callbacks: dict[str, Callable[[str, str], None]] = {}
+        # Optional per-run partial-reply callback used by SSE streaming on sequential multi-intent turns.
+        self._part_callbacks: dict[str, Callable[[dict[str, Any]], None]] = {}
         self.graph = self._build()
 
     # ------------------------------------------------------------------ lazy parts (cần LLM)
@@ -949,6 +951,7 @@ class BizCareOrchestrator:
         session_id: str,
         run_id: str | None = None,
         on_status: Callable[[str, str], None] | None = None,
+        on_part: Callable[[dict[str, Any]], None] | None = None,
     ) -> TurnResult:
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
         started = time.perf_counter()
@@ -958,6 +961,8 @@ class BizCareOrchestrator:
         self._inputs[run_id] = {"message": message, "history": []}
         if on_status is not None:
             self._progress_callbacks[run_id] = on_status
+        if on_part is not None:
+            self._part_callbacks[run_id] = on_part
         try:
             state: TurnState = self.graph.invoke(
                 {
@@ -971,6 +976,7 @@ class BizCareOrchestrator:
             )
         finally:
             self._progress_callbacks.pop(run_id, None)
+            self._part_callbacks.pop(run_id, None)
             run_inputs = self._inputs.pop(run_id, {})
             history_turns = len(run_inputs.get("history") or [])
             routing = list(run_inputs.get("routing") or [])
@@ -1563,6 +1569,83 @@ class BizCareOrchestrator:
     def _short_chitchat(is_first: bool) -> str:
         return "Dạ em chào anh/chị ạ!" if is_first else "Dạ rất vui được hỗ trợ anh/chị ạ!"
 
+    def _emit_progress(self, run_id: str, stage: str, label: str | None = None) -> None:
+        cb = self._progress_callbacks.get(run_id)
+        resolved = label if label is not None else NODE_STATUS_LABELS.get(stage)
+        if cb is None or resolved is None:
+            return
+        try:
+            cb(stage, resolved)
+        except Exception:  # noqa: BLE001 - progress emission must never fail a turn
+            logger.debug("Progress callback failed on stage %s", stage, exc_info=True)
+
+    def _branch_passes_partial_gate(
+        self,
+        state: TurnState,
+        text: str,
+        *,
+        intent: dict[str, Any],
+        review_triggers: frozenset[str] | None,
+        rag_chunks: list[Any] | None = None,
+        tool_outputs: list[Any] | None = None,
+        verified_info: dict[str, Any] | None = None,
+        ungrounded_facts: list[str] | None = None,
+        awaiting_confirmation: bool = False,
+        no_info: bool = False,
+        config: RunnableConfig | None = None,
+    ) -> bool:
+        """Verify a completed multi-intent branch passes staff-review and UC-08 gates before eager streaming."""
+        branch_ungrounded = list(ungrounded_facts or [])
+        if branch_ungrounded and not awaiting_confirmation:
+            inp = self._input(state)
+            customer_texts = [inp["message"]] + [
+                (
+                    str(m.get("content") or "")
+                    if isinstance(m, dict) and str(m.get("role") or "").lower() in ("user", "customer", "human")
+                    else (m if isinstance(m, str) else "")
+                )
+                for m in (inp.get("history") or [])
+            ]
+            branch_ungrounded = find_ungrounded_facts(
+                text,
+                grounding_evidence(
+                    self.workspace_id,
+                    tool_outputs or [],
+                    rag_chunks=rag_chunks or [],
+                    verified_info=verified_info,
+                ),
+                customer_text="\n".join(t for t in customer_texts if t),
+            )
+        if review_reason(
+            intent,
+            ungrounded_facts=branch_ungrounded,
+            awaiting_confirmation=awaiting_confirmation,
+            triggers=review_triggers,
+        ):
+            return False
+
+        if not self.enable_reviewer:
+            return True
+
+        inp = self._input(state)
+        ctx = ReviewContext(
+            workspace_id=self.workspace_id,
+            session_id=state["session_id"],
+            customer_message=inp["message"],
+            draft=text,
+            rag_chunks=list(rag_chunks or []),
+            tool_outputs=list(tool_outputs or []),
+            verified_info=dict(verified_info or {}),
+            conversation_history=list(inp.get("history") or []),
+            no_info=no_info,
+        )
+        try:
+            review = self.reviewer.review_context(ctx)
+        except Exception:  # noqa: BLE001 - fail closed so unreviewed text is never streamed
+            logger.debug("Branch-scoped UC-08 partial check failed", exc_info=True)
+            return False
+        return review.verdict == "approve"
+
     def _multi_intent(self, state: TurnState, *, config: RunnableConfig | None = None) -> dict[str, Any]:
         """Run multi-group plans sequentially in plan order, calling each group at most once."""
         inp = self._input(state)
@@ -1573,6 +1656,53 @@ class BizCareOrchestrator:
         groups = _group_plan(plan, catalog)
         has_uc02 = any(g == GROUP_UC02 for g, _ in groups)
         verified = _verified_entities(self.memory.load_state(state["session_id"]).verified_info)
+
+        part_cb = self._part_callbacks.get(state["run_id"])
+        review_triggers = self._review_triggers() if part_cb is not None else None
+        partial_suppressed = bool(review_reason(intent, triggers=review_triggers)) if part_cb is not None else True
+        emitted_part_index = 0
+
+        def emit_part(
+            text: str,
+            *,
+            handler_label: str,
+            citations: list[dict[str, Any]] | None = None,
+            rag_chunks: list[Any] | None = None,
+            tool_outputs: list[Any] | None = None,
+            verified_info: dict[str, Any] | None = None,
+            ungrounded_facts: list[str] | None = None,
+            awaiting_confirmation: bool = False,
+            no_info: bool = False,
+        ) -> None:
+            nonlocal emitted_part_index
+            cleaned = (text or "").strip()
+            if part_cb is None or partial_suppressed or not cleaned:
+                return
+            if not self._branch_passes_partial_gate(
+                state,
+                cleaned,
+                intent=intent,
+                review_triggers=review_triggers,
+                rag_chunks=rag_chunks,
+                tool_outputs=tool_outputs,
+                verified_info=verified_info,
+                ungrounded_facts=ungrounded_facts,
+                awaiting_confirmation=awaiting_confirmation,
+                no_info=no_info,
+                config=child_config,
+            ):
+                return
+            payload: dict[str, Any] = {
+                "index": emitted_part_index,
+                "handler": handler_label,
+                "text": cleaned,
+                "citations": list(citations or []),
+            }
+            emitted_part_index += 1
+            try:
+                part_cb(payload)
+            except Exception:  # noqa: BLE001 - partial emission must never fail a turn
+                logger.debug("Partial callback failed for handler %s", handler_label, exc_info=True)
 
         parts: list[str] = []
         details: dict[str, Any] = {}
@@ -1586,11 +1716,14 @@ class BizCareOrchestrator:
 
         for idx, (group, steps) in enumerate(groups):
             if group == GROUP_CHITCHAT:
-                parts.append(self._short_chitchat(is_first=(idx == 0)))
+                chitchat_reply = self._short_chitchat(is_first=(idx == 0))
+                parts.append(chitchat_reply)
                 groups_executed.append(GROUP_CHITCHAT)
+                emit_part(chitchat_reply, handler_label="uc01")
                 continue
 
             if group == GROUP_UC02:
+                self._emit_progress(state["run_id"], "uc02")
                 faq_kwargs: dict[str, Any] = {}
                 if child_config is not None and supports_kwarg(self.faq.answer, "config"):
                     faq_kwargs["config"] = child_config
@@ -1602,6 +1735,14 @@ class BizCareOrchestrator:
                 details["rag"] = ans.meta
                 uc02_ran = True
                 groups_executed.append(GROUP_UC02)
+                if ans.reply:
+                    emit_part(
+                        ans.reply,
+                        handler_label="uc02",
+                        citations=ans.citations,
+                        rag_chunks=_rag_evidence({"rag": ans.meta, "citations": ans.citations}),
+                        no_info=bool((ans.meta or {}).get("no_info", False)),
+                    )
                 continue
 
             skipped_steps = _skipped_steps(steps)
@@ -1620,6 +1761,7 @@ class BizCareOrchestrator:
             only_moved = bool(moved) and len(moved) == len(supported_steps)
 
             if ready_steps:
+                self._emit_progress(state["run_id"], "uc03")
                 first_blocked = blocked_steps[0] if blocked_steps else None
                 blocked_obj = first_blocked[0] if first_blocked is not None else None
                 active_steps = [s for s in supported_steps if any(s is r for r in ready_steps) or s is blocked_obj]
@@ -1650,10 +1792,15 @@ class BizCareOrchestrator:
                     )
                 except WorkspaceUnavailable as exc:
                     logger.warning("UC-03 degraded for %s: %s", self.workspace_id, exc)
+                    degraded_parts: list[str] = []
                     unsupported = [s for s in skipped_steps if s.get("reason") == UNSUPPORTED]
                     if unsupported:
-                        parts.append(self._skipped_reply(unsupported))
-                    parts.append(self._maintenance_reply())
+                        skipped_text = self._skipped_reply(unsupported)
+                        parts.append(skipped_text)
+                        degraded_parts.append(skipped_text)
+                    maintenance_text = self._maintenance_reply()
+                    parts.append(maintenance_text)
+                    degraded_parts.append(maintenance_text)
                     details.update(
                         {
                             "tool_calls_count": 0,
@@ -1662,8 +1809,10 @@ class BizCareOrchestrator:
                         }
                     )
                     uc03_degraded = True
+                    emit_part(_join_multi_parts(degraded_parts), handler_label="uc03")
                 else:
                     uc03_raw_reply = str(out.get("reply") or "")
+                    kept_uc03_reply = bool(uc03_raw_reply)
                     if uc03_raw_reply:
                         parts.append(uc03_raw_reply)
                     awaiting = bool(
@@ -1686,22 +1835,54 @@ class BizCareOrchestrator:
                         details["append_confirmation_reminder"] = True
                     uc03_ran = True
                     groups_executed.append(GROUP_UC03)
+                    fallback_ans: FaqAnswer | None = None
                     if moved and not awaiting and not _found_items(out.get("tool_outputs")):
                         if only_moved and uc03_raw_reply and parts and parts[-1] == uc03_raw_reply:
                             parts.pop()
+                            kept_uc03_reply = False
                         if not has_uc02:
                             # Same rule as _uc03: the catalog found nothing, the knowledge base answers the price part.
-                            ans = self._catalog_answer(state, config=child_config)
-                            if ans.reply:
-                                parts.append(ans.reply)
-                            details.update(self._kb_details(ans))
+                            self._emit_progress(state["run_id"], "uc02")
+                            fallback_ans = self._catalog_answer(state, config=child_config)
+                            if fallback_ans.reply:
+                                parts.append(fallback_ans.reply)
+                            details.update(self._kb_details(fallback_ans))
                             uc02_ran = True
                             groups_executed.append(GROUP_UC02)
+                    after_uc03_text = ""
                     if skipped_steps:  # after UC-03's answer, unless it already said so
-                        parts.append(self._after_uc03(uc03_raw_reply, skipped_steps))
+                        after_uc03_text = self._after_uc03(uc03_raw_reply, skipped_steps)
+                        parts.append(after_uc03_text)
+
+                    # Emit completed branch part(s) only after catalog fallback has resolved.
+                    if kept_uc03_reply:
+                        uc03_part_text = _join_multi_parts(
+                            [p for p in (uc03_raw_reply, after_uc03_text if fallback_ans is None else "") if p]
+                        )
+                        emit_part(
+                            uc03_part_text,
+                            handler_label="uc03",
+                            tool_outputs=details.get("tool_outputs") or [],
+                            verified_info=details.get("verified_info") or {},
+                            ungrounded_facts=details.get("ungrounded_facts") or [],
+                            awaiting_confirmation=awaiting,
+                        )
+                    if fallback_ans is not None and fallback_ans.reply:
+                        fallback_part_text = _join_multi_parts([p for p in (fallback_ans.reply, after_uc03_text) if p])
+                        emit_part(
+                            fallback_part_text,
+                            handler_label="uc02",
+                            citations=fallback_ans.citations,
+                            rag_chunks=_rag_evidence({"rag": fallback_ans.meta, "citations": fallback_ans.citations}),
+                            no_info=bool((fallback_ans.meta or {}).get("no_info", False)),
+                        )
+                    elif not kept_uc03_reply and after_uc03_text:
+                        emit_part(after_uc03_text, handler_label="uc01")
             else:
                 if skipped_steps:  # UC-03 does not run for this group: the fixed reply covers them
-                    parts.append(self._skipped_reply(skipped_steps))
+                    skipped_text = self._skipped_reply(skipped_steps)
+                    parts.append(skipped_text)
+                    emit_part(skipped_text, handler_label="uc01")
                 if blocked_steps and deferred_clarify is None:
                     deferred_clarify = blocked_steps[0]
 

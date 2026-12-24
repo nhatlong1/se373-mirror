@@ -10,6 +10,7 @@ import {
   getWidgetSession,
   sendApiChatMessage,
   setWidgetSession,
+  ChatStreamPart,
   ChatStreamStatus,
 } from "./apiChatClient";
 
@@ -60,6 +61,50 @@ describe("sendApiChatMessage (SSE streaming)", () => {
       { stage: "uc02", message: "Đang tra cứu tài liệu và chính sách" },
     ]);
     expect(result.reply).toBe("Mở cửa 07:00-21:00");
+  });
+
+  it("parses SSE part events across chunk boundaries and invokes onPartial before done", async () => {
+    const sseChunks = [
+      'event: status\ndata: {"stage":"uc02","message":"Đang tra cứu tài liệu"}\n\n',
+      'event: pa',
+      'rt\ndata: {"index":0,"handler":"uc02","text":"Tiệm có hoa tulip vàng ạ.","citations":[{"index":1,"doc_id":"san-pham.md","title":"Danh mục hoa"}]}\n\n',
+      'event: part\ndata: {"index":1,"handler":"uc03","text":"Đơn MM10002 đang giao ạ.","citations":[]}\n\n',
+      'event: done\ndata: {"reply":"Tiệm có hoa tulip vàng ạ.\\n\\nĐơn MM10002 đang giao ạ.","timestamp":"2026-12-07T00:00:00Z","run_id":"run-part-1","handler":"uc03","citations":[{"index":1,"doc_id":"san-pham.md","title":"Danh mục hoa"}]}\n\n',
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(makeSseStream(sseChunks), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+    );
+
+    const parts: ChatStreamPart[] = [];
+    const result = await sendApiChatMessage(
+      { workspace_id: "moc-mien-florist", session_id: "s-part", message: "Hỏi giá và đơn" },
+      undefined,
+      undefined,
+      (p) => parts.push(p)
+    );
+
+    expect(parts).toEqual([
+      {
+        index: 0,
+        handler: "uc02",
+        text: "Tiệm có hoa tulip vàng ạ.",
+        citations: [{ index: 1, doc_id: "san-pham.md", title: "Danh mục hoa" }],
+      },
+      {
+        index: 1,
+        handler: "uc03",
+        text: "Đơn MM10002 đang giao ạ.",
+        citations: [],
+      },
+    ]);
+    expect(result.reply).toBe("Tiệm có hoa tulip vàng ạ.\n\nĐơn MM10002 đang giao ạ.");
   });
 
   it("falls back to /api/chat/message when stream endpoint returns 404", async () => {

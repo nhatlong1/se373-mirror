@@ -1,4 +1,5 @@
 import {
+  ChatCitation,
   ChatRequestPayload,
   ChatResponsePayload,
   ChatUpdate,
@@ -196,6 +197,15 @@ export interface ChatStreamStatus {
 
 export type ChatStatusCallback = (status: ChatStreamStatus) => void;
 
+export interface ChatStreamPart {
+  index: number;
+  handler: string;
+  text: string;
+  citations?: ChatCitation[];
+}
+
+export type ChatPartialCallback = (part: ChatStreamPart) => void;
+
 /** Phản hồi phải có `reply` là chuỗi; sai định dạng thì coi là lỗi thay vì hiện bong bóng rỗng */
 function isChatResponse(data: unknown): data is ChatResponsePayload {
   return (
@@ -297,7 +307,8 @@ async function sendLegacyChatMessage(
 export async function sendApiChatMessage(
   payload: ChatRequestPayload,
   signal?: AbortSignal,
-  onStatus?: ChatStatusCallback
+  onStatus?: ChatStatusCallback,
+  onPartial?: ChatPartialCallback
 ): Promise<ChatResponsePayload> {
   const endpoint = `${ENV.API_BASE_URL}/api/chat/message/stream`;
   const controller = new AbortController();
@@ -391,6 +402,22 @@ export async function sendApiChatMessage(
           onStatus?.({
             stage: typeof record.stage === "string" ? record.stage : "",
             message: record.message.trim(),
+          });
+        }
+        return;
+      }
+
+      if (frame.event === "part" && typeof parsed === "object" && parsed !== null) {
+        const record = parsed as Record<string, unknown>;
+        if (typeof record.text === "string" && record.text.trim()) {
+          const citations = Array.isArray(record.citations)
+            ? (record.citations as ChatCitation[])
+            : undefined;
+          onPartial?.({
+            index: typeof record.index === "number" ? record.index : 0,
+            handler: typeof record.handler === "string" ? record.handler : "",
+            text: record.text.trim(),
+            citations,
           });
         }
         return;

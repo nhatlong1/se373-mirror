@@ -2,7 +2,7 @@
 
 import { useMutation, UseMutationOptions } from "@tanstack/react-query";
 import { chatService } from "@/services/chatService";
-import { ChatStatusCallback } from "@/services/apiChatClient";
+import { ChatPartialCallback, ChatStatusCallback } from "@/services/apiChatClient";
 import { ChatRequestPayload, ChatResponsePayload } from "@/types";
 
 export const chatMutationKeys = {
@@ -16,6 +16,8 @@ export type SendMessageVariables = {
   signal?: AbortSignal;
   /** Optional SSE status progress callback emitted while the backend orchestrator runs */
   onStatus?: ChatStatusCallback;
+  /** Optional SSE partial-reply callback emitted as multi-intent groups complete */
+  onPartial?: ChatPartialCallback;
 };
 
 export type UseSendMessageOptions = Omit<
@@ -39,8 +41,8 @@ export type UseSendMessageOptions = Omit<
 export function useSendMessage(options?: UseSendMessageOptions) {
   const mutation = useMutation({
     mutationKey: chatMutationKeys.sendMessage(),
-    mutationFn: ({ payload, signal, onStatus }: SendMessageVariables) =>
-      chatService.sendMessage(payload, signal, onStatus),
+    mutationFn: ({ payload, signal, onStatus, onPartial }: SendMessageVariables) =>
+      chatService.sendMessage(payload, signal, onStatus, onPartial),
     ...options,
   });
 
