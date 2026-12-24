@@ -215,7 +215,9 @@ def test_ev_order_03_full_slot_is_not_overwritten(world):
 
 
 def fill_slot(world, slot_id: str) -> None:
-    """Another customer books out this slot, through the business's own API, while the first customer is awaiting confirmation."""
+    """Another customer books out this slot through the business's own API
+    while the first customer is awaiting confirmation.
+    """
     for i in range(10):
         customer = {"phone": f"091234560{i}", "full_name": "Khách Khác"}
         resp = world.api.post(
@@ -387,7 +389,9 @@ def test_session_id_cannot_reach_the_gate_thread_of_another_conversation(world):
 
 
 def test_compaction_while_waiting_keeps_the_pause_and_writes_once(world, monkeypatch):
-    """Conversation compaction (P2-T3) only touches the chat history; the pending proposal lives in a separate graph thread."""
+    """Conversation compaction (P2-T3) only touches the chat history;
+    the pending proposal lives in a separate graph thread.
+    """
     monkeypatch.setenv("COMPACTION_TURN_THRESHOLD", "1")  # lượt nào cũng nén
     summary = ContextSummary(
         customer_need="Huỷ lịch TV2003",
@@ -450,7 +454,9 @@ def test_resumed_write_counts_towards_the_limit(world):
 
 
 def test_other_calls_in_the_same_message_wait_for_the_confirmation(world):
-    """Parallel LLM calls: reads before the proposal run, then it stops after the proposal, and every call gets a response."""
+    """Parallel LLM calls: reads before the proposal run, then it stops after
+    the proposal, and every call gets a response.
+    """
     result, _ = run(
         world,
         "Xem còn hoa hồng không rồi huỷ lịch TV2003",

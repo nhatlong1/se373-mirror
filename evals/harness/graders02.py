@@ -1,4 +1,6 @@
-"""UC-02 graders (pure Python, tested): Recall@5, valid citations, numeric faithfulness, the 'no information yet' template."""
+"""UC-02 graders (pure Python, tested): Recall@5, valid citations, numeric faithfulness,
+and the 'no information yet' template.
+"""
 
 from __future__ import annotations
 

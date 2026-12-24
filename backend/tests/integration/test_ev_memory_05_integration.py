@@ -1,15 +1,13 @@
-"""End-to-End integration test suite for EV-MEMORY-05: PII masking, anti-echo, customer warning, and health consent audit."""
+"""End-to-End integration test suite for EV-MEMORY-05.
+
+Covers PII masking, anti-echo, customer warning, and health consent audit.
+"""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
 
 from langchain_core.messages import AIMessage
 

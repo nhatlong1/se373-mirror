@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
+import openai
 import pytest
 
 from services.knowledge.embedder import (
@@ -275,7 +276,7 @@ def test_embedder_prewarms_vitokenizer_and_handles_concurrent_sparse_cold_start(
             with result_lock:
                 doc_results.append(tuple(d_vec.indices))
                 query_results.append(tuple(q_vec.indices))
-        except Exception as exc:  # pragma: no cover - diagnostic capture
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - diagnostic capture
             with result_lock:
                 errors.append(exc)
 
@@ -638,7 +639,7 @@ def test_embedder_uses_single_layer_retries_and_bounded_attempts(
     )
     try:
         assert transport_retries == [0]
-        with pytest.raises(Exception):
+        with pytest.raises((openai.APIConnectionError, httpx.ConnectError)):
             embedder.embed_query("test query")
         # KnowledgeEmbedder enforces single-layer retries: OpenAIEmbeddings max_retries=0,
         # HTTPTransport retries=0, and KnowledgeEmbedder max_retries=3 -> 1 initial + 3 retries = 4 attempts

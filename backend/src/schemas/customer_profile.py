@@ -110,7 +110,7 @@ class CustomerProfile(BaseModel):
         """Compute expiration datetime based on last interaction + retention days."""
         try:
             last_dt = datetime.datetime.fromisoformat(self.last_interaction_at)
-        except Exception:
+        except (ValueError, TypeError):
             last_dt = datetime.datetime.now(datetime.UTC)
         if last_dt.tzinfo is None:
             last_dt = last_dt.replace(tzinfo=datetime.UTC)

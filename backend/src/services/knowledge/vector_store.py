@@ -671,9 +671,8 @@ class VectorStore:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
         if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
-            raise ValueError(
-                f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {len(dense_vector) if dense_vector else 0}"
-            )
+            got_dim = len(dense_vector) if dense_vector else 0
+            raise ValueError(f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {got_dim}")
 
         valid_id = validate_workspace_id(workspace_id)
         collection_name = self.get_workspace_collection_name(valid_id)
@@ -799,9 +798,8 @@ class VectorStore:
         if isinstance(prefetch_limit, bool) or not isinstance(prefetch_limit, int) or prefetch_limit < 1:
             raise ValueError(f"prefetch_limit must be an integer >= 1, got {prefetch_limit!r}")
         if not dense_vector or len(dense_vector) != TARGET_VECTOR_DIMENSION:
-            raise ValueError(
-                f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {len(dense_vector) if dense_vector else 0}"
-            )
+            got_dim = len(dense_vector) if dense_vector else 0
+            raise ValueError(f"dense_vector dimension must be {TARGET_VECTOR_DIMENSION}, got {got_dim}")
         if not isinstance(sparse_vector, SparseVector):
             raise TypeError("sparse_vector must be a SparseVector instance.")
 

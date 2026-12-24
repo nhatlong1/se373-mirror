@@ -161,7 +161,9 @@ class TestKnowledgeEmbedderTaskPrompting:
         assert embedder._format_query_text("sample query", "search") == "sample query"
 
     def test_format_indexing_texts_batch_and_title_handling(self, mock_sparse):
-        """When enabled, indexing texts format with titles, lowercase 'none' fallback, and handle shorter title lists."""
+        """When enabled, indexing texts format with titles, lowercase 'none' fallback,
+        and handle shorter title lists.
+        """
         embedder = KnowledgeEmbedder(
             endpoint_url="http://mock-host:8980",
             model_name="mock-model",

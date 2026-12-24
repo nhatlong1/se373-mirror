@@ -341,7 +341,7 @@ def test_operations_registry_bounded_history_retention():
         registry.register(kind=OperationKind.INGEST, workspace_id="ws-1", doc_id=f"doc_{i}.md") for i in range(5)
     ]
 
-    for i, h in enumerate(handles):
+    for h in handles:
         registry.record(
             make_event(
                 h.op_id,

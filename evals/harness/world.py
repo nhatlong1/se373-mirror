@@ -3,10 +3,10 @@
 A `World` is all the writable state a case can touch, built fresh from scratch:
 
   * Simulated business API : in-memory SQLite Store reloaded from data.json, then `setup.api` applied
-                             (simulated time, extra orders/bookings/requests, simulated faults) through /_admin/* itself.
+                             (simulated time, extra orders/bookings/requests, simulated faults) via /_admin/*.
   * Tickets                : in-memory TicketStore + a simulated clock (can jump 2 hours / 25 hours).
   * Conversation checkpoint: the case's own temp folder (SQLite checkpoint + pending_actions.db).
-  * Knowledge base         : handled by evals.harness.kb (needs Qdrant/S3, kept separate because it needs infrastructure).
+  * Knowledge base         : handled by evals.harness.kb (needs Qdrant/S3, kept separate for infra).
 
 Worlds share NOTHING: two cases run one after the other cannot see each other. `fingerprint()` lets us verify
 that (test_harness.py).
@@ -26,14 +26,12 @@ from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
-from schemas.ticket import TicketDraft, TicketStatus
-from tools.api_client import BusinessApiClient
-from utils.text import mask_phones
 
 from evals.harness import config  # noqa: F401  (đặt sys.path)
 from evals.schemas import CaseSetup
 from mock_apis.app import create_app
 from mock_apis.store import Store
+from schemas.ticket import TicketDraft, TicketStatus
 from tools import (
     ConfirmationGate,
     IdentityGuard,
@@ -44,6 +42,8 @@ from tools import (
     TurnContext,
     Workspace,
 )
+from tools.api_client import BusinessApiClient
+from utils.text import mask_phones
 
 CLOCK_START = datetime(2026, 10, 16, 1, 0, tzinfo=UTC)  # = 08:00 giờ VN của tiệm hoa trong data.json
 
@@ -132,7 +132,10 @@ def reset_external_api(base_url: str, setup: CaseSetup | None) -> None:
 
 
 def seed_tickets(tickets: TicketService, clock: FakeClock, workspace: str, setup: CaseSetup | None) -> list[str]:
-    """Create pre-existing tickets, each 'age_hours hours ago', then reset the clock to now. Returns the list of ticket_ids."""
+    """Create pre-existing tickets, each 'age_hours hours ago', then reset the clock to now.
+
+    Returns the list of ticket_ids.
+    """
     if not setup or not setup.tickets:
         return []
     now = clock.now

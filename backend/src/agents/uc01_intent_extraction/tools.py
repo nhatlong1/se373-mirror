@@ -1,7 +1,9 @@
 """
-READ-ONLY lookup via the Business API standard; the API endpoint is resolved using the workspace associated with each request.
+READ-ONLY lookup via the Business API standard; the API endpoint is resolved using the workspace
+associated with each request.
 
-Reuse `BusinessApiClient` (with timeout and bounded retries) and `load_workspace` (workspace_id → API endpoint) from UC-03.
+Reuse `BusinessApiClient` (with timeout and bounded retries) and `load_workspace`
+(workspace_id → API endpoint) from UC-03.
 
 No "mock tools": errors and not-found responses return their original error codes. No statuses are fabricated.
 """

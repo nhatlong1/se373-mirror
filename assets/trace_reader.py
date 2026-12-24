@@ -31,7 +31,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-
 KIND_LABELS = {
     "workflow": "workflow",
     "uc03": "uc03",

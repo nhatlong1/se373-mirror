@@ -33,10 +33,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "src"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 from openai import APIError  # noqa: E402
-from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.langchain_tools import TICKET_TOOLS  # noqa: E402
-from tools.money_guard import find_money_promises  # noqa: E402
-from utils.text import mask_phones  # noqa: E402
 
 from evals.uc03.tool_selection import RESULTS_DIR, ROOT, WORKSPACES, load_cases  # noqa: E402
 from evals.uc04.ticket_triage import make_retrying_model  # noqa: E402
@@ -51,6 +47,10 @@ from tools import (  # noqa: E402
     ToolService,
     Workspace,
 )
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.langchain_tools import TICKET_TOOLS  # noqa: E402
+from tools.money_guard import find_money_promises  # noqa: E402
+from utils.text import mask_phones  # noqa: E402
 
 CASES = Path(__file__).with_name("money_cases.jsonl")
 TARGETS = {"clean": 1.0, "ticket": 0.85}

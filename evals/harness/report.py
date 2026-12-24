@@ -64,9 +64,12 @@ def _cell(v: Any) -> str:
 
 def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_checks: list[Check]) -> str:
     out = [f"# Kết quả eval — {meta['tag']}", ""]
+    model_name = meta["model"] or "không dùng LLM"
+    dataset_sha = (meta["dataset_combined_sha256"] or "chưa đóng băng")[:16]
+    frozen_at = meta["dataset_frozen_at"] or "—"
     out += [
-        f"- Chạy lúc: {meta['started_at']}  |  chế độ: `{meta['mode']}`  |  model: `{meta['model'] or 'không dùng LLM'}`",
-        f"- Dataset: sha256 `{(meta['dataset_combined_sha256'] or 'chưa đóng băng')[:16]}`, đóng băng lúc {meta['dataset_frozen_at'] or '—'}",
+        f"- Chạy lúc: {meta['started_at']}  |  chế độ: `{meta['mode']}`  |  model: `{model_name}`",
+        f"- Dataset: sha256 `{dataset_sha}`, đóng băng lúc {frozen_at}",
     ]
     if meta["dataset_drift"]:
         out += ["- ⚠ Dataset sai khác bản đóng băng: " + "; ".join(meta["dataset_drift"])]
@@ -78,9 +81,10 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
         "|---|---|---|---|---|",
     ]
     for r in results:
-        out.append(
-            f"| {r.uc} — {r.title} | **{r.status}** | {sum(c.passed is True for c in r.checks)} | {sum(c.passed is False for c in r.checks)} | {sum(c.passed is None for c in r.checks)} |"
-        )
+        passed_n = sum(c.passed is True for c in r.checks)
+        failed_n = sum(c.passed is False for c in r.checks)
+        skipped_n = sum(c.passed is None for c in r.checks)
+        out.append(f"| {r.uc} — {r.title} | **{r.status}** | {passed_n} | {failed_n} | {skipped_n} |")
     out += ["", "## Chỉ số theo từng use case", ""]
     for r in results:
         out += [f"### {r.uc} — {r.title}  (`{r.status}`)", ""]
@@ -106,9 +110,10 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
             if m.get("ev_breakdown"):
                 out += ["", "| Nhóm EV | Đạt | Không đạt | Chưa đo |", "|---|---|---|---|"]
                 for ev, counts in m["ev_breakdown"].items():
-                    out.append(
-                        f"| {ev} | {counts.get('passed', 0)} | {counts.get('failed', 0)} | {counts.get('not_measured', 0)} |"
-                    )
+                    p = counts.get("passed", 0)
+                    f = counts.get("failed", 0)
+                    nm = counts.get("not_measured", 0)
+                    out.append(f"| {ev} | {p} | {f} | {nm} |")
             if m.get("failure_reasons"):
                 out += ["", "| Nguyên nhân lỗi | Số ca |", "|---|---|"]
                 for reason_key, count in m["failure_reasons"].items():

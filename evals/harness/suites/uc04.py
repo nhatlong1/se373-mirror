@@ -1,4 +1,8 @@
-"""UC-04: tickets (BizCare §3.6.b). Deterministic part: deduplication, validator, blocked status transitions. LLM part: category/priority/tool."""
+"""UC-04: tickets (BizCare §3.6.b).
+
+Deterministic part: deduplication, validator, blocked status transitions.
+LLM part: category/priority/tool.
+"""
 
 from __future__ import annotations
 

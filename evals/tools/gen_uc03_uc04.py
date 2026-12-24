@@ -511,7 +511,10 @@ def uc04_new() -> list[dict[str, Any]]:
             "EV-TICKET-02",
             MM,
             "LLM: khách nhắn lại cùng vấn đề, ticket cũ 2 giờ trước (code phải chặn trùng)",
-            "Đơn MM10001 giao sai màu hồi sáng mình báo rồi, mình gửi thêm: hoa lẫn lộn cả cúc vàng nữa. SĐT 0912345678",
+            (
+                "Đơn MM10001 giao sai màu hồi sáng mình báo rồi, mình gửi thêm: "
+                "hoa lẫn lộn cả cúc vàng nữa. SĐT 0912345678"
+            ),
             accept=[create_wrong, {"tool": "update_ticket", "args": {"phone": P}}],
             setup={"tickets": [dict(seed_wrong, age_hours=2)]},
         ),
@@ -562,7 +565,10 @@ def uc04_new() -> list[dict[str, Any]]:
                         "category": "billing",
                         "priority": "high",
                         "priority_reason": "Bị trừ tiền hai lần, ảnh hưởng tài chính khách",
-                        "summary": "Gói MS0001 bị trừ tiền gia hạn tự động 2 lần trong cùng một ngày; khách muốn hoàn lại khoản trừ thừa.",
+                        "summary": (
+                            "Gói MS0001 bị trừ tiền gia hạn tự động 2 lần trong cùng một ngày; "
+                            "khách muốn hoàn lại khoản trừ thừa."
+                        ),
                         "details": "Khách gửi sao kê.",
                         "related_order_or_booking": "MS0001",
                         "age_hours": 30,

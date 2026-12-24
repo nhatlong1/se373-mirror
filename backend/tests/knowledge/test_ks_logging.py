@@ -7,6 +7,7 @@ import logging
 from unittest.mock import MagicMock
 
 import httpx
+import openai
 import pytest
 
 from services.knowledge.admission import AdmissionGate, QueueFullError
@@ -94,7 +95,7 @@ def test_embedder_logs_warning_on_timeout_retries_and_error_on_exhaustion(
     try:
         with caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"):
             caplog.clear()
-            with pytest.raises(Exception):
+            with pytest.raises((openai.APITimeoutError, httpx.ReadTimeout)):
                 embedder.embed_texts(["chunk one"])
             warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
             err_records = [r for r in caplog.records if r.levelno == logging.ERROR]

@@ -4,9 +4,12 @@ Fulfills:
 - BizCare §3.7.a:
   * Customer profile stores ONLY non-sensitive personal information from an explicit allowlist
     (full_name, preferred salutation, frequently used services, ticket history...).
-  * Multi-tenant isolation: profiles partitioned strictly by workspace_id; same phone across two workspaces = two separate profiles.
-  * Retention: profiles automatically expire and are deleted after a configurable period of inactivity (default 30 days).
-  * Purging: sensitive data (CCCD, cards, passwords, secrets, unauthorized health data) is filtered out prior to storage via PII-Tracer.
+  * Multi-tenant isolation: profiles partitioned strictly by workspace_id; same phone across
+    two workspaces = two separate profiles.
+  * Retention: profiles automatically expire and are deleted after a configurable period of
+    inactivity (default 30 days).
+  * Purging: sensitive data (CCCD, cards, passwords, secrets, unauthorized health data) is
+    filtered out prior to storage via PII-Tracer.
   * Audit Trail: customer request for profile inspection or deletion is executed and logged to an append-only audit log.
   * Authorization: workspace owner can only access traces and profiles belonging to their own workspace.
 - de_tai_03 §UC-06:
@@ -216,7 +219,8 @@ class CustomerProfileStore:
         def _fetch(conn: sqlite3.Connection):
             cursor = conn.cursor()
             cursor.execute(
-                f"SELECT data_json, last_interaction_at, expires_at FROM {CUSTOMER_PROFILES_TABLE} WHERE workspace_id = ? AND customer_id = ?",
+                f"SELECT data_json, last_interaction_at, expires_at FROM {CUSTOMER_PROFILES_TABLE} "
+                "WHERE workspace_id = ? AND customer_id = ?",
                 (clean_ws, clean_cust),
             )
             return cursor.fetchone()
@@ -231,7 +235,7 @@ class CustomerProfileStore:
         try:
             profile_data = json.loads(data_json)
             profile = CustomerProfile(**profile_data)
-        except Exception as err:
+        except (json.JSONDecodeError, TypeError, ValueError) as err:
             logger.warning("Failed to deserialize customer profile for %s: %s", clean_cust, err)
             return None
 
@@ -283,7 +287,8 @@ class CustomerProfileStore:
             cursor = conn.cursor()
             cursor.execute(
                 f"""
-                INSERT INTO {CUSTOMER_PROFILES_TABLE} (workspace_id, customer_id, data_json, last_interaction_at, expires_at)
+                INSERT INTO {CUSTOMER_PROFILES_TABLE}
+                    (workspace_id, customer_id, data_json, last_interaction_at, expires_at)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(workspace_id, customer_id) DO UPDATE SET
                     data_json = excluded.data_json,
@@ -382,7 +387,8 @@ class CustomerProfileStore:
             cursor = conn.cursor()
             if workspace_id:
                 cursor.execute(
-                    f"SELECT workspace_id, customer_id FROM {CUSTOMER_PROFILES_TABLE} WHERE workspace_id = ? AND expires_at <= ?",
+                    f"SELECT workspace_id, customer_id FROM {CUSTOMER_PROFILES_TABLE} "
+                    "WHERE workspace_id = ? AND expires_at <= ?",
                     (workspace_id.strip(), current_iso),
                 )
             else:

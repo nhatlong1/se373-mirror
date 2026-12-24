@@ -18,6 +18,11 @@ _SRC = Path(__file__).resolve().parents[1] / "backend" / "src"
 if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from fastapi import Body, FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
 from business_api.contract import (
     CONTRACT_VERSION,
     MAX_PRODUCT_ITEMS,
@@ -62,15 +67,10 @@ from business_api.contract import (
     WriteOutcome,
     WriteResult,
 )
-from fastapi import Body, FastAPI, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
-from utils.text import fold, words  # noqa: E402  (đặt sau sys.path trên)
-
 from mock_apis import rules
 from mock_apis.rules import ContractError, mask, vnd, when
 from mock_apis.store import BookingRecord, Customer, Fault, OrderRecord, RequestRecord, Store
+from utils.text import fold, words  # noqa: E402  (đặt sau sys.path trên)
 
 MISMATCH_MESSAGE = "Không tìm thấy thông tin khớp với mã và số điện thoại đã cung cấp."
 REQUEST_TYPE_VI = {

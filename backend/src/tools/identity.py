@@ -2,7 +2,7 @@
 
 Verification has 2 layers:
     Layer 1, before calling the API (schemas.py): the tool requires BOTH the lookup code AND the phone number, and
-             the phone number is normalised; if missing or malformed the LLM gets invalid_args and the API is not called.
+             the phone number is normalised; if missing or malformed the LLM gets invalid_args and the API is skipped.
     Layer 2, after calling the API (service.py + this file): the business API compares code + phone and returns the
              same 404 NOT_FOUND_OR_MISMATCH error for "no such code" and "wrong phone"; the platform additionally
              checks the masked phone in the returned data, turns every mismatch into not_found WITHOUT data, and

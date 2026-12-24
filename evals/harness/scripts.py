@@ -12,9 +12,8 @@ import re
 from typing import Any
 
 from business_api.contract import Endpoint
-from schemas.ticket import TicketDraft, TicketStatus
-
 from evals.harness.world import World
+from schemas.ticket import TicketDraft, TicketStatus
 
 
 def _dig(data: Any, path: str) -> Any:

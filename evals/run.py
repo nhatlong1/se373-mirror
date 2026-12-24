@@ -87,7 +87,9 @@ def main(argv: list[str] | None = None) -> int:
         "--max-chunks-per-doc",
         type=int,
         default=None,
-        help="số chunk tối đa mỗi tài liệu khi gộp ở UC-02 (C >= 1, mặc định: theo EVAL_UC02_MAX_CHUNKS_PER_DOC hoặc 3)",
+        help=(
+            "số chunk tối đa mỗi tài liệu khi gộp ở UC-02 (C >= 1, mặc định: theo EVAL_UC02_MAX_CHUNKS_PER_DOC hoặc 3)"
+        ),
     )
     a = ap.parse_args(argv)
 

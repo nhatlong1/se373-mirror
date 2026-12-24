@@ -236,9 +236,9 @@ def test_audit_event_schema_section_7():
     assert event.to_state == DocumentState.STORED
     assert event.version == 1
     key = event.format_key("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-    assert (
-        key
-        == "audit/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/20261024T120000Z-e0000000-0000-0000-0000-000000000001.json"
+    assert key == (
+        "audit/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/"
+        "20261024T120000Z-e0000000-0000-0000-0000-000000000001.json"
     )
 
 

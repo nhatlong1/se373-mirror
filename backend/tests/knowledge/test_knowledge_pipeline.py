@@ -899,7 +899,8 @@ def test_discrete_ingest_duplicate_and_failure_reporting(tmp_path: Path, fake_s3
 
 def test_discrete_reindex_operation_workflow_and_reporting(tmp_path: Path, fake_s3, mock_reporter: MockReporter):
     """Verify discrete reindex operation:
-    reads stored S3 bytes of active_version -> parses & chunks -> embeds under E cap -> STORED -> upserts to Qdrant -> ACTIVE.
+    reads stored S3 bytes of active_version -> parses & chunks -> embeds under E cap
+    -> STORED -> upserts to Qdrant -> ACTIVE.
     """
     test_file = tmp_path / "policies" / "return.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)

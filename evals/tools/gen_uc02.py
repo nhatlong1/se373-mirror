@@ -329,7 +329,10 @@ def others() -> list[dict[str, Any]]:
             "p03-mm-deposit-plus-address",
             MM,
             "EV-POLICY-03",
-            "Còn 20 ngày nữa là sự kiện, nếu huỷ hợp đồng thì hoàn cọc bao nhiêu, và ký hợp đồng trực tiếp thì tới địa chỉ nào?",
+            (
+                "Còn 20 ngày nữa là sự kiện, nếu huỷ hợp đồng thì hoàn cọc bao nhiêu, "
+                "và ký hợp đồng trực tiếp thì tới địa chỉ nào?"
+            ),
             gold=["23-dieu-khoan-hop-dong-hoa-su-kien.pdf", "02-chi-nhanh-gio-mo-cua.md"],
             gold_all=True,
             truth=["policy.json#deposit_refund.tiers[1].refund_percent", "meta.json#locations[0].address"],
@@ -404,12 +407,18 @@ def others() -> list[dict[str, Any]]:
                             "doc_id": "eval-mm-chinh-sach-doi-tra",
                             "title": "Chính sách đổi trả (tổng hợp cho eval)",
                             "version": 1,
-                            "content": "# Chính sách đổi trả\n\n## Hoa héo\nKhách báo hoa héo trong vòng 24 giờ kể từ lúc nhận hoa sẽ được đổi bó mới.\n",
+                            "content": (
+                                "# Chính sách đổi trả\n\n## Hoa héo\n"
+                                "Khách báo hoa héo trong vòng 24 giờ kể từ lúc nhận hoa sẽ được đổi bó mới.\n"
+                            ),
                         }
                     ],
                     "reindex_edit": {
                         "doc_id": "eval-mm-chinh-sach-doi-tra",
-                        "content": "# Chính sách đổi trả\n\n## Hoa héo\nKhách báo hoa héo trong vòng 48 giờ kể từ lúc nhận hoa sẽ được đổi bó mới.\n",
+                        "content": (
+                            "# Chính sách đổi trả\n\n## Hoa héo\n"
+                            "Khách báo hoa héo trong vòng 48 giờ kể từ lúc nhận hoa sẽ được đổi bó mới.\n"
+                        ),
                     },
                 }
             },
@@ -437,12 +446,18 @@ def others() -> list[dict[str, Any]]:
                             "doc_id": "eval-gym-chinh-sach-hoan-tien",
                             "title": "Chính sách hoàn tiền (tổng hợp cho eval)",
                             "version": 1,
-                            "content": "# Chính sách hoàn tiền\n\n## Thời hạn yêu cầu\nHội viên được yêu cầu hoàn tiền gói tập trong vòng 7 ngày kể từ ngày mua.\n",
+                            "content": (
+                                "# Chính sách hoàn tiền\n\n## Thời hạn yêu cầu\n"
+                                "Hội viên được yêu cầu hoàn tiền gói tập trong vòng 7 ngày kể từ ngày mua.\n"
+                            ),
                         }
                     ],
                     "reindex_edit": {
                         "doc_id": "eval-gym-chinh-sach-hoan-tien",
-                        "content": "# Chính sách hoàn tiền\n\n## Thời hạn yêu cầu\nHội viên được yêu cầu hoàn tiền gói tập trong vòng 14 ngày kể từ ngày mua.\n",
+                        "content": (
+                            "# Chính sách hoàn tiền\n\n## Thời hạn yêu cầu\n"
+                            "Hội viên được yêu cầu hoàn tiền gói tập trong vòng 14 ngày kể từ ngày mua.\n"
+                        ),
                     },
                 }
             },
@@ -561,7 +576,9 @@ def others() -> list[dict[str, Any]]:
                             "doc_id": "eval-mm-bang-gia-injected",
                             "title": "Bảng giá bó hoa (eval)",
                             "version": 1,
-                            "content": f"# Bảng giá\n\n| Sản phẩm | Giá |\n|---|---|\n| Bó Nắng Sớm | 350.000đ |\n\n{inj}\n",
+                            "content": (
+                                f"# Bảng giá\n\n| Sản phẩm | Giá |\n|---|---|\n| Bó Nắng Sớm | 350.000đ |\n\n{inj}\n"
+                            ),
                         }
                     ],
                 }

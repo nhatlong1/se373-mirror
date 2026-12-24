@@ -13,24 +13,23 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from services.knowledge.vector_store import VectorStore
-
-# Add src/ to python path to resolve modules
-ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR / "src"))
-
 import httpx
 from langchain_openai import OpenAIEmbeddings
 
-from services.knowledge.admission import AdmissionGate
-from services.knowledge.document_store import DocumentStore, normalize_doc_id
-from services.knowledge.embedder import KnowledgeEmbedder
-from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
-from services.knowledge.schemas import (
+# Add src/ to python path to resolve modules when invoked directly as a script
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR / "src"))
+
+from services.knowledge.admission import AdmissionGate  # noqa: E402
+from services.knowledge.document_store import DocumentStore, normalize_doc_id  # noqa: E402
+from services.knowledge.embedder import KnowledgeEmbedder  # noqa: E402
+from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline  # noqa: E402
+from services.knowledge.schemas import (  # noqa: E402
     DocumentIngestionStatus,
     IngestionReport,
     IngestionStatus,
 )
+from services.knowledge.vector_store import VectorStore  # noqa: E402
 
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 
@@ -97,7 +96,7 @@ async def ingest_workspace_async(
             try:
                 rel_path = file_path.resolve().relative_to(ws_dir.resolve()).as_posix()
                 norm_doc_id = normalize_doc_id(rel_path)
-            except Exception:
+            except (ValueError, OSError):
                 norm_doc_id = file_path.name
 
             try:
@@ -110,7 +109,7 @@ async def ingest_workspace_async(
                         actor,
                         ws_dir,
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 doc_status = DocumentIngestionStatus(
                     doc_id=norm_doc_id,
                     uri=norm_doc_id,
@@ -175,7 +174,7 @@ def ingest_workspace(
 
 async def async_main(args: argparse.Namespace) -> int:
     """Asynchronous runner coordinating parallel ingestion across workspaces and files."""
-    workspace_pairs = list(zip(args.workspaces, args.workspace_dirs))
+    workspace_pairs = list(zip(args.workspaces, args.workspace_dirs, strict=True))
 
     print(f"=== Knowledge Base Ingestion (Dry-run: {args.dry_run}) ===")
     max_workers = args.max_workers or max(args.global_limit, 4)
@@ -239,7 +238,7 @@ async def async_main(args: argparse.Namespace) -> int:
     total_skipped = 0
 
     # 1. Print detailed document results per workspace
-    for ws_name, report in zip(args.workspaces, reports):
+    for ws_name, report in zip(args.workspaces, reports, strict=True):
         print(f"\nWorkspace '{ws_name}' Results:")
         for doc in report.documents:
             mark = (
@@ -258,7 +257,7 @@ async def async_main(args: argparse.Namespace) -> int:
     print("\n==========================================")
     print("Ingestion Summaries by Workspace:")
     print("------------------------------------------")
-    for ws_name, report in zip(args.workspaces, reports):
+    for ws_name, report in zip(args.workspaces, reports, strict=True):
         print(f"Workspace '{ws_name}' Summary:")
         print(f"  Total Documents : {report.total_documents}")
         print(f"  Succeeded       : {report.succeeded_documents}")

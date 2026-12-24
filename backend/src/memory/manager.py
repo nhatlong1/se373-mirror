@@ -27,7 +27,8 @@ class ConversationMemoryManager:
 
     Guarantees:
     1. Multi-tenant isolation: threads are partitioned and validated per workspace.
-    2. Zero PII / secret leakage: all state and messages are sanitized prior to checkpoint persistence via centralized security hook.
+    2. Zero PII / secret leakage: all state and messages are sanitized prior to checkpoint persistence
+       via centralized security hook.
     3. Server restart resilience: state survives across process restarts via SQLite.
     """
 

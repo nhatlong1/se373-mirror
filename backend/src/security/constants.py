@@ -97,13 +97,16 @@ STRICT_AUDIT_PATTERNS = [
     (
         "OTP",
         re.compile(
-            r'(?i)["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*([0-9]{4,6})\b'
+            r'(?i)["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?'
+            r'[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?[:\s="]*([0-9]{4,6})\b'
         ),
     ),
     (
         "PASSWORD",
         re.compile(
-            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
+            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?'
+            r'[:\s="]*(?:của\s+(?:tôi|bạn|em|mình|khách|quý khách)\s+là|là)?|\bpass[:=])'
+            r'[:\s="]*([^\s,;"\']+)'
         ),
     ),
     (

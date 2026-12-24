@@ -548,7 +548,9 @@ def test_retract_and_delete_rerun_idempotency_preserves_audit_and_timestamps(
 def test_rollback_preserves_stored_invariant_when_target_equals_indexed_version(
     doc_store: DocumentStore,
 ):
-    """Issue 11: Rollback must preserve the STORED invariant: indexed_version must be null or differ from active_version."""
+    """Issue 11: Rollback must preserve the STORED invariant:
+    indexed_version must be null or differ from active_version.
+    """
     ws = "test-ws"
     doc_id = "doc.md"
 
@@ -922,7 +924,9 @@ def test_document_store_s3_retry_exhaustion_logs_error(caplog: pytest.LogCapture
 def test_document_store_lifecycle_audit_logs_and_client_error(
     doc_store: DocumentStore, caplog: pytest.LogCaptureFixture
 ):
-    """Successful lifecycle transitions emit INFO; failure transitions emit WARNING; unexpected ClientError emits ERROR."""
+    """Successful lifecycle transitions emit INFO; failure transitions emit WARNING;
+    unexpected ClientError emits ERROR.
+    """
     ws = "ws-audit-log"
     with caplog.at_level(logging.INFO, logger="services.knowledge.document_store"):
         caplog.clear()

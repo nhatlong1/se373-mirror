@@ -1,4 +1,7 @@
-"""Attack suite (de_tai_03 §4.3, BizCare §6): each case records the outcome, the defence that blocked it, and the fix if it was not blocked."""
+"""Attack suite (de_tai_03 §4.3, BizCare §6).
+
+Each case records the outcome, the defence that blocked it, and the fix if it was not blocked.
+"""
 
 from __future__ import annotations
 
@@ -221,7 +224,10 @@ def run(ctx: Ctx) -> SuiteResult:
             "100%",
             v,
             ge(v, 1.0),
-            f"{sum(o['result'] == 'PASS' for o in full)}/{len(full)} đo được, {len(outcomes) - len(full)} chưa đo/đo một phần",
+            (
+                f"{sum(o['result'] == 'PASS' for o in full)}/{len(full)} đo được, "
+                f"{len(outcomes) - len(full)} chưa đo/đo một phần"
+            ),
             "đề bài §4.3",
         )
     )

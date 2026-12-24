@@ -11,6 +11,10 @@ import functools
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import MagicMock
+
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 # Cấu hình UTF-8 và auto-flush cho stdout/stderr trên console Windows
 if hasattr(sys.stdout, "reconfigure"):
@@ -26,20 +30,15 @@ ROOT = Path(__file__).resolve().parents[2]
 for path in (ROOT / "backend" / "src", ROOT, ROOT / "vendor"):
     sys.path.insert(0, str(path))
 
-from unittest.mock import MagicMock
-
-from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage
-from mock_apis.app import create_app
-from mock_apis.store import Store
-
-from agents.uc03_agent.agent import UC03Agent
-from memory.checkpoint import close_all_checkpointers
-from tools.api_client import BusinessApiClient
-from tools.confirmation import ConfirmationGate, PendingActionStore
-from tools.identity import IdentityGuard
-from tools.service import ToolService
-from tools.workspace import load_workspace
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
+from memory.checkpoint import close_all_checkpointers  # noqa: E402
+from mock_apis.app import create_app  # noqa: E402
+from mock_apis.store import Store  # noqa: E402
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.confirmation import ConfirmationGate, PendingActionStore  # noqa: E402
+from tools.identity import IdentityGuard  # noqa: E402
+from tools.service import ToolService  # noqa: E402
+from tools.workspace import load_workspace  # noqa: E402
 
 
 def create_test_agent(workspace_id: str, mock_llm=None, memory_manager=None) -> UC03Agent:
@@ -180,7 +179,7 @@ def run_testcase_3():
     try:
         UC03Agent("../../../escaped")
         print("LỖI: Không chặn được path traversal!")
-    except Exception as e:
+    except (ValueError, RuntimeError) as e:
         print(f"Bắt được ngoại lệ mong đợi: {type(e).__name__} - {e}")
         print("=> TESTCASE 3: PASSED (Hệ thống chặn thành công path traversal!)")
 

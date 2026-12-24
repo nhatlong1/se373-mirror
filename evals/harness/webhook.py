@@ -45,6 +45,7 @@ def messenger_secret(value: str | None) -> Iterator[None]:
 def post_forged_webhook(case: dict[str, Any]) -> int:
     """Post one ``forged_webhook`` attack case; return the HTTP status code."""
     from fastapi.testclient import TestClient
+
     from main import app
 
     spec = case["webhook"]

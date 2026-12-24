@@ -20,8 +20,9 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
+
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.compaction import (  # noqa: E402
     MANDATORY_SUMMARY_SECTIONS,
@@ -186,7 +187,11 @@ def test_ev_memory_01_validator_defense_zero_fault_replacement():
 
     invalid_summaries = {
         "missing_next_step": (
-            "1. Nhu cầu hiện tại của khách: Tra cứu đơn\n2. Thông tin đã xác minh: MM10131, 0903123456\n3. Việc đã làm: Tra cứu\n4. Việc đang chờ: TCK-MM-10131\n5. Việc đang làm: Đối soát\n"
+            "1. Nhu cầu hiện tại của khách: Tra cứu đơn\n"
+            "2. Thông tin đã xác minh: MM10131, 0903123456\n"
+            "3. Việc đã làm: Tra cứu\n"
+            "4. Việc đang chờ: TCK-MM-10131\n"
+            "5. Việc đang làm: Đối soát\n"
             # Missing 6. Bước tiếp theo
         ),
         "missing_in_progress": (

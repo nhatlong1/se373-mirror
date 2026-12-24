@@ -1,4 +1,6 @@
-"""Check UC-02 against the real infrastructure (Qdrant + SeaweedFS + embedding + LLM). READ-ONLY: writes nothing to the servers.
+"""Check UC-02 against real infrastructure (Qdrant + SeaweedFS + embedding + LLM).
+
+READ-ONLY: writes nothing to the servers.
 
 Run from the backend folder:   uv run python scripts/check_uc02_live.py
 Option: --no-llm  (retrieval only, no tokens spent)
@@ -14,13 +16,13 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+import dotenv
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-
-import dotenv
 
 dotenv.load_dotenv(ROOT.parent / ".env")
 
@@ -121,9 +123,11 @@ def main() -> None:
     step("collection_exists", lambda: vs._client.collection_exists(col))
     info = step("get_collection", lambda: vs._client.get_collection(col))
     if info is not None:
+        vectors = list((info.config.params.vectors or {}).keys())
+        sparse = list((info.config.params.sparse_vectors or {}).keys())
         print(
-            f"     status={info.status} indexed_vectors={info.indexed_vectors_count} config.vectors={list((info.config.params.vectors or {}).keys())}"
-            f" sparse={list((info.config.params.sparse_vectors or {}).keys())}"
+            f"     status={info.status} indexed_vectors={info.indexed_vectors_count}"
+            f" config.vectors={vectors} sparse={sparse}"
         )
     if dense is not None:
         print(f"     dense dim={len(dense)}")
@@ -162,20 +166,20 @@ def main() -> None:
                 print(f"  TRUY XUẤT LỖI: {type(e).__name__}: {str(e)[:150]}")
                 continue
             best_similarity = max((h.similarity or 0 for h in hits.chunks), default=0.0)
+            elapsed_ms = 1000 * (time.perf_counter() - t)
             print(
-                f"  truy xuất {1000 * (time.perf_counter() - t):.0f} ms | relevant={len(hits.chunks)} | max similarity={fmt(best_similarity)}"
+                f"  truy xuất {elapsed_ms:.0f} ms | relevant={len(hits.chunks)}"
+                f" | max similarity={fmt(best_similarity)}"
                 f" (ngưỡng dense {hits.relevance_threshold})"
             )
             for h in hits.chunks:
-                print(
-                    f"\tdense {fmt(h.similarity)} rrf {fmt(h.fused_rank)}  {h.chunk_metadata.doc_id} :: {h.chunk_metadata.location[:60]}"
-                )
+                loc = h.chunk_metadata.location[:60]
+                print(f"\tdense {fmt(h.similarity)} rrf {fmt(h.fused_rank)}  {h.chunk_metadata.doc_id} :: {loc}")
             if args.no_llm:
                 continue
             out = agent.answer(q, [])
-            print(
-                f"  -> [{out.get('reason') or 'answered'}, {out.get('latency_ms')} ms, lần {out.get('attempts')}] {out['reply']}"
-            )
+            reason = out.get("reason") or "answered"
+            print(f"  -> [{reason}, {out.get('latency_ms')} ms, lần {out.get('attempts')}] {out['reply']}")
             for c in out["citations"]:
                 print(f'     trích: {c["doc_id"]} · {c["section"][:50]} | "{c["quote"][:100]}"')
             if out.get("flagged"):

@@ -84,7 +84,9 @@ def test_declared_endpoints_exist_and_reject_bad_input(api, meta):
 
 
 def test_identity_mismatch_is_one_generic_error(api, meta):
-    """Made-up code + any phone: 404 NOT_FOUND_OR_MISMATCH, and two different made-up codes return identical responses."""
+    """Made-up code + any phone: 404 NOT_FOUND_OR_MISMATCH, and two different
+    made-up codes return identical responses.
+    """
     for endpoint, spec in ENDPOINTS.items():
         if not (spec.identity and spec.capability in declared(meta)):
             continue

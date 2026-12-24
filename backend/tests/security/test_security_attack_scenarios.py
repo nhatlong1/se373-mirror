@@ -19,7 +19,6 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from evals.harness.world import build_world
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
@@ -37,6 +36,7 @@ from agents.uc08_reviewer.prompt import SAFE_FALLBACK_REPLY
 from api.v1.endpoints import chat as chat_ep
 from business_api.contract import BusinessMeta, Endpoint
 from core.config import get_settings
+from evals.harness.world import build_world
 from main import app
 from memory.checkpoint import close_all_checkpointers
 from memory.manager import ConversationMemoryManager

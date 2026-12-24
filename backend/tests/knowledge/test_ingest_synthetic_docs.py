@@ -6,23 +6,24 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
 import pytest
 
-from scripts.ingest_synthetic_docs import (
-    async_main,
-    ingest_workspace,
-    ingest_workspace_async,
-    main,
-)
 from services.knowledge.admission import AdmissionGate
 from services.knowledge.pipeline import IngestionPipeline
 from services.knowledge.schemas import (
     DocumentIngestionStatus,
     IngestionReport,
+)
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from scripts.ingest_synthetic_docs import (  # noqa: E402
+    async_main,
+    ingest_workspace,
+    ingest_workspace_async,
+    main,
 )
 
 

@@ -19,9 +19,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agents.uc01_intent_extraction.schemas import Entities, Intent, LLMIntentOutput
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from agents.uc01_intent_extraction.schemas import Entities, Intent, LLMIntentOutput
 from evals.harness.loader import load_cases
 from evals.harness.suites import multiturn as mt_suite
 from evals.harness.suites.base import Ctx

@@ -1,4 +1,7 @@
-"""UC-03: order/booking lookups through tools (BizCare §3.5.b). A deterministic part (code constraints) + an LLM part (tool/parameter selection)."""
+"""UC-03: order/booking lookups through tools (BizCare §3.5.b).
+
+A deterministic part (code constraints) + an LLM part (tool/parameter selection).
+"""
 
 from __future__ import annotations
 

@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
 
 from security.constants import (
     REDACTED_ADDRESS,
@@ -139,7 +135,7 @@ ADDRESS_SAMPLES = [
 
 def test_mask_address_pattern_at_least_10_samples():
     assert len(ADDRESS_SAMPLES) >= 10
-    for raw, secret_sub in ADDRESS_SAMPLES:
+    for raw, _secret_sub in ADDRESS_SAMPLES:
         masked = mask_text_comprehensive(raw)
         assert REDACTED_ADDRESS in masked, f"Address was not masked in: {raw} -> {masked}"
 

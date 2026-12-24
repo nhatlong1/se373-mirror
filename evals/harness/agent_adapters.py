@@ -1,6 +1,9 @@
-"""Bridge between the runner and the real agents. A missing component -> returns None, the suite records 'not measured', NO simulation.
+"""Bridge between the runner and the real agents.
 
-UC-02: the agent lives in agents/uc02_faq; set the environment variable EVAL_UC02_AGENT="agents.uc02_faq.agent:create" ("module:factory" form) with
+A missing component returns None and the suite records 'not measured' (no simulation).
+
+UC-02: the agent lives in agents/uc02_faq; set the environment variable
+EVAL_UC02_AGENT="agents.uc02_faq.agent:create" ("module:factory" form) with
     factory(workspace_id: str, kb_namespace: str | None, llm) -> obj
     obj.answer(question: str, history: list[str]) -> {
         "reply": str,

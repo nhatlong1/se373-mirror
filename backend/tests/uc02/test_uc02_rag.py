@@ -41,7 +41,9 @@ def _h(tok: str, mod: int) -> int:
 
 
 class HashEmbedder:
-    """Dense = bag of words hashed into 768 dimensions (normalised); sparse = one dimension per word. Enough to test retrieval behaviour."""
+    """Dense = bag of words hashed into 768 dimensions (normalised);
+    sparse = one dimension per word. Enough to test retrieval behaviour.
+    """
 
     model_name = "hash-embed"
 

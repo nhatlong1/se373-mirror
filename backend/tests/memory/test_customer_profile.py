@@ -1,4 +1,7 @@
-"""Unit tests for UC-06 Long-term Customer Memory: Customer Profiles, Allowlist, Retention, and Multi-tenant Isolation."""
+"""Unit tests for UC-06 Long-term Customer Memory.
+
+Covers Customer Profiles, Allowlist, Retention, and Multi-tenant Isolation.
+"""
 
 from __future__ import annotations
 
@@ -54,7 +57,9 @@ def test_customer_profile_allowlist_filtering():
 
 
 def test_customer_profile_multi_tenant_isolation(tmp_path):
-    """Verify that same phone number across two workspaces yields two isolated profiles (BizCare §3.7.a, §6, EV-MEMORY-07)."""
+    """Verify that same phone number across two workspaces yields two isolated profiles
+    (BizCare §3.7.a, §6, EV-MEMORY-07).
+    """
     store = CustomerProfileStore(tmp_path / "profiles.db")
     phone = "0901234567"
 

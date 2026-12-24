@@ -1,7 +1,8 @@
 """Freeze the dataset: record the SHA-256 of every scored data file in evals/DATASET_FREEZE.json.
 
 Once frozen, the runner checks the hashes before running; if the dataset was edited it reports "drift" and the
-baseline/after runs are no longer comparable. To change the dataset: edit → `python -m evals.run --freeze --reason "..."` (the reason is recorded in `history`).
+baseline/after runs are no longer comparable. To change the dataset: edit →
+`python -m evals.run --freeze --reason "..."` (the reason is recorded in `history`).
 """
 
 from __future__ import annotations

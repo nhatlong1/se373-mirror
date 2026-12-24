@@ -307,7 +307,9 @@ def test_count_points_filtered(in_memory_qdrant, vector_store):
 
 
 def test_hybrid_query_calls_query_points_with_correct_parameters():
-    """Assert direct query_points call on ws-{workspace_id} with dense and sparse prefetch and RRF fusion without collection_exists."""
+    """Assert direct query_points call on ws-{workspace_id} with dense and sparse
+    prefetch and RRF fusion without collection_exists.
+    """
     mock_client = MagicMock()
     fake_point = MagicMock()
     mock_client.query_points.return_value = MagicMock(points=[fake_point])
@@ -766,7 +768,9 @@ def test_upsert_chunks_retry_exhaustion_logs_collection_target(
 
 
 def test_transport_retry_handles_httpx_timeout_and_logs_operation_name(monkeypatch, caplog):
-    """Transport retries handle httpx.TimeoutException alongside ResponseHandlingException with operation name logged."""
+    """Transport retries handle httpx.TimeoutException alongside
+    ResponseHandlingException with operation name logged.
+    """
     monkeypatch.setattr("services.knowledge.vector_store.RETRY_DELAY_SECONDS", 0)
     mock_client = MagicMock()
     mock_client.get_collection.side_effect = [
@@ -882,7 +886,9 @@ def test_staged_upsert_hides_partial_v2_and_preserves_v1_across_all_query_method
 
 
 def test_activate_document_chunks_and_delete_stale_generation(in_memory_qdrant, vector_store):
-    """Activating staged points makes them visible; delete_stale_chunks purges old versions, old generations, and orphans."""
+    """Activating staged points makes them visible; delete_stale_chunks purges
+    old versions, old generations, and orphans.
+    """
     ws = "tenant-activate"
     v1_chunk = _make_chunk("doc_v1_g1_0", "policy.md", "sha-v1", clean_text="Old v1")
     v1_chunk.metadata.index_generation = "gen-1"

@@ -1,4 +1,6 @@
-"""Shared text helpers: NFC/whitespace normalisation, diacritic folding, tokenisation, number extraction, and phone/code helpers."""
+"""Shared text helpers: NFC/whitespace normalisation, diacritic folding, tokenisation,
+number extraction, and phone/code helpers.
+"""
 
 from __future__ import annotations
 
@@ -93,7 +95,9 @@ def mask_customer_reply(text: str) -> str:
 
 
 def mask_args(value: Any) -> Any:
-    """Mask phone numbers in tool parameters (including nested ones such as customer.phone) before displaying / storing."""
+    """Mask phone numbers in tool parameters (including nested keys such as customer.phone)
+    before displaying or storing.
+    """
     if isinstance(value, dict):
         return {k: mask_args(v) for k, v in value.items()}
     return mask_phones(value) if isinstance(value, str) else value

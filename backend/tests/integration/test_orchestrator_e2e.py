@@ -3,7 +3,8 @@
 
 Three turns check how the use cases connect:
 1. Order lookup: UC-01 classifies -> UC-03 calls get_order on the real API -> the reply matches the data.
-2. Reschedule: UC-03 proposes a write -> stops waiting for customer confirmation; the "đồng ý" turn skips UC-01 and writes exactly once.
+2. Reschedule: UC-03 proposes a write -> stops waiting for customer confirmation;
+   the "đồng ý" turn skips UC-01 and writes exactly once.
 3. Complaint: the reply is held back -> staff approve via the API -> the widget receives it via /chat/updates.
 """
 

@@ -20,9 +20,9 @@ sys.path[:0] = [str(BACKEND_DIR / "src"), str(BACKEND_DIR.parent)]
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from schemas.ticket import TicketStatus
-from tools.ticket_service import InvalidTransition, default_ticket_service
-from utils.text import mask_phone
+from schemas.ticket import TicketStatus  # noqa: E402
+from tools.ticket_service import InvalidTransition, default_ticket_service  # noqa: E402
+from utils.text import mask_phone  # noqa: E402
 
 
 def main() -> int:

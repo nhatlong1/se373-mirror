@@ -6,8 +6,9 @@ The notifications table is the outbox of ticket updates for customers, and last_
 conversation's customer last wrote (Messenger may only reply within 24 hours of that, de_tai_03 §1.5).
 
 Timeout + retry like every other tool (BizCare §4.3): wait at most TOOL_TIMEOUT_SECONDS for a DB lock and
-retry at most TOOL_MAX_RETRIES times on DB errors (core/config.py: 5 seconds, 2 retries by default). Each operation runs in one transaction, so a failure is rolled back and
-a retry never writes twice. Still failing -> TicketStoreUnavailable, which the tool reports as
+retry at most TOOL_MAX_RETRIES times on DB errors (core/config.py: 5 seconds, 2 retries by default). Each operation
+runs in one transaction, so a failure is rolled back and a retry never writes twice. Still failing ->
+TicketStoreUnavailable, which the tool reports as
 api_unavailable.
 
 Default file: data/tickets.db at the repo root (override with TICKETS_DB_PATH; ":memory:" in tests).

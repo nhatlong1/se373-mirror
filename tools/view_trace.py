@@ -27,7 +27,8 @@ def format_workflow(trace: dict) -> list[str]:
     intent = trace.get("intent") or {}
     if intent:
         out.append(
-            f"🧠 UC-01:       intent={intent.get('primary_intent')} route={intent.get('route')} sentiment={intent.get('sentiment')} confidence={intent.get('confidence')}"
+            f"🧠 UC-01:       intent={intent.get('primary_intent')} route={intent.get('route')}"
+            f" sentiment={intent.get('sentiment')} confidence={intent.get('confidence')}"
         )
         if intent.get("intents") and len(intent["intents"]) > 1:
             out.append(f"               intents={intent['intents']}")
@@ -38,7 +39,8 @@ def format_workflow(trace: dict) -> list[str]:
     compaction = trace.get("compaction") or {}
     if compaction.get("compacted"):
         out.append(
-            f"🗜️  UC-06 nén context ở lượt {compaction.get('turn')}: {compaction.get('messages_before')} -> {compaction.get('messages_after')} tin nhắn"
+            f"🗜️  UC-06 nén context ở lượt {compaction.get('turn')}: "
+            f"{compaction.get('messages_before')} -> {compaction.get('messages_after')} tin nhắn"
         )
         for line in (compaction.get("summary") or "").splitlines():
             if line.strip():
@@ -65,7 +67,9 @@ def format_trace(trace: dict) -> str:
     if tokens:
         cost = tokens.get("estimated_cost_usd", 0)
         lines.append(
-            f"💰 Tokens:      {tokens.get('total_tokens', 0)} total ({tokens.get('prompt_tokens', 0)} prompt + {tokens.get('completion_tokens', 0)} completion) ~ ${cost:.6f}"
+            f"💰 Tokens:      {tokens.get('total_tokens', 0)} total "
+            f"({tokens.get('prompt_tokens', 0)} prompt + {tokens.get('completion_tokens', 0)} completion) "
+            f"~ ${cost:.6f}"
         )
     lines.append("-" * 70)
     node = trace.get("node")
@@ -104,7 +108,8 @@ def format_trace(trace: dict) -> str:
         lines.append(f"✋ Confirmations ({len(confirmations)}):")
         for c in confirmations:
             lines.append(
-                f"   - {c.get('event')}: {c.get('tool_name')} [{c.get('status')}] action={c.get('action_id')} customer={c.get('customer_message')!r}"
+                f"   - {c.get('event')}: {c.get('tool_name')} [{c.get('status')}] "
+                f"action={c.get('action_id')} customer={c.get('customer_message')!r}"
             )
 
     retrieval = trace.get("retrieval")

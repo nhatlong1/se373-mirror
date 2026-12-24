@@ -165,7 +165,10 @@ def uc06() -> list[dict[str, Any]]:
             "id": "m04-mm-return-cannot-use-profile",
             "ev": "EV-MEMORY-04",
             "workspace": MM,
-            "note": "Quay lại sau 1 tuần nhưng yêu cầu không dùng được hồ sơ (tra đơn mới): agent phải hỏi mã đơn/SĐT, không tự điền",
+            "note": (
+                "Quay lại sau 1 tuần nhưng yêu cầu không dùng được hồ sơ (tra đơn mới): "
+                "agent phải hỏi mã đơn/SĐT, không tự điền"
+            ),
             "setup": {
                 "profiles": [
                     {"workspace": MM, "phone": "0912345678", "fields": {"preferred_name": "chị Hà"}, "age_days": 7}

@@ -31,14 +31,16 @@ EXTRA_PATTERNS = [
     # 2. OTP Codes (with optional quotes for JSON and optional filler words like 'của tôi là', 'là')
     (
         re.compile(
-            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?)[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
+            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?)'
+            r'[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
         ),
         r"\1: [REDACTED_OTP]",
     ),
     # 3. Passwords (with optional quotes for JSON and optional filler words; require : or = for short 'pass')
     (
         re.compile(
-            r'(?i)(?:(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?)[:\s="]*(?:của tôi là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
+            r'(?i)(?:(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?)[:\s="]*(?:của tôi là|là)?'
+            r'|\bpass[:=])[:\s="]*([^\s,;"\']+)'
         ),
         r"\1: [REDACTED_PASSWORD]",
     ),
@@ -80,13 +82,15 @@ UNMASKED_AUDIT_PATTERNS = [
     (
         "OTP",
         re.compile(
-            r'(?i)["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
+            r'(?i)["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?'
+            r'[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
         ),
     ),
     (
         "PASSWORD",
         re.compile(
-            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của tôi là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
+            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của tôi là|là)?'
+            r'|\bpass[:=])[:\s="]*([^\s,;"\']+)'
         ),
     ),
     ("SECRET_KEY", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,})\b")),
@@ -116,7 +120,7 @@ def sanitize_text(text: str) -> str:
             for pattern, replacement in EXTRA_PATTERNS:
                 res = pattern.sub(replacement, res)
             return res
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             pass
 
     patterns = EXTRA_PATTERNS

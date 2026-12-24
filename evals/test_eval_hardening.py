@@ -35,7 +35,9 @@ def test_make_model_openai_defaults_and_session_header(monkeypatch: pytest.Monke
 
 
 def test_make_model_env_overrides_and_invalid_raise(monkeypatch: pytest.MonkeyPatch):
-    """EVAL_LLM_TIMEOUT_S, EVAL_LLM_MAX_RETRIES, and EVAL_SESSION_ID override defaults; invalid values raise ValueError."""
+    """EVAL_LLM_TIMEOUT_S, EVAL_LLM_MAX_RETRIES, and EVAL_SESSION_ID override defaults;
+    invalid values raise ValueError.
+    """
     captured: dict = {}
 
     class FakeChatOpenAI:
