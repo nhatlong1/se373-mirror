@@ -1,4 +1,10 @@
+import type { Metadata } from "next";
 import React from "react";
+
+export const metadata: Metadata = {
+  title: "Cổng doanh nghiệp",
+  description: "Quản lý kho tri thức, cấu hình trợ lý AI và kênh chăm sóc khách hàng trên BizCare",
+};
 
 /**
  * The root layout is tuned for the iframe widget (body overflow-hidden, transparent).

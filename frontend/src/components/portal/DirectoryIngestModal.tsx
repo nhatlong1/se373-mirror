@@ -234,9 +234,9 @@ export function DirectoryIngestModal({
             <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
           </button>
 
-          <h3 id={titleId} className="mb-1 pr-8 text-[15px] font-semibold tracking-tight text-ink">
+          <h2 id={titleId} className="mb-1 pr-8 text-[15px] font-semibold tracking-tight text-ink">
             Tải thư mục tài liệu
-          </h3>
+          </h2>
         <p className="mb-4 text-xs text-ink-soft">
           Kéo thả một thư mục (hoặc bấm để chọn) từ máy của bạn. Đường dẫn tương
           đối trong thư mục được giữ nguyên. Hỗ trợ 4 nhóm: Plaintext, PDF, CSV,
