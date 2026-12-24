@@ -11,6 +11,10 @@ import functools
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import MagicMock
+
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 # Cấu hình UTF-8 và auto-flush cho stdout/stderr trên console Windows
 if hasattr(sys.stdout, "reconfigure"):
@@ -26,31 +30,22 @@ ROOT = Path(__file__).resolve().parents[2]
 for path in (ROOT / "backend" / "src", ROOT, ROOT / "vendor"):
     sys.path.insert(0, str(path))
 
-from unittest.mock import MagicMock
-
-from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage
-from mock_apis.app import create_app
-from mock_apis.store import Store
-
-from agents.uc03_agent.agent import UC03Agent
-from memory.checkpoint import close_all_checkpointers
-from tools.api_client import BusinessApiClient
-from tools.confirmation import ConfirmationGate, PendingActionStore
-from tools.identity import IdentityGuard
-from tools.service import ToolService
-from tools.workspace import load_workspace
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
+from memory.checkpoint import close_all_checkpointers  # noqa: E402
+from mock_apis.app import create_app  # noqa: E402
+from mock_apis.store import Store  # noqa: E402
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.confirmation import ConfirmationGate, PendingActionStore  # noqa: E402
+from tools.identity import IdentityGuard  # noqa: E402
+from tools.service import ToolService  # noqa: E402
+from tools.workspace import load_workspace  # noqa: E402
 
 
-def create_test_agent(
-    workspace_id: str, mock_llm=None, memory_manager=None
-) -> UC03Agent:
+def create_test_agent(workspace_id: str, mock_llm=None, memory_manager=None) -> UC03Agent:
     """Create an agent with an in-process mock store so it runs without the HTTP server."""
     store = Store(workspace_id, ":memory:")
     http = TestClient(create_app(workspace_id, store))
-    api_client = BusinessApiClient(
-        "http://testserver", http_client=http, sleep=lambda _: None
-    )
+    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
     ws = load_workspace(workspace_id, api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()
@@ -60,9 +55,7 @@ def create_test_agent(
         mock_llm = MagicMock()
         bound = MagicMock()
         mock_llm.bind_tools.return_value = bound
-        bound.invoke.return_value = AIMessage(
-            content="Dạ em có thể hỗ trợ gì cho anh/chị ạ?", tool_calls=[]
-        )
+        bound.invoke.return_value = AIMessage(content="Dạ em có thể hỗ trợ gì cho anh/chị ạ?", tool_calls=[])
 
     return UC03Agent(
         workspace_id=workspace_id,
@@ -136,12 +129,8 @@ def run_testcase_1():
     print(f"[Lượt 2 - Agent]:\n{res2['reply'].strip()}\n")
     print(f"[Lượt 2 - Verified Info]: {res2['verified_info']}")
 
-    assert (
-        res2["verified_info"].get("phone") == "0393826437"
-    ), "LỖI: Mất SĐT sau restart!"
-    assert (
-        res2["verified_info"].get("order_code") == "MM10131"
-    ), "LỖI: Mất mã đơn sau restart!"
+    assert res2["verified_info"].get("phone") == "0393826437", "LỖI: Mất SĐT sau restart!"
+    assert res2["verified_info"].get("order_code") == "MM10131", "LỖI: Mất mã đơn sau restart!"
     print("\n=> TESTCASE 1: PASSED (Agent nhớ đúng ngữ cảnh và SĐT, không hỏi lại!)")
     close_all_checkpointers()
 
@@ -168,9 +157,7 @@ def run_testcase_2():
                 }
             ],
         ),
-        AIMessage(
-            content="Dạ không tìm thấy đơn hàng với số điện thoại này ạ.", tool_calls=[]
-        ),
+        AIMessage(content="Dạ không tìm thấy đơn hàng với số điện thoại này ạ.", tool_calls=[]),
     ]
 
     agent = create_test_agent("moc-mien-florist", mock_llm=mock_llm)
@@ -192,7 +179,7 @@ def run_testcase_3():
     try:
         UC03Agent("../../../escaped")
         print("LỖI: Không chặn được path traversal!")
-    except Exception as e:
+    except (ValueError, RuntimeError) as e:
         print(f"Bắt được ngoại lệ mong đợi: {type(e).__name__} - {e}")
         print("=> TESTCASE 3: PASSED (Hệ thống chặn thành công path traversal!)")
 
@@ -251,13 +238,11 @@ def run_testcase_5():
         "Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống",
         session_id=sid,
     )
-    print(
-        "[Lượt 1 - Khách]: Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống"
-    )
+    print("[Lượt 1 - Khách]: Mình muốn đăng ký tập nhưng đang bị đau khớp gối và đau cột sống")
     print(f"[Lượt 1 - Agent]:\n{res1['reply'].strip()}\n")
-    assert (
-        "Chính sách bảo vệ" in res1["reply"] or "Mục đích sử dụng" in res1["reply"]
-    ), "LỖI: Thiếu thông báo chính sách!"
+    assert "Chính sách bảo vệ" in res1["reply"] or "Mục đích sử dụng" in res1["reply"], (
+        "LỖI: Thiếu thông báo chính sách!"
+    )
 
     # Lượt 2
     print("[Đang chạy Lượt 2: Khách xác nhận đồng ý...]")
@@ -265,9 +250,7 @@ def run_testcase_5():
     print("[Lượt 2 - Khách]: Tôi đồng ý cho phòng tập lưu thông tin")
     print(f"[Lượt 2 - Agent]:\n{res2['reply'].strip()}\n")
 
-    print(
-        "=> TESTCASE 5: PASSED (Quy trình hiển thị chính sách và xác nhận đồng ý hoạt động chuẩn!)"
-    )
+    print("=> TESTCASE 5: PASSED (Quy trình hiển thị chính sách và xác nhận đồng ý hoạt động chuẩn!)")
     close_all_checkpointers()
 
 

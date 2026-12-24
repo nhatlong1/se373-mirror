@@ -2,10 +2,10 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from mock_apis.app import create_app, drop_capabilities
-from mock_apis.store import Store
 
 from business_api.contract import BookingCapability, BookingStatus, OrderStatus
+from mock_apis.app import create_app, drop_capabilities
+from mock_apis.store import Store
 
 MM, GYM = "moc-mien-florist", "iron-viet-fitness"
 CREATE_GYM = {

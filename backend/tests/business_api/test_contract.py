@@ -19,22 +19,18 @@ from business_api.openapi import OUTPUT, render
 ROOT = Path(__file__).resolve().parents[3]
 DOCS = ROOT / "docs" / "business-api"
 MOCK_DATA = ROOT / "mock_apis" / "data"
-EXCHANGES = json.loads(
-    (DOCS / "examples" / "exchanges.json").read_text(encoding="utf-8")
-)
+EXCHANGES = json.loads((DOCS / "examples" / "exchanges.json").read_text(encoding="utf-8"))
 
 
 def test_openapi_file_is_generated_from_contract():
-    assert (
-        OUTPUT.read_text(encoding="utf-8") == render()
-    ), "openapi.yaml đã cũ: chạy `python -m business_api.openapi` trong backend/src"
+    assert OUTPUT.read_text(encoding="utf-8") == render(), (
+        "openapi.yaml đã cũ: chạy `python -m business_api.openapi` trong backend/src"
+    )
 
 
 @pytest.mark.parametrize("workspace", ["moc-mien-florist", "iron-viet-fitness"])
 def test_example_meta_is_valid(workspace):
-    meta = BusinessMeta.model_validate_json(
-        (MOCK_DATA / workspace / "meta.json").read_text(encoding="utf-8")
-    )
+    meta = BusinessMeta.model_validate_json((MOCK_DATA / workspace / "meta.json").read_text(encoding="utf-8"))
     assert meta.workspace_id == workspace
     location_ids = {loc.id for loc in meta.locations}
     assert len(location_ids) == len(meta.locations)
@@ -43,9 +39,7 @@ def test_example_meta_is_valid(workspace):
 
 
 def test_gym_declares_stock_so_check_stock_is_on():
-    meta = BusinessMeta.model_validate_json(
-        (MOCK_DATA / "iron-viet-fitness" / "meta.json").read_text(encoding="utf-8")
-    )
+    meta = BusinessMeta.model_validate_json((MOCK_DATA / "iron-viet-fitness" / "meta.json").read_text(encoding="utf-8"))
     assert meta.stock is not None
 
 

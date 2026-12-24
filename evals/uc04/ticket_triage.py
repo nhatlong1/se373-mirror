@@ -42,10 +42,6 @@ from langchain_core.tools import BaseTool  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
 from openai import APIError  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
-from schemas.ticket import Category, Priority  # noqa: E402
-from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.ticket_rules import check_ticket  # noqa: E402
-from utils.text import mask_phones  # noqa: E402
 
 from evals.uc03.tool_selection import (  # noqa: E402
     RESULTS_DIR,
@@ -57,6 +53,7 @@ from evals.uc03.tool_selection import (  # noqa: E402
 )
 from mock_apis.app import create_app  # noqa: E402
 from mock_apis.store import Store  # noqa: E402
+from schemas.ticket import Category, Priority  # noqa: E402
 from tools import (  # noqa: E402
     ConfirmationGate,
     IdentityGuard,
@@ -69,6 +66,9 @@ from tools import (  # noqa: E402
     build_ticket_tools,
     build_tools,
 )
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.ticket_rules import check_ticket  # noqa: E402
+from utils.text import mask_phones  # noqa: E402
 
 CASES = Path(__file__).with_name("cases.jsonl")
 TARGETS = {"tool": 0.90, "category": 0.85, "priority": 0.80, "valid": 1.0}
@@ -100,7 +100,9 @@ def agent_tools(workspace_id: str) -> tuple[dict[str, BaseTool], TicketService]:
     server, nothing over the network), ticket tools write to an in-memory ticket DB."""
     store = Store(workspace_id, ":memory:")
     api = BusinessApiClient("http://testserver", http_client=TestClient(create_app(workspace_id, store)))
-    service = ToolService(Workspace(workspace_id, api, store.meta), ConfirmationGate(PendingActionStore()), IdentityGuard())
+    service = ToolService(
+        Workspace(workspace_id, api, store.meta), ConfirmationGate(PendingActionStore()), IdentityGuard()
+    )
     tickets = TicketService(TicketStore(":memory:"), mask=mask_phones)
     ctx = TurnContext(workspace_id, "eval", 1, "")
     return {t.name: t for t in build_tools(ctx, service) + build_ticket_tools(ctx, tickets)}, tickets
@@ -225,7 +227,9 @@ def main() -> None:
     parser.add_argument("--only", help="only run cases whose id contains this text")
     args = parser.parse_args()
 
-    cases = [c for c in load_cases(args.cases) if not c.get("script") and (not args.only or args.only in c["id"])]  # case có "script" do evals.run chấm
+    cases = [
+        c for c in load_cases(args.cases) if not c.get("script") and (not args.only or args.only in c["id"])
+    ]  # case có "script" do evals.run chấm
     problems = check_cases(cases)
     if problems or args.check:
         print("\n".join(problems) or f"{len(cases)} valid cases.")
@@ -247,7 +251,9 @@ def main() -> None:
             print(f"Stopped at {stopped}")
             break
         results.append(result)
-        marks = "".join("✓" if result.get(key, True) else "✗" for key in ("tool_ok", "category_ok", "priority_ok", "valid"))
+        marks = "".join(
+            "✓" if result.get(key, True) else "✗" for key in ("tool_ok", "category_ok", "priority_ok", "valid")
+        )
         ticket = result.get("ticket") or {}
         path = " > ".join(c["name"] for c in result["calls"]) or "(reply)"
         got = f"{path} {ticket.get('category', '')} {ticket.get('priority', '')}"

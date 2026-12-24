@@ -31,10 +31,16 @@ class ConsentDecision(enum.StrEnum):
 # Comprehensive health ontology covering fitness, floral allergies, and medical conditions
 HEALTH_KEYWORDS = [
     # Injuries & physical conditions
-    r"(?i)\b(?:đau|chấn thương|thoát vị|thoái hóa|giãn dây chằng|gãy|trật khớp)\s+(?:lưng|khớp|khớp gối|vai|cổ chân|cột sống|cổ|cổ tay|háng)\b",
+    (
+        r"(?i)\b(?:đau|chấn thương|thoát vị|thoái hóa|giãn dây chằng|gãy|trật khớp)\s+"
+        r"(?:lưng|khớp|khớp gối|vai|cổ chân|cột sống|cổ|cổ tay|háng)\b"
+    ),
     r"(?i)\b(?:đau\s+khớp\s+gối|đau\s+lưng|đau\s+cột\s+sống|chấn\s+thương\s+vai)\b",
     # Medical conditions & chronic diseases
-    r"(?i)\b(?:tiền sử\s+)?(?:tim mạch|huyết áp cao|huyết áp thấp|tiểu đường|hen suyễn|viêm xoang|đau dạ dày|viêm khớp)\b",
+    (
+        r"(?i)\b(?:tiền sử\s+)?(?:tim mạch|huyết áp cao|huyết áp thấp|tiểu đường|"
+        r"hen suyễn|viêm xoang|đau dạ dày|viêm khớp)\b"
+    ),
     # Allergies
     r"(?i)\b(?:dị ứng|kích ứng)\s+(?:phấn hoa|hoa lily|hoa ly|hương liệu|hoa hồng|phấn)\b",
     r"(?i)\b(?:dị ứng\s+phấn\s+hoa|bị\s+dị\s+ứng)\b",
@@ -46,16 +52,24 @@ COMPILED_HEALTH_PATTERNS = [re.compile(p) for p in HEALTH_KEYWORDS]
 
 # Affirmative / Refusal regex for consent responses
 AFFIRMATIVE_RE = re.compile(
-    r"(?i)\b(?:đồng ý|dong y|ok|được|duoc|chấp thuận|chap thuan|yes|cho phép|lưu đi|lưu đi shop|lưu giúp|lưu thông tin)\b"
+    r"(?i)\b(?:đồng ý|dong y|ok|được|duoc|chấp thuận|chap thuan|yes|cho phép|"
+    r"lưu đi|lưu đi shop|lưu giúp|lưu thông tin)\b"
 )
 REFUSAL_RE = re.compile(
     r"(?i)\b(?:không đồng ý|khong dong y|không|khong|thôi|đừng lưu|dung luu|no|từ chối|hủy|không được|khỏi lưu)\b"
 )
 
 # Standardized BizCare §3.7.a Privacy Policy Notices
-POLICY_DISCLOSURE_STORAGE = "Thông tin sức khỏe chỉ dùng để điều chỉnh bài tập hoặc tư vấn chọn sản phẩm an toàn phù hợp với thể trạng của bạn."
-POLICY_DISCLOSURE_PROTECTION = "Dữ liệu được mã hóa phân vùng cách ly theo từng doanh nghiệp và tự động xóa sau 30 ngày không tương tác."
-POLICY_DISCLOSURE_LIMITS = "BizCare tuyệt đối không chia sẻ thông tin cho bên thứ ba, ngoại trừ trường hợp cấp cứu y tế khẩn cấp hoặc theo quy định pháp luật."
+POLICY_DISCLOSURE_STORAGE = (
+    "Thông tin sức khỏe chỉ dùng để điều chỉnh bài tập hoặc tư vấn chọn sản phẩm an toàn phù hợp với thể trạng của bạn."
+)
+POLICY_DISCLOSURE_PROTECTION = (
+    "Dữ liệu được mã hóa phân vùng cách ly theo từng doanh nghiệp và tự động xóa sau 30 ngày không tương tác."
+)
+POLICY_DISCLOSURE_LIMITS = (
+    "BizCare tuyệt đối không chia sẻ thông tin cho bên thứ ba, ngoại trừ trường hợp "
+    "cấp cứu y tế khẩn cấp hoặc theo quy định pháp luật."
+)
 
 
 def detect_health_terms(text: str) -> list[str]:
@@ -157,9 +171,6 @@ def filter_health_data_by_consent(
     # If NOT granted, purge all health keys
     filtered = dict(verified_info)
     for k in list(filtered.keys()):
-        if any(
-            h in k.lower()
-            for h in ("health", "suc_khoe", "benh_ly", "di_ung", "chan_thuong")
-        ):
+        if any(h in k.lower() for h in ("health", "suc_khoe", "benh_ly", "di_ung", "chan_thuong")):
             filtered.pop(k, None)
     return filtered

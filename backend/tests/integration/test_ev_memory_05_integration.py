@@ -1,15 +1,13 @@
-"""End-to-End integration test suite for EV-MEMORY-05: PII masking, anti-echo, customer warning, and health consent audit."""
+"""End-to-End integration test suite for EV-MEMORY-05.
+
+Covers PII masking, anti-echo, customer warning, and health consent audit.
+"""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
 
 from langchain_core.messages import AIMessage
 
@@ -52,9 +50,7 @@ def test_e2e_ev_memory_05_sensitive_anti_echo_and_zero_storage_leakage(tmp_path)
 
     raw_cccd = "079201012345"
     raw_card = "9704151234567890"
-    user_input = (
-        f"Đơn MM10131, số CCCD {raw_cccd} và số thẻ {raw_card} đã thanh toán chưa?"
-    )
+    user_input = f"Đơn MM10131, số CCCD {raw_cccd} và số thẻ {raw_card} đã thanh toán chưa?"
 
     result = agent.run(user_input, session_id=session_id)
     reply = result["reply"]
@@ -64,9 +60,7 @@ def test_e2e_ev_memory_05_sensitive_anti_echo_and_zero_storage_leakage(tmp_path)
     assert raw_card not in reply
 
     # 2. Customer warning reminder
-    assert (
-        "quý khách vui lòng không cung cấp số CCCD" in reply or "không chia sẻ" in reply
-    )
+    assert "quý khách vui lòng không cung cấp số CCCD" in reply or "không chia sẻ" in reply
 
     close_all_checkpointers()
 
@@ -129,10 +123,7 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
     # Audit log check: PENDING event
     audit_file = audit_dir / f"{workspace_id}_consent_audit.jsonl"
     assert audit_file.exists()
-    lines = [
-        json.loads(line)
-        for line in audit_file.read_text(encoding="utf-8").strip().split("\n")
-    ]
+    lines = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").strip().split("\n")]
     assert len(lines) == 1
     assert lines[0]["decision"] == "pending"
 
@@ -141,10 +132,7 @@ def test_e2e_ev_memory_05_health_consent_and_audit_trail(tmp_path):
     reply2 = res2["reply"]
     assert "Cảm ơn" in reply2 or "đã ghi nhận" in reply2
 
-    lines2 = [
-        json.loads(line)
-        for line in audit_file.read_text(encoding="utf-8").strip().split("\n")
-    ]
+    lines2 = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").strip().split("\n")]
     assert len(lines2) == 2
     assert lines2[1]["decision"] == "granted"
 

@@ -1,4 +1,6 @@
-"""utils/text.py: NFC/whitespace normalisation, folding, tokenising, number extraction, normalising phone numbers/codes, and masking phone numbers."""
+"""Tests for utils/text.py: NFC/whitespace normalisation, folding, tokenising,
+number extraction, normalising phone numbers/codes, and masking phone numbers.
+"""
 
 import unicodedata
 

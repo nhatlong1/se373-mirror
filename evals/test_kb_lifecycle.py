@@ -7,9 +7,9 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from services.knowledge.schemas import DocumentIngestionStatus, IngestionStatus
 
 from evals.harness.kb import KBReset, KBSetupBlockedError
+from services.knowledge.schemas import DocumentIngestionStatus, IngestionStatus
 
 
 def _make_mock_pipeline():
@@ -58,7 +58,9 @@ def _make_mock_pipeline():
 def test_kb_reset_executes_isolated_kb_setup_lifecycle_without_mutating_shared_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """KBReset executes base_corpus=False, fixture_docs, superseded retraction, and reindex_edit in an isolated namespace."""
+    """KBReset executes base_corpus=False, fixture_docs, superseded retraction,
+    and reindex_edit in an isolated namespace.
+    """
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir()
     (corpus_dir / "base-doc.md").write_text("# Base\n\nOriginal content.\n", encoding="utf-8")
@@ -121,7 +123,9 @@ def test_kb_reset_executes_isolated_kb_setup_lifecycle_without_mutating_shared_n
 
 
 def test_kb_reset_superseded_replaced_by_same_doc_id_skips_retract() -> None:
-    """When an active fixture shares doc_id with a preceding superseded fixture, ingest replaces it without retract()."""
+    """When an active fixture shares doc_id with a preceding superseded fixture,
+    ingest replaces it without retract().
+    """
     kb = KBReset()
     pipe, calls = _make_mock_pipeline()
     kb._pipeline = pipe
@@ -216,9 +220,7 @@ def test_kb_reset_readiness_gating_raises_blocked_error_on_non_ready_statuses() 
             "moc-mien-florist",
             {
                 "base_corpus": False,
-                "fixture_docs": [
-                    {"doc_id": "old.md", "title": "Old", "status": "superseded", "content": "old"}
-                ],
+                "fixture_docs": [{"doc_id": "old.md", "title": "Old", "status": "superseded", "content": "old"}],
             },
         )
     assert exc_info3.value.step == "fixture_retract"
@@ -228,7 +230,9 @@ def test_kb_reset_readiness_gating_raises_blocked_error_on_non_ready_statuses() 
 def test_kb_reset_mid_fixture_ingest_exception_cleans_up_qdrant_and_s3_and_logs_warnings(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Mid-ingest exceptions still register the namespace so close() deletes Qdrant + S3 and logs WARNING on cleanup errors."""
+    """Mid-ingest exceptions still register the namespace so close() deletes Qdrant + S3
+    and logs WARNING on cleanup errors.
+    """
     kb = KBReset()
     pipe, _ = _make_mock_pipeline()
     seen = {"count": 0}
@@ -237,7 +241,9 @@ def test_kb_reset_mid_fixture_ingest_exception_cleans_up_qdrant_and_s3_and_logs_
         seen["count"] += 1
         if seen["count"] == 2:
             raise RuntimeError("mid-ingest network failure")
-        return DocumentIngestionStatus(doc_id=file_path.name, uri=file_path.name, chunks_count=1, status=IngestionStatus.ACTIVE)
+        return DocumentIngestionStatus(
+            doc_id=file_path.name, uri=file_path.name, chunks_count=1, status=IngestionStatus.ACTIVE
+        )
 
     pipe.ingest.side_effect = boom_on_second
     kb._pipeline = pipe
@@ -284,7 +290,9 @@ def test_kb_reset_mid_fixture_ingest_exception_cleans_up_qdrant_and_s3_and_logs_
 def test_uc02_prewarms_only_selected_static_workspaces_before_first_case(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """uc02.run pre-warms all unique static workspaces in selected cases before any agent call, skipping unselected ones."""
+    """uc02.run pre-warms all unique static workspaces in selected cases before any agent call,
+    skipping unselected ones.
+    """
     from evals.harness.suites import uc02
     from evals.harness.suites.base import Ctx
 
@@ -349,7 +357,7 @@ def test_uc02_prewarms_only_selected_static_workspaces_before_first_case(
             }
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent(ws)))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent(ws))
 
     # 1. Both workspaces selected -> both prepared BEFORE first answer
     ctx = Ctx(offline=True, tmp_root=tmp_path)
@@ -376,7 +384,9 @@ def test_uc02_prewarms_only_selected_static_workspaces_before_first_case(
 def test_uc02_blocks_case_on_kb_setup_blocked_error_without_querying_or_scoring(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """When KBReset raises KBSetupBlockedError, uc02 records status, skips agent/retriever and scoring, and tears down."""
+    """When KBReset raises KBSetupBlockedError, uc02 records status,
+    skips agent/retriever and scoring, and tears down.
+    """
     from evals.harness.suites import uc02
     from evals.harness.suites.base import Ctx
 
@@ -438,7 +448,7 @@ def test_uc02_blocks_case_on_kb_setup_blocked_error_without_querying_or_scoring(
             raise AssertionError("agent must not be called when KB setup is blocked")
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")
@@ -503,7 +513,7 @@ def test_uc02_prewarm_logs_info_milestones(
             }
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")
@@ -593,7 +603,7 @@ def test_uc02_mixed_pass_and_kb_setup_blocked_does_not_return_ok(
             }
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")

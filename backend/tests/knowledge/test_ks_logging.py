@@ -7,6 +7,7 @@ import logging
 from unittest.mock import MagicMock
 
 import httpx
+import openai
 import pytest
 
 from services.knowledge.admission import AdmissionGate, QueueFullError
@@ -64,11 +65,7 @@ def test_embedder_logs_warning_on_template_fallback_and_retryable_http(
             assert len(vec) == 768
             warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
             assert any(
-                "embed_query" in m
-                and "mock-host:8980" in m
-                and "attempt=1" in m
-                and "503" in m
-                for m in warn_msgs
+                "embed_query" in m and "mock-host:8980" in m and "attempt=1" in m and "503" in m for m in warn_msgs
             )
     finally:
         embedder.close()
@@ -98,7 +95,7 @@ def test_embedder_logs_warning_on_timeout_retries_and_error_on_exhaustion(
     try:
         with caplog.at_level(logging.WARNING, logger="services.knowledge.embedder"):
             caplog.clear()
-            with pytest.raises(Exception):
+            with pytest.raises((openai.APITimeoutError, httpx.ReadTimeout)):
                 embedder.embed_texts(["chunk one"])
             warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
             err_records = [r for r in caplog.records if r.levelno == logging.ERROR]

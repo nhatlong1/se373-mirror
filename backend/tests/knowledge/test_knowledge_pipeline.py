@@ -75,9 +75,7 @@ def test_pipeline_with_mocked_stores(tmp_path: Path, fake_s3: "FakeS3Client"):
         encoding="utf-8",
     )
 
-    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, mock_doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     status = pipeline.ingest(
         test_file,
@@ -173,18 +171,14 @@ def test_ingest_file_custom_version(tmp_path: Path, fake_s3: "FakeS3Client"):
     assert upserted_chunks[0].metadata.version == 2
 
 
-def test_ingest_directory_recursive_subfolders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_ingest_directory_recursive_subfolders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Verify that ingest_directory discovers files nested inside subdirectories."""
     monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
     ws_root = tmp_path / "test-ws"
     sub_dir = ws_root / "policies" / "shipping"
     sub_dir.mkdir(parents=True)
     doc1 = sub_dir / "ship.md"
-    doc1.write_text(
-        "# Shipping Policy\nStandard shipping takes 2 days.", encoding="utf-8"
-    )
+    doc1.write_text("# Shipping Policy\nStandard shipping takes 2 days.", encoding="utf-8")
     doc2 = ws_root / "root.md"
     doc2.write_text("# Root Doc\nRoot details.", encoding="utf-8")
 
@@ -214,9 +208,7 @@ def test_document_store_workspace_bucket_and_unicode_metadata():
 
     # Mock S3 client to verify S3 versioning layout
     mock_s3 = MagicMock()
-    mock_s3.get_object.side_effect = ClientError(
-        {"Error": {"Code": "NoSuchKey"}}, "GetObject"
-    )
+    mock_s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
     doc_store = DocumentStore.__new__(DocumentStore)
     doc_store._s3 = mock_s3
     doc_store.region_name = "us-east-1"
@@ -241,11 +233,7 @@ def test_document_store_workspace_bucket_and_unicode_metadata():
     assert any(k.startswith(f"audit/{doc_key}/") for k in put_keys)
 
     # Verify version in meta.json is strictly integer 1
-    meta_call = next(
-        call
-        for call in mock_s3.put_object.call_args_list
-        if call[1]["Key"].endswith("meta.json")
-    )
+    meta_call = next(call for call in mock_s3.put_object.call_args_list if call[1]["Key"].endswith("meta.json"))
     meta_body = json.loads(meta_call[1]["Body"])
     assert meta_body["version"] == 1
     assert isinstance(meta_body["version"], int)
@@ -262,23 +250,17 @@ def test_ingest_synthetic_resources_end_to_end():
     pipeline = IngestionPipeline(dry_run=True)
 
     assert pdf_file.exists(), f"Missing synthetic test resource: {pdf_file}"
-    pdf_status = pipeline.ingest(
-        pdf_file, workspace_id="gym-center", actor="test", ingestion_root=res_dir
-    )
+    pdf_status = pipeline.ingest(pdf_file, workspace_id="gym-center", actor="test", ingestion_root=res_dir)
     assert pdf_status.status == IngestionStatus.ACTIVE
     assert pdf_status.chunks_count > 0
 
     assert html_file.exists(), f"Missing synthetic test resource: {html_file}"
-    html_status = pipeline.ingest(
-        html_file, workspace_id="moc-mien", actor="test", ingestion_root=res_dir
-    )
+    html_status = pipeline.ingest(html_file, workspace_id="moc-mien", actor="test", ingestion_root=res_dir)
     assert html_status.status == IngestionStatus.ACTIVE
     assert html_status.chunks_count > 0
 
     assert md_file.exists(), f"Missing synthetic test resource: {md_file}"
-    md_status = pipeline.ingest(
-        md_file, workspace_id="gym-center", actor="test", ingestion_root=res_dir
-    )
+    md_status = pipeline.ingest(md_file, workspace_id="gym-center", actor="test", ingestion_root=res_dir)
     assert md_status.status == IngestionStatus.ACTIVE
     assert md_status.chunks_count > 0
 
@@ -359,9 +341,7 @@ def _create_test_pipeline(fake_s3):
     return pipeline, doc_store, mock_embedder, mock_vector_store
 
 
-def test_pipeline_doc_id_relative_path_collision_guard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_pipeline_doc_id_relative_path_collision_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Issues 13, 14, 15: ingest_directory must derive doc_id from relative path from root, not bare filename."""
     monkeypatch.setenv("KB_INGEST_ROOT_DIR", str(tmp_path))
     dir_path = tmp_path / "ws-test" / "docs"
@@ -380,9 +360,7 @@ def test_pipeline_doc_id_relative_path_collision_guard(
     assert "policy.md" not in doc_ids
 
 
-def test_pipeline_reingest_identical_content_returns_unchanged(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_pipeline_reingest_identical_content_returns_unchanged(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Issues 1, 2: Re-ingesting identical content must return UNCHANGED and not allocate a new version."""
     pipeline, _doc_store, _, _mock_vec = _create_test_pipeline(fake_s3)
 
@@ -390,15 +368,11 @@ def test_pipeline_reingest_identical_content_returns_unchanged(
     file_path.write_text("# Leave Policy\nContent here.", encoding="utf-8")
 
     # 1. First ingest -> ACTIVE (v1)
-    status1 = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status1 = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status1.status == IngestionStatus.ACTIVE
 
     # 2. Second ingest of identical file -> UNCHANGED
-    status2 = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status2 = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status2.status == IngestionStatus.UNCHANGED
     assert status2.chunks_count == 0
 
@@ -416,26 +390,20 @@ def test_pipeline_ingest_directory_second_run_reports_unchanged(
     (dir_path / "b.md").write_text("# Document B", encoding="utf-8")
 
     # First run: all ACTIVE
-    report1 = pipeline.ingest_directory(
-        dir_path, workspace_id="ws-test", actor="tester"
-    )
+    report1 = pipeline.ingest_directory(dir_path, workspace_id="ws-test", actor="tester")
     assert report1.total_documents == 2
     assert report1.succeeded_documents == 2
     assert report1.failed_documents == 0
 
     # Second run: all UNCHANGED, 0 failures
-    report2 = pipeline.ingest_directory(
-        dir_path, workspace_id="ws-test", actor="tester"
-    )
+    report2 = pipeline.ingest_directory(dir_path, workspace_id="ws-test", actor="tester")
     assert report2.total_documents == 2
     assert report2.failed_documents == 0
     for doc in report2.documents:
         assert doc.status == IngestionStatus.UNCHANGED
 
 
-def test_pipeline_auto_allocates_version_and_resurrects_deleted(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_pipeline_auto_allocates_version_and_resurrects_deleted(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Issues 4, 16: Pipeline must auto-allocate latest_version + 1 on change and resurrect DELETED documents."""
     pipeline, doc_store, _, _ = _create_test_pipeline(fake_s3)
 
@@ -443,16 +411,12 @@ def test_pipeline_auto_allocates_version_and_resurrects_deleted(
     file_path.write_text("# Policy v1", encoding="utf-8")
 
     # First ingest -> v1
-    s1 = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    s1 = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert s1.status == IngestionStatus.ACTIVE
 
     # Update content -> auto-allocates v2 without caller passing version
     file_path.write_text("# Policy v2 Updated", encoding="utf-8")
-    s2 = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    s2 = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert s2.status == IngestionStatus.ACTIVE
 
     manifest = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policy.md"))
@@ -465,9 +429,7 @@ def test_pipeline_auto_allocates_version_and_resurrects_deleted(
 
     # Re-ingest (resurrection): auto-allocates v3 (continuing counter)
     file_path.write_text("# Policy v3 Resurrected", encoding="utf-8")
-    s3 = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    s3 = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert s3.status == IngestionStatus.ACTIVE
 
     manifest3 = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policy.md"))
@@ -475,29 +437,19 @@ def test_pipeline_auto_allocates_version_and_resurrects_deleted(
     assert manifest3.state == DocumentState.ACTIVE
 
 
-def test_pipeline_upserts_before_deleting_stale_and_calls_record_indexed(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_pipeline_upserts_before_deleting_stale_and_calls_record_indexed(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Issues 5, 17 (MODIFY 14): Pipeline must upsert first, delete stale points after, and call record_indexed."""
     pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
 
     call_order = []
-    mock_vector_store.upsert_chunks.side_effect = lambda *args, **kwargs: (
-        call_order.append("upsert") or 1
-    )
-    mock_vector_store.delete_document_chunks.side_effect = lambda *args, **kwargs: (
-        call_order.append("delete")
-    )
-    mock_vector_store.delete_stale_chunks = MagicMock(
-        side_effect=lambda *args, **kwargs: call_order.append("delete")
-    )
+    mock_vector_store.upsert_chunks.side_effect = lambda *args, **kwargs: call_order.append("upsert") or 1
+    mock_vector_store.delete_document_chunks.side_effect = lambda *args, **kwargs: call_order.append("delete")
+    mock_vector_store.delete_stale_chunks = MagicMock(side_effect=lambda *args, **kwargs: call_order.append("delete"))
 
     file_path = tmp_path / "guide.md"
     file_path.write_text("# Guide", encoding="utf-8")
 
-    status = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status.status == IngestionStatus.ACTIVE
 
     # Invariant: upsert must precede delete, not delete-before-upsert (F1 / MODIFY 14)
@@ -516,18 +468,14 @@ def test_pipeline_rejects_whitespace_only_txt(tmp_path: Path):
     file_path.write_text("   \n\t  \r\n   ", encoding="utf-8")
 
     pipeline = IngestionPipeline(dry_run=True)
-    status = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status.status == IngestionStatus.FAILED
     assert status.chunks_count == 0
     assert status.error is not None
     assert "empty" in status.error.lower() or "whitespace" in status.error.lower()
 
 
-def test_pipeline_fails_zero_chunk_documents_before_any_write(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_pipeline_fails_zero_chunk_documents_before_any_write(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Issue 12: Frontmatter-only MD or empty tables yielding 0 chunks must fail before any S3/Qdrant write."""
     pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
 
@@ -535,9 +483,7 @@ def test_pipeline_fails_zero_chunk_documents_before_any_write(
     file_path = tmp_path / "fm_only.md"
     file_path.write_text("---\ntitle: Only Frontmatter\n---\n", encoding="utf-8")
 
-    status = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status.status == IngestionStatus.FAILED
     assert status.chunks_count == 0
 
@@ -547,13 +493,9 @@ def test_pipeline_fails_zero_chunk_documents_before_any_write(
     mock_vector_store.upsert_chunks.assert_not_called()
 
 
-def test_pipeline_strict_zip_and_embedding_dimension_guards(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_pipeline_strict_zip_and_embedding_dimension_guards(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Issue 11: Embedding dimension != 768 or mismatched embedding count must fail before write."""
-    pipeline, doc_store, mock_embedder, _mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
 
     # Simulate embedder returning fewer vectors than chunks
     mock_embedder.embed_texts.side_effect = None
@@ -562,9 +504,7 @@ def test_pipeline_strict_zip_and_embedding_dimension_guards(
     file_path = tmp_path / "doc.md"
     file_path.write_text("# Heading\nSome content here.", encoding="utf-8")
 
-    status = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status.status == IngestionStatus.FAILED
 
     # Ensure no S3 write occurred
@@ -581,9 +521,7 @@ def test_pipeline_ignores_frontmatter_doc_id_and_version(tmp_path: Path):
     )
 
     pipeline = IngestionPipeline(dry_run=True)
-    status = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status.status == IngestionStatus.ACTIVE
     assert status.doc_id == "policy.md"
 
@@ -597,16 +535,12 @@ def test_pipeline_vector_upsert_failure_calls_record_index_failed_and_records_au
     from services.knowledge.schemas import AuditEventType, DocumentState
 
     pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
-    mock_vector_store.upsert_chunks.side_effect = RuntimeError(
-        "Qdrant connection refused"
-    )
+    mock_vector_store.upsert_chunks.side_effect = RuntimeError("Qdrant connection refused")
 
     file_path = tmp_path / "upsert_fail.md"
     file_path.write_text("# Upsert Fail Test\nContent to fail index.", encoding="utf-8")
 
-    status = pipeline.ingest(
-        file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status = pipeline.ingest(file_path, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status.status == IngestionStatus.FAILED
 
     # Document must exist in S3 with state STORED and last_error recorded
@@ -620,28 +554,20 @@ def test_pipeline_vector_upsert_failure_calls_record_index_failed_and_records_au
 
     # Verify audit event for index_failed is emitted
     bucket = doc_store.get_workspace_bucket("ws-test")
-    audit_keys = [
-        k for k in fake_s3.buckets[bucket] if k.startswith(f"audit/{doc_key}/")
-    ]
+    audit_keys = [k for k in fake_s3.buckets[bucket] if k.startswith(f"audit/{doc_key}/")]
     assert len(audit_keys) >= 2  # ingest and index_failed
-    audits = [
-        json.loads(fake_s3.buckets[bucket][k].decode("utf-8")) for k in audit_keys
-    ]
+    audits = [json.loads(fake_s3.buckets[bucket][k].decode("utf-8")) for k in audit_keys]
     assert any(ev.get("event") == AuditEventType.INDEX_FAILED for ev in audits)
 
 
-def test_pipeline_embeds_breadcrumb_plus_page_content(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_pipeline_embeds_breadcrumb_plus_page_content(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Issue 5: Texts sent to embedder must include breadcrumb + page_content for all chunks, including TXT and CSV."""
     pipeline, _, mock_embedder, _ = _create_test_pipeline(fake_s3)
 
     # 1. TXT format
     txt_file = tmp_path / "notes.txt"
     txt_file.write_text("Line 1 content\nLine 2 content", encoding="utf-8")
-    status_txt = pipeline.ingest(
-        txt_file, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status_txt = pipeline.ingest(txt_file, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status_txt.status == IngestionStatus.ACTIVE
 
     txt_embedded = mock_embedder.embed_texts.call_args[0][0]
@@ -651,9 +577,7 @@ def test_pipeline_embeds_breadcrumb_plus_page_content(
     # 2. CSV format
     csv_file = tmp_path / "items.csv"
     csv_file.write_text("id,name\n1,Hoa Hong\n2,Hoa Cuc\n", encoding="utf-8")
-    status_csv = pipeline.ingest(
-        csv_file, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path
-    )
+    status_csv = pipeline.ingest(csv_file, workspace_id="ws-test", actor="tester", ingestion_root=tmp_path)
     assert status_csv.status == IngestionStatus.ACTIVE
 
     csv_embedded = mock_embedder.embed_texts.call_args[0][0]
@@ -670,9 +594,7 @@ def test_pipeline_ingest_directory_missing_path_returns_explicit_failure(
     ws_root.mkdir()
     non_existent = ws_root / "does_not_exist"
     pipeline = IngestionPipeline(dry_run=True)
-    report = pipeline.ingest_directory(
-        non_existent, workspace_id="ws-test", actor="tester"
-    )
+    report = pipeline.ingest_directory(non_existent, workspace_id="ws-test", actor="tester")
 
     assert report.total_documents == 1
     assert report.failed_documents == 1
@@ -721,13 +643,9 @@ def test_pipeline_uri_hygiene_matches_doc_id_not_absolute_path(tmp_path: Path):
     assert str(tmp_path) not in status.uri
 
 
-def test_txt_embedding_failure_exits_cleanly_without_s3_or_qdrant_writes(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_txt_embedding_failure_exits_cleanly_without_s3_or_qdrant_writes(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Verify TXT ingestion cleanly exits on embedder failure without writing to S3 or Qdrant."""
-    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # Simulate embedding failure (e.g., token limit exceeded or model error)
     mock_embedder.embed_texts.side_effect = RuntimeError(
@@ -792,10 +710,7 @@ def test_ingest_file_path_derivation_and_signature_guards(tmp_path: Path):
         ingestion_root=root,
     )
     assert status_outside.status == IngestionStatus.FAILED
-    assert (
-        "ingestion_root" in (status_outside.error or "").lower()
-        or "outside" in (status_outside.error or "").lower()
-    )
+    assert "ingestion_root" in (status_outside.error or "").lower() or "outside" in (status_outside.error or "").lower()
 
     # 2b. Rejects in-root traversal
     in_root_traversal = root / "policies" / ".." / "policies" / "hr" / "leave.md"
@@ -851,9 +766,7 @@ def mock_reporter() -> MockReporter:
     return MockReporter()
 
 
-def _track_embed_semaphore(
-    pipeline: IngestionPipeline, mock_embedder: MagicMock
-) -> list[int]:
+def _track_embed_semaphore(pipeline: IngestionPipeline, mock_embedder: MagicMock) -> list[int]:
     """Wrap mock_embedder.embed_texts to record slot_gate.active during execution."""
     acquired_during_embed: list[int] = []
     original_embed_texts = mock_embedder.embed_texts.side_effect
@@ -867,9 +780,7 @@ def _track_embed_semaphore(
     return acquired_during_embed
 
 
-def _put_deleted_manifest(
-    doc_store: DocumentStore, workspace_id: str, doc_id: str
-) -> str:
+def _put_deleted_manifest(doc_store: DocumentStore, workspace_id: str, doc_id: str) -> str:
     """Seed a DELETED DocumentManifest directly into the fake S3 bucket for guard testing."""
     doc_key = doc_store.get_doc_key(doc_id)
     bucket = doc_store.ensure_bucket_exists(workspace_id)
@@ -895,21 +806,15 @@ def _put_deleted_manifest(
     return doc_key
 
 
-def test_discrete_ingest_operation_workflow_and_embedding_cap(
-    tmp_path: Path, fake_s3, mock_reporter: MockReporter
-):
+def test_discrete_ingest_operation_workflow_and_embedding_cap(tmp_path: Path, fake_s3, mock_reporter: MockReporter):
     """Verify discrete ingest workflow:
     parse -> embed under E cap -> S3 write -> Qdrant upsert -> stale purge -> ACTIVE.
     """
     test_file = tmp_path / "policies" / "return.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)
-    test_file.write_text(
-        "# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8"
-    )
+    test_file.write_text("# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8")
 
-    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     assert hasattr(pipeline.embedder, "slot_gate")
     assert isinstance(pipeline.embedder.slot_gate, EmbeddingSlotGate)
@@ -961,13 +866,9 @@ def test_discrete_ingest_duplicate_and_failure_reporting(tmp_path: Path, fake_s3
     """Verify that discrete ingest reports UNCHANGED and INDEX_FAILED appropriately."""
     test_file = tmp_path / "policies" / "return.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)
-    test_file.write_text(
-        "# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8"
-    )
+    test_file.write_text("# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8")
 
-    pipeline, _doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, _doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # 1. Ingest once
     rep1 = MockReporter()
@@ -998,21 +899,16 @@ def test_discrete_ingest_duplicate_and_failure_reporting(tmp_path: Path, fake_s3
     assert term_kwargs["doc_state"] == DocumentState.STORED
 
 
-def test_discrete_reindex_operation_workflow_and_reporting(
-    tmp_path: Path, fake_s3, mock_reporter: MockReporter
-):
+def test_discrete_reindex_operation_workflow_and_reporting(tmp_path: Path, fake_s3, mock_reporter: MockReporter):
     """Verify discrete reindex operation:
-    reads stored S3 bytes of active_version -> parses & chunks -> embeds under E cap -> STORED -> upserts to Qdrant -> ACTIVE.
+    reads stored S3 bytes of active_version -> parses & chunks -> embeds under E cap
+    -> STORED -> upserts to Qdrant -> ACTIVE.
     """
     test_file = tmp_path / "policies" / "return.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)
-    test_file.write_text(
-        "# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8"
-    )
+    test_file.write_text("# Chinh Sach Doi Tra\nNoi dung doi tra trong 7 ngay.", encoding="utf-8")
 
-    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # Initial ingest leaves document in STORED state due to index failure
     mock_vector_store.upsert_chunks.side_effect = RuntimeError("Initial index glitch")
@@ -1075,9 +971,7 @@ def test_discrete_reindex_operation_workflow_and_reporting(
 
 def test_discrete_reindex_missing_and_deleted_guard(tmp_path: Path, fake_s3):
     """Verify reindex handles non-existent, deleted, or retracted documents cleanly."""
-    pipeline, doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # 1. Non-existent document
     rep1 = MockReporter()
@@ -1116,9 +1010,7 @@ def test_discrete_reindex_missing_and_deleted_guard(tmp_path: Path, fake_s3):
     mock_vector_store.upsert_chunks.assert_not_called()
 
 
-def test_discrete_rollback_operation_workflow_and_reporting(
-    tmp_path: Path, fake_s3, mock_reporter: MockReporter
-):
+def test_discrete_rollback_operation_workflow_and_reporting(tmp_path: Path, fake_s3, mock_reporter: MockReporter):
     """Verify discrete rollback operation:
     embeds target version k first -> switches manifest to STORED -> indexes to ACTIVE.
     """
@@ -1126,9 +1018,7 @@ def test_discrete_rollback_operation_workflow_and_reporting(
     file_v1.parent.mkdir(parents=True, exist_ok=True)
     file_v1.write_text("# Terms v1\nOriginal terms content.", encoding="utf-8")
 
-    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # 1. Ingest v1
     res1 = pipeline.ingest(file_v1, "moc-mien-florist", "tester", tmp_path)
@@ -1136,9 +1026,7 @@ def test_discrete_rollback_operation_workflow_and_reporting(
 
     # 2. Ingest v2
     file_v2 = tmp_path / "policies" / "terms.md"
-    file_v2.write_text(
-        "# Terms v2\nUpdated terms content with revisions.", encoding="utf-8"
-    )
+    file_v2.write_text("# Terms v2\nUpdated terms content with revisions.", encoding="utf-8")
     res2 = pipeline.ingest(file_v2, "moc-mien-florist", "tester", tmp_path)
     assert res2.status == IngestionStatus.ACTIVE
 
@@ -1200,9 +1088,7 @@ def test_discrete_rollback_operation_workflow_and_reporting(
 
 def test_discrete_rollback_guards(tmp_path: Path, fake_s3):
     """Verify rollback rejects out-of-range versions, already active version, and deleted docs."""
-    pipeline, doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
 
     file_v1 = tmp_path / "policies" / "terms.md"
     file_v1.parent.mkdir(parents=True, exist_ok=True)
@@ -1211,9 +1097,7 @@ def test_discrete_rollback_guards(tmp_path: Path, fake_s3):
 
     # 1. Target version out of range (> latest_version or < 1)
     rep1 = MockReporter()
-    status1 = pipeline.rollback(
-        "ws-test", "policies/terms.md", target_version=5, actor="tester", reporter=rep1
-    )
+    status1 = pipeline.rollback("ws-test", "policies/terms.md", target_version=5, actor="tester", reporter=rep1)
     assert status1.status == IngestionStatus.FAILED
     assert len(rep1.terminals) == 1
     assert rep1.terminals[0][0] == OperationStatus.FAILED
@@ -1222,9 +1106,7 @@ def test_discrete_rollback_guards(tmp_path: Path, fake_s3):
 
     # 2. Target version already active in ACTIVE state
     rep2 = MockReporter()
-    status2 = pipeline.rollback(
-        "ws-test", "policies/terms.md", target_version=1, actor="tester", reporter=rep2
-    )
+    status2 = pipeline.rollback("ws-test", "policies/terms.md", target_version=1, actor="tester", reporter=rep2)
     assert status2.status == IngestionStatus.FAILED
     assert len(rep2.terminals) == 1
     assert rep2.terminals[0][0] == OperationStatus.FAILED
@@ -1233,9 +1115,7 @@ def test_discrete_rollback_guards(tmp_path: Path, fake_s3):
 
     # 3. Non-existent document
     rep3 = MockReporter()
-    status3 = pipeline.rollback(
-        "ws-test", "non/existent.md", target_version=1, actor="tester", reporter=rep3
-    )
+    status3 = pipeline.rollback("ws-test", "non/existent.md", target_version=1, actor="tester", reporter=rep3)
     assert status3.status == IngestionStatus.FAILED
     assert len(rep3.terminals) == 1
     assert rep3.terminals[0][0] == OperationStatus.FAILED
@@ -1245,9 +1125,7 @@ def test_discrete_rollback_guards(tmp_path: Path, fake_s3):
     # 4. Deleted document
     _put_deleted_manifest(doc_store, "ws-test", "deleted/doc.md")
     rep4 = MockReporter()
-    status4 = pipeline.rollback(
-        "ws-test", "deleted/doc.md", target_version=1, actor="tester", reporter=rep4
-    )
+    status4 = pipeline.rollback("ws-test", "deleted/doc.md", target_version=1, actor="tester", reporter=rep4)
     assert status4.status == IngestionStatus.FAILED
     assert len(rep4.terminals) == 1
     assert rep4.terminals[0][0] == OperationStatus.FAILED
@@ -1255,20 +1133,14 @@ def test_discrete_rollback_guards(tmp_path: Path, fake_s3):
     assert rep4.terminals[0][1]["error"].code == OperationErrorCode.STATE_CONFLICT
 
 
-def test_discrete_retract_operation_workflow_and_reporting(
-    tmp_path: Path, fake_s3, mock_reporter: MockReporter
-):
+def test_discrete_retract_operation_workflow_and_reporting(tmp_path: Path, fake_s3, mock_reporter: MockReporter):
     """Verify discrete retract operation:
     purges Qdrant points, sets indexed_version = None, and transitions manifest to RETRACTED.
     """
     test_file = tmp_path / "policies" / "refund.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)
-    test_file.write_text(
-        "# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8"
-    )
-    pipeline, doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    test_file.write_text("# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8")
+    pipeline, doc_store, _mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # Ingest document to ACTIVE
     ingest_res = pipeline.ingest(test_file, "moc-mien-florist", "tester", tmp_path)
@@ -1286,9 +1158,7 @@ def test_discrete_retract_operation_workflow_and_reporting(
     assert status.status == IngestionStatus.RETRACTED
     assert status.doc_id == "policies/refund.md"
 
-    mock_vector_store.delete_document_chunks.assert_called_once_with(
-        "moc-mien-florist", "policies/refund.md"
-    )
+    mock_vector_store.delete_document_chunks.assert_called_once_with("moc-mien-florist", "policies/refund.md")
 
     reported_stage_names = [s[0] for s in mock_reporter.stages]
     assert reported_stage_names == [OperationStage.RETRACTED]
@@ -1307,20 +1177,14 @@ def test_discrete_retract_operation_workflow_and_reporting(
     assert manifest.retracted_at is not None
 
 
-def test_discrete_delete_operation_workflow_and_reporting(
-    tmp_path: Path, fake_s3, mock_reporter: MockReporter
-):
+def test_discrete_delete_operation_workflow_and_reporting(tmp_path: Path, fake_s3, mock_reporter: MockReporter):
     """Verify discrete delete operation:
     requires RETRACTED state, purges all S3 version content bytes, marks content_deleted_at, and sets manifest DELETED.
     """
     test_file = tmp_path / "policies" / "refund.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)
-    test_file.write_text(
-        "# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8"
-    )
-    pipeline, doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    test_file.write_text("# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8")
+    pipeline, doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
 
     # Ingest then retract
     pipeline.ingest(test_file, "moc-mien-florist", "tester", tmp_path)
@@ -1354,18 +1218,12 @@ def test_discrete_delete_operation_workflow_and_reporting(
     assert manifest.deleted_at is not None
 
 
-def test_discrete_delete_outside_retracted_raises_state_conflict(
-    tmp_path: Path, fake_s3, mock_reporter: MockReporter
-):
+def test_discrete_delete_outside_retracted_raises_state_conflict(tmp_path: Path, fake_s3, mock_reporter: MockReporter):
     """Verify deleting a document that is in ACTIVE state fails with STATE_CONFLICT."""
     test_file = tmp_path / "policies" / "refund.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)
-    test_file.write_text(
-        "# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8"
-    )
-    pipeline, _doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    test_file.write_text("# Chinh Sach Hoan Tien\nNoi dung hoan tien.", encoding="utf-8")
+    pipeline, _doc_store, _mock_embedder, _mock_vector_store = _create_test_pipeline(fake_s3)
 
     pipeline.ingest(test_file, "moc-mien-florist", "tester", tmp_path)
 
@@ -1381,9 +1239,7 @@ def test_discrete_delete_outside_retracted_raises_state_conflict(
     assert len(mock_reporter.terminals) == 1
     assert mock_reporter.terminals[0][0] == OperationStatus.FAILED
     assert mock_reporter.terminals[0][1]["failed_stage"] == OperationStage.ACCEPTED
-    assert (
-        mock_reporter.terminals[0][1]["error"].code == OperationErrorCode.STATE_CONFLICT
-    )
+    assert mock_reporter.terminals[0][1]["error"].code == OperationErrorCode.STATE_CONFLICT
 
 
 def test_ingest_unchanged_for_stored_and_retracted_states(tmp_path: Path, fake_s3):
@@ -1391,9 +1247,7 @@ def test_ingest_unchanged_for_stored_and_retracted_states(tmp_path: Path, fake_s
     test_file = tmp_path / "policies" / "leave.md"
     test_file.parent.mkdir(parents=True, exist_ok=True)
     test_file.write_text("# Leave Policy\nAnnual leave is 12 days.", encoding="utf-8")
-    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(
-        fake_s3
-    )
+    pipeline, doc_store, mock_embedder, mock_vector_store = _create_test_pipeline(fake_s3)
 
     # 1. Leave document in STORED state by failing initial Qdrant upsert
     mock_vector_store.upsert_chunks.side_effect = RuntimeError("Qdrant down")
@@ -1405,16 +1259,12 @@ def test_ingest_unchanged_for_stored_and_retracted_states(tmp_path: Path, fake_s
 
     # Re-ingest identical content while in STORED -> automatically recovers via reindex to ACTIVE
     rep_stored = MockReporter()
-    s_stored = pipeline.ingest(
-        test_file, "ws-test", "tester", tmp_path, reporter=rep_stored
-    )
+    s_stored = pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep_stored)
     assert s_stored.status == IngestionStatus.ACTIVE
     assert s_stored.chunks_count > 0
     mock_embedder.embed_texts.assert_called_once()
     mock_vector_store.upsert_chunks.assert_called_once()
-    manifest_stored = doc_store.get_manifest(
-        "ws-test", doc_store.get_doc_key("policies/leave.md")
-    )
+    manifest_stored = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policies/leave.md"))
     assert manifest_stored is not None
     assert manifest_stored.state == DocumentState.ACTIVE
 
@@ -1425,9 +1275,7 @@ def test_ingest_unchanged_for_stored_and_retracted_states(tmp_path: Path, fake_s
 
     # Re-ingest identical content while in RETRACTED -> must return UNCHANGED at ACCEPTED
     rep_retracted = MockReporter()
-    s_retracted = pipeline.ingest(
-        test_file, "ws-test", "tester", tmp_path, reporter=rep_retracted
-    )
+    s_retracted = pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep_retracted)
     assert s_retracted.status == IngestionStatus.UNCHANGED
     assert len(rep_retracted.terminals) == 1
     assert rep_retracted.terminals[0][0] == OperationStatus.UNCHANGED
@@ -1435,9 +1283,7 @@ def test_ingest_unchanged_for_stored_and_retracted_states(tmp_path: Path, fake_s
     assert rep_retracted.terminals[0][1]["doc_state"] == DocumentState.RETRACTED
     mock_embedder.embed_texts.assert_not_called()
 
-    manifest = doc_store.get_manifest(
-        "ws-test", doc_store.get_doc_key("policies/leave.md")
-    )
+    manifest = doc_store.get_manifest("ws-test", doc_store.get_doc_key("policies/leave.md"))
     assert manifest is not None
     assert manifest.state == DocumentState.RETRACTED
 
@@ -1452,9 +1298,7 @@ def test_pipeline_failure_parse_failed(tmp_path: Path, fake_s3: "FakeS3Client"):
         side_effect=RuntimeError("secret /host/path/doc.md parser crash")
     )
     rep = MockReporter()
-    status = pipeline.ingest(
-        test_file, "ws-test", "tester", tmp_path, reporter=rep
-    )
+    status = pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep)
     assert status.status == IngestionStatus.FAILED
     assert rep.terminals[0][1]["failed_stage"] == OperationStage.PARSED
     assert rep.terminals[0][1]["error"].code == OperationErrorCode.PARSE_FAILED
@@ -1472,9 +1316,7 @@ def test_pipeline_failure_embed_dim_mismatch(tmp_path: Path, fake_s3: "FakeS3Cli
     status = pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep)
     assert status.status == IngestionStatus.FAILED
     assert rep.terminals[0][1]["failed_stage"] == OperationStage.EMBEDDED
-    assert (
-        rep.terminals[0][1]["error"].code == OperationErrorCode.EMBED_DIM_MISMATCH
-    )
+    assert rep.terminals[0][1]["error"].code == OperationErrorCode.EMBED_DIM_MISMATCH
 
 
 def test_pipeline_failure_embed_rejected(tmp_path: Path, fake_s3: "FakeS3Client"):
@@ -1483,9 +1325,7 @@ def test_pipeline_failure_embed_rejected(tmp_path: Path, fake_s3: "FakeS3Client"
     test_file.write_text("# Doc\nBody text.", encoding="utf-8")
 
     pipeline, _, mock_embedder, _ = _create_test_pipeline(fake_s3)
-    mock_embedder.embed_texts.side_effect = RuntimeError(
-        "internal embedder stack trace"
-    )
+    mock_embedder.embed_texts.side_effect = RuntimeError("internal embedder stack trace")
     rep = MockReporter()
     status = pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep)
     assert status.status == IngestionStatus.FAILED
@@ -1500,9 +1340,7 @@ def test_pipeline_failure_s3_write_failed(tmp_path: Path, fake_s3: "FakeS3Client
     test_file.write_text("# Doc\nBody text.", encoding="utf-8")
 
     pipeline, doc_store, _, _ = _create_test_pipeline(fake_s3)
-    doc_store.store_document = MagicMock(
-        side_effect=RuntimeError("S3 bucket key documents/abc/content failed")
-    )
+    doc_store.store_document = MagicMock(side_effect=RuntimeError("S3 bucket key documents/abc/content failed"))
     rep = MockReporter()
     status = pipeline.ingest(test_file, "ws-test", "tester", tmp_path, reporter=rep)
     assert status.status == IngestionStatus.FAILED
@@ -1511,9 +1349,7 @@ def test_pipeline_failure_s3_write_failed(tmp_path: Path, fake_s3: "FakeS3Client
     assert "documents/abc/content" not in rep.terminals[0][1]["error"].message
 
 
-def test_pipeline_staged_cutover_order_and_generation_scoped_ids(
-    tmp_path: Path, fake_s3: "FakeS3Client"
-):
+def test_pipeline_staged_cutover_order_and_generation_scoped_ids(tmp_path: Path, fake_s3: "FakeS3Client"):
     """Pipeline stages upsert, activates staged points, purges stale points with generation, then records indexed."""
     pipeline, doc_store, _, mock_vector_store = _create_test_pipeline(fake_s3)
 

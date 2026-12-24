@@ -1,7 +1,8 @@
 """Test suite for Widget Support Ticket Creation (W4, BizCare §1.4.3, §5.2, §5.3, de_tai_03 §5.b).
 
 Verifies:
-1. Nút hỗ trợ W4 gọi qua TicketService.create_ticket() -> tạo ticket chuẩn UC-04 với channel=widget, KHÔNG dựng luồng handoff.
+1. Nút hỗ trợ W4 gọi qua TicketService.create_ticket() -> tạo ticket chuẩn UC-04 với channel=widget,
+   KHÔNG dựng luồng handoff.
 2. PII trong details được che tự động bởi TicketService và hỗ trợ gộp ticket trùng trong 24h.
 3. Từ chối số điện thoại không hợp lệ hoặc thông tin quá ngắn/rỗng (không dùng regex).
 4. Ticket từ W4 hiển thị ngay trên Inbox nhân viên (/api/v1/staff/tickets) kèm channel=widget.

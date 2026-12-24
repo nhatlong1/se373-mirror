@@ -135,9 +135,7 @@ def test_retract_stage_progression_valid():
     )
     op_id = handle.op_id
 
-    registry.record(
-        make_event(op_id, OperationKind.RETRACT, OperationStage.RETRACTED, seq=1)
-    )
+    registry.record(make_event(op_id, OperationKind.RETRACT, OperationStage.RETRACTED, seq=1))
     registry.record(
         make_event(
             op_id,
@@ -165,9 +163,7 @@ def test_delete_stage_progression_valid():
     )
     op_id = handle.op_id
 
-    registry.record(
-        make_event(op_id, OperationKind.DELETE, OperationStage.DELETED, seq=1)
-    )
+    registry.record(make_event(op_id, OperationKind.DELETE, OperationStage.DELETED, seq=1))
     registry.record(
         make_event(
             op_id,
@@ -197,20 +193,14 @@ def test_invalid_stage_transition_rejection():
 
     # 1. Reject stage not in kind sequence (RETRACTED not in INGEST)
     with pytest.raises(InvalidStageTransitionError, match="Stage RETRACTED is not valid"):
-        registry.record(
-            make_event(op_id, OperationKind.INGEST, OperationStage.RETRACTED, seq=1)
-        )
+        registry.record(make_event(op_id, OperationKind.INGEST, OperationStage.RETRACTED, seq=1))
 
     # Progress to STORED
-    registry.record(
-        make_event(op_id, OperationKind.INGEST, OperationStage.STORED, seq=2)
-    )
+    registry.record(make_event(op_id, OperationKind.INGEST, OperationStage.STORED, seq=2))
 
     # 2. Reject backward transition from STORED to PARSED
     with pytest.raises(InvalidStageTransitionError, match="Backward stage transition"):
-        registry.record(
-            make_event(op_id, OperationKind.INGEST, OperationStage.PARSED, seq=3)
-        )
+        registry.record(make_event(op_id, OperationKind.INGEST, OperationStage.PARSED, seq=3))
 
 
 def test_failure_transition_allowed_from_any_stage():
@@ -223,9 +213,7 @@ def test_failure_transition_allowed_from_any_stage():
     )
     op_id = handle.op_id
 
-    registry.record(
-        make_event(op_id, OperationKind.INGEST, OperationStage.PARSED, seq=1)
-    )
+    registry.record(make_event(op_id, OperationKind.INGEST, OperationStage.PARSED, seq=1))
 
     # Fail during embedding
     err = ErrorInfo(code=OperationErrorCode.EMBED_REJECTED, message="Quota exceeded")
@@ -350,11 +338,10 @@ def test_operations_registry_bounded_history_retention():
 
     # Register and complete 5 operations
     handles = [
-        registry.register(kind=OperationKind.INGEST, workspace_id="ws-1", doc_id=f"doc_{i}.md")
-        for i in range(5)
+        registry.register(kind=OperationKind.INGEST, workspace_id="ws-1", doc_id=f"doc_{i}.md") for i in range(5)
     ]
 
-    for i, h in enumerate(handles):
+    for h in handles:
         registry.record(
             make_event(
                 h.op_id,
@@ -494,5 +481,3 @@ def test_ingest_directory_not_in_static_stage_sequences():
     saved = registry.get(handle.op_id)
     assert saved is not None
     assert saved.progress == (3, 10)
-
-

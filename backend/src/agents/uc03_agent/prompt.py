@@ -179,8 +179,7 @@ VERIFIED_LABELS = {
     "phone": "Số điện thoại",
 }
 PII_REMINDER = (
-    "Để bảo đảm an toàn thông tin cá nhân và tài khoản, "
-    "quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat."
+    "Để bảo đảm an toàn thông tin cá nhân và tài khoản, quý khách vui lòng không cung cấp thông tin nhạy cảm qua chat."
 )
 
 

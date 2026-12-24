@@ -82,15 +82,13 @@ class ExtractedPolicyRules(BaseModel):
     min_days_for_any_refund: int | None = Field(
         default=None,
         description=(
-            "Minimum notice days required to receive >0% deposit refund; "
-            "None if workspace has no deposit tier policy."
+            "Minimum notice days required to receive >0% deposit refund; None if workspace has no deposit tier policy."
         ),
     )
     min_days_for_full_refund: int | None = Field(
         default=None,
         description=(
-            "Minimum notice days required to receive 100% deposit refund; "
-            "None if workspace has no deposit tier policy."
+            "Minimum notice days required to receive 100% deposit refund; None if workspace has no deposit tier policy."
         ),
     )
     complaint_window_hours: int | None = Field(

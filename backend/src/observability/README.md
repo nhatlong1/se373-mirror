@@ -31,9 +31,7 @@ Chỉ cần truyền `RunnableConfig` được sinh từ `create_traced_config`:
 from src.observability import create_traced_config
 
 # Khởi tạo config chứa callback tự động cho cuộc hội thoại
-config = create_traced_config(
-    workspace_id="moc-mien-florist", conversation_id="conv-khach-hang-001"
-)
+config = create_traced_config(workspace_id="moc-mien-florist", conversation_id="conv-khach-hang-001")
 
 # Chạy đồ thị LangGraph
 response = app.invoke({"message": "Kiểm tra đơn hoa MM-8921"}, config=config)

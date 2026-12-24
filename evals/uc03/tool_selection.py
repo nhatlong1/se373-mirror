@@ -1,4 +1,5 @@
-"""UC-03 eval (P1-T4): does the LLM choose the right lookup tool ON ITS OWN and fill in the right parameters? Target >= 90%.
+"""UC-03 eval (P1-T4): does the LLM choose the right lookup tool ON ITS OWN
+and fill in the right parameters? Target >= 90%.
 
 The LLM is given all 7 UC-03 tools (4 read + 3 write) and decides by itself whether to call any of them:
 tool_choice is NOT forced, it relies only on the tool descriptions. Each scenario is a conversation snippet with the
@@ -32,15 +33,12 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from agents.uc03_agent.prompt import build_uc03_system_prompt  # noqa: E402
-from business_api.contract import BusinessMeta  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage  # noqa: E402
 from langchain_core.tools import BaseTool  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
-from tools.api_client import BusinessApiClient  # noqa: E402
-from tools.workspace import Workspace  # noqa: E402
-from utils.text import fold  # noqa: E402
 
+from agents.uc03_agent.prompt import build_uc03_system_prompt  # noqa: E402
+from business_api.contract import BusinessMeta  # noqa: E402
 from tools import (  # noqa: E402
     ConfirmationGate,
     IdentityGuard,
@@ -49,6 +47,9 @@ from tools import (  # noqa: E402
     TurnContext,
 )
 from tools import build_tools as build_uc03_tools  # noqa: E402
+from tools.api_client import BusinessApiClient  # noqa: E402
+from tools.workspace import Workspace  # noqa: E402
+from utils.text import fold  # noqa: E402
 
 CALIB = Path(__file__).with_name("calib_cases.jsonl")
 CASES = Path(__file__).with_name("cases.jsonl")
@@ -69,7 +70,9 @@ def load_cases(path: Path = CALIB) -> list[dict]:
 
 
 def build_tools(workspace_id: str) -> dict[str, BaseTool]:
-    """Exactly the tool set the real agent has (built from /meta), but without calling the API: the eval only scores the choice."""
+    """Exactly the tool set the real agent has (built from /meta), but without calling
+    the API: the eval only scores the choice.
+    """
     meta_json = (META_DIR / workspace_id / "meta.json").read_text(encoding="utf-8")
     meta = BusinessMeta.model_validate_json(meta_json)
     offline = BusinessApiClient("http://127.0.0.1:9", max_retries=0)
@@ -163,7 +166,9 @@ def check_cases(cases: list[dict]) -> list[str]:
 
 
 def make_model():
-    provider = os.getenv("EVAL_PROVIDER") or ("openai" if os.getenv("OPENAI_API_KEY") else "google" if os.getenv("GOOGLE_API_KEY") else "")
+    provider = os.getenv("EVAL_PROVIDER") or (
+        "openai" if os.getenv("OPENAI_API_KEY") else "google" if os.getenv("GOOGLE_API_KEY") else ""
+    )
     try:
         if provider == "openai":
             from langchain_openai import ChatOpenAI
@@ -193,7 +198,9 @@ def main() -> None:
     args = parser.parse_args()
 
     target_cases_path = CALIB if args.calib else args.cases
-    cases = [c for c in load_cases(target_cases_path) if not c.get("script") and (not args.only or args.only in c["id"])]  # case có "script" do evals.run chấm
+    cases = [
+        c for c in load_cases(target_cases_path) if not c.get("script") and (not args.only or args.only in c["id"])
+    ]  # case có "script" do evals.run chấm
     problems = check_cases(cases)
     if problems or args.check:
         print("\n".join(problems) or f"{len(cases)} kịch bản hợp lệ.")

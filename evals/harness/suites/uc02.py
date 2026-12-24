@@ -1,4 +1,7 @@
-"""UC-02: FAQ/policy with citations (BizCare §3.4.b). Agent: agents/uc02_faq, enabled with EVAL_UC02_AGENT=agents.uc02_faq.agent:create."""
+"""UC-02: FAQ/policy with citations (BizCare §3.4.b).
+
+Agent: agents/uc02_faq, enabled with EVAL_UC02_AGENT=agents.uc02_faq.agent:create.
+"""
 
 from __future__ import annotations
 
@@ -9,14 +12,14 @@ import traceback
 from typing import Any
 
 from evals.harness import graders02 as g2
-
-logger = logging.getLogger(__name__)
 from evals.harness.agent_adapters import load_uc02_factory
 from evals.harness.loader import load_cases, verify_truth
 from evals.harness.results import Check, SuiteResult
 from evals.harness.suites.base import Ctx, ge, pct
 from evals.harness.world import build_world
 from evals.schemas import CaseSetup
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_COALESCE = True
 DEFAULT_MAX_CHUNKS_PER_DOC = 3
@@ -255,7 +258,8 @@ def run(ctx: Ctx) -> SuiteResult:
                     rows.append(row)
                     elapsed_s = time.perf_counter() - t_case
                     print(
-                        f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) BLOCKED {elapsed_s:.2f}s calls=0 reason=kb_setup_blocked",
+                        f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) "
+                        f"BLOCKED {elapsed_s:.2f}s calls=0 reason=kb_setup_blocked",
                         flush=True,
                     )
                     continue
@@ -404,7 +408,8 @@ def run(ctx: Ctx) -> SuiteResult:
                 status_tag = "PASS" if row["passed"] is True else ("SKIP" if row["passed"] is None else "FAIL")
                 reason_part = f" reason={row.get('reason')}" if row["passed"] is False and row.get("reason") else ""
                 print(
-                    f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) {status_tag} {elapsed_s:.2f}s calls={calls}{reason_part}",
+                    f"  [{idx}/{total_cases}] {case['id']} ({case['workspace']}) "
+                    f"{status_tag} {elapsed_s:.2f}s calls={calls}{reason_part}",
                     flush=True,
                 )
             finally:

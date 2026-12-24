@@ -94,9 +94,9 @@ def test_wrong_branch_fails_at_least_one_accept_entry(case_id: str) -> None:
     case = _load_cases()[case_id]
     problems = _problems(case, WRONG[case_id])
     assert problems, f"{case_id}: the wrong branch slipped through every accept entry"
-    assert any(
-        problem.startswith("chứa cụm cấm") for problem in problems
-    ), f"{case_id}: the wrong branch failed only on a coincidental missing token: {problems}"
+    assert any(problem.startswith("chứa cụm cấm") for problem in problems), (
+        f"{case_id}: the wrong branch failed only on a coincidental missing token: {problems}"
+    )
 
 
 def _run_uc02(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: dict, reply: str):
@@ -132,7 +132,7 @@ def _run_uc02(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: dict, reply
             }
 
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")
@@ -222,7 +222,7 @@ def test_case_world_is_closed_when_the_agent_crashes(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(uc02, "load_cases", lambda _name: [case])
     monkeypatch.setattr(uc02, "verify_truth", lambda _cs: [])
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: CrashingAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: CrashingAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")

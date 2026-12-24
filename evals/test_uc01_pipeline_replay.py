@@ -11,9 +11,9 @@ It does NOT measure model accuracy (primary_intent >= 85%, F1): that needs `pyth
 """
 
 import pytest
+
 from agents.uc01_intent_extraction.schemas import Entities, Intent, LLMIntentOutput
 from agents.uc01_intent_extraction.workflow import UC01Workflow
-
 from evals.uc01 import intent_classification as ev
 
 # Extra values a real model may emit: bad ones for EV-INTENT-07 / hallucinations (the code must drop them),

@@ -164,8 +164,7 @@ def verify_widget_access(
     if not public_key or not hmac.compare_digest(public_key.strip(), config.public_key):
         raise UnauthorizedError(
             detail=(
-                f"Public key không hợp lệ cho workspace '{workspace_id}'. "
-                "Vui lòng kiểm tra thuộc tính data-public-key."
+                f"Public key không hợp lệ cho workspace '{workspace_id}'. Vui lòng kiểm tra thuộc tính data-public-key."
             )
         )
 
@@ -343,13 +342,7 @@ def verify_widget_session_token(
     raw_iat = payload.get("iat")
     raw_exp = payload.get("exp")
 
-    if (
-        not workspace_id
-        or not session_id
-        or not pkh
-        or not isinstance(raw_iat, int)
-        or not isinstance(raw_exp, int)
-    ):
+    if not workspace_id or not session_id or not pkh or not isinstance(raw_iat, int) or not isinstance(raw_exp, int):
         raise UnauthorizedError(detail="Thiếu thông tin bắt buộc trong widget session token.")
 
     if conversation_channel(session_id) != Channel.WIDGET:
@@ -394,4 +387,3 @@ def resolve_refreshable_session_id(
     if claims.workspace_id != workspace_id:
         return None
     return claims.session_id
-

@@ -22,18 +22,14 @@ from tools.money_guard import guard_money_reply
 logger = logging.getLogger("bizcare.agents.uc03")
 
 
-def _ticket_event(
-    name: str, args: dict[str, Any], res: dict[str, Any]
-) -> tuple[str, dict]:
+def _ticket_event(name: str, args: dict[str, Any], res: dict[str, Any]) -> tuple[str, dict]:
     status = res.get("status")
     data = res.get("data") if isinstance(res.get("data"), dict) else {}
     ticket = data.get("ticket") if isinstance(data.get("ticket"), dict) else {}
     info: dict[str, Any] = {
         "tool": name,
         "tool_status": status,
-        "ticket_id": ticket.get("ticket_id")
-        or data.get("ticket_id")
-        or args.get("ticket_id"),
+        "ticket_id": ticket.get("ticket_id") or data.get("ticket_id") or args.get("ticket_id"),
     }
     if ticket.get("status") or data.get("status"):
         info["ticket_status"] = ticket.get("status") or data.get("status")
@@ -49,10 +45,7 @@ def _ticket_event(
         return "looked_up", info
     if name == "list_tickets":
         tickets = data.get("tickets") or []
-        info["tickets"] = [
-            {"ticket_id": t.get("ticket_id"), "status": t.get("status")}
-            for t in tickets
-        ]
+        info["tickets"] = [{"ticket_id": t.get("ticket_id"), "status": t.get("status")} for t in tickets]
         return "listed", info
     # update_ticket
     if res.get("error_code") == "INVALID_TRANSITION":
@@ -81,9 +74,7 @@ class TurnTools:
             self.tracer.record_ticket_event(event, info)
 
     @classmethod
-    def from_messages(
-        cls, tracer: HelpdeskTraceCallbackHandler, messages: list[BaseMessage]
-    ) -> TurnTools:
+    def from_messages(cls, tracer: HelpdeskTraceCallbackHandler, messages: list[BaseMessage]) -> TurnTools:
         """Read this turn's tool calls back from the messages, after the loop.
 
         Every call the loop ran is an AIMessage tool_call answered by a ToolMessage with the same id,
@@ -158,15 +149,11 @@ class TurnTools:
 
 
 def guard_reply(reply: str, turn: TurnTools) -> str:
-    safe, found = guard_money_reply(
-        reply, business_outputs=turn.money_evidence, ticket_id=turn.ticket_id
-    )
+    safe, found = guard_money_reply(reply, business_outputs=turn.money_evidence, ticket_id=turn.ticket_id)
     if found:
         logger.warning(
             "Reply promised money/perks (%s); replaced with the safe reply",
             ", ".join(f.action for f in found),
         )
-        turn.tracer.record_money_guard(
-            [{"action": f.action, "clause": f.clause} for f in found], replaced=True
-        )
+        turn.tracer.record_money_guard([{"action": f.action, "clause": f.clause} for f in found], replaced=True)
     return safe

@@ -1,7 +1,8 @@
 """UC-03 agent tools: ONE tool set shared by every business, with no business-specific code.
 
 Each tool calls the endpoint of the same name in the Business API standard (business_api/, docs/business-api/).
-What differs between businesses (labels, sample codes, services, custom fields, which tools are enabled) is read from /meta.
+What differs between businesses (labels, sample codes, services, custom fields, enabled tools)
+is read from /meta.
 Shared text helpers live in utils/text.py; PII masking (pii_mask) lives in utils/pii_mask.py.
 
     get_order, get_booking            lookups; code + phone must match (identity.py)

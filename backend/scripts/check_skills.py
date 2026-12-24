@@ -33,17 +33,13 @@ REQUIRED_SKILLS = (
 # de_tai_03 §4.2: tên, mô tả, khi nào dùng, đầu vào/đầu ra, các bước, ràng buộc, ví dụ, final check
 REQUIRED_SECTIONS = {
     "when to use": re.compile(r"^#+ .*when to use", re.I | re.M),
-    "inputs and outputs": re.compile(
-        r"^#+ .*(inputs? and outputs?|inputs? / outputs?)", re.I | re.M
-    ),
+    "inputs and outputs": re.compile(r"^#+ .*(inputs? and outputs?|inputs? / outputs?)", re.I | re.M),
     "steps": re.compile(r"^#+ .*(step-by-step|workflow|steps)", re.I | re.M),
     "constraints": re.compile(r"^#+ .*constraints", re.I | re.M),
     "examples": re.compile(r"^#+ .*examples?", re.I | re.M),
     "final check": re.compile(r"^#+ .*final check", re.I | re.M),
 }
-ADDRESS = re.compile(
-    r"https?://(?!json-schema\.org)|\blocalhost\b|127\.0\.0\.1|\bport\s*`?\d{4}", re.I
-)
+ADDRESS = re.compile(r"https?://(?!json-schema\.org)|\blocalhost\b|127\.0\.0\.1|\bport\s*`?\d{4}", re.I)
 SCRIPT_SUFFIXES = {".py"}
 FORBIDDEN_IMPORTS = {
     "os",
@@ -139,9 +135,7 @@ def check_contract(skill: Path) -> list[str]:
     meta = _front_matter(text)
     problems = []
     if meta.get("name") != skill.name:
-        problems.append(
-            f"{skill.name}/SKILL.md: front matter name must be {skill.name!r}"
-        )
+        problems.append(f"{skill.name}/SKILL.md: front matter name must be {skill.name!r}")
     if len(meta.get("description", "")) < 40:
         problems.append(f"{skill.name}/SKILL.md: front matter needs a real description")
     for section, pattern in REQUIRED_SECTIONS.items():
@@ -152,9 +146,7 @@ def check_contract(skill: Path) -> list[str]:
 
 def check_business_data(skill: Path, terms: dict[str, str]) -> list[str]:
     problems = []
-    for path in sorted(
-        p for p in skill.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-    ):
+    for path in sorted(p for p in skill.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
         rel = path.relative_to(SKILLS).as_posix()
         try:
             text = path.read_text(encoding="utf-8")
@@ -165,21 +157,15 @@ def check_business_data(skill: Path, terms: dict[str, str]) -> list[str]:
             folded = _fold(line)
             for term, source in terms.items():
                 if term in folded:
-                    problems.append(
-                        f"{rel}:{number}: business data ({source}): {line.strip()[:100]}"
-                    )
+                    problems.append(f"{rel}:{number}: business data ({source}): {line.strip()[:100]}")
             if ADDRESS.search(line):
-                problems.append(
-                    f"{rel}:{number}: API address / port: {line.strip()[:100]}"
-                )
+                problems.append(f"{rel}:{number}: API address / port: {line.strip()[:100]}")
     return problems
 
 
 def check_scripts(skill: Path) -> list[str]:
     problems = []
-    for path in sorted(
-        p for p in skill.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-    ):
+    for path in sorted(p for p in skill.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
         rel = path.relative_to(SKILLS).as_posix()
         in_scripts = "scripts" in path.relative_to(skill).parts
         if path.suffix in {".sh", ".bash", ".ps1", ".bat", ".cmd", ".exe"} or (
@@ -199,14 +185,8 @@ def check_scripts(skill: Path) -> list[str]:
                 names = []
             for name in names:
                 if name.split(".")[0] in FORBIDDEN_IMPORTS:
-                    problems.append(
-                        f"{rel}:{node.lineno}: forbidden import {name!r} (command / file / network)"
-                    )
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in FORBIDDEN_CALLS
-            ):
+                    problems.append(f"{rel}:{node.lineno}: forbidden import {name!r} (command / file / network)")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALLS:
                 problems.append(f"{rel}:{node.lineno}: forbidden call {node.func.id}()")
     return problems
 
@@ -214,13 +194,9 @@ def check_scripts(skill: Path) -> list[str]:
 def run(skills_dir: Path = SKILLS) -> list[str]:
     terms = business_terms()
     problems = [
-        f"skills/{name}: required skill is missing"
-        for name in REQUIRED_SKILLS
-        if not (skills_dir / name).is_dir()
+        f"skills/{name}: required skill is missing" for name in REQUIRED_SKILLS if not (skills_dir / name).is_dir()
     ]
-    for skill in sorted(
-        p for p in skills_dir.iterdir() if p.is_dir() and not p.name.startswith(".")
-    ):
+    for skill in sorted(p for p in skills_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
         problems += check_contract(skill)
         problems += check_business_data(skill, terms)
         problems += check_scripts(skill)
@@ -234,9 +210,7 @@ def main() -> int:
     if problems:
         print(f"\n{len(problems)} problem(s) in skills/")
         return 1
-    print(
-        f"OK: {len(REQUIRED_SKILLS)} required skills present; contract, business data and scripts checks pass"
-    )
+    print(f"OK: {len(REQUIRED_SKILLS)} required skills present; contract, business data and scripts checks pass")
     return 0
 
 

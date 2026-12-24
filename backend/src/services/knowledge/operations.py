@@ -56,9 +56,7 @@ class OperationsRegistry:
         self._ttl_seconds = ttl_seconds
         self._operations: dict[str, OperationEvent] = {}
         self._finished_ops: dict[str, float] = {}
-        self._subscribers: list[
-            tuple[Callable[[OperationEvent], None], str | None, str | None]
-        ] = []
+        self._subscribers: list[tuple[Callable[[OperationEvent], None], str | None, str | None]] = []
         self._lock = threading.Lock()
 
     def register(
@@ -198,9 +196,7 @@ class OperationsRegistry:
             valid_stages = STAGE_SEQUENCES.get(event.kind)
             if valid_stages is not None:
                 if event.stage not in valid_stages:
-                    raise InvalidStageTransitionError(
-                        f"Stage {event.stage} is not valid for kind {event.kind}."
-                    )
+                    raise InvalidStageTransitionError(f"Stage {event.stage} is not valid for kind {event.kind}.")
 
                 if current.stage in valid_stages:
                     curr_idx = valid_stages.index(current.stage)
@@ -246,9 +242,7 @@ class OperationsRegistry:
         pruned_count = 0
         if self._ttl_seconds is not None:
             expired_op_ids = [
-                op_id
-                for op_id, finished_at in self._finished_ops.items()
-                if now - finished_at > self._ttl_seconds
+                op_id for op_id, finished_at in self._finished_ops.items() if now - finished_at > self._ttl_seconds
             ]
             for op_id in expired_op_ids:
                 self._finished_ops.pop(op_id, None)
@@ -299,11 +293,7 @@ class OperationsRegistry:
                     if event is not None:
                         replays.append(event)
                 elif workspace_id is not None:
-                    replays.extend(
-                        ev
-                        for ev in self._operations.values()
-                        if ev.workspace_id == workspace_id
-                    )
+                    replays.extend(ev for ev in self._operations.values() if ev.workspace_id == workspace_id)
 
         # Replay outside the lock
         for event in replays:
@@ -336,11 +326,7 @@ class OperationsRegistry:
         with self._lock:
             if workspace_id is None:
                 return list(self._operations.values())
-            return [
-                ev
-                for ev in self._operations.values()
-                if ev.workspace_id == workspace_id
-            ]
+            return [ev for ev in self._operations.values() if ev.workspace_id == workspace_id]
 
 
 class CoalescingQueue:
@@ -365,10 +351,7 @@ class CoalescingQueue:
                     existing.op_id == event.op_id
                     and existing.status not in TERMINAL_STATUSES
                     and (
-                        existing.stage == event.stage
-                        or (
-                            existing.progress is not None and event.progress is not None
-                        )
+                        existing.stage == event.stage or (existing.progress is not None and event.progress is not None)
                     )
                 ):
                     self._events[idx] = event

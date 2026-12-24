@@ -11,6 +11,7 @@ from typing import Any
 
 from langchain_core.callbacks.base import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
+
 from observability.cost_calculator import calculate_cost
 
 
@@ -116,8 +117,7 @@ class Meter:
             "latency_s_p95": r(percentile(lat, 95)),
             "latency_s_max": r(max(lat)) if lat else None,
             "slowest_turns": [
-                {"case_id": x.case_id, "latency_s": round(x.latency_s, 4), "llm_calls": x.llm_calls}
-                for x in slowest
+                {"case_id": x.case_id, "latency_s": round(x.latency_s, 4), "llm_calls": x.llm_calls} for x in slowest
             ],
         }
 

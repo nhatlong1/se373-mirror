@@ -38,7 +38,7 @@ dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.17.1",
+    "ruff==0.17.6",
     "ty>=1.5.0,<1.6.0",
 ]
 
@@ -49,30 +49,6 @@ addopts = ["--strict-markers"]
 markers = [
     "external_service: tests requiring external network services or model downloads (e.g. PII-Tracer, FastEmbed)",
     "slow: slow tests spawning subprocesses or running heavy ingestion pipelines",
-]
-
-[tool.ruff]
-target-version = "py312"
-line-length = 120
-extend-exclude = ["vendored", "frontend", ".venv"]
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "BLE", "FAST"]
-
-[tool.ruff.lint.isort]
-known-first-party = [
-    "agents",
-    "api",
-    "business_api",
-    "core",
-    "main",
-    "memory",
-    "observability",
-    "schemas",
-    "security",
-    "services",
-    "tools",
-    "utils",
 ]
 
 [tool.ty.environment]

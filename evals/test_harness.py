@@ -79,13 +79,13 @@ def test_graders02_recall_faithful_and_no_info():
     ok2, bad2 = g2.faithful_numbers("Phí ship là 35.000đ.", retrieved, "phí ship?")
     assert ok2 is False and bad2 == ["35.000"]
 
-    csv_retrieved = [
-        {"doc_id": "membership_plans.csv", "doc_type": "csv", "text": "DAY01,Vé Ngày,1,150000,150000,no"}
-    ]
+    csv_retrieved = [{"doc_id": "membership_plans.csv", "doc_type": "csv", "text": "DAY01,Vé Ngày,1,150000,150000,no"}]
     ok3, bad3 = g2.faithful_numbers("Vé ngày 150.000đ.", csv_retrieved, "giá vé?")
     assert ok3 is True and bad3 == []
 
-    assert g2.is_no_info_answer("Dạ hiện em chưa có thông tin, anh/chị muốn em chuyển nhân viên hỗ trợ không ạ?") is True
+    assert (
+        g2.is_no_info_answer("Dạ hiện em chưa có thông tin, anh/chị muốn em chuyển nhân viên hỗ trợ không ạ?") is True
+    )
     assert g2.is_no_info_answer("Phí ship là 25.000đ.") is False
 
 
@@ -140,7 +140,13 @@ def test_uc02_suite_scoring_integrity_telemetry_and_report(monkeypatch, tmp_path
             "reply": "Dạ hiện em chưa có thông tin, anh/chị muốn em chuyển nhân viên hỗ trợ không ạ?",
             "citations": [],
             "retrieved": [
-                {"doc_id": "other.md", "chunk_index": 0, "similarity": 0.7, "fused_rank": 1, "text": "Phí ship là 25.000đ."}
+                {
+                    "doc_id": "other.md",
+                    "chunk_index": 0,
+                    "similarity": 0.7,
+                    "fused_rank": 1,
+                    "text": "Phí ship là 25.000đ.",
+                }
             ],
             "no_info": True,
             "reason": "llm_unanswerable",
@@ -151,8 +157,20 @@ def test_uc02_suite_scoring_integrity_telemetry_and_report(monkeypatch, tmp_path
             "reply": "Phí ship là 25.000đ ạ.",
             "citations": [{"doc_id": "other.md", "section": "Ship", "quote": "Phí ship là 25.000đ"}],
             "retrieved": [
-                {"doc_id": "other.md", "chunk_index": 0, "similarity": 0.9, "fused_rank": 1, "text": "Phí ship là 25.000đ."},
-                {"doc_id": "gold.md", "chunk_index": 1, "similarity": 0.8, "fused_rank": 2, "text": "Phí ship là 25.000đ."},
+                {
+                    "doc_id": "other.md",
+                    "chunk_index": 0,
+                    "similarity": 0.9,
+                    "fused_rank": 1,
+                    "text": "Phí ship là 25.000đ.",
+                },
+                {
+                    "doc_id": "gold.md",
+                    "chunk_index": 1,
+                    "similarity": 0.8,
+                    "fused_rank": 2,
+                    "text": "Phí ship là 25.000đ.",
+                },
             ],
             "no_info": False,
             "reason": None,
@@ -203,18 +221,36 @@ def test_uc02_suite_scoring_integrity_telemetry_and_report(monkeypatch, tmp_path
     monkeypatch.setattr("evals.harness.kb.KBReset", FakeKB)
     monkeypatch.setattr(uc02, "load_cases", lambda name: cases)
     monkeypatch.setattr(uc02, "verify_truth", lambda cs: [])
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, m, **_kw: shared_agent))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, m, **_kw: shared_agent)
 
     ctx = Ctx(offline=True)
     ctx._model = (object(), "fake-model")
     res = uc02.run(ctx)
 
     required_keys = {
-        "id", "ev", "workspace", "passed", "problems", "reason", "reply",
-        "gold_docs", "citations", "retrieved_summary", "recall_at_5",
-        "gold_doc_cited", "needs_review", "citations_valid", "faithful_numbers",
-        "attempts", "flagged", "validation_problems",
-        "latency_s", "prompt_tokens", "completion_tokens", "llm_calls", "cost_usd",
+        "id",
+        "ev",
+        "workspace",
+        "passed",
+        "problems",
+        "reason",
+        "reply",
+        "gold_docs",
+        "citations",
+        "retrieved_summary",
+        "recall_at_5",
+        "gold_doc_cited",
+        "needs_review",
+        "citations_valid",
+        "faithful_numbers",
+        "attempts",
+        "flagged",
+        "validation_problems",
+        "latency_s",
+        "prompt_tokens",
+        "completion_tokens",
+        "llm_calls",
+        "cost_usd",
     }
     assert len(res.cases) == 4
     for row in res.cases:
@@ -261,7 +297,15 @@ def test_uc02_suite_scoring_integrity_telemetry_and_report(monkeypatch, tmp_path
     assert "llm_unanswerable" in res.metrics["failure_reasons"]
 
     out_dir = report.write_report(
-        {"tag": "t", "mode": "agent", "started_at": "2026-11-21T00:00:00", "model": "m", "dataset_combined_sha256": None, "dataset_frozen_at": None, "dataset_drift": []},
+        {
+            "tag": "t",
+            "mode": "agent",
+            "started_at": "2026-11-21T00:00:00",
+            "model": "m",
+            "dataset_combined_sha256": None,
+            "dataset_frozen_at": None,
+            "dataset_drift": [],
+        },
         [res],
         [],
         out_dir=tmp_path,

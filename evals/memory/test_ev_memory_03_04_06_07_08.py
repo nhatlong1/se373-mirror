@@ -20,8 +20,9 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
+
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.customer_profile import (  # noqa: E402
     CustomerProfile,
@@ -89,10 +90,12 @@ def test_ev_memory_03_returning_customer_recall(tmp_path, monkeypatch):
         # Build mock LLM that observes system prompt injection
         captured_prompts = []
 
-        def mock_llm_invoke(messages, *args, **kwargs):
+        def mock_llm_invoke(messages, *args, _captured=captured_prompts, _init=init_data, **kwargs):
             sys_text = messages[0].content
-            captured_prompts.append(sys_text)
-            reply_text = f"Dạ em chào {init_data.get('salutation', 'quý khách')} {init_data.get('full_name', '')}! Rất vui được gặp lại ạ."
+            _captured.append(sys_text)
+            salutation = _init.get("salutation", "quý khách")
+            full_name = _init.get("full_name", "")
+            reply_text = f"Dạ em chào {salutation} {full_name}! Rất vui được gặp lại ạ."
             return AIMessage(content=reply_text)
 
         mock_llm = MagicMock()
@@ -168,11 +171,14 @@ def test_ev_memory_04_ungrounded_prevention(tmp_path, monkeypatch):
 
         captured_system_prompt = []
 
-        def mock_llm_invoke(messages, *args, **kwargs):
+        def mock_llm_invoke(messages, *args, _captured=captured_system_prompt, **kwargs):
             sys_text = messages[0].content
-            captured_system_prompt.append(sys_text)
+            _captured.append(sys_text)
             return AIMessage(
-                content="Dạ em chào anh/chị ạ! Anh/chị vui lòng cho em xin thêm thông tin địa chỉ/kích cỡ cụ thể để em hỗ trợ kiểm tra ạ."
+                content=(
+                    "Dạ em chào anh/chị ạ! Anh/chị vui lòng cho em xin thêm thông tin "
+                    "địa chỉ/kích cỡ cụ thể để em hỗ trợ kiểm tra ạ."
+                )
             )
 
         mock_llm = MagicMock()
@@ -201,8 +207,7 @@ def test_ev_memory_04_ungrounded_prevention(tmp_path, monkeypatch):
 
             # Response politely clarifies and asks questions
             assert any(
-                w in result["reply"].lower()
-                for w in ("vui lòng", "cho em xin", "thông tin", "địa chỉ", "kích cỡ")
+                w in result["reply"].lower() for w in ("vui lòng", "cho em xin", "thông tin", "địa chỉ", "kích cỡ")
             )
         finally:
             close_all_checkpointers()
@@ -268,11 +273,10 @@ def test_ev_memory_06_customer_erasure_request(tmp_path, monkeypatch):
             # Verify audit trail contains PROFILE_DELETED_BY_REQUEST
             audit_file = os.path.join(audit_dir, f"{ws_id}_profile_audit.jsonl")
             assert os.path.exists(audit_file)
-            with open(audit_file, "r", encoding="utf-8") as f:
+            with open(audit_file, encoding="utf-8") as f:
                 records = [json.loads(line) for line in f if line.strip()]
             assert any(
-                r.get("event_type") == "PROFILE_DELETED_BY_REQUEST" and r.get("customer_id") == c_id
-                for r in records
+                r.get("event_type") == "PROFILE_DELETED_BY_REQUEST" and r.get("customer_id") == c_id for r in records
             )
         finally:
             close_all_checkpointers()
@@ -336,7 +340,7 @@ def test_ev_memory_08_retention_expiration(tmp_path, monkeypatch):
     profile_store = CustomerProfileStore(db_path=db_path)
 
     # 1. Default 30-day profile: inactive for 35 days
-    base_time = datetime.datetime(2026, 11, 1, 10, 0, tzinfo=datetime.timezone.utc)
+    base_time = datetime.datetime(2026, 11, 1, 10, 0, tzinfo=datetime.UTC)
     old_time = base_time - datetime.timedelta(days=35)
 
     prof_expired_1 = CustomerProfile(
@@ -358,9 +362,7 @@ def test_ev_memory_08_retention_expiration(tmp_path, monkeypatch):
 
     # At base_time, 35 days have passed (> 30 days retention)
     # Testing get_profile(..., check_retention=True) automatically purging and logging
-    fetched = profile_store.get_profile(
-        "moc-mien-florist", "0908888001", check_retention=True, now=base_time
-    )
+    fetched = profile_store.get_profile("moc-mien-florist", "0908888001", check_retention=True, now=base_time)
     assert fetched is None
 
     # Now run background cleanup worker on remaining expired records (prof_expired_2)
@@ -371,16 +373,10 @@ def test_ev_memory_08_retention_expiration(tmp_path, monkeypatch):
     # Verify audit log recorded PROFILE_EXPIRED
     audit_file = os.path.join(audit_dir, "moc-mien-florist_profile_audit.jsonl")
     assert os.path.exists(audit_file)
-    with open(audit_file, "r", encoding="utf-8") as f:
+    with open(audit_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f if line.strip()]
-    assert any(
-        r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888001"
-        for r in records
-    )
-    assert any(
-        r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888002"
-        for r in records
-    )
+    assert any(r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888001" for r in records)
+    assert any(r.get("event_type") == "PROFILE_EXPIRED" and r.get("customer_id") == "0908888002" for r in records)
 
     # 2. Custom 90-day retention override (phong-kham-da-lieu)
     monkeypatch.setenv(
@@ -398,9 +394,7 @@ def test_ev_memory_08_retention_expiration(tmp_path, monkeypatch):
     profile_store.save_profile(prof_custom)
 
     # At 45 days, 90-day profile is STILL ACTIVE
-    active_prof = profile_store.get_profile(
-        "phong-kham-da-lieu", "0908888003", check_retention=True, now=base_time
-    )
+    active_prof = profile_store.get_profile("phong-kham-da-lieu", "0908888003", check_retention=True, now=base_time)
     assert active_prof is not None
     assert active_prof.customer_id == "0908888003"
 

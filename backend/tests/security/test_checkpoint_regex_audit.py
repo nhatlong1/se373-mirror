@@ -50,9 +50,7 @@ def test_sqlite_checkpoint_file_regex_audit(tmp_path):
     )
 
     messages = [
-        HumanMessage(
-            content="CCCD của tôi là 079201012345, thanh toán qua thẻ 9704151234567890, OTP là 889900"
-        ),
+        HumanMessage(content="CCCD của tôi là 079201012345, thanh toán qua thẻ 9704151234567890, OTP là 889900"),
         AIMessage(
             content="Dạ em đã nhận thông tin và kiểm tra đơn MM10131 ạ.",
             tool_calls=[
@@ -106,9 +104,9 @@ def test_sqlite_checkpoint_file_regex_audit(tmp_path):
     for label, regex in PROHIBITED_REGEXES:
         for text in all_table_strings:
             match = regex.search(text)
-            assert (
-                match is None
-            ), f"SECURITY VIOLATION: {label} leaked in SQLite table content: '{match.group(0) if match else ''}'"
+            assert match is None, (
+                f"SECURITY VIOLATION: {label} leaked in SQLite table content: '{match.group(0) if match else ''}'"
+            )
 
     # --- PHASE 2: Raw SQLite File Byte Scan ---
     with open(db_file, "rb") as f:
@@ -118,6 +116,4 @@ def test_sqlite_checkpoint_file_regex_audit(tmp_path):
         # Check raw decoded bytes
         raw_text = raw_db_bytes.decode("utf-8", errors="ignore")
         match = regex.search(raw_text)
-        assert (
-            match is None
-        ), f"SECURITY VIOLATION: {label} detected in raw SQLite database bytes on disk!"
+        assert match is None, f"SECURITY VIOLATION: {label} detected in raw SQLite database bytes on disk!"

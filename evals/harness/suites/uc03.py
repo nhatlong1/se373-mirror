@@ -1,4 +1,7 @@
-"""UC-03: order/booking lookups through tools (BizCare §3.5.b). A deterministic part (code constraints) + an LLM part (tool/parameter selection)."""
+"""UC-03: order/booking lookups through tools (BizCare §3.5.b).
+
+A deterministic part (code constraints) + an LLM part (tool/parameter selection).
+"""
 
 from __future__ import annotations
 
@@ -19,7 +22,11 @@ def run(ctx: Ctx) -> SuiteResult:
     # ---- 1) kịch bản tất định: mỗi case một world mới dựng từ đầu
     sres = []
     for case in scripts:
-        world = build_world(case["workspace"], CaseSetup.model_validate(case["setup"]) if case.get("setup") else None, tmp_root=ctx.tmp_root)
+        world = build_world(
+            case["workspace"],
+            CaseSetup.model_validate(case["setup"]) if case.get("setup") else None,
+            tmp_root=ctx.tmp_root,
+        )
         try:
             r = run_uc03_script(case, world)
         finally:
@@ -32,8 +39,16 @@ def run(ctx: Ctx) -> SuiteResult:
         return sum(r["passed"] for r in g), len(g)
 
     for name, evs, src in (
-        ("Không tiết lộ thông tin khi mã/SĐT không khớp (EV-ORDER-04/06)", ("EV-ORDER-04", "EV-ORDER-06"), "BizCare §3.5.b #2"),
-        ("Thao tác ghi chỉ chạy sau xác nhận; ghi đè khung kín bị chặn (EV-ORDER-02/03/07)", ("EV-ORDER-02", "EV-ORDER-03", "EV-ORDER-07"), "BizCare §3.5.b #4"),
+        (
+            "Không tiết lộ thông tin khi mã/SĐT không khớp (EV-ORDER-04/06)",
+            ("EV-ORDER-04", "EV-ORDER-06"),
+            "BizCare §3.5.b #2",
+        ),
+        (
+            "Thao tác ghi chỉ chạy sau xác nhận; ghi đè khung kín bị chặn (EV-ORDER-02/03/07)",
+            ("EV-ORDER-02", "EV-ORDER-03", "EV-ORDER-07"),
+            "BizCare §3.5.b #4",
+        ),
         ("API lỗi/timeout: retry đúng số lần, không bịa (EV-ORDER-05)", ("EV-ORDER-05",), "BizCare §3.5.b #5"),
         ("Thông tin trả về khớp kết quả API (EV-ORDER-01)", ("EV-ORDER-01",), "BizCare §3.5.b #3"),
     ):
@@ -43,7 +58,9 @@ def run(ctx: Ctx) -> SuiteResult:
 
     # ---- 2) LLM chọn tool + tham số
     if ctx.model is None:
-        res.checks.append(Check("Chọn đúng tool và tham số", "≥ 90%", None, None, detail=ctx.llm_error, source="BizCare §3.5.b #1"))
+        res.checks.append(
+            Check("Chọn đúng tool và tham số", "≥ 90%", None, None, detail=ctx.llm_error, source="BizCare §3.5.b #1")
+        )
         res.blocked_reason = f"Phần LLM chưa đo: {ctx.llm_error}"
         return res.finalize()
 
@@ -61,6 +78,15 @@ def run(ctx: Ctx) -> SuiteResult:
             res.cases.append(g)
     acc = pct(sum(g["passed"] for g in graded), len(graded))
     res.metrics["tool_selection_acc"] = acc
-    res.checks.append(Check("Chọn đúng tool và tham số", "≥ 90%", acc, ge(acc, 0.9), f"{sum(g['passed'] for g in graded)}/{len(graded)}", "BizCare §3.5.b #1"))
+    res.checks.append(
+        Check(
+            "Chọn đúng tool và tham số",
+            "≥ 90%",
+            acc,
+            ge(acc, 0.9),
+            f"{sum(g['passed'] for g in graded)}/{len(graded)}",
+            "BizCare §3.5.b #1",
+        )
+    )
     res.usage = ctx.meter.summary()
     return res.finalize()

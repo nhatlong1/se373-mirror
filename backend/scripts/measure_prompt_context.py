@@ -105,9 +105,7 @@ COMPACTION_MESSAGES = [
     ),
     AIMessage("Dạ đơn MM-1001 đang được giao, dự kiến tới trong chiều nay ạ."),
     HumanMessage("Hoa bị dập mất mấy bông, em xử lý giúp chị"),
-    AIMessage(
-        "Dạ em đã ghi nhận phản ánh, mã ticket TK-123456, nhân viên sẽ liên hệ anh/chị ạ."
-    ),
+    AIMessage("Dạ em đã ghi nhận phản ánh, mã ticket TK-123456, nhân viên sẽ liên hệ anh/chị ạ."),
     HumanMessage("Ok em, chị muốn đặt thêm một bó hồng cho thứ bảy"),
 ]
 COMPACTION_VERIFIED = {"order_code": "MM-1001", "phone": "0901234567"}
@@ -173,9 +171,7 @@ class FakeToolLLM:
 
 def measure_uc01(ws: str) -> dict:
     llm = FakeStructuredLLM(
-        lambda schema: schema(
-            intents=["order_status"], primary_intent="order_status", confidence=0.9
-        )
+        lambda schema: schema(intents=["order_status"], primary_intent="order_status", confidence=0.9)
     )
     IntentClassifier(client=llm, now=NOW).classify(
         UC01_MESSAGE, TenantProfile.from_meta(load_meta(ws)), history=UC01_HISTORY
@@ -196,19 +192,13 @@ def measure_uc02(ws: str) -> dict:
 
 def _uc03_agent(ws: str, llm: FakeToolLLM, tag: str) -> UC03Agent:
     meta = load_meta(ws)
-    workspace = Workspace(
-        ws, BusinessApiClient("http://127.0.0.1:9", max_retries=0), meta
-    )
-    service = ToolService(
-        workspace, ConfirmationGate(PendingActionStore()), IdentityGuard()
-    )
+    workspace = Workspace(ws, BusinessApiClient("http://127.0.0.1:9", max_retries=0), meta)
+    service = ToolService(workspace, ConfirmationGate(PendingActionStore()), IdentityGuard())
     return UC03Agent(
         workspace_id=ws,
         llm=llm,
         service=service,
-        memory_manager=ConversationMemoryManager(
-            ws, db_path=TMP / f"{ws}-{tag}-mem.db"
-        ),
+        memory_manager=ConversationMemoryManager(ws, db_path=TMP / f"{ws}-{tag}-mem.db"),
         ticket_service=TicketService(TicketStore(TMP / f"{ws}-{tag}-tickets.db")),
         profile_store=CustomerProfileStore(db_path=TMP / f"{ws}-{tag}-profiles.db"),
         compaction_threshold=10_000,  # measure one plain turn, not a compaction
@@ -220,16 +210,12 @@ def measure_uc03(ws: str, warm: bool) -> dict:
     agent = _uc03_agent(ws, llm, "warm" if warm else "cold")
     session = "measure"
     if warm:
-        state = ConversationState(
-            workspace_id=ws, conversation_id=session, turn_count=3
-        )
+        state = ConversationState(workspace_id=ws, conversation_id=session, turn_count=3)
         state.verified_info = {
             "order_code": "MM-1001",
             "customer_name": "Nguyễn Thị Lan",
         }
-        state.summary = (
-            "Khách hỏi tình trạng đơn MM-1001; đã có ticket TK-123456 về hoa bị dập."
-        )
+        state.summary = "Khách hỏi tình trạng đơn MM-1001; đã có ticket TK-123456 về hoa bị dập."
         agent.memory.save_state(
             session,
             state,
@@ -255,16 +241,12 @@ def measure_uc03(ws: str, warm: bool) -> dict:
         intent_hint=UC03_INTENT_HINT if warm else None,
     )
     system, user = message_text(llm.calls[0])
-    tools = json.dumps(
-        [convert_to_openai_tool(t) for t in llm.tools], ensure_ascii=False
-    )
+    tools = json.dumps([convert_to_openai_tool(t) for t in llm.tools], ensure_ascii=False)
     return {"system": system, "user": user, "schema": tools}
 
 
 def measure_compaction(ws: str) -> dict:
-    prompt = build_compaction_prompt(
-        COMPACTION_MESSAGES, COMPACTION_VERIFIED, ["TK-123456"], previous_summary=None
-    )
+    prompt = build_compaction_prompt(COMPACTION_MESSAGES, COMPACTION_VERIFIED, ["TK-123456"], previous_summary=None)
     return {"system": prompt, "user": "", "schema": ""}
 
 
@@ -383,9 +365,7 @@ def main() -> int:
 
     texts = {f"{call}/{ws}": fn(ws) for call, fn in CALLS.items() for ws in WORKSPACES}
     if args.dump:
-        args.dump.write_text(
-            json.dumps(texts, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
+        args.dump.write_text(json.dumps(texts, ensure_ascii=False, indent=1), encoding="utf-8")
 
     count = counter()
     table = {}
@@ -396,14 +376,10 @@ def main() -> int:
             row["total_tokens"] = sum(row[f"{p}_tokens"] for p in parts)
         table[key] = row
     if args.json:
-        args.json.write_text(
-            json.dumps(table, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
+        args.json.write_text(json.dumps(table, ensure_ascii=False, indent=1), encoding="utf-8")
 
     unit = "tokens" if count else "chars"
-    print(
-        f"{'call/workspace':40} {'system':>8} {'user':>8} {'schema':>8} {'total':>8}  ({unit})"
-    )
+    print(f"{'call/workspace':40} {'system':>8} {'user':>8} {'schema':>8} {'total':>8}  ({unit})")
     for key, row in table.items():
         cells = [row[f"{p}_{unit}"] for p in ("system", "user", "schema")]
         print(f"{key:40} {cells[0]:>8} {cells[1]:>8} {cells[2]:>8} {sum(cells):>8}")

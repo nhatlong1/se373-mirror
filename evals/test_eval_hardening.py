@@ -35,7 +35,9 @@ def test_make_model_openai_defaults_and_session_header(monkeypatch: pytest.Monke
 
 
 def test_make_model_env_overrides_and_invalid_raise(monkeypatch: pytest.MonkeyPatch):
-    """EVAL_LLM_TIMEOUT_S, EVAL_LLM_MAX_RETRIES, and EVAL_SESSION_ID override defaults; invalid values raise ValueError."""
+    """EVAL_LLM_TIMEOUT_S, EVAL_LLM_MAX_RETRIES, and EVAL_SESSION_ID override defaults;
+    invalid values raise ValueError.
+    """
     captured: dict = {}
 
     class FakeChatOpenAI:
@@ -145,9 +147,7 @@ def test_run_metadata_records_started_at_finished_at_duration_and_session_id():
     assert meta["session_id"] == "eval-sess-9"
 
 
-def test_run_cli_creates_eval_log_and_clamps_third_party_loggers(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
+def test_run_cli_creates_eval_log_and_clamps_third_party_loggers(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """evals.run creates eval.log before completion, clamps third-party loggers, and writes session_id."""
     import json
 
@@ -156,9 +156,7 @@ def test_run_cli_creates_eval_log_and_clamps_third_party_loggers(
     monkeypatch.setattr(eval_run, "dataset_report", lambda: ([], []))
     monkeypatch.setattr(eval_run, "verify", lambda: [])
 
-    fake_mod = SimpleNamespace(
-        run=lambda ctx: eval_run.SuiteResult("uc02", "UC-02").finalize()
-    )
+    fake_mod = SimpleNamespace(run=lambda ctx: eval_run.SuiteResult("uc02", "UC-02").finalize())
     monkeypatch.setattr(eval_run.importlib, "import_module", lambda name: fake_mod)
 
     rc = eval_run.main(["--uc", "uc02", "--offline", "--out", str(tmp_path)])
@@ -233,7 +231,7 @@ def test_uc02_suite_preserves_completed_cases_on_mid_run_exception(
                 "reason": None,
             }
 
-    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: (lambda ws, ns, model, **_kw: FakeAgent()))
+    monkeypatch.setattr(uc02, "load_uc02_factory", lambda: lambda ws, ns, model, **_kw: FakeAgent())
 
     ctx = Ctx(offline=True, tmp_root=tmp_path)
     ctx._model = (MagicMock(), "openai:fake")

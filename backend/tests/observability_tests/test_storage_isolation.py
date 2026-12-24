@@ -77,6 +77,4 @@ def test_cross_workspace_isolation_denial(temp_trace_dir):
             base_dir=temp_trace_dir,
         )
 
-    assert "Access Denied: Cross-workspace trace access is strictly forbidden" in str(
-        exc_info.value
-    )
+    assert "Access Denied: Cross-workspace trace access is strictly forbidden" in str(exc_info.value)

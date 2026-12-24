@@ -69,7 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tag", default="run", help="nhãn kết quả, vd baseline")
     ap.add_argument("--only", help="chỉ chạy case có id chứa chuỗi này")
     ap.add_argument("--out", type=Path, help="thư mục ghi kết quả")
-    ap.add_argument("--log-level", default="WARNING", choices=["DEBUG", "INFO", "WARNING", "ERROR"], help="mức log ra stderr")
+    ap.add_argument(
+        "--log-level", default="WARNING", choices=["DEBUG", "INFO", "WARNING", "ERROR"], help="mức log ra stderr"
+    )
     ap.add_argument("--debug", action="store_true", help="bật log DEBUG cho cả file và stderr")
     ap.add_argument("--check", action="store_true", help="chỉ kiểm tra dataset (số lượng, schema, sự thật) rồi thoát")
     ap.add_argument("--freeze", action="store_true", help="đóng băng dataset (cần --reason)")
@@ -85,7 +87,9 @@ def main(argv: list[str] | None = None) -> int:
         "--max-chunks-per-doc",
         type=int,
         default=None,
-        help="số chunk tối đa mỗi tài liệu khi gộp ở UC-02 (C >= 1, mặc định: theo EVAL_UC02_MAX_CHUNKS_PER_DOC hoặc 3)",
+        help=(
+            "số chunk tối đa mỗi tài liệu khi gộp ở UC-02 (C >= 1, mặc định: theo EVAL_UC02_MAX_CHUNKS_PER_DOC hoặc 3)"
+        ),
     )
     a = ap.parse_args(argv)
 
@@ -116,9 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         print("CẢNH BÁO dataset khác bản đóng băng:", *drift, sep="\n  ", file=sys.stderr)
 
     if a.max_chunks_per_doc is not None and a.max_chunks_per_doc < 1:
-        raise ValueError(
-            f"max_chunks_per_doc must be >= 1, got {a.max_chunks_per_doc!r}"
-        )
+        raise ValueError(f"max_chunks_per_doc must be >= 1, got {a.max_chunks_per_doc!r}")
 
     from evals.harness.suites.base import Ctx
 

@@ -206,4 +206,3 @@ def test_thread_safe_reporter_out_of_sequence_stage() -> None:
     assert len(events) == 1
     assert events[0].stage == OperationStage.PARSED
     assert events[0].stage_index == 0
-

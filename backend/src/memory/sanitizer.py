@@ -31,22 +31,22 @@ EXTRA_PATTERNS = [
     # 2. OTP Codes (with optional quotes for JSON and optional filler words like 'của tôi là', 'là')
     (
         re.compile(
-            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?)[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
+            r'(?i)(["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?)'
+            r'[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
         ),
         r"\1: [REDACTED_OTP]",
     ),
     # 3. Passwords (with optional quotes for JSON and optional filler words; require : or = for short 'pass')
     (
         re.compile(
-            r'(?i)(?:(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?)[:\s="]*(?:của tôi là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
+            r'(?i)(?:(["\']?\b(?:password|mật khẩu|mat khau)\b["\']?)[:\s="]*(?:của tôi là|là)?'
+            r'|\bpass[:=])[:\s="]*([^\s,;"\']+)'
         ),
         r"\1: [REDACTED_PASSWORD]",
     ),
     # 4. Vietnamese Citizen ID (CCCD - 12 digits contiguous or formatted with spaces/dots/dashes)
     (
-        re.compile(
-            r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"
-        ),
+        re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"),
         "[REDACTED_CCCD]",
     ),
     # 5. Bank Account / Credit Cards (13 to 19 digits or formatted with spaces/dashes)
@@ -76,21 +76,21 @@ _REDACTED_PLACEHOLDER_RE = re.compile(r"\[REDACTED_[A-Z_]+(?:-\d+)?\]")
 UNMASKED_AUDIT_PATTERNS = [
     (
         "CCCD",
-        re.compile(
-            r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"
-        ),
+        re.compile(r"(?<!\d)(?:0\d{2}[ . \-]?\d{3}[ . \-]?\d{3}[ . \-]?\d{3}|\d{12})(?!\d)"),
     ),
     ("CARD", re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")),
     (
         "OTP",
         re.compile(
-            r'(?i)["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
+            r'(?i)["\']?\b(?:otp|mã xác thực|ma xac thuc|verification code|mã otp)\b["\']?'
+            r'[:\s="]*(?:của tôi là|là)?[:\s="]*([0-9]{4,6})\b'
         ),
     ),
     (
         "PASSWORD",
         re.compile(
-            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của tôi là|là)?|\bpass[:=])[:\s="]*([^\s,;"\']+)'
+            r'(?i)(?:["\']?\b(?:password|mật khẩu|mat khau)\b["\']?[:\s="]*(?:của tôi là|là)?'
+            r'|\bpass[:=])[:\s="]*([^\s,;"\']+)'
         ),
     ),
     ("SECRET_KEY", re.compile(r"\b(?:sk-[a-zA-Z0-9_\-]{15,}|EAAG[a-zA-Z0-9]{10,})\b")),
@@ -112,9 +112,7 @@ def sanitize_text(text: str) -> str:
         return text
 
     stripped = text.strip()
-    if (stripped.startswith("{") and stripped.endswith("}")) or (
-        stripped.startswith("[") and stripped.endswith("]")
-    ):
+    if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
         try:
             parsed = json.loads(stripped)
             masked = mask_sensitive_data(parsed)
@@ -122,7 +120,7 @@ def sanitize_text(text: str) -> str:
             for pattern, replacement in EXTRA_PATTERNS:
                 res = pattern.sub(replacement, res)
             return res
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             pass
 
     patterns = EXTRA_PATTERNS
@@ -132,11 +130,7 @@ def sanitize_text(text: str) -> str:
         # (CCCD 12 số, thẻ 13-19 số) vì chúng biến "Đơn MM10131 ..." thành "[TÊN] ...".
         # Chỉ coi là "đã che" với placeholder của chính bộ lọc này; "[TÊN]" (do model PII-Tracer tạo,
         # không đáng tin bằng) KHÔNG mở đường bỏ qua mẫu CCCD/thẻ.
-        patterns = [
-            p
-            for p in EXTRA_PATTERNS
-            if p[1] != "[REDACTED_CCCD]" and p[1] != "[REDACTED_CARD]"
-        ]
+        patterns = [p for p in EXTRA_PATTERNS if p[1] != "[REDACTED_CCCD]" and p[1] != "[REDACTED_CARD]"]
 
     sanitized = text
     for pattern, replacement in patterns:

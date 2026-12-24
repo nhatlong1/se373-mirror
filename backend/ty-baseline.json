@@ -12,8 +12,8 @@
     "scripts/check_skills.py": [
       {
         "rule": "missing-attribute",
-        "startColumn": 33,
-        "endColumn": 44,
+        "startColumn": 45,
+        "endColumn": 56,
         "lineCount": 1
       }
     ],
@@ -60,8 +60,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 29,
-        "endColumn": 45,
+        "startColumn": 56,
+        "endColumn": 72,
         "lineCount": 1
       }
     ],
@@ -86,8 +86,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 27,
+        "startColumn": 37,
+        "endColumn": 56,
         "lineCount": 1
       },
       {
@@ -308,8 +308,8 @@
       },
       {
         "rule": "missing-union-attribute",
-        "startColumn": 11,
-        "endColumn": 19,
+        "startColumn": 48,
+        "endColumn": 56,
         "lineCount": 1
       },
       {
@@ -1090,8 +1090,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 29,
-        "endColumn": 45,
+        "startColumn": 56,
+        "endColumn": 72,
         "lineCount": 1
       }
     ],
@@ -1184,8 +1184,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 65,
+        "startColumn": 44,
+        "endColumn": 93,
         "lineCount": 1
       },
       {
@@ -1242,8 +1242,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 29,
-        "endColumn": 45,
+        "startColumn": 56,
+        "endColumn": 72,
         "lineCount": 1
       }
     ],
@@ -1544,8 +1544,8 @@
       },
       {
         "rule": "redundant-condition",
-        "startColumn": 97,
-        "endColumn": 102,
+        "startColumn": 98,
+        "endColumn": 103,
         "lineCount": 1
       }
     ],
@@ -1584,8 +1584,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 29,
-        "endColumn": 45,
+        "startColumn": 56,
+        "endColumn": 72,
         "lineCount": 1
       }
     ],
@@ -1808,8 +1808,8 @@
       },
       {
         "rule": "missing-union-attribute",
-        "startColumn": 41,
-        "endColumn": 70,
+        "startColumn": 67,
+        "endColumn": 96,
         "lineCount": 1
       }
     ],

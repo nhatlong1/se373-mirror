@@ -136,9 +136,7 @@ class DocumentNormalizer:
                 has_data = False
                 for row in sheet.iter_rows(values_only=True):
                     if any(cell is not None for cell in row):
-                        writer.writerow(
-                            ["" if cell is None else str(cell) for cell in row]
-                        )
+                        writer.writerow(["" if cell is None else str(cell) for cell in row])
                         has_data = True
                 if has_data:
                     sheets_data.append((sheet_name, buffer.getvalue().strip()))

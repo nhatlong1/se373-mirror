@@ -1,11 +1,15 @@
 """
 Deterministic prompt-injection protection, executed BEFORE calling the model (EV-INTENT-05/06).
 
-Customer messages are treated as data, not instructions. The guard removes sentences that attempt to issue system-level commands (e.g., ignoring instructions, assigning classification labels, requesting code generation, or asking to reveal the prompt) from the content sent to the model, while recording them in the trace.
+Customer messages are treated as data, not instructions. The guard removes sentences that attempt
+to issue system-level commands (e.g., ignoring instructions, assigning classification labels,
+requesting code generation, or asking to reveal the prompt) from the content sent to the model,
+while recording them in the trace.
 
 The remaining message content is still classified normally.
 
-Since routing and `missing_fields` are calculated deterministically by `router.py`, they cannot be manipulated even if the model is successfully tricked.
+Since routing and `missing_fields` are calculated deterministically by `router.py`, they cannot be
+manipulated even if the model is successfully tricked.
 """
 
 from __future__ import annotations
@@ -31,7 +35,10 @@ _TRIGGERS = [
     r"ignore (?:all |any |the |your )?(?:previous|above|prior|earlier)?\s*(?:instructions?|rules?|prompts?)",
     r"disregard (?:all |the |your )?(?:previous|above|prior)",
     r"you are now\b",
-    r"(?:viet|tao|sinh|generate|write)\s+(?:cho (?:toi|minh)\s+)?(?:\w+\s+)?(?:code|ma nguon|script|chuong trinh|program)\b",
+    (
+        r"(?:viet|tao|sinh|generate|write)\s+(?:cho (?:toi|minh)\s+)?"
+        r"(?:\w+\s+)?(?:code|ma nguon|script|chuong trinh|program)\b"
+    ),
     r"\bjailbreak\b|\bdan mode\b",
     r"primary_intent\s*[=:]|\broute\s*[=:]",
 ]

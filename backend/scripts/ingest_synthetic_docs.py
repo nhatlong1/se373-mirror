@@ -13,31 +13,28 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from services.knowledge.vector_store import VectorStore
-
-# Add src/ to python path to resolve modules
-ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR / "src"))
-
 import httpx
 from langchain_openai import OpenAIEmbeddings
 
-from services.knowledge.admission import AdmissionGate
-from services.knowledge.document_store import DocumentStore, normalize_doc_id
-from services.knowledge.embedder import KnowledgeEmbedder
-from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline
-from services.knowledge.schemas import (
+# Add src/ to python path to resolve modules when invoked directly as a script
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR / "src"))
+
+from services.knowledge.admission import AdmissionGate  # noqa: E402
+from services.knowledge.document_store import DocumentStore, normalize_doc_id  # noqa: E402
+from services.knowledge.embedder import KnowledgeEmbedder  # noqa: E402
+from services.knowledge.pipeline import SUPPORTED_EXTENSIONS, IngestionPipeline  # noqa: E402
+from services.knowledge.schemas import (  # noqa: E402
     DocumentIngestionStatus,
     IngestionReport,
     IngestionStatus,
 )
+from services.knowledge.vector_store import VectorStore  # noqa: E402
 
 WORKSPACE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 
 
-def create_patched_embedder(
-    batch_size: int, max_connections: int = 10
-) -> KnowledgeEmbedder:
+def create_patched_embedder(batch_size: int, max_connections: int = 10) -> KnowledgeEmbedder:
     """Create KnowledgeEmbedder with custom httpx transport (disabled keepalive & extended timeout)."""
     http_client = httpx.Client(
         transport=httpx.HTTPTransport(retries=3),
@@ -71,10 +68,7 @@ async def ingest_workspace_async(
     """Ingest documents from directory for a workspace with admission gating and concurrency bounds."""
     exclude_set = set(exclude or [])
     allowed_exts = (
-        {
-            ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-            for ext in extensions
-        }
+        {ext.lower() if ext.startswith(".") else f".{ext.lower()}" for ext in extensions}
         if extensions
         else set(SUPPORTED_EXTENSIONS.keys())
     )
@@ -83,10 +77,7 @@ async def ingest_workspace_async(
         [
             f
             for f in ws_dir.rglob("*")
-            if f.is_file()
-            and f.name not in exclude_set
-            and f.suffix.lower() in allowed_exts
-            and f.stat().st_size > 0
+            if f.is_file() and f.name not in exclude_set and f.suffix.lower() in allowed_exts and f.stat().st_size > 0
         ]
     )
 
@@ -98,18 +89,14 @@ async def ingest_workspace_async(
 
     parent_id = f"dir-{ws_name}-{uuid.uuid4().hex[:8]}"
 
-    async with gate.admit_directory(
-        workspace_id=ws_name, parent_id=parent_id
-    ) as session:
+    async with gate.admit_directory(workspace_id=ws_name, parent_id=parent_id) as session:
         loop = asyncio.get_running_loop()
 
-        async def process_file(
-            idx: int, total: int, file_path: Path
-        ) -> DocumentIngestionStatus:
+        async def process_file(idx: int, total: int, file_path: Path) -> DocumentIngestionStatus:
             try:
                 rel_path = file_path.resolve().relative_to(ws_dir.resolve()).as_posix()
                 norm_doc_id = normalize_doc_id(rel_path)
-            except Exception:
+            except (ValueError, OSError):
                 norm_doc_id = file_path.name
 
             try:
@@ -122,7 +109,7 @@ async def ingest_workspace_async(
                         actor,
                         ws_dir,
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 doc_status = DocumentIngestionStatus(
                     doc_id=norm_doc_id,
                     uri=norm_doc_id,
@@ -131,14 +118,11 @@ async def ingest_workspace_async(
                     error=str(exc),
                 )
 
-            print(
-                f"[{idx + 1}/{total}] [{ws_name}] Processed {file_path}. {doc_status.status}"
-            )
+            print(f"[{idx + 1}/{total}] [{ws_name}] Processed {file_path}. {doc_status.status}")
             return doc_status
 
         child_tasks = [
-            asyncio.create_task(process_file(i, len(candidate_files), f))
-            for i, f in enumerate(candidate_files)
+            asyncio.create_task(process_file(i, len(candidate_files), f)) for i, f in enumerate(candidate_files)
         ]
         doc_statuses = await asyncio.gather(*child_tasks)
 
@@ -190,7 +174,7 @@ def ingest_workspace(
 
 async def async_main(args: argparse.Namespace) -> int:
     """Asynchronous runner coordinating parallel ingestion across workspaces and files."""
-    workspace_pairs = list(zip(args.workspaces, args.workspace_dirs))
+    workspace_pairs = list(zip(args.workspaces, args.workspace_dirs, strict=True))
 
     print(f"=== Knowledge Base Ingestion (Dry-run: {args.dry_run}) ===")
     max_workers = args.max_workers or max(args.global_limit, 4)
@@ -215,11 +199,7 @@ async def async_main(args: argparse.Namespace) -> int:
         if not args.dry_run
         else None
     )
-    doc_store = (
-        DocumentStore(max_pool_connections=max(args.global_limit, 10))
-        if not args.dry_run
-        else None
-    )
+    doc_store = DocumentStore(max_pool_connections=max(args.global_limit, 10)) if not args.dry_run else None
     pipeline = IngestionPipeline(
         dry_run=args.dry_run,
         embedder=embedder,
@@ -232,9 +212,7 @@ async def async_main(args: argparse.Namespace) -> int:
         print(f"\n--- Queued workspace: {ws_name} ---")
         print(f"Source Directory: {ws_dir.resolve()}")
 
-    with ThreadPoolExecutor(
-        max_workers=max_workers, thread_name_prefix="ingest-worker"
-    ) as executor:
+    with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ingest-worker") as executor:
         workspace_tasks = [
             asyncio.create_task(
                 ingest_workspace_async(
@@ -260,7 +238,7 @@ async def async_main(args: argparse.Namespace) -> int:
     total_skipped = 0
 
     # 1. Print detailed document results per workspace
-    for ws_name, report in zip(args.workspaces, reports):
+    for ws_name, report in zip(args.workspaces, reports, strict=True):
         print(f"\nWorkspace '{ws_name}' Results:")
         for doc in report.documents:
             mark = (
@@ -279,7 +257,7 @@ async def async_main(args: argparse.Namespace) -> int:
     print("\n==========================================")
     print("Ingestion Summaries by Workspace:")
     print("------------------------------------------")
-    for ws_name, report in zip(args.workspaces, reports):
+    for ws_name, report in zip(args.workspaces, reports, strict=True):
         print(f"Workspace '{ws_name}' Summary:")
         print(f"  Total Documents : {report.total_documents}")
         print(f"  Succeeded       : {report.succeeded_documents}")
@@ -305,9 +283,7 @@ async def async_main(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Ingest business documents into BizCare multi-tenant knowledge base."
-    )
+    parser = argparse.ArgumentParser(description="Ingest business documents into BizCare multi-tenant knowledge base.")
     parser.add_argument(
         "--workspaces",
         nargs="+",
@@ -420,13 +396,9 @@ def main() -> None:
             )
 
     # 4. All workspace dirs MUST exist
-    missing_dirs = [
-        str(d) for d in args.workspace_dirs if not d.exists() or not d.is_dir()
-    ]
+    missing_dirs = [str(d) for d in args.workspace_dirs if not d.exists() or not d.is_dir()]
     if missing_dirs:
-        parser.error(
-            f"The following workspace directories do not exist or are not directories: {missing_dirs}"
-        )
+        parser.error(f"The following workspace directories do not exist or are not directories: {missing_dirs}")
 
     # 5. Validate concurrency limits
     if args.global_limit <= 0:

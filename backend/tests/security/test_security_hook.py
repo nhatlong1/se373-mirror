@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
 
 from observability.storage import save_run_trace
 from security.constants import (
@@ -38,9 +34,7 @@ def test_security_hook_intercepts_and_sanitizes_across_targets():
     assert REDACTED_PASSWORD in clean_mem
 
     # 2. Checkpoint target
-    clean_chk = mask_for_checkpoint(
-        {"key": "sk-proj-supersecretkey12345678", "card": "9704151234567890"}
-    )
+    clean_chk = mask_for_checkpoint({"key": "sk-proj-supersecretkey12345678", "card": "9704151234567890"})
     assert clean_chk["key"] == REDACTED_SECRET
     assert clean_chk["card"] == REDACTED_CARD
 

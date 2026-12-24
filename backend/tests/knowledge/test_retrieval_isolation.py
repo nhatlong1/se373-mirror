@@ -481,9 +481,7 @@ def test_hybrid_retrieval_coalesces_multi_chunk_doc_and_gates_threshold(
     assert gated_out.chunks == []
 
 
-def test_partial_v2_ingest_failure_leaves_v1_intact_and_v2_hidden(
-    tmp_path: Path, test_env
-):
+def test_partial_v2_ingest_failure_leaves_v1_intact_and_v2_hidden(tmp_path: Path, test_env):
     """Interrupting v2 upsert mid-batch leaves v1 100% queryable and hides partial v2 across all query methods."""
     pipeline: IngestionPipeline = test_env["pipeline"]
     retriever: KnowledgeRetriever = test_env["retriever"]
@@ -492,9 +490,7 @@ def test_partial_v2_ingest_failure_leaves_v1_intact_and_v2_hidden(
 
     doc_file = tmp_path / "policy.md"
     doc_file.write_text(
-        "# Return Policy\n\n"
-        "## Section 1\nV1 allows 7 days.\n\n"
-        "## Section 2\nV1 requires original receipt.\n",
+        "# Return Policy\n\n## Section 1\nV1 allows 7 days.\n\n## Section 2\nV1 requires original receipt.\n",
         encoding="utf-8",
     )
     res_v1 = pipeline.ingest(doc_file, ws, "admin", tmp_path)
@@ -527,9 +523,7 @@ def test_partial_v2_ingest_failure_leaves_v1_intact_and_v2_hidden(
 
         qdrant.upsert = _fail_second_batch
         try:
-            return original_upsert(
-                workspace_id, chunks, batch_size=1, staging=staging
-            )
+            return original_upsert(workspace_id, chunks, batch_size=1, staging=staging)
         finally:
             qdrant.upsert = real_qdrant_upsert
 
@@ -559,9 +553,7 @@ def test_partial_v2_ingest_failure_leaves_v1_intact_and_v2_hidden(
         assert all("V2" not in c.chunk_metadata.page_content for c in qres.chunks)
 
 
-def test_rollback_and_same_content_reindex_preserve_single_version_isolation(
-    tmp_path: Path, test_env
-):
+def test_rollback_and_same_content_reindex_preserve_single_version_isolation(tmp_path: Path, test_env):
     """Rollback (v2 -> v1) and same-content reindex use disjoint generations and purge obsolete points."""
     pipeline: IngestionPipeline = test_env["pipeline"]
     retriever: KnowledgeRetriever = test_env["retriever"]
@@ -602,4 +594,3 @@ def test_rollback_and_same_content_reindex_preserve_single_version_isolation(
     gen_after_reindex = {c.chunk_metadata.index_generation for c in q_after_re.chunks}
     assert len(gen_after_reindex) == 1
     assert gen_after_reindex != gen_before_reindex
-

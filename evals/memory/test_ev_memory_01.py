@@ -20,8 +20,9 @@ from unittest.mock import MagicMock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
+
+from agents.uc03_agent.agent import UC03Agent  # noqa: E402
 from memory.checkpoint import close_all_checkpointers  # noqa: E402
 from memory.compaction import (  # noqa: E402
     MANDATORY_SUMMARY_SECTIONS,
@@ -76,7 +77,11 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
     # Handler for compaction LLM invocation
     def mock_compaction_llm_invoke(prompt_messages, **kwargs):
         first_msg = prompt_messages[0].content if prompt_messages else ""
-        if "Bạn là trợ lý tóm tắt" in first_msg or "BẢN TÓM TẮT NGỮ CẢNH" in first_msg or "ĐÚNG VÀ ĐỦ 6 MỤC" in first_msg:
+        if (
+            "Bạn là trợ lý tóm tắt" in first_msg
+            or "BẢN TÓM TẮT NGỮ CẢNH" in first_msg
+            or "ĐÚNG VÀ ĐỦ 6 MỤC" in first_msg
+        ):
             return AIMessage(
                 content=ContextSummary(
                     customer_need="Tra cứu đơn hàng MM10131 và khiếu nại hoa dập cánh tạo ticket TCK-MM-10131",
@@ -155,7 +160,9 @@ def test_ev_memory_01_long_dialogue_compaction(tmp_path):
     post_reply = post_res["reply"]
 
     for expected in case["expected_mentions"]:
-        assert expected in post_reply, f"Agent failed to retain context '{expected}' in post-compaction response: {post_reply}"
+        assert expected in post_reply, (
+            f"Agent failed to retain context '{expected}' in post-compaction response: {post_reply}"
+        )
 
     close_all_checkpointers()
 
@@ -180,7 +187,11 @@ def test_ev_memory_01_validator_defense_zero_fault_replacement():
 
     invalid_summaries = {
         "missing_next_step": (
-            "1. Nhu cầu hiện tại của khách: Tra cứu đơn\n2. Thông tin đã xác minh: MM10131, 0903123456\n3. Việc đã làm: Tra cứu\n4. Việc đang chờ: TCK-MM-10131\n5. Việc đang làm: Đối soát\n"
+            "1. Nhu cầu hiện tại của khách: Tra cứu đơn\n"
+            "2. Thông tin đã xác minh: MM10131, 0903123456\n"
+            "3. Việc đã làm: Tra cứu\n"
+            "4. Việc đang chờ: TCK-MM-10131\n"
+            "5. Việc đang làm: Đối soát\n"
             # Missing 6. Bước tiếp theo
         ),
         "missing_in_progress": (

@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
+import openai
 import pytest
 
 from services.knowledge.embedder import (
@@ -275,7 +276,7 @@ def test_embedder_prewarms_vitokenizer_and_handles_concurrent_sparse_cold_start(
             with result_lock:
                 doc_results.append(tuple(d_vec.indices))
                 query_results.append(tuple(q_vec.indices))
-        except Exception as exc:  # pragma: no cover - diagnostic capture
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - diagnostic capture
             with result_lock:
                 errors.append(exc)
 
@@ -550,9 +551,7 @@ def test_embedding_slot_gate_three_waves_schedule():
             acq = time.perf_counter()
             with concurrency_lock:
                 current_concurrent += 1
-                max_observed_concurrent = max(
-                    max_observed_concurrent, current_concurrent
-                )
+                max_observed_concurrent = max(max_observed_concurrent, current_concurrent)
 
             if spec["wave"] == 1:
                 wave1_barrier.wait()
@@ -640,7 +639,7 @@ def test_embedder_uses_single_layer_retries_and_bounded_attempts(
     )
     try:
         assert transport_retries == [0]
-        with pytest.raises(Exception):
+        with pytest.raises((openai.APIConnectionError, httpx.ConnectError)):
             embedder.embed_query("test query")
         # KnowledgeEmbedder enforces single-layer retries: OpenAIEmbeddings max_retries=0,
         # HTTPTransport retries=0, and KnowledgeEmbedder max_retries=3 -> 1 initial + 3 retries = 4 attempts
@@ -687,10 +686,7 @@ def test_embedding_slot_gate_logs_warning_on_slow_wait_without_aborting(
 
     assert acquired.is_set()
     assert gate.active == 0
-    assert any(
-        rec.levelno == logging.WARNING and "EmbeddingSlotGate" in rec.message
-        for rec in caplog.records
-    )
+    assert any(rec.levelno == logging.WARNING and "EmbeddingSlotGate" in rec.message for rec in caplog.records)
 
 
 def test_embedder_drops_timeout_seconds_parameter_and_keeps_fixed_30s_timeout():
@@ -717,4 +713,3 @@ def test_embedder_drops_timeout_seconds_parameter_and_keeps_fixed_30s_timeout():
         assert embedder._http_client.timeout == httpx.Timeout(timeout=30.0, connect=30.0)
     finally:
         embedder.close()
-

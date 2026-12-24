@@ -20,28 +20,16 @@ class ConversationState(BaseModel):
     """
 
     workspace_id: str = Field(default="", description="Tenant workspace identifier")
-    conversation_id: str = Field(
-        default="", description="Session/conversation identifier"
-    )
-    primary_intent: str | None = Field(
-        default=None, description="Active intent detected in conversation"
-    )
+    conversation_id: str = Field(default="", description="Session/conversation identifier")
+    primary_intent: str | None = Field(default=None, description="Active intent detected in conversation")
     verified_info: dict[str, Any] = Field(
         default_factory=dict,
         description="Verified customer information that must not be re-asked",
     )
-    next_step: str | None = Field(
-        default=None, description="Next expected step or pending action"
-    )
-    turn_count: int = Field(
-        default=0, description="Number of completed conversation turns"
-    )
-    summary: str | None = Field(
-        default=None, description="Context summary after compaction"
-    )
-    metadata: dict[str, Any] = Field(
-        default_factory=dict, description="Additional context metadata"
-    )
+    next_step: str | None = Field(default=None, description="Next expected step or pending action")
+    turn_count: int = Field(default=0, description="Number of completed conversation turns")
+    summary: str | None = Field(default=None, description="Context summary after compaction")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Additional context metadata")
 
     def update_verified_info(self, key: str, value: Any) -> None:
         """Update or add a verified piece of information."""

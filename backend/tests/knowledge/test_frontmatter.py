@@ -36,32 +36,17 @@ class TestFrontmatterExtraction:
 
     def test_stripped_markdown_avoids_mistletoe_setext_heading(self) -> None:
         """Verify stripping frontmatter prevents Mistletoe from creating SetextHeading Level 2."""
-        raw_md = (
-            "---\n"
-            "doc_id: MM-KB-01\n"
-            "title: Giới thiệu\n"
-            "---\n\n"
-            "# Tiêu đề chính\n\n"
-            "Đoạn văn."
-        )
+        raw_md = "---\ndoc_id: MM-KB-01\ntitle: Giới thiệu\n---\n\n# Tiêu đề chính\n\nĐoạn văn."
 
         # Raw markdown parsed by mistletoe creates ThematicBreak and SetextHeading
         raw_doc = mistletoe.Document(raw_md)
-        assert any(
-            isinstance(child, (ThematicBreak, SetextHeading))
-            for child in (raw_doc.children or [])
-        )
+        assert any(isinstance(child, (ThematicBreak, SetextHeading)) for child in (raw_doc.children or []))
 
         # Cleaned markdown parsed by mistletoe contains only Heading (level 1) and Paragraph
         cleaned_md, _ = extract_and_strip_frontmatter(raw_md)
         clean_doc = mistletoe.Document(cleaned_md)
-        assert not any(
-            isinstance(child, (ThematicBreak, SetextHeading))
-            for child in (clean_doc.children or [])
-        )
-        headings = [
-            child for child in (clean_doc.children or []) if isinstance(child, Heading)
-        ]
+        assert not any(isinstance(child, (ThematicBreak, SetextHeading)) for child in (clean_doc.children or []))
+        headings = [child for child in (clean_doc.children or []) if isinstance(child, Heading)]
         assert len(headings) == 1
         assert headings[0].level == 1
 
@@ -125,15 +110,7 @@ class TestFrontmatterExtraction:
 
     def test_yaml_scalar_coercion_prevention(self) -> None:
         """Verify version 1, octal 0123, and bools like yes/no are preserved as strings (F7)."""
-        raw_md = (
-            "---\n"
-            "version: 1\n"
-            "code: 0123\n"
-            "active: yes\n"
-            "title: Giới thiệu\n"
-            "---\n\n"
-            "Body content."
-        )
+        raw_md = "---\nversion: 1\ncode: 0123\nactive: yes\ntitle: Giới thiệu\n---\n\nBody content."
         cleaned_md, meta = extract_and_strip_frontmatter(raw_md)
         assert meta.get("version") == "1"
         assert meta.get("code") == "0123"

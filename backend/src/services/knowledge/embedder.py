@@ -65,9 +65,7 @@ class EmbeddingSlotGate:
         if capacity < 1:
             raise ValueError(f"Capacity must be >= 1, got {capacity}")
         if slow_wait_warning_s <= 0:
-            raise ValueError(
-                f"slow_wait_warning_s must be > 0, got {slow_wait_warning_s}"
-            )
+            raise ValueError(f"slow_wait_warning_s must be > 0, got {slow_wait_warning_s}")
         self.capacity = capacity
         self._slow_wait_warning_s = slow_wait_warning_s
         self.active: int = 0
@@ -263,14 +261,10 @@ class KnowledgeEmbedder:
         self.slot_gate = slot_gate or EmbeddingSlotGate(capacity=embedding_limit)
 
         self.use_task_prompting: bool = (
-            settings.embedding_use_task_prompting
-            if use_task_prompting is None
-            else use_task_prompting
+            settings.embedding_use_task_prompting if use_task_prompting is None else use_task_prompting
         )
         self.indexing_prompt: str = (
-            indexing_prompt
-            if indexing_prompt is not None
-            else settings.embedding_task_indexing_prompt
+            indexing_prompt if indexing_prompt is not None else settings.embedding_task_indexing_prompt
         )
         if task_prompts is not None:
             self.task_prompts = task_prompts
@@ -307,9 +301,7 @@ class KnowledgeEmbedder:
         else:
             from fastembed import SparseTextEmbedding
 
-            self._sparse_client = SparseTextEmbedding(
-                "Qdrant/bm25", disable_stemmer=True
-            )
+            self._sparse_client = SparseTextEmbedding("Qdrant/bm25", disable_stemmer=True)
 
         # Pre-warm CRF tagger and tokenizer regex offline so cold-start HTTP queries
         # do not pay model deserialization latency on first request.
@@ -461,9 +453,7 @@ class KnowledgeEmbedder:
             )
             return texts
 
-        assert len(formatted) == len(texts), (
-            "Formatted texts count must match input texts"
-        )
+        assert len(formatted) == len(texts), "Formatted texts count must match input texts"
         return formatted
 
     def _format_query_text(self, query: str, task: str = "search") -> str:
@@ -523,9 +513,7 @@ class KnowledgeEmbedder:
             with self.slot_gate.batch_slot():
                 batch_vectors = self._retry_embed_call(
                     "embed_texts",
-                    lambda current_batch=batch: self._client.embed_documents(
-                        current_batch
-                    ),
+                    lambda current_batch=batch: self._client.embed_documents(current_batch),
                 )
             elapsed = time.perf_counter() - t0
             if elapsed > 5.0:
@@ -559,16 +547,8 @@ class KnowledgeEmbedder:
         Returns:
             SparseVector with integer indices and float values.
         """
-        indices = (
-            item.indices.tolist()
-            if hasattr(item.indices, "tolist")
-            else list(item.indices)
-        )
-        values = (
-            item.values.tolist()
-            if hasattr(item.values, "tolist")
-            else list(item.values)
-        )
+        indices = item.indices.tolist() if hasattr(item.indices, "tolist") else list(item.indices)
+        values = item.values.tolist() if hasattr(item.values, "tolist") else list(item.values)
         return SparseVector(
             indices=[int(idx) for idx in indices],
             values=[float(val) for val in values],
@@ -587,10 +567,7 @@ class KnowledgeEmbedder:
             return []
 
         prepared_texts = [prepare_sparse_text(t) for t in texts]
-        return [
-            self._to_sparse_vector(item)
-            for item in list(self._sparse_client.embed(prepared_texts))
-        ]
+        return [self._to_sparse_vector(item) for item in list(self._sparse_client.embed(prepared_texts))]
 
     def embed_sparse_query(self, query: str) -> "SparseVector":
         """Generate sparse BM25 vector for a single query string.
@@ -601,9 +578,7 @@ class KnowledgeEmbedder:
         Returns:
             SparseVector with unit weights per distinct token.
         """
-        results: Iterable[SparseEmbedding] = self._sparse_client.query_embed(
-            prepare_sparse_text(query)
-        )
+        results: Iterable[SparseEmbedding] = self._sparse_client.query_embed(prepare_sparse_text(query))
         return self._to_sparse_vector(results.__iter__().__next__())
 
     def embed_query(self, query: str, task: str = "search") -> list[float]:

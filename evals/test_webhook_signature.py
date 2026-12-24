@@ -91,6 +91,7 @@ def test_valid_signature_reaches_a_mocked_orchestrator(monkeypatch: pytest.Monke
     )
     with webhook.messenger_secret(SECRET):
         from fastapi.testclient import TestClient
+
         from main import app
 
         response = TestClient(app).post(

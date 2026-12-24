@@ -4,13 +4,13 @@ from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage
-from mock_apis.app import create_app
-from mock_apis.store import Store
 
 from agents.uc03_agent.agent import UC03Agent
 from memory.checkpoint import close_checkpointer
 from memory.manager import ConversationMemoryManager
 from memory.sanitizer import scan_for_unmasked_pii
+from mock_apis.app import create_app
+from mock_apis.store import Store
 from tools.api_client import BusinessApiClient
 from tools.confirmation import ConfirmationGate, PendingActionStore
 from tools.identity import IdentityGuard
@@ -21,9 +21,7 @@ from tools.workspace import load_workspace
 def _make_agent_with_inprocess_service(workspace_id: str, mock_llm, memory_manager):
     store = Store(workspace_id, ":memory:")
     http = TestClient(create_app(workspace_id, store))
-    api_client = BusinessApiClient(
-        "http://testserver", http_client=http, sleep=lambda _: None
-    )
+    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
     ws = load_workspace(workspace_id, api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()
@@ -231,9 +229,7 @@ def test_uc03_agent_zero_raw_pii_in_agent_checkpointer(tmp_path):
     mock_llm = MagicMock()
     mock_bound = MagicMock()
     mock_llm.bind_tools.return_value = mock_bound
-    mock_bound.invoke.return_value = AIMessage(
-        content="Dạ em đã ghi nhận thông tin ạ.", tool_calls=[]
-    )
+    mock_bound.invoke.return_value = AIMessage(content="Dạ em đã ghi nhận thông tin ạ.", tool_calls=[])
 
     agent = _make_agent_with_inprocess_service("moc-mien-florist", mock_llm, mgr)
 

@@ -346,7 +346,7 @@ class PendingActionStore:
         """
         with self._lock, self._db:
             changed = self._db.execute(
-                "UPDATE pending_actions SET status = ?, body = ?" " WHERE action_id = ? AND status = ?",
+                "UPDATE pending_actions SET status = ?, body = ? WHERE action_id = ? AND status = ?",
                 (
                     action.status,
                     action.model_dump_json(),
@@ -449,11 +449,7 @@ def confirmation_question(summary: str) -> str:
     """The question to the customer: composed by code from the business's summary,
     so the LLM cannot forget to ask or say "done"."""
     formatted = _format_confirmation_summary(summary)
-    return (
-        "Dạ, em xin xác nhận lại thông tin với anh/chị:\n\n"
-        f"{formatted}\n\n"
-        "Anh/chị đồng ý để em thực hiện không ạ?"
-    )
+    return f"Dạ, em xin xác nhận lại thông tin với anh/chị:\n\n{formatted}\n\nAnh/chị đồng ý để em thực hiện không ạ?"
 
 
 @dataclass
@@ -532,7 +528,7 @@ class ConfirmationGate:
         graph.add_edge(START, "await_confirmation")
         graph.add_conditional_edges(
             "await_confirmation",
-            lambda state: ("execute_write" if state["decision"]["verdict"] == "confirm" else END),
+            lambda state: "execute_write" if state["decision"]["verdict"] == "confirm" else END,
             ["execute_write", END],
         )
         graph.add_edge("execute_write", END)

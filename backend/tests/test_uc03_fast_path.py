@@ -67,9 +67,7 @@ def test_order_lookup_uses_fast_path_and_calls_llm_once(moc_mien):
     result = agent.run(
         "Đơn MM10131 sđt 0393826437 tới đâu rồi?",
         session_id="fast-order",
-        intent_result=intent(
-            entities={"order_id": "MM10131", "phone": "0393826437"}
-        ),
+        intent_result=intent(entities={"order_id": "MM10131", "phone": "0393826437"}),
     )
 
     assert result["tool_calls_count"] == 1
@@ -151,9 +149,7 @@ def test_wrong_phone_uses_fast_read_but_reveals_nothing(moc_mien):
     result = agent.run(
         "Đơn MM10131 sđt 0912345678 tới đâu rồi?",
         session_id="fast-wrong-phone",
-        intent_result=intent(
-            entities={"order_id": "MM10131", "phone": "0912345678"}
-        ),
+        intent_result=intent(entities={"order_id": "MM10131", "phone": "0912345678"}),
     )
 
     assert result["tool_calls_count"] == 1

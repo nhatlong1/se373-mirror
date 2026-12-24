@@ -1,4 +1,6 @@
-"""Shared text helpers: NFC/whitespace normalisation, diacritic folding, tokenisation, number extraction, and phone/code helpers."""
+"""Shared text helpers: NFC/whitespace normalisation, diacritic folding, tokenisation,
+number extraction, and phone/code helpers.
+"""
 
 from __future__ import annotations
 
@@ -34,9 +36,7 @@ def numbers(text: str) -> set[str]:
 def fold(text: str) -> str:
     """Lowercase and strip Vietnamese diacritics: 'Hồng Đỏ' -> 'hong do'."""
     text = nfc(text).lower().replace("đ", "d")
-    return "".join(
-        c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn"
-    )
+    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
 
 
 def words(text: str) -> list[str]:
@@ -74,9 +74,7 @@ def mask_phone(phone: str) -> str:
 
 def mask_phones(text: str) -> str:
     """Mask every phone number in a sentence."""
-    return _PHONE_IN_TEXT.sub(
-        lambda m: mask_phone(m.group().replace(" ", "")), text or ""
-    )
+    return _PHONE_IN_TEXT.sub(lambda m: mask_phone(m.group().replace(" ", "")), text or "")
 
 
 _EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -97,7 +95,9 @@ def mask_customer_reply(text: str) -> str:
 
 
 def mask_args(value: Any) -> Any:
-    """Mask phone numbers in tool parameters (including nested ones such as customer.phone) before displaying / storing."""
+    """Mask phone numbers in tool parameters (including nested keys such as customer.phone)
+    before displaying or storing.
+    """
     if isinstance(value, dict):
         return {k: mask_args(v) for k, v in value.items()}
     return mask_phones(value) if isinstance(value, str) else value

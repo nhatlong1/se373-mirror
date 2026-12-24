@@ -21,9 +21,7 @@ SKILL_MD = (SKILL / "SKILL.md").read_text(encoding="utf-8")
 
 
 def load_script():
-    spec = importlib.util.spec_from_file_location(
-        "validate_ticket", SKILL / "scripts" / "validate_ticket.py"
-    )
+    spec = importlib.util.spec_from_file_location("validate_ticket", SKILL / "scripts" / "validate_ticket.py")
     module = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode, before = (
         True,
@@ -38,11 +36,7 @@ def load_script():
 
 def test_skill_contract_has_all_required_sections():
     front = re.match(r"^---\n(.*?)\n---\n", SKILL_MD, re.DOTALL)
-    assert (
-        front
-        and "name: ticket-triage" in front.group(1)
-        and "description:" in front.group(1)
-    )
+    assert front and "name: ticket-triage" in front.group(1) and "description:" in front.group(1)
     for heading in (
         "Purpose",
         "When to Use",
@@ -56,9 +50,7 @@ def test_skill_contract_has_all_required_sections():
 
 
 def test_skill_sibling_files_exist():
-    for path in set(
-        re.findall(r"`((?:references|scripts|assets)/[\w./-]+)`", SKILL_MD)
-    ):
+    for path in set(re.findall(r"`((?:references|scripts|assets)/[\w./-]+)`", SKILL_MD)):
         assert (SKILL / path).is_file(), path
 
 
@@ -70,9 +62,7 @@ def test_skill_lists_exactly_the_code_enums_and_tools():
     for tool in TICKET_TOOLS:
         assert f"`{tool}`" in tools_ref and f"`{tool}" in SKILL_MD, tool
 
-    template = json.loads(
-        (SKILL / "assets" / "ticket-response-template.json").read_text(encoding="utf-8")
-    )
+    template = json.loads((SKILL / "assets" / "ticket-response-template.json").read_text(encoding="utf-8"))
     props = template["properties"]
     assert props["category"]["enum"] == list(Category)
     assert props["priority"]["enum"] == list(Priority)
@@ -80,24 +70,11 @@ def test_skill_lists_exactly_the_code_enums_and_tools():
 
 
 def test_skill_script_runs_no_commands():
-    tree = ast.parse(
-        (SKILL / "scripts" / "validate_ticket.py").read_text(encoding="utf-8")
-    )
-    imported = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
-    imported |= {
-        node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-    }
+    tree = ast.parse((SKILL / "scripts" / "validate_ticket.py").read_text(encoding="utf-8"))
+    imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     assert imported <= {"__future__", "argparse", "json", "re", "sys"}
-    calls = {
-        node.func.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
+    calls = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     assert not calls & {"eval", "exec", "open", "__import__", "compile"}
 
 
@@ -109,12 +86,8 @@ def test_skill_script_runs_no_commands():
         {"summary": "Hoa giao sai màu"},
         {"details": ""},
         {"priority_reason": "gấp"},
-        {
-            "summary": "Bó hoa giao hồng trắng thay vì hồng đỏ như đã đặt; khách muốn đổi đúng màu."
-        },
-        {
-            "summary": "Đơn MM10001 giao sai màu, khách muốn đổi; gọi lại số 0912 345 678 giúp khách."
-        },
+        {"summary": "Bó hoa giao hồng trắng thay vì hồng đỏ như đã đặt; khách muốn đổi đúng màu."},
+        {"summary": "Đơn MM10001 giao sai màu, khách muốn đổi; gọi lại số 0912 345 678 giúp khách."},
         {"category": "health_safety", "priority": "normal"},
         {"category": "health_safety", "priority": "urgent"},
         {"related_order_or_booking": None},

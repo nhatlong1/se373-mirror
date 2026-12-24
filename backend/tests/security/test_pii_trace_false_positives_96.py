@@ -58,9 +58,7 @@ def test_reply_guard_never_masks_booking_dates_names_addresses_or_shop_hotline()
 
 
 def test_reply_guard_still_strips_cccd_card_bank_account_and_secrets():
-    reply = (
-        "Em đã nhận CCCD 079201012345, thẻ 9704151234567890, " "mã OTP 889911 và mật khẩu SecretPass999 của anh chị."
-    )
+    reply = "Em đã nhận CCCD 079201012345, thẻ 9704151234567890, mã OTP 889911 và mật khẩu SecretPass999 của anh chị."
     detected = {
         "cccd": ["079201012345"],
         "account_number": ["9704151234567890"],
@@ -220,8 +218,7 @@ def test_trace_preserves_business_fields_and_workspace_public_entities(monkeypat
                                 "rule": "safety",
                                 "severity": "critical",
                                 "suggestion": (
-                                    "Tuyệt đối không lặp lại SĐT thô, CCCD, số tài khoản "
-                                    "hoặc mã OTP trong câu trả lời."
+                                    "Tuyệt đối không lặp lại SĐT thô, CCCD, số tài khoản hoặc mã OTP trong câu trả lời."
                                 ),
                             }
                         ],

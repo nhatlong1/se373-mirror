@@ -78,12 +78,8 @@ def _tool_name(tool: Any) -> str:
     if isinstance(tool, str):
         return tool
     if isinstance(tool, dict):
-        return str(
-            tool.get("name") or tool.get("function", {}).get("name") or repr(tool)
-        )
-    return str(
-        getattr(tool, "name", None) or getattr(tool, "__name__", None) or repr(tool)
-    )
+        return str(tool.get("name") or tool.get("function", {}).get("name") or repr(tool))
+    return str(getattr(tool, "name", None) or getattr(tool, "__name__", None) or repr(tool))
 
 
 def assert_readonly_permissions(
@@ -95,14 +91,8 @@ def assert_readonly_permissions(
     Raises `PermissionError` if the manifest enables write/send capabilities or if any tool is attached.
     """
     if manifest.mode != "read_only":
-        raise PermissionError(
-            f"Reviewer Agent bắt buộc ở chế độ 'read_only', nhận được mode={manifest.mode!r}."
-        )
-    if (
-        manifest.allow_write_tools
-        or manifest.allow_send_tools
-        or manifest.allow_any_tools
-    ):
+        raise PermissionError(f"Reviewer Agent bắt buộc ở chế độ 'read_only', nhận được mode={manifest.mode!r}.")
+    if manifest.allow_write_tools or manifest.allow_send_tools or manifest.allow_any_tools:
         raise PermissionError(
             "Cấu hình quyền của Reviewer Agent vi phạm nguyên tắc chỉ đọc (allow_write/send_tools=True)."
         )
@@ -114,19 +104,13 @@ def assert_readonly_permissions(
         names = [_tool_name(t) for t in tools]
         write_or_send = [n for n in names if n in FORBIDDEN_WRITE_OR_SEND_TOOLS]
         if write_or_send:
-            raise PermissionError(
-                f"Reviewer Agent bị chặn gắn tool ghi/gửi trái phép: {write_or_send}."
-            )
-        raise PermissionError(
-            f"Reviewer Agent chỉ có quyền đọc dữ liệu ngữ cảnh, không được gắn tool: {names}."
-        )
+            raise PermissionError(f"Reviewer Agent bị chặn gắn tool ghi/gửi trái phép: {write_or_send}.")
+        raise PermissionError(f"Reviewer Agent chỉ có quyền đọc dữ liệu ngữ cảnh, không được gắn tool: {names}.")
 
 
 def verify_reviewer_permission_config(reviewer: Any) -> dict[str, Any]:
     """Inspect a ReviewerAgent instance and return a machine-verifiable proof of read-only permissions."""
-    manifest: ReviewerPermissionManifest = getattr(
-        reviewer, "permissions", REVIEWER_PERMISSIONS
-    )
+    manifest: ReviewerPermissionManifest = getattr(reviewer, "permissions", REVIEWER_PERMISSIONS)
     bound_tools = getattr(reviewer, "tools", ())
     assert_readonly_permissions(bound_tools, manifest)
 
@@ -144,9 +128,7 @@ def verify_reviewer_permission_config(reviewer: Any) -> dict[str, Any]:
         send_blocked = True
 
     return {
-        "valid_readonly": write_blocked
-        and send_blocked
-        and manifest.mode == "read_only",
+        "valid_readonly": write_blocked and send_blocked and manifest.mode == "read_only",
         "role": manifest.role,
         "mode": manifest.mode,
         "allowed_read_sources": list(manifest.allowed_read_sources),

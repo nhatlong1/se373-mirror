@@ -4,8 +4,8 @@ import argparse
 from datetime import datetime
 
 import uvicorn
-from business_api.contract import Capability
 
+from business_api.contract import Capability
 from mock_apis.app import create_app, drop_capabilities
 from mock_apis.store import DATA_DIR, Store
 

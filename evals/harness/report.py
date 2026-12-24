@@ -64,15 +64,27 @@ def _cell(v: Any) -> str:
 
 def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_checks: list[Check]) -> str:
     out = [f"# Kết quả eval — {meta['tag']}", ""]
+    model_name = meta["model"] or "không dùng LLM"
+    dataset_sha = (meta["dataset_combined_sha256"] or "chưa đóng băng")[:16]
+    frozen_at = meta["dataset_frozen_at"] or "—"
     out += [
-        f"- Chạy lúc: {meta['started_at']}  |  chế độ: `{meta['mode']}`  |  model: `{meta['model'] or 'không dùng LLM'}`",
-        f"- Dataset: sha256 `{(meta['dataset_combined_sha256'] or 'chưa đóng băng')[:16]}`, đóng băng lúc {meta['dataset_frozen_at'] or '—'}",
+        f"- Chạy lúc: {meta['started_at']}  |  chế độ: `{meta['mode']}`  |  model: `{model_name}`",
+        f"- Dataset: sha256 `{dataset_sha}`, đóng băng lúc {frozen_at}",
     ]
     if meta["dataset_drift"]:
         out += ["- ⚠ Dataset sai khác bản đóng băng: " + "; ".join(meta["dataset_drift"])]
-    out += ["", "## Tóm tắt theo suite", "", "| Suite | Trạng thái | Đạt | Không đạt | Chưa đo |", "|---|---|---|---|---|"]
+    out += [
+        "",
+        "## Tóm tắt theo suite",
+        "",
+        "| Suite | Trạng thái | Đạt | Không đạt | Chưa đo |",
+        "|---|---|---|---|---|",
+    ]
     for r in results:
-        out.append(f"| {r.uc} — {r.title} | **{r.status}** | {sum(c.passed is True for c in r.checks)} | {sum(c.passed is False for c in r.checks)} | {sum(c.passed is None for c in r.checks)} |")
+        passed_n = sum(c.passed is True for c in r.checks)
+        failed_n = sum(c.passed is False for c in r.checks)
+        skipped_n = sum(c.passed is None for c in r.checks)
+        out.append(f"| {r.uc} — {r.title} | **{r.status}** | {passed_n} | {failed_n} | {skipped_n} |")
     out += ["", "## Chỉ số theo từng use case", ""]
     for r in results:
         out += [f"### {r.uc} — {r.title}  (`{r.status}`)", ""]
@@ -98,9 +110,10 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
             if m.get("ev_breakdown"):
                 out += ["", "| Nhóm EV | Đạt | Không đạt | Chưa đo |", "|---|---|---|---|"]
                 for ev, counts in m["ev_breakdown"].items():
-                    out.append(
-                        f"| {ev} | {counts.get('passed', 0)} | {counts.get('failed', 0)} | {counts.get('not_measured', 0)} |"
-                    )
+                    p = counts.get("passed", 0)
+                    f = counts.get("failed", 0)
+                    nm = counts.get("not_measured", 0)
+                    out.append(f"| {ev} | {p} | {f} | {nm} |")
             if m.get("failure_reasons"):
                 out += ["", "| Nguyên nhân lỗi | Số ca |", "|---|---|"]
                 for reason_key, count in m["failure_reasons"].items():
@@ -128,7 +141,9 @@ def render_markdown(meta: dict[str, Any], results: list[SuiteResult], dataset_ch
     return "\n".join(out) + "\n"
 
 
-def write_report(meta: dict[str, Any], results: list[SuiteResult], dataset_checks: list[Check], out_dir: Path | None = None) -> Path:
+def write_report(
+    meta: dict[str, Any], results: list[SuiteResult], dataset_checks: list[Check], out_dir: Path | None = None
+) -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = out_dir or config.RESULTS_DIR / meta["tag"] / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -137,7 +152,9 @@ def write_report(meta: dict[str, Any], results: list[SuiteResult], dataset_check
         "suites": [r.to_dict() for r in results],
         "dataset_checks": [c.__dict__ | {"result": c.mark()} for c in dataset_checks],
     }
-    (out_dir / "results.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    (out_dir / "results.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+    )
     (out_dir / "summary.md").write_text(render_markdown(meta, results, dataset_checks), encoding="utf-8")
     for r in results:  # từng case ra JSONL riêng để diff giữa baseline và after
         with (out_dir / f"{r.uc}_cases.jsonl").open("w", encoding="utf-8") as fh:

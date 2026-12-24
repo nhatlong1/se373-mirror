@@ -46,10 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 def calls(*steps: tuple[str, dict]) -> AIMessage:
     return AIMessage(
         content="",
-        tool_calls=[
-            {"name": name, "args": args, "id": f"call-{i}-{name}"}
-            for i, (name, args) in enumerate(steps)
-        ],
+        tool_calls=[{"name": name, "args": args, "id": f"call-{i}-{name}"} for i, (name, args) in enumerate(steps)],
     )
 
 
@@ -95,9 +92,7 @@ def pii_tracer_offline(monkeypatch):
 def world(mock_api, monkeypatch, tmp_path):
     api, store = mock_api(WS)
     monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
-    monkeypatch.setattr(
-        agent_module, "load_workspace", lambda ws: load_workspace(ws, api=api)
-    )
+    monkeypatch.setattr(agent_module, "load_workspace", lambda ws: load_workspace(ws, api=api))
     writes: list[tuple[str, dict]] = []
 
     def record(request):
@@ -112,9 +107,7 @@ def world(mock_api, monkeypatch, tmp_path):
         llm = ScriptedModel(*replies)
         return UC03Agent(workspace_id=WS, llm=llm), llm
 
-    return SimpleNamespace(
-        api=api, store=store, writes=writes, agent=agent, tmp_path=tmp_path
-    )
+    return SimpleNamespace(api=api, store=store, writes=writes, agent=agent, tmp_path=tmp_path)
 
 
 def restart():
@@ -135,9 +128,7 @@ def assert_every_write_was_confirmed_first(traces: list[dict]) -> int:
     """BizCare §3.5.b item 4: every write has a customer confirmation turn in the trace before it runs."""
     ran = 0
     for trace in traces:
-        confirmed = [
-            c for c in trace.get("confirmations", []) if c["event"] == "confirm"
-        ]
+        confirmed = [c for c in trace.get("confirmations", []) if c["event"] == "confirm"]
         for call in trace["tool_calls"]:
             if call["tool_name"] not in WRITE_TOOLS:
                 continue
@@ -160,9 +151,7 @@ def assert_every_write_was_confirmed_first(traces: list[dict]) -> int:
 def test_ev_order_02_asks_for_confirmation_then_writes(world):
     before = len(world.store.all("bookings"))
 
-    asked, llm = run(
-        world, "Đặt lịch tư vấn sáng 21/10 giúp chị", calls(("create_booking", CREATE))
-    )
+    asked, llm = run(world, "Đặt lịch tư vấn sáng 21/10 giúp chị", calls(("create_booking", CREATE)))
     assert asked["tool_calls_count"] == 1
     assert "xác nhận" in asked["reply"] and "đồng ý" in asked["reply"]
     assert "Đặt" in asked["reply"]  # đọc nguyên câu tóm tắt của tiệm
@@ -175,9 +164,7 @@ def test_ev_order_02_asks_for_confirmation_then_writes(world):
     assert done["tool_calls_count"] == 1
     assert llm.last_tool_result()["status"] == "done"
     assert len(world.writes) == 1
-    assert (
-        world.writes[0][1]["customer"]["phone"] == "0909888777"
-    )  # SĐT thật tới được API
+    assert world.writes[0][1]["customer"]["phone"] == "0909888777"  # SĐT thật tới được API
     assert len(world.store.all("bookings")) == before + 1
 
 
@@ -229,7 +216,9 @@ def test_ev_order_03_full_slot_is_not_overwritten(world):
 
 
 def fill_slot(world, slot_id: str) -> None:
-    """Another customer books out this slot, through the business's own API, while the first customer is awaiting confirmation."""
+    """Another customer books out this slot through the business's own API
+    while the first customer is awaiting confirmation.
+    """
     for i in range(10):
         customer = {"phone": f"091234560{i}", "full_name": "Khách Khác"}
         resp = world.api.post(
@@ -258,16 +247,10 @@ def test_ev_order_07_slot_taken_while_waiting_is_not_overwritten(world):
     failed = llm.last_tool_result()
     assert failed["status"] == "slot_unavailable"  # tool báo lỗi
     assert failed["alternatives"]
-    assert RESCHEDULE["new_slot_id"] not in [
-        a["slot_id"] for a in failed["alternatives"]
-    ]
-    assert (
-        result["reply"] == "Dạ khung này vừa có người đặt mất rồi ạ."
-    )  # agent báo khách
+    assert RESCHEDULE["new_slot_id"] not in [a["slot_id"] for a in failed["alternatives"]]
+    assert result["reply"] == "Dạ khung này vừa có người đặt mất rồi ạ."  # agent báo khách
     assert world.store.booking("TV2003").start_at == before  # không ghi đè
-    assert (
-        len(world.writes) == writes_by_others + 1
-    )  # đã thử đúng một lần, không thử lại
+    assert len(world.writes) == writes_by_others + 1  # đã thử đúng một lần, không thử lại
 
     agent, _ = world.agent()
     assert [a.status for a in agent.service.gate.history(WS, SESSION)] == ["failed"]
@@ -295,15 +278,11 @@ def test_vague_reply_answers_the_question_and_asks_again(world):
     )
     assert world.writes == []
     assert result["reply"].startswith("Dạ huỷ lịch này không mất phí ạ.")
-    assert (
-        "TV2003" in result["reply"] and "đồng ý" in result["reply"]
-    )  # code hỏi lại, LLM có quên cũng không sao
+    assert "TV2003" in result["reply"] and "đồng ý" in result["reply"]  # code hỏi lại, LLM có quên cũng không sao
     system = llm.requests[0][0].content
     assert "CHƯA THỰC HIỆN" in system and "TV2003" in system
     agent, _ = world.agent()
-    assert agent.memory.load_state(SESSION).next_step.startswith(
-        "awaiting_confirmation:"
-    )
+    assert agent.memory.load_state(SESSION).next_step.startswith("awaiting_confirmation:")
 
     done, _ = run(world, "đồng ý", says("Dạ đã huỷ."))
     assert done["tool_calls_count"] == 1
@@ -352,9 +331,7 @@ def test_refusal_writes_nothing_and_tells_the_llm(world):
 
 def test_llm_calling_the_write_again_after_done_does_not_write_twice(world):
     run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)))
-    result, llm = run(
-        world, "ok", calls(("cancel_booking", CANCEL)), says("Dạ đã huỷ.")
-    )
+    result, llm = run(world, "ok", calls(("cancel_booking", CANCEL)), says("Dạ đã huỷ."))
     assert llm.last_tool_result()["status"] == "done"
     assert result["reply"] == "Dạ đã huỷ."
     assert len(world.writes) == 1
@@ -364,9 +341,7 @@ def test_llm_calling_the_write_again_after_done_does_not_write_twice(world):
 
 
 def test_restart_while_waiting_resumes_and_writes_once(world):
-    first, _ = run(
-        world, "Huỷ lịch TV2003 sđt 0939111222", calls(("cancel_booking", CANCEL))
-    )
+    first, _ = run(world, "Huỷ lịch TV2003 sđt 0939111222", calls(("cancel_booking", CANCEL)))
     assert "đồng ý" in first["reply"]
     restart()
 
@@ -395,9 +370,7 @@ def test_vague_reply_after_restart_still_does_not_write(world):
 
 def test_two_conversations_keep_separate_pauses(world):
     run(world, "Huỷ lịch TV2003", calls(("cancel_booking", CANCEL)), session="sess-A")
-    result, _ = run(
-        world, "ok", says("Dạ anh/chị cần em hỗ trợ gì ạ?"), session="sess-B"
-    )
+    result, _ = run(world, "ok", says("Dạ anh/chị cần em hỗ trợ gì ạ?"), session="sess-B")
     assert "đồng ý" not in result["reply"]
     assert world.writes == []
     run(world, "ok", says("Dạ đã huỷ."), session="sess-A")
@@ -417,7 +390,9 @@ def test_session_id_cannot_reach_the_gate_thread_of_another_conversation(world):
 
 
 def test_compaction_while_waiting_keeps_the_pause_and_writes_once(world, monkeypatch):
-    """Conversation compaction (P2-T3) only touches the chat history; the pending proposal lives in a separate graph thread."""
+    """Conversation compaction (P2-T3) only touches the chat history;
+    the pending proposal lives in a separate graph thread.
+    """
     monkeypatch.setenv("COMPACTION_TURN_THRESHOLD", "1")  # lượt nào cũng nén
     summary = ContextSummary(
         customer_need="Huỷ lịch TV2003",
@@ -462,10 +437,7 @@ def test_loop_stops_at_six_tool_calls_and_answers_every_call(world):
     assert result["tool_calls_count"] == 6
     assert result["reply"] == "Dạ còn ạ."
     skipped = [
-        m
-        for m in llm.requests[-1]
-        if isinstance(m, ToolMessage)
-        and json.loads(m.content).get("status") == "skipped"
+        m for m in llm.requests[-1] if isinstance(m, ToolMessage) and json.loads(m.content).get("status") == "skipped"
     ]
     assert len(skipped) == 2
     assert len(saved_traces(world)[0]["tool_calls"]) == 6
@@ -483,7 +455,9 @@ def test_resumed_write_counts_towards_the_limit(world):
 
 
 def test_other_calls_in_the_same_message_wait_for_the_confirmation(world):
-    """Parallel LLM calls: reads before the proposal run, then it stops after the proposal, and every call gets a response."""
+    """Parallel LLM calls: reads before the proposal run, then it stops after
+    the proposal, and every call gets a response.
+    """
     result, _ = run(
         world,
         "Xem còn hoa hồng không rồi huỷ lịch TV2003",
@@ -546,9 +520,7 @@ class Process:
         ]
         if die_after_write:
             cmd.append("--die-after-write")
-        return subprocess.run(
-            cmd, env=self.env, capture_output=True, encoding="utf-8", timeout=180
-        )
+        return subprocess.run(cmd, env=self.env, capture_output=True, encoding="utf-8", timeout=180)
 
 
 def scripted_call(name, args):
@@ -586,14 +558,10 @@ def test_process_killed_right_after_the_write_never_writes_twice(fresh_api, tmp_
     process = Process(tmp_path, fresh_api)
     before = len(httpx.get(f"{fresh_api.url}/_admin/state").json()["bookings"])
 
-    assert (
-        process.run("Đặt lịch", scripted_call("create_booking", CREATE)).returncode == 0
-    )
+    assert process.run("Đặt lịch", scripted_call("create_booking", CREATE)).returncode == 0
 
     killed = process.run("đồng ý", {"content": "unused"}, die_after_write=True)
-    assert (
-        killed.returncode == 42
-    ), killed.stderr  # đã ghi rồi mới chết, chưa kịp lưu kết quả
+    assert killed.returncode == 42, killed.stderr  # đã ghi rồi mới chết, chưa kịp lưu kết quả
     after_crash = httpx.get(f"{fresh_api.url}/_admin/state").json()["bookings"]
     assert len(after_crash) == before + 1
 
@@ -601,6 +569,4 @@ def test_process_killed_right_after_the_write_never_writes_twice(fresh_api, tmp_
     assert recovered.returncode == 0, recovered.stderr
     out = json.loads(recovered.stdout.splitlines()[-1])
     assert out["reply"] == "Dạ hệ thống vừa gián đoạn ạ."
-    assert (
-        len(httpx.get(f"{fresh_api.url}/_admin/state").json()["bookings"]) == before + 1
-    )  # 0 double-write
+    assert len(httpx.get(f"{fresh_api.url}/_admin/state").json()["bookings"]) == before + 1  # 0 double-write

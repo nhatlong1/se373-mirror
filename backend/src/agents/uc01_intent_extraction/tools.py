@@ -1,7 +1,9 @@
 """
-READ-ONLY lookup via the Business API standard; the API endpoint is resolved using the workspace associated with each request.
+READ-ONLY lookup via the Business API standard; the API endpoint is resolved using the workspace
+associated with each request.
 
-Reuse `BusinessApiClient` (with timeout and bounded retries) and `load_workspace` (workspace_id → API endpoint) from UC-03.
+Reuse `BusinessApiClient` (with timeout and bounded retries) and `load_workspace`
+(workspace_id → API endpoint) from UC-03.
 
 No "mock tools": errors and not-found responses return their original error codes. No statuses are fabricated.
 """
@@ -35,11 +37,7 @@ class BusinessLookup:
         }
 
     def get_order(self, workspace_id: str, order_id: str, phone: str) -> dict:
-        return self._read(
-            workspace_id, "/get_order", {"order_code": order_id, "phone": phone}
-        )
+        return self._read(workspace_id, "/get_order", {"order_code": order_id, "phone": phone})
 
     def get_booking(self, workspace_id: str, booking_id: str, phone: str) -> dict:
-        return self._read(
-            workspace_id, "/get_booking", {"booking_code": booking_id, "phone": phone}
-        )
+        return self._read(workspace_id, "/get_booking", {"booking_code": booking_id, "phone": phone})

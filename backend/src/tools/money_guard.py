@@ -103,9 +103,7 @@ REQUEST_NOUNS = {
 CLAUSE_ENDS = ".!?;,\n"
 
 # The one regex: an amount of money or a percentage, e.g. 200.000đ, 50k, 1,5 triệu, 10%.
-AMOUNT = re.compile(
-    r"\d[\d.,]*\s*(?:%|k\b|đ|vnđ|vnd|đồng|nghìn|ngàn|triệu|tr\b)", re.IGNORECASE
-)
+AMOUNT = re.compile(r"\d[\d.,]*\s*(?:%|k\b|đ|vnđ|vnd|đồng|nghìn|ngàn|triệu|tr\b)", re.IGNORECASE)
 
 
 @dataclass
@@ -134,11 +132,7 @@ def _action_positions(tokens: list[str]) -> list[tuple[int, str]]:
         for i in range(len(tokens) - n + 1):
             if tokens[i : i + n] != target or i in taken:
                 continue
-            if (
-                action == "hoàn"
-                and i + 1 < len(tokens)
-                and tokens[i + 1] in NOT_MONEY_AFTER_HOAN
-            ):
+            if action == "hoàn" and i + 1 < len(tokens) and tokens[i + 1] in NOT_MONEY_AFTER_HOAN:
                 continue
             found.append((i, action))
             taken.update(range(i, i + n))
@@ -147,18 +141,14 @@ def _action_positions(tokens: list[str]) -> list[tuple[int, str]]:
 
 def _grounded(clause: str, action: str, api_text: str) -> bool:
     """The business API itself said this (its numbers, or its own word for the action)."""
-    amounts = [
-        "".join(c for c in m.group() if c.isdigit()) for m in AMOUNT.finditer(clause)
-    ]
+    amounts = ["".join(c for c in m.group() if c.isdigit()) for m in AMOUNT.finditer(clause)]
     if amounts:
         return all(a and a in api_text for a in amounts)
     english = next((w for key, w in API_WORDS.items() if action.startswith(key)), ())
     return fold(action) in api_text or any(w in api_text for w in english)
 
 
-def find_money_promises(
-    text: str, business_outputs: list[Any] | None = None
-) -> list[MoneyPromise]:
+def find_money_promises(text: str, business_outputs: list[Any] | None = None) -> list[MoneyPromise]:
     api_text = ""
     if business_outputs:
         raw = json.dumps(business_outputs, ensure_ascii=False, default=str)
@@ -173,9 +163,7 @@ def find_money_promises(
                 continue
             if before and before[-1] in REQUEST_NOUNS:
                 continue
-            committed = bool(COMMITMENT_WORDS & set(before)) or (
-                has_amount and bool(COMMITMENT_WORDS & set(tokens))
-            )
+            committed = bool(COMMITMENT_WORDS & set(before)) or (has_amount and bool(COMMITMENT_WORDS & set(tokens)))
             if not committed:
                 continue
             if api_text and _grounded(clause, action, api_text):

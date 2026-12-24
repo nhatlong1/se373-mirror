@@ -281,10 +281,7 @@ Nội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ.
     assert chunk.location == expected_breadcrumb
     assert chunk.heading_path == ["Chính Sách", "Đổi Trả"]
     # page_content must be clean text without the synthetic breadcrumb
-    assert (
-        chunk.page_content
-        == "## Đổi Trả\n\nNội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ."
-    )
+    assert chunk.page_content == "## Đổi Trả\n\nNội dung chi tiết về quy định đổi trả hoa tươi trong 24 giờ."
     assert expected_breadcrumb not in chunk.page_content
     # chunker leaves raw text clean without prepending breadcrumb (pipeline prepares embed_text)
     assert chunk.text == chunk.page_content
@@ -295,9 +292,7 @@ def test_tabular_xlsx_multi_sheet_contiguous_indexing():
     sheet1_csv = "id,name\n1,Alpha\n2,Beta\n"
     sheet2_csv = "code,score\nA1,90\nA2,95\n"
     chunker = StructureAwareChunker(table_batch_rows=1)
-    chunks = chunker.chunk_tabular_xlsx(
-        [("Sheet1", sheet1_csv), ("Sheet2", sheet2_csv)]
-    )
+    chunks = chunker.chunk_tabular_xlsx([("Sheet1", sheet1_csv), ("Sheet2", sheet2_csv)])
     assert len(chunks) == 4
     assert [c.location for c in chunks] == [
         "Sheet1",

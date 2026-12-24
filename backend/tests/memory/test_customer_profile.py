@@ -1,4 +1,7 @@
-"""Unit tests for UC-06 Long-term Customer Memory: Customer Profiles, Allowlist, Retention, and Multi-tenant Isolation."""
+"""Unit tests for UC-06 Long-term Customer Memory.
+
+Covers Customer Profiles, Allowlist, Retention, and Multi-tenant Isolation.
+"""
 
 from __future__ import annotations
 
@@ -54,7 +57,9 @@ def test_customer_profile_allowlist_filtering():
 
 
 def test_customer_profile_multi_tenant_isolation(tmp_path):
-    """Verify that same phone number across two workspaces yields two isolated profiles (BizCare §3.7.a, §6, EV-MEMORY-07)."""
+    """Verify that same phone number across two workspaces yields two isolated profiles
+    (BizCare §3.7.a, §6, EV-MEMORY-07).
+    """
     store = CustomerProfileStore(tmp_path / "profiles.db")
     phone = "0901234567"
 
@@ -131,9 +136,7 @@ def test_customer_profile_30_day_retention_and_expiration(tmp_path):
     assert p_expired is None
 
     # Verify database no longer contains the row
-    raw_check = store.get_profile(
-        "moc-mien-florist", customer_id, check_retention=False
-    )
+    raw_check = store.get_profile("moc-mien-florist", customer_id, check_retention=False)
     assert raw_check is None
 
     store.close()
@@ -197,19 +200,14 @@ def test_customer_profile_delete_request_and_audit_log(tmp_path, monkeypatch):
     assert store.get_profile(ws, cid) is not None
 
     # Customer requests erasure
-    deleted = store.delete_profile(
-        ws, cid, reason="customer_request", operator="customer"
-    )
+    deleted = store.delete_profile(ws, cid, reason="customer_request", operator="customer")
     assert deleted is True
     assert store.get_profile(ws, cid) is None
 
     # Audit log check: data/audit/{workspace}_profile_audit.jsonl
     audit_file = audit_dir / f"{ws}_profile_audit.jsonl"
     assert audit_file.exists()
-    lines = [
-        json.loads(line)
-        for line in audit_file.read_text(encoding="utf-8").strip().split("\n")
-    ]
+    lines = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").strip().split("\n")]
     del_records = [r for r in lines if r["event_type"] == "PROFILE_DELETED_BY_REQUEST"]
     assert len(del_records) >= 1
     assert del_records[-1]["customer_id"] == cid
@@ -223,16 +221,12 @@ def test_workspace_profile_retention_days_configuration(monkeypatch, tmp_path):
     # 1. Default fallback
     monkeypatch.delenv("CUSTOMER_PROFILE_RETENTION_DAYS", raising=False)
     monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(tmp_path))
-    assert (
-        get_workspace_profile_retention_days("any-ws") == DEFAULT_PROFILE_RETENTION_DAYS
-    )
+    assert get_workspace_profile_retention_days("any-ws") == DEFAULT_PROFILE_RETENTION_DAYS
     assert DEFAULT_PROFILE_RETENTION_DAYS == 30
 
     # 2. Workspace-specific override in agent.yaml (e.g. 90 days for fitness as in de_tai_03 UC-06)
     monkeypatch.setenv("CUSTOMER_PROFILE_RETENTION_DAYS", "45")
     (tmp_path / "iron-viet-fitness").mkdir()
-    (tmp_path / "iron-viet-fitness" / "agent.yaml").write_text(
-        "profile_retention_days: 90\n", encoding="utf-8"
-    )
+    (tmp_path / "iron-viet-fitness" / "agent.yaml").write_text("profile_retention_days: 90\n", encoding="utf-8")
     assert get_workspace_profile_retention_days("iron-viet-fitness") == 90
     assert get_workspace_profile_retention_days("moc-mien-florist") == 45

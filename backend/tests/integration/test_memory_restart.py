@@ -4,12 +4,12 @@ from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
-from mock_apis.app import create_app
-from mock_apis.store import Store
 
 from agents.uc03_agent.agent import UC03Agent
 from memory.checkpoint import close_all_checkpointers, close_checkpointer
 from memory.manager import ConversationMemoryManager
+from mock_apis.app import create_app
+from mock_apis.store import Store
 from tools.api_client import BusinessApiClient
 from tools.confirmation import ConfirmationGate, PendingActionStore
 from tools.identity import IdentityGuard
@@ -20,9 +20,7 @@ from tools.workspace import load_workspace
 def _setup_agent(workspace_id: str, mock_llm, memory_manager):
     store = Store(workspace_id, ":memory:")
     http = TestClient(create_app(workspace_id, store))
-    api_client = BusinessApiClient(
-        "http://testserver", http_client=http, sleep=lambda _: None
-    )
+    api_client = BusinessApiClient("http://testserver", http_client=http, sleep=lambda _: None)
     ws = load_workspace(workspace_id, api=api_client)
     gate = ConfirmationGate(PendingActionStore())
     guard = IdentityGuard()

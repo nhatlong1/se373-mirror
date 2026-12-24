@@ -12,9 +12,7 @@ from memory.state import ConversationState
 
 
 def test_sanitize_human_message_masks_cccd_and_card_and_phone():
-    raw_text = (
-        "CCCD của tôi là 079201012345, thẻ 9704151234567890, số điện thoại 0901234567"
-    )
+    raw_text = "CCCD của tôi là 079201012345, thẻ 9704151234567890, số điện thoại 0901234567"
     msg = HumanMessage(content=raw_text)
     clean_msg = sanitize_message(msg)
 

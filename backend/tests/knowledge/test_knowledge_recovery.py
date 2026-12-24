@@ -138,9 +138,7 @@ async def test_reconcile_verifies_point_completeness_and_repairs_missing_points(
         report = await service.reconcile(workspace_id="ws-recover")
 
         # Must trigger reindex to repair the missing points
-        pipeline.reindex.assert_called_once_with(
-            "ws-recover", "active_missing_pts.md", actor="reconcile"
-        )
+        pipeline.reindex.assert_called_once_with("ws-recover", "active_missing_pts.md", actor="reconcile")
         assert report["repaired_active"] == 1
         assert report["resumed_stored"] == 0
 
@@ -201,9 +199,7 @@ async def test_reconcile_healthy_active_document_cleans_stale_points_without_rei
         # Pipeline reindex must NOT be called
         pipeline.reindex.assert_not_called()
         # Stale points purge is invoked defensively
-        vec_store.delete_stale_chunks.assert_called_once_with(
-            "ws-recover", "healthy.md", "sha-healthy-789"
-        )
+        vec_store.delete_stale_chunks.assert_called_once_with("ws-recover", "healthy.md", "sha-healthy-789")
         assert report["repaired_active"] == 0
         assert report["resumed_stored"] == 0
 
@@ -600,4 +596,3 @@ async def test_reconcile_active_excludes_staging_from_completeness_and_purges_re
         assert report["repaired_active"] == 1
         assert vec_store.count_points(ws, doc_id="healthy.md", include_staging=True) == 2
         assert vec_store.count_points(ws, doc_id="healthy.md", content_sha256="sha-b") == 2
-

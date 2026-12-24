@@ -49,7 +49,7 @@ def _list(workspace: str) -> int:
     for conversation_id, at in rows:
         last = datetime.fromisoformat(at)
         state = "mở" if messenger_window_open(last, now) else "ĐÓNG"
-        print(f"PSID {conversation_id[len(MESSENGER_SESSION_PREFIX):]}  tin cuối {at}  cửa sổ 24h: {state}")
+        print(f"PSID {conversation_id[len(MESSENGER_SESSION_PREFIX) :]}  tin cuối {at}  cửa sổ 24h: {state}")
     return 0
 
 

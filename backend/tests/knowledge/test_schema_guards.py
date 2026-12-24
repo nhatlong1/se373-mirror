@@ -70,20 +70,14 @@ def test_document_metadata_schema_section_6():
     )
     assert meta.schema_version == 1
     assert meta.doc_id == "policies/hr/leave.md"
-    assert (
-        meta.doc_key
-        == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    )
+    assert meta.doc_key == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     assert meta.version == 3
     assert isinstance(meta.version, int)
     assert meta.filename == "leave.md"
     assert meta.doc_type == DocType.MARKDOWN
     assert meta.title == "Leave Policy"
     assert meta.size_bytes == 1234
-    assert (
-        meta.sha256
-        == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
-    )
+    assert meta.sha256 == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
     assert meta.created_by == "actor"
 
     # Verify version must be integer >= 1
@@ -164,10 +158,7 @@ def test_chunk_metadata_payload_contract():
         page_content="Nhân viên có 12 ngày nghỉ phép hàng năm.",
     )
     assert metadata.doc_id == "policies/leave.md"
-    assert (
-        metadata.content_sha256
-        == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
-    )
+    assert metadata.content_sha256 == "bba329b8918239019b8813f8b724f8d227ff47bc230e7040aa9d40a5a3a7f805"
     assert metadata.version == 1
     assert isinstance(metadata.version, int)
     assert metadata.title == "Chính sách nghỉ phép"
@@ -244,12 +235,10 @@ def test_audit_event_schema_section_7():
     assert event.from_state == DocumentState.NONE
     assert event.to_state == DocumentState.STORED
     assert event.version == 1
-    key = event.format_key(
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    )
-    assert (
-        key
-        == "audit/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/20261024T120000Z-e0000000-0000-0000-0000-000000000001.json"
+    key = event.format_key("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert key == (
+        "audit/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/"
+        "20261024T120000Z-e0000000-0000-0000-0000-000000000001.json"
     )
 
 
@@ -345,17 +334,11 @@ def test_make_chunk_id_version_and_generation_disjoint():
     assert id_v1 == make_chunk_id(doc_key, 0, content_sha256=sha_v1)
 
     # Same-content reindex with distinct index_generation produces disjoint IDs
-    id_gen1 = make_chunk_id(
-        doc_key, 0, content_sha256=sha_v1, index_generation="gen-1"
-    )
-    id_gen2 = make_chunk_id(
-        doc_key, 0, content_sha256=sha_v1, index_generation="gen-2"
-    )
+    id_gen1 = make_chunk_id(doc_key, 0, content_sha256=sha_v1, index_generation="gen-1")
+    id_gen2 = make_chunk_id(doc_key, 0, content_sha256=sha_v1, index_generation="gen-2")
     assert id_gen1 != id_gen2
     assert id_gen1 != id_v1
-    assert id_gen1 == make_chunk_id(
-        doc_key, 0, content_sha256=sha_v1, index_generation="gen-1"
-    )
+    assert id_gen1 == make_chunk_id(doc_key, 0, content_sha256=sha_v1, index_generation="gen-1")
 
     with pytest.raises(ValueError, match="content_sha256"):
         make_chunk_id(doc_key, 0, content_sha256="   ")
@@ -383,8 +366,6 @@ def test_chunk_metadata_staging_and_generation_defaults():
     assert meta.is_staging is False
     assert meta.index_generation is None
 
-    staged = ChunkMetadata.model_validate(
-        {**legacy_payload, "is_staging": True, "index_generation": "gen-abc"}
-    )
+    staged = ChunkMetadata.model_validate({**legacy_payload, "is_staging": True, "index_generation": "gen-abc"})
     assert staged.is_staging is True
     assert staged.index_generation == "gen-abc"

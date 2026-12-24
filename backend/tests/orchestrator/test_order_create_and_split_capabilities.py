@@ -6,8 +6,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from mock_apis.app import create_app
-from mock_apis.store import Store
 
 from agents.orchestrator.graph import _INTENT_VI, _UNSUPPORTED_VI, UNSUPPORTED
 from agents.uc01_intent_extraction.prompt import build_system_prompt
@@ -15,6 +13,8 @@ from agents.uc01_intent_extraction.router import INTENT_ROUTE, build_plan
 from agents.uc01_intent_extraction.schemas import Entities, Intent, Route
 from agents.uc01_intent_extraction.tenant import TenantProfile
 from business_api.contract import BusinessMeta, Endpoint, OrderStatus, PaymentStatus
+from mock_apis.app import create_app
+from mock_apis.store import Store
 from tools.confirmation import classify_confirmation
 
 DATA_DIR = Path(__file__).resolve().parents[3] / "mock_apis" / "data"
