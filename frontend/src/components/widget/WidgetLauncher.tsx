@@ -9,6 +9,7 @@ interface WidgetLauncherProps {
   onClick: () => void;
   /** Ẩn đi khi khung chat đang mở */
   isHidden?: boolean;
+  buttonRef?: React.Ref<HTMLButtonElement>;
 }
 
 /**
@@ -16,10 +17,15 @@ interface WidgetLauncherProps {
  * The label uses the native `title` tooltip because any HTML tooltip above the
  * disc would be clipped by the collapsed iframe boundary.
  */
-export function WidgetLauncher({ onClick, isHidden = false }: WidgetLauncherProps) {
+export function WidgetLauncher({ onClick, isHidden = false, buttonRef }: WidgetLauncherProps) {
   return (
-    <div className={cn("relative", isHidden && "pointer-events-none")}>
+    <div
+      className={cn("relative", isHidden && "pointer-events-none")}
+      aria-hidden={isHidden || undefined}
+      inert={isHidden || undefined}
+    >
       <button
+        ref={buttonRef}
         type="button"
         onClick={onClick}
         aria-label={UI_TEXT.OPEN_CHAT}

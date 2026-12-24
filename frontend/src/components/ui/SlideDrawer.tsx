@@ -1,8 +1,9 @@
 "use client";
 import { X } from "lucide-react";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/utils";
+import { useFocusTrap } from "./useFocusTrap";
 
 export interface SlideDrawerProps {
   isOpen: boolean;
@@ -49,6 +50,9 @@ export function SlideDrawer({
   const [mounted, setMounted] = useState(isOpen);
   const [entered, setEntered] = useState(false);
   const startedInsidePanelRef = useRef(false);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
+  void ariaLabel;
 
   // Mount / enter / exit state machine.
   useEffect(() => {
@@ -76,18 +80,11 @@ export function SlideDrawer({
     return () => clearTimeout(timer);
   }, [isOpen]);
 
-  // Escape closes the drawer.
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+  // Trap focus while mounted; restore focus once the exit transition finishes and unmounts.
+  useFocusTrap(drawerRef, {
+    isActive: mounted,
+    onEscape: isOpen ? onClose : undefined,
+  });
 
   // Lock body scroll while the drawer is on screen.
   useEffect(() => {
@@ -114,9 +111,11 @@ export function SlideDrawer({
 
   return (
     <div
+      ref={drawerRef}
       role="dialog"
       aria-modal="true"
-      aria-label={ariaLabel ?? (typeof title === "string" ? title : "Chi tiết")}
+      aria-labelledby={titleId}
+      tabIndex={-1}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) startedInsidePanelRef.current = false;
       }}
@@ -145,7 +144,7 @@ export function SlideDrawer({
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-edgeHair bg-surface px-5 py-4">
           <div className="min-w-0 flex-1">
-            <h3 className="truncate text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
+            <h3 id={titleId} className="truncate text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
             {subtitle && <div className="mt-0.5 truncate text-xs text-ink-soft">{subtitle}</div>}
           </div>
           <div className="flex shrink-0 items-center gap-2">

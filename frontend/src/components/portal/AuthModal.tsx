@@ -1,12 +1,13 @@
 "use client";
 import { X } from "lucide-react";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { User, WorkspaceInfo, UserRole } from "@/types/auth";
 import { authService } from "@/services/authService";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/components/ui/Avatar";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 import { Spinner } from "@/components/ui/Spinner";
 import { SlidingTabs, SlidingTabItem } from "@/components/ui/SlidingTabs";
 import { UI_LABELS } from "@/config/constants";
@@ -95,15 +96,6 @@ export function AuthModal({
   const [newWsIdEdited, setNewWsIdEdited] = useState(false);
   const [newWsGreeting, setNewWsGreeting] = useState("");
   const [newWsHotline, setNewWsHotline] = useState("");
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -226,31 +218,33 @@ export function AuthModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/75 p-4 backdrop-blur-md"
-      style={{
+    <ModalDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      closeOnBackdropClick={false}
+      backdropClassName="bg-canvas/75 backdrop-blur-md"
+      backdropStyle={{
         backgroundImage:
           "radial-gradient(ellipse 65% 55% at 50% 32%, rgba(59, 130, 246, 0.14), transparent 70%)",
       }}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Đăng nhập hoặc đăng ký BizCare"
+      panelClassName={CARD}
     >
-      <div className={CARD}>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={UI_LABELS.CLOSE}
-          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-        >
-          <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-        </button>
+      {({ titleId }) => (
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={UI_LABELS.CLOSE}
+            className="absolute right-4 top-4 cursor-pointer rounded-lg p-1 text-ink-mute motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          >
+            <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+          </button>
 
-        <div className="mb-5 pr-6">
-          <div className="flex items-center gap-2.5">
-            <BizCareIcon className="h-6 w-6 shrink-0" />
-            <h2 className="text-base font-semibold text-ink">BizCare Portal</h2>
-          </div>
+          <div className="mb-5 pr-6">
+            <div className="flex items-center gap-2.5">
+              <BizCareIcon className="h-6 w-6 shrink-0" />
+              <h2 id={titleId} className="text-base font-semibold text-ink">BizCare Portal</h2>
+            </div>
           <p className="mt-1 text-xs text-ink-soft">
             Quản lý khối tri thức và cấu hình trợ lý AI của doanh nghiệp.
           </p>
@@ -584,7 +578,8 @@ export function AuthModal({
             </div>
           </form>
         )}
-      </div>
-    </div>
+        </>
+      )}
+    </ModalDialog>
   );
 }

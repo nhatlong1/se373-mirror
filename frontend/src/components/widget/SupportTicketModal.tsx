@@ -2,6 +2,7 @@
 import { User, X } from "lucide-react";
 
 import React, { useState } from "react";
+import { ModalDialog } from "@/components/ui/ModalDialog";
 import { chatService } from "@/services/chatService";
 
 interface SupportTicketModalProps {
@@ -93,15 +94,22 @@ export function SupportTicketModal({
   };
 
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-[var(--w-modal-backdrop)] p-4 backdrop-blur-sm">
-      <div className="flex max-h-[92%] w-full max-w-sm flex-col overflow-y-auto rounded-[22px] border border-[var(--w-border)] bg-[var(--w-bg)] p-4 text-[var(--w-ink)] shadow-[var(--w-modal-shadow)]">
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--w-border)] pb-3">
-          <div className="flex items-start gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--w-accent-ink)]">
-              <User className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-            </span>
-            <div>
-              <h4 className="text-[14px] font-semibold tracking-[-0.01em]">Gặp nhân viên</h4>
+    <ModalDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      containment="absolute"
+      backdropClassName="bg-[var(--w-modal-backdrop)] backdrop-blur-sm"
+      panelClassName="flex max-h-[92%] w-full max-w-sm flex-col overflow-y-auto rounded-[22px] border border-[var(--w-border)] bg-[var(--w-bg)] p-4 text-[var(--w-ink)] shadow-[var(--w-modal-shadow)]"
+    >
+      {({ titleId }) => (
+        <>
+          <div className="flex items-start justify-between gap-3 border-b border-[var(--w-border)] pb-3">
+            <div className="flex items-start gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--widget-accent-soft)] text-[var(--w-accent-ink)]">
+                <User className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+              </span>
+              <div>
+                <h4 id={titleId} className="text-[14px] font-semibold tracking-[-0.01em]">Gặp nhân viên</h4>
               <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--w-ink-mute)]">
                 Điền thông tin để CSKH liên hệ lại. Trong lúc chờ, anh/chị vẫn chat được với trợ lý AI.
               </p>
@@ -206,7 +214,8 @@ export function SupportTicketModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+        </>
+      )}
+    </ModalDialog>
   );
 }
