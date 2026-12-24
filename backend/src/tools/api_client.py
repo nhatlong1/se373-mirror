@@ -13,15 +13,93 @@ create the booking twice.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+import httpcore
 import httpx
 
 from core.config import load_agent_config
+from core.url_validation import (
+    UnsafeUrlError,
+    allow_private_business_api_urls,
+    resolve_and_validate_host,
+    validate_outbound_url,
+)
 
 RETRYABLE_STATUS = {500, 502, 503, 504}
+
+
+class SafeNetworkBackend(httpcore.SyncBackend):
+    """Sync network backend that validates DNS and pins the validated IP before opening a TCP socket."""
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        allow_private = allow_private_business_api_urls()
+        if allow_private:
+            return super().connect_tcp(
+                host,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+
+        validated_ips = resolve_and_validate_host(host, port, allow_private=False, require_dns=True)
+        last_exc: Exception | None = None
+        for ip in validated_ips:
+            try:
+                return super().connect_tcp(
+                    ip,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        raise UnsafeUrlError("business_api_url host did not resolve to any valid IP address")
+
+
+class SafeBusinessApiTransport(httpx.HTTPTransport):
+    """httpx transport enforcing URL validation and IP pinning on every outbound Business API request."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        ssl_context = getattr(self._pool, "_ssl_context", None)
+        max_connections = getattr(self._pool, "_max_connections", None)
+        max_keepalive_connections = getattr(self._pool, "_max_keepalive_connections", None)
+        keepalive_expiry = getattr(self._pool, "_keepalive_expiry", 5.0)
+        http1 = getattr(self._pool, "_http1", True)
+        http2 = getattr(self._pool, "_http2", False)
+        local_address = getattr(self._pool, "_local_address", None)
+        retries = getattr(self._pool, "_retries", 0)
+        socket_options = getattr(self._pool, "_socket_options", None)
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl_context,
+            max_connections=max_connections,
+            max_keepalive_connections=max_keepalive_connections,
+            keepalive_expiry=keepalive_expiry,
+            http1=http1,
+            http2=http2,
+            local_address=local_address,
+            retries=retries,
+            socket_options=socket_options,
+            network_backend=SafeNetworkBackend(),
+        )
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        validate_outbound_url(str(request.url), resolve_dns=False)
+        return super().handle_request(request)
 
 
 @dataclass
@@ -59,7 +137,14 @@ class BusinessApiClient:
             max_retries = cfg.tool_max_retries if max_retries is None else max_retries
         # Contract v1 §1 (docs/business-api/README.md): the business's key travels in X-Api-Key, never in the URL.
         headers = {"X-Api-Key": token} if token else None
-        self._http = http_client or httpx.Client(base_url=base_url, timeout=timeout, headers=headers)
+        self._http = http_client or httpx.Client(
+            base_url=base_url,
+            timeout=timeout,
+            headers=headers,
+            follow_redirects=False,
+            trust_env=False,
+            transport=SafeBusinessApiTransport(),
+        )
         self.timeout = timeout
         self.max_retries = max_retries
         self.backoff_seconds = backoff_seconds
@@ -87,6 +172,13 @@ class BusinessApiClient:
             can_retry = attempt <= self.max_retries
             try:
                 resp = self._http.request(method, path, params=params, json=json)
+            except UnsafeUrlError as exc:
+                return _failure(
+                    "API_URL_BLOCKED",
+                    "Địa chỉ Business API không được phép truy cập.",
+                    exc,
+                    attempt,
+                )
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 # Request chưa tới server: retry an toàn kể cả với lời gọi ghi.
                 if can_retry:

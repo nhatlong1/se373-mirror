@@ -46,6 +46,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(cfg_dir))
     monkeypatch.setenv("LOCAL_TRACE_DIR", str(tmp_path / "traces"))
     monkeypatch.setenv("EVAL_RESULTS_DIR", str(tmp_path / "evals"))
+    monkeypatch.delenv("PLATFORM_ADMIN_USERNAMES", raising=False)
     monkeypatch.setenv("WORKSPACE_API_URLS", "")
     monkeypatch.setenv("MESSENGER_APP_SECRET", "test-app-secret")  # pragma: allowlist secret
     monkeypatch.setenv("MESSENGER_VERIFY_TOKEN", "test-verify-token")  # pragma: allowlist secret
@@ -600,17 +601,27 @@ def test_dashboard_counts_runs_tickets_and_costs(client, mm, env):
     assert len(res["series"]) == 90
 
 
-def test_eval_dashboard_reads_runner_output(client, mm, env):
-    out = env / "evals" / "baseline" / "20261128_100000"
-    out.mkdir(parents=True)
+def _write_sample_eval_run(env: Path, tag: str = "baseline", stamp: str = "20261128_100000") -> None:
+    out = env / "evals" / tag / stamp
+    out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(
         json.dumps(
             {
                 "meta": {
-                    "tag": "baseline",
+                    "tag": tag,
                     "mode": "offline",
                     "started_at": "2026-11-28T10:00:00+07:00",
+                    "finished_at": "2026-11-28T10:01:00+07:00",
+                    "duration_s": 60.0,
+                    "session_id": "internal-session-xyz",
                     "model": None,
+                    "suites": ["uc03"],
+                    "python": "3.12.16",
+                    "platform": "Linux-6.8.0-internal-host-x86_64",
+                    "dataset_combined_sha256": "abcdef0123456789fedcba9876543210",
+                    "dataset_frozen_at": "2026-11-01T00:00:00+07:00",
+                    "dataset_drift": ["/srv/internal/evals/datasets/uc03.json changed"],
+                    "extra_internal_field": "should-not-leak",
                 },
                 "suites": [
                     {
@@ -649,12 +660,77 @@ def test_eval_dashboard_reads_runner_output(client, mm, env):
         ),
         encoding="utf-8",
     )
+
+
+def test_eval_dashboard_reads_runner_output(client, mm, env, monkeypatch):
+    _write_sample_eval_run(env)
+    monkeypatch.setenv("PLATFORM_ADMIN_USERNAMES", "owner_mocmien")
+
     runs = client.get("/api/v1/portal/evals", headers=mm).json()["runs"]
     assert runs[0]["tag"] == "baseline" and runs[0]["passed"] == 1 and runs[0]["not_measured"] == 1
     detail = client.get("/api/v1/portal/evals/baseline/20261128_100000", headers=mm).json()
     assert detail["suites"][0]["checks"][0]["value"] == 0.95
     assert "case data" not in json.dumps(detail)  # aggregates only
+    # Safe display metadata is kept; host/internal metadata is stripped.
+    assert detail["meta"]["tag"] == "baseline"
+    assert detail["meta"]["mode"] == "offline"
+    assert detail["meta"]["model"] is None
+    assert detail["meta"]["dataset_sha256"] == "abcdef0123456789"
+    assert detail["meta"]["dataset_drift"] is True
+    for forbidden_key in ("python", "platform", "session_id", "dataset_combined_sha256", "extra_internal_field"):
+        assert forbidden_key not in detail["meta"]
+    assert "internal-host" not in json.dumps(detail)
+    assert "/srv/internal/" not in json.dumps(detail)
     assert client.get("/api/v1/portal/evals/..%2F..%2Fetc/x", headers=mm).status_code == 404
+
+
+def test_eval_endpoints_reject_non_admin_and_self_registered_owner(client, mm, iv, env, monkeypatch):
+    _write_sample_eval_run(env, tag="platform-baseline", stamp="20261128_100000")
+
+    # 1. Fail-closed when PLATFORM_ADMIN_USERNAMES is unset: regular owners get 403 on both v1 and alias routes.
+    for path in (
+        "/api/v1/portal/evals",
+        "/api/v1/portal/evals/platform-baseline/20261128_100000",
+        "/api/portal/evals",
+        "/api/portal/evals/platform-baseline/20261128_100000",
+    ):
+        assert client.get(path, headers=mm).status_code == 403, path
+
+    # 2. Unauthenticated caller gets 401; staff gets 403.
+    assert client.get("/api/v1/portal/evals", headers={"X-Workspace-ID": MM}).status_code == 401
+    staff = {"Authorization": f"Bearer {_login(client, 'staff_mocmien')}", "X-Workspace-ID": MM}
+    assert client.get("/api/v1/portal/evals", headers=staff).status_code == 403
+
+    # 3. Even when an explicit platform admin is configured, a newly self-registered workspace owner gets 403.
+    monkeypatch.setenv("PLATFORM_ADMIN_USERNAMES", "owner_mocmien")
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "fresh_owner_01",
+            "email": "fresh_owner_01@example.com",
+            "password": "password123",  # pragma: allowlist secret
+            "role": "owner",
+            "initial_workspace_id": "ws-fresh-tenant",
+            "initial_workspace_name": "Fresh Tenant",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    fresh_headers = {
+        "Authorization": f"Bearer {reg.json()['token']}",
+        "X-Workspace-ID": "ws-fresh-tenant",
+    }
+    assert client.get("/api/v1/portal/evals", headers=fresh_headers).status_code == 403
+    detail_res = client.get("/api/v1/portal/evals/platform-baseline/20261128_100000", headers=fresh_headers)
+    assert detail_res.status_code == 403
+
+    # Another existing non-admin owner is also rejected.
+    assert client.get("/api/v1/portal/evals", headers=iv).status_code == 403
+    assert client.get("/api/v1/portal/evals/platform-baseline/20261128_100000", headers=iv).status_code == 403
+
+    # Configured platform admin still cannot bypass workspace ownership header check.
+    assert client.get("/api/v1/portal/evals", headers={**mm, "X-Workspace-ID": IV}).status_code == 403
+    # Configured platform admin with own workspace header succeeds.
+    assert client.get("/api/v1/portal/evals", headers=mm).status_code == 200
 
 
 def test_review_triggers_default_to_all_and_save_per_workspace(client, mm, iv, env):
@@ -822,6 +898,128 @@ def test_disconnect_clears_url_key_and_saved_meta(client, mm, env):
 def test_invalid_business_api_url_is_rejected(client, mm, bad_url):
     res = client.put("/api/v1/portal/business-api", headers=mm, json={"business_api_url": bad_url})
     assert res.status_code == 422, res.text
+
+
+@pytest.mark.parametrize(
+    "internal_url",
+    [
+        "http://127.0.0.1:8010",
+        "https://127.0.0.1",
+        "http://[::1]:8010",
+        "http://localhost:8010",
+        "https://sub.localhost/v1",
+        "http://10.0.0.1:8000",
+        "http://172.16.0.1:8000",
+        "http://192.168.1.1:8000",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[fe80::1]:8000",
+        "http://100.64.0.1:8000",
+        "http://0.0.0.0:8000",
+        "http://224.0.0.1:8000",
+        "http://240.0.0.1:8000",
+        "http://[::ffff:127.0.0.1]:8000",
+        "http://[::ffff:169.254.169.254]",
+        "http://[fc00::1]:8000",
+    ],
+)
+def test_private_and_internal_business_api_urls_are_rejected(client, mm, monkeypatch, internal_url):
+    monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+    res = client.put("/api/v1/portal/business-api", headers=mm, json={"business_api_url": internal_url})
+    assert res.status_code == 422, res.text
+
+
+def test_dns_resolved_private_business_api_url_is_rejected(client, mm, monkeypatch):
+    import socket
+
+    monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))
+        ],
+    )
+    res = client.put(
+        "/api/v1/portal/business-api",
+        headers=mm,
+        json={"business_api_url": "https://rebind.example.com"},
+    )
+    assert res.status_code == 422, res.text
+
+
+def test_ssrf_loopback_listener_receives_zero_requests_and_opt_in_works(client, mm, env, monkeypatch):
+    import http.server
+    import threading
+
+    marker = "INTERNAL-SECRET-MARKER-918"
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            payload = json.dumps({"detail": marker}).encode("utf-8")
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.delenv("ALLOW_PRIVATE_BUSINESS_API_URLS", raising=False)
+        monkeypatch.setenv("APP_ENV", "development")
+
+        # 1. Default: PUT rejects loopback with 422 and opens no socket.
+        put_res = client.put(
+            "/api/v1/portal/business-api",
+            headers=mm,
+            json={"business_api_url": f"http://127.0.0.1:{port}"},
+        )
+        assert put_res.status_code == 422, put_res.text
+        assert hits == []
+
+        # 2. Even if configured via WORKSPACE_API_URLS, POST /check blocks before connecting.
+        monkeypatch.setenv("WORKSPACE_API_URLS", f"{MM}=http://127.0.0.1:{port}")
+        check_res = client.post("/api/v1/portal/business-api/check", headers=mm)
+        assert check_res.status_code == 200, check_res.text
+        body = check_res.json()
+        assert body["ok"] is False
+        assert hits == []
+        assert marker not in check_res.text
+
+        # 3. Opt-in flag allows local dev mocks, and failed check still does not reflect raw error bodies.
+        monkeypatch.setenv("ALLOW_PRIVATE_BUSINESS_API_URLS", "true")
+        allowed_put = client.put(
+            "/api/v1/portal/business-api",
+            headers=mm,
+            json={"business_api_url": f"http://127.0.0.1:{port}"},
+        )
+        assert allowed_put.status_code == 200, allowed_put.text
+        allowed_check = client.post("/api/v1/portal/business-api/check", headers=mm)
+        assert allowed_check.status_code == 200, allowed_check.text
+        assert len(hits) == 1
+        assert marker not in allowed_check.text
+        checks = {c["key"]: c for c in allowed_check.json()["checks"]}
+        assert checks["reachable"]["ok"] is False
+        assert "500" in checks["reachable"]["detail"]
+
+        # 4. In production, ALLOW_PRIVATE_BUSINESS_API_URLS=true is ignored.
+        monkeypatch.setenv("APP_ENV", "production")
+        prod_put = client.put(
+            "/api/v1/portal/business-api",
+            headers=mm,
+            json={"business_api_url": f"http://127.0.0.1:{port}"},
+        )
+        assert prod_put.status_code == 422, prod_put.text
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_business_api_is_owner_only_and_workspace_scoped(client, mm, env):

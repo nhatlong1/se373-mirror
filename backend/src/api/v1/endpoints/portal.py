@@ -14,6 +14,8 @@ S11 GET      /portal/traces, /portal/traces/{run_id}      trace explorer
 Every route needs a Bearer token of an owner who belongs to the X-Workspace-ID workspace
 (api.deps.require_portal_owner): 401 without login, 403 for staff/customer and for another workspace
 (de_tai_03 §4.4: "chủ workspace chỉ xem được trace của workspace mình").
+Platform-wide eval endpoints (/portal/evals*) additionally require platform-admin allowlisting
+(api.deps.require_platform_admin).
 
 STRICT CONSTRAINT: No regular expressions are used in this module.
 """
@@ -25,7 +27,12 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, status
 
-from api.deps import get_auth_service_dep, get_tenant_context, require_portal_owner
+from api.deps import (
+    get_auth_service_dep,
+    get_tenant_context,
+    require_platform_admin,
+    require_portal_owner,
+)
 from core.exceptions import NotFoundError
 from schemas.auth import (
     StaffCreateRequest,
@@ -59,6 +66,7 @@ logger = logging.getLogger("bizcare.api.portal")
 router = APIRouter()
 
 Owner = Annotated[User, Depends(require_portal_owner)]
+PlatformAdmin = Annotated[User, Depends(require_platform_admin)]
 Tenant = Annotated[TenantContext, Depends(get_tenant_context)]
 AuthSvc = Annotated[AuthService, Depends(get_auth_service_dep)]
 DASHBOARD_MAX_DAYS = 90
@@ -223,12 +231,12 @@ def get_dashboard(
 
 
 @router.get("/evals", summary="S10: danh sách lần chạy eval")
-def get_eval_runs(owner: Owner, tenant: Tenant) -> dict[str, Any]:
+def get_eval_runs(admin: PlatformAdmin, tenant: Tenant) -> dict[str, Any]:
     return {"runs": eval_results.list_runs()}
 
 
 @router.get("/evals/{tag}/{stamp}", summary="S10: chi tiết một lần chạy eval")
-def get_eval_run(tag: str, stamp: str, owner: Owner, tenant: Tenant) -> dict[str, Any]:
+def get_eval_run(tag: str, stamp: str, admin: PlatformAdmin, tenant: Tenant) -> dict[str, Any]:
     detail = eval_results.run_detail(tag, stamp)
     if detail is None:
         raise NotFoundError(detail=f"Không có kết quả eval {tag}/{stamp}")

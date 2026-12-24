@@ -51,7 +51,7 @@ export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
 
   return (
     <AuroraBackground className="grid min-h-screen place-items-center px-4 py-10" contentClassName="w-full">
-      <div className="mx-auto w-full max-w-sm">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-sm focus:outline-none">
         <div className="mb-6 flex items-center gap-2.5">
           <BizCareIcon className="h-6 w-6 shrink-0" />
           <span className="text-[15px] font-semibold tracking-tight text-ink">BizCare</span>
@@ -154,7 +154,7 @@ export function StaffAuthGate({ onAuthenticated }: StaffAuthGateProps) {
             </div>
           )}
         </form>
-      </div>
+      </main>
     </AuroraBackground>
   );
 }

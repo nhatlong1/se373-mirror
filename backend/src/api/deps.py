@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import Depends, Header, Request
 
 from api.v1.ports import KnowledgeServiceProtocol
-from core.config import WORKSPACE_ID_RE
+from core.config import WORKSPACE_ID_RE, platform_admin_usernames
 from core.exceptions import BadRequestError, ForbiddenError, UnauthorizedError
 from schemas.auth import User, UserRole
 from schemas.common import TenantContext
@@ -220,6 +220,26 @@ def require_portal_owner(
             )
         )
 
+    return user
+
+
+def require_platform_admin(
+    user: Annotated[User, Depends(require_portal_owner)],
+) -> User:
+    """Ensure caller is an authenticated portal owner explicitly allowlisted as a platform admin.
+
+    Used to protect platform-wide operational data (such as global eval runner results) that must not
+    be readable by arbitrary self-registered workspace owners. Fails closed when PLATFORM_ADMIN_USERNAMES
+    is unset or empty.
+    """
+    admins = platform_admin_usernames()
+    if user.username.strip().lower() not in admins:
+        raise ForbiddenError(
+            detail=(
+                "Quyền truy cập bị từ chối: Chỉ quản trị viên nền tảng (platform admin) "
+                "mới có quyền xem kết quả đánh giá toàn hệ thống."
+            )
+        )
     return user
 
 

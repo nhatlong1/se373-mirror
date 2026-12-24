@@ -67,8 +67,8 @@ The service exposes 64 canonical operations across 55 route paths. Every `/api/v
 | GET | `/api/v1/webhook/messenger` | `/api/webhook/messenger` | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
 | GET | `/api/v1/workspaces` | `/api/workspaces` | List workspaces accessible to the authenticated user | None | JSON object |
 | POST | `/api/v1/workspaces` | `/api/workspaces` | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
-| GET | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Get Customer Profile | None | CustomerProfileResponse |
-| DELETE | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Delete Customer Profile | None | DeleteProfileResponse |
+| GET | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Get Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | CustomerProfileResponse |
+| DELETE | `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` | `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` | Delete Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | DeleteProfileResponse |
 | GET | `/health` | `None` | Health Check Probe | None | HealthResponse |
 ## Source structure mapping
 
@@ -111,3 +111,10 @@ The endpoint layer implementation is partitioned according to the following file
   - Mutating operations return `202 Accepted` with an `OperationHandle`.
   - Queue saturation raises `QueueFullError`, mapped to HTTP 429 Too Many Requests with a `Retry-After: 5` header.
   - Read routes return `200 OK` with JSON models, raw binary streams (`application/octet-stream`), or SSE event streams (`text/event-stream`).
+
+### 4. Customer profile endpoints (/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile)
+
+- Path: `/api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile` (canonical) and `/api/workspaces/{workspace_id}/customers/{customer_id}/profile` (alias)
+- HTTP methods: `GET`, `DELETE`
+- Module: [src/api/v1/endpoints/profile.py](../../src/api/v1/endpoints/profile.py)
+- Authentication: Handler-level `require_staff` enforcing `Authorization: Bearer <token>`, workspace staff or owner RBAC, and `X-Workspace-ID` tenant header matching the path `workspace_id`. Profile views and deletions record the authenticated operator username in the workspace profile audit log.

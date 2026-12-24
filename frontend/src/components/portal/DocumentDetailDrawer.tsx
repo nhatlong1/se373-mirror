@@ -576,14 +576,15 @@ export function DocumentDetailDrawer({
             </div>
             <div className="overflow-hidden rounded-xl border border-edgeHair text-xs">
               <table className="w-full text-left">
+                <caption className="sr-only">Lịch sử phiên bản tài liệu</caption>
                 <thead className="border-b border-edgeHair bg-surface-subtle font-semibold text-ink-soft">
                   <tr>
-                    <th className="py-2 px-3">Phiên bản</th>
-                    <th className="py-2 px-3">Người tải / sửa</th>
-                    <th className="py-2 px-3">Thời điểm</th>
-                    <th className="py-2 px-3">Trạng thái</th>
-                    <th className="py-2 px-3 text-right">Khôi phục</th>
-                    <th className="py-2 px-3 text-right">Xem nội dung</th>
+                    <th scope="col" className="py-2 px-3">Phiên bản</th>
+                    <th scope="col" className="py-2 px-3">Người tải / sửa</th>
+                    <th scope="col" className="py-2 px-3">Thời điểm</th>
+                    <th scope="col" className="py-2 px-3">Trạng thái</th>
+                    <th scope="col" className="py-2 px-3 text-right">Khôi phục</th>
+                    <th scope="col" className="py-2 px-3 text-right">Xem nội dung</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-edgeHair ">

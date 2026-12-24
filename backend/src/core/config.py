@@ -37,6 +37,7 @@ from pydantic import (
 )
 
 from core.base_schema import BaseSchema
+from core.url_validation import validate_outbound_url
 
 dotenv.load_dotenv()
 
@@ -133,7 +134,7 @@ class Settings(BaseSchema):
 
     # Cross-Origin Resource Sharing
     cors_origins: list[str] = Field(
-        default=["*"],
+        default=["http://localhost:3000"],
         description="Allowed CORS origin domains.",
     )
 
@@ -322,6 +323,30 @@ class Settings(BaseSchema):
     @model_validator(mode="after")
     def validate_infrastructure_and_provider_keys(self) -> "Settings":
         """Strict fail-fast validation for infrastructure endpoints, credentials, and model provider settings."""
+        if not self.cors_origins:
+            raise ValueError("APP_CORS_ORIGINS must contain at least one origin.")
+        for origin in self.cors_origins:
+            if not origin or any(ch.isspace() for ch in origin):
+                raise ValueError(f"APP_CORS_ORIGINS entry {origin!r} must be a non-empty origin without whitespace.")
+            if "*" in origin:
+                raise ValueError(
+                    "APP_CORS_ORIGINS must not contain wildcard '*'; configure explicit http:// or https:// origins."
+                )
+            if origin.endswith("/"):
+                raise ValueError(f"APP_CORS_ORIGINS entry {origin!r} must not have a trailing slash.")
+            parsed = urlparse(origin)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError(
+                    f"APP_CORS_ORIGINS entry {origin!r} must be a valid http:// or https:// origin with a host."
+                )
+            if parsed.username is not None or parsed.password is not None:
+                raise ValueError(f"APP_CORS_ORIGINS entry {origin!r} must not embed credentials.")
+            if parsed.path or parsed.params or parsed.query or parsed.fragment:
+                raise ValueError(
+                    f"APP_CORS_ORIGINS entry {origin!r} must be an origin only "
+                    "(scheme://host[:port]) without path or query."
+                )
+
         if not self.qdrant_url or not self.qdrant_url.strip():
             raise ValueError("QDRANT_URL is required and cannot be empty.")
         if not self.qdrant_api_key or not self.qdrant_api_key.strip():
@@ -500,24 +525,11 @@ class ConfigError(ValueError):
 def validate_business_api_url(value: str | None) -> str | None:
     """Normalise a business's Business API base address (contract v1); None when unset or blank.
 
-    Only an absolute http(s) address with a host and no embedded credentials is accepted; a trailing "/" is
-    dropped so `f"{url}/{endpoint}"` never ends up with a double slash. Parsed with urllib (no regex).
+    Only an absolute http(s) address with a public host and no embedded credentials is accepted
+    (unless ALLOW_PRIVATE_BUSINESS_API_URLS=true outside production); a trailing "/" is dropped
+    so `f"{url}/{endpoint}"` never ends up with a double slash. Parsed with urllib (no regex).
     """
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    if any(ch.isspace() for ch in cleaned):
-        raise ValueError("business_api_url must not contain whitespace")
-    parsed = urlparse(cleaned)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("business_api_url must start with http:// or https://")
-    if not parsed.netloc:
-        raise ValueError("business_api_url must include a host, e.g. https://api.example.com")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("business_api_url must not embed a username or password")
-    return cleaned.rstrip("/")
+    return validate_outbound_url(value, resolve_dns=True, require_dns=False)
 
 
 def seal_secret(value: str) -> str:
@@ -666,6 +678,14 @@ def kb_ingest_root_dir() -> Path:
     """Base directory confining per-workspace knowledge base ingestion (<root>/<workspace_id>)."""
     raw = _env("KB_INGEST_ROOT_DIR", allow_empty=True)
     return Path(raw.strip() if raw else DEFAULT_KB_INGEST_ROOT_DIR).resolve()
+
+
+def platform_admin_usernames() -> frozenset[str]:
+    """Server-configured allowlist of platform-admin usernames (fail-closed when unset/empty)."""
+    raw = _env("PLATFORM_ADMIN_USERNAMES", allow_empty=True)
+    if not raw:
+        return frozenset()
+    return frozenset(name.strip().lower() for name in raw.split(",") if name.strip())
 
 
 class GraphApiSettings(BaseSchema):

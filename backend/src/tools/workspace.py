@@ -28,6 +28,7 @@ from core.config import (
     workspace_config_dir,
     workspace_file,
 )
+from core.url_validation import UnsafeUrlError, validate_outbound_url
 from tools.api_client import BusinessApiClient
 
 # Businesses that have not declared their industry in /meta yet: the platform only knows it is customer support.
@@ -138,9 +139,12 @@ def known_workspace_names(exclude: str | None = None) -> dict[str, str]:
 
 def api_client_for(workspace_id: str, url: str) -> BusinessApiClient:
     """Client with the workspace's limits and (unsealed) API token from the agent config."""
+    safe_url = validate_outbound_url(url, resolve_dns=False)
+    if not safe_url:
+        raise UnsafeUrlError("business_api_url must not be empty")
     cfg = load_agent_config(workspace_id)
     return BusinessApiClient(
-        url,
+        safe_url,
         timeout=cfg.tool_timeout_seconds,
         max_retries=cfg.tool_max_retries,
         token=cfg.business_api_token,
@@ -253,7 +257,10 @@ def load_workspace(workspace_id: str, *, api: BusinessApiClient | None = None, r
         if meta is None:
             raise WorkspaceUnavailable(f"Không đọc được /meta của {workspace_id!r}: {error}")
     elif url is not None:
-        api = api_client_for(workspace_id, url)
+        try:
+            api = api_client_for(workspace_id, url)
+        except UnsafeUrlError as exc:
+            raise WorkspaceUnavailable(f"Địa chỉ Business API của {workspace_id!r} không được phép truy cập") from exc
         # A Business API that answers with a /meta that is malformed or belongs to another workspace must NOT
         # fall back to a description the platform made up: that would silently enable the wrong tools.
         meta, error = _read_meta(workspace_id, api)
