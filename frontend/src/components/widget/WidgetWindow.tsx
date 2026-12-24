@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { Clock } from "lucide-react";
 import { UI_TEXT } from "@/config/constants";
 import { resolveChatTitle } from "@/config/workspaces";
 import { cn } from "@/utils";
@@ -43,6 +44,7 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize, sectionRef }
     handleSupportTicketCreated,
     queuedMessages,
     removeQueuedMessage,
+    pendingReviews = [],
   } = chatState;
 
   const assistantDisplayName = resolveChatTitle(workspace);
@@ -77,6 +79,22 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize, sectionRef }
         onNewChat={startNewChat}
       />
       <AiNoticeBanner />
+      {pendingReviews.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex select-none items-center justify-center gap-1.5 border-b border-[var(--w-pending-border)] bg-[var(--w-pending-bg)] px-3 py-1.5 text-center"
+        >
+          <Clock
+            className="h-3.5 w-3.5 shrink-0 text-[var(--w-pending-icon)]"
+            strokeWidth={1.8}
+            aria-hidden="true"
+          />
+          <p className="text-[11px] font-medium leading-[1.35] text-[var(--w-pending-ink)]">
+            {UI_TEXT.PENDING_REVIEW_BANNER}
+          </p>
+        </div>
+      )}
       <MessageList
         messages={messages}
         isLoading={isLoading}

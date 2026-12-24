@@ -105,6 +105,10 @@ export const UI_LABELS = {
 /** Chữ cố định trên giao diện widget */
 export const UI_TEXT = {
   AI_NOTICE: "Bạn đang trò chuyện với trợ lý AI",
+  PENDING_REVIEW_BANNER:
+    "Nhân viên đang kiểm tra phản hồi cho anh/chị · Tự động cập nhật khi có kết quả",
+  PENDING_REVIEW_LAUNCHER_STATUS: "đang chờ nhân viên phản hồi",
+  UNREAD_MESSAGES_SUFFIX: "tin nhắn mới",
   TALK_TO_HUMAN: "Gặp nhân viên",
   TALK_TO_HUMAN_HINT: "Xem cách liên hệ nhân viên hỗ trợ",
   ONLINE_STATUS: "Đang trực · Trợ lý AI",

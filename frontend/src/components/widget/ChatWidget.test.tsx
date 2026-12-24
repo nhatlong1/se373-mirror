@@ -27,7 +27,12 @@ vi.mock("@/hooks/useChat", () => ({
   useChat: (...args: unknown[]) => mockUseChat(...args),
 }));
 
-function setupMockChat({ initialOpen = false, isReady = true } = {}) {
+function setupMockChat({
+  initialOpen = false,
+  isReady = true,
+  unreadCount = 0,
+  pendingReviews = [] as string[],
+} = {}) {
   mockUseChat.mockImplementation(() => {
     const [isOpen, setIsOpen] = useState(initialOpen);
     const [supportModalOpen, setSupportModalOpen] = useState(false);
@@ -53,6 +58,8 @@ function setupMockChat({ initialOpen = false, isReady = true } = {}) {
       handleSupportTicketCreated: vi.fn(),
       queuedMessages: [],
       removeQueuedMessage: vi.fn(),
+      pendingReviews,
+      unreadCount,
     };
   });
 }
@@ -100,5 +107,19 @@ describe("ChatWidget focus coordination", () => {
 
     const minimizeBtn = screen.getByRole("button", { name: UI_TEXT.MINIMIZE });
     expect(document.activeElement).toBe(minimizeBtn);
+  });
+
+  it("passes unreadCount and pendingReviews to WidgetLauncher and WidgetWindow", () => {
+    setupMockChat({
+      initialOpen: false,
+      isReady: true,
+      unreadCount: 2,
+      pendingReviews: ["rev-1"],
+    });
+    render(<ChatWidget />);
+
+    const expectedLabel = `${UI_TEXT.OPEN_CHAT} (2 ${UI_TEXT.UNREAD_MESSAGES_SUFFIX})`;
+    expect(screen.getByRole("button", { name: expectedLabel })).toBeInTheDocument();
+    expect(screen.getByTestId("launcher-unread-badge")).toHaveTextContent("2");
   });
 });

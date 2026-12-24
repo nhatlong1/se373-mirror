@@ -107,6 +107,10 @@ export function useChat({
   const [isReady, setIsReady] = useState<boolean>(false);
   // Các lượt đang chờ nhân viên duyệt: còn thì widget hỏi backend định kỳ để nhận câu trả lời cuối
   const [pendingReviews, setPendingReviews] = useState<string[]>([]);
+  // Số tin nhắn mới từ nhân viên/ticket đến khi khung chat đang thu nhỏ
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  // True khi phiên được khôi phục từ localStorage (hoặc truyền sẵn session_id) để chạy một lượt kiểm tra cập nhật khi mount
+  const [isRestoredSession, setIsRestoredSession] = useState<boolean>(false);
   // Trạng thái modal gửi yêu cầu hỗ trợ tạo ticket (W4)
   const [supportModalOpen, setSupportModalOpen] = useState<boolean>(false);
   // Câu hỏi khách gửi trong lúc tin trước còn đang chờ trả lời → gửi lần lượt khi tin trước xong
@@ -115,6 +119,7 @@ export function useChat({
   // Ref song song với state để đọc giá trị mới nhất mà không tạo stale closure.
   // Mọi thay đổi đi qua setQueue() nên effect dequeue không bao giờ thấy hàng đợi cũ.
   const queuedMessagesRef = useRef<QueuedMessage[]>([]);
+  const isOpenRef = useRef<boolean>(isOpen);
   const [typingStatus, setTypingStatus] = useState<string | null>(null);
   // Đã đăng ký một lượt gửi (gọi mutate) mà promise chưa kết thúc → đừng gửi thêm.
   // Chặn gửi đúp khi StrictMode / effect chạy lại trước khi isPending cập nhật.
@@ -189,7 +194,11 @@ export function useChat({
     if (saved && existingAuth && saved.sessionId === existingAuth.sessionId) {
       setSessionId(saved.sessionId);
       setMessages(saved.messages);
+      isOpenRef.current = saved.isOpen;
       setIsOpen(saved.isOpen);
+      setPendingReviews(saved.pendingReviews ?? []);
+      setUnreadCount(saved.unreadCount ?? 0);
+      setIsRestoredSession(true);
       setIsReady(true);
       return;
     }
@@ -207,17 +216,27 @@ export function useChat({
       const resolvedSid = existingAuth?.sessionId || initialSessionId || saved.sessionId;
       setSessionId(resolvedSid);
       setMessages(saved.messages);
+      isOpenRef.current = saved.isOpen;
       setIsOpen(saved.isOpen);
+      setPendingReviews(saved.pendingReviews ?? []);
+      setUnreadCount(saved.unreadCount ?? 0);
+      setIsRestoredSession(true);
     } else {
       const newId = existingAuth?.sessionId || initialSessionId || createId();
       setSessionId(newId);
       const welcome = createMessage("agent", buildWelcomeMessage(workspace));
       setMessages([welcome]);
+      isOpenRef.current = false;
       setIsOpen(false);
+      setPendingReviews([]);
+      setUnreadCount(0);
+      setIsRestoredSession(Boolean(initialSessionId));
       saveChatSession(resolvedWorkspaceId, {
         sessionId: newId,
         messages: [welcome],
         isOpen: false,
+        pendingReviews: [],
+        unreadCount: 0,
       });
     }
     setIsReady(true);
@@ -250,6 +269,11 @@ export function useChat({
     });
   }, [isReady, resolvedWorkspaceId, publicKey, hostDomain, workspace.publicKey]);
 
+  // Keep isOpenRef synchronized with isOpen so polling callbacks read the latest visibility state.
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+
   // UC-04: nhân viên đổi trạng thái ticket → backend xếp sẵn một câu thông báo cho phiên này.
   useEffect(() => {
     if (!isReady || !sessionId || ENV.USE_MOCK) return;
@@ -261,6 +285,9 @@ export function useChat({
         ...prev,
         ...notes.map((n) => createMessage("agent", n.text, n.created_at)),
       ]);
+      if (!isOpenRef.current) {
+        setUnreadCount((prev) => prev + notes.length);
+      }
     };
     poll();
     const timer = setInterval(poll, CHAT_CONSTANTS.NOTIFICATION_POLL_MS);
@@ -273,27 +300,67 @@ export function useChat({
   // W3: Lưu lại mỗi khi phiên thay đổi (survives reloads)
   useEffect(() => {
     if (!isReady) return;
-    saveChatSession(resolvedWorkspaceId, { sessionId, messages, isOpen });
-  }, [isReady, resolvedWorkspaceId, sessionId, messages, isOpen]);
+    saveChatSession(resolvedWorkspaceId, {
+      sessionId,
+      messages,
+      isOpen,
+      pendingReviews,
+      unreadCount,
+    });
+  }, [isReady, resolvedWorkspaceId, sessionId, messages, isOpen, pendingReviews, unreadCount]);
 
-  // Hỏi backend các câu trả lời nhân viên đã duyệt, chỉ khi còn lượt đang chờ
+  // Kiểm tra một lần ngay khi khôi phục phiên để nhận câu trả lời đã được duyệt trong lúc tải lại / chuyển trang
   useEffect(() => {
-    if (!isReady || !sessionId || pendingReviews.length === 0) return;
-    const timer = setInterval(async () => {
+    if (!isReady || !sessionId || !isRestoredSession) return;
+    let cancelled = false;
+    const checkUpdatesOnMount = async () => {
       try {
         const updates = await chatService.fetchUpdates(resolvedWorkspaceId, sessionId);
-        if (updates.length === 0) return;
+        if (cancelled || updates.length === 0) return;
         setMessages((prev) => [
           ...prev,
           ...updates.map((u) => createMessage("agent", u.reply, u.timestamp, u.citations)),
         ]);
         const done = new Set(updates.map((u) => u.review_id));
         setPendingReviews((prev) => prev.filter((id) => !done.has(id)));
+        if (!isOpenRef.current) {
+          setUnreadCount((prev) => prev + updates.length);
+        }
+      } catch {
+        // Mạng chập chờn: lần hỏi sau thử lại, không báo lỗi cho khách
+      }
+    };
+    void checkUpdatesOnMount();
+    return () => {
+      cancelled = true;
+    };
+  }, [isReady, sessionId, resolvedWorkspaceId, isRestoredSession]);
+
+  // Hỏi backend các câu trả lời nhân viên đã duyệt, chỉ khi còn lượt đang chờ
+  useEffect(() => {
+    if (!isReady || !sessionId || pendingReviews.length === 0) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const updates = await chatService.fetchUpdates(resolvedWorkspaceId, sessionId);
+        if (cancelled || updates.length === 0) return;
+        setMessages((prev) => [
+          ...prev,
+          ...updates.map((u) => createMessage("agent", u.reply, u.timestamp, u.citations)),
+        ]);
+        const done = new Set(updates.map((u) => u.review_id));
+        setPendingReviews((prev) => prev.filter((id) => !done.has(id)));
+        if (!isOpenRef.current) {
+          setUnreadCount((prev) => prev + updates.length);
+        }
       } catch {
         // Mạng chập chờn: lần hỏi sau thử lại, không báo lỗi cho khách
       }
     }, CHAT_CONSTANTS.REVIEW_POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [isReady, sessionId, resolvedWorkspaceId, pendingReviews.length]);
 
   const sendMessage = useCallback(
@@ -419,19 +486,31 @@ export function useChat({
     sendMessageMutation.reset();
     const newId = createId();
     setSessionId(newId);
-    // Xoá mọi câu hỏi còn xếp hàng của phiên cũ
+    // Xoá mọi câu hỏi còn xếp hàng, lượt chờ duyệt và số tin chưa đọc của phiên cũ
     setQueue([]);
+    setPendingReviews([]);
+    setUnreadCount(0);
+    setIsRestoredSession(false);
     const welcome = createMessage("agent", buildWelcomeMessage(workspace));
     setMessages([welcome]);
     saveChatSession(resolvedWorkspaceId, {
       sessionId: newId,
       messages: [welcome],
       isOpen: true,
+      pendingReviews: [],
+      unreadCount: 0,
     });
   }, [workspace, resolvedWorkspaceId, setQueue, sendMessageMutation]);
 
-  const openChat = useCallback(() => setIsOpen(true), []);
-  const closeChat = useCallback(() => setIsOpen(false), []);
+  const openChat = useCallback(() => {
+    isOpenRef.current = true;
+    setIsOpen(true);
+    setUnreadCount(0);
+  }, []);
+  const closeChat = useCallback(() => {
+    isOpenRef.current = false;
+    setIsOpen(false);
+  }, []);
 
   const errorMessage = sendMessageMutation.error
     ? sendMessageMutation.error instanceof Error
@@ -471,5 +550,6 @@ export function useChat({
     handleSupportTicketCreated,
     sendMessageMutation,
     pendingReviews,
+    unreadCount,
   };
 }
