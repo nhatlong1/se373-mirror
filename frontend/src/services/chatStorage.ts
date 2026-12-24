@@ -8,6 +8,10 @@ export interface StoredChatSession {
   isOpen: boolean;
   /** Epoch milliseconds of the last save; older than SESSION_TTL_MS means the session has expired */
   savedAt?: number;
+  /** Review IDs awaiting staff decision so polling resumes after reloads */
+  pendingReviews?: string[];
+  /** Number of unread async staff replies or ticket notifications received while minimized */
+  unreadCount?: number;
 }
 
 const KEY_PREFIX = "bizcare:chat:";
@@ -33,7 +37,14 @@ export function loadChatSession(workspaceId: string): StoredChatSession | null {
       window.localStorage.removeItem(KEY_PREFIX + workspaceId);
       return null;
     }
-    return data;
+    return {
+      ...data,
+      messages: data.messages.map((m) =>
+        m.status === "sending" ? { ...m, status: "error" } : m
+      ),
+      pendingReviews: data.pendingReviews ?? [],
+      unreadCount: data.unreadCount ?? 0,
+    };
   } catch {
     return null;
   }
@@ -53,16 +64,28 @@ export function saveChatSession(workspaceId: string, session: StoredChatSession)
 }
 
 /** Data read from the browser may have been edited by hand or come from an older version: validate it first */
-function isStoredChatSession(value: unknown): value is StoredChatSession {
+export function isStoredChatSession(value: unknown): value is StoredChatSession {
   if (typeof value !== "object" || value === null) return false;
   const session = value as Record<string, unknown>;
+  const hasValidPendingReviews =
+    session.pendingReviews === undefined ||
+    (Array.isArray(session.pendingReviews) &&
+      session.pendingReviews.every((id) => typeof id === "string" && id.length > 0));
+  const hasValidUnreadCount =
+    session.unreadCount === undefined ||
+    (typeof session.unreadCount === "number" &&
+      Number.isInteger(session.unreadCount) &&
+      session.unreadCount >= 0);
+
   return (
     typeof session.sessionId === "string" &&
     session.sessionId.length > 0 &&
     typeof session.isOpen === "boolean" &&
     (session.savedAt === undefined || typeof session.savedAt === "number") &&
     Array.isArray(session.messages) &&
-    session.messages.every(isChatMessage)
+    session.messages.every(isChatMessage) &&
+    hasValidPendingReviews &&
+    hasValidUnreadCount
   );
 }
 

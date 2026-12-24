@@ -451,3 +451,46 @@ def test_security_pii_mask_has_no_duplicate_secret_regex_definitions():
         "_SPECIAL_PATTERNS",
     ):
         assert not hasattr(sec_pm, removed_attr)
+
+
+def test_mask_sensitive_payload_masks_compacted_summary_system_message_but_skips_developer_prompt(monkeypatch):
+    from langchain_core.messages import SystemMessage
+
+    from memory.compaction import COMPACTED_SUMMARY_METADATA_KEY
+    from utils import pii_mask as pm
+
+    pm.clear_pii_caches()
+    remote_calls: list[str] = []
+
+    class TrackingClient:
+        def detect(self, text: str):
+            remote_calls.append(text)
+            return []
+
+    monkeypatch.setattr(pm, "_client", TrackingClient())
+    try:
+        dev_prompt = SystemMessage(
+            content="You are a helpful assistant. Never repeat OTP 123456 or CCCD 079099001234.",
+        )
+        masked_dev = mask_sensitive_payload(dev_prompt)
+        assert masked_dev is dev_prompt
+        assert remote_calls == []
+
+        summary_msg = SystemMessage(
+            content=(
+                "[BẢN TÓM TẮT NGỮ CẢNH HỘI THOẠI TRƯỚC ĐÓ]:\n"
+                "Khách cung cấp CCCD 079099001234 và thẻ 4111111111111111 cho đơn MM-2026-0099."
+            ),
+            additional_kwargs={COMPACTED_SUMMARY_METADATA_KEY: True},
+        )
+        masked_summary = mask_sensitive_payload(summary_msg)
+        assert isinstance(masked_summary, SystemMessage)
+        assert masked_summary.additional_kwargs.get(COMPACTED_SUMMARY_METADATA_KEY) is True
+        assert "079099001234" not in str(masked_summary.content)
+        assert "4111111111111111" not in str(masked_summary.content)
+        assert REDACTED_CCCD in str(masked_summary.content)
+        assert REDACTED_CARD in str(masked_summary.content)
+        assert "MM-2026-0099" in str(masked_summary.content)
+        assert scan_for_unmasked_sensitive_data(str(masked_summary.content)) == []
+    finally:
+        pm.clear_pii_caches()

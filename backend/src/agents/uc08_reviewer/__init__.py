@@ -14,11 +14,16 @@ from schemas.reply_review import (
 )
 
 from .agent import (
+    DEFAULT_REVISION_TIMEOUT_SECONDS,
     MAX_REVISION_ROUNDS,
     ReviewerAgent,
+    RevisionError,
+    RevisionIntegrityError,
+    RevisionTimeoutError,
     default_reviser,
     make_reviewer_llm,
     run_review_loop,
+    validate_revision_integrity,
 )
 from .permissions import (
     ALLOWED_READ_SOURCES,
@@ -46,6 +51,7 @@ from .prompt import (
 
 __all__ = [
     "ALLOWED_READ_SOURCES",
+    "DEFAULT_REVISION_TIMEOUT_SECONDS",
     "FORBIDDEN_CAPABILITIES",
     "FORBIDDEN_WRITE_OR_SEND_TOOLS",
     "MAX_REVISION_ROUNDS",
@@ -66,6 +72,9 @@ __all__ = [
     "ReviewVerdict",
     "ReviewerAgent",
     "ReviewerPermissionManifest",
+    "RevisionError",
+    "RevisionIntegrityError",
+    "RevisionTimeoutError",
     "assert_readonly_permissions",
     "build_reviewer_user_prompt",
     "build_revision_prompt",
@@ -78,5 +87,6 @@ __all__ = [
     "make_reviewer_llm",
     "parse_brand_voice_spec",
     "run_review_loop",
+    "validate_revision_integrity",
     "verify_reviewer_permission_config",
 ]

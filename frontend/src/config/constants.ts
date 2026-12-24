@@ -7,7 +7,7 @@ export const CHAT_CONSTANTS = {
   /** Thời gian hiệu ứng đóng/mở (ms) — phải khớp class duration-300 trong các component widget */
   WIDGET_ANIMATION_MS: 300,
   /** Chờ backend thật tối đa bao lâu (ms) rồi báo lỗi */
-  API_TIMEOUT_MS: 1200000,
+  API_TIMEOUT_MS: 60000,
   /** Số ký tự tối đa của một tin khách gửi (khớp backend CHAT_MESSAGE_MAX_CHARS) */
   MAX_MESSAGE_LENGTH: 2000,
   /** Maximum number of messages kept in localStorage */
@@ -107,6 +107,10 @@ export const UI_LABELS = {
 /** Chữ cố định trên giao diện widget */
 export const UI_TEXT = {
   AI_NOTICE: "Bạn đang trò chuyện với trợ lý AI",
+  PENDING_REVIEW_BANNER:
+    "Nhân viên đang kiểm tra phản hồi cho anh/chị · Tự động cập nhật khi có kết quả",
+  PENDING_REVIEW_LAUNCHER_STATUS: "đang chờ nhân viên phản hồi",
+  UNREAD_MESSAGES_SUFFIX: "tin nhắn mới",
   TALK_TO_HUMAN: "Gặp nhân viên",
   TALK_TO_HUMAN_HINT: "Xem cách liên hệ nhân viên hỗ trợ",
   ONLINE_STATUS: "Đang trực · Trợ lý AI",
@@ -121,6 +125,8 @@ export const UI_TEXT = {
   INPUT_LABEL: "Nội dung tin nhắn",
   SEND: "Gửi tin nhắn",
   STOP: "Dừng trả lời",
+  RETRY: "Thử lại",
+  RETRY_MESSAGE_LABEL: "Gửi lại tin nhắn",
   GENERIC_TITLE: "Hỗ trợ khách hàng",
   BLOCKED_TITLE: "Tạm thời chưa thể kết nối khung chat",
   BLOCKED_DETAIL:

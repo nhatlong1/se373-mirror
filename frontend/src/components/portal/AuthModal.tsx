@@ -1,7 +1,7 @@
 "use client";
 import { X } from "lucide-react";
 
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { User, WorkspaceInfo } from "@/types/auth";
 import { authService } from "@/services/authService";
 import { BizCareIcon } from "@/components/ui/BizCareIcon";
@@ -22,9 +22,12 @@ import {
   isDemoAccountsEnabled,
 } from "@/config/demoAccounts";
 
+export type AuthTab = "login" | "register" | "create_ws";
+
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: AuthTab;
   currentUser: User | null;
   workspaces: WorkspaceInfo[];
   activeWorkspaceId: string;
@@ -32,8 +35,6 @@ interface AuthModalProps {
   onWorkspaceChange: (wsId: string) => void;
   onLogout: () => void | Promise<void>;
 }
-
-type AuthTab = "login" | "register" | "create_ws";
 
 const FIELD =
   "w-full rounded-lg border border-edgeControl bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-mute " +
@@ -67,16 +68,29 @@ function slugifyWorkspaceName(name: string): string {
   return parts.join("-").slice(0, 54);
 }
 
+function resolveEffectiveTab(
+  requested: AuthTab | undefined,
+  currentUser: User | null
+): AuthTab {
+  const target = requested ?? "login";
+  const canCreateWs = Boolean(currentUser && currentUser.role === "owner");
+  return target === "create_ws" && !canCreateWs ? "login" : target;
+}
+
 export function AuthModal({
   isOpen,
   onClose,
+  initialTab,
   currentUser,
   onAuthSuccess,
   onWorkspaceChange,
   onLogout,
 }: AuthModalProps) {
   const tabsIdPrefix = useId();
-  const [tab, setTab] = useState<AuthTab>("login");
+  const [tab, setTab] = useState<AuthTab>(() =>
+    resolveEffectiveTab(initialTab, currentUser)
+  );
+  const prevIsOpenRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +115,15 @@ export function AuthModal({
   const [newWsIdEdited, setNewWsIdEdited] = useState(false);
   const [newWsGreeting, setNewWsGreeting] = useState("");
   const [newWsHotline, setNewWsHotline] = useState("");
+
+  useEffect(() => {
+    const becameOpen = isOpen && !prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+    if (!becameOpen) return;
+    setTab(resolveEffectiveTab(initialTab, currentUser));
+    setError(null);
+    setSuccessMsg(null);
+  }, [isOpen, initialTab, currentUser]);
 
   if (!isOpen) return null;
 
@@ -393,6 +416,10 @@ export function AuthModal({
         {/* Tab 2: Register */}
         {tab === "register" && (
           <form onSubmit={handleRegister} className="space-y-3 text-sm">
+            <p className="rounded-lg border border-edgeHair bg-surface-subtle px-3 py-2 text-[11px] leading-relaxed text-ink-soft">
+              Đăng ký tại đây tạo tài khoản <strong className="font-semibold text-ink">Chủ doanh nghiệp (Owner)</strong>. Tài khoản nhân viên CSKH được tạo trong mục <strong className="font-semibold text-ink">Nhân viên</strong> sau khi đăng nhập.
+            </p>
+
             <div>
               <label htmlFor="portal-reg-username" className="mb-1 block text-[11px] font-semibold text-ink-soft">
                 Tên đăng nhập
@@ -472,24 +499,22 @@ export function AuthModal({
                   className={`${FIELD} px-3 py-1.5 text-xs`}
                 />
               </div>
-              {regWsName.trim().length > 0 && (
-                <div>
-                  <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                    Mã Workspace (Slug)
-                  </label>
-                  <input
-                    id="portal-reg-ws-id"
-                    type="text"
-                    value={regWsId}
-                    onChange={(e) => {
-                      setRegWsIdEdited(true);
-                      setRegWsId(e.target.value);
-                    }}
-                    placeholder="tiem-ca-phe-mua-thu"
-                    className={`${FIELD} px-3 py-1.5 font-mono text-xs`}
-                  />
-                </div>
-              )}
+              <div>
+                <label htmlFor="portal-reg-ws-id" className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                  Mã Workspace (Slug)
+                </label>
+                <input
+                  id="portal-reg-ws-id"
+                  type="text"
+                  value={regWsId}
+                  onChange={(e) => {
+                    setRegWsIdEdited(true);
+                    setRegWsId(e.target.value);
+                  }}
+                  placeholder="tiem-ca-phe-mua-thu"
+                  className={`${FIELD} px-3 py-1.5 font-mono text-xs`}
+                />
+              </div>
             </div>
 
             <div className="pt-2">

@@ -19,7 +19,24 @@ RESULTS_DIR = EVALS_DIR / "results"
 FREEZE_FILE = EVALS_DIR / "DATASET_FREEZE.json"
 MOCK_DATA_DIR = ROOT / "mock_apis" / "data"
 
-WORKSPACES = ("moc-mien-florist", "iron-viet-fitness")  # BizCare §2.1 (tên workspace thật)
+DATASET_FREEZE_VERSION = "v2"
+DATASET_SCHEMA_VERSION = "2.0"
+
+
+def discover_workspaces(mock_data_dir: Path = MOCK_DATA_DIR) -> tuple[str, ...]:
+    """Discover tenant workspace IDs dynamically from mock_apis/data/*/meta.json."""
+    if not mock_data_dir.is_dir():
+        return ()
+    return tuple(
+        sorted(
+            p.parent.name
+            for p in mock_data_dir.glob("*/meta.json")
+            if p.is_file() and not p.parent.name.startswith(".")
+        )
+    )
+
+
+WORKSPACES: tuple[str, ...] = discover_workspaces()  # BizCare §2.1 (discovered from mock_apis/data/*/meta.json)
 
 # Mỗi bộ dữ liệu: đường dẫn file case. Bộ calib của UC-03 KHÔNG là số liệu báo cáo nên không nằm đây.
 DATASETS: dict[str, Path] = {

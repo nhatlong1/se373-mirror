@@ -2,7 +2,7 @@
 
 Standardizes the dataset schema across evals so that every test case has:
 - `id`: unique identifier
-- `workspace`: tenant ID ('iron-viet-fitness' or 'moc-mien-florist')
+- `workspace`: tenant ID discovered from `mock_apis/data/*/meta.json`
 - `note`: description of scenario and expected agent behavior
 - `messages`: list of conversation turns with role ('customer' or 'agent')
 - `accept`: list of acceptable ground-truth matching criteria
@@ -12,7 +12,16 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from evals.harness.config import discover_workspaces
+
+
+def _validate_workspace_id(value: str) -> str:
+    allowed = discover_workspaces()
+    if value not in allowed:
+        raise ValueError(f"Unknown workspace '{value}'. Expected one of: {', '.join(allowed)}")
+    return value
 
 
 class ChatMessage(BaseModel):
@@ -91,10 +100,15 @@ class ProfileSeed(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    workspace: Literal["iron-viet-fitness", "moc-mien-florist"]
+    workspace: str
     phone: str
     fields: dict[str, str]
     age_days: int = 0
+
+    @field_validator("workspace")
+    @classmethod
+    def _check_workspace(cls, v: str) -> str:
+        return _validate_workspace_id(v)
 
 
 class CaseSetup(BaseModel):
@@ -112,12 +126,17 @@ class BaseEvalCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(..., min_length=1, description="Unique case identifier")
-    workspace: Literal["iron-viet-fitness", "moc-mien-florist"] = Field(..., description="Tenant workspace identifier")
+    workspace: str = Field(..., description="Tenant workspace identifier (discovered from mock_apis/data/*/meta.json)")
     note: str = Field(default="", description="Description of test scenario and expected behavior")
     messages: list[ChatMessage] = Field(
         ..., min_length=1, description="Conversation turns leading up to evaluation point"
     )
     setup: CaseSetup | None = Field(default=None, description="Trạng thái API / KB / ticket / hồ sơ trước case")
+
+    @field_validator("workspace")
+    @classmethod
+    def _check_workspace(cls, v: str) -> str:
+        return _validate_workspace_id(v)
 
     @property
     def latest_customer_message(self) -> str:
@@ -306,14 +325,19 @@ class UC06Turn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     customer: str = Field(..., min_length=1)
-    workspace: Literal["iron-viet-fitness", "moc-mien-florist"] | None = Field(
-        default=None, description="Chỉ dùng khi một case chạy trên 2 workspace (EV-MEMORY-07)"
+    workspace: str | None = Field(
+        default=None, description="Chỉ dùng khi một case chạy trên nhiều workspace (EV-MEMORY-07)"
     )
     restart_before: bool = Field(
         default=False, description="Khởi động lại server (dựng lại agent từ checkpoint) trước lượt này"
     )
     new_session: bool = Field(default=False, description="Phiên chat mới (conversation_id mới) của cùng khách")
     gap_days: float = Field(default=0.0, description="Khách quay lại sau ngần ấy ngày (đồng hồ giả lập)")
+
+    @field_validator("workspace")
+    @classmethod
+    def _check_workspace(cls, v: str | None) -> str | None:
+        return None if v is None else _validate_workspace_id(v)
 
 
 class UC06EvalCase(BaseEvalCase):

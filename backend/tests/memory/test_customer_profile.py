@@ -230,3 +230,63 @@ def test_workspace_profile_retention_days_configuration(monkeypatch, tmp_path):
     (tmp_path / "iron-viet-fitness" / "agent.yaml").write_text("profile_retention_days: 90\n", encoding="utf-8")
     assert get_workspace_profile_retention_days("iron-viet-fitness") == 90
     assert get_workspace_profile_retention_days("moc-mien-florist") == 45
+
+
+def test_save_profile_resolves_workspace_retention_days_when_unset(monkeypatch, tmp_path):
+    """CustomerProfile constructed without retention_days must use workspace profile_retention_days on save."""
+    monkeypatch.delenv("CUSTOMER_PROFILE_RETENTION_DAYS", raising=False)
+    ws_dir = tmp_path / "workspaces"
+    (ws_dir / "short-ws").mkdir(parents=True)
+    (ws_dir / "short-ws" / "agent.yaml").write_text("profile_retention_days: 7\n", encoding="utf-8")
+    (ws_dir / "long-ws").mkdir(parents=True)
+    (ws_dir / "long-ws" / "agent.yaml").write_text("profile_retention_days: 90\n", encoding="utf-8")
+    monkeypatch.setenv("WORKSPACE_CONFIG_DIR", str(ws_dir))
+
+    store = CustomerProfileStore(tmp_path / "profiles.db")
+    base_time = datetime.datetime(2026, 4, 1, 0, 0, 0, tzinfo=datetime.UTC)
+
+    # 1. Workspace with 7-day retention
+    p_short = CustomerProfile(
+        workspace_id="short-ws",
+        customer_id="0900000001",
+        full_name="Khách 7 ngày",
+        last_interaction_at=base_time.isoformat(),
+    )
+    assert p_short.retention_days is None
+    saved_short = store.save_profile(p_short)
+    assert saved_short.retention_days == 7
+    assert saved_short.calculate_expires_at() == base_time + datetime.timedelta(days=7)
+
+    # 2. Workspace with 90-day retention
+    p_long = CustomerProfile(
+        workspace_id="long-ws",
+        customer_id="0900000002",
+        full_name="Khách 90 ngày",
+        last_interaction_at=base_time.isoformat(),
+    )
+    saved_long = store.save_profile(p_long)
+    assert saved_long.retention_days == 90
+    assert saved_long.calculate_expires_at() == base_time + datetime.timedelta(days=90)
+
+    # 3. Unconfigured workspace falls back to 30 days
+    p_default = CustomerProfile(
+        workspace_id="default-ws",
+        customer_id="0900000003",
+        full_name="Khách mặc định",
+        last_interaction_at=base_time.isoformat(),
+    )
+    saved_default = store.save_profile(p_default)
+    assert saved_default.retention_days == DEFAULT_PROFILE_RETENTION_DAYS
+
+    # 4. Explicit override on CustomerProfile still takes precedence over workspace config
+    p_override = CustomerProfile(
+        workspace_id="short-ws",
+        customer_id="0900000004",
+        full_name="Khách override",
+        last_interaction_at=base_time.isoformat(),
+        retention_days=14,
+    )
+    saved_override = store.save_profile(p_override)
+    assert saved_override.retention_days == 14
+
+    store.close()

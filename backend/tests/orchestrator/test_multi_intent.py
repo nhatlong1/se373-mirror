@@ -393,7 +393,20 @@ def test_multi_intent_passes_through_uc08_reviewer_with_both_evidences():
         faq=FaqAnswerer(factory=_make_kb_factory()),
         enable_reviewer=True,
     )
-    orch.reviewer = SpyReviewer(workspace_id=WS)
+    from typing import cast
+
+    from langchain_core.messages import AIMessage
+
+    class _FakeRevisionLLM:
+        def invoke(self, _messages, *_args, **_kwargs):
+            return AIMessage(
+                content=(
+                    "Dạ đơn MM10002 của anh/chị đang trên đường giao ạ. "
+                    "Về hoa tulip vàng, bên em có giá từ 350.000đ mỗi bó ạ."
+                )
+            )
+
+    orch.reviewer = SpyReviewer(workspace_id=WS, llm=cast(Any, _FakeRevisionLLM()))
 
     res = orch.handle("Đơn MM10002 sđt 0912000002 giao chưa, có tulip vàng không?", "mi-uc08")
 
