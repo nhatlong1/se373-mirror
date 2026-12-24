@@ -1,19 +1,21 @@
 import type { Metadata } from "next";
-import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { QueryProvider } from "@/providers/QueryProvider";
 import { HideNextDevBadge } from "@/components/system/HideNextDevBadge";
 import "./globals.css";
 
-const sans = Plus_Jakarta_Sans({
-  subsets: ["latin", "vietnamese"],
-  weight: ["300", "400", "500", "600", "700", "800"],
+const sans = localFont({
+  src: "./fonts/PlusJakartaSans-Variable.woff2",
+  weight: "300 800",
+  style: "normal",
   variable: "--font-sans",
   display: "swap",
 });
 
-const mono = JetBrains_Mono({
-  subsets: ["latin", "vietnamese"],
-  weight: ["400", "500", "600", "700"],
+const mono = localFont({
+  src: "./fonts/JetBrainsMono-Variable.woff2",
+  weight: "400 700",
+  style: "normal",
   variable: "--font-mono",
   display: "swap",
 });

@@ -174,7 +174,9 @@ def test_create_order_deducts_stock_and_admin_load_updates_state():
     assert next(p for p in store.all("products") if p.sku == "BH01").stock["CN01"] == bh01_before - 2
 
     # Demo dashboard live edit via /_admin/load (status -> delivering, payment -> paid)
-    raw_order = store.order(order["code"], "0909888777").model_dump(mode="json")
+    stored_order = store.order(order["code"], "0909888777")
+    assert stored_order is not None
+    raw_order = stored_order.model_dump(mode="json")
     raw_order["status"] = OrderStatus.DELIVERING
     raw_order["status_label"] = "Đang giao"
     raw_order["payment_status"] = PaymentStatus.PAID
