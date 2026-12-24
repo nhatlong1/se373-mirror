@@ -208,7 +208,7 @@ def test_list_document_versions_single_manifest_and_single_bucket_check(fake_s3)
     store = DocumentStore(
         endpoint_url="http://fake-s3:8333",
         access_key="fake-key",
-        secret_key="fake-secret",
+        secret_key="fake-secret",  # pragma: allowlist secret
         region_name="us-east-1",
     )
     store._s3 = fake_s3  # type: ignore[assignment]
