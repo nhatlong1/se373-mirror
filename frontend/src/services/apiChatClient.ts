@@ -9,6 +9,185 @@ import {
 } from "@/types";
 import { ENV } from "@/config/env";
 import { CHAT_CONSTANTS } from "@/config/constants";
+import { getWorkspaceProfile } from "@/config/workspaces";
+
+export const WIDGET_SESSION_HEADER = "X-Widget-Session-Token";
+const WIDGET_SESSION_STORAGE_PREFIX = "bizcare:widget-session:";
+
+export interface WidgetSessionAuth {
+  workspaceId: string;
+  sessionId: string;
+  token: string;
+  expiresAt?: string;
+}
+
+export interface WidgetBootstrapOptions {
+  publicKey?: string;
+  domain?: string;
+}
+
+type WidgetSessionListener = (auth: WidgetSessionAuth) => void;
+
+const widgetSessions = new Map<string, WidgetSessionAuth>();
+const widgetBootstrapConfigs = new Map<string, WidgetBootstrapOptions>();
+const inFlightBootstraps = new Map<string, Promise<WidgetSessionAuth | null>>();
+const widgetSessionListeners = new Set<WidgetSessionListener>();
+
+function isBrowser(): boolean {
+  return typeof window !== "undefined";
+}
+
+function readPersistedWidgetSession(workspaceId: string): WidgetSessionAuth | null {
+  if (!isBrowser()) return null;
+  try {
+    const raw = window.localStorage.getItem(WIDGET_SESSION_STORAGE_PREFIX + workspaceId);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      typeof (parsed as Record<string, unknown>).workspaceId === "string" &&
+      typeof (parsed as Record<string, unknown>).sessionId === "string" &&
+      typeof (parsed as Record<string, unknown>).token === "string"
+    ) {
+      const record = parsed as Record<string, unknown>;
+      return {
+        workspaceId: record.workspaceId as string,
+        sessionId: record.sessionId as string,
+        token: record.token as string,
+        expiresAt: typeof record.expiresAt === "string" ? record.expiresAt : undefined,
+      };
+    }
+  } catch {
+    // Ignore storage errors (private mode / blocked third-party storage)
+  }
+  return null;
+}
+
+function persistWidgetSession(auth: WidgetSessionAuth): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.setItem(
+      WIDGET_SESSION_STORAGE_PREFIX + auth.workspaceId,
+      JSON.stringify(auth)
+    );
+  } catch {
+    // Ignore storage quota/permission errors
+  }
+}
+
+function removePersistedWidgetSession(workspaceId: string): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.removeItem(WIDGET_SESSION_STORAGE_PREFIX + workspaceId);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function onWidgetSessionChange(listener: WidgetSessionListener): () => void {
+  widgetSessionListeners.add(listener);
+  return () => {
+    widgetSessionListeners.delete(listener);
+  };
+}
+
+export function setWidgetSession(auth: WidgetSessionAuth): void {
+  widgetSessions.set(auth.workspaceId, auth);
+  persistWidgetSession(auth);
+  for (const listener of widgetSessionListeners) {
+    try {
+      listener(auth);
+    } catch {
+      // Never break caller on listener error
+    }
+  }
+}
+
+export function getWidgetSession(workspaceId: string): WidgetSessionAuth | null {
+  const cached = widgetSessions.get(workspaceId);
+  if (cached) return cached;
+  const persisted = readPersistedWidgetSession(workspaceId);
+  if (persisted) {
+    widgetSessions.set(workspaceId, persisted);
+    return persisted;
+  }
+  return null;
+}
+
+export function clearWidgetSession(workspaceId: string): void {
+  widgetSessions.delete(workspaceId);
+  removePersistedWidgetSession(workspaceId);
+}
+
+export function registerWidgetBootstrap(
+  workspaceId: string,
+  options: WidgetBootstrapOptions
+): void {
+  const existing = widgetBootstrapConfigs.get(workspaceId) ?? {};
+  widgetBootstrapConfigs.set(workspaceId, {
+    publicKey: options.publicKey ?? existing.publicKey,
+    domain: options.domain ?? existing.domain,
+  });
+}
+
+function resolveBootstrapOptions(
+  workspaceId: string,
+  overrides?: WidgetBootstrapOptions
+): WidgetBootstrapOptions {
+  const registered = widgetBootstrapConfigs.get(workspaceId);
+  const profile = getWorkspaceProfile(workspaceId);
+  const browserHost = isBrowser() ? window.location.hostname || undefined : undefined;
+  return {
+    publicKey: overrides?.publicKey ?? registered?.publicKey ?? profile.publicKey,
+    domain: overrides?.domain ?? registered?.domain ?? browserHost,
+  };
+}
+
+export async function bootstrapWidgetSession(
+  workspaceId: string,
+  options?: WidgetBootstrapOptions & { previousToken?: string }
+): Promise<WidgetSessionAuth | null> {
+  const inflight = inFlightBootstraps.get(workspaceId);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<WidgetSessionAuth | null> => {
+    try {
+      const resolved = resolveBootstrapOptions(workspaceId, options);
+      const previousToken = options?.previousToken ?? getWidgetSession(workspaceId)?.token;
+      const cfg = await fetchWidgetConfig(
+        workspaceId,
+        resolved.publicKey,
+        resolved.domain,
+        previousToken
+      );
+      if (cfg.session_token && cfg.session_id) {
+        return getWidgetSession(workspaceId);
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightBootstraps.delete(workspaceId);
+    }
+  })();
+
+  inFlightBootstraps.set(workspaceId, task);
+  return task;
+}
+
+function buildWidgetAuthHeaders(
+  workspaceId: string,
+  baseHeaders: Record<string, string> = {},
+  tokenOverride?: string
+): Record<string, string> {
+  const token = tokenOverride ?? getWidgetSession(workspaceId)?.token;
+  if (!token) return { ...baseHeaders };
+  return {
+    ...baseHeaders,
+    [WIDGET_SESSION_HEADER]: token,
+  };
+}
 
 export interface ChatStreamStatus {
   stage: string;
@@ -63,17 +242,38 @@ function extractSseFrames(buffer: string): { frames: ParsedSseFrame[]; remainder
 
 async function sendLegacyChatMessage(
   payload: ChatRequestPayload,
-  signal: AbortSignal
+  signal: AbortSignal,
+  hasRetried = false
 ): Promise<ChatResponsePayload> {
   const endpoint = `${ENV.API_BASE_URL}/api/chat/message`;
+  const currentAuth = getWidgetSession(payload.workspace_id);
+  const requestPayload: ChatRequestPayload = currentAuth
+    ? { ...payload, session_id: currentAuth.sessionId }
+    : payload;
+
   const response = await fetch(endpoint, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
+    headers: buildWidgetAuthHeaders(
+      payload.workspace_id,
+      { "Content-Type": "application/json" },
+      currentAuth?.token
+    ),
+    body: JSON.stringify(requestPayload),
     signal,
   });
+
+  if (response.status === 401 && !hasRetried) {
+    const refreshed = await bootstrapWidgetSession(payload.workspace_id, {
+      previousToken: currentAuth?.token,
+    });
+    if (refreshed) {
+      return sendLegacyChatMessage(
+        { ...payload, session_id: refreshed.sessionId },
+        signal,
+        true
+      );
+    }
+  }
 
   if (!response.ok) {
     throw new Error(`Chat API error: ${response.status} ${response.statusText}`);
@@ -108,20 +308,44 @@ export async function sendApiChatMessage(
   if (signal?.aborted) controller.abort();
   else signal?.addEventListener("abort", onCallerAbort);
 
-  try {
-    const response = await fetch(endpoint, {
+  const performStreamFetch = async (
+    reqPayload: ChatRequestPayload,
+    tokenOverride?: string
+  ): Promise<Response> =>
+    fetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-      },
-      body: JSON.stringify(payload),
+      headers: buildWidgetAuthHeaders(
+        reqPayload.workspace_id,
+        {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        tokenOverride
+      ),
+      body: JSON.stringify(reqPayload),
       signal: controller.signal,
       cache: "no-store",
     });
 
+  try {
+    const currentAuth = getWidgetSession(payload.workspace_id);
+    let activePayload: ChatRequestPayload = currentAuth
+      ? { ...payload, session_id: currentAuth.sessionId }
+      : payload;
+    let response = await performStreamFetch(activePayload, currentAuth?.token);
+
+    if (response.status === 401) {
+      const refreshed = await bootstrapWidgetSession(payload.workspace_id, {
+        previousToken: currentAuth?.token,
+      });
+      if (refreshed) {
+        activePayload = { ...payload, session_id: refreshed.sessionId };
+        response = await performStreamFetch(activePayload, refreshed.token);
+      }
+    }
+
     if (response.status === 404 || response.status === 405) {
-      return await sendLegacyChatMessage(payload, controller.signal);
+      return await sendLegacyChatMessage(activePayload, controller.signal);
     }
 
     if (!response.ok) {
@@ -240,9 +464,26 @@ export async function fetchTicketNotifications(
   workspaceId: string,
   sessionId: string
 ): Promise<TicketNotificationPayload[]> {
-  const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sessionId });
   try {
-    const response = await fetch(`${ENV.API_BASE_URL}/api/chat/notifications?${query}`);
+    const currentAuth = getWidgetSession(workspaceId);
+    const activeSid = currentAuth?.sessionId ?? sessionId;
+    const doFetch = (sid: string, token?: string) => {
+      const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sid });
+      return fetch(`${ENV.API_BASE_URL}/api/chat/notifications?${query}`, {
+        headers: buildWidgetAuthHeaders(workspaceId, {}, token),
+      });
+    };
+
+    let response = await doFetch(activeSid, currentAuth?.token);
+    if (response.status === 401) {
+      const refreshed = await bootstrapWidgetSession(workspaceId, {
+        previousToken: currentAuth?.token,
+      });
+      if (refreshed) {
+        response = await doFetch(refreshed.sessionId, refreshed.token);
+      }
+    }
+
     if (!response.ok) return [];
     const data: unknown = await response.json();
     return Array.isArray(data)
@@ -260,8 +501,25 @@ export async function fetchTicketNotifications(
  * GET /api/chat/updates: câu trả lời nhân viên đã duyệt mà widget chưa nhận (mỗi câu chỉ trả một lần).
  */
 export async function fetchApiChatUpdates(workspaceId: string, sessionId: string): Promise<ChatUpdate[]> {
-  const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sessionId });
-  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/updates?${query.toString()}`);
+  const currentAuth = getWidgetSession(workspaceId);
+  const activeSid = currentAuth?.sessionId ?? sessionId;
+  const doFetch = (sid: string, token?: string) => {
+    const query = new URLSearchParams({ workspace_id: workspaceId, session_id: sid });
+    return fetch(`${ENV.API_BASE_URL}/api/chat/updates?${query.toString()}`, {
+      headers: buildWidgetAuthHeaders(workspaceId, {}, token),
+    });
+  };
+
+  let response = await doFetch(activeSid, currentAuth?.token);
+  if (response.status === 401) {
+    const refreshed = await bootstrapWidgetSession(workspaceId, {
+      previousToken: currentAuth?.token,
+    });
+    if (refreshed) {
+      response = await doFetch(refreshed.sessionId, refreshed.token);
+    }
+  }
+
   if (!response.ok) {
     throw new Error(`Chat updates error: ${response.status} ${response.statusText}`);
   }
@@ -275,13 +533,31 @@ export async function fetchApiChatUpdates(workspaceId: string, sessionId: string
 export async function createSupportTicketApi(
   payload: CreateSupportTicketPayload
 ): Promise<CreateSupportTicketResponse> {
-  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/tickets`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+  const currentAuth = getWidgetSession(payload.workspace_id);
+  const doFetch = (reqPayload: CreateSupportTicketPayload, token?: string) =>
+    fetch(`${ENV.API_BASE_URL}/api/chat/tickets`, {
+      method: "POST",
+      headers: buildWidgetAuthHeaders(
+        reqPayload.workspace_id,
+        { "Content-Type": "application/json" },
+        token
+      ),
+      body: JSON.stringify(reqPayload),
+    });
+
+  const activePayload: CreateSupportTicketPayload = currentAuth
+    ? { ...payload, session_id: currentAuth.sessionId }
+    : payload;
+  let response = await doFetch(activePayload, currentAuth?.token);
+
+  if (response.status === 401) {
+    const refreshed = await bootstrapWidgetSession(payload.workspace_id, {
+      previousToken: currentAuth?.token,
+    });
+    if (refreshed) {
+      response = await doFetch({ ...payload, session_id: refreshed.sessionId }, refreshed.token);
+    }
+  }
 
   if (!response.ok) {
     const errJson = await response.json().catch(() => ({}));
@@ -294,22 +570,43 @@ export async function createSupportTicketApi(
 
 /**
  * GET /api/chat/widget-config: Xác thực public key và domain allowlist trước khi nhúng (BizCare §6, de_tai_03 §1.5).
+ * Lưu lại widget session token do backend cấp phát theo từng workspace.
  */
 export async function fetchWidgetConfig(
   workspaceId: string,
   publicKey?: string,
-  domain?: string
+  domain?: string,
+  previousToken?: string
 ): Promise<WidgetConfigResponse> {
+  registerWidgetBootstrap(workspaceId, { publicKey, domain });
+
   const query = new URLSearchParams({ workspace_id: workspaceId });
   if (publicKey) query.append("public_key", publicKey);
   if (domain) query.append("domain", domain);
 
-  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/widget-config?${query.toString()}`);
+  const headers: Record<string, string> = {};
+  if (previousToken) {
+    headers[WIDGET_SESSION_HEADER] = previousToken;
+  }
+
+  const response = await fetch(`${ENV.API_BASE_URL}/api/chat/widget-config?${query.toString()}`, {
+    headers,
+    cache: "no-store",
+  });
   if (!response.ok) {
     const errJson = await response.json().catch(() => ({}));
     const detail = errJson?.error?.detail || errJson?.detail || "Không thể tải cấu hình bảo mật widget";
     throw new Error(typeof detail === "string" ? detail : `Lỗi ${response.status}: ${response.statusText}`);
   }
 
-  return await response.json();
+  const data = (await response.json()) as WidgetConfigResponse;
+  if (data.session_token && data.session_id) {
+    setWidgetSession({
+      workspaceId: data.workspace_id || workspaceId,
+      sessionId: data.session_id,
+      token: data.session_token,
+      expiresAt: data.session_expires_at,
+    });
+  }
+  return data;
 }

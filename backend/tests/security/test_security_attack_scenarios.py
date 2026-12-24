@@ -442,9 +442,12 @@ def test_attack_cross_workspace_isolation_e2e(tmp_path: Path, monkeypatch: pytes
         )
         monkeypatch.setattr(chat_ep, "get_orchestrator", lambda ws: orch_gym)
 
+        from widget_auth_helper import widget_session_headers
+
         client = TestClient(app)
         resp = client.post(
             "/api/v1/chat/message",
+            headers=widget_session_headers("iron-viet-fitness", "sess-atk-10"),
             json={
                 "workspace_id": "iron-viet-fitness",
                 "session_id": "sess-atk-10",

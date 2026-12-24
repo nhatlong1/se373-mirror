@@ -13,8 +13,10 @@ from schemas.auth import User, UserRole
 from schemas.common import TenantContext
 from schemas.ticket import Channel, conversation_channel
 from services.auth import AuthService, get_auth_service
+from services.widget_security import WidgetSessionClaims, verify_widget_session_token
 
 HEADER_WORKSPACE_ID = "X-Workspace-ID"
+HEADER_WIDGET_SESSION_TOKEN = "X-Widget-Session-Token"
 
 
 def _validate_workspace_id(raw_id: str) -> str:
@@ -57,6 +59,65 @@ def validate_widget_session_id(session_id: str) -> str:
             invalid_params=[{"name": "session_id", "reason": "Reserved for the Messenger channel"}],
         )
     return session_id
+
+
+def get_widget_session_token(
+    x_widget_session_token: Annotated[
+        str | None,
+        Header(
+            alias=HEADER_WIDGET_SESSION_TOKEN,
+            description="Signed widget session token issued by /chat/widget-config.",
+        ),
+    ] = None,
+    authorization: Annotated[str | None, Header(description="Optional Bearer widget session token")] = None,
+) -> str | None:
+    """Extract widget session token from X-Widget-Session-Token or Authorization Bearer header."""
+    if x_widget_session_token and x_widget_session_token.strip():
+        return x_widget_session_token.strip()
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip() or None
+    return None
+
+
+def require_widget_session(
+    token: Annotated[str | None, Depends(get_widget_session_token)],
+) -> WidgetSessionClaims:
+    """Verify signed widget session token, workspace active key state, expiration, and channel scope."""
+    if not token:
+        raise UnauthorizedError(
+            detail=(
+                f"Yêu cầu xác thực phiên widget. Vui lòng cung cấp header '{HEADER_WIDGET_SESSION_TOKEN}' hợp lệ."
+            )
+        )
+    claims = verify_widget_session_token(token)
+    validate_widget_session_id(claims.session_id)
+    return claims
+
+
+def resolve_widget_session_scope(
+    widget_session: WidgetSessionClaims,
+    workspace_id: str | None = None,
+    session_id: str | None = None,
+) -> tuple[str, str]:
+    """Enforce that request workspace_id/session_id match verified token claims and return authoritative values."""
+    if workspace_id is not None:
+        clean_ws = workspace_id.strip()
+        if not clean_ws:
+            raise BadRequestError(detail="workspace_id không được để trống")
+        if clean_ws != widget_session.workspace_id:
+            raise ForbiddenError(
+                detail="Widget session token không thuộc workspace được yêu cầu."
+            )
+
+    if session_id is not None:
+        clean_sid = session_id.strip()
+        validate_widget_session_id(clean_sid)
+        if clean_sid != widget_session.session_id:
+            raise ForbiddenError(
+                detail="Widget session token không khớp với session_id được yêu cầu."
+            )
+
+    return widget_session.workspace_id, widget_session.session_id
 
 
 def get_tenant_context(

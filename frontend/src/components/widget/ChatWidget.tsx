@@ -15,6 +15,10 @@ import { WidgetWindow } from "./WidgetWindow";
 interface ChatWidgetProps {
   workspaceId?: string;
   initialSessionId?: string;
+  initialSessionToken?: string;
+  initialSessionExpiresAt?: string;
+  publicKey?: string;
+  hostDomain?: string;
   /** Public profile from the backend (portal S6/S7) overriding the built-in one */
   profileOverride?: PublicProfileOverride;
 }
@@ -30,8 +34,24 @@ function notifyHost(type: string) {
  * Core Chat Widget for tenant website iframe integration.
  * Widget lấp đầy iframe; kích thước iframe do public/embed.js điều khiển dựa trên các tin postMessage.
  */
-export function ChatWidget({ workspaceId, initialSessionId, profileOverride }: ChatWidgetProps) {
-  const chatState = useChat({ workspaceId, initialSessionId, profileOverride });
+export function ChatWidget({
+  workspaceId,
+  initialSessionId,
+  initialSessionToken,
+  initialSessionExpiresAt,
+  publicKey,
+  hostDomain,
+  profileOverride,
+}: ChatWidgetProps) {
+  const chatState = useChat({
+    workspaceId,
+    initialSessionId,
+    initialSessionToken,
+    initialSessionExpiresAt,
+    publicKey,
+    hostDomain,
+    profileOverride,
+  });
   const { isOpen, isReady, openChat, closeChat } = chatState;
   // Trang cha báo đang mở toàn màn hình (màn hình hẹp) → bỏ lề và bo góc
   const [isFullscreen, setIsFullscreen] = useState(false);

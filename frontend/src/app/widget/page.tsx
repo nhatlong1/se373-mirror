@@ -17,6 +17,9 @@ interface SecurityCheckResult {
   allowed: boolean;
   /** Public profile the owner set on the portal (S6/S7): name, greeting with AI notice, hotline, zalo */
   profile?: PublicProfileOverride;
+  sessionId?: string;
+  sessionToken?: string;
+  sessionExpiresAt?: string;
   title?: string;
   detail?: string;
   icon?: string;
@@ -64,7 +67,14 @@ async function validateWidgetSecurity(
     );
     if (response.ok) {
       const data = await response.json().catch(() => ({}));
-      return { allowed: true, profile: (data?.profile ?? {}) as PublicProfileOverride };
+      return {
+        allowed: true,
+        profile: (data?.profile ?? {}) as PublicProfileOverride,
+        sessionId: typeof data?.session_id === "string" ? data.session_id : undefined,
+        sessionToken: typeof data?.session_token === "string" ? data.session_token : undefined,
+        sessionExpiresAt:
+          typeof data?.session_expires_at === "string" ? data.session_expires_at : undefined,
+      };
     }
     const errJson = await response.json().catch(() => ({}));
     const detail =
@@ -111,7 +121,15 @@ export default async function WidgetRoutePage({ searchParams }: WidgetPageProps)
 
   return (
     <main className="w-full h-screen bg-transparent overflow-hidden relative">
-      <ChatWidget workspaceId={resolvedWs} initialSessionId={session_id} profileOverride={check.profile} />
+      <ChatWidget
+        workspaceId={resolvedWs}
+        initialSessionId={check.sessionId || session_id}
+        initialSessionToken={check.sessionToken}
+        initialSessionExpiresAt={check.sessionExpiresAt}
+        publicKey={public_key}
+        hostDomain={host_domain}
+        profileOverride={check.profile}
+      />
     </main>
   );
 }

@@ -17,6 +17,10 @@ import { useSendMessage } from "./useSendMessage";
 interface UseChatOptions {
   workspaceId?: string;
   initialSessionId?: string;
+  initialSessionToken?: string;
+  initialSessionExpiresAt?: string;
+  publicKey?: string;
+  hostDomain?: string;
   profileOverride?: PublicProfileOverride;
 }
 
@@ -76,7 +80,15 @@ function clearPendingConfirmations(prev: ChatMessage[]): ChatMessage[] {
  * bởi TanStack Query mutation hook (`useSendMessage`).
  * The session is saved in localStorage per workspace, so it survives reloads and closing the tab (W3).
  */
-export function useChat({ workspaceId, initialSessionId, profileOverride }: UseChatOptions = {}) {
+export function useChat({
+  workspaceId,
+  initialSessionId,
+  initialSessionToken,
+  initialSessionExpiresAt,
+  publicKey,
+  hostDomain,
+  profileOverride,
+}: UseChatOptions = {}) {
   // Thiếu hoặc rỗng workspace_id → dùng workspace mặc định trong biến môi trường
   const resolvedWorkspaceId = workspaceId || ENV.DEFAULT_WORKSPACE_ID;
   // Built-in profile + what the owner set on the portal (greeting, name, hotline). Keyed by the JSON so a
@@ -166,13 +178,38 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
 
   // W3: Khôi phục phiên cũ khi tải lại (reload), hoặc tạo phiên mới kèm lời chào đầu.
   useEffect(() => {
+    chatService.registerWidgetBootstrap(resolvedWorkspaceId, {
+      publicKey: publicKey || workspace.publicKey,
+      domain: hostDomain,
+    });
+
+    const existingAuth = chatService.getWidgetSession(resolvedWorkspaceId);
     const saved = loadChatSession(resolvedWorkspaceId);
-    if (saved && (!initialSessionId || saved.sessionId === initialSessionId)) {
+
+    if (saved && existingAuth && saved.sessionId === existingAuth.sessionId) {
       setSessionId(saved.sessionId);
       setMessages(saved.messages);
       setIsOpen(saved.isOpen);
+      setIsReady(true);
+      return;
+    }
+
+    if (initialSessionToken && initialSessionId) {
+      chatService.setWidgetSession({
+        workspaceId: resolvedWorkspaceId,
+        sessionId: initialSessionId,
+        token: initialSessionToken,
+        expiresAt: initialSessionExpiresAt,
+      });
+    }
+
+    if (saved && (!initialSessionId || saved.sessionId === initialSessionId)) {
+      const resolvedSid = existingAuth?.sessionId || initialSessionId || saved.sessionId;
+      setSessionId(resolvedSid);
+      setMessages(saved.messages);
+      setIsOpen(saved.isOpen);
     } else {
-      const newId = initialSessionId || createId();
+      const newId = existingAuth?.sessionId || initialSessionId || createId();
       setSessionId(newId);
       const welcome = createMessage("agent", buildWelcomeMessage(workspace));
       setMessages([welcome]);
@@ -184,7 +221,34 @@ export function useChat({ workspaceId, initialSessionId, profileOverride }: UseC
       });
     }
     setIsReady(true);
-  }, [resolvedWorkspaceId, initialSessionId, workspace]);
+  }, [
+    resolvedWorkspaceId,
+    initialSessionId,
+    initialSessionToken,
+    initialSessionExpiresAt,
+    publicKey,
+    hostDomain,
+    workspace,
+  ]);
+
+  // Keep sessionId synchronized when apiChatClient refreshes or bootstraps a new signed widget session.
+  useEffect(() => {
+    return chatService.onWidgetSessionChange((auth) => {
+      if (auth.workspaceId === resolvedWorkspaceId && auth.sessionId) {
+        setSessionId((prev) => (prev === auth.sessionId ? prev : auth.sessionId));
+      }
+    });
+  }, [resolvedWorkspaceId]);
+
+  // If no widget session token is cached yet in non-mock mode (e.g. root demo page), bootstrap once.
+  useEffect(() => {
+    if (!isReady || ENV.USE_MOCK) return;
+    if (chatService.getWidgetSession(resolvedWorkspaceId)) return;
+    void chatService.bootstrapWidgetSession(resolvedWorkspaceId, {
+      publicKey: publicKey || workspace.publicKey,
+      domain: hostDomain,
+    });
+  }, [isReady, resolvedWorkspaceId, publicKey, hostDomain, workspace.publicKey]);
 
   // UC-04: nhân viên đổi trạng thái ticket → backend xếp sẵn một câu thông báo cho phiên này.
   useEffect(() => {

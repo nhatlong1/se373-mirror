@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
+from widget_auth_helper import widget_session_headers
 
 from agents.orchestrator import HOLDING_REPLY, BizCareOrchestrator, FaqAnswerer
 from agents.uc01_intent_extraction.schemas import LLMIntentOutput
@@ -68,6 +69,7 @@ def stack(moc_mien, monkeypatch, tmp_path):
 def say(session, text):
     r = client.post(
         "/api/chat/message",
+        headers=widget_session_headers(WS, session),
         json={"workspace_id": WS, "session_id": session, "message": text},
     )
     assert r.status_code == 200, r.text
@@ -174,7 +176,9 @@ def test_lookup_reschedule_and_review_end_to_end(stack):
         json={"decision": "approve"},
     ).raise_for_status()
     updates = client.get(
-        "/api/chat/updates", params={"workspace_id": WS, "session_id": "e2e"}
+        "/api/chat/updates",
+        params={"workspace_id": WS, "session_id": "e2e"},
+        headers=widget_session_headers(WS, "e2e"),
     ).json()["updates"]
     assert [u["reply"] for u in updates] == [
         "Dạ em rất xin lỗi anh/chị, em đã chuyển phản ánh cho tiệm ạ."

@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sendApiChatMessage, ChatStreamStatus } from "./apiChatClient";
+import {
+  WIDGET_SESSION_HEADER,
+  clearWidgetSession,
+  createSupportTicketApi,
+  fetchApiChatUpdates,
+  fetchTicketNotifications,
+  fetchWidgetConfig,
+  getWidgetSession,
+  sendApiChatMessage,
+  setWidgetSession,
+  ChatStreamStatus,
+} from "./apiChatClient";
 
 function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -15,6 +26,7 @@ function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
 
 describe("sendApiChatMessage (SSE streaming)", () => {
   afterEach(() => {
+    clearWidgetSession("moc-mien-florist");
     vi.restoreAllMocks();
   });
 
@@ -91,5 +103,125 @@ describe("sendApiChatMessage (SSE streaming)", () => {
     await expect(
       sendApiChatMessage({ workspace_id: "moc-mien-florist", session_id: "s-3", message: "Hi" })
     ).rejects.toThrow("Backend error");
+  });
+});
+
+describe("widget session token storage and 401 re-bootstrap", () => {
+  afterEach(() => {
+    clearWidgetSession("moc-mien-florist");
+    vi.restoreAllMocks();
+  });
+
+  it("stores issued token from fetchWidgetConfig and attaches it to operational requests", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            workspace_id: "moc-mien-florist",
+            public_key: "pk_live_moc_mien_florist_98f12",
+            allowed: true,
+            allowed_domains: ["localhost"],
+            session_id: "wsess-server-001",
+            session_token: "tok.sig1",
+            session_expires_at: "2026-12-24T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ updates: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchWidgetConfig("moc-mien-florist", "pk_live_moc_mien_florist_98f12", "localhost");
+    expect(getWidgetSession("moc-mien-florist")?.token).toBe("tok.sig1");
+
+    await fetchApiChatUpdates("moc-mien-florist", "wsess-server-001");
+    const updateInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect((updateInit.headers as Record<string, string>)[WIDGET_SESSION_HEADER]).toBe("tok.sig1");
+  });
+
+  it("transparently re-bootstraps once on HTTP 401 across chat, notifications, and tickets", async () => {
+    setWidgetSession({
+      workspaceId: "moc-mien-florist",
+      sessionId: "wsess-old",
+      token: "expired.sig",
+    });
+
+    const sseDone = [
+      'event: done\ndata: {"reply":"Refreshed OK","timestamp":"2026-12-07T00:00:00Z","run_id":"run-r1"}\n\n',
+    ];
+    const fetchMock = vi
+      .fn()
+      // 1. Initial stream call -> 401
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Expired" }), { status: 401 }))
+      // 2. Re-bootstrap /widget-config -> 200 with fresh token
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            workspace_id: "moc-mien-florist",
+            public_key: "pk_live_moc_mien_florist_98f12",
+            allowed: true,
+            allowed_domains: ["localhost"],
+            session_id: "wsess-old",
+            session_token: "fresh.sig",
+            session_expires_at: "2026-12-24T01:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      // 3. Retried stream call -> 200
+      .mockResolvedValueOnce(
+        new Response(makeSseStream(sseDone), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+      // 4. Notifications call -> 200 with fresh token
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ notification_id: "n1", ticket_id: "TK1", text: "Updated", created_at: "2026-12-07T00:00:00Z" }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      // 5. Ticket call -> 201 with fresh token
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ticket_id: "TK2", message: "Created", status: "open", created_at: "2026-12-07T00:00:00Z" }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sendApiChatMessage({
+      workspace_id: "moc-mien-florist",
+      session_id: "wsess-old",
+      message: "Hello",
+    });
+    expect(res.reply).toBe("Refreshed OK");
+    expect(String(fetchMock.mock.calls[1][0])).toContain("/api/chat/widget-config");
+    const retryHeaders = (fetchMock.mock.calls[2][1] as RequestInit).headers as Record<string, string>;
+    expect(retryHeaders[WIDGET_SESSION_HEADER]).toBe("fresh.sig");
+
+    const notes = await fetchTicketNotifications("moc-mien-florist", "wsess-old");
+    expect(notes).toHaveLength(1);
+    expect(
+      ((fetchMock.mock.calls[3][1] as RequestInit).headers as Record<string, string>)[WIDGET_SESSION_HEADER]
+    ).toBe("fresh.sig");
+
+    const ticket = await createSupportTicketApi({
+      workspace_id: "moc-mien-florist",
+      session_id: "wsess-old",
+      phone: "0912345678",
+      summary: "Need help",
+    });
+    expect(ticket.ticket_id).toBe("TK2");
+    expect(
+      ((fetchMock.mock.calls[4][1] as RequestInit).headers as Record<string, string>)[WIDGET_SESSION_HEADER]
+    ).toBe("fresh.sig");
   });
 });

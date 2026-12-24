@@ -20,10 +20,22 @@ export async function POST(req: Request) {
       process.env.NEXT_PUBLIC_API_BASE_URL ||
       "http://localhost:8000";
 
+    const forwardHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const widgetToken = req.headers.get("x-widget-session-token");
+    if (widgetToken) {
+      forwardHeaders["X-Widget-Session-Token"] = widgetToken;
+    }
+    const authorization = req.headers.get("authorization");
+    if (authorization) {
+      forwardHeaders["Authorization"] = authorization;
+    }
+
     try {
       const response = await fetch(`${backendUrl}/api/chat/message`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: forwardHeaders,
         body: JSON.stringify(body),
       });
 
@@ -34,10 +46,15 @@ export async function POST(req: Request) {
 
       const errorText = await response.text();
       console.error("Backend error response:", response.status, errorText);
-      return NextResponse.json(
-        { error: `Backend API error: ${response.status}` },
-        { status: response.status }
-      );
+      try {
+        const parsedError = JSON.parse(errorText);
+        return NextResponse.json(parsedError, { status: response.status });
+      } catch {
+        return NextResponse.json(
+          { error: `Backend API error: ${response.status}` },
+          { status: response.status }
+        );
+      }
     } catch (fetchError) {
       console.error("Failed to connect to backend at", backendUrl, fetchError);
       return NextResponse.json(

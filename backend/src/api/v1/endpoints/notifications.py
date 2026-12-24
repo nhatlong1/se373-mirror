@@ -9,10 +9,17 @@ TicketService.staff_update -> TicketNotifier), only within channel limits (Messe
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from typing import Annotated
 
-from api.deps import _validate_workspace_id, validate_widget_session_id
+from fastapi import APIRouter, Depends, Query
+
+from api.deps import (
+    _validate_workspace_id,
+    require_widget_session,
+    resolve_widget_session_scope,
+)
 from core.base_schema import BaseSchema
+from services.widget_security import WidgetSessionClaims
 from tools.ticket_service import default_ticket_service
 
 router = APIRouter()
@@ -27,12 +34,17 @@ class NotificationOut(BaseSchema):
 
 @router.get("/chat/notifications", response_model=list[NotificationOut])
 def fetch_notifications(
-    workspace_id: str = Query(...),
-    session_id: str = Query(..., min_length=1),
+    widget_session: Annotated[WidgetSessionClaims, Depends(require_widget_session)],
+    workspace_id: str | None = Query(None),
+    session_id: str | None = Query(None, min_length=1),
 ) -> list[NotificationOut]:
-    workspace_id = _validate_workspace_id(workspace_id)
-    validate_widget_session_id(session_id)
-    notes = default_ticket_service().notifier.fetch_pending(workspace_id, session_id)
+    resolved_ws, resolved_sid = resolve_widget_session_scope(
+        widget_session,
+        workspace_id=workspace_id,
+        session_id=session_id,
+    )
+    resolved_ws = _validate_workspace_id(resolved_ws)
+    notes = default_ticket_service().notifier.fetch_pending(resolved_ws, resolved_sid)
     return [
         NotificationOut(
             notification_id=n.notification_id,

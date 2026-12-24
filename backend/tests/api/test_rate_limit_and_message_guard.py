@@ -50,14 +50,17 @@ def test_chat_request_rejects_empty_blank_and_oversized_messages(bad_message):
 
 
 def test_chat_endpoints_reject_100k_char_payload_with_422():
+    from widget_auth_helper import widget_session_headers
+
     client = TestClient(app)
     payload = {
         "workspace_id": "moc-mien-florist",
         "session_id": "sess-oversize-1",
         "message": "A" * 100_000,
     }
+    headers = widget_session_headers("moc-mien-florist", "sess-oversize-1")
     for path in ("/api/chat/message", "/api/chat/message/stream"):
-        res = client.post(path, json=payload)
+        res = client.post(path, json=payload, headers=headers)
         assert res.status_code == 422, f"{path} returned {res.status_code}: {res.text}"
         body = res.json()
         assert body["error"]["status"] == 422

@@ -116,4 +116,7 @@ export interface WidgetConfigResponse {
   allowed: boolean;
   allowed_domains: string[];
   profile?: Record<string, string>;
+  session_id?: string;
+  session_token?: string;
+  session_expires_at?: string;
 }

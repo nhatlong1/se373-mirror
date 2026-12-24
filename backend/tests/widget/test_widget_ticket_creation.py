@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from widget_auth_helper import widget_session_headers
 
 from main import app
 from schemas.ticket import Channel, TicketStatus
@@ -41,6 +42,7 @@ def test_widget_support_ticket_creation_success(clean_ticket_store):
     # 1. Khách gửi yêu cầu hỗ trợ qua nút W4 (đi qua UC-04 TicketService)
     res = client.post(
         "/api/chat/tickets",
+        headers=widget_session_headers(ws_id, session_id),
         json={
             "workspace_id": ws_id,
             "session_id": session_id,
@@ -122,6 +124,7 @@ def test_widget_support_ticket_short_summary_and_dedup(clean_ticket_store):
 
     res1 = client.post(
         "/api/chat/tickets",
+        headers=widget_session_headers(ws_id, "session-short-1"),
         json={
             "workspace_id": ws_id,
             "session_id": "session-short-1",
@@ -136,6 +139,7 @@ def test_widget_support_ticket_short_summary_and_dedup(clean_ticket_store):
     # Gửi lại cùng danh mục và SĐT trong vòng 24h -> gộp vào ticket cũ (UC-04 dedup)
     res2 = client.post(
         "/api/chat/tickets",
+        headers=widget_session_headers(ws_id, "session-short-1"),
         json={
             "workspace_id": ws_id,
             "session_id": "session-short-1",
@@ -155,6 +159,7 @@ def test_widget_support_ticket_rejects_invalid_phone():
     # Trường hợp 1: SĐT chứa chữ cái
     res1 = client.post(
         "/api/chat/tickets",
+        headers=widget_session_headers(ws_id, "session-1"),
         json={
             "workspace_id": ws_id,
             "session_id": "session-1",
@@ -168,6 +173,7 @@ def test_widget_support_ticket_rejects_invalid_phone():
     # Trường hợp 2: SĐT quá ngắn (dưới 10 số)
     res2 = client.post(
         "/api/chat/tickets",
+        headers=widget_session_headers(ws_id, "session-1"),
         json={
             "workspace_id": ws_id,
             "session_id": "session-1",
@@ -180,6 +186,7 @@ def test_widget_support_ticket_rejects_invalid_phone():
     # Trường hợp 3: SĐT không bắt đầu bằng số 0
     res3 = client.post(
         "/api/chat/tickets",
+        headers=widget_session_headers(ws_id, "session-1"),
         json={
             "workspace_id": ws_id,
             "session_id": "session-1",
@@ -196,6 +203,7 @@ def test_widget_support_ticket_rejects_empty_summary():
 
     res = client.post(
         "/api/chat/tickets",
+        headers=widget_session_headers(ws_id, "session-1"),
         json={
             "workspace_id": ws_id,
             "session_id": "session-1",
