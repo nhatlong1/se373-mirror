@@ -1,9 +1,11 @@
 """Integration tests for FastAPI application factory and server entrypoint."""
 
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
 from core.middleware import HEADER_REQUEST_ID
-from main import app, create_app
+from main import app, create_app, main
 
 
 def test_create_app_metadata():
@@ -53,3 +55,11 @@ def test_health_only_on_global_route():
 
     v1_res = client.get("/api/v1/health")
     assert v1_res.status_code == 404
+
+
+def test_main_disables_uvicorn_proxy_headers():
+    """Verify uvicorn.run is invoked with proxy_headers=False so RateLimitMiddleware owns proxy trust."""
+    with patch("main.uvicorn.run") as mock_run:
+        main()
+    mock_run.assert_called_once()
+    assert mock_run.call_args.kwargs["proxy_headers"] is False

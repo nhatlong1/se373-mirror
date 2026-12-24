@@ -198,6 +198,7 @@ def test_settings_empty_optional_runtime_env_vars_fall_back_to_defaults(blank: s
             "GOOGLE_CLOUD_LOCATION": blank,
             "EMBEDDING_USE_TASK_PROMPTING": blank,
             "KNOWLEDGE_RECONCILE_ON_STARTUP": blank,
+            "RATE_LIMIT_TRUSTED_PROXIES": blank,
         }
     )
     with patch.dict(os.environ, env, clear=True):
@@ -215,6 +216,7 @@ def test_settings_empty_optional_runtime_env_vars_fall_back_to_defaults(blank: s
         assert settings.google_location == "global"
         assert settings.embedding_use_task_prompting is True
         assert settings.knowledge_reconcile_on_startup is True
+        assert settings.rate_limit_trusted_proxies == []
 
 
 @pytest.mark.parametrize("blank", ["", "   "])
@@ -290,6 +292,10 @@ def test_settings_blank_active_provider_credentials_throws(
         ("MODEL_PROVIDER", "unsupported_provider"),
         ("EMBEDDING_USE_TASK_PROMPTING", "maybe"),
         ("KNOWLEDGE_RECONCILE_ON_STARTUP", "maybe"),
+        ("RATE_LIMIT_TRUSTED_PROXIES", " , "),
+        ("RATE_LIMIT_TRUSTED_PROXIES", "not-an-ip"),
+        ("RATE_LIMIT_TRUSTED_PROXIES", "10.0.0.0/99"),
+        ("RATE_LIMIT_TRUSTED_PROXIES", "127.0.0.1, bad-cidr"),
     ],
 )
 def test_settings_invalid_non_empty_optional_values_throws(key: str, value: str):
@@ -316,3 +322,21 @@ def test_settings_removes_unused_embedding_timeout_and_retry_knobs():
         settings = load_settings()
         assert settings.embedding_endpoint == "http://127.0.0.1:9379/v1"
         assert settings.embedding_model == "test-embed-model"
+
+
+def test_settings_rate_limit_trusted_proxies_defaults_and_parses_cidrs():
+    """Verify RATE_LIMIT_TRUSTED_PROXIES defaults to empty and accepts valid IPs/CIDRs."""
+    with patch.dict(os.environ, BASE_VALID_OPENAI_ENV, clear=True):
+        settings = load_settings()
+        assert settings.rate_limit_trusted_proxies == []
+
+    env = dict(BASE_VALID_OPENAI_ENV)
+    env["RATE_LIMIT_TRUSTED_PROXIES"] = "127.0.0.1, 10.0.0.0/8, ::1, 2001:db8::/32"
+    with patch.dict(os.environ, env, clear=True):
+        settings = load_settings()
+        assert settings.rate_limit_trusted_proxies == [
+            "127.0.0.1",
+            "10.0.0.0/8",
+            "::1",
+            "2001:db8::/32",
+        ]

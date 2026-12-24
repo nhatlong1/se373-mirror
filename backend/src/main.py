@@ -81,7 +81,11 @@ def create_app() -> FastAPI:
         enabled=settings.rate_limit_enabled,
     )
     app_instance.state.rate_limiter = rate_limiter
-    app_instance.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
+    app_instance.add_middleware(
+        RateLimitMiddleware,
+        limiter=rate_limiter,
+        trusted_proxies=settings.rate_limit_trusted_proxies,
+    )
 
     # Logging and correlation middleware
     app_instance.add_middleware(AccessLogMiddleware)
@@ -126,6 +130,7 @@ def main() -> None:
         host=settings.host,
         port=settings.port,
         reload=settings.debug,
+        proxy_headers=False,
     )
 
 

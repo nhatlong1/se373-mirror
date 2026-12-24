@@ -10,12 +10,13 @@ while keeping normal polling and general API usage responsive.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import math
 import threading
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from fastapi.responses import JSONResponse
@@ -169,27 +170,113 @@ def classify_bucket(method: str, path: str) -> str | None:
     return "default"
 
 
-def extract_client_ip(request: Request) -> str:
-    """Resolve client IP from reverse-proxy headers or direct peer address."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",", 1)[0].strip()
-        if first:
-            return first
-    real_ip = (request.headers.get("x-real-ip") or "").strip()
-    if real_ip:
-        return real_ip
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+MAX_IP_TOKEN_LENGTH = 64
+MAX_XFF_HOPS = 64
+
+
+def parse_trusted_proxies(trusted_proxies: Sequence[str | IPNetwork] | None) -> tuple[IPNetwork, ...]:
+    """Parse trusted reverse-proxy IP addresses or CIDR ranges into ip_network objects."""
+    if not trusted_proxies:
+        return ()
+    networks: list[IPNetwork] = []
+    for entry in trusted_proxies:
+        if isinstance(entry, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+            networks.append(entry)
+        else:
+            cleaned = str(entry).strip()
+            if not cleaned:
+                raise ValueError("Trusted proxy entries must not be empty")
+            networks.append(ipaddress.ip_network(cleaned, strict=False))
+    return tuple(networks)
+
+
+def _parse_ip(raw: str) -> IPAddress | None:
+    """Parse a single IP address token, returning None if empty, overly long, or malformed."""
+    candidate = raw.strip()
+    if not candidate or len(candidate) > MAX_IP_TOKEN_LENGTH:
+        return None
+    try:
+        return ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+
+
+def _is_trusted_proxy(ip: IPAddress, trusted_networks: Sequence[IPNetwork]) -> bool:
+    """Return True if ip (or its IPv4-mapped form) belongs to any configured trusted proxy network."""
+    ipv4_mapped = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else None
+    for network in trusted_networks:
+        if ip.version == network.version and ip in network:
+            return True
+        if ipv4_mapped is not None and network.version == 4 and ipv4_mapped in network:
+            return True
+    return False
+
+
+def extract_client_ip(
+    request: Request,
+    trusted_proxies: Sequence[str | IPNetwork] | None = None,
+) -> str:
+    """Resolve client IP, honoring proxy headers only when the direct peer is a trusted proxy."""
+    peer_host = (request.client.host or "").strip() if request.client and request.client.host else ""
+    if not peer_host:
+        return "unknown"
+
+    if not trusted_proxies:
+        return peer_host
+
+    if isinstance(trusted_proxies, tuple) and all(
+        isinstance(item, (ipaddress.IPv4Network, ipaddress.IPv6Network)) for item in trusted_proxies
+    ):
+        trusted_networks: tuple[IPNetwork, ...] = trusted_proxies
+    else:
+        trusted_networks = parse_trusted_proxies(trusted_proxies)
+
+    peer_ip = _parse_ip(peer_host)
+    if peer_ip is None or not _is_trusted_proxy(peer_ip, trusted_networks):
+        return peer_host
+
+    # Walk X-Forwarded-For from right to left (including across multiple header lines)
+    # and return the rightmost valid IP that is not itself a trusted proxy.
+    xff_headers = request.headers.getlist("x-forwarded-for")
+    if xff_headers:
+        inspected = 0
+        for header_value in reversed(xff_headers):
+            for raw_entry in reversed(header_value.split(",")):
+                if inspected >= MAX_XFF_HOPS:
+                    break
+                inspected += 1
+                candidate_ip = _parse_ip(raw_entry)
+                if candidate_ip is None:
+                    continue
+                if not _is_trusted_proxy(candidate_ip, trusted_networks):
+                    return str(candidate_ip)
+            if inspected >= MAX_XFF_HOPS:
+                break
+
+    real_ip_raw = request.headers.get("x-real-ip") or ""
+    real_ip = _parse_ip(real_ip_raw)
+    if real_ip is not None and not _is_trusted_proxy(real_ip, trusted_networks):
+        return str(real_ip)
+
+    return str(peer_ip)
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """FastAPI/Starlette middleware enforcing tiered sliding-window rate limits."""
 
-    def __init__(self, app, *, limiter: SlidingWindowRateLimiter) -> None:
+    def __init__(
+        self,
+        app,
+        *,
+        limiter: SlidingWindowRateLimiter,
+        trusted_proxies: Sequence[str | IPNetwork] = (),
+    ) -> None:
         super().__init__(app)
         self.limiter = limiter
+        self.trusted_proxies: tuple[IPNetwork, ...] = parse_trusted_proxies(trusted_proxies)
 
     async def dispatch(
         self,
@@ -200,7 +287,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if bucket is None:
             return await call_next(request)
 
-        client_ip = extract_client_ip(request)
+        client_ip = extract_client_ip(request, trusted_proxies=self.trusted_proxies)
         decision = self.limiter.check(bucket, client_ip)
         rate_headers = {
             HEADER_RATELIMIT_LIMIT: str(decision.limit),
