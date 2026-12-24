@@ -481,3 +481,26 @@ def test_check_logger_names_ast_guardrail(tmp_path: Path):
     bad_findings = mod.check_file(bad, root=tmp_path)
     assert len(bad_findings) == 2
     assert mod.run() == []
+
+
+def test_pii_redaction_preserves_digit_heavy_user_ids():
+    """Generated usr_<hex> and usr_staff_<hex> IDs are never partially masked as CCCD/card/phone."""
+    from security.pii_mask import mask_text_local
+
+    cccd_like_uid = "usr_7a012345678901b9"
+    card_like_uid = "usr_7012345678901234"
+    phone_like_uid = "usr_7a0912345678b9"
+    staff_uid = "usr_staff_012345678901"
+
+    msg = (
+        f"RBAC denied: user_id={cccd_like_uid} card_uid={card_like_uid} "
+        f"phone_uid={phone_like_uid} staff_uid={staff_uid} real_cccd=079201012345"
+    )
+    masked = mask_text_local(msg)
+
+    assert cccd_like_uid in masked
+    assert card_like_uid in masked
+    assert phone_like_uid in masked
+    assert staff_uid in masked
+    assert "079201012345" not in masked
+    assert "[CCCD]" in masked
