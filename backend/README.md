@@ -155,8 +155,8 @@ The API router is assembled in [src/main.py](src/main.py). The service exposes 6
 | 57 | GET | /api/v1/webhook/messenger | Meta Messenger Webhook verification (hub.challenge) | None | JSON object |
 | 58 | GET | /api/v1/workspaces | List workspaces accessible to the authenticated user | None | JSON object |
 | 59 | POST | /api/v1/workspaces | Create a new workspace (business owners only) | WorkspaceCreateRequest | WorkspaceInfo |
-| 60 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile | None | CustomerProfileResponse |
-| 61 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile | None | DeleteProfileResponse |
+| 60 | GET | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Get Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | CustomerProfileResponse |
+| 61 | DELETE | /api/v1/workspaces/{workspace_id}/customers/{customer_id}/profile | Delete Customer Profile (authenticated workspace staff/owner via `require_staff`) | None | DeleteProfileResponse |
 | 62 | GET | /health | Health Check Probe | None | HealthResponse |
 ---
 
