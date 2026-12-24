@@ -232,7 +232,7 @@ describe("PortalPage SSE lifecycle, fallback gating, and concurrent op banner", 
 
     // Trigger reindex via SSE-tracked action button in row menu
     // Open row action menu for faq.md
-    const actionButtons = screen.getAllByRole("button", { name: "Thao tác" });
+    const actionButtons = screen.getAllByRole("button", { name: /^Thao tác cho / });
     act(() => {
       actionButtons[0].click();
     });

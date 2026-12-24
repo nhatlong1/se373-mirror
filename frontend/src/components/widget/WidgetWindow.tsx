@@ -15,6 +15,7 @@ interface WidgetWindowProps {
   chatState: ReturnType<typeof import("@/hooks/useChat").useChat>;
   isFullscreen: boolean;
   onMinimize: () => void;
+  sectionRef?: React.Ref<HTMLElement>;
 }
 
 /**
@@ -22,7 +23,7 @@ interface WidgetWindowProps {
  * message list (with typing indicator), Telegram-style quick popup menu, and input area.
  * Features a springy open/collapse transition with multi-layer shadow and rounded borders.
  */
-export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWindowProps) {
+export function WidgetWindow({ chatState, isFullscreen, onMinimize, sectionRef }: WidgetWindowProps) {
   const {
     workspace,
     workspaceId,
@@ -48,7 +49,10 @@ export function WidgetWindow({ chatState, isFullscreen, onMinimize }: WidgetWind
 
   return (
     <section
+      ref={sectionRef}
       aria-label={UI_TEXT.CHAT_WINDOW_LABEL}
+      aria-hidden={!isOpen || undefined}
+      inert={!isOpen || undefined}
       className={cn(
         "relative flex h-full w-full flex-col overflow-hidden bg-[var(--w-bg)] text-[var(--w-ink)]",
         "origin-bottom-right transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",

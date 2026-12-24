@@ -1,8 +1,9 @@
 "use client";
 import { X } from "lucide-react";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/utils";
+import { useFocusTrap } from "./useFocusTrap";
 
 export interface SlideDrawerProps {
   isOpen: boolean;
@@ -34,26 +35,6 @@ const EXIT_UNMOUNT_MS = 250;
  *   drag that starts inside the panel and ends on the backdrop does not close.
  * - Opaque `bg-surface` panel: no backdrop blur anywhere.
  */
-/** Selector matching keyboard-focusable elements inside the drawer. */
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "textarea:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
-    if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert")) {
-      return false;
-    }
-    const style = window.getComputedStyle(el);
-    return style.display !== "none" && style.visibility !== "hidden";
-  });
-}
-
 export function SlideDrawer({
   isOpen,
   onClose,
@@ -69,10 +50,9 @@ export function SlideDrawer({
   const [mounted, setMounted] = useState(isOpen);
   const [entered, setEntered] = useState(false);
   const startedInsidePanelRef = useRef(false);
-  const panelRef = useRef<HTMLDivElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-  const wasOpenRef = useRef(false);
+  const titleId = useId();
 
   // Mount / enter / exit state machine.
   useEffect(() => {
@@ -100,83 +80,12 @@ export function SlideDrawer({
     return () => clearTimeout(timer);
   }, [isOpen]);
 
-  // Capture the trigger element on open and restore focus to it on close.
-  useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
-      previousFocusRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      wasOpenRef.current = true;
-    } else if (!isOpen && wasOpenRef.current) {
-      wasOpenRef.current = false;
-      const target = previousFocusRef.current;
-      previousFocusRef.current = null;
-      if (target?.isConnected) {
-        target.focus();
-      }
-    }
-  }, [isOpen]);
-
-  // Restore focus if the drawer unmounts while open.
-  useEffect(() => {
-    return () => {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false;
-        const target = previousFocusRef.current;
-        previousFocusRef.current = null;
-        if (target?.isConnected) {
-          target.focus();
-        }
-      }
-    };
-  }, []);
-
-  // Move keyboard focus inside the drawer once mounted and open.
-  useEffect(() => {
-    if (!isOpen || !mounted) return;
-    const panel = panelRef.current;
-    if (!panel) return;
-    if (!panel.contains(document.activeElement)) {
-      (closeButtonRef.current ?? panel).focus();
-    }
-  }, [isOpen, mounted]);
-
-  // Escape closes the drawer; Tab / Shift+Tab stays trapped inside the panel.
-  useEffect(() => {
-    if (!isOpen || !mounted) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-        return;
-      }
-
-      if (e.key === "Tab") {
-        const panel = panelRef.current;
-        if (!panel) return;
-        const focusable = getFocusableElements(panel);
-        if (focusable.length === 0) {
-          e.preventDefault();
-          panel.focus();
-          return;
-        }
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        const active = document.activeElement;
-
-        if (e.shiftKey) {
-          if (active === first || !panel.contains(active)) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (active === last || !panel.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, mounted, onClose]);
+  // Trap focus while mounted; restore focus once the exit transition finishes and unmounts.
+  useFocusTrap(drawerRef, {
+    isActive: mounted,
+    initialFocusRef: closeButtonRef,
+    onEscape: isOpen ? onClose : undefined,
+  });
 
   // Lock body scroll while the drawer is on screen.
   useEffect(() => {
@@ -206,9 +115,12 @@ export function SlideDrawer({
 
   return (
     <div
+      ref={drawerRef}
       role="dialog"
       aria-modal="true"
-      aria-label={ariaLabel ?? (typeof title === "string" ? title : "Chi tiết")}
+      aria-label={ariaLabel || undefined}
+      aria-labelledby={ariaLabel ? undefined : titleId}
+      tabIndex={-1}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) startedInsidePanelRef.current = false;
       }}
@@ -225,8 +137,6 @@ export function SlideDrawer({
       )}
     >
       <div
-        ref={panelRef}
-        tabIndex={-1}
         onMouseDown={() => {
           startedInsidePanelRef.current = true;
         }}
@@ -239,7 +149,7 @@ export function SlideDrawer({
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-edgeHair bg-surface px-5 py-4">
           <div className="min-w-0 flex-1">
-            <h3 className="truncate text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
+            <h3 id={titleId} className="truncate text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
             {subtitle && <div className="mt-0.5 truncate text-xs text-ink-soft">{subtitle}</div>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
