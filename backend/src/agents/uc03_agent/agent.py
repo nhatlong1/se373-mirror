@@ -78,16 +78,17 @@ SKIPPED_AT_LIMIT = "Chưa chạy vì đã tới giới hạn {max} lời gọi t
 FAST_PATH_MIN_CONFIDENCE = 0.75
 
 
+_TICKET_TOOL_NAMES: frozenset[str] = frozenset({"create_ticket", "get_ticket", "list_tickets", "update_ticket"})
+
 # Guarded tool-pruning subsets for high-confidence single-intent turns (keeps prompt tokens lean).
 _INTENT_TOOL_ALLOWLIST: dict[str, frozenset[str]] = {
-    "product_catalog": frozenset({"list_products", "check_stock", "create_ticket"}),
-    "pricing": frozenset({"list_products", "check_stock", "create_ticket"}),
-    "faq": frozenset({"list_products", "check_stock", "create_ticket"}),
-    "order_status": frozenset({"get_order", "create_ticket"}),
-    "booking": frozenset({"list_available_slots", "create_booking", "get_booking", "create_ticket"}),
-    "reschedule_cancel": frozenset(
-        {"get_booking", "list_available_slots", "reschedule_booking", "cancel_booking", "create_ticket"}
-    ),
+    "product_catalog": frozenset({"list_products", "check_stock"}) | _TICKET_TOOL_NAMES,
+    "pricing": frozenset({"list_products", "check_stock"}) | _TICKET_TOOL_NAMES,
+    "faq": frozenset({"list_products", "check_stock"}) | _TICKET_TOOL_NAMES,
+    "order_status": frozenset({"get_order", "get_booking"}) | _TICKET_TOOL_NAMES,
+    "booking": frozenset({"list_available_slots", "create_booking", "get_booking"}) | _TICKET_TOOL_NAMES,
+    "reschedule_cancel": frozenset({"get_booking", "list_available_slots", "reschedule_booking", "cancel_booking"})
+    | _TICKET_TOOL_NAMES,
 }
 _TOOL_PRUNE_MIN_CONFIDENCE = 0.85
 
