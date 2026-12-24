@@ -266,7 +266,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}-linux-arm64
 
       - name: Generate SLSA build provenance attestation
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.config.outputs.image_name }}
           subject-digest: ${{ steps.push.outputs.digest }}
