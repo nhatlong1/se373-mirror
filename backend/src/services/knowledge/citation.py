@@ -290,7 +290,7 @@ def verify_draft(
     if bad_numbers:
         errors.append(f"con số không có trong nguồn được trích: {', '.join(bad_numbers)}")
     return CitationVerificationResult(
-        is_valid=bool(cites and not bad_numbers),
+        is_valid=bool(cites and not bad_numbers and not errors),
         answer=answer,
         citations=cites,
         cited_texts=cited_texts,

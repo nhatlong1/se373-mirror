@@ -94,7 +94,7 @@ def _business_name(workspace_id: str) -> str:
         return workspace_id
 
 
-def _chunk_to_eval_dict(hit: RetrievedChunk) -> dict[str, Any]:
+def _chunk_to_eval_dict(hit: RetrievedChunk, text: str | None = None) -> dict[str, Any]:
     meta = hit.chunk_metadata
     return {
         "doc_id": meta.doc_id,
@@ -105,7 +105,7 @@ def _chunk_to_eval_dict(hit: RetrievedChunk) -> dict[str, Any]:
         "chunk_index": meta.chunk_index,
         "doc_type": meta.doc_type,
         "coalesced_chunk_indices": hit.coalesced_chunk_indices,
-        "text": meta.page_content,
+        "text": meta.page_content if text is None else text,
         "similarity": hit.similarity,
         "score": hit.similarity,
         "dense_score": hit.similarity,
@@ -296,7 +296,19 @@ class FaqAgent:
         else:
             query_result = None
             hits = []
-        retrieved = [_chunk_to_eval_dict(h) for h in hits]
+        retrieved: list[dict[str, Any]] = []
+        flagged: list[str] = []
+        sources: list[tuple[int, str, str, str]] = []
+        by_num: dict[int, tuple[RetrievedChunk, str]] = {}
+        for n, hit in enumerate(hits, 1):
+            meta = hit.chunk_metadata
+            clean, bad = sanitize_context(meta.page_content)
+            flagged.extend(bad)
+            retrieved.append(_chunk_to_eval_dict(hit, clean))
+            if not clean:
+                continue
+            sources.append((n, meta.title, meta.location, clean))
+            by_num[n] = (hit, clean)
 
         def no_info(reason: str, **extra: Any) -> dict[str, Any]:
             logger.info("UC-02 no-info (%s) ws=%s", reason, self.workspace_id)
@@ -312,17 +324,6 @@ class FaqAgent:
         if query_result is None or query_result.status == QueryStatus.INSUFFICIENT_KNOWLEDGE or not hits:
             return no_info("below_threshold")
 
-        flagged: list[str] = []
-        sources: list[tuple[int, str, str, str]] = []
-        by_num: dict[int, tuple[RetrievedChunk, str]] = {}
-        for n, hit in enumerate(hits, 1):
-            meta = hit.chunk_metadata
-            clean, bad = sanitize_context(meta.page_content)
-            flagged.extend(bad)
-            if not clean:
-                continue
-            sources.append((n, meta.title, meta.location, clean))
-            by_num[n] = (hit, clean)
         if not sources:
             return no_info("only_flagged_content", flagged=flagged)
 
