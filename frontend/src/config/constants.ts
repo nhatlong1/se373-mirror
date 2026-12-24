@@ -120,6 +120,10 @@ export const UI_TEXT = {
   SEND: "Gửi tin nhắn",
   STOP: "Dừng trả lời",
   GENERIC_TITLE: "Hỗ trợ khách hàng",
+  BLOCKED_TITLE: "Tạm thời chưa thể kết nối khung chat",
+  BLOCKED_DETAIL:
+    "Cửa hàng đang cập nhật hệ thống hỗ trợ. Anh/chị vui lòng thử lại sau ít phút.",
+  BLOCKED_RETRY: "Thử lại",
 };
 
 /** Nội dung các tin nhắn cố định mà widget tự hiển thị */
